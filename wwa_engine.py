@@ -143,6 +143,11 @@ class TradeEvent:
     regime: str
     market_score: float
     stream_index: int = 0
+    # `balance_after` is the balance once phase-pass / payout-lock resets have
+    # been applied, so on those rows it hides the value that actually triggered
+    # the event. These two record what really happened at trade time.
+    raw_balance_after: float = 0.0
+    phase_at_trade: str = ""
 
 
 @dataclass
@@ -204,6 +209,10 @@ class WWASimulator:
         self.locked_payout_total = 0.0
 
         self.current_step = 0
+
+        # Cache for the derived trade frame (rebuilt only when events grow).
+        self._trade_frame_cache: pd.DataFrame | None = None
+        self._trade_frame_len: int = -1
 
         # Kickstart the factory by trying to buy the first P1
         self._manage_pipeline(0)
@@ -377,6 +386,7 @@ class WWASimulator:
                     balance_before=account.balance, balance_after=account.balance,
                     locked_payout=0.0, reason="rotation_rest", regime=tick.regime,
                     market_score=tick.shock, stream_index=index,
+                    raw_balance_after=account.balance, phase_at_trade=account.phase,
                 ))
                 continue
 
@@ -389,6 +399,7 @@ class WWASimulator:
                     balance_before=account.balance, balance_after=account.balance,
                     locked_payout=0.0, reason="skipped", regime=tick.regime,
                     market_score=tick.shock, stream_index=index,
+                    raw_balance_after=account.balance, phase_at_trade=account.phase,
                 ))
                 continue
 
@@ -405,6 +416,9 @@ class WWASimulator:
 
             pnl = risk_amount * rr if win else -risk_amount
             account.balance += pnl
+            # Snapshot before any pass/lock reset rewrites the balance.
+            raw_balance_after = account.balance
+            phase_at_trade = account.phase
             account.trade_count += 1
             account.last_trade_step = step
             account.peak_balance = max(account.peak_balance, account.balance)
@@ -486,6 +500,7 @@ class WWASimulator:
                 balance_before=balance_before, balance_after=account.balance,
                 locked_payout=locked_payout, reason=reason, regime=tick.regime,
                 market_score=tick.shock, stream_index=index,
+                raw_balance_after=raw_balance_after, phase_at_trade=phase_at_trade,
             ))
 
         self.equity_events.append(EquityEvent(
@@ -509,6 +524,178 @@ class WWASimulator:
         """Runs remainder of steps."""
         while self.step():
             pass
+
+    # ------------------------------------------------------------------
+    # Derived views (the dashboard is a thin renderer over these)
+    # ------------------------------------------------------------------
+    TRANSITION_REASONS = ("eval1_passed", "eval2_passed", "payout_completed", "failed_drawdown")
+
+    def all_accounts(self) -> list[AccountState]:
+        return self.accounts + self.p2_waiting + self.funded_waiting
+
+    def _trade_frame(self) -> pd.DataFrame:
+        """Trade events as a DataFrame, rebuilt only when new events arrive."""
+        count = len(self.trade_events)
+        if self._trade_frame_len == count and self._trade_frame_cache is not None:
+            return self._trade_frame_cache
+        if self.trade_events:
+            frame = pd.DataFrame([event.__dict__ for event in self.trade_events])
+        else:
+            frame = pd.DataFrame(columns=[f.name for f in TradeEvent.__dataclass_fields__.values()])
+        self._trade_frame_cache = frame
+        self._trade_frame_len = count
+        return frame
+
+    def get_trades(self) -> pd.DataFrame:
+        """All trade events as a cached DataFrame."""
+        return self._trade_frame()
+
+    def get_equity_by_account(self) -> pd.DataFrame:
+        """Per-account balance path over steps (steps x account_id)."""
+        frame = self._trade_frame()
+        if frame.empty:
+            return pd.DataFrame()
+        taken = frame[frame["was_trade_taken"]]
+        if taken.empty:
+            return pd.DataFrame()
+        return taken.pivot_table(index="step", columns="account_id", values="balance_after", aggfunc="last")
+
+    def get_lifecycle(self) -> pd.DataFrame:
+        """One row per state change or notable event, oldest first.
+
+        Includes synthetic 'purchased' rows so every account's life starts
+        somewhere, which is what lets the funnel conserve flow.
+        """
+        rows = [
+            {
+                "step": acct.start_step, "day": acct.start_step // max(self.config.trades_per_day, 1),
+                "account_id": acct.account_id, "status_before": "-", "status_after": "eval1",
+                "reason": "purchased", "pnl": 0.0, "locked_payout": 0.0,
+                "balance_after": acct.starting_balance, "phase": "eval1",
+            }
+            for acct in self.all_accounts()
+        ]
+        frame = self._trade_frame()
+        if not frame.empty:
+            changes = frame[frame["reason"].isin(self.TRANSITION_REASONS + ("payout_locked_reset",))]
+            cols = ["step", "day", "account_id", "status_before", "status_after",
+                    "reason", "pnl", "locked_payout", "balance_after", "phase"]
+            rows.extend(changes[cols].to_dict("records"))
+        result = pd.DataFrame(rows)
+        if result.empty:
+            return result
+        return result.sort_values(["step", "account_id"]).reset_index(drop=True)
+
+    def get_funnel(self) -> Dict[str, Any]:
+        """Cumulative account funnel with explicit failure sinks.
+
+        Every account ever purchased lands on exactly one path, so inflow must
+        equal outflow at every node. `conserved` reports whether it does --
+        if that ever goes False the funnel chart is lying and should not ship.
+        """
+        accounts = self.all_accounts()
+        frame = self._trade_frame()
+
+        passed_p1: set[int] = set()
+        passed_p2: set[int] = set()
+        if not frame.empty:
+            passed_p1 = set(frame.loc[frame["reason"] == "eval1_passed", "account_id"])
+            passed_p2 = set(frame.loc[frame["reason"] == "eval2_passed", "account_id"])
+
+        def died_in(phase: str) -> int:
+            return sum(1 for a in accounts if a.status == "failed" and a.phase == phase)
+
+        entered = len(accounts)
+        blown_p1, blown_p2, blown_funded = died_in("eval1"), died_in("eval2"), died_in("funded")
+        completed = sum(1 for a in accounts if a.status == "completed")
+        active_p1 = sum(1 for a in accounts if a.phase == "eval1" and a.status == "eval1")
+        active_p2 = sum(1 for a in accounts if a.phase == "eval2" and a.status in ("eval2", "waiting_p2"))
+        active_funded = sum(1 for a in accounts if a.phase == "funded" and a.status in ("funded", "waiting_funded"))
+
+        paid_accounts = sum(1 for a in accounts if a.total_payout > 0)
+        counts = {
+            "entered": entered,
+            "passed_p1": len(passed_p1), "passed_p2": len(passed_p2),
+            "blown_p1": blown_p1, "blown_p2": blown_p2, "blown_funded": blown_funded,
+            "completed": completed,
+            "active_p1": active_p1, "active_p2": active_p2, "active_funded": active_funded,
+            "paid_accounts": paid_accounts,
+        }
+        # Conservation: what enters a stage must leave it (or still be sitting in it).
+        checks = {
+            "p1": entered == blown_p1 + len(passed_p1) + active_p1,
+            "p2": len(passed_p1) == blown_p2 + len(passed_p2) + active_p2,
+            "funded": len(passed_p2) == blown_funded + completed + active_funded,
+        }
+        counts["conserved"] = all(checks.values())
+        counts["conservation_detail"] = checks
+        counts["pass_rate_p1"] = (len(passed_p1) / entered) if entered else 0.0
+        counts["pass_rate_p2"] = (len(passed_p2) / len(passed_p1)) if passed_p1 else 0.0
+        counts["paid_rate"] = (paid_accounts / entered) if entered else 0.0
+        return counts
+
+    def get_phase_segments(self) -> pd.DataFrame:
+        """Contiguous [start, end) intervals per account per phase, for swimlanes."""
+        frame = self._trade_frame()
+        if frame.empty:
+            return pd.DataFrame(columns=["account_id", "phase", "start", "end", "final_status"])
+        final_status = {a.account_id: a.status for a in self.all_accounts()}
+        rows = []
+        for account_id, group in frame.groupby("account_id", sort=True):
+            group = group.sort_values("step")
+            phase, start, last = None, None, None
+            # phase_at_trade, not phase: on a passing trade `phase` has already
+            # been advanced, which would file that trade under the next stage.
+            for step, row_phase in zip(group["step"], group["phase_at_trade"]):
+                if row_phase != phase:
+                    if phase is not None:
+                        rows.append({"account_id": account_id, "phase": phase,
+                                     "start": start, "end": max(last + 1, start + 1)})
+                    phase, start = row_phase, step
+                last = step
+            if phase is not None:
+                rows.append({"account_id": account_id, "phase": phase,
+                             "start": start, "end": max(last + 1, start + 1)})
+        segments = pd.DataFrame(rows)
+        if not segments.empty:
+            segments["final_status"] = segments["account_id"].map(final_status)
+        return segments
+
+    def get_account_trace(self, account_id: int) -> Dict[str, Any]:
+        """Everything about one account: trades, transitions, balance path, window."""
+        frame = self._trade_frame()
+        account = next((a for a in self.all_accounts() if a.account_id == account_id), None)
+        if frame.empty or account is None:
+            # Slice from the (correctly-columned) frame rather than returning a
+            # bare DataFrame -- callers select columns and would KeyError.
+            blank = frame.iloc[0:0]
+            return {"account": account, "trades": blank, "taken": blank, "transitions": blank,
+                    "payouts": blank, "stream_window": (0, 0)}
+        trades = frame[frame["account_id"] == account_id].sort_values("step")
+        taken = trades[trades["was_trade_taken"]]
+        transitions = trades[trades["reason"].isin(self.TRANSITION_REASONS)]
+        payouts = trades[trades["locked_payout"] > 0]
+        window = (int(trades["stream_index"].min()), int(trades["stream_index"].max())) if not trades.empty else (0, 0)
+        return {
+            "account": account, "trades": trades, "taken": taken,
+            "transitions": transitions, "payouts": payouts, "stream_window": window,
+        }
+
+    def get_correlation_matrix(self) -> pd.DataFrame:
+        """Pairwise correlation of per-step returns between accounts."""
+        frame = self._trade_frame()
+        if frame.empty:
+            return pd.DataFrame()
+        taken = frame[frame["was_trade_taken"]]
+        if taken.empty:
+            return pd.DataFrame()
+        returns = taken.assign(
+            ret=taken["pnl"] / taken["balance_before"].replace(0.0, np.nan)
+        ).pivot_table(index="step", columns="account_id", values="ret", aggfunc="mean")
+        usable = returns.loc[:, returns.notna().sum() >= 5]
+        if usable.shape[1] < 2:
+            return pd.DataFrame()
+        return usable.corr(min_periods=5)
 
     # ------------------------------------------------------------------
     # Diagnostics

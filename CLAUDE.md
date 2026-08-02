@@ -69,6 +69,18 @@ Note the shape of the result: staggering barely moves the **median** — it comp
 
 `get_diagnostics()` also reports `realized_r_per_trade`, measured from executed trades — see the profile-calibration warning below.
 
+## Visualization layer
+
+[dashboard.py](dashboard.py) is a thin renderer; charts live in [viz.py](viz.py) and all data comes from engine methods (`get_funnel`, `get_lifecycle`, `get_phase_segments`, `get_account_trace`, `get_correlation_matrix`, `get_equity_by_account`, `get_trades`). Put new derivations in the engine, not the dashboard — that split is what keeps the two config paths from drifting. See [docs/visualization_plan.md](docs/visualization_plan.md) for the design rationale.
+
+**`get_funnel()` self-checks.** Every purchased account must land on exactly one path, so inflow equals outflow at every node. It returns `conserved`; the dashboard renders a red banner if that ever goes False. Verified across 20 seeds. If you change phase transitions, re-run that check — a non-conserving funnel is a lying chart.
+
+**Two TradeEvent fields exist specifically for charting:**
+- `raw_balance_after` — the balance actually reached, *before* any pass/payout-lock reset. `balance_after` on those rows holds the post-reset value, so a curve plotted from it appears to pass below its own target. Always plot `raw_balance_after`.
+- `phase_at_trade` — the phase the trade was taken in. Plain `phase` has already been advanced on a passing trade, which files that trade under the next stage.
+
+**Colours are validated, not chosen.** `viz.py` uses an ordinal blue ramp for pipeline stages (ordered progression → ramp, never a rainbow), the fixed status palette for outcomes, and categorical slots for identity. All three were run through the palette validator against the Streamlit dark surface `#0E1117`. Re-run it before changing any hex.
+
 ## The profiles are not calibrated to their names
 
 **Every `PROFILE_PRESETS` entry is positive-EV.** Measured realized expectancy (10 cycles each, from executed trades):
