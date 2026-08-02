@@ -1,0 +1,110 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A Monte Carlo simulator for the "WWA" prop-firm account architecture. It does **not** replay market data — trade outcomes are drawn from a regime-conditioned probability model. The research question is whether the *structure* (staged evaluations → funded fleet → profit locking → fee recycling) can extract payouts even from a trader with weak or negative personal expectancy. See [docs/wwa_simulator_guide.md](docs/wwa_simulator_guide.md) for the full model rationale, parameter reference, and interpretation guidance.
+
+## Running
+
+There is no package manifest, no test suite, and no lint config. Dependencies are resolved from whatever interpreter is on PATH.
+
+**Interpreter caveat:** the sibling `../.venv` is missing `plotly` and `streamlit`. The system Python 3.12 (`C:\Users\yoonus\AppData\Local\Programs\Python\Python312\python.exe`) has all five deps (`numpy`, `pandas`, `matplotlib`, `plotly`, `streamlit`). Use plain `python`, not the venv, unless you install the missing packages there.
+
+Batch CLI (writes CSV/JSON/PNG artifacts to `--output-dir`):
+
+```bash
+python simulate_wwa_strategy.py --profile declining --cycles 12 --no-sweep --monte-carlo-runs 50
+```
+
+Start small — the sweep is `sweep_win_steps × sweep_rr_steps` (default 100) *full simulations*, and Monte Carlo defaults to 100 more. `--no-sweep` and a low `--monte-carlo-runs` make iteration tolerable.
+
+Streamlit dashboard — **must be launched from the parent `Trading/` directory**, because [dashboard.py:10](dashboard.py#L10) imports the absolute path `wwa_simulator.wwa_engine`:
+
+```bash
+cd .. && streamlit run wwa_simulator/dashboard.py
+```
+
+## Architecture: two diverged implementations of the same model
+
+This is the single most important thing to know. The model exists **twice**, and the copies have drifted apart. Neither imports the other; each defines its own `SimulationConfig`, `AccountState`, `TradeEvent`, `REGIME_PARAMS`, `_clip`, and `_sigmoid`.
+
+| | [simulate_wwa_strategy.py](simulate_wwa_strategy.py) | [wwa_engine.py](wwa_engine.py) + [dashboard.py](dashboard.py) |
+|---|---|---|
+| Shape | One-shot `simulate_run()` → `RunResult` | `WWASimulator` class with `.step()` / `.run_all()` / `.get_state()` |
+| Driver | argparse CLI + `PROFILE_PRESETS` | Streamlit sidebar widgets (presets are **not** applied; sliders supply the values) |
+| Trade outcomes | Independent per account (`_trade_outcome` with idiosyncratic shock) | **One shared trade stream, read at a per-account offset** (see below) |
+| `trade_acceptance` | Applied; skipped trades logged with `reason="skipped"` | Applied; skipped trades logged with `reason="skipped"` |
+| Pipeline | `pipeline_depth` eval accounts created up front, staggered by `trades_per_cycle // pipeline_depth`; total accounts capped by `accounts_per_rotation` | Sequential P1 → P2 → funded factory with `p2_waiting` / `funded_waiting` buffers (hardcoded depth 5); funded fleet capped by `max_concurrent_funded` |
+| Eval risk | Single `base_risk_pct` | Separate `eval_p1_risk_pct` / `eval_p2_risk_pct` |
+| Statuses | `eval1`, `eval2`, `funded`, `failed`, `completed` | Adds `waiting_p2`, `waiting_funded` (buffered accounts live outside `self.accounts`) |
+
+The two `SimulationConfig` dataclasses have **different fields** and are not interchangeable (`pipeline_depth` vs `max_concurrent_funded`, `base_risk_pct` vs the two eval risk fields).
+
+**Any change to model rules — phase transitions, risk sizing, payout locking, failure thresholds — must be made in both files or the dashboard and the CLI will report different answers for the same scenario.**
+
+## How the Revolving Door is modeled (engine only)
+
+The engine implements the WWA time-diversification thesis directly, and this is the part to understand before changing anything in it.
+
+**One trader, one trade stream.** `_build_market_stream()` generates a single continuous sequence of `MarketTick`s (regime, win, rr, shock) up front — the trader's own process, independent of any account. Accounts do not each get their own market.
+
+**Diversification comes from *where* each account reads that stream.** Every `AccountState` carries a fixed `stream_offset`, assigned at creation as `(account_id % MAX_WINDOWS) * stagger`, and at step `t` it reads `market_stream[(t + offset) % stream_length]`. Two accounts live on the same step therefore face different stretches of market. The offset is fixed for the account's whole life, so it carries its market window through P1 → P2 → funded. `stagger_trades=0` means auto: one trading week (`trades_per_day * 5`).
+
+Layered on top:
+- `rotation_on_trades` / `rotation_off_trades` — "4 ON / 1 OFF" duty cycle, applied to **funded accounts only** (evals are meant to be cleared fast, not rotated). Resting accounts log `reason="rotation_rest"`.
+- `execution_noise_std` — multiplicative jitter on realized R for winners, so co-live accounts aren't bit-identical.
+- `stagger_enabled=False` reproduces the old fully-correlated behavior for comparison.
+
+**`get_diagnostics()` is the check that this is working.** It returns the mean pairwise Pearson correlation of per-step returns across accounts, plus an equicorrelated effective-N. Verified behavior over 20 seeds:
+
+| deployment | avg correlation | median payout | 5th percentile |
+|---|---|---|---|
+| `stagger_enabled=False` (copy-trade) | **+0.964** | $467,059 | $118,266 |
+| stagger 25 | +0.007 | $461,960 | **$271,888** |
+| stagger 25 + 4 ON/1 OFF + noise | +0.002 | $378,501 | $255,235 |
+
+Note the shape of the result: staggering barely moves the **median** — it compresses the **downside tail** (p05 more than doubles). That is the actual mechanism of the Revolving Door, and any change to the engine should be re-checked against these numbers. If correlation climbs back toward 1.0, the fleet has collapsed into a single effective account and the whole thesis is void.
+
+`get_diagnostics()` also reports `realized_r_per_trade`, measured from executed trades — see the profile-calibration warning below.
+
+## The profiles are not calibrated to their names
+
+**Every `PROFILE_PRESETS` entry is positive-EV.** Measured realized expectancy (10 cycles each, from executed trades):
+
+| profile | nominal EV | realized EV |
+|---|---|---|
+| breakeven | +0.326 R | +0.318 R |
+| profitable | +0.740 R | +0.399 R |
+| declining | +0.032 R | +0.108 R |
+| rocket | +0.116 R | +0.090 R |
+| flatline | +0.147 R | +0.179 R |
+
+"breakeven" earns +0.33 R per trade — an excellent trader. "declining," which [the guide](docs/wwa_simulator_guide.md) §14 calls the losing profile, realizes **+0.11 R**. So the simulator currently has **no zero-EV or negative-EV profile**, and no run of it can support the "zero EV is sufficient" claim — a positive-EV trader making money proves nothing about structure.
+
+Two mechanical causes: the sigmoid in `_trade_outcome` pulls realized win rates above nominal (declining 0.43 → 0.466), and the CLI's `--rr-max` default of `2.0` clips `rocket`'s 2.60 mean down to 1.62, erasing its high-R:R identity and putting the HTML's 1:5 range out of reach.
+
+The dashboard now surfaces `realized_r_per_trade` in the health check and warns when it is meaningfully positive. Presets were left unchanged so existing numbers stay comparable — fix by adding genuinely calibrated profiles rather than silently editing these.
+
+## Model mechanics that are easy to get wrong
+
+- **Percent vs fraction.** Every `*_pct` config field is a whole-number percent (`2.0` = 2%) and is divided by 100 at the point of use. `max_drawdown_pct` on `AccountState` is the exception — it's a fraction, and the dashboard multiplies by 100 for display.
+- **`loss_risk_multiplier` applies to eval phases only.** Funded accounts always use flat `funded_risk_pct`. Both are then clipped to `max_risk_pct`.
+- **Balance resets on every phase transition.** Passing P1 resets balance to `starting_balance`; passing P2 resets `starting_balance` *and* balance to `funded_start_balance`. Peak/trough reset too, so drawdown is measured per-phase, not lifetime.
+- **Payout locking is the compounding mechanic.** When a funded balance exceeds `starting_balance * (1 + funded_lock_pct/100)`, the excess is added to `locked_payout_total` **and** to `bankroll` (which then funds more eval fees). Under `profit_reset_after_lock=True` (the default) the account resets and keeps trading; otherwise it moves to `completed`.
+- **`net_equity = bankroll + locked_payout_total` double-counts each payout**, since the payout was already added to `bankroll`. Both implementations do this consistently, so cross-run comparisons stay valid, but the headline number is not a real cash figure. Don't "fix" this without checking downstream metrics (`roi_pct`, the MC distributions, the equity plots).
+- **Reproducibility.** The CLI seeds off `--seed`; Monte Carlo uses `seed_offset=10_000 + run_idx` and the sweep derives offsets from the grid point. The dashboard's `init_simulator()` deliberately uses `random.randint(1, 999999)`, so interactive runs are *not* reproducible — only its "Run Multi-Sim" path uses the deterministic `mc_seed_base + i`.
+
+## Known path debt
+
+- [simulate_wwa_strategy.py:14](simulate_wwa_strategy.py#L14) sets `PROJECT_ROOT = Path(__file__).resolve().parents[3]`, which resolves to `documents/` — a leftover from when this script lived under `RSI_Pro/scripts/`. Nothing is actually imported from it.
+- **Streamlit version pin.** The installed Streamlit is 1.44.1, where `st.dataframe`/`st.plotly_chart` take `width` as an **integer pixel count**. Passing `width='stretch'` (1.49+ syntax) raises `TypeError: 'str' object cannot be interpreted as an integer`. Use `use_container_width=True` on this version.
+- To smoke-test the dashboard without a browser, use Streamlit's own harness — it executes the script and surfaces exceptions, which `curl`ing the port does not:
+  ```python
+  from streamlit.testing.v1 import AppTest
+  at = AppTest.from_file('dashboard.py', default_timeout=300); at.run()
+  [b for b in at.button if 'Run Complete' in b.label][0].click().run()
+  print(at.exception)
+  ```
+- The guide's code links (`scripts/simulate_wwa_strategy.py`) and CLI examples point at the old location. Its parameter reference also describes only the CLI script — it predates `wwa_engine.py`, so sections 4, 5, and 9 do not describe the dashboard's buffered pipeline.

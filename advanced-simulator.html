@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Advanced Prop Simulator — Parametric Edge</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#15211D;--ink-soft:#3B4A44;--paper:#EAEEEA;--panel:#F7F9F7;--line:#D2D8D3;
+--line-strong:#B7C0BA;--danger:#B23A2E;--safe:#157763;--safe2:#2E8067;--amber:#A9812A;--gold:#B8912F;--violet:#6C4BD6;--blue:#2E6FB0;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:15px}
+.mono{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
+.wrap{max-width:1240px;margin:0 auto;padding:20px 16px 40px}
+h1{font-family:"Archivo",sans-serif;font-weight:800;font-size:clamp(21px,3vw,30px);letter-spacing:-.02em;margin:0}
+.eyebrow{font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.24em;text-transform:uppercase;color:var(--safe);font-weight:600;margin:0 0 7px}
+.sub{color:var(--ink-soft);font-size:14px;margin:4px 0 16px}
+.layout{display:grid;grid-template-columns:290px 1fr;gap:18px}
+@media(max-width:900px){.layout{grid-template-columns:1fr}}
+
+/* settings panel */
+.panel{background:var(--panel);border:1px solid var(--line-strong);border-radius:8px;padding:14px;align-self:start}
+.grp{margin-bottom:16px}.grp:last-child{margin-bottom:0}
+.grp h3{font-family:"IBM Plex Mono",monospace;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--gold);margin:0 0 9px;border-bottom:1px solid var(--line);padding-bottom:5px}
+.field{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12.5px;color:var(--ink-soft)}
+.field label{flex:1}
+.field input,.field select{font-family:"IBM Plex Mono",monospace;font-size:12px;border:1px solid var(--line-strong);border-radius:5px;padding:5px 7px;background:#fff;width:88px;text-align:right}
+.field input[type=range]{width:100px}
+.seg{display:flex;border:1px solid var(--line-strong);border-radius:6px;overflow:hidden;margin-bottom:9px}
+.seg button{flex:1;border:0;background:#fff;padding:7px 4px;font-family:"IBM Plex Mono",monospace;font-size:11.5px;color:var(--ink-soft);cursor:pointer;border-right:1px solid var(--line)}
+.seg button:last-child{border-right:0}
+.seg button.on{background:var(--ink);color:#fff}
+.exp{background:var(--ink);color:#EAF0EC;border-radius:6px;padding:9px 11px;font-family:"IBM Plex Mono",monospace;font-size:12px;text-align:center;margin-top:4px}
+.exp b{font-size:16px;color:#7FD3BE}.exp b.neg{color:#E79A8E}
+
+/* main */
+.tabs{display:flex;gap:8px;margin-bottom:14px}
+.tabs button{font-family:"IBM Plex Mono",monospace;font-weight:600;font-size:13px;border:1px solid var(--line-strong);background:#fff;color:var(--ink-soft);padding:9px 16px;border-radius:7px;cursor:pointer}
+.tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+
+.dash{display:grid;grid-template-columns:repeat(6,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-bottom:12px}
+.dash .c{background:var(--panel);padding:10px 11px}
+.dash .l{font-family:"IBM Plex Mono",monospace;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-soft);margin-bottom:2px}
+.dash .v{font-family:"Archivo",sans-serif;font-weight:800;font-size:18px;letter-spacing:-.02em}
+.v.green{color:var(--safe)}.v.red{color:var(--danger)}
+@media(max-width:640px){.dash{grid-template-columns:repeat(3,1fr)}}
+
+.ratio{display:flex;align-items:center;gap:9px;margin-bottom:14px;font-family:"IBM Plex Mono",monospace;font-size:11.5px;color:var(--ink-soft)}
+.ratio .track{flex:1;height:8px;border-radius:5px;background:#E0E4E0;overflow:hidden;position:relative}
+.ratio .fill{height:100%;background:var(--danger);transition:width .3s,background .3s}
+.ratio .mark{position:absolute;top:-3px;left:50%;width:2px;height:14px;background:var(--ink)}
+.ticker{background:var(--ink);color:#CFE0D9;border-radius:6px;padding:7px 11px;font-family:"IBM Plex Mono",monospace;font-size:11px;height:32px;overflow:hidden;margin-bottom:14px;display:flex;align-items:center}
+
+.pipe{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:14px}
+.col{background:var(--panel);border:1px solid var(--line-strong);border-radius:7px;min-height:180px;display:flex;flex-direction:column}
+.col .ch{padding:8px 10px;border-bottom:1px solid var(--line)}
+.col .ch .t{font-family:"Archivo",sans-serif;font-weight:700;font-size:12px}
+.col .ch .s{font-family:"IBM Plex Mono",monospace;font-size:9px;color:var(--ink-soft)}
+.col .ch .cnt{float:right;font-family:"IBM Plex Mono",monospace;font-weight:600;font-size:14px}
+.col .body{padding:6px;display:flex;flex-direction:column;gap:6px;overflow-y:auto;max-height:320px}
+.acct{background:#fff;border:1px solid var(--line);border-radius:5px;padding:7px 8px;font-size:11px;position:relative}
+.acct.flash{animation:fl .6s ease}@keyframes fl{0%{box-shadow:0 0 0 3px var(--gold)}100%{box-shadow:0 0 0 0 transparent}}
+.stripe{height:3px;border-radius:3px 3px 0 0;margin:-7px -8px 5px}
+.sp0{background:var(--ink-soft)}.sp1{background:var(--violet)}.sp2{background:var(--amber)}.sp3{background:var(--safe2)}.sp4{background:var(--safe)}
+.acct .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px}
+.acct .fm{font-family:"IBM Plex Mono",monospace;font-weight:600;font-size:10px;display:flex;align-items:center;gap:4px}
+.acct .eq{font-family:"IBM Plex Mono",monospace;font-weight:600;font-size:11px}
+.acct .pnl{font-family:"IBM Plex Mono",monospace;font-size:10px}
+.acct .pbar{height:5px;border-radius:3px;background:#E8ECE8;overflow:hidden;margin-top:4px}
+.acct .pbar i{display:block;height:100%;transition:width .25s,background .25s}
+.acct .pay{position:absolute;top:5px;right:7px;font-family:"IBM Plex Mono",monospace;font-size:8.5px;background:#CFE3DC;color:var(--safe);padding:1px 5px;border-radius:8px}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.empty{color:var(--line-strong);font-family:"IBM Plex Mono",monospace;font-size:10px;text-align:center;padding:16px 0}
+
+.controls{display:flex;gap:9px;flex-wrap:wrap;align-items:center;background:var(--panel);border:1px solid var(--line-strong);border-radius:8px;padding:11px}
+button.act{font-family:"IBM Plex Mono",monospace;font-weight:600;font-size:13px;border:1px solid var(--ink);background:var(--ink);color:#fff;padding:9px 16px;border-radius:6px;cursor:pointer}
+button.act.ghost{background:#fff;color:var(--ink)}
+button.act:active{transform:translateY(1px)}
+
+/* batch */
+.batchbox{background:var(--panel);border:1px solid var(--line-strong);border-radius:8px;padding:16px}
+.bstats{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden;margin:14px 0}
+.bstats .c{background:var(--panel);padding:12px 13px}
+.bstats .l{font-family:"IBM Plex Mono",monospace;font-size:9.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink-soft);margin-bottom:3px}
+.bstats .v{font-family:"Archivo",sans-serif;font-weight:800;font-size:19px}
+canvas{width:100%;display:block;border-radius:4px}
+.cmp{width:100%;border-collapse:collapse;margin-top:14px;font-size:13px;background:var(--panel)}
+.cmp th,.cmp td{padding:9px 12px;text-align:right;border-bottom:1px solid var(--line)}
+.cmp th:first-child,.cmp td:first-child{text-align:left}
+.cmp thead th{font-family:"IBM Plex Mono",monospace;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-soft);border-bottom:1.5px solid var(--ink)}
+.cmp td{font-family:"IBM Plex Mono",monospace}
+.hide{display:none}
+.note{font-size:12px;color:var(--ink-soft);margin-top:10px}
+</style></head><body><div class="wrap">
+<p class="eyebrow">Advanced · Parametric Market + Pipeline Engine</p>
+<h1>Prop System Simulator</h1>
+<p class="sub">Define your edge — win rate, reward:risk, and per-trade risk — then watch the pipeline run live, or batch-test the odds across hundreds of runs. Toggle Parallel vs Sequential execution to see the architecture decision play out.</p>
+
+<div class="layout">
+  <!-- SETTINGS -->
+  <div class="panel">
+    <div class="grp"><h3>Your Edge</h3>
+      <div class="seg" id="edgeMode"><button data-v="empirical" class="on">My 41 trades</button><button data-v="parametric">Parametric</button></div>
+      <div id="paramFields" class="hide">
+        <div class="field"><label>Win rate</label><input type="number" id="WR" value="30" min="1" max="90" step="1"><span style="margin-left:3px">%</span></div>
+        <div class="field"><label>Reward : Risk</label><input type="number" id="RR" value="4.5" min="0.5" max="12" step="0.1"></div>
+        <div class="field"><label>Breakeven rate</label><input type="number" id="BE" value="10" min="0" max="40" step="1"><span style="margin-left:3px">%</span></div>
+      </div>
+      <div class="exp" id="expOut">expectancy +0.56R / trade</div>
+    </div>
+    <div class="grp"><h3>Risk</h3>
+      <div class="field"><label>Eval risk</label><select id="evalRisk"><option value="0.0075">0.75%</option><option value="0.01" selected>1.0%</option><option value="0.015">1.5%</option><option value="0.045">4.5%</option></select></div>
+      <div class="seg" id="fundedMode"><button data-v="buffer" class="on">Buffer-scaled</button><button data-v="flat">Flat %</button></div>
+      <div class="field" id="fRow"><label>Funded f</label><select id="fF"><option value="0.07">0.07</option><option value="0.10" selected>0.10</option></select></div>
+      <div class="field hide" id="flatRow"><label>Flat risk</label><select id="flatR"><option value="0.005">0.5%</option><option value="0.01" selected>1.0%</option></select></div>
+    </div>
+    <div class="grp"><h3>Structure</h3>
+      <div class="field"><label>Firms</label><input type="number" id="firms" value="4" min="1" max="6"></div>
+      <div class="field"><label>Max funded / firm</label><input type="number" id="perFirm" value="5" min="1" max="10"></div>
+      <div class="field"><label>Buy every (wk)</label><input type="number" id="cadence" value="2" min="1" max="6"></div>
+      <div class="field"><label>Payout every (trades)</label><input type="number" id="payoutEvery" value="8" min="4" max="20"></div>
+      <div class="field"><label>Surrender at</label><input type="number" id="surrPct" value="6" min="3" max="10" step="0.5"><span style="margin-left:3px">%</span></div>
+      <div class="field"><label>Profit split</label><input type="number" id="split" value="80" min="50" max="95"><span style="margin-left:3px">%</span></div>
+      <div class="field"><label>Eval cost</label><input type="number" id="evalCost" value="500" min="100" max="1000" step="50"></div>
+      <div class="field"><label>Seed cash</label><input type="number" id="seed" value="3000" min="500" max="20000" step="500"></div>
+    </div>
+    <div class="grp"><h3>Execution</h3>
+      <div class="seg" id="execMode"><button data-v="parallel" class="on">Parallel</button><button data-v="sequential">Sequential</button></div>
+      <div class="note" id="execNote">Parallel: copy-trade every active account each trade.</div>
+    </div>
+  </div>
+
+  <!-- MAIN -->
+  <div>
+    <div class="tabs"><button id="tabLive" class="on">▶ Live Pipeline</button><button id="tabBatch">▦ Batch — the odds</button></div>
+
+    <!-- LIVE -->
+    <div id="liveView">
+      <div class="dash">
+        <div class="c"><div class="l">Week</div><div class="v" id="dWeek">0</div></div>
+        <div class="c"><div class="l">Banked</div><div class="v green" id="dBank">$0</div></div>
+        <div class="c"><div class="l">Eval spend</div><div class="v red" id="dEval">$0</div></div>
+        <div class="c"><div class="l">Payouts</div><div class="v green" id="dPay">$0</div></div>
+        <div class="c"><div class="l">Net</div><div class="v" id="dNet">$0</div></div>
+        <div class="c"><div class="l">Funded live</div><div class="v" id="dFund">0</div></div>
+      </div>
+      <div class="ratio"><span>Self-sustaining</span><div class="track"><div class="fill" id="ratioFill"></div><div class="mark"></div></div><span class="mono" id="ratioVal" style="min-width:38px;text-align:right;font-weight:600">0.00×</span></div>
+      <div class="ticker"><span id="tick">Press Play.</span></div>
+      <div class="pipe" id="pipe"></div>
+      <div class="controls">
+        <button class="act" id="play">▶ Play</button>
+        <button class="act ghost" id="step">Step</button>
+        <button class="act ghost" id="reset">Reset</button>
+        <select id="speed" style="font-family:'IBM Plex Mono',monospace;padding:8px;border-radius:6px;border:1px solid var(--line-strong)"><option value="600">Slow</option><option value="320" selected>Normal</option><option value="130">Fast</option><option value="45">Turbo</option></select>
+        <span class="mono" style="margin-left:auto;font-size:12px;color:var(--ink-soft)">Busted/Surrendered: <b id="dLoss">0/0</b></span>
+      </div>
+    </div>
+
+    <!-- BATCH -->
+    <div id="batchView" class="hide">
+      <div class="batchbox">
+        <div class="controls" style="border:0;padding:0;background:none;margin-bottom:8px">
+          <span class="mono" style="font-size:12px;color:var(--ink-soft)">Runs</span>
+          <select id="runs" style="font-family:'IBM Plex Mono',monospace;padding:7px;border-radius:6px;border:1px solid var(--line-strong)"><option>300</option><option selected>600</option><option>1200</option></select>
+          <span class="mono" style="font-size:12px;color:var(--ink-soft)">Horizon (trades)</span>
+          <input type="number" id="horizon" value="250" min="50" max="600" step="25" style="font-family:'IBM Plex Mono',monospace;padding:7px;width:80px;border-radius:6px;border:1px solid var(--line-strong)">
+          <button class="act" id="runBatch">Run current settings</button>
+          <button class="act ghost" id="runCompare">Compare Parallel vs Sequential</button>
+        </div>
+        <div id="batchResult" class="note">Set your edge and structure on the left, then run a batch to see the distribution of outcomes.</div>
+        <div class="bstats hide" id="bstats"></div>
+        <canvas id="hist" width="1100" height="200" class="hide"></canvas>
+        <div id="cmpWrap"></div>
+        <div class="note" id="batchNote"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+var R=[-0.008,-0.92,0.02,3.99,-1.03,0.02,4.05,-1.13,-1.08,-1.06,-1.05,0.01,-1.02,-0.99,-0.98,-0.95,-1.10,4.06,-1.00,4.28,-1.00,5.89,-0.56,-0.52,-1.15,0.03,-1.00,-0.91,-1.02,-1.06,4.16,-1.09,4.42,-0.004,-0.87,-0.97,9.13,-0.95,-0.97,4.96,2.24];
+var FIRMS=[{id:0,short:"FTMO",c:"#157763"},{id:1,short:"FN",c:"#6C4BD6"},{id:2,short:"5%",c:"#A9812A"},{id:3,short:"FP",c:"#2E6FB0"},{id:4,short:"F5",c:"#B23A2E"},{id:5,short:"F6",c:"#3B4A44"}];
+var INIT=100000;
+function $(id){return document.getElementById(id);}
+function money(n){return "$"+Math.round(n).toLocaleString();}
+
+/* ---- read config from UI ---- */
+function cfg(){
+  var edgeMode=document.querySelector('#edgeMode .on').dataset.v;
+  var fundedMode=document.querySelector('#fundedMode .on').dataset.v;
+  var execMode=document.querySelector('#execMode .on').dataset.v;
+  return {
+    edgeMode:edgeMode, WR:+$("WR").value/100, RR:+$("RR").value, BE:+$("BE").value/100,
+    evalRisk:+$("evalRisk").value, fundedMode:fundedMode, fF:+$("fF").value, flatR:+$("flatR").value,
+    firms:+$("firms").value, perFirm:+$("perFirm").value, cadence:+$("cadence").value,
+    payoutEvery:+$("payoutEvery").value, surrPct:+$("surrPct").value/100, split:+$("split").value/100,
+    evalCost:+$("evalCost").value, seed:+$("seed").value, execMode:execMode,
+    FLOOR:INIT*0.9, P1:INIT*1.10, P2:INIT*1.05, cap:INIT*0.01, maxEvals:6, maxTotal:20
+  };
+}
+function expVal(c){ return c.edgeMode==="empirical" ? 0.558 : (c.WR*c.RR - Math.max(0,1-c.WR-c.BE)*1); }
+function drawTrade(c){
+  if(c.edgeMode==="empirical") return R[(Math.random()*R.length)|0];
+  var u=Math.random(); return u<c.WR? c.RR : (u<c.WR+c.BE? 0 : -1);
+}
+
+/* ---- core engine ---- */
+function newState(c){
+  var A=[]; for(var i=0;i<4;i++){} // buys happen in loop
+  return {A:[],banked:c.seed,espend:0,pay:0,fundedEver:0,busted:0,surr:0,clock:0,rr:0,seq:0,events:[]};
+}
+function firmCnt(S,f){var n=0;for(var i=0;i<S.A.length;i++)if(S.A[i].f===f)n++;return n;}
+function buy(S,c){
+  if(S.A.length>=c.maxTotal||S.banked<c.evalCost) return;
+  for(var i=0;i<c.firms;i++){var f=(S.rr+i)%c.firms;if(firmCnt(S,f)<c.perFirm){S.rr=(S.rr+i+1)%c.firms;S.banked-=c.evalCost;S.espend+=c.evalCost;S.A.push({id:++idc,f:f,stage:"pipe",eq:INIT,cyc:0,pay:0});return;}}
+}
+var idc=0;
+function promote(S,c){
+  var ev=0;for(var i=0;i<S.A.length;i++)if(S.A[i].stage==="p1"||S.A[i].stage==="p2")ev++;
+  while(ev<c.maxEvals){var p=null;for(var j=0;j<S.A.length;j++)if(S.A[j].stage==="pipe"){p=S.A[j];break;}if(!p)break;p.stage="p1";p.eq=INIT;p.cyc=0;p.flash=1;ev++;}
+}
+function stepAcct(S,c,a){
+  var risk;
+  if(a.stage==="p1"||a.stage==="p2") risk=c.evalRisk*INIT;
+  else if(c.fundedMode==="buffer") risk=Math.min(c.cap,Math.max(0,c.fF*(a.eq-c.FLOOR)));
+  else risk=c.flatR*INIT;
+  a.eq+=drawTrade(c)*risk; a.cyc++;
+  var SURR=INIT*(1-c.surrPct);
+  if(a.stage==="p1"){ if(a.eq>=c.P1){a.stage="p2";a.eq=INIT;a.cyc=0;a.flash=1;S.events.push("passed P1");} else if(a.eq<=c.FLOOR){kill(S,a);S.busted++;} }
+  else if(a.stage==="p2"){ if(a.eq>=c.P2){a.stage="warm";a.eq=INIT;a.cyc=0;a.flash=1;S.fundedEver++;S.events.push("FUNDED");} else if(a.eq<=c.FLOOR){kill(S,a);S.busted++;} }
+  else{
+    if(a.eq<=SURR){kill(S,a);S.surr++;return;}
+    if(a.cyc>=c.payoutEvery){ if(a.eq>INIT){var net=(a.eq-INIT)*c.split;S.banked+=net;S.pay+=net;a.pay++;if(a.stage==="warm"){a.stage="comp";a.flash=1;}S.events.push("payout +"+Math.round(net));} a.eq=INIT;a.cyc=0; }
+  }
+}
+function kill(S,a){var i=S.A.indexOf(a);if(i>=0)S.A.splice(i,1);}
+function tick(S,c){
+  S.clock++; S.events=[];
+  if(S.clock%c.cadence===0) buy(S,c);
+  promote(S,c);
+  var active=S.A.filter(function(a){return a.stage!=="pipe";});
+  if(c.execMode==="parallel"){ active.slice().forEach(function(a){stepAcct(S,c,a);}); }
+  else { if(active.length){var a=active[S.seq%active.length];S.seq++;stepAcct(S,c,a);} }
+}
+
+/* ---- headless run for batch ---- */
+function runHeadless(c,horizon){
+  idc=0; var S=newState(c);
+  for(var i=0;i<4;i++) buy(S,c);
+  for(var t=0;t<horizon;t++) tick(S,c);
+  var live=S.A.filter(function(a){return a.stage==="warm"||a.stage==="comp";}).length;
+  return {net:S.pay-S.espend,pay:S.pay,espend:S.espend,live:live,fundedEver:S.fundedEver,lost:S.busted+S.surr,ss:S.pay>=S.espend?1:0};
+}
+
+/* ---- LIVE ---- */
+var LS=null,LC=null,timer=null,playing=false;
+var COLS=[{k:"pipe",t:"Pipeline",s:"Stage 0",sp:"sp0"},{k:"p1",t:"Phase 1",s:"+10%",sp:"sp1"},{k:"p2",t:"Phase 2",s:"+5%",sp:"sp2"},{k:"warm",t:"Funded·Warm",s:"f=0.07",sp:"sp3"},{k:"comp",t:"Funded·Comp",s:"f=0.10",sp:"sp4"}];
+function liveReset(){ LC=cfg(); idc=0; LS=newState(LC); for(var i=0;i<4;i++) buy(LS,LC); renderLive(); }
+function liveTick(){ tick(LS,LC); renderLive(); }
+function renderLive(){
+  var c=LC,S=LS;
+  $("dWeek").textContent=S.clock; $("dBank").textContent=money(S.banked);
+  $("dEval").textContent=money(S.espend); $("dPay").textContent=money(S.pay);
+  var net=S.pay-S.espend; var ne=$("dNet"); ne.textContent=(net>=0?"+":"−")+"$"+Math.abs(Math.round(net)).toLocaleString(); ne.className="v "+(net>=0?"green":"red");
+  $("dFund").textContent=S.A.filter(function(a){return a.stage==="warm"||a.stage==="comp";}).length;
+  $("dLoss").textContent=S.busted+"/"+S.surr;
+  var ratio=S.espend>0?S.pay/S.espend:0; $("ratioVal").textContent=ratio.toFixed(2)+"×";
+  var rf=$("ratioFill"); rf.style.width=Math.min(100,ratio*50)+"%"; rf.style.background=ratio>=1?"var(--safe)":ratio>=0.6?"var(--amber)":"var(--danger)";
+  $("tick").textContent=S.events.length?S.events.join("   ·   "):"trading…";
+  var ph="";
+  COLS.forEach(function(col){
+    var list=S.A.filter(function(a){return a.stage===col.k;});
+    ph+='<div class="col"><div class="ch"><span class="cnt">'+list.length+'</span><div class="t">'+col.t+'</div><div class="s">'+col.s+'</div></div><div class="body">';
+    if(!list.length)ph+='<div class="empty">—</div>';
+    list.forEach(function(a){
+      var fm=FIRMS[a.f], pnl=a.eq-INIT, pct=pnl/INIT*100, w,bc;
+      if(col.k==="pipe"){w=0;bc="var(--ink-soft)";}
+      else if(col.k==="p1"||col.k==="p2"){var tg=col.k==="p1"?c.P1:c.P2;w=Math.max(0,Math.min(100,(a.eq-c.FLOOR)/(tg-c.FLOOR)*100));bc=pnl>=0?"var(--safe)":"var(--amber)";}
+      else{var SR=INIT*(1-c.surrPct);w=Math.max(0,Math.min(100,(a.eq-c.FLOOR)/(INIT-c.FLOOR)*100));bc=a.eq<=SR?"var(--danger)":a.eq<INIT?"var(--amber)":"var(--safe)";}
+      ph+='<div class="acct'+(a.flash?' flash':'')+'"><div class="stripe '+col.sp+'"></div>';
+      if(a.pay>0&&(col.k==="warm"||col.k==="comp"))ph+='<div class="pay">'+a.pay+'</div>';
+      ph+='<div class="top"><span class="fm"><span class="dot" style="background:'+fm.c+'"></span>'+fm.short+'</span>'+(col.k==="pipe"?'<span class="pnl" style="color:var(--ink-soft)">queued</span>':'<span class="eq">'+money(a.eq)+'</span>')+'</div>';
+      if(col.k!=="pipe")ph+='<div class="pnl" style="color:'+(pnl>=0?"var(--safe)":"var(--danger)")+'">'+(pnl>=0?"+":"−")+"$"+Math.abs(Math.round(pnl)).toLocaleString()+' ('+(pct>=0?"+":"")+pct.toFixed(1)+'%)</div><div class="pbar"><i style="width:'+w+'%;background:'+bc+'"></i></div>';
+      ph+='</div>'; a.flash=0;
+    });
+    ph+='</div></div>';
+  });
+  $("pipe").innerHTML=ph;
+}
+
+/* ---- BATCH ---- */
+function pct(a,p){var s=a.slice().sort(function(x,y){return x-y;});return s[Math.floor(p/100*(s.length-1))];}
+function batchRun(c,horizon,runs){
+  var nets=[],ss=0,funded=[],lost=[];
+  for(var i=0;i<runs;i++){var r=runHeadless(c,horizon);nets.push(r.net);ss+=r.ss;funded.push(r.fundedEver);lost.push(r.lost);}
+  return {nets:nets,ss:ss/runs,medFunded:pct(funded,50),medLost:pct(lost,50),med:pct(nets,50),p10:pct(nets,10),p90:pct(nets,90)};
+}
+function drawHist(nets){
+  var cv=$("hist");cv.classList.remove("hide");var x=cv.getContext("2d");var W=cv.width,H=cv.height;x.clearRect(0,0,W,H);
+  var mn=Math.min.apply(null,nets),mx=Math.max.apply(null,nets);if(mn===mx)mx=mn+1;
+  var B=40,bins=new Array(B).fill(0);
+  nets.forEach(function(n){var i=Math.min(B-1,Math.floor((n-mn)/(mx-mn)*B));bins[i]++;});
+  var peak=Math.max.apply(null,bins);
+  var zx=(0-mn)/(mx-mn)*W;
+  x.strokeStyle="#B7C0BA";x.lineWidth=1;x.beginPath();x.moveTo(zx,0);x.lineTo(zx,H);x.stroke();
+  x.fillStyle="#3B4A44";x.font="11px 'IBM Plex Mono'";x.fillText("$0",zx+3,12);
+  for(var i=0;i<B;i++){var bx=i/B*W,bw=W/B-1,bh=bins[i]/peak*(H-24);var mid=mn+(i+0.5)/B*(mx-mn);
+    x.fillStyle=mid>=0?"rgba(21,119,99,.75)":"rgba(178,58,46,.7)";x.fillRect(bx,H-bh,bw,bh);}
+}
+function batchGo(){
+  var c=cfg(),horizon=+$("horizon").value,runs=+$("runs").value;
+  $("batchResult").textContent="Running "+runs+" simulations…";
+  setTimeout(function(){
+    var r=batchRun(c,horizon,runs);
+    $("cmpWrap").innerHTML="";
+    var bs=$("bstats");bs.classList.remove("hide");
+    bs.innerHTML=
+      '<div class="c"><div class="l">Median net</div><div class="v" style="color:'+(r.med>=0?"var(--safe)":"var(--danger)")+'">'+(r.med>=0?"+":"−")+"$"+Math.abs(Math.round(r.med)).toLocaleString()+'</div></div>'+
+      '<div class="c"><div class="l">Bad case · 10th pct</div><div class="v">'+(r.p10>=0?"+":"−")+"$"+Math.abs(Math.round(r.p10)).toLocaleString()+'</div></div>'+
+      '<div class="c"><div class="l">Self-sustained</div><div class="v" style="color:var(--safe)">'+Math.round(r.ss*100)+'%</div></div>'+
+      '<div class="c"><div class="l">Median funded</div><div class="v">'+r.medFunded+'</div></div>';
+    drawHist(r.nets);
+    $("batchResult").innerHTML='<b>'+runs+' runs · '+horizon+' trades · '+c.execMode+' · expectancy '+expVal(c).toFixed(2)+'R.</b> Distribution of net profit below (green = profit, red = loss).';
+    $("batchNote").textContent="Each run is a fresh random path from your edge. Median lost accounts/run: "+r.medLost+".";
+  },30);
+}
+function compareGo(){
+  var horizon=+$("horizon").value,runs=+$("runs").value;
+  $("batchResult").textContent="Running "+(runs*2)+" simulations (both modes)…";
+  setTimeout(function(){
+    var cP=cfg();cP.execMode="parallel";var cS=cfg();cS.execMode="sequential";
+    var P=batchRun(cP,horizon,runs),Sq=batchRun(cS,horizon,runs);
+    $("bstats").classList.add("hide");$("hist").classList.add("hide");
+    $("batchResult").innerHTML='<b>Parallel vs Sequential · '+runs+' runs each · '+horizon+' trades · expectancy '+expVal(cP).toFixed(2)+'R.</b>';
+    var t='<table class="cmp"><thead><tr><th>Metric</th><th>Parallel</th><th>Sequential</th></tr></thead><tbody>';
+    function row(l,pv,sv){return '<tr><td>'+l+'</td><td>'+pv+'</td><td>'+sv+'</td></tr>';}
+    function m(v){return (v>=0?"+":"−")+"$"+Math.abs(Math.round(v)).toLocaleString();}
+    t+=row("Median net",m(P.med),m(Sq.med));
+    t+=row("10th percentile",m(P.p10),m(Sq.p10));
+    t+=row("90th percentile",m(P.p90),m(Sq.p90));
+    t+=row("Self-sustained",Math.round(P.ss*100)+"%",Math.round(Sq.ss*100)+"%");
+    t+=row("Median funded reached",P.medFunded,Sq.medFunded);
+    t+=row("Median accounts lost",P.medLost,Sq.medLost);
+    t+='</tbody></table>';
+    $("cmpWrap").innerHTML=t;
+    $("batchNote").textContent="Same edge, same number of trades. Parallel multiplies each trade across all active accounts; sequential works one at a time.";
+  },30);
+}
+
+/* ---- wire up ---- */
+function seg(id,cb){$(id).addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;this.querySelectorAll("button").forEach(function(x){x.classList.remove("on");});b.classList.add("on");cb&&cb(b.dataset.v);});}
+seg("edgeMode",function(v){$("paramFields").classList.toggle("hide",v!=="parametric");updExp();});
+seg("fundedMode",function(v){$("fRow").classList.toggle("hide",v!=="buffer");$("flatRow").classList.toggle("hide",v!=="flat");});
+seg("execMode",function(v){$("execNote").textContent=v==="parallel"?"Parallel: copy-trade every active account each trade.":"Sequential: one account traded at a time, round-robin.";});
+["WR","RR","BE"].forEach(function(id){$(id).addEventListener("input",updExp);});
+function updExp(){var c=cfg();var e=expVal(c);var el=$("expOut");el.innerHTML='expectancy <b class="'+(e<0?"neg":"")+'">'+(e>=0?"+":"")+e.toFixed(2)+'R</b> / trade';}
+$("tabLive").onclick=function(){this.classList.add("on");$("tabBatch").classList.remove("on");$("liveView").classList.remove("hide");$("batchView").classList.add("hide");};
+$("tabBatch").onclick=function(){this.classList.add("on");$("tabLive").classList.remove("on");$("batchView").classList.remove("hide");$("liveView").classList.add("hide");playing=false;if(timer)clearInterval(timer);$("play").textContent="▶ Play";};
+function setTimer(){if(timer)clearInterval(timer);if(playing)timer=setInterval(liveTick,+$("speed").value);}
+$("play").onclick=function(){playing=!playing;this.textContent=playing?"❚❚ Pause":"▶ Play";setTimer();};
+$("step").onclick=liveTick;
+$("reset").onclick=function(){playing=false;$("play").textContent="▶ Play";if(timer)clearInterval(timer);liveReset();};
+$("speed").onchange=setTimer;
+$("runBatch").onclick=batchGo;
+$("runCompare").onclick=compareGo;
+updExp(); liveReset();
+</script>
+</div></body></html>
