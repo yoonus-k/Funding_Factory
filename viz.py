@@ -153,44 +153,83 @@ def funnel_table(funnel: dict) -> pd.DataFrame:
 
 
 # =========================================================================
-# L2 - Fleet timeline
+# L2b - Fleet Flow: the big picture
 # =========================================================================
-def fleet_timeline(segments: pd.DataFrame, trades: pd.DataFrame, max_accounts: int = 40) -> go.Figure:
-    """Swimlane per account, segmented by the phase it was actually in, with
-    payout and failure markers. Replaces the px.timeline datetime hack."""
+def fleet_flow(blocks: pd.DataFrame, trades: pd.DataFrame,
+               max_accounts: int = 30, band_size: int = 6,
+               show_trades: bool = True) -> go.Figure:
+    """One row per account. Discrete blocks for each stretch of ACTIVE trading,
+    with real gaps where the account sat in a buffer or rested, and every
+    individual trade drawn inside its block.
+
+    Accounts are ordered by when they started, so the staggered deployment
+    reads as a staircase, and split into bands for scanning.
+    """
     fig = go.Figure()
-    if segments.empty:
-        return style(fig, "Fleet Timeline", "No accounts yet")
+    if blocks.empty:
+        return style(fig, "Fleet Flow", "No trading activity yet")
 
-    keep = sorted(segments["account_id"].unique())[-max_accounts:]
-    seg = segments[segments["account_id"].isin(keep)]
-    order = sorted(keep)
-    labels = {a: f"A{a}" for a in order}
+    first_step = blocks.groupby("account_id")["start"].min().sort_values()
+    keep = list(first_step.index[-max_accounts:])
+    order = list(first_step.loc[keep].sort_values().index)
+    # Plotly stacks the first category at the bottom; reverse so the earliest
+    # account sits at the top and the cascade runs downward like the sketch.
+    label = {a: f"A{a}" for a in order}
+    category_order = [label[a] for a in reversed(order)]
+    row_of = {a: i for i, a in enumerate(order)}
 
+    seg = blocks[blocks["account_id"].isin(keep)]
+
+    # --- Stage blocks ----------------------------------------------------
     for phase in ["eval1", "eval2", "funded"]:
         part = seg[seg["phase"] == phase]
         if part.empty:
             continue
         fig.add_trace(go.Bar(
-            y=[labels[a] for a in part["account_id"]],
-            x=part["end"] - part["start"],
-            base=part["start"],
+            y=[label[a] for a in part["account_id"]],
+            x=part["end"] - part["start"] + 1,
+            base=part["start"] - 0.5,
             orientation="h",
             name=PHASE_LABEL[phase],
             marker=dict(color=STAGE[phase], line=dict(color=SURFACE, width=2)),
-            customdata=part[["account_id", "start", "end"]].to_numpy(),
+            customdata=part[["account_id", "trades", "wins", "losses", "payout"]].to_numpy(),
             hovertemplate=("<b>A%{customdata[0]}</b> · " + PHASE_LABEL[phase] +
-                           "<br>steps %{customdata[1]}–%{customdata[2]}<extra></extra>"),
+                           "<br>%{customdata[1]} trades (%{customdata[2]}W / %{customdata[3]}L)"
+                           "<br>$%{customdata[4]:,.0f} locked here<extra></extra>"),
         ))
 
+    # --- Individual trades inside the blocks -----------------------------
+    if show_trades and not trades.empty:
+        marks = trades[trades["account_id"].isin(keep) & trades["was_trade_taken"]]
+        for is_win, colour, name, opacity in [
+            (True, STATUS["good"], "Winning trade", 0.95),
+            (False, STATUS["critical"], "Losing trade", 0.85),
+        ]:
+            part = marks[marks["win"] == is_win]
+            if part.empty:
+                continue
+            fig.add_trace(go.Scatter(
+                x=part["step"], y=[label[a] for a in part["account_id"]],
+                mode="markers", name=name,
+                marker=dict(symbol="square", size=4, color=colour, opacity=opacity,
+                            line=dict(width=0)),
+                customdata=part[["account_id", "rr", "pnl", "balance_after", "regime"]].to_numpy(),
+                hovertemplate=("<b>A%{customdata[0]}</b> · step %{x}<br>"
+                               + ("WIN" if is_win else "LOSS") +
+                               " · %{customdata[1]:.2f}R<br>P&L $%{customdata[2]:,.0f}"
+                               "<br>balance $%{customdata[3]:,.0f}"
+                               "<br>regime: %{customdata[4]}<extra></extra>"),
+            ))
+
+    # --- Milestones ------------------------------------------------------
     if not trades.empty:
         marks = trades[trades["account_id"].isin(keep)]
         payouts = marks[marks["locked_payout"] > 0]
         if not payouts.empty:
             fig.add_trace(go.Scatter(
-                x=payouts["step"], y=[labels[a] for a in payouts["account_id"]],
+                x=payouts["step"], y=[label[a] for a in payouts["account_id"]],
                 mode="markers", name="Payout locked",
-                marker=dict(symbol="triangle-up", size=9, color=STATUS["good"],
+                marker=dict(symbol="triangle-up", size=11, color=STATUS["good"],
                             line=dict(color=SURFACE, width=2)),
                 customdata=payouts[["account_id", "locked_payout"]].to_numpy(),
                 hovertemplate="<b>A%{customdata[0]}</b><br>Locked $%{customdata[1]:,.0f}<extra></extra>",
@@ -198,21 +237,33 @@ def fleet_timeline(segments: pd.DataFrame, trades: pd.DataFrame, max_accounts: i
         blown = marks[marks["reason"] == "failed_drawdown"]
         if not blown.empty:
             fig.add_trace(go.Scatter(
-                x=blown["step"], y=[labels[a] for a in blown["account_id"]],
+                x=blown["step"], y=[label[a] for a in blown["account_id"]],
                 mode="markers", name="Blown",
-                marker=dict(symbol="x", size=10, color=STATUS["critical"],
+                marker=dict(symbol="x", size=12, color=STATUS["critical"],
                             line=dict(color=SURFACE, width=1)),
                 customdata=blown[["account_id", "balance_after"]].to_numpy(),
                 hovertemplate="<b>A%{customdata[0]}</b> blown<br>at $%{customdata[1]:,.0f}<extra></extra>",
             ))
 
-    fig.update_layout(barmode="overlay", bargap=0.35,
-                      yaxis=dict(categoryorder="array", categoryarray=[labels[a] for a in order]))
-    fig.update_xaxes(title_text="Trade step")
+    # --- Band separators -------------------------------------------------
+    for boundary in range(band_size, len(order), band_size):
+        fig.add_hline(y=len(order) - boundary - 0.5, line=dict(color=INK_MUTED, width=1))
+
+    # Thick bars so the stage colour still reads as a margin above and below
+    # the trade marks rather than being covered by them.
+    fig.update_layout(
+        barmode="overlay", bargap=0.25,
+        yaxis=dict(categoryorder="array", categoryarray=category_order),
+    )
+    fig.update_xaxes(title_text="Trade step  →")
     fig.update_yaxes(title_text="")
-    return style(fig, "Fleet Timeline",
-                 "Each lane is one account, coloured by the phase it was in — staggered starts are the Revolving Door",
-                 height=max(360, 22 * len(order) + 140))
+    total_trades = int(seg["trades"].sum())
+    return style(
+        fig, "Fleet Flow — the whole machine",
+        f"{len(order)} accounts · {total_trades:,} trades · each block is a stretch of active trading; "
+        "gaps are buffer waits and rotation rests",
+        height=max(420, 30 * len(order) + 150),
+    )
 
 
 # =========================================================================

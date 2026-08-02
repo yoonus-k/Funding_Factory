@@ -74,7 +74,13 @@ with st.sidebar.expander("Monte Carlo Settings", expanded=False):
     mc_seed_base = st.number_input("Seed Base", value=42)
 
 with st.sidebar.expander("Display", expanded=False):
-    max_lanes = st.slider("Max accounts in timeline", min_value=10, max_value=120, value=40, step=10)
+    max_lanes = st.slider("Max accounts shown", min_value=6, max_value=120, value=25, step=1)
+    band_size = st.slider("Accounts per band", min_value=2, max_value=20, value=6,
+                          help="Horizontal separators every N rows, for scanning.")
+    show_trades = st.checkbox("Show individual trades", value=True,
+                              help="Draw every trade as a square inside its block. Turn off for a compact overview.")
+    gap_threshold = st.slider("Gap threshold (trades)", min_value=1, max_value=40, value=10,
+                              help="A pause longer than this splits a block, so buffer waits and rotation rests show as gaps.")
 
 
 def build_config(seed: int) -> SimulationConfig:
@@ -223,13 +229,33 @@ st.markdown("---")
 # =========================================================================
 # TABS
 # =========================================================================
-tab_names = ["🏭 Lifecycle Funnel", "📊 Fleet Timeline", "💵 Money", "📈 Distribution"]
+tab_names = ["🏭 Fleet Flow", "🔻 Lifecycle Funnel", "💵 Money", "📈 Distribution"]
 if analyst:
     tab_names += ["🔀 Market & Diversification", "🔬 Account Inspector", "📋 Trade Log"]
 tabs = st.tabs(tab_names)
 
-# --- L1: Lifecycle funnel -------------------------------------------------
+# --- L2b: Fleet flow — the big picture ------------------------------------
 with tabs[0]:
+    blocks = sim.get_activity_blocks(gap_threshold=gap_threshold)
+    if blocks.empty:
+        st.info("No trading activity yet — step the simulation.")
+    else:
+        st.plotly_chart(
+            viz.fleet_flow(blocks, trade_df, max_accounts=max_lanes,
+                           band_size=band_size, show_trades=show_trades),
+            use_container_width=True,
+        )
+        total_accounts = blocks["account_id"].nunique()
+        bits = [
+            f"Each row is one account, ordered by when it started — the staircase is the staggered deployment.",
+            f"Blocks are stretches of active trading; the gaps are buffer waits and rotation rests.",
+        ]
+        if total_accounts > max_lanes:
+            bits.append(f"Showing the {max_lanes} most recent of {total_accounts} accounts (raise the cap under Display).")
+        st.caption(" ".join(bits))
+
+# --- L1: Lifecycle funnel -------------------------------------------------
+with tabs[1]:
     if funnel["entered"] == 0:
         st.info("No accounts purchased yet — step the simulation.")
     else:
@@ -241,17 +267,6 @@ with tabs[0]:
             f"({funnel['paid_rate']:.1%}) and {blown_total} blew up. Conservation check: "
             f"{'✅ passed' if funnel['conserved'] else '❌ FAILED'}."
         )
-
-# --- L2: Fleet timeline ---------------------------------------------------
-with tabs[1]:
-    segments = sim.get_phase_segments()
-    if segments.empty:
-        st.info("No trades yet — step the simulation.")
-    else:
-        st.plotly_chart(viz.fleet_timeline(segments, trade_df, max_accounts=max_lanes),
-                        use_container_width=True)
-        if len(segments["account_id"].unique()) > max_lanes:
-            st.caption(f"Showing the {max_lanes} most recent accounts. Raise the cap under Display in the sidebar.")
 
 # --- L3: Money ------------------------------------------------------------
 with tabs[2]:

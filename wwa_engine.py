@@ -634,32 +634,56 @@ class WWASimulator:
         counts["paid_rate"] = (paid_accounts / entered) if entered else 0.0
         return counts
 
-    def get_phase_segments(self) -> pd.DataFrame:
-        """Contiguous [start, end) intervals per account per phase, for swimlanes."""
+    def get_activity_blocks(self, gap_threshold: int | None = None) -> pd.DataFrame:
+        """Contiguous runs of ACTIVE trading per account.
+
+        A block breaks on a phase change AND on any gap longer than
+        `gap_threshold` steps. Buffer waits and rotation rests therefore appear
+        as real gaps, which is what makes the deployment rhythm visible.
+        """
+        if gap_threshold is None:
+            gap_threshold = max(self.config.trades_per_day, 1) * 2
         frame = self._trade_frame()
         if frame.empty:
-            return pd.DataFrame(columns=["account_id", "phase", "start", "end", "final_status"])
-        final_status = {a.account_id: a.status for a in self.all_accounts()}
+            return pd.DataFrame(columns=["account_id", "phase", "start", "end", "trades",
+                                         "wins", "losses", "payout", "ended_blown"])
+        taken = frame[frame["was_trade_taken"]]
+        if taken.empty:
+            return pd.DataFrame(columns=["account_id", "phase", "start", "end", "trades",
+                                         "wins", "losses", "payout", "ended_blown"])
+
         rows = []
-        for account_id, group in frame.groupby("account_id", sort=True):
+        for account_id, group in taken.groupby("account_id", sort=True):
             group = group.sort_values("step")
-            phase, start, last = None, None, None
-            # phase_at_trade, not phase: on a passing trade `phase` has already
-            # been advanced, which would file that trade under the next stage.
-            for step, row_phase in zip(group["step"], group["phase_at_trade"]):
-                if row_phase != phase:
-                    if phase is not None:
-                        rows.append({"account_id": account_id, "phase": phase,
-                                     "start": start, "end": max(last + 1, start + 1)})
-                    phase, start = row_phase, step
-                last = step
-            if phase is not None:
-                rows.append({"account_id": account_id, "phase": phase,
-                             "start": start, "end": max(last + 1, start + 1)})
-        segments = pd.DataFrame(rows)
-        if not segments.empty:
-            segments["final_status"] = segments["account_id"].map(final_status)
-        return segments
+            block: dict | None = None
+            prev_step = None
+            for record in group.itertuples():
+                broke = (
+                    block is None
+                    or record.phase_at_trade != block["phase"]
+                    or (prev_step is not None and record.step - prev_step > gap_threshold)
+                )
+                if broke:
+                    if block is not None:
+                        rows.append(block)
+                    block = {"account_id": account_id, "phase": record.phase_at_trade,
+                             "start": record.step, "end": record.step, "trades": 0,
+                             "wins": 0, "losses": 0, "payout": 0.0, "ended_blown": False}
+                block["end"] = record.step
+                block["trades"] += 1
+                block["wins"] += int(bool(record.win))
+                block["losses"] += int(not record.win)
+                block["payout"] += float(record.locked_payout)
+                block["ended_blown"] = record.reason == "failed_drawdown"
+                prev_step = record.step
+            if block is not None:
+                rows.append(block)
+        blocks = pd.DataFrame(rows)
+        if not blocks.empty:
+            # Give single-trade blocks a visible width.
+            blocks["end"] = blocks[["end", "start"]].max(axis=1)
+            blocks.loc[blocks["end"] == blocks["start"], "end"] += 1
+        return blocks
 
     def get_account_trace(self, account_id: int) -> Dict[str, Any]:
         """Everything about one account: trades, transitions, balance path, window."""

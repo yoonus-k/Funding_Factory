@@ -71,7 +71,9 @@ Note the shape of the result: staggering barely moves the **median** — it comp
 
 ## Visualization layer
 
-[dashboard.py](dashboard.py) is a thin renderer; charts live in [viz.py](viz.py) and all data comes from engine methods (`get_funnel`, `get_lifecycle`, `get_phase_segments`, `get_account_trace`, `get_correlation_matrix`, `get_equity_by_account`, `get_trades`). Put new derivations in the engine, not the dashboard — that split is what keeps the two config paths from drifting. See [docs/visualization_plan.md](docs/visualization_plan.md) for the design rationale.
+[dashboard.py](dashboard.py) is a thin renderer; charts live in [viz.py](viz.py) and all data comes from engine methods (`get_funnel`, `get_lifecycle`, `get_activity_blocks`, `get_account_trace`, `get_correlation_matrix`, `get_equity_by_account`, `get_trades`). Put new derivations in the engine, not the dashboard — that split is what keeps the two config paths from drifting. See [docs/visualization_plan.md](docs/visualization_plan.md) for the design rationale.
+
+**The lead chart is `viz.fleet_flow`**, driven by `get_activity_blocks()`. A block is a stretch of *active* trading; it breaks on a phase change and on any pause longer than `gap_threshold`, so buffer waits and rotation rests render as real gaps rather than being papered over by one continuous bar. Rows are ordered by first activity, which is what makes the staggered deployment read as a staircase.
 
 **`get_funnel()` self-checks.** Every purchased account must land on exactly one path, so inflow equals outflow at every node. It returns `conserved`; the dashboard renders a red banner if that ever goes False. Verified across 20 seeds. If you change phase transitions, re-run that check — a non-conserving funnel is a lying chart.
 
