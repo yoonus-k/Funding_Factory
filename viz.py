@@ -198,28 +198,45 @@ def equity_curves(equity: pd.DataFrame) -> go.Figure:
 # =========================================================================
 # L4 - Market & diversification
 # =========================================================================
-def market_windows(trades: pd.DataFrame, highlight: int | None = None, max_accounts: int = 25) -> go.Figure:
-    """Which slice of the shared trade stream each account reads. Parallel
-    offset lines ARE the staggering; one merged line means copy-trading."""
+def deployment_overlap(trades: pd.DataFrame) -> go.Figure:
+    """How many accounts took the SAME trade at each step.
+
+    This replaced the old "market windows" chart, which plotted a per-account
+    offset into the trade stream. That offset no longer exists: one trader
+    placing one trade cannot get a different outcome per account, so every
+    account live on a step shares that step's result. Concurrency is therefore
+    the thing to watch -- N accounts trading together behave as one account
+    N times over, and only rotation and non-overlapping lifetimes reduce it.
+    """
     fig = go.Figure()
     if trades.empty:
-        return style(fig, "Market Windows", "No trades yet")
-    keep = sorted(trades["account_id"].unique())[-max_accounts:]
-    for account_id in keep:
-        part = trades[trades["account_id"] == account_id]
-        selected = highlight is not None and account_id == highlight
-        fig.add_trace(go.Scatter(
-            x=part["step"], y=part["stream_index"], mode="lines",
-            name=f"A{account_id}", showlegend=False,
-            line=dict(color=SERIES[1] if selected else SERIES[0], width=3 if selected else 1.5),
-            opacity=1.0 if selected else 0.45,
-            hovertemplate=f"<b>A{account_id}</b><br>step %{{x}} → stream #%{{y}}<extra></extra>",
-        ))
-    fig.update_xaxes(title_text="Trade step (calendar time)")
-    fig.update_yaxes(title_text="Position in trader's trade stream")
-    return style(fig, "Market Windows per Account",
-                 "Separated lines = accounts facing different market conditions. One merged line = copy-trading.",
-                 height=420)
+        return style(fig, "Deployment Overlap", "No trades yet")
+    taken = trades[trades["was_trade_taken"]]
+    if taken.empty:
+        return style(fig, "Deployment Overlap", "No trades taken yet")
+
+    live = taken.groupby("step")["account_id"].nunique()
+    rested = (trades[trades["reason"] == "rotation_rest"]
+              .groupby("step")["account_id"].nunique().reindex(live.index, fill_value=0))
+    fig.add_trace(go.Bar(
+        x=live.index, y=live.to_numpy(), name="Trading together",
+        marker=dict(color=STAGE["funded"], line=dict(width=0)),
+        hovertemplate="step %{x}<br><b>%{y} accounts on the same trade</b><extra></extra>",
+    ))
+    fig.add_trace(go.Bar(
+        x=rested.index, y=rested.to_numpy(), name="Resting (rotation)",
+        marker=dict(color=STATUS["serious"], line=dict(width=0)),
+        hovertemplate="step %{x}<br>%{y} resting<extra></extra>",
+    ))
+    fig.add_hline(y=float(live.mean()), line=dict(color=INK_MUTED, width=1, dash="dot"),
+                  annotation_text=f"mean {live.mean():.1f}", annotation_position="top left")
+    fig.update_layout(barmode="stack")
+    fig.update_xaxes(title_text="Trade step")
+    fig.update_yaxes(title_text="Accounts")
+    return style(fig, "Deployment Overlap",
+                 "Accounts sharing a step share its outcome. Lower and flatter = a genuinely "
+                 "revolving fleet; a tall block = one account wearing many hats.",
+                 height=380)
 
 
 def correlation_heatmap(matrix: pd.DataFrame) -> go.Figure:
@@ -339,7 +356,7 @@ def account_balance(trace: dict, config) -> go.Figure:
     icon = STATUS_ICON.get(account.status, "●")
     return style(fig, f"Account A{account.account_id} — {icon} {account.status}",
                  f"{PHASE_LABEL.get(account.phase, account.phase)} · {account.trade_count} trades · "
-                 f"market window offset {account.stream_offset} · ${account.total_payout:,.0f} paid out · "
+                 f"rotation slot {account.rotation_offset} · ${account.total_payout:,.0f} paid out · "
                  "line breaks where the phase changed and the balance reset",
                  height=420)
 

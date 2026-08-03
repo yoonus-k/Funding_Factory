@@ -77,6 +77,10 @@ class SimulationConfig:
     # reproducible; raising it widens throughput *and* eval-fee burn.
     max_concurrent_p1: int = 1
     max_concurrent_p2: int = 1
+    # Evaluations bought together at step 0. Accounts deployed on the same step
+    # share every trade, so a large initial batch is one account wearing N
+    # hats until rotation and differing failure times pull them apart.
+    initial_accounts: int = 1
     # Depth of the buffers between stages (previously hardcoded to 5).
     # Widening the pipeline without widening these just moves the bottleneck.
     p2_buffer_cap: int = 5
@@ -85,12 +89,19 @@ class SimulationConfig:
 
 @dataclass(frozen=True)
 class MarketTick:
-    """One trade in the trader's single, continuous trade stream."""
+    """One trade in the trader's single, continuous trade stream.
+
+    Every account live at this step gets THIS tick. One trader placing one
+    trade cannot win it on one account and lose it on another at the same
+    moment -- including the decision to take the setup at all (`taken`),
+    which is made once by the trader, not once per account.
+    """
     regime: str
     win: bool
     rr: float
     shock: float
     p_win: float
+    taken: bool = True
 
 
 @dataclass
@@ -118,9 +129,9 @@ class AccountState:
     max_drawdown_pct: float = 0.0
     next_active_step: int = 0
     cycle_age: int = 0
-    # Where this account reads the shared trade stream. Fixed for the life of
-    # the account, so it carries its market window through P1 -> P2 -> funded.
-    stream_offset: int = 0
+    # Phase of this account's duty cycle. Accounts deployed together would
+    # otherwise rest on the same steps and stay perfect clones of each other.
+    rotation_offset: int = 0
     on_duty: bool = True
     rest_trades: int = 0
 
@@ -190,9 +201,6 @@ class WWASimulator:
         "volatile": {"win_shift": 0.00, "rr_shift": 0.05, "shock": 1.10},
     }
 
-    # Distinct market windows supported before offsets wrap around.
-    MAX_WINDOWS = 64
-
     def __init__(self, config: SimulationConfig, seed_offset: int = 0):
         self.config = config
         self.rng = np.random.default_rng(config.seed + seed_offset)
@@ -202,7 +210,7 @@ class WWASimulator:
         # this same stream -- the diversification comes from *where* each
         # account reads it, not from giving each account its own market.
         self.stagger = self._resolve_stagger()
-        self.stream_length = self.steps + self.stagger * self.MAX_WINDOWS + 64
+        self.stream_length = self.steps + 64
         self.market_stream = self._build_market_stream(self.stream_length)
         # Kept for backwards compatibility with anything reading .regimes
         self.regimes = [tick.regime for tick in self.market_stream[: self.steps]]
@@ -218,6 +226,9 @@ class WWASimulator:
         self.next_account_id = 0
         self.bankroll = float(config.initial_fee_bankroll)
         self.locked_payout_total = 0.0
+        # Gates how often a replacement evaluation may be bought, which is what
+        # keeps new accounts off the same market stretch as the existing fleet.
+        self.last_purchase_step = -10 ** 9
 
         self.current_step = 0
 
@@ -272,16 +283,33 @@ class WWASimulator:
                 self.config.rr_min,
                 self.config.rr_max,
             ) if win else 0.0
-            stream.append(MarketTick(regime=regime, win=win, rr=rr, shock=shock, p_win=p_win))
+            # The trader decides once whether the setup is worth taking. If it
+            # is skipped, it is skipped on every account.
+            taken = bool(self.rng.random() <= self.config.trade_acceptance)
+            stream.append(MarketTick(regime=regime, win=win, rr=rr, shock=shock,
+                                     p_win=p_win, taken=taken))
         return stream
 
     def _stream_index(self, account: AccountState, step: int) -> int:
-        return (step + account.stream_offset) % self.stream_length
+        """Every account reads the same point in the stream.
 
-    def _next_offset(self) -> int:
-        if self.stagger <= 0:
-            return 0
-        return (self.next_account_id % self.MAX_WINDOWS) * self.stagger
+        Accounts do NOT get their own market. Diversification comes from *when*
+        an account is alive and trading -- staggered deployment, so lifetimes
+        cover different stretches of the trader's run, and duty-cycle rotation,
+        so co-live accounts sit out different steps. That is the Revolving
+        Door: it is about time, not about giving one trader several markets.
+        """
+        return step % self.stream_length
+
+    def _rotation_offset(self, account_id: int) -> int:
+        """Interleave duty cycles so co-live accounts rest on different steps.
+
+        With 4 ON / 1 OFF and five accounts, each rests on a different step --
+        which is the literal revolving door, and the only thing that decorrelates
+        accounts that were deployed together.
+        """
+        period = int(self.config.rotation_on_trades) + int(self.config.rotation_off_trades)
+        return (account_id % period) if period > 0 else 0
 
     def _is_on_duty(self, account: AccountState, step: int) -> bool:
         """4 ON / 1 OFF style rotation. Applies to the funded fleet only --
@@ -290,7 +318,7 @@ class WWASimulator:
         off = int(self.config.rotation_off_trades)
         if on <= 0 or off <= 0 or account.phase != "funded":
             return True
-        position = (step - account.start_step) % (on + off)
+        position = (step + account.rotation_offset) % (on + off)
         return position < on
 
     def _make_account(self, account_id: int, phase: str, start_step: int) -> AccountState:
@@ -305,7 +333,7 @@ class WWASimulator:
             peak_balance=starting_balance,
             trough_balance=starting_balance,
             next_active_step=start_step,
-            stream_offset=self._next_offset(),
+            rotation_offset=self._rotation_offset(account_id),
         )
 
     def _risk_for_account(self, account: AccountState) -> float:
@@ -358,16 +386,31 @@ class WWASimulator:
 
         # 3. P1 Evaluators -- buy up to capacity, bankroll permitting.
         # At a low bankroll this guard, not the cap, is the real constraint.
+        #
+        # Deployment timing is the whole diversification mechanism now: every
+        # account live on a step takes the same trade, so accounts bought
+        # together are clones. `stagger_trades` spaces replacements out;
+        # `initial_accounts` is the deliberate exception at step 0.
         active_p1 = [acct for acct in self.accounts if acct.phase == "eval1" and acct.status == "eval1"]
-        while (len(active_p1) < self.config.max_concurrent_p1
+        if step <= 0:
+            budget = max(int(self.config.initial_accounts), 1)
+        elif self.stagger > 0:
+            budget = 1 if step - self.last_purchase_step >= self.stagger else 0
+        else:
+            budget = self.config.max_concurrent_p1
+
+        while (budget > 0
+               and len(active_p1) < self.config.max_concurrent_p1
                and self.bankroll >= self.config.eval_fee
                and len(self.p2_waiting) < self.config.p2_buffer_cap):
+            budget -= 1
             new_p1 = self._make_account(self.next_account_id, "eval1", step)
             self.next_account_id += 1
             self.bankroll -= self.config.eval_fee
             self.cash_events.append(CashEvent(step=step, day=day, event="eval_fee_paid", amount=-self.config.eval_fee, bankroll=self.bankroll))
             self.accounts.append(new_p1)
             active_p1.append(new_p1)
+            self.last_purchase_step = step
 
     # ------------------------------------------------------------------
     # Simulation
@@ -415,8 +458,10 @@ class WWASimulator:
                 ))
                 continue
 
-            # Not every candidate setup becomes a trade.
-            if self.rng.random() > self.config.trade_acceptance:
+            # Not every candidate setup becomes a trade. The trader made that
+            # call once, when the tick was generated -- so it is skipped on
+            # every account or on none.
+            if not tick.taken:
                 self.trade_events.append(TradeEvent(
                     step=step, day=day, account_id=account.account_id, phase=account.phase,
                     status_before=account.status, status_after=account.status, was_trade_taken=False,
@@ -967,16 +1012,28 @@ class WWASimulator:
     def get_diagnostics(self) -> Dict[str, Any]:
         """Measures whether the Revolving Door is actually diversifying.
 
-        avg_pairwise_correlation is the mean Pearson correlation of per-step
-        percentage returns across accounts that traded together. Near 1.0 means
-        the fleet is effectively one account (copy-trading); near 0.0 means the
-        accounts are on genuinely different variance cycles.
+        Two numbers, doing two different jobs:
+
+        `avg_pairwise_correlation` is the mean Pearson correlation of per-step
+        returns across accounts that traded together. Under the current model
+        this is expected to be ~1.0 and is NOT a diversification measure -- one
+        trader placing one trade gives every co-live account the same result,
+        so agreement on shared steps is structural. Treat it as an invariant
+        check: if it drops well below 1.0, something has broken the "one trader,
+        one trade" rule.
+
+        `avg_lifetime_overlap` is the real measure. For each pair of accounts it
+        is the share of the shorter account's trading life spent trading
+        alongside the other. 0 means the fleet genuinely revolves -- accounts
+        take turns and their outcomes are independent. 1 means they are the same
+        account N times over. `effective_accounts` is derived from it.
         """
         empty = {
             "avg_pairwise_correlation": float("nan"),
             "effective_accounts": float("nan"),
             "compared_accounts": 0,
-            "distinct_market_windows": 0,
+            "avg_concurrent_accounts": 0.0,
+            "avg_lifetime_overlap": float("nan"),
             "stagger_trades": self.stagger,
             "realized_r_per_trade": float("nan"),
             "realized_win_rate": float("nan"),
@@ -985,14 +1042,16 @@ class WWASimulator:
             "trades_rested": 0,
             "overlapping_steps": 0,
         }
-        all_accounts = self.accounts + self.p2_waiting + self.funded_waiting
-        empty["distinct_market_windows"] = int(len({acct.stream_offset for acct in all_accounts}))
-
         if not self.trade_events:
             return empty
 
         frame = pd.DataFrame([event.__dict__ for event in self.trade_events])
         taken = frame[frame["was_trade_taken"]]
+        if not taken.empty:
+            # Every account trading on the same step takes the same trade, so
+            # this is the single best predictor of fleet correlation.
+            empty["avg_concurrent_accounts"] = float(
+                taken.groupby("step")["account_id"].nunique().mean())
         empty["trades_taken"] = int(len(taken))
         empty["trades_skipped"] = int((frame["reason"] == "skipped").sum())
         empty["trades_rested"] = int((frame["reason"] == "rotation_rest").sum())
@@ -1022,15 +1081,31 @@ class WWASimulator:
         if pairs.size == 0:
             return empty
 
-        avg_corr = float(pairs.mean())
-        n = int(usable.shape[1])
-        # Equicorrelated effective-N. Slightly negative correlation can push the
-        # raw ratio above n (or negative), so clamp to the achievable range.
-        denominator = 1.0 + (n - 1) * avg_corr
-        effective = n / denominator if denominator > 1e-9 else float(n)
-        empty["avg_pairwise_correlation"] = avg_corr
-        empty["effective_accounts"] = float(min(max(effective, 1.0), float(n)))
+        empty["avg_pairwise_correlation"] = float(pairs.mean())
+
+        # Effective N comes from LIFETIME OVERLAP, not from return correlation.
+        # Correlation on shared steps is ~1 by construction here, so using it
+        # would report "no diversification" even for a fleet that takes proper
+        # turns. What actually diversifies is accounts not being alive together.
+        active = taken.groupby("account_id")["step"].apply(set)
+        ids = [account_id for account_id, steps in active.items() if len(steps) >= 5]
+        n = len(ids)
         empty["compared_accounts"] = n
+        if n < 2:
+            empty["effective_accounts"] = float(max(n, 1))
+            return empty
+
+        overlaps = []
+        for i in range(n):
+            for j in range(i + 1, n):
+                a, b = active[ids[i]], active[ids[j]]
+                shorter = min(len(a), len(b))
+                overlaps.append(len(a & b) / shorter if shorter else 0.0)
+        avg_overlap = float(np.mean(overlaps)) if overlaps else 0.0
+        empty["avg_lifetime_overlap"] = avg_overlap
+        denominator = 1.0 + (n - 1) * avg_overlap
+        effective = n / denominator if denominator > 1e-9 else float(n)
+        empty["effective_accounts"] = float(min(max(effective, 1.0), float(n)))
         return empty
 
     def get_state(self) -> Dict[str, Any]:

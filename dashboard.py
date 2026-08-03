@@ -58,7 +58,12 @@ with st.sidebar.expander("Architecture", expanded=False):
         "strictly-sequential factory — raising them widens throughput *and* "
         "eval-fee burn, so a low bankroll becomes the real constraint."
     )
-    max_concurrent_p1 = st.slider("Max Concurrent Phase 1", min_value=1, max_value=10, value=3)
+    initial_accounts = st.slider(
+        "Accounts bought at the start", min_value=1, max_value=10, value=5,
+        help="Bought together at step 0. They will take identical trades until "
+             "rotation and differing failure times separate them.",
+    )
+    max_concurrent_p1 = st.slider("Max Concurrent Phase 1", min_value=1, max_value=10, value=5)
     max_concurrent_p2 = st.slider("Max Concurrent Phase 2", min_value=1, max_value=10, value=3)
     p2_buffer_cap = st.slider("Phase 2 buffer depth", min_value=1, max_value=20, value=5,
                               help="Accounts that passed P1 and are queued for a P2 slot.")
@@ -70,22 +75,28 @@ with st.sidebar.expander("Architecture", expanded=False):
 
 with st.sidebar.expander("Revolving Door Deployment", expanded=True):
     st.caption(
-        "The trader runs ONE trade stream. Each account reads it at its own "
-        "offset, so accounts live at the same time still face different market "
-        "conditions. Turn staggering off to see the copy-trading failure mode."
+        "The trader runs ONE trade stream, and **every account live on a step "
+        "takes that step's trade** — same win, same R. Diversification can only "
+        "come from accounts *not* overlapping: staggered deployment, so lifetimes "
+        "cover different stretches of the run, and duty-cycle rotation, so co-live "
+        "accounts sit out different steps."
     )
-    stagger_enabled = st.checkbox("Stagger account market windows", value=True)
+    stagger_enabled = st.checkbox("Stagger replacement deployments", value=True)
     stagger_trades = st.slider(
-        "Stagger between accounts (trades)", min_value=0, max_value=60, value=25, step=5,
-        help="0 = auto (one trading week). Larger = less overlap between accounts.",
+        "Trades between deployments", min_value=0, max_value=60, value=25, step=5,
+        help="Minimum gap before the next replacement evaluation is bought. 0 = auto "
+             "(one trading week). Off means replacements refill instantly and the whole "
+             "fleet ends up on the same stretch of market.",
         disabled=not stagger_enabled,
     )
     use_rotation = st.checkbox("Duty-cycle rotation (4 ON / 1 OFF)", value=True)
     rot_on = st.slider("Trades ON", min_value=1, max_value=60, value=20, disabled=not use_rotation)
     rot_off = st.slider("Trades OFF", min_value=1, max_value=30, value=5, disabled=not use_rotation)
     exec_noise = st.slider(
-        "Execution dispersion (R jitter)", min_value=0.0, max_value=0.5, value=0.15, step=0.05,
-        help="Per-account slippage/fill variation so co-live accounts are not clones.",
+        "Execution dispersion (R jitter)", min_value=0.0, max_value=0.5, value=0.05, step=0.01,
+        help="Per-account fill slippage. Win/loss is always identical across co-live accounts — "
+             "this only varies how much R a shared winner realises on each fill. Set 0 for "
+             "perfect copies.",
     )
 
 with st.sidebar.expander("Simulation Duration", expanded=False):
@@ -131,6 +142,7 @@ def build_config(seed: int) -> SimulationConfig:
         rotation_on_trades=rot_on if use_rotation else 0,
         rotation_off_trades=rot_off if use_rotation else 0,
         execution_noise_std=exec_noise,
+        initial_accounts=initial_accounts,
         max_concurrent_p1=max_concurrent_p1,
         max_concurrent_p2=max_concurrent_p2,
         p2_buffer_cap=p2_buffer_cap,
@@ -302,23 +314,37 @@ corr = diag["avg_pairwise_correlation"]
 eff_n = diag["effective_accounts"]
 with st.container():
     st.markdown("#### 🔀 Revolving Door Health Check")
+    overlap = diag["avg_lifetime_overlap"]
     d1, d2, d3, d4 = st.columns(4)
-    d1.metric("Avg Pairwise Correlation", "n/a" if pd.isna(corr) else f"{corr:+.3f}",
-              help="Correlation of per-step returns between accounts. Near 1.0 = the fleet is effectively ONE account.")
-    d2.metric("Effective Accounts", "n/a" if pd.isna(eff_n) else f"{eff_n:.1f} of {diag['compared_accounts']}")
-    d3.metric("Distinct Market Windows", diag["distinct_market_windows"],
-              help=f"Stagger = {diag['stagger_trades']} trades between account windows.")
+    d1.metric("Lifetime Overlap", "n/a" if pd.isna(overlap) else f"{overlap:.1%}",
+              help="Share of the average account's trading life spent live alongside another account. "
+                   "Co-live accounts take the SAME trade, so this — not return correlation — is what "
+                   "decides whether the fleet is diversified.")
+    d2.metric("Effective Accounts", "n/a" if pd.isna(eff_n) else f"{eff_n:.1f} of {diag['compared_accounts']}",
+              help="Derived from lifetime overlap. 1.0 means the fleet behaves as a single account.")
+    d3.metric("Accounts per Trade", f"{diag['avg_concurrent_accounts']:.1f}",
+              help="Mean accounts taking the SAME trade at the same step. Every account live on a "
+                   f"step shares its outcome, so this drives correlation. Deployment stagger = "
+                   f"{diag['stagger_trades']} trades.")
     d4.metric("Realized Edge", "n/a" if pd.isna(diag["realized_r_per_trade"]) else f"{diag['realized_r_per_trade']:+.3f} R",
               help="Actual per-trade expectancy in R. Check against the profile label before trusting any payout figure.")
 
-    if not pd.isna(corr):
-        if corr > 0.6:
-            st.error(f"Fleet correlation is {corr:+.2f} — accounts are moving in lockstep (copy-trading). Enable staggering.")
-        elif corr > 0.3:
-            st.warning(f"Fleet correlation is {corr:+.2f} — partial diversification. Increase the stagger.")
+    if not pd.isna(overlap):
+        if overlap > 0.6:
+            st.error(f"Accounts overlap {overlap:.0%} of their lives (≈{eff_n:.1f} independent of "
+                     f"{diag['compared_accounts']}). They take the same trades, so the fleet is one "
+                     "account many times over. Buy fewer at once, or raise the deployment stagger.")
+        elif overlap > 0.3:
+            st.warning(f"Accounts overlap {overlap:.0%} of their lives — partial diversification. "
+                       "Raise the deployment stagger or lower the concurrency caps.")
         else:
-            st.success(f"Fleet correlation is {corr:+.2f} across {diag['compared_accounts']} accounts "
-                       f"(≈{eff_n:.1f} independent). Accounts are on genuinely different variance cycles.")
+            st.success(f"Accounts overlap only {overlap:.0%} of their lives across "
+                       f"{diag['compared_accounts']} accounts (≈{eff_n:.1f} independent). The fleet "
+                       "genuinely revolves — accounts take turns rather than clone each other.")
+
+    if not pd.isna(corr) and corr < 0.8:
+        st.error(f"Model invariant broken: co-live accounts agree only {corr:+.2f} of the time. "
+                 "One trader placing one trade must give every live account the same result.")
 
     if not pd.isna(diag["realized_r_per_trade"]) and diag["realized_r_per_trade"] > 0.02:
         st.info(f"This trader's realized edge is {diag['realized_r_per_trade']:+.3f} R per trade "
@@ -491,8 +517,7 @@ if analyst:
         if trade_df.empty:
             st.info("No trades yet.")
         else:
-            st.plotly_chart(viz.market_windows(trade_df, highlight=st.session_state.inspect_account),
-                            use_container_width=True)
+            st.plotly_chart(viz.deployment_overlap(trade_df), use_container_width=True)
             st.plotly_chart(viz.regime_ribbon(trade_df), use_container_width=True)
             st.plotly_chart(viz.correlation_heatmap(sim.get_correlation_matrix()), use_container_width=True)
 
@@ -576,7 +601,7 @@ if analyst:
 st.markdown("---")
 st.markdown("### Account Matrix")
 if not accounts_df.empty:
-    matrix_cols = ["account_id", "phase", "status", "stream_offset", "trade_count",
+    matrix_cols = ["account_id", "phase", "status", "rotation_offset", "trade_count",
                    "balance", "locked_payout", "wins", "losses", "max_drawdown_pct"]
     st.dataframe(
         accounts_df[matrix_cols].style.format({

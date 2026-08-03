@@ -34,7 +34,7 @@ This is the single most important thing to know. The model exists **twice**, and
 |---|---|---|
 | Shape | One-shot `simulate_run()` → `RunResult` | `WWASimulator` class with `.step()` / `.run_all()` / `.get_state()` |
 | Driver | argparse CLI + `PROFILE_PRESETS` | Streamlit sidebar widgets (presets are **not** applied; sliders supply the values) |
-| Trade outcomes | Independent per account (`_trade_outcome` with idiosyncratic shock) | **One shared trade stream, read at a per-account offset** (see below) |
+| Trade outcomes | Independent per account (`_trade_outcome` with idiosyncratic shock) — **physically incoherent, see below** | **One shared trade stream; every account live on a step takes that step's trade** |
 | `trade_acceptance` | Applied; skipped trades logged with `reason="skipped"` | Applied; skipped trades logged with `reason="skipped"` |
 | Pipeline | `pipeline_depth` eval accounts created up front, staggered by `trades_per_cycle // pipeline_depth`; total accounts capped by `accounts_per_rotation` | P1 → P2 → funded factory; each stage fills to its own cap (`max_concurrent_p1` / `max_concurrent_p2` / `max_concurrent_funded`) through the `p2_waiting` / `funded_waiting` buffers (`p2_buffer_cap` / `funded_buffer_cap`) |
 | Eval risk | Single `base_risk_pct` | Separate `eval_p1_risk_pct` / `eval_p2_risk_pct` |
@@ -44,41 +44,43 @@ The two `SimulationConfig` dataclasses have **different fields** and are not int
 
 **Any change to model rules — phase transitions, risk sizing, payout locking, failure thresholds — must be made in both files or the dashboard and the CLI will report different answers for the same scenario.**
 
+The CLI has now fallen materially behind: it never received `max_concurrent_p1/p2`, `initial_accounts`, the `rr_max` change, or — most importantly — the **one trader, one trade** correction. It still draws an independent outcome per account, which manufactures diversification that cannot exist. Treat CLI numbers as unsound until it is ported.
+
 ## How the Revolving Door is modeled (engine only)
 
 The engine implements the WWA time-diversification thesis directly, and this is the part to understand before changing anything in it.
 
-**One trader, one trade stream.** `_build_market_stream()` generates a single continuous sequence of `MarketTick`s (regime, win, rr, shock) up front — the trader's own process, independent of any account. Accounts do not each get their own market.
+**One trader, one trade. Every account live on a step gets THAT step's tick — same win, same R.** `_build_market_stream()` generates one continuous sequence of `MarketTick`s up front, and `_stream_index()` returns `step % stream_length` for *every* account. The trader's decision to skip a setup lives on the tick too (`MarketTick.taken`), so a skipped setup is skipped on every account.
 
-**Diversification comes from *where* each account reads that stream.** Every `AccountState` carries a fixed `stream_offset`, assigned at creation as `(account_id % MAX_WINDOWS) * stagger`, and at step `t` it reads `market_stream[(t + offset) % stream_length]`. Two accounts live on the same step therefore face different stretches of market. The offset is fixed for the account's whole life, so it carries its market window through P1 → P2 → funded. `stagger_trades=0` means auto: one trading week (`trades_per_day * 5`).
+> An earlier version gave each account its own `stream_offset` into the stream, so accounts live at the same moment got *different* outcomes. That is physically incoherent — one trader placing one trade cannot win it on A0 and lose it on A1 simultaneously — and it manufactured the diversification the simulator was built to test. Every correlation figure produced before that fix was an artefact. **`check_grid.py` §2b now asserts the invariant across 20 seeds**: no step may show two different `win` values, and on-duty accounts may not disagree about whether a setup was taken.
 
-Layered on top:
-- `rotation_on_trades` / `rotation_off_trades` — "4 ON / 1 OFF" duty cycle, applied to **funded accounts only** (evals are meant to be cleared fast, not rotated). Resting accounts log `reason="rotation_rest"`.
-- `execution_noise_std` — multiplicative jitter on realized R for winners, so co-live accounts aren't bit-identical.
-- `stagger_enabled=False` reproduces the old fully-correlated behavior for comparison.
+**Diversification can therefore only come from accounts NOT being alive together:**
 
-**`get_diagnostics()` is the check that this is working.** It returns the mean pairwise Pearson correlation of per-step returns across accounts, plus an equicorrelated effective-N. Verified behavior over 20 seeds:
+- **Staggered deployment** — `stagger_trades` is the minimum gap before the next replacement evaluation is bought (`last_purchase_step` in `_manage_pipeline`), so new accounts start on a different stretch of the run. `0` means auto: one trading week.
+- **`rotation_on_trades` / `rotation_off_trades`** — the "4 ON / 1 OFF" duty cycle, funded accounts only. `rotation_offset = account_id % (on + off)` **interleaves** the cycles; without that, accounts deployed together also rest together and stay perfect clones. This is the only thing separating co-live accounts, and it is visible in the grid as staggered orange cells.
+- **`execution_noise_std`** — per-account fill slippage on a *shared* winner's R. It never changes win/loss.
+- **`initial_accounts`** — evaluations bought together at step 0. The dashboard ships 5 × $100k. They take byte-identical trades until rotation and differing failure times pull them apart.
 
-| deployment | avg correlation | median payout | 5th percentile |
-|---|---|---|---|
-| `stagger_enabled=False` (copy-trade) | **+0.964** | $467,059 | $118,266 |
-| stagger 25 | +0.007 | $461,960 | **$271,888** |
-| stagger 25 + 4 ON/1 OFF + noise | +0.002 | $378,501 | $255,235 |
+**`get_diagnostics()` returns two numbers doing two different jobs.** `avg_pairwise_correlation` is now an *invariant check*, not a diversification measure — it is ~1.0 by construction and the dashboard raises an error if it drops below 0.8. The real measure is **`avg_lifetime_overlap`**: for each pair, the share of the shorter account's trading life spent live alongside the other. `effective_accounts` is derived from it, not from correlation.
 
-Note the shape of the result: staggering barely moves the **median** — it compresses the **downside tail** (p05 more than doubles). That is the actual mechanism of the Revolving Door, and any change to the engine should be re-checked against these numbers. If correlation climbs back toward 1.0, the fleet has collapsed into a single effective account and the whole thesis is void.
+Measured over 20 seeds at dashboard defaults (5 × $100k upfront, caps 5/3, rr_max 5.0, noise 0.05):
 
-**Widening the pipeline does not break the diversification, but removing the stagger does — harder than before.** Measured over 20 seeds at dashboard defaults (rr_max 5.0, stagger 25, 4 ON/1 OFF, noise 0.15):
+| deployment | accounts | per trade | lifetime overlap | effective N | median payout | 5th pct |
+|---|---|---|---|---|---|---|
+| 5 upfront, stagger 25 + rotation | 8 | 3.7 | 58% | 1.8 | $31,131 | **$0** |
+| 5 upfront, no rotation | 8 | 3.8 | 60% | 1.8 | $37,192 | **$0** |
+| 5 upfront, no stagger | 24 | 5.8 | 56% | 2.1 | $94,482 | **$0** |
+| 5 upfront, neither | 23 | 6.2 | 57% | 2.1 | $145,146 | **$0** |
+| 1 upfront, caps 1/1, stagger 25 | 7 | 1.9 | 44% | 2.1 | $40,042 | $6,477 |
 
-| deployment | accounts bought | avg correlation | effective N | median payout | 5th percentile |
-|---|---|---|---|---|---|
-| P1/P2 caps 1/1 | 17 | +0.015 | 10.6 | $97,343 | $45,233 |
-| P1/P2 caps 3/3 | 38 | +0.010 | 23.8 | $169,091 | $109,277 |
-| P1/P2 caps 5/5 | 44 | +0.009 | 26.4 | $181,679 | $131,922 |
-| caps 3/3, **no stagger** | 26 | **+0.963** | 1.0 | $139,365 | **$0** |
+**This is the finding that matters, and it reverses the old conclusion.** Once "one trader, one trade" is enforced, buying 5 accounts upfront gives a fleet that overlaps ~58% of its life, an effective N under 2, and a **5th percentile of zero** — in the worst runs the whole fleet blows before anything is paid. Only the sequential configuration (1.9 accounts per trade) has a non-zero downside tail, and even that is thin.
 
-The last row is the one to remember: a wide pipeline with correlated accounts has a **5th percentile of zero**. Width multiplies whatever the fleet already is — diversified or a single account wearing 26 hats.
+Two consequences to hold on to:
 
-`max_concurrent_p1` / `max_concurrent_p2` default to **1**, which reproduces the original strictly-sequential factory exactly, so every pre-existing measurement stays reproducible. The dashboard ships them at 3. Raising them also multiplies eval-fee burn (1/1 → 3/3 roughly doubles fees), so at a low `initial_fee_bankroll` the `bankroll >= eval_fee` guard in `_manage_pipeline`, not the cap, is the binding constraint.
+1. **Concurrency is the enemy, not the goal.** Widening `max_concurrent_p1/p2` raises the median (more accounts bought → more shots) while leaving the tail at zero, because the extra accounts are correlated. Any future work that "improves throughput" by adding parallelism is buying median with tail risk.
+2. **`avg_lifetime_overlap` is what to watch.** If it climbs, the fleet is collapsing into one account regardless of how many are open.
+
+`max_concurrent_p1` / `max_concurrent_p2` and `initial_accounts` default to **1** in the engine, reproducing the original sequential factory so old measurements stay reproducible; the dashboard ships 5 / 3 / 5. Raising them multiplies eval-fee burn, so at a low `initial_fee_bankroll` the `bankroll >= eval_fee` guard in `_manage_pipeline`, not the cap, is the binding constraint (2,500 bankroll ÷ 500 fee = exactly the 5 initial accounts).
 
 `get_diagnostics()` also reports `realized_r_per_trade`, measured from executed trades — see the profile-calibration warning below.
 
@@ -124,7 +126,7 @@ SQLite sits **at the boundary, not in the hot loop**. The engine computes in mem
 **The reason it exists is `run.source` (`'sim' | 'live'`).** One schema for simulated and real rows means the same charts render either, so a live fleet can start writing here without changing anything downstream. Everything else — run history, reproducibility, an audit trail — follows from that.
 
 - **Column DDL is generated from the engine's dataclasses** (`_columns()`), so the tables cannot drift from the model. `trade_event`, `cash_event`, `equity_event` and `account` all carry a nullable `ts` the simulator never fills; a live feed has real timestamps and adding the column now avoids a migration later.
-- **`PRAGMA user_version` holds the schema version and a mismatch raises `SchemaVersionError`** rather than writing mixed-shape rows into an old file. Add a migration when the dataclasses change.
+- **`PRAGMA user_version` holds the schema version; `RunStore.MIGRATIONS` upgrades in order and an unbridgeable gap raises `SchemaVersionError`** rather than writing mixed-shape rows into an old file. Currently v2 — v1 → v2 renames `account.stream_offset` to `rotation_offset`, since the model no longer has per-account stream offsets. Add a migration whenever the dataclasses change.
 - **`RunView` subclasses `WWASimulator` deliberately.** Every `get_*` derivation then works on a stored run *exactly* as on a live one, with no second implementation to drift — verified byte-identical for the trade frame, tier grid payload, funnel, step slice and diagnostics. It has no market stream or RNG, so `step()` / `run_all()` raise, and it carries `read_only = True`.
 - **Guard on `getattr(sim, "read_only", False)`, never `isinstance`.** The dashboard imports the engine flat and tests import it as a package; under some entry points the module loads twice and an isinstance check silently returns False for a genuine `RunView`. `store.py` tries the flat import first for the same reason.
 - The DB path is `wwa_simulator/wwa.db`, overridable with the `WWA_DB` env var (which is how the test harness keeps it out of the repo). It is gitignored.

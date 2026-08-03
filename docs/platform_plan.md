@@ -247,7 +247,7 @@ CREATE TABLE account (
   account_id    INTEGER NOT NULL,
   external_ref  TEXT,                    -- prop-firm login; live only
   created_step  INTEGER NOT NULL,
-  stream_offset INTEGER NOT NULL,
+  rotation_offset INTEGER NOT NULL,   -- schema v2; was stream_offset in v1
   final_phase   TEXT,
   final_status  TEXT,
   total_payout  REAL,
@@ -407,10 +407,12 @@ Consequences that must be re-checked, not assumed:
   check** (`get_diagnostics()`): if `avg_pairwise_correlation` climbs toward 1.0, the widened
   pipeline has quietly re-created the copy-trading failure mode. The CLAUDE.md baselines
   (+0.007 staggered vs +0.964 unstaggered) are the reference.
-- **`stream_offset` assignment needs review.** Offsets are `(account_id % MAX_WINDOWS) *
-  stagger` — with N accounts bought on the *same* step, consecutive ids give them adjacent
-  windows, which is fine, but the deployment is no longer a clean staircase in time. Verify
-  the grid still reads as a cascade rather than a block.
+- ~~**`stream_offset` assignment needs review.**~~ **Superseded — per-account stream offsets
+  were removed entirely.** They let one trader win a trade on one account and lose it on
+  another at the same instant. Every account live on a step now takes that step's trade, and
+  `stagger_trades` spaces out *deployments* instead. This makes the concern below far more
+  serious than originally written: accounts bought on the same step are exact clones, so a
+  wide pipeline does not just risk correlation — it guarantees it.
 - **Funnel conservation must be re-verified.** `get_funnel()`'s `conserved` flag is the check
   ([wwa_engine.py](../wwa_engine.py)); run it across ≥20 seeds after the change.
 - **The hardcoded buffer depth of 5** (`len(self.p2_waiting) < 5`, `len(self.funded_waiting)

@@ -45,7 +45,12 @@ except ImportError:  # pragma: no cover - depends on entry point
         AccountState, CashEvent, EquityEvent, SimulationConfig, TradeEvent, WWASimulator,
     )
 
-SCHEMA_VERSION = 1
+# v2: AccountState.stream_offset -> rotation_offset. The old column held a
+# per-account offset into the trade stream, which the model no longer has:
+# every account live on a step now takes that step's trade. v1 values are not
+# comparable to v2 ones, so the migration renames the column and leaves the
+# numbers, which are meaningless for old runs but structurally valid.
+SCHEMA_VERSION = 2
 # Overridable so tests and throwaway experiments don't write into the repo copy.
 DEFAULT_DB = Path(os.environ.get("WWA_DB") or Path(__file__).with_name("wwa.db"))
 
@@ -180,6 +185,11 @@ class RunStore:
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
+    # Ordered, idempotent upgrades keyed by the version they produce.
+    MIGRATIONS = {
+        2: ["ALTER TABLE account RENAME COLUMN stream_offset TO rotation_offset;"],
+    }
+
     def _migrate(self):
         with self._connect() as conn:
             version = conn.execute("PRAGMA user_version;").fetchone()[0]
@@ -187,7 +197,18 @@ class RunStore:
                 for statement in SCHEMA:
                     conn.execute(statement)
                 conn.execute(f"PRAGMA user_version={SCHEMA_VERSION};")
-            elif version != SCHEMA_VERSION:
+                return
+            while version < SCHEMA_VERSION:
+                target = version + 1
+                if target not in self.MIGRATIONS:
+                    raise SchemaVersionError(
+                        f"{self.path} is schema v{version} and no migration to v{target} exists."
+                    )
+                for statement in self.MIGRATIONS[target]:
+                    conn.execute(statement)
+                version = target
+                conn.execute(f"PRAGMA user_version={version};")
+            if version != SCHEMA_VERSION:
                 raise SchemaVersionError(
                     f"{self.path} is schema v{version}, this code writes v{SCHEMA_VERSION}. "
                     "Add a migration rather than writing mixed-shape rows into it."
