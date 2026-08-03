@@ -1,0 +1,300 @@
+"""Durable run ledger for the WWA system.
+
+This is a store at the *boundary*, not the simulation's working set. The engine
+computes in memory (pandas over ~10k events beats a round trip through SQL);
+a finished run is then persisted here in one transaction.
+
+Why it exists at all, in order of value:
+
+  1. One schema for simulated and live rows. `run.source` is 'sim' or 'live',
+     and the same charts render either. That is the point of the whole file --
+     when a real fleet starts writing here, nothing downstream changes.
+  2. Run history. Without this, every Streamlit rerun destroys the last run.
+  3. Reproducibility: config + seed + every event in one portable file.
+  4. An audit trail, which stops being optional once real money is involved.
+
+Column definitions are generated from the engine's own dataclasses, so the
+tables cannot drift away from the model. Adding a field to `TradeEvent` changes
+the DDL automatically -- and bumps the stored schema version, which is what
+tells an older file it needs a migration.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import uuid
+from dataclasses import asdict, fields
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+import pandas as pd
+
+# The dashboard imports the engine flat (it puts this directory on sys.path);
+# the CLI and tests import it as a package. Try flat first so both entry points
+# resolve the *same* module object -- two copies would mean two distinct
+# AccountState classes and silently broken isinstance/equality.
+try:
+    from wwa_engine import (
+        AccountState, CashEvent, EquityEvent, SimulationConfig, TradeEvent, WWASimulator,
+    )
+except ImportError:  # pragma: no cover - depends on entry point
+    from wwa_simulator.wwa_engine import (
+        AccountState, CashEvent, EquityEvent, SimulationConfig, TradeEvent, WWASimulator,
+    )
+
+SCHEMA_VERSION = 1
+# Overridable so tests and throwaway experiments don't write into the repo copy.
+DEFAULT_DB = Path(os.environ.get("WWA_DB") or Path(__file__).with_name("wwa.db"))
+
+_SQL_TYPE = {bool: "INTEGER", int: "INTEGER", float: "REAL", str: "TEXT"}
+
+
+def _columns(dataclass_type) -> list[tuple[str, str]]:
+    """(name, sql type) for every field, in declaration order."""
+    out = []
+    for field in fields(dataclass_type):
+        kind = field.type if not isinstance(field.type, str) else {
+            "bool": bool, "int": int, "float": float, "str": str,
+        }.get(field.type, str)
+        out.append((field.name, _SQL_TYPE.get(kind, "TEXT")))
+    return out
+
+
+def _table_ddl(name: str, dataclass_type, extra: Iterable[str], constraints: Iterable[str]) -> str:
+    body = [f"  {col} {sql}" for col, sql in _columns(dataclass_type)]
+    return (f"CREATE TABLE IF NOT EXISTS {name} (\n"
+            + ",\n".join(list(extra) + body + list(constraints)) + "\n);")
+
+
+SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS run (
+  run_id      TEXT PRIMARY KEY,
+  created_at  TEXT NOT NULL,
+  source      TEXT NOT NULL CHECK (source IN ('sim','live')),
+  label       TEXT,
+  seed        INTEGER,
+  config_json TEXT NOT NULL,
+  steps       INTEGER,
+  status      TEXT NOT NULL CHECK (status IN ('running','complete','aborted'))
+);""",
+    # `ts` is nullable and unused by the simulator, which thinks in ordinal
+    # steps. A live feed has real timestamps; adding the column now costs
+    # nothing and avoids a migration on the day it matters.
+    _table_ddl("account", AccountState,
+               extra=["  run_id TEXT NOT NULL", "  external_ref TEXT"],
+               constraints=["  PRIMARY KEY (run_id, account_id)",
+                            "  FOREIGN KEY (run_id) REFERENCES run(run_id) ON DELETE CASCADE"]),
+    _table_ddl("trade_event", TradeEvent,
+               extra=["  run_id TEXT NOT NULL", "  seq INTEGER NOT NULL", "  ts TEXT"],
+               constraints=["  PRIMARY KEY (run_id, seq)",
+                            "  FOREIGN KEY (run_id) REFERENCES run(run_id) ON DELETE CASCADE"]),
+    _table_ddl("cash_event", CashEvent,
+               extra=["  run_id TEXT NOT NULL", "  seq INTEGER NOT NULL", "  ts TEXT"],
+               constraints=["  PRIMARY KEY (run_id, seq)",
+                            "  FOREIGN KEY (run_id) REFERENCES run(run_id) ON DELETE CASCADE"]),
+    _table_ddl("equity_event", EquityEvent,
+               extra=["  run_id TEXT NOT NULL", "  seq INTEGER NOT NULL", "  ts TEXT"],
+               constraints=["  PRIMARY KEY (run_id, seq)",
+                            "  FOREIGN KEY (run_id) REFERENCES run(run_id) ON DELETE CASCADE"]),
+    """CREATE TABLE IF NOT EXISTS run_metric (
+  run_id TEXT NOT NULL,
+  name   TEXT NOT NULL,
+  value  REAL,
+  PRIMARY KEY (run_id, name),
+  FOREIGN KEY (run_id) REFERENCES run(run_id) ON DELETE CASCADE
+);""",
+    "CREATE INDEX IF NOT EXISTS ix_trade_run_step ON trade_event(run_id, step);",
+    "CREATE INDEX IF NOT EXISTS ix_trade_run_account ON trade_event(run_id, account_id, step);",
+    "CREATE INDEX IF NOT EXISTS ix_run_created ON run(created_at DESC);",
+]
+
+
+class SchemaVersionError(RuntimeError):
+    """The file on disk was written by a different schema than this code."""
+
+
+class RunView(WWASimulator):
+    """A run read back from the store.
+
+    Subclasses the simulator on purpose: every `get_*` derivation then works on
+    a loaded run *exactly* as it does on a live one, with no second
+    implementation to drift. What it deliberately cannot do is advance -- there
+    is no market stream and no RNG behind it, so `step()` and `run_all()` raise.
+    """
+
+    # Duck-typed rather than isinstance-checked: under some entry points the
+    # engine module can be loaded twice, and an isinstance guard would then
+    # quietly report False for a genuine RunView.
+    read_only = True
+
+    def __init__(self, config: SimulationConfig, meta: dict,
+                 accounts: list[AccountState], trade_events: list[TradeEvent],
+                 cash_events: list[CashEvent], equity_events: list[EquityEvent]):
+        # Intentionally does not call super().__init__: that would build a
+        # market stream and re-seed an RNG for a run that is already finished.
+        self.config = config
+        self.meta = meta
+        self.accounts = accounts
+        self.p2_waiting = []
+        self.funded_waiting = []
+        self.trade_events = trade_events
+        self.cash_events = cash_events
+        self.equity_events = equity_events
+
+        self.steps = int(meta.get("steps") or 0)
+        self.current_step = self.steps
+        self.stagger = int(config.stagger_trades or 0)
+        self.stream_length = max(self.steps, 1)
+        self.market_stream = []
+        self.regimes = []
+        self.next_account_id = (max((a.account_id for a in accounts), default=-1)) + 1
+        self.bankroll = float(cash_events[-1].bankroll) if cash_events else float(config.initial_fee_bankroll)
+        self.locked_payout_total = float(sum(e.locked_payout for e in trade_events))
+
+        self._trade_frame_cache = None
+        self._trade_frame_len = -1
+
+    def step(self) -> bool:
+        raise NotImplementedError("A stored run is read-only; load it, don't advance it.")
+
+    def run_all(self):
+        raise NotImplementedError("A stored run is read-only; load it, don't advance it.")
+
+
+class RunStore:
+    """SQLite-backed run ledger. One file, WAL mode, no server."""
+
+    def __init__(self, path: str | Path = DEFAULT_DB):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._migrate()
+
+    # -- connection -----------------------------------------------------
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def _migrate(self):
+        with self._connect() as conn:
+            version = conn.execute("PRAGMA user_version;").fetchone()[0]
+            if version == 0:
+                for statement in SCHEMA:
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA user_version={SCHEMA_VERSION};")
+            elif version != SCHEMA_VERSION:
+                raise SchemaVersionError(
+                    f"{self.path} is schema v{version}, this code writes v{SCHEMA_VERSION}. "
+                    "Add a migration rather than writing mixed-shape rows into it."
+                )
+
+    # -- write ----------------------------------------------------------
+    def save_run(self, sim: WWASimulator, label: str | None = None,
+                 source: str = "sim", metrics: dict[str, float] | None = None) -> str:
+        """Persist a whole run in one transaction. Returns the new run_id."""
+        run_id = str(uuid.uuid4())
+        config_json = json.dumps(asdict(sim.config), default=str)
+        status = "complete" if sim.current_step >= sim.steps else "running"
+
+        def rows(records, dataclass_type, with_seq=True):
+            names = [name for name, _ in _columns(dataclass_type)]
+            for index, record in enumerate(records):
+                values = [getattr(record, name) for name in names]
+                yield ([run_id, index, None] if with_seq else [run_id, None]) + values
+
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO run (run_id, created_at, source, label, seed, config_json, steps, status) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (run_id, datetime.now(timezone.utc).isoformat(timespec="seconds"), source,
+                 label, int(sim.config.seed), config_json, int(sim.steps), status),
+            )
+            for table, records, dataclass_type, with_seq in [
+                ("account", sim.all_accounts(), AccountState, False),
+                ("trade_event", sim.trade_events, TradeEvent, True),
+                ("cash_event", sim.cash_events, CashEvent, True),
+                ("equity_event", sim.equity_events, EquityEvent, True),
+            ]:
+                names = [name for name, _ in _columns(dataclass_type)]
+                lead = ["run_id", "seq", "ts"] if with_seq else ["run_id", "external_ref"]
+                placeholders = ",".join("?" * (len(lead) + len(names)))
+                conn.executemany(
+                    f"INSERT INTO {table} ({','.join(lead + names)}) VALUES ({placeholders})",
+                    rows(records, dataclass_type, with_seq),
+                )
+            if metrics:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO run_metric (run_id, name, value) VALUES (?,?,?)",
+                    [(run_id, str(name), float(value)) for name, value in metrics.items()
+                     if value is not None and pd.notna(value)],
+                )
+        return run_id
+
+    # -- read -----------------------------------------------------------
+    def list_runs(self, source: str | None = None, limit: int = 50) -> pd.DataFrame:
+        query = ("SELECT r.run_id, r.created_at, r.source, r.label, r.seed, r.steps, r.status, "
+                 "(SELECT COUNT(*) FROM trade_event t WHERE t.run_id = r.run_id) AS events, "
+                 "(SELECT COUNT(*) FROM account a WHERE a.run_id = r.run_id) AS accounts "
+                 "FROM run r")
+        params: list[Any] = []
+        if source:
+            query += " WHERE r.source = ?"
+            params.append(source)
+        query += " ORDER BY r.created_at DESC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            return pd.read_sql_query(query, conn, params=params)
+
+    def load_run(self, run_id: str) -> RunView:
+        with self._connect() as conn:
+            meta = conn.execute("SELECT * FROM run WHERE run_id = ?", (run_id,)).fetchone()
+            if meta is None:
+                raise KeyError(f"no run {run_id!r} in {self.path}")
+            meta = dict(meta)
+
+            def read(table, dataclass_type, order):
+                names = [name for name, _ in _columns(dataclass_type)]
+                cursor = conn.execute(
+                    f"SELECT {','.join(names)} FROM {table} WHERE run_id = ? ORDER BY {order}", (run_id,))
+                casts = {field.name: field for field in fields(dataclass_type)}
+                out = []
+                for row in cursor:
+                    values = dict(zip(names, row))
+                    for name, field in casts.items():
+                        if field.type in ("bool", bool):
+                            values[name] = bool(values[name])
+                    out.append(dataclass_type(**values))
+                return out
+
+            accounts = read("account", AccountState, "account_id")
+            trades = read("trade_event", TradeEvent, "seq")
+            cash = read("cash_event", CashEvent, "seq")
+            equity = read("equity_event", EquityEvent, "seq")
+
+        config, unknown = self._config_from_json(meta["config_json"])
+        meta["unknown_config_fields"] = unknown
+        return RunView(config, meta, accounts, trades, cash, equity)
+
+    @staticmethod
+    def _config_from_json(config_json: str) -> tuple[SimulationConfig, list[str]]:
+        """Rebuild a config, tolerating a run stored by a different build.
+
+        Returns the fields that had to be dropped. Silently ignoring stored
+        config is how two runs stop being comparable without anyone noticing,
+        so the caller gets the list and surfaces it.
+        """
+        data = json.loads(config_json)
+        known = {field.name for field in fields(SimulationConfig)}
+        unknown = sorted(set(data) - known)
+        data = {key: value for key, value in data.items() if key in known}
+        data["output_dir"] = Path(data.get("output_dir", "."))
+        return SimulationConfig(**data), unknown
+
+    def delete_run(self, run_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM run WHERE run_id = ?", (run_id,))

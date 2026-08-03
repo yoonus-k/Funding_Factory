@@ -94,6 +94,8 @@ The last row is the one to remember: a wide pipeline with correlated accounts ha
 - **Boxes over the lane cap are counted in `overflow`, never silently dropped** — the dashboard warns instead.
 - **Opacity carries "live at the cursor", the border carries the outcome** (red blown / green paid). Two channels, two jobs; neither has to be read through the other.
 
+**Clicking any mark drills to that account.** Every clickable trace on the grid carries `account_id` as `customdata[0]`, so a click on a box, a trade tick or a milestone sets `inspect_account` and opens an inline trace panel. It is applied *only on change* (`grid_pick`), so a stale selection cannot override the Inspector's own dropdown on every rerun. Any two `st.plotly_chart` calls that would render identical figures need distinct `key=` values or Streamlit raises on the duplicate auto-generated ID.
+
 **The step cursor is a real control, not a live-edge marker.** `get_step_slice(step)` returns who was live at any step and what they did — `trade` / `rest` / `skip` read straight off the logged rows, `waiting` inferred from an account that traded both before and after the step but was silent during it (i.e. sitting in a buffer). It drives both the highlighted column and its table.
 
 Invariants worth re-checking after any engine change (all verified over 20 seeds): every taken trade lands in exactly one box; no account's boxes go backwards through the tiers; no box starts after that account's blowout.
@@ -105,6 +107,18 @@ Invariants worth re-checking after any engine change (all verified over 20 seeds
 - `phase_at_trade` — the phase the trade was taken in. Plain `phase` has already been advanced on a passing trade, which files that trade under the next stage.
 
 **Colours are validated, not chosen.** `viz.py` uses an ordinal blue ramp for pipeline stages (ordered progression → ramp, never a rainbow), the fixed status palette for outcomes, and categorical slots for identity. All three were run through the palette validator against the Streamlit dark surface `#0E1117`. Re-run it before changing any hex.
+
+## The run ledger ([store.py](store.py))
+
+SQLite sits **at the boundary, not in the hot loop**. The engine computes in memory (pandas over ~10k events beats a round trip through SQL); a finished run is persisted in one transaction on demand via the sidebar's Run Library, or automatically per iteration if "Save each run to the ledger" is ticked before a Multi-Sim.
+
+**The reason it exists is `run.source` (`'sim' | 'live'`).** One schema for simulated and real rows means the same charts render either, so a live fleet can start writing here without changing anything downstream. Everything else — run history, reproducibility, an audit trail — follows from that.
+
+- **Column DDL is generated from the engine's dataclasses** (`_columns()`), so the tables cannot drift from the model. `trade_event`, `cash_event`, `equity_event` and `account` all carry a nullable `ts` the simulator never fills; a live feed has real timestamps and adding the column now avoids a migration later.
+- **`PRAGMA user_version` holds the schema version and a mismatch raises `SchemaVersionError`** rather than writing mixed-shape rows into an old file. Add a migration when the dataclasses change.
+- **`RunView` subclasses `WWASimulator` deliberately.** Every `get_*` derivation then works on a stored run *exactly* as on a live one, with no second implementation to drift — verified byte-identical for the trade frame, tier grid payload, funnel, step slice and diagnostics. It has no market stream or RNG, so `step()` / `run_all()` raise, and it carries `read_only = True`.
+- **Guard on `getattr(sim, "read_only", False)`, never `isinstance`.** The dashboard imports the engine flat and tests import it as a package; under some entry points the module loads twice and an isinstance check silently returns False for a genuine `RunView`. `store.py` tries the flat import first for the same reason.
+- The DB path is `wwa_simulator/wwa.db`, overridable with the `WWA_DB` env var (which is how the test harness keeps it out of the repo). It is gitignored.
 
 ## The profiles are not calibrated to their names
 

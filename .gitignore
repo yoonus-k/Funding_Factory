@@ -1,3 +1,8 @@
 /artifacts
 __pycache__/
 *.py[cod]
+
+# Run ledger (store.py). Local data, not source. Override the location with WWA_DB.
+wwa.db
+wwa.db-wal
+wwa.db-shm

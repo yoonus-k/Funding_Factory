@@ -1,7 +1,8 @@
 # WWA — From Simulator to Control Room
 
-> **Status:** §2 (Tier Grid), §3 (data plumbing) and the two model decisions in §8 are
-> **implemented**. §4 (SQLite), §5 (architecture) and §6 (live-readiness) are still plan only.
+> **Status:** §2 (Tier Grid), §3 (data plumbing), §4 (SQLite ledger) and the two model
+> decisions in §8 are **implemented**. §5 (architecture) and §6 (live-readiness) are still
+> plan only — and §5 is now the load-bearing one: the model is still written twice.
 
 Two things drove this document:
 
@@ -354,13 +355,20 @@ Not in scope now; recorded so the design does not preclude it.
 | Phase | Scope | Value | Risk |
 |---|---|---|---|
 | ~~**1**~~ | ~~`get_tier_grid` + `get_step_slice` + `viz.tier_grid` + step cursor + hover card; retire `fleet_flow`~~ **DONE** | **Highest — this is the ask** | Low |
-| **2** | Click-to-inspect (`on_select="rerun"`) — the rest of this phase (side rail, density degradation, band-height sizing) shipped with Phase 1 | High | Low |
-| **3** | `store/` + SQLite ledger, save/load/compare runs | High | Medium |
+| ~~**2**~~ | ~~Click-to-inspect, side rail, density degradation, band-height sizing~~ **DONE** | High | Low |
+| ~~**3**~~ | ~~SQLite ledger, save/load runs~~ **DONE** ([store.py](../store.py)) — run *comparison* UI still outstanding | High | Medium |
 | **4** | `core/rules.py` extraction; repoint CLI + engine; delete the duplicate model | High — kills the #1 debt | Medium-High |
 | **5** | Calibration: `rr_max`, a genuinely zero-EV profile, presets as data | Medium | Low |
 | **6** | `live/` adapter skeleton + reconciliation | Future | — |
 
 Phase 1 alone answers the screenshot. Phases 3–4 are what make it a system rather than a toy.
+
+**Phase 4 is now the binding constraint.** With the ledger in place, `RunView` proved the
+pattern works — it subclasses `WWASimulator`, so a stored run and a live one share one
+implementation of every derivation. The model *rules* have no such single home:
+[simulate_wwa_strategy.py](../simulate_wwa_strategy.py) still carries its own copy, and it did
+not get `max_concurrent_p1/p2` or the `rr_max` change. Until `core/rules.py` exists, a live
+adapter would be the third divergent copy rather than the second consumer.
 
 ---
 

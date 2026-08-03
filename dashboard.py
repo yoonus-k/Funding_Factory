@@ -8,15 +8,23 @@ import streamlit as st
 # Resolve the engine relative to this file so the dashboard runs from any cwd.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import store
 import viz
 from wwa_engine import WWASimulator, SimulationConfig
 
 st.set_page_config(page_title="WWA Simulator", layout="wide", initial_sidebar_state="expanded")
 
 # --- INITIALIZATION ---
-for key, default in [("simulator", None), ("mc_results", None), ("inspect_account", None)]:
+for key, default in [("simulator", None), ("mc_results", None), ("inspect_account", None),
+                     ("grid_pick", None), ("loaded_run", None)]:
     if key not in st.session_state:
         st.session_state[key] = default
+
+
+@st.cache_resource
+def get_store() -> store.RunStore:
+    """One ledger per process. Cached because opening it runs the migration."""
+    return store.RunStore()
 
 # =========================================================================
 # SIDEBAR
@@ -86,6 +94,10 @@ with st.sidebar.expander("Simulation Duration", expanded=False):
 with st.sidebar.expander("Monte Carlo Settings", expanded=False):
     mc_runs = st.number_input("Multi-Run Count (N)", value=10, min_value=2, max_value=200)
     mc_seed_base = st.number_input("Seed Base", value=42)
+    save_batch = st.checkbox("Save each run to the ledger", value=False,
+                             help="Persists all N runs so the batch can be reopened and compared later.")
+    batch_label = st.text_input("Batch label", value="", disabled=not save_batch,
+                                placeholder="e.g. caps 3/3, stagger 25")
 
 with st.sidebar.expander("Display", expanded=False):
     max_lanes_per_band = st.slider("Max lanes per band", min_value=2, max_value=40, value=12,
@@ -128,22 +140,31 @@ def build_config(seed: int) -> SimulationConfig:
 def init_simulator():
     st.session_state.simulator = WWASimulator(build_config(random.randint(1, 999999)))
     st.session_state.inspect_account = None
+    st.session_state.grid_pick = None
+    st.session_state.loaded_run = None
 
 
 if st.sidebar.button("🔄 Reset / Apply Settings", type="primary") or st.session_state.simulator is None:
     init_simulator()
 
+# A run read back from the ledger has no market stream behind it, so it cannot
+# be advanced. Guard the transport rather than letting step() raise.
+read_only = getattr(st.session_state.simulator, "read_only", False)
+
 st.sidebar.markdown("---")
 
-col1, col2 = st.sidebar.columns(2)
-if col1.button("▶ Step 1"):
-    st.session_state.simulator.step()
-if col2.button("▶▶ Step 10"):
-    for _ in range(10):
+if read_only:
+    st.sidebar.info("Viewing a stored run — read-only. Reset to start a new simulation.")
+else:
+    col1, col2 = st.sidebar.columns(2)
+    if col1.button("▶ Step 1"):
         st.session_state.simulator.step()
+    if col2.button("▶▶ Step 10"):
+        for _ in range(10):
+            st.session_state.simulator.step()
 
-if st.sidebar.button("⏭ Run Complete Session"):
-    st.session_state.simulator.run_all()
+    if st.sidebar.button("⏭ Run Complete Session"):
+        st.session_state.simulator.run_all()
 
 if st.sidebar.button("📊 Run Multi-Sim (N times)", type="secondary"):
     mc_data = []
@@ -156,6 +177,14 @@ if st.sidebar.button("📊 Run Multi-Sim (N times)", type="secondary"):
         s = temp_sim.get_state()
         diag = temp_sim.get_diagnostics()
         funnel = temp_sim.get_funnel()
+        if save_batch:
+            get_store().save_run(
+                temp_sim, label=f"{batch_label or 'multi-sim'} #{i + 1}",
+                metrics={"net_equity": s["net_equity"],
+                         "locked_payout_total": s["locked_payout_total"],
+                         "avg_pairwise_correlation": diag["avg_pairwise_correlation"],
+                         "paid_rate": funnel["paid_rate"]},
+            )
         mc_data.append({
             "Run": i + 1,
             "Net Equity": s["net_equity"],
@@ -174,6 +203,49 @@ if st.sidebar.button("📊 Run Multi-Sim (N times)", type="secondary"):
     progress_text.text("Multi-Sim Complete!")
     progress_bar.empty()
 
+# --- Run library: the durable ledger --------------------------------------
+with st.sidebar.expander("💾 Run Library", expanded=False):
+    st.caption("Runs are computed in memory and saved here on demand. Simulated and "
+               "live runs share one schema, so the same charts render either.")
+    run_store = get_store()
+    save_label = st.text_input("Label for this run", value="", placeholder="e.g. caps 3/3 baseline")
+    if st.button("💾 Save current run", disabled=read_only, use_container_width=True):
+        current = st.session_state.simulator
+        current_state = current.get_state()
+        current_diag = current.get_diagnostics()
+        saved_id = run_store.save_run(
+            current, label=save_label or None,
+            metrics={"net_equity": current_state["net_equity"],
+                     "locked_payout_total": current_state["locked_payout_total"],
+                     "bankroll": current_state["bankroll"],
+                     "avg_pairwise_correlation": current_diag["avg_pairwise_correlation"],
+                     "realized_r_per_trade": current_diag["realized_r_per_trade"]},
+        )
+        st.success(f"Saved {saved_id[:8]}")
+
+    catalogue = run_store.list_runs(limit=100)
+    if catalogue.empty:
+        st.caption("Nothing saved yet.")
+    else:
+        def describe(run_id: str) -> str:
+            row = catalogue.loc[catalogue["run_id"] == run_id].iloc[0]
+            name = row["label"] or row["run_id"][:8]
+            return f"{name} · seed {row['seed']} · {row['events']} events · {row['created_at'][:16]}"
+
+        picked_run = st.selectbox("Stored runs", catalogue["run_id"].tolist(),
+                                  format_func=describe, label_visibility="collapsed")
+        load_col, drop_col = st.columns(2)
+        if load_col.button("📂 Load", use_container_width=True):
+            st.session_state.simulator = run_store.load_run(picked_run)
+            st.session_state.loaded_run = describe(picked_run)
+            st.session_state.inspect_account = None
+            st.session_state.grid_pick = None
+            st.session_state.pop("cursor", None)
+            st.rerun()
+        if drop_col.button("🗑 Delete", use_container_width=True):
+            run_store.delete_run(picked_run)
+            st.rerun()
+
 # =========================================================================
 # DATA (engine caches these; the dashboard is a thin renderer)
 # =========================================================================
@@ -191,6 +263,14 @@ accounts_df = pd.DataFrame([a.__dict__ for a in accounts])
 # L0 - COMMAND DECK
 # =========================================================================
 st.title(f"WWA Simulator — step {state_data['current_step']} / {state_data['total_steps']}")
+
+if read_only:
+    st.info(f"📂 Stored run: **{st.session_state.loaded_run}** — every chart below is rebuilt "
+            "from the ledger by the same engine methods that render a live run.")
+    dropped = getattr(sim, "meta", {}).get("unknown_config_fields") or []
+    if dropped:
+        st.warning("This run was saved by a newer build. Config fields this code cannot model "
+                   f"were dropped: {', '.join(dropped)}. Comparisons against it may not be like-for-like.")
 
 blown_total = funnel["blown_p1"] + funnel["blown_p2"] + funnel["blown_funded"]
 k1, k2, k3, k4 = st.columns(4)
@@ -284,11 +364,47 @@ with tabs[0]:
         cursor = int(st.session_state.cursor)
 
         step_slice = sim.get_step_slice(cursor)
-        st.plotly_chart(
+        event = st.plotly_chart(
             viz.tier_grid(grid, trade_df, cursor=cursor,
                           show_trades=show_trades, step_slice=step_slice),
-            use_container_width=True,
+            use_container_width=True, key="tier_grid_chart",
+            on_select="rerun", selection_mode="points",
         )
+
+        # Every clickable mark carries account_id as customdata[0], so a click
+        # anywhere -- box, trade tick or milestone -- drills to that account.
+        picked = None
+        try:
+            points = event["selection"]["points"]
+        except (TypeError, KeyError, IndexError):
+            points = []
+        for point in points:
+            data = point.get("customdata")
+            if data:
+                picked = int(data[0])
+                break
+        # Apply only on change, so the Inspector's own dropdown is not
+        # overridden by a stale selection on every rerun.
+        if picked is not None and picked != st.session_state.grid_pick:
+            st.session_state.grid_pick = picked
+            st.session_state.inspect_account = picked
+
+        if st.session_state.inspect_account is not None:
+            chosen_id = st.session_state.inspect_account
+            with st.expander(f"🔬 A{chosen_id} — click any box, trade or marker to trace an account",
+                             expanded=True):
+                trace = sim.get_account_trace(chosen_id)
+                if trace["account"] is None or trace["trades"].empty:
+                    st.caption(f"No trades recorded for A{chosen_id}.")
+                else:
+                    st.plotly_chart(viz.account_balance(trace, sim.config),
+                                    use_container_width=True, key="inline_account_balance")
+                    if not trace["transitions"].empty:
+                        st.dataframe(
+                            trace["transitions"][["step", "phase_at_trade", "status_before",
+                                                  "status_after", "reason", "pnl", "raw_balance_after"]],
+                            use_container_width=True, hide_index=True,
+                        )
 
         left, right = st.columns([2, 3])
         with left:
@@ -401,7 +517,8 @@ if analyst:
             a3.metric("Record (W/L)", f"{account.wins} / {account.losses}")
             a4.metric("Max Drawdown", f"{account.max_drawdown_pct * 100:.1f}%")
 
-            st.plotly_chart(viz.account_balance(trace, sim.config), use_container_width=True)
+            st.plotly_chart(viz.account_balance(trace, sim.config),
+                            use_container_width=True, key="inspector_account_balance")
 
             st.markdown("##### State changes")
             transitions = trace["transitions"]
