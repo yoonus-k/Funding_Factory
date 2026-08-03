@@ -44,6 +44,20 @@ with st.sidebar.expander("Architecture", expanded=False):
     eval_fee = st.number_input("Eval Fee Cost", value=500)
     funded_lock_pct = st.slider("Funded Lock Payout (%)", min_value=1.0, max_value=10.0, value=3.0, step=0.5)
     max_concurrent_funded = st.slider("Max Concurrent Funded", min_value=1, max_value=10, value=5)
+    st.caption(
+        "Evaluations run in parallel up to these caps. 1 / 1 is the original "
+        "strictly-sequential factory — raising them widens throughput *and* "
+        "eval-fee burn, so a low bankroll becomes the real constraint."
+    )
+    max_concurrent_p1 = st.slider("Max Concurrent Phase 1", min_value=1, max_value=10, value=3)
+    max_concurrent_p2 = st.slider("Max Concurrent Phase 2", min_value=1, max_value=10, value=3)
+    p2_buffer_cap = st.slider("Phase 2 buffer depth", min_value=1, max_value=20, value=5,
+                              help="Accounts that passed P1 and are queued for a P2 slot.")
+    funded_buffer_cap = st.slider("Funded buffer depth", min_value=1, max_value=20, value=5,
+                                  help="Accounts that passed P2 and are queued for a funded slot.")
+    rr_max = st.slider("Max R:R per trade", min_value=2.0, max_value=15.0, value=5.0, step=0.5,
+                       help="Caps the fat tail. At 15 a single 2%-risk winner is +30% and can "
+                           "clear a whole evaluation on one trade.")
 
 with st.sidebar.expander("Revolving Door Deployment", expanded=True):
     st.caption(
@@ -74,13 +88,14 @@ with st.sidebar.expander("Monte Carlo Settings", expanded=False):
     mc_seed_base = st.number_input("Seed Base", value=42)
 
 with st.sidebar.expander("Display", expanded=False):
-    max_lanes = st.slider("Max accounts shown", min_value=6, max_value=120, value=25, step=1)
-    band_size = st.slider("Accounts per band", min_value=2, max_value=20, value=6,
-                          help="Horizontal separators every N rows, for scanning.")
+    max_lanes_per_band = st.slider("Max lanes per band", min_value=2, max_value=40, value=12,
+                                   help="Rows within one tier. Boxes beyond this are counted, never silently dropped.")
+    lane_pad = st.slider("Lane padding (steps)", min_value=0, max_value=10, value=2,
+                         help="Clear space required between two boxes before they share a lane.")
     show_trades = st.checkbox("Show individual trades", value=True,
-                              help="Draw every trade as a square inside its block. Turn off for a compact overview.")
+                              help="Draw every trade as a square inside its box. Auto-hidden at high density.")
     gap_threshold = st.slider("Gap threshold (trades)", min_value=1, max_value=40, value=10,
-                              help="A pause longer than this splits a block, so buffer waits and rotation rests show as gaps.")
+                              help="A pause longer than this splits a box, so buffer waits and rotation rests show as gaps.")
 
 
 def build_config(seed: int) -> SimulationConfig:
@@ -93,7 +108,7 @@ def build_config(seed: int) -> SimulationConfig:
         funded_start_balance=100000.0, funded_lock_pct=funded_lock_pct, funded_fail_pct=5.0,
         funded_risk_pct=funded_risk, eval_p1_risk_pct=p1_risk, eval_p2_risk_pct=p2_risk, loss_risk_multiplier=1.22, max_risk_pct=3.5,
         trade_acceptance=0.88, common_shock_std=0.03, idiosyncratic_shock_std=0.05,
-        rr_mean=rr_mean, rr_std=0.75, rr_min=0.2, rr_max=15.0, win_prob=win_prob, regime_switch_prob=0.02,
+        rr_mean=rr_mean, rr_std=0.75, rr_min=0.2, rr_max=rr_max, win_prob=win_prob, regime_switch_prob=0.02,
         profit_reset_after_lock=True, max_cycles_without_replacement=1,
         output_dir=Path("./artifacts/wwa_dashboard"), generate_sweep=False,
         sweep_rr_min=0.8, sweep_rr_max=5.0, sweep_rr_steps=10, sweep_win_min=0.25, sweep_win_max=0.7, sweep_win_steps=10,
@@ -103,6 +118,10 @@ def build_config(seed: int) -> SimulationConfig:
         rotation_on_trades=rot_on if use_rotation else 0,
         rotation_off_trades=rot_off if use_rotation else 0,
         execution_noise_std=exec_noise,
+        max_concurrent_p1=max_concurrent_p1,
+        max_concurrent_p2=max_concurrent_p2,
+        p2_buffer_cap=p2_buffer_cap,
+        funded_buffer_cap=funded_buffer_cap,
     )
 
 
@@ -182,16 +201,17 @@ k3.metric("Fee Bankroll", f"${state_data['bankroll']:,.0f}")
 k4.metric("Accounts Paid / Bought", f"{funnel['paid_accounts']} / {funnel['entered']}",
           delta=f"{blown_total} blown", delta_color="inverse")
 
-# Capacity strip -- the pipeline is strictly sequential, so P1/P2 denominators are 1.
+# Capacity strip -- denominators are the configured concurrency caps.
 p1_active = sum(1 for a in accounts if a.status == "eval1")
 p2_active = sum(1 for a in accounts if a.status == "eval2")
 funded_active = sum(1 for a in accounts if a.status == "funded")
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Phase 1 (sequential)", f"{p1_active} / 1", help="Only one P1 evaluation trades at a time.")
-c2.metric("Phase 2 (sequential)", f"{p2_active} / 1", help="Only one P2 evaluation trades at a time.")
+c1.metric("Phase 1", f"{p1_active} / {max_concurrent_p1}",
+          help="Evaluations trading in parallel. Bankroll can bind before this cap does.")
+c2.metric("Phase 2", f"{p2_active} / {max_concurrent_p2}")
 c3.metric("Funded Fleet", f"{funded_active} / {max_concurrent_funded}")
 c4.metric("Queues (P2 / Funded)", f"{state_data['p2_waiting_count']} / {state_data['funded_waiting_count']}",
-          help="Accounts that passed and are waiting for a slot. Buffer cap is 5 each.")
+          help=f"Passed accounts waiting for a slot. Buffer caps: {p2_buffer_cap} / {funded_buffer_cap}.")
 
 if not funnel["conserved"]:
     st.error(f"Funnel conservation check FAILED: {funnel['conservation_detail']}. The lifecycle chart may be wrong.")
@@ -229,30 +249,80 @@ st.markdown("---")
 # =========================================================================
 # TABS
 # =========================================================================
-tab_names = ["🏭 Fleet Flow", "🔻 Lifecycle Funnel", "💵 Money", "📈 Distribution"]
+tab_names = ["🏭 Tier Grid", "🔻 Lifecycle Funnel", "💵 Money", "📈 Distribution"]
 if analyst:
     tab_names += ["🔀 Market & Diversification", "🔬 Account Inspector", "📋 Trade Log"]
 tabs = st.tabs(tab_names)
 
-# --- L2b: Fleet flow — the big picture ------------------------------------
+# --- L2b: Tier grid — the whole machine -----------------------------------
 with tabs[0]:
-    blocks = sim.get_activity_blocks(gap_threshold=gap_threshold)
-    if blocks.empty:
+    grid = sim.get_tier_grid(gap_threshold=gap_threshold, pad=lane_pad,
+                             max_lanes_per_band=max_lanes_per_band)
+    boxes = grid["boxes"]
+    if boxes.empty:
         st.info("No trading activity yet — step the simulation.")
     else:
+        last_step = max(int(state_data["current_step"]) - 1, 0)
+        # Buttons write the cursor; the slider is rendered from it and has no key
+        # of its own, so the two controls can never fight over ownership.
+        st.session_state.cursor = min(st.session_state.get("cursor", last_step), last_step)
+        b1, b2, b3, b4, rail = st.columns([1, 1, 1, 1, 8])
+        if b1.button("⏮", help="First step"):
+            st.session_state.cursor = 0
+        if b2.button("◀", help="Back one step"):
+            st.session_state.cursor = max(0, st.session_state.cursor - 1)
+        if b3.button("▶", help="Forward one step"):
+            st.session_state.cursor = min(last_step, st.session_state.cursor + 1)
+        if b4.button("⏭", help="Latest step"):
+            st.session_state.cursor = last_step
+        if last_step > 0:
+            st.session_state.cursor = rail.slider(
+                "Step cursor", min_value=0, max_value=last_step,
+                value=st.session_state.cursor,
+                help="Highlights one column. Boxes crossing it stay lit; everything else recedes.",
+            )
+        cursor = int(st.session_state.cursor)
+
+        step_slice = sim.get_step_slice(cursor)
         st.plotly_chart(
-            viz.fleet_flow(blocks, trade_df, max_accounts=max_lanes,
-                           band_size=band_size, show_trades=show_trades),
+            viz.tier_grid(grid, trade_df, cursor=cursor,
+                          show_trades=show_trades, step_slice=step_slice),
             use_container_width=True,
         )
-        total_accounts = blocks["account_id"].nunique()
-        bits = [
-            f"Each row is one account, ordered by when it started — the staircase is the staggered deployment.",
-            f"Blocks are stretches of active trading; the gaps are buffer waits and rotation rests.",
-        ]
-        if total_accounts > max_lanes:
-            bits.append(f"Showing the {max_lanes} most recent of {total_accounts} accounts (raise the cap under Display).")
-        st.caption(" ".join(bits))
+
+        left, right = st.columns([2, 3])
+        with left:
+            st.markdown(f"**Live at step {cursor}**")
+            if step_slice.empty:
+                st.caption("Nothing was trading at this step.")
+            else:
+                display = step_slice.copy()
+                display["account"] = "A" + display["account_id"].astype(str)
+                display["tier"] = display["tier"].map(viz.PHASE_LABEL).fillna(display["tier"])
+                display["balance"] = display["balance"].map("${:,.0f}".format)
+                display["pnl"] = display["pnl"].map("{:+,.0f}".format)
+                display["pct_of_target"] = display["pct_of_target"].map("{:.0f}%".format)
+                st.dataframe(
+                    display[["account", "tier", "action", "pnl", "balance", "pct_of_target", "regime"]]
+                    .rename(columns={"pct_of_target": "of target", "pnl": "P&L"}),
+                    use_container_width=True, hide_index=True, height=240,
+                )
+        with right:
+            st.caption(
+                "**Bands are the pipeline stages.** A box is one stretch of active trading by one "
+                "account inside one stage — an account that progresses appears again in the band below, "
+                "so you watch it fall down the page. Gaps are buffer waits and rotation rests. "
+                "The light underline inside each box is progress toward that stage's target."
+            )
+            over = {tier: n for tier, n in grid["overflow"].items() if n}
+            if over:
+                st.warning("Lane cap hit — boxes not drawn: "
+                           + ", ".join(f"{viz.PHASE_LABEL[t]} {n}" for t, n in over.items())
+                           + ". Raise 'Max lanes per band' under Display.")
+            st.caption("Lanes in use — "
+                       + " · ".join(f"{viz.PHASE_LABEL[t]}: {grid['lanes'].get(t, 0)}"
+                                    for t in ["eval1", "eval2", "funded"])
+                       + ". A band's height is how parallel that stage actually is.")
 
 # --- L1: Lifecycle funnel -------------------------------------------------
 with tabs[1]:

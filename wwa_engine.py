@@ -71,6 +71,17 @@ class SimulationConfig:
     # fully-correlated behaviour (all accounts take the same trade each step).
     stagger_enabled: bool = True
 
+    # --- Pipeline width ---------------------------------------------------
+    # How many evaluations may be trading at once in each stage. 1 reproduces
+    # the original strictly-sequential factory, so existing baselines stay
+    # reproducible; raising it widens throughput *and* eval-fee burn.
+    max_concurrent_p1: int = 1
+    max_concurrent_p2: int = 1
+    # Depth of the buffers between stages (previously hardcoded to 5).
+    # Widening the pipeline without widening these just moves the bottleneck.
+    p2_buffer_cap: int = 5
+    funded_buffer_cap: int = 5
+
 
 @dataclass(frozen=True)
 class MarketTick:
@@ -312,37 +323,51 @@ class WWASimulator:
 
         return self._clip(risk_pct, 0.0001, self.config.max_risk_pct / 100.0)
 
+    def _holds(self, account: AccountState) -> bool:
+        """Identity membership. `in` would use the dataclass __eq__ and compare
+        every field of every account, which gets expensive once the pipeline is
+        wide."""
+        return any(item is account for item in self.accounts)
+
     def _manage_pipeline(self, step: int):
-        """Manages the 3-tier 'Money Maker Machine' with sequential evaluators and revolving buffers."""
+        """Manages the 3-tier 'Money Maker Machine'. Each stage fills to its own
+        concurrency cap, feeding the next through a bounded buffer."""
         day = step // max(self.config.trades_per_day, 1)
 
-        # 1. Funded Fleet (Parallel - scaled by max_concurrent_funded)
+        # 1. Funded Fleet
         active_funded = [acct for acct in self.accounts if acct.phase == "funded" and acct.status == "funded"]
         while len(active_funded) < self.config.max_concurrent_funded and self.funded_waiting:
             new_funded = self.funded_waiting.pop(0)
             new_funded.next_active_step = step + max(self.config.trades_per_day, 1)
             new_funded.status = "funded"
-            if new_funded not in self.accounts:
+            if not self._holds(new_funded):
                 self.accounts.append(new_funded)
             active_funded.append(new_funded)
 
-        # 2. P2 Evaluator (Strictly SEQUENTIAL - max 1 trading at a time)
+        # 2. P2 Evaluators -- promote from the buffer up to capacity
         active_p2 = [acct for acct in self.accounts if acct.phase == "eval2" and acct.status == "eval2"]
-        if not active_p2 and self.p2_waiting and len(self.funded_waiting) < 5:
+        while (len(active_p2) < self.config.max_concurrent_p2
+               and self.p2_waiting
+               and len(self.funded_waiting) < self.config.funded_buffer_cap):
             new_p2 = self.p2_waiting.pop(0)
             new_p2.next_active_step = step
             new_p2.status = "eval2"
-            if new_p2 not in self.accounts:
+            if not self._holds(new_p2):
                 self.accounts.append(new_p2)
+            active_p2.append(new_p2)
 
-        # 3. P1 Evaluator (Strictly SEQUENTIAL - max 1 trading at a time)
+        # 3. P1 Evaluators -- buy up to capacity, bankroll permitting.
+        # At a low bankroll this guard, not the cap, is the real constraint.
         active_p1 = [acct for acct in self.accounts if acct.phase == "eval1" and acct.status == "eval1"]
-        if not active_p1 and self.bankroll >= self.config.eval_fee and len(self.p2_waiting) < 5:
+        while (len(active_p1) < self.config.max_concurrent_p1
+               and self.bankroll >= self.config.eval_fee
+               and len(self.p2_waiting) < self.config.p2_buffer_cap):
             new_p1 = self._make_account(self.next_account_id, "eval1", step)
             self.next_account_id += 1
             self.bankroll -= self.config.eval_fee
             self.cash_events.append(CashEvent(step=step, day=day, event="eval_fee_paid", amount=-self.config.eval_fee, bankroll=self.bankroll))
             self.accounts.append(new_p1)
+            active_p1.append(new_p1)
 
     # ------------------------------------------------------------------
     # Simulation
@@ -646,11 +671,15 @@ class WWASimulator:
         frame = self._trade_frame()
         if frame.empty:
             return pd.DataFrame(columns=["account_id", "phase", "start", "end", "trades",
-                                         "wins", "losses", "payout", "ended_blown"])
+                                         "wins", "losses", "payout", "ended_blown",
+                                         "balance_start", "balance_end", "r_sum",
+                                         "max_dd_pct", "ended", "regime_mix", "r_per_trade"])
         taken = frame[frame["was_trade_taken"]]
         if taken.empty:
             return pd.DataFrame(columns=["account_id", "phase", "start", "end", "trades",
-                                         "wins", "losses", "payout", "ended_blown"])
+                                         "wins", "losses", "payout", "ended_blown",
+                                         "balance_start", "balance_end", "r_sum",
+                                         "max_dd_pct", "ended", "regime_mix", "r_per_trade"])
 
         rows = []
         for account_id, group in taken.groupby("account_id", sort=True):
@@ -665,25 +694,187 @@ class WWASimulator:
                 )
                 if broke:
                     if block is not None:
-                        rows.append(block)
+                        rows.append(self._finish_block(block))
                     block = {"account_id": account_id, "phase": record.phase_at_trade,
                              "start": record.step, "end": record.step, "trades": 0,
-                             "wins": 0, "losses": 0, "payout": 0.0, "ended_blown": False}
+                             "wins": 0, "losses": 0, "payout": 0.0, "ended_blown": False,
+                             "balance_start": float(record.balance_before),
+                             "balance_end": float(record.raw_balance_after),
+                             "r_sum": 0.0, "max_dd_pct": 0.0, "ended": "running",
+                             "_peak": float(record.balance_before), "_regimes": {}}
                 block["end"] = record.step
                 block["trades"] += 1
                 block["wins"] += int(bool(record.win))
                 block["losses"] += int(not record.win)
                 block["payout"] += float(record.locked_payout)
                 block["ended_blown"] = record.reason == "failed_drawdown"
+                # Charts must show the balance actually reached, not the value
+                # left behind after a pass or payout reset.
+                block["balance_end"] = float(record.raw_balance_after)
+                block["r_sum"] += float(record.rr) if record.win else -1.0
+                block["_peak"] = max(block["_peak"], float(record.raw_balance_after))
+                if block["_peak"] > 0:
+                    drop = (block["_peak"] - float(record.raw_balance_after)) / block["_peak"]
+                    block["max_dd_pct"] = max(block["max_dd_pct"], drop * 100.0)
+                block["_regimes"][record.regime] = block["_regimes"].get(record.regime, 0) + 1
+                block["ended"] = self.BLOCK_OUTCOME.get(record.reason, "running")
                 prev_step = record.step
             if block is not None:
-                rows.append(block)
+                rows.append(self._finish_block(block))
         blocks = pd.DataFrame(rows)
         if not blocks.empty:
             # Give single-trade blocks a visible width.
             blocks["end"] = blocks[["end", "start"]].max(axis=1)
             blocks.loc[blocks["end"] == blocks["start"], "end"] += 1
         return blocks
+
+    BLOCK_OUTCOME = {
+        "eval1_passed": "passed to Phase 2",
+        "eval2_passed": "passed to Funded",
+        "failed_drawdown": "blown",
+        "payout_locked_reset": "payout locked",
+        "payout_completed": "paid out and closed",
+    }
+
+    @staticmethod
+    def _finish_block(block: dict) -> dict:
+        """Collapse the running accumulators into the columns charts read."""
+        regimes = block.pop("_regimes")
+        block.pop("_peak")
+        total = sum(regimes.values()) or 1
+        top = sorted(regimes.items(), key=lambda item: -item[1])[:3]
+        block["regime_mix"] = " · ".join(f"{name} {count / total:.0%}" for name, count in top)
+        block["r_per_trade"] = block["r_sum"] / block["trades"] if block["trades"] else 0.0
+        return block
+
+    # ------------------------------------------------------------------
+    # Tier grid
+    # ------------------------------------------------------------------
+    TIERS = ("eval1", "eval2", "funded")
+
+    def _tier_reference(self, phase: str) -> tuple[float, float]:
+        """(base balance, target pct) for a tier -- the yardstick a box is
+        measured against. Balance resets to the base on every phase change and
+        on every payout lock, so the config constant is the right reference."""
+        if phase == "eval1":
+            return float(self.config.eval_start_balance), float(self.config.eval_p1_target_pct)
+        if phase == "eval2":
+            return float(self.config.eval_start_balance), float(self.config.eval_p2_target_pct)
+        return float(self.config.funded_start_balance), float(self.config.funded_lock_pct)
+
+    def _pct_of_target(self, phase: str, balance: float) -> float:
+        base, target_pct = self._tier_reference(phase)
+        goal = base * (target_pct / 100.0)
+        if goal <= 0:
+            return 0.0
+        return float((balance - base) / goal * 100.0)
+
+    @staticmethod
+    def _pack_lanes(spans: list[tuple[int, int]], pad: int) -> list[int]:
+        """Greedy first-fit lane assignment for non-overlapping intervals.
+
+        Fed spans sorted by start, first-fit is what turns a staggered
+        deployment into a cascade: each later account finds every earlier lane
+        still busy and drops to a new one.
+        """
+        lane_end: list[int] = []
+        lanes: list[int] = []
+        for start, end in spans:
+            lane = next((i for i, last in enumerate(lane_end) if start > last + pad), None)
+            if lane is None:
+                lane = len(lane_end)
+                lane_end.append(start - 1)
+            lane_end[lane] = end
+            lanes.append(lane)
+        return lanes
+
+    def get_tier_grid(self, gap_threshold: int | None = None, pad: int = 2,
+                      max_lanes_per_band: int = 12) -> Dict[str, Any]:
+        """Boxes for the tier grid.
+
+        One box per stint an account spent actively trading inside one tier,
+        packed into non-overlapping lanes within that tier's band. An account
+        that progresses appears as a box in Phase 1, then Phase 2, then Funded
+        -- you watch it fall down the page.
+        """
+        blocks = self.get_activity_blocks(gap_threshold=gap_threshold)
+        lanes = {tier: 0 for tier in self.TIERS}
+        overflow = {tier: 0 for tier in self.TIERS}
+        if blocks.empty:
+            return {"boxes": blocks, "lanes": lanes, "overflow": overflow,
+                    "max_lanes_per_band": max_lanes_per_band}
+
+        parts = []
+        for tier in self.TIERS:
+            part = blocks[blocks["phase"] == tier].sort_values(["start", "account_id"]).copy()
+            if part.empty:
+                continue
+            part["lane"] = self._pack_lanes(list(zip(part["start"], part["end"])), pad)
+            lanes[tier] = int(part["lane"].max()) + 1
+            overflow[tier] = int((part["lane"] >= max_lanes_per_band).sum())
+            parts.append(part[part["lane"] < max_lanes_per_band])
+
+        boxes = pd.concat(parts, ignore_index=True) if parts else blocks
+        boxes["pct_of_target"] = [
+            self._pct_of_target(phase, balance)
+            for phase, balance in zip(boxes["phase"], boxes["balance_end"])
+        ]
+        boxes["win_rate"] = boxes["wins"] / boxes["trades"].where(boxes["trades"] > 0, 1)
+        return {"boxes": boxes, "lanes": lanes, "overflow": overflow,
+                "max_lanes_per_band": max_lanes_per_band}
+
+    def get_step_slice(self, step: int) -> pd.DataFrame:
+        """Who was live at one step, and what they were doing.
+
+        Drives the cursor highlight and its side rail. Every value is read back
+        out of the trade log -- 'rest' and 'skip' are logged explicitly, and
+        'waiting' is inferred from an account that traded both before and after
+        this step but was silent during it (i.e. sitting in a buffer).
+        """
+        cols = ["account_id", "tier", "action", "pnl", "balance", "pct_of_target", "rr", "regime"]
+        frame = self._trade_frame()
+        if frame.empty:
+            return pd.DataFrame(columns=cols)
+
+        rows = []
+        at_step = frame[frame["step"] == step]
+        for record in at_step.itertuples():
+            if record.was_trade_taken:
+                action = "trade"
+            elif record.reason == "rotation_rest":
+                action = "rest"
+            else:
+                action = "skip"
+            rows.append({
+                "account_id": int(record.account_id), "tier": record.phase_at_trade,
+                "action": action, "pnl": float(record.pnl),
+                "balance": float(record.raw_balance_after),
+                "pct_of_target": self._pct_of_target(record.phase_at_trade, float(record.raw_balance_after)),
+                "rr": float(record.rr), "regime": record.regime,
+            })
+
+        live = {row["account_id"] for row in rows}
+        before = frame[frame["step"] < step]
+        after = frame[frame["step"] > step]
+        waiting = (set(before["account_id"]) - live) & set(after["account_id"])
+        for account_id in sorted(waiting):
+            last = before[before["account_id"] == account_id].iloc[-1]
+            nxt = after[after["account_id"] == account_id].iloc[0]
+            balance = float(last["balance_after"])
+            rows.append({
+                "account_id": int(account_id), "tier": nxt["phase_at_trade"],
+                "action": "waiting", "pnl": 0.0, "balance": balance,
+                "pct_of_target": self._pct_of_target(nxt["phase_at_trade"], balance),
+                "rr": 0.0, "regime": nxt["regime"],
+            })
+
+        slice_frame = pd.DataFrame(rows, columns=cols)
+        if slice_frame.empty:
+            return slice_frame
+        order = {tier: i for i, tier in enumerate(self.TIERS)}
+        slice_frame["_order"] = slice_frame["tier"].map(order).fillna(len(order))
+        return (slice_frame.sort_values(["_order", "account_id"])
+                .drop(columns="_order").reset_index(drop=True))
 
     def get_account_trace(self, account_id: int) -> Dict[str, Any]:
         """Everything about one account: trades, transitions, balance path, window."""

@@ -153,67 +153,181 @@ def funnel_table(funnel: dict) -> pd.DataFrame:
 
 
 # =========================================================================
-# L2b - Fleet Flow: the big picture
+# L2b - Tier Grid: the whole machine, banded by pipeline stage
 # =========================================================================
-def fleet_flow(blocks: pd.DataFrame, trades: pd.DataFrame,
-               max_accounts: int = 30, band_size: int = 6,
-               show_trades: bool = True) -> go.Figure:
-    """One row per account. Discrete blocks for each stretch of ACTIVE trading,
-    with real gaps where the account sat in a buffer or rested, and every
-    individual trade drawn inside its block.
+BAND_GAP = 0.9           # blank lanes between tier bands
+BOX_HEIGHT = 0.68        # bar thickness, in lane units
+DIM = 0.35               # opacity of boxes not crossing the cursor
+TRADE_MARK_BUDGET = 200  # above this many boxes, per-trade marks are dropped
 
-    Accounts are ordered by when they started, so the staggered deployment
-    reads as a staircase, and split into bands for scanning.
+
+def _band_geometry(lanes: dict) -> tuple[dict, dict, float]:
+    """Lay the three tier bands out top-to-bottom.
+
+    y runs negative downward so Phase 1 sits at the top and an account visibly
+    falls down the page as it progresses. Bands are sized by their own lane
+    count, so a band's height *is* how parallel that stage is.
+    """
+    row_of, band_span = {}, {}
+    cursor = 0.0
+    for tier in ["eval1", "eval2", "funded"]:
+        count = max(int(lanes.get(tier, 0)), 1)
+        for lane in range(count):
+            row_of[(tier, lane)] = -(cursor + lane + 0.5)
+        band_span[tier] = (-cursor, -(cursor + count))
+        cursor += count + BAND_GAP
+    return row_of, band_span, cursor - BAND_GAP
+
+
+def tier_grid(grid: dict, trades: pd.DataFrame, cursor: int | None = None,
+              show_trades: bool = True, step_slice: pd.DataFrame | None = None) -> go.Figure:
+    """The three-tier grid: bands are the pipeline stages, boxes are accounts.
+
+    Each box is one stretch of active trading by one account inside one tier,
+    packed into a lane so nothing overlaps. Because deployment is staggered,
+    each later account finds the earlier lanes busy and drops to a new one --
+    which is what draws the cascade.
+
+    `cursor` marks a step: the column is highlighted, boxes crossing it stay at
+    full opacity and everything else recedes.
     """
     fig = go.Figure()
-    if blocks.empty:
-        return style(fig, "Fleet Flow", "No trading activity yet")
+    boxes = grid.get("boxes")
+    if boxes is None or boxes.empty:
+        return style(fig, "Tier Grid", "No trading activity yet")
 
-    first_step = blocks.groupby("account_id")["start"].min().sort_values()
-    keep = list(first_step.index[-max_accounts:])
-    order = list(first_step.loc[keep].sort_values().index)
-    # Plotly stacks the first category at the bottom; reverse so the earliest
-    # account sits at the top and the cascade runs downward like the sketch.
-    label = {a: f"A{a}" for a in order}
-    category_order = [label[a] for a in reversed(order)]
-    row_of = {a: i for i, a in enumerate(order)}
+    lanes = grid.get("lanes", {})
+    row_of, band_span, total_lanes = _band_geometry(lanes)
 
-    seg = blocks[blocks["account_id"].isin(keep)]
+    x_lo = float(boxes["start"].min()) - 2
+    x_hi = float(boxes["end"].max()) + 2
+    if cursor is not None:
+        x_hi = max(x_hi, float(cursor) + 2)
 
-    # --- Stage blocks ----------------------------------------------------
-    for phase in ["eval1", "eval2", "funded"]:
-        part = seg[seg["phase"] == phase]
-        if part.empty:
-            continue
+    def is_live(row) -> bool:
+        return cursor is not None and row.start <= cursor <= row.end
+
+    # --- Band backgrounds and separators ---------------------------------
+    for index, tier in enumerate(["eval1", "eval2", "funded"]):
+        top, bottom = band_span[tier]
+        if index % 2 == 0:
+            fig.add_hrect(y0=bottom, y1=top, fillcolor="#161a22", opacity=1.0,
+                          line_width=0, layer="below")
+        if index:
+            fig.add_hline(y=top + BAND_GAP / 2, line=dict(color=AXIS, width=1))
+
+    # --- The cursor column: the "active part" ----------------------------
+    if cursor is not None:
+        fig.add_vrect(x0=cursor - 0.5, x1=cursor + 0.5, fillcolor=STATUS["good"],
+                      opacity=0.28, line=dict(color=STATUS["good"], width=1), layer="below")
+        fig.add_vline(x=cursor, line=dict(color=STATUS["good"], width=1, dash="dot"))
+
+    # Legend entries are drawn separately: the real bars carry a per-box border
+    # colour for the outcome, which would otherwise leak into the swatch and
+    # make "Phase 1" look like it means "blown".
+    for tier in ["eval1", "eval2", "funded"]:
         fig.add_trace(go.Bar(
-            y=[label[a] for a in part["account_id"]],
-            x=part["end"] - part["start"] + 1,
-            base=part["start"] - 0.5,
-            orientation="h",
-            name=PHASE_LABEL[phase],
-            marker=dict(color=STAGE[phase], line=dict(color=SURFACE, width=2)),
-            customdata=part[["account_id", "trades", "wins", "losses", "payout"]].to_numpy(),
-            hovertemplate=("<b>A%{customdata[0]}</b> · " + PHASE_LABEL[phase] +
-                           "<br>%{customdata[1]} trades (%{customdata[2]}W / %{customdata[3]}L)"
-                           "<br>$%{customdata[4]:,.0f} locked here<extra></extra>"),
+            x=[None], y=[None], name=PHASE_LABEL[tier], orientation="h",
+            marker=dict(color=STAGE[tier], line=dict(color=SURFACE, width=2)),
+            hoverinfo="skip", showlegend=True,
         ))
 
-    # --- Individual trades inside the blocks -----------------------------
-    if show_trades and not trades.empty:
-        marks = trades[trades["account_id"].isin(keep) & trades["was_trade_taken"]]
-        for is_win, colour, name, opacity in [
-            (True, STATUS["good"], "Winning trade", 0.95),
-            (False, STATUS["critical"], "Losing trade", 0.85),
+    hover = (
+        "<b>A%{customdata[0]}</b> · %{customdata[1]} · steps %{customdata[2]} → %{customdata[3]}"
+        " (%{customdata[4]} steps)<br>"
+        "<span style='color:#898781'>────────────────────────</span><br>"
+        "Trades   %{customdata[5]} (%{customdata[6]}W / %{customdata[7]}L, %{customdata[8]:.0%})<br>"
+        "Realised %{customdata[9]:+.2f} R / trade<br>"
+        "Balance  $%{customdata[10]:,.0f} → $%{customdata[11]:,.0f}<br>"
+        "Target   %{customdata[12]:.0f}% of the way there<br>"
+        "Max DD   %{customdata[13]:.1f}%<br>"
+        "Payout   $%{customdata[14]:,.0f} locked here<br>"
+        "Regime   %{customdata[15]}<br>"
+        "Ended    %{customdata[16]}<extra></extra>"
+    )
+    hover_cols = ["account_id", "tier_label", "start", "end", "span", "trades", "wins",
+                  "losses", "win_rate", "r_per_trade", "balance_start", "balance_end",
+                  "pct_of_target", "max_dd_pct", "payout", "regime_mix", "ended"]
+
+    show_marks = show_trades and len(boxes) <= TRADE_MARK_BUDGET
+    y_lookup = {}
+
+    for tier in ["eval1", "eval2", "funded"]:
+        part = boxes[boxes["phase"] == tier].copy()
+        if part.empty:
+            continue
+        part["y"] = [row_of[(tier, lane)] for lane in part["lane"]]
+        part["span"] = part["end"] - part["start"] + 1
+        part["tier_label"] = PHASE_LABEL[tier]
+        for record in part.itertuples():
+            y_lookup.setdefault(record.account_id, []).append((record.start, record.end, record.y))
+
+        live = [is_live(record) for record in part.itertuples()]
+        # Opacity carries "live at the cursor"; the border carries the outcome.
+        # Two channels, two jobs -- neither has to be read through the other.
+        edge = [STATUS["critical"] if outcome == "blown"
+                else STATUS["good"] if payout > 0
+                else SURFACE
+                for outcome, payout in zip(part["ended"], part["payout"])]
+
+        fig.add_trace(go.Bar(
+            y=part["y"], x=part["span"], base=part["start"] - 0.5,
+            orientation="h", name=PHASE_LABEL[tier], width=BOX_HEIGHT,
+            showlegend=False,
+            marker=dict(color=STAGE[tier], line=dict(color=edge, width=2),
+                        opacity=[1.0 if flag else DIM for flag in live]),
+            text=[f"A{a}" for a in part["account_id"]],
+            textposition="inside", insidetextanchor="start", constraintext="inside",
+            textfont=dict(size=9, color=INK),
+            customdata=part[hover_cols].to_numpy(),
+            hovertemplate=hover,
+        ))
+
+        # Progress-to-target underline: how far into this tier's target the
+        # account got. Turns a duration box into a status widget.
+        progress = (part["pct_of_target"].clip(lower=0, upper=100) / 100.0) * part["span"]
+        fig.add_trace(go.Bar(
+            y=part["y"], x=progress, base=part["start"] - 0.5,
+            orientation="h", showlegend=False, hoverinfo="skip",
+            width=BOX_HEIGHT * 0.18, offset=-BOX_HEIGHT / 2,
+            marker=dict(color=STAGE["paid"], line=dict(width=0),
+                        opacity=[0.95 if flag else DIM for flag in live]),
+        ))
+
+    def y_for(account_id, step):
+        """Which box does this trade fall inside? An account has at most a
+        handful of boxes, so this stays cheap even on long runs."""
+        for start, end, y in y_lookup.get(account_id, ()):
+            if start <= step <= end:
+                return y
+        return None
+
+    # --- Individual trades inside the boxes ------------------------------
+    if show_marks and not trades.empty:
+        taken = trades[trades["was_trade_taken"]]
+        for is_win, colour, name in [
+            (True, STATUS["good"], "Winning trade"),
+            (False, STATUS["critical"], "Losing trade"),
         ]:
-            part = marks[marks["win"] == is_win]
+            part = taken[taken["win"] == is_win]
             if part.empty:
                 continue
+            xs, ys, custom = [], [], []
+            for record in part.itertuples():
+                y = y_for(record.account_id, record.step)
+                if y is None:
+                    continue
+                xs.append(record.step)
+                ys.append(y)
+                custom.append([record.account_id, record.rr, record.pnl,
+                               record.raw_balance_after, record.regime])
+            if not xs:
+                continue
             fig.add_trace(go.Scatter(
-                x=part["step"], y=[label[a] for a in part["account_id"]],
-                mode="markers", name=name,
-                marker=dict(symbol="square", size=4, color=colour, opacity=opacity,
+                x=xs, y=ys, mode="markers", name=name,
+                marker=dict(symbol="square", size=4, color=colour, opacity=0.9,
                             line=dict(width=0)),
-                customdata=part[["account_id", "rr", "pnl", "balance_after", "regime"]].to_numpy(),
+                customdata=custom,
                 hovertemplate=("<b>A%{customdata[0]}</b> · step %{x}<br>"
                                + ("WIN" if is_win else "LOSS") +
                                " · %{customdata[1]:.2f}R<br>P&L $%{customdata[2]:,.0f}"
@@ -223,47 +337,55 @@ def fleet_flow(blocks: pd.DataFrame, trades: pd.DataFrame,
 
     # --- Milestones ------------------------------------------------------
     if not trades.empty:
-        marks = trades[trades["account_id"].isin(keep)]
-        payouts = marks[marks["locked_payout"] > 0]
-        if not payouts.empty:
+        for subset, symbol, size, colour, name, template in [
+            (trades[trades["locked_payout"] > 0], "triangle-up", 11, STATUS["good"], "Payout locked",
+             "<b>A%{customdata[0]}</b><br>Locked $%{customdata[1]:,.0f}<extra></extra>"),
+            (trades[trades["reason"] == "failed_drawdown"], "x", 12, STATUS["critical"], "Blown",
+             "<b>A%{customdata[0]}</b> blown<br>at $%{customdata[1]:,.0f}<extra></extra>"),
+        ]:
+            if subset.empty:
+                continue
+            value_col = "locked_payout" if name == "Payout locked" else "raw_balance_after"
+            xs, ys, custom = [], [], []
+            for record in subset.itertuples():
+                y = y_for(record.account_id, record.step)
+                if y is None:
+                    continue
+                xs.append(record.step)
+                ys.append(y)
+                custom.append([record.account_id, getattr(record, value_col)])
+            if not xs:
+                continue
             fig.add_trace(go.Scatter(
-                x=payouts["step"], y=[label[a] for a in payouts["account_id"]],
-                mode="markers", name="Payout locked",
-                marker=dict(symbol="triangle-up", size=11, color=STATUS["good"],
-                            line=dict(color=SURFACE, width=2)),
-                customdata=payouts[["account_id", "locked_payout"]].to_numpy(),
-                hovertemplate="<b>A%{customdata[0]}</b><br>Locked $%{customdata[1]:,.0f}<extra></extra>",
-            ))
-        blown = marks[marks["reason"] == "failed_drawdown"]
-        if not blown.empty:
-            fig.add_trace(go.Scatter(
-                x=blown["step"], y=[label[a] for a in blown["account_id"]],
-                mode="markers", name="Blown",
-                marker=dict(symbol="x", size=12, color=STATUS["critical"],
-                            line=dict(color=SURFACE, width=1)),
-                customdata=blown[["account_id", "balance_after"]].to_numpy(),
-                hovertemplate="<b>A%{customdata[0]}</b> blown<br>at $%{customdata[1]:,.0f}<extra></extra>",
+                x=xs, y=ys, mode="markers", name=name,
+                marker=dict(symbol=symbol, size=size, color=colour,
+                            line=dict(color=SURFACE, width=1.5)),
+                customdata=custom, hovertemplate=template,
             ))
 
-    # --- Band separators -------------------------------------------------
-    for boundary in range(band_size, len(order), band_size):
-        fig.add_hline(y=len(order) - boundary - 0.5, line=dict(color=INK_MUTED, width=1))
-
-    # Thick bars so the stage colour still reads as a margin above and below
-    # the trade marks rather than being covered by them.
+    band_centre = {tier: (top + bottom) / 2 for tier, (top, bottom) in band_span.items()}
     fig.update_layout(
-        barmode="overlay", bargap=0.25,
-        yaxis=dict(categoryorder="array", categoryarray=category_order),
+        barmode="overlay", bargap=0,
+        yaxis=dict(
+            tickmode="array",
+            tickvals=[band_centre[t] for t in ["eval1", "eval2", "funded"]],
+            ticktext=[f"<b>{PHASE_LABEL[t].upper()}</b>" for t in ["eval1", "eval2", "funded"]],
+            range=[-total_lanes - 0.4, 0.4], showgrid=False, zeroline=False,
+        ),
+        xaxis=dict(range=[x_lo, x_hi]),
     )
     fig.update_xaxes(title_text="Trade step  →")
-    fig.update_yaxes(title_text="")
-    total_trades = int(seg["trades"].sum())
-    return style(
-        fig, "Fleet Flow — the whole machine",
-        f"{len(order)} accounts · {total_trades:,} trades · each block is a stretch of active trading; "
-        "gaps are buffer waits and rotation rests",
-        height=max(420, 30 * len(order) + 150),
-    )
+
+    live_count = 0 if step_slice is None else int((step_slice["action"] == "trade").sum())
+    subtitle = (f"{int(boxes['trades'].sum()):,} trades in {len(boxes)} blocks · "
+                "bands are the pipeline stages; each box is one account trading inside one stage")
+    if cursor is not None:
+        subtitle = f"Step {cursor} — {live_count} account(s) trading · " + subtitle
+    if not show_marks and show_trades:
+        subtitle += " · per-trade marks hidden at this density"
+
+    return style(fig, "Tier Grid — the whole machine", subtitle,
+                 height=int(max(430, 26 * total_lanes + 190)))
 
 
 # =========================================================================

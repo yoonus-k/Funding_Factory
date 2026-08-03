@@ -36,7 +36,7 @@ This is the single most important thing to know. The model exists **twice**, and
 | Driver | argparse CLI + `PROFILE_PRESETS` | Streamlit sidebar widgets (presets are **not** applied; sliders supply the values) |
 | Trade outcomes | Independent per account (`_trade_outcome` with idiosyncratic shock) | **One shared trade stream, read at a per-account offset** (see below) |
 | `trade_acceptance` | Applied; skipped trades logged with `reason="skipped"` | Applied; skipped trades logged with `reason="skipped"` |
-| Pipeline | `pipeline_depth` eval accounts created up front, staggered by `trades_per_cycle // pipeline_depth`; total accounts capped by `accounts_per_rotation` | Sequential P1 → P2 → funded factory with `p2_waiting` / `funded_waiting` buffers (hardcoded depth 5); funded fleet capped by `max_concurrent_funded` |
+| Pipeline | `pipeline_depth` eval accounts created up front, staggered by `trades_per_cycle // pipeline_depth`; total accounts capped by `accounts_per_rotation` | P1 → P2 → funded factory; each stage fills to its own cap (`max_concurrent_p1` / `max_concurrent_p2` / `max_concurrent_funded`) through the `p2_waiting` / `funded_waiting` buffers (`p2_buffer_cap` / `funded_buffer_cap`) |
 | Eval risk | Single `base_risk_pct` | Separate `eval_p1_risk_pct` / `eval_p2_risk_pct` |
 | Statuses | `eval1`, `eval2`, `funded`, `failed`, `completed` | Adds `waiting_p2`, `waiting_funded` (buffered accounts live outside `self.accounts`) |
 
@@ -67,13 +67,36 @@ Layered on top:
 
 Note the shape of the result: staggering barely moves the **median** — it compresses the **downside tail** (p05 more than doubles). That is the actual mechanism of the Revolving Door, and any change to the engine should be re-checked against these numbers. If correlation climbs back toward 1.0, the fleet has collapsed into a single effective account and the whole thesis is void.
 
+**Widening the pipeline does not break the diversification, but removing the stagger does — harder than before.** Measured over 20 seeds at dashboard defaults (rr_max 5.0, stagger 25, 4 ON/1 OFF, noise 0.15):
+
+| deployment | accounts bought | avg correlation | effective N | median payout | 5th percentile |
+|---|---|---|---|---|---|
+| P1/P2 caps 1/1 | 17 | +0.015 | 10.6 | $97,343 | $45,233 |
+| P1/P2 caps 3/3 | 38 | +0.010 | 23.8 | $169,091 | $109,277 |
+| P1/P2 caps 5/5 | 44 | +0.009 | 26.4 | $181,679 | $131,922 |
+| caps 3/3, **no stagger** | 26 | **+0.963** | 1.0 | $139,365 | **$0** |
+
+The last row is the one to remember: a wide pipeline with correlated accounts has a **5th percentile of zero**. Width multiplies whatever the fleet already is — diversified or a single account wearing 26 hats.
+
+`max_concurrent_p1` / `max_concurrent_p2` default to **1**, which reproduces the original strictly-sequential factory exactly, so every pre-existing measurement stays reproducible. The dashboard ships them at 3. Raising them also multiplies eval-fee burn (1/1 → 3/3 roughly doubles fees), so at a low `initial_fee_bankroll` the `bankroll >= eval_fee` guard in `_manage_pipeline`, not the cap, is the binding constraint.
+
 `get_diagnostics()` also reports `realized_r_per_trade`, measured from executed trades — see the profile-calibration warning below.
 
 ## Visualization layer
 
-[dashboard.py](dashboard.py) is a thin renderer; charts live in [viz.py](viz.py) and all data comes from engine methods (`get_funnel`, `get_lifecycle`, `get_activity_blocks`, `get_account_trace`, `get_correlation_matrix`, `get_equity_by_account`, `get_trades`). Put new derivations in the engine, not the dashboard — that split is what keeps the two config paths from drifting. See [docs/visualization_plan.md](docs/visualization_plan.md) for the design rationale.
+[dashboard.py](dashboard.py) is a thin renderer; charts live in [viz.py](viz.py) and all data comes from engine methods (`get_tier_grid`, `get_step_slice`, `get_funnel`, `get_lifecycle`, `get_activity_blocks`, `get_account_trace`, `get_correlation_matrix`, `get_equity_by_account`, `get_trades`). Put new derivations in the engine, not the dashboard — that split is what keeps the two config paths from drifting. See [docs/visualization_plan.md](docs/visualization_plan.md) for the original design rationale and [docs/platform_plan.md](docs/platform_plan.md) for the tier-grid spec and the road to a live system.
 
-**The lead chart is `viz.fleet_flow`**, driven by `get_activity_blocks()`. A block is a stretch of *active* trading; it breaks on a phase change and on any pause longer than `gap_threshold`, so buffer waits and rotation rests render as real gaps rather than being papered over by one continuous bar. Rows are ordered by first activity, which is what makes the staggered deployment read as a staircase.
+**The lead chart is `viz.tier_grid`**, driven by `get_tier_grid()`. Its structure is the thing to understand:
+
+- **The three bands are the pipeline tiers** (Phase 1 / Phase 2 / Funded), not row groups. An account that progresses appears as a *new box in the band below*, so you watch it fall down the page. This replaced `fleet_flow`, which put one account per row and therefore had nowhere on the canvas that meant "Phase 2".
+- **A box is one stretch of active trading by one account inside one tier** — `get_activity_blocks()`, which breaks on a phase change and on any pause longer than `gap_threshold`, so buffer waits and rotation rests stay real gaps.
+- **Lanes come from greedy first-fit interval packing** (`_pack_lanes`, `start > last_end + pad`). Fed spans sorted by start, first-fit is what turns the staggered deployment into the cascade: each later account finds every earlier lane busy and drops to a new one. **A band's height is therefore how parallel that stage actually is** — with `max_concurrent_p1 = 1` the Phase 1 band collapses to one lane and the chart shows you the bottleneck.
+- **Boxes over the lane cap are counted in `overflow`, never silently dropped** — the dashboard warns instead.
+- **Opacity carries "live at the cursor", the border carries the outcome** (red blown / green paid). Two channels, two jobs; neither has to be read through the other.
+
+**The step cursor is a real control, not a live-edge marker.** `get_step_slice(step)` returns who was live at any step and what they did — `trade` / `rest` / `skip` read straight off the logged rows, `waiting` inferred from an account that traded both before and after the step but was silent during it (i.e. sitting in a buffer). It drives both the highlighted column and its table.
+
+Invariants worth re-checking after any engine change (all verified over 20 seeds): every taken trade lands in exactly one box; no account's boxes go backwards through the tiers; no box starts after that account's blowout.
 
 **`get_funnel()` self-checks.** Every purchased account must land on exactly one path, so inflow equals outflow at every node. It returns `conserved`; the dashboard renders a red banner if that ever goes False. Verified across 20 seeds. If you change phase transitions, re-run that check — a non-conserving funnel is a lying chart.
 
@@ -98,6 +121,8 @@ Note the shape of the result: staggering barely moves the **median** — it comp
 "breakeven" earns +0.33 R per trade — an excellent trader. "declining," which [the guide](docs/wwa_simulator_guide.md) §14 calls the losing profile, realizes **+0.11 R**. So the simulator currently has **no zero-EV or negative-EV profile**, and no run of it can support the "zero EV is sufficient" claim — a positive-EV trader making money proves nothing about structure.
 
 Two mechanical causes: the sigmoid in `_trade_outcome` pulls realized win rates above nominal (declining 0.43 → 0.466), and the CLI's `--rr-max` default of `2.0` clips `rocket`'s 2.60 mean down to 1.62, erasing its high-R:R identity and putting the HTML's 1:5 range out of reach.
+
+**`rr_max` is a third place the two implementations disagree** — the CLI defaults to `2.0`, the dashboard now to `5.0` (it was `15.0`, where a single 2%-risk winner is +30% and clears a whole +10% evaluation on one trade). The table above was measured at the CLI's 2.0 and is *not* the right comparison for a dashboard run. Pick one ceiling and set it in both.
 
 The dashboard now surfaces `realized_r_per_trade` in the health check and warns when it is meaningfully positive. Presets were left unchanged so existing numbers stay comparable — fix by adding genuinely calibrated profiles rather than silently editing these.
 
