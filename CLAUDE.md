@@ -86,19 +86,28 @@ The last row is the one to remember: a wide pipeline with correlated accounts ha
 
 [dashboard.py](dashboard.py) is a thin renderer; charts live in [viz.py](viz.py) and all data comes from engine methods (`get_tier_grid`, `get_step_slice`, `get_funnel`, `get_lifecycle`, `get_activity_blocks`, `get_account_trace`, `get_correlation_matrix`, `get_equity_by_account`, `get_trades`). Put new derivations in the engine, not the dashboard — that split is what keeps the two config paths from drifting. See [docs/visualization_plan.md](docs/visualization_plan.md) for the original design rationale and [docs/platform_plan.md](docs/platform_plan.md) for the tier-grid spec and the road to a live system.
 
-**The lead chart is `viz.tier_grid`**, driven by `get_tier_grid()`. Its structure is the thing to understand:
+**The lead chart is `grid.tier_grid`, and it is the one chart that is NOT Plotly.** It is built on Altair/Vega-Lite ([grid.py](grid.py)); everything else stays in [viz.py](viz.py) on Plotly, importing the same palette so the two stacks cannot drift. Bokeh is not an option — `st.bokeh_chart` on Streamlit 1.44 requires Bokeh 2.4 and the installed version is 3.7.
 
-- **The three bands are the pipeline tiers** (Phase 1 / Phase 2 / Funded), not row groups. An account that progresses appears as a *new box in the band below*, so you watch it fall down the page. This replaced `fleet_flow`, which put one account per row and therefore had nowhere on the canvas that meant "Phase 2".
-- **A box is one stretch of active trading by one account inside one tier** — `get_activity_blocks()`, which breaks on a phase change and on any pause longer than `gap_threshold`, so buffer waits and rotation rests stay real gaps.
-- **Lanes come from greedy first-fit interval packing** (`_pack_lanes`, `start > last_end + pad`). Fed spans sorted by start, first-fit is what turns the staggered deployment into the cascade: each later account finds every earlier lane busy and drops to a new one. **A band's height is therefore how parallel that stage actually is** — with `max_concurrent_p1 = 1` the Phase 1 band collapses to one lane and the chart shows you the bottleneck.
+**It is a cell grid, not a Gantt chart.** This matters more than the library:
+
+- **The atom is one account at one step, always the same size.** A stint is a solid run of cells. Bars sized by duration fail at both ends of the range — over 9 steps they stretch into slabs with a few dots floating in them, over 900 they collapse into hairlines. Uniform cells read the same at any run length, and the width already means duration because the x-axis says so.
+- **`get_tier_grid()` returns `boxes` *and* `cells`.** Cells include the rests and skips *between* an account's trades, so a box is solid rather than a bar with dots in it. Events outside any box are the gaps and are deliberately excluded. `box_id` ties each cell to its box; join on it rather than re-deriving from overlapping step ranges.
+- **The three bands are the pipeline tiers** (Phase 1 / Phase 2 / Funded), not row groups. An account that progresses appears as a *new box in the band below*, so you watch it fall down the page.
+- **Lanes come from greedy first-fit interval packing** (`_pack_lanes`, `start > last_end + pad`). Fed spans sorted by start, first-fit is what turns the staggered deployment into the cascade. **A band's height is therefore how parallel that stage actually is** — with `max_concurrent_p1 = 1` the Phase 1 band collapses to one lane and the chart shows you the bottleneck.
 - **Boxes over the lane cap are counted in `overflow`, never silently dropped** — the dashboard warns instead.
-- **Opacity carries "live at the cursor", the border carries the outcome** (red blown / green paid). Two channels, two jobs; neither has to be read through the other.
+- **The stint backing dims at `DIM`; cells only dim to `CELL_DIM`.** Cells are the data — dimming them to match would cost the win/loss reading over most of the chart, which is the one thing that must stay legible.
 
-**Clicking any mark drills to that account.** Every clickable trace on the grid carries `account_id` as `customdata[0]`, so a click on a box, a trade tick or a milestone sets `inspect_account` and opens an inline trace panel. It is applied *only on change* (`grid_pick`), so a stale selection cannot override the Inspector's own dropdown on every rerun. Any two `st.plotly_chart` calls that would render identical figures need distinct `key=` values or Streamlit raises on the duplicate auto-generated ID.
+Three Vega-Lite specifics that will bite:
+
+- **Layered axes resolve as "shared" and merge, so a later layer carrying `axis=None` wins and the axes vanish entirely.** Exactly one layer declares them; every other layer omits `axis`. `check_grid.py` asserts precisely one axis-bearing layer.
+- **The left gutter runs the x domain into negative step numbers.** Those are a layout artefact and must never reach the axis, so ticks are placed explicitly via `_step_ticks()`.
+- **Streamlit 1.44 rejects `on_select` on a layered ("multi-view") Altair chart**, and this grid is necessarily layered — so the grid itself cannot be a click target. Drill-down runs off the step-slice table (`st.dataframe(on_select="rerun")`) and a selectbox instead, applied only on change via `grid_pick`. Separately, any two `st.plotly_chart` calls rendering identical figures need distinct `key=` values or Streamlit raises on the duplicate auto-generated ID.
+
+PNG export for Altair needs `vl-convert-python` (installed). Render and *look* before shipping a chart change — every defect fixed in this rebuild was caught by looking, not by tests.
 
 **The step cursor is a real control, not a live-edge marker.** `get_step_slice(step)` returns who was live at any step and what they did — `trade` / `rest` / `skip` read straight off the logged rows, `waiting` inferred from an account that traded both before and after the step but was silent during it (i.e. sitting in a buffer). It drives both the highlighted column and its table.
 
-Invariants worth re-checking after any engine change (all verified over 20 seeds): every taken trade lands in exactly one box; no account's boxes go backwards through the tiers; no box starts after that account's blowout.
+Invariants worth re-checking after any engine change (all verified over 20 seeds): every taken trade lands in exactly one box **and exactly one win/loss cell**; no account-step has two cells; no cell points at a box that was not drawn; no account's boxes go backwards through the tiers; no box starts after that account's blowout.
 
 **`get_funnel()` self-checks.** Every purchased account must land on exactly one path, so inflow equals outflow at every node. It returns `conserved`; the dashboard renders a red banner if that ever goes False. Verified across 20 seeds. If you change phase transitions, re-run that check — a non-conserving funnel is a lying chart.
 

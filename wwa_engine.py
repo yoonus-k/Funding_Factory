@@ -801,8 +801,8 @@ class WWASimulator:
         lanes = {tier: 0 for tier in self.TIERS}
         overflow = {tier: 0 for tier in self.TIERS}
         if blocks.empty:
-            return {"boxes": blocks, "lanes": lanes, "overflow": overflow,
-                    "max_lanes_per_band": max_lanes_per_band}
+            return {"boxes": blocks, "cells": self._empty_cells(), "lanes": lanes,
+                    "overflow": overflow, "max_lanes_per_band": max_lanes_per_band}
 
         parts = []
         for tier in self.TIERS:
@@ -815,13 +815,62 @@ class WWASimulator:
             parts.append(part[part["lane"] < max_lanes_per_band])
 
         boxes = pd.concat(parts, ignore_index=True) if parts else blocks
+        # Stable identity for each box, so cells can name the box they belong
+        # to instead of the chart re-deriving it from overlapping step ranges.
+        boxes["box_id"] = range(len(boxes))
         boxes["pct_of_target"] = [
             self._pct_of_target(phase, balance)
             for phase, balance in zip(boxes["phase"], boxes["balance_end"])
         ]
         boxes["win_rate"] = boxes["wins"] / boxes["trades"].where(boxes["trades"] > 0, 1)
-        return {"boxes": boxes, "lanes": lanes, "overflow": overflow,
-                "max_lanes_per_band": max_lanes_per_band}
+        return {"boxes": boxes, "cells": self._grid_cells(boxes), "lanes": lanes,
+                "overflow": overflow, "max_lanes_per_band": max_lanes_per_band}
+
+    CELL_COLUMNS = ["box_id", "account_id", "phase", "lane", "step", "action", "rr",
+                    "pnl", "balance", "pct_of_target", "regime"]
+
+    @staticmethod
+    def _empty_cells() -> pd.DataFrame:
+        return pd.DataFrame(columns=WWASimulator.CELL_COLUMNS)
+
+    def _grid_cells(self, boxes: pd.DataFrame) -> pd.DataFrame:
+        """One row per account-step inside a box — the atoms of the grid.
+
+        Every step an account spent in a box becomes a cell, including the
+        rests and skips *between* its trades, so a box is a solid run of cells
+        rather than a bar with dots floating in it. Events outside any box are
+        the gaps and are deliberately left out.
+        """
+        frame = self._trade_frame()
+        if frame.empty or boxes.empty:
+            return self._empty_cells()
+
+        spans: dict[int, list[tuple]] = {}
+        for box in boxes.itertuples():
+            spans.setdefault(box.account_id, []).append(
+                (box.start, box.end, box.phase, box.lane, box.box_id))
+
+        rows = []
+        for record in frame.itertuples():
+            for start, end, phase, lane, box_id in spans.get(record.account_id, ()):
+                if start <= record.step <= end and record.phase_at_trade == phase:
+                    if record.was_trade_taken:
+                        action = "win" if record.win else "loss"
+                    elif record.reason == "rotation_rest":
+                        action = "rest"
+                    else:
+                        action = "skip"
+                    balance = float(record.raw_balance_after)
+                    rows.append({
+                        "box_id": int(box_id), "account_id": int(record.account_id),
+                        "phase": phase, "lane": int(lane), "step": int(record.step),
+                        "action": action, "rr": float(record.rr),
+                        "pnl": float(record.pnl), "balance": balance,
+                        "pct_of_target": self._pct_of_target(phase, balance),
+                        "regime": record.regime,
+                    })
+                    break
+        return pd.DataFrame(rows, columns=self.CELL_COLUMNS)
 
     def get_step_slice(self, step: int) -> pd.DataFrame:
         """Who was live at one step, and what they were doing.

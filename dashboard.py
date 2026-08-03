@@ -8,8 +8,9 @@ import streamlit as st
 # Resolve the engine relative to this file so the dashboard runs from any cwd.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import grid as gridviz   # the tier grid, built on Vega-Lite
 import store
-import viz
+import viz               # every other chart, built on Plotly
 from wwa_engine import WWASimulator, SimulationConfig
 
 st.set_page_config(page_title="WWA Simulator", layout="wide", initial_sidebar_state="expanded")
@@ -336,9 +337,9 @@ tabs = st.tabs(tab_names)
 
 # --- L2b: Tier grid — the whole machine -----------------------------------
 with tabs[0]:
-    grid = sim.get_tier_grid(gap_threshold=gap_threshold, pad=lane_pad,
-                             max_lanes_per_band=max_lanes_per_band)
-    boxes = grid["boxes"]
+    grid_data = sim.get_tier_grid(gap_threshold=gap_threshold, pad=lane_pad,
+                                  max_lanes_per_band=max_lanes_per_band)
+    boxes = grid_data["boxes"]
     if boxes.empty:
         st.info("No trading activity yet — step the simulation.")
     else:
@@ -364,51 +365,17 @@ with tabs[0]:
         cursor = int(st.session_state.cursor)
 
         step_slice = sim.get_step_slice(cursor)
-        event = st.plotly_chart(
-            viz.tier_grid(grid, trade_df, cursor=cursor,
-                          show_trades=show_trades, step_slice=step_slice),
+        live_now = int((step_slice["action"] == "trade").sum()) if not step_slice.empty else 0
+        st.caption(f"**Step {cursor}** — {live_now} account(s) trading · "
+                   f"{int(grid_data['boxes']['trades'].sum()):,} trades in {len(grid_data['boxes'])} blocks")
+        st.altair_chart(
+            gridviz.tier_grid(grid_data, cursor=cursor, show_trades=show_trades),
             use_container_width=True, key="tier_grid_chart",
-            on_select="rerun", selection_mode="points",
         )
-
-        # Every clickable mark carries account_id as customdata[0], so a click
-        # anywhere -- box, trade tick or milestone -- drills to that account.
-        picked = None
-        try:
-            points = event["selection"]["points"]
-        except (TypeError, KeyError, IndexError):
-            points = []
-        for point in points:
-            data = point.get("customdata")
-            if data:
-                picked = int(data[0])
-                break
-        # Apply only on change, so the Inspector's own dropdown is not
-        # overridden by a stale selection on every rerun.
-        if picked is not None and picked != st.session_state.grid_pick:
-            st.session_state.grid_pick = picked
-            st.session_state.inspect_account = picked
-
-        if st.session_state.inspect_account is not None:
-            chosen_id = st.session_state.inspect_account
-            with st.expander(f"🔬 A{chosen_id} — click any box, trade or marker to trace an account",
-                             expanded=True):
-                trace = sim.get_account_trace(chosen_id)
-                if trace["account"] is None or trace["trades"].empty:
-                    st.caption(f"No trades recorded for A{chosen_id}.")
-                else:
-                    st.plotly_chart(viz.account_balance(trace, sim.config),
-                                    use_container_width=True, key="inline_account_balance")
-                    if not trace["transitions"].empty:
-                        st.dataframe(
-                            trace["transitions"][["step", "phase_at_trade", "status_before",
-                                                  "status_after", "reason", "pnl", "raw_balance_after"]],
-                            use_container_width=True, hide_index=True,
-                        )
 
         left, right = st.columns([2, 3])
         with left:
-            st.markdown(f"**Live at step {cursor}**")
+            st.markdown(f"**Live at step {cursor}** — select a row to trace that account")
             if step_slice.empty:
                 st.caption("Nothing was trading at this step.")
             else:
@@ -418,11 +385,25 @@ with tabs[0]:
                 display["balance"] = display["balance"].map("${:,.0f}".format)
                 display["pnl"] = display["pnl"].map("{:+,.0f}".format)
                 display["pct_of_target"] = display["pct_of_target"].map("{:.0f}%".format)
-                st.dataframe(
+                # Row selection is the drill-down: Streamlit rejects on_select
+                # for layered Altair charts, so the grid itself cannot be the
+                # click target.
+                picked_rows = st.dataframe(
                     display[["account", "tier", "action", "pnl", "balance", "pct_of_target", "regime"]]
                     .rename(columns={"pct_of_target": "of target", "pnl": "P&L"}),
                     use_container_width=True, hide_index=True, height=240,
+                    key="step_slice_table", on_select="rerun", selection_mode="single-row",
                 )
+                rows = (picked_rows.get("selection", {}) or {}).get("rows", []) \
+                    if isinstance(picked_rows, dict) else []
+                if rows:
+                    chosen = int(step_slice.iloc[rows[0]]["account_id"])
+                    # Apply only on change, so a stale selection cannot override
+                    # the Inspector's own dropdown on every rerun.
+                    if chosen != st.session_state.grid_pick:
+                        st.session_state.grid_pick = chosen
+                        st.session_state.inspect_account = chosen
+                        st.rerun()
         with right:
             st.caption(
                 "**Bands are the pipeline stages.** A box is one stretch of active trading by one "
@@ -430,15 +411,39 @@ with tabs[0]:
                 "so you watch it fall down the page. Gaps are buffer waits and rotation rests. "
                 "The light underline inside each box is progress toward that stage's target."
             )
-            over = {tier: n for tier, n in grid["overflow"].items() if n}
+            over = {tier: n for tier, n in grid_data["overflow"].items() if n}
             if over:
                 st.warning("Lane cap hit — boxes not drawn: "
                            + ", ".join(f"{viz.PHASE_LABEL[t]} {n}" for t, n in over.items())
                            + ". Raise 'Max lanes per band' under Display.")
             st.caption("Lanes in use — "
-                       + " · ".join(f"{viz.PHASE_LABEL[t]}: {grid['lanes'].get(t, 0)}"
+                       + " · ".join(f"{viz.PHASE_LABEL[t]}: {grid_data['lanes'].get(t, 0)}"
                                     for t in ["eval1", "eval2", "funded"])
                        + ". A band's height is how parallel that stage actually is.")
+
+            account_ids = sorted(boxes["account_id"].unique().tolist())
+            default = (account_ids.index(st.session_state.inspect_account)
+                       if st.session_state.inspect_account in account_ids else 0)
+            traced = st.selectbox("Trace an account", account_ids, index=default,
+                                  format_func=lambda value: f"A{value}", key="trace_pick")
+            if traced != st.session_state.inspect_account:
+                st.session_state.inspect_account = int(traced)
+
+    if not boxes.empty and st.session_state.inspect_account is not None:
+        chosen_id = int(st.session_state.inspect_account)
+        with st.expander(f"🔬 A{chosen_id} — full trace", expanded=True):
+            trace = sim.get_account_trace(chosen_id)
+            if trace["account"] is None or trace["trades"].empty:
+                st.caption(f"No trades recorded for A{chosen_id}.")
+            else:
+                st.plotly_chart(viz.account_balance(trace, sim.config),
+                                use_container_width=True, key="inline_account_balance")
+                if not trace["transitions"].empty:
+                    st.dataframe(
+                        trace["transitions"][["step", "phase_at_trade", "status_before",
+                                              "status_after", "reason", "pnl", "raw_balance_after"]],
+                        use_container_width=True, hide_index=True,
+                    )
 
 # --- L1: Lifecycle funnel -------------------------------------------------
 with tabs[1]:
