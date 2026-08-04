@@ -66,7 +66,7 @@ The engine implements the WWA time-diversification thesis directly, and this is 
 - **Staggered deployment** — `stagger_trades` is the minimum gap before the next replacement evaluation is bought (`last_purchase_step` in `_manage_pipeline`), so new accounts start on a different stretch of the run. `0` means auto: one trading week.
 - **`rotation_on_trades` / `rotation_off_trades`** — the "4 ON / 1 OFF" duty cycle, funded accounts only. `rotation_offset = account_id % (on + off)` **interleaves** the cycles; without that, accounts deployed together also rest together and stay perfect clones. This is the only thing separating co-live accounts, and it is visible in the grid as staggered orange cells.
 - **`execution_noise_std`** — per-account fill slippage on a *shared* winner's R. It never changes win/loss.
-- **`initial_accounts`** — evaluations bought together at step 0. The dashboard ships 5 × $100k. They take byte-identical trades until rotation and differing failure times pull them apart.
+- **`initial_accounts`** — evaluations **bought** together at step 0 but **started on a ladder**, one every `stagger` steps (`first_step = deployed * stagger` in `_manage_pipeline`). Owning five evaluations does not mean trading all five on day one, and starting them together would make them one account wearing five hats. **This ladder is the single highest-impact setting in the model** — see the table below. The dashboard ships 5 × $100k.
 
 **`get_diagnostics()` returns two numbers doing two different jobs.** `avg_pairwise_correlation` is now an *invariant check*, not a diversification measure — it is ~1.0 by construction and the dashboard raises an error if it drops below 0.8. The real measure is **`avg_lifetime_overlap`**: for each pair, the share of the shorter account's trading life spent live alongside the other. `effective_accounts` is derived from it, not from correlation.
 
@@ -74,15 +74,19 @@ Measured over 20 seeds at dashboard defaults (5 × $100k upfront, caps 5/3, rr_m
 
 | deployment | accounts | per trade | lifetime overlap | effective N | median payout | 5th pct | runs paying $0 |
 |---|---|---|---|---|---|---|---|
-| 5 upfront, stagger 25 + rotation | 8 | 3.7 | 64% | 1.8 | $31,131 | $0 | **8 / 20** |
-| 5 upfront, no rotation | 8 | 3.8 | 64% | 1.7 | $37,192 | $0 | **8 / 20** |
-| 5 upfront, no stagger | 24 | 5.8 | 61% | 2.2 | $94,482 | $0 | **8 / 20** |
-| 5 upfront, neither | 23 | 6.2 | 62% | 2.1 | $145,146 | $0 | **8 / 20** |
-| 1 upfront, caps 1/1, stagger 25 | 7 | 1.9 | 39% | 2.3 | $40,042 | $6,477 | **0 / 20** |
+| 5 bought, **laddered** 25 + rotation | 7 | 1.9 | 40% | 2.2 | $41,488 | $6,477 | **0 / 20** |
+| 5 bought, laddered 25, no rotation | 7 | 1.9 | 36% | 2.4 | $42,783 | $5,249 | **0 / 20** |
+| 5 bought, **all started at step 0** | 24 | 5.8 | 61% | 2.2 | $94,482 | $0 | **8 / 20** |
+| 5 bought, laddered 50 | 5 | 1.2 | 29% | 2.1 | $19,990 | $0 | 4 / 20 |
+| 1 bought, caps 1/1, stagger 25 | 7 | 1.9 | 39% | 2.3 | $40,042 | $6,477 | **0 / 20** |
 
-**This is the finding that matters, and it reverses the old conclusion.** Once "one trader, one trade" is enforced, buying 5 accounts upfront gives a fleet that overlaps ~64% of its life, an effective N under 2, and **40% of runs that never pay out at all** — the whole fleet blows together, because it is one account wearing five hats. The sequential configuration pays out in every one of 20 seeds despite a *lower* median. That is the entire thesis in one table: the Revolving Door buys tail survival, and it only works if the accounts genuinely take turns.
+**Rows 1 and 3 differ only in whether the five opening accounts start together or on a ladder, and that alone decides whether the strategy ever fails completely.** Started together they share every trade, overlap 61% of their lives, and **8 of 20 runs pay nothing at all** — the fleet blows as one. Laddered, the same five accounts pay out in 20 of 20.
 
-Note the last row's effective N (2.3) is the *highest* in the table even though it opens the fewest accounts. Effective N is not account count.
+Note what it costs: the simultaneous start has more than **twice the median** ($94k vs $41k), because five accounts trading at once compound faster when they survive. The ladder trades that median for a tail that is not zero. That is the entire thesis in one table, and it is a real trade-off, not a free lunch.
+
+More stagger is not monotonically better — row 4 (ladder 50) over-thins the fleet: only 5 accounts ever deploy in 150 steps, and 4 of 20 runs still pay nothing. There is an optimum near one trading week.
+
+Also note row 5's effective N (2.3) is among the highest while opening the fewest accounts. **Effective N is not account count.**
 
 Two consequences to hold on to:
 

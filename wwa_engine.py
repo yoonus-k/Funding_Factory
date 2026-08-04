@@ -399,18 +399,26 @@ class WWASimulator:
         else:
             budget = self.config.max_concurrent_p1
 
+        deployed = 0
         while (budget > 0
                and len(active_p1) < self.config.max_concurrent_p1
                and self.bankroll >= self.config.eval_fee
                and len(self.p2_waiting) < self.config.p2_buffer_cap):
             budget -= 1
-            new_p1 = self._make_account(self.next_account_id, "eval1", step)
+            # The opening batch is BOUGHT together but STARTED on a ladder.
+            # Owning five evaluations does not mean trading all five on day
+            # one -- and starting them together would make them one account
+            # wearing five hats, since co-live accounts share every trade.
+            # The ladder is what gives each one its own stretch of market.
+            first_step = step + deployed * self.stagger if step <= 0 else step
+            new_p1 = self._make_account(self.next_account_id, "eval1", first_step)
             self.next_account_id += 1
             self.bankroll -= self.config.eval_fee
             self.cash_events.append(CashEvent(step=step, day=day, event="eval_fee_paid", amount=-self.config.eval_fee, bankroll=self.bankroll))
             self.accounts.append(new_p1)
             active_p1.append(new_p1)
-            self.last_purchase_step = step
+            self.last_purchase_step = first_step
+            deployed += 1
 
     # ------------------------------------------------------------------
     # Simulation

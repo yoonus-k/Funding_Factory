@@ -60,8 +60,10 @@ with st.sidebar.expander("Architecture", expanded=False):
     )
     initial_accounts = st.slider(
         "Accounts bought at the start", min_value=1, max_value=10, value=5,
-        help="Bought together at step 0. They will take identical trades until "
-             "rotation and differing failure times separate them.",
+        help="Fees are paid together at step 0, but the accounts START on a ladder — "
+             "one every 'Trades between deployments'. Owning five evaluations does not "
+             "mean trading all five on day one; starting them together makes them one "
+             "account wearing five hats, since co-live accounts share every trade.",
     )
     max_concurrent_p1 = st.slider("Max Concurrent Phase 1", min_value=1, max_value=10, value=5)
     max_concurrent_p2 = st.slider("Max Concurrent Phase 2", min_value=1, max_value=10, value=3)
