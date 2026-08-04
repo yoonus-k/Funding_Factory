@@ -11,112 +11,18 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-if str(PROJECT_ROOT) not in sys.path:
-	sys.path.insert(0, str(PROJECT_ROOT))
+if str(Path(__file__).resolve().parent) not in sys.path:
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# The model lives in ONE place. This script used to carry its own copy of
+# SimulationConfig, AccountState, TradeEvent, the regime table and the whole
+# trade loop, and the two drifted: the copy here still gave every account an
+# independent outcome, so one trader could win a trade on one account and lose
+# it on another at the same instant. That manufactured the diversification the
+# simulator exists to measure. The CLI is now a driver -- argument parsing,
+# batch orchestration and artifacts -- over the same engine the dashboard uses.
+from wwa_engine import SimulationConfig, WWASimulator
 
-@dataclass(frozen=True)
-class SimulationConfig:
-	profile: str
-	seed: int
-	cycles: int
-	trades_per_cycle: int
-	trades_per_day: int
-	pipeline_depth: int
-	accounts_per_rotation: int
-	initial_fee_bankroll: float
-	eval_fee: float
-	eval_start_balance: float
-	eval_p1_target_pct: float
-	eval_p2_target_pct: float
-	eval_fail_pct: float
-	funded_start_balance: float
-	funded_lock_pct: float
-	funded_fail_pct: float
-	funded_risk_pct: float
-	base_risk_pct: float
-	loss_risk_multiplier: float
-	max_risk_pct: float
-	trade_acceptance: float
-	common_shock_std: float
-	idiosyncratic_shock_std: float
-	rr_mean: float
-	rr_std: float
-	rr_min: float
-	rr_max: float
-	win_prob: float
-	regime_switch_prob: float
-	profit_reset_after_lock: bool
-	max_cycles_without_replacement: int
-	output_dir: Path
-	generate_sweep: bool
-	sweep_rr_min: float
-	sweep_rr_max: float
-	sweep_rr_steps: int
-	sweep_win_min: float
-	sweep_win_max: float
-	sweep_win_steps: int
-	monte_carlo_runs: int
-	monte_carlo_trades: int
-	monte_carlo_accounts: int
-
-
-@dataclass
-class AccountState:
-	account_id: int
-	phase: str
-	status: str
-	start_step: int
-	balance: float
-	starting_balance: float
-	peak_balance: float
-	trough_balance: float
-	trade_count: int = 0
-	wins: int = 0
-	losses: int = 0
-	locked_payout: float = 0.0
-	total_payout: float = 0.0
-	total_loss: float = 0.0
-	current_loss_streak: int = 0
-	current_win_streak: int = 0
-	last_trade_step: int = -1
-	passes: int = 0
-	fails: int = 0
-	replacements: int = 0
-	max_drawdown_pct: float = 0.0
-	next_active_step: int = 0
-	cycle_age: int = 0
-
-	def drawdown_pct(self) -> float:
-		if self.peak_balance <= 0:
-			return 0.0
-		return max(0.0, (self.peak_balance - self.balance) / self.peak_balance)
-
-	def active(self, step: int) -> bool:
-		return self.status in {"eval1", "eval2", "funded"} and step >= self.next_active_step and step >= self.start_step
-
-
-@dataclass
-class TradeEvent:
-	step: int
-	day: int
-	account_id: int
-	phase: str
-	status_before: str
-	status_after: str
-	was_trade_taken: bool
-	win: bool
-	risk_pct: float
-	risk_amount: float
-	rr: float
-	pnl: float
-	balance_before: float
-	balance_after: float
-	locked_payout: float
-	reason: str
-	regime: str
-	market_score: float
 
 
 @dataclass
@@ -136,27 +42,6 @@ PROFILE_PRESETS: dict[str, dict[str, float]] = {
 	"flatline": {"win_prob": 0.37, "rr_mean": 2.10, "rr_std": 0.90, "trade_acceptance": 0.90},
 }
 
-REGIMES = ("trend", "clean", "chop", "volatile")
-
-REGIME_PARAMS = {
-	"trend": {"win_shift": 0.09, "rr_shift": 0.28, "shock": 0.65},
-	"clean": {"win_shift": 0.04, "rr_shift": 0.12, "shock": 0.42},
-	"chop": {"win_shift": -0.03, "rr_shift": -0.08, "shock": 0.75},
-	"volatile": {"win_shift": 0.00, "rr_shift": 0.05, "shock": 1.10},
-}
-
-
-def _clip(value: float, low: float, high: float) -> float:
-	return float(min(max(value, low), high))
-
-
-def _sigmoid(value: float) -> float:
-	if value >= 0:
-		z = math.exp(-value)
-		return 1.0 / (1.0 + z)
-	z = math.exp(value)
-	return z / (1.0 + z)
-
 
 def _format_money(value: float) -> str:
 	if value < 0:
@@ -175,7 +60,7 @@ def _build_config(args: argparse.Namespace) -> SimulationConfig:
 		cycles=args.cycles,
 		trades_per_cycle=args.trades_per_cycle,
 		trades_per_day=args.trades_per_day,
-		pipeline_depth=args.pipeline_depth,
+		max_concurrent_funded=args.max_concurrent_funded,
 		accounts_per_rotation=args.accounts_per_rotation,
 		initial_fee_bankroll=args.initial_fee_bankroll,
 		eval_fee=args.eval_fee,
@@ -187,7 +72,10 @@ def _build_config(args: argparse.Namespace) -> SimulationConfig:
 		funded_lock_pct=args.funded_lock_pct,
 		funded_fail_pct=args.funded_fail_pct,
 		funded_risk_pct=args.funded_risk_pct,
-		base_risk_pct=args.base_risk_pct,
+		# --base-risk-pct is the fallback for both evaluation stages, so the
+		# old flag keeps working when the per-stage ones are not given.
+		eval_p1_risk_pct=args.eval_p1_risk_pct if args.eval_p1_risk_pct is not None else args.base_risk_pct,
+		eval_p2_risk_pct=args.eval_p2_risk_pct if args.eval_p2_risk_pct is not None else args.base_risk_pct,
 		loss_risk_multiplier=args.loss_risk_multiplier,
 		max_risk_pct=args.max_risk_pct,
 		trade_acceptance=args.trade_acceptance if args.trade_acceptance is not None else preset["trade_acceptance"],
@@ -212,316 +100,69 @@ def _build_config(args: argparse.Namespace) -> SimulationConfig:
 		monte_carlo_runs=args.monte_carlo_runs,
 		monte_carlo_trades=args.monte_carlo_trades,
 		monte_carlo_accounts=args.monte_carlo_accounts,
+		# --- Deployment: the only thing that diversifies the fleet ----------
+		# Every account live on a step takes that step's trade, so accounts
+		# only decorrelate by not being alive together.
+		stagger_enabled=not args.no_stagger,
+		stagger_trades=args.stagger_trades if not args.no_stagger else 0,
+		rotation_on_trades=args.rotation_on_trades if not args.no_rotation else 0,
+		rotation_off_trades=args.rotation_off_trades if not args.no_rotation else 0,
+		execution_noise_std=args.execution_noise_std,
+		initial_accounts=args.initial_accounts,
+		max_concurrent_p1=args.max_concurrent_p1,
+		max_concurrent_p2=args.max_concurrent_p2,
+		p2_buffer_cap=args.p2_buffer_cap,
+		funded_buffer_cap=args.funded_buffer_cap,
 	)
 
 
-def _make_account(account_id: int, phase: str, start_step: int, config: SimulationConfig) -> AccountState:
-	starting_balance = config.eval_start_balance if phase.startswith("eval") else config.funded_start_balance
-	return AccountState(
-		account_id=account_id,
-		phase=phase,
-		status=phase,
-		start_step=start_step,
-		balance=starting_balance,
-		starting_balance=starting_balance,
-		peak_balance=starting_balance,
-		trough_balance=starting_balance,
-		next_active_step=start_step,
-	)
-
-
-def _market_regime_stream(rng: np.random.Generator, steps: int, switch_prob: float) -> list[str]:
-	regime = "clean"
-	stream: list[str] = []
-	for _ in range(steps):
-		if rng.random() < switch_prob:
-			regime = str(rng.choice(REGIMES))
-		stream.append(regime)
-	return stream
-
-
-def _sample_rr(rng: np.random.Generator, mean: float, std: float, rr_min: float, rr_max: float) -> float:
-	loc = math.log(max(mean, 0.2)) - 0.5 * std * std * 0.30
-	value = float(rng.lognormal(mean=loc, sigma=max(std, 0.05)))
-	return _clip(value, rr_min, rr_max)
-
-
-def _trade_outcome(
-	rng: np.random.Generator,
-	config: SimulationConfig,
-	regime: str,
-	account: AccountState,
-	common_shock: float,
-	trade_step: int,
-) -> tuple[bool, float, float, float, float]:
-	del trade_step
-	reg = REGIME_PARAMS[regime]
-	account_shock = rng.normal(0.0, config.idiosyncratic_shock_std)
-	latent = config.win_prob + reg["win_shift"] + common_shock * config.common_shock_std + account_shock
-	p_win = _clip(_sigmoid((latent - 0.5) * 4.2), 0.02, 0.98)
-	win = bool(rng.random() < p_win)
-	rr = _sample_rr(rng, config.rr_mean + reg["rr_shift"], config.rr_std, config.rr_min, config.rr_max)
-	if not win:
-		rr = 0.0
-	trade_heat = abs(common_shock) + abs(account_shock) + reg["shock"]
-	return win, p_win, rr, trade_heat, float(common_shock)
-
-
-def _risk_for_account(account: AccountState, config: SimulationConfig) -> float:
-	if account.phase.startswith("eval"):
-		risk_pct = (config.base_risk_pct / 100.0) * (config.loss_risk_multiplier ** account.current_loss_streak)
-	else:
-		risk_pct = config.funded_risk_pct / 100.0
-	return _clip(risk_pct, 0.0001, config.max_risk_pct / 100.0)
-
-
-def _maybe_activate_funded_account(
-	accounts: list[AccountState],
-	config: SimulationConfig,
-	step: int,
-	next_account_id: int,
-	bankroll: float,
-) -> tuple[int, float]:
-	active_funded = [acct for acct in accounts if acct.phase == "funded" and acct.status != "failed"]
-	in_pipeline = [acct for acct in accounts if acct.phase.startswith("eval") and acct.status != "failed"]
-	
-	if len(active_funded) + len(in_pipeline) >= config.accounts_per_rotation:
-		return next_account_id, bankroll
-		
-	if bankroll < config.eval_fee:
-		return next_account_id, bankroll
-		
-	# Space evaluations apart strictly as described in the WWA HTML document.
-	# The Revolving Door staggers accounts logically (e.g., 1 week apart).
-	# For the simulation, trades_per_cycle roughly represents a month/week segment.
-	# We enforce a spacing based on pipeline depth and cycle logic.
-	stagger_delay = max(config.trades_per_cycle // config.pipeline_depth, 1)
-	start_step = step + stagger_delay
-	accounts.append(_make_account(next_account_id, "eval1", start_step, config))
-	return next_account_id + 1, bankroll - config.eval_fee
 
 
 def simulate_run(config: SimulationConfig, seed_offset: int = 0) -> RunResult:
-	rng = np.random.default_rng(config.seed + seed_offset)
-	steps = int(config.cycles * config.trades_per_cycle)
-	regimes = _market_regime_stream(rng, steps, config.regime_switch_prob)
-	accounts: list[AccountState] = []
-	for idx in range(config.pipeline_depth):
-		accounts.append(_make_account(idx, "eval1", idx * max(config.trades_per_day, 1), config))
+	"""Run the engine once and shape its output into the CLI's report tables."""
+	sim = WWASimulator(config, seed_offset=seed_offset)
+	sim.run_all()
 
-	trade_rows: list[TradeEvent] = []
-	equity_rows: list[dict[str, float | int | str]] = []
-	cash_rows: list[dict[str, float | int | str]] = []
-	next_account_id = len(accounts)
-	bankroll = float(config.initial_fee_bankroll)
-	for i in range(len(accounts)):
-		if bankroll >= config.eval_fee:
-			accounts[i].start_step = i * max(config.trades_per_cycle // config.pipeline_depth, 1) # Force strict WWA spacing at initialization
-			accounts[i].next_active_step = accounts[i].start_step
-			bankroll -= config.eval_fee
-			cash_rows.append({"step": 0, "day": 0, "event": "eval_fee_paid", "amount": -config.eval_fee, "bankroll": bankroll})
-	locked_payout_total = 0.0
+	trade_df = sim.get_trades().copy()
+	equity_df = pd.DataFrame([asdict(event) for event in sim.equity_events])
+	cash_df = pd.DataFrame([asdict(event) for event in sim.cash_events])
+	account_df = pd.DataFrame([
+		{
+			"account_id": account.account_id,
+			"phase": account.phase,
+			"status": account.status,
+			"start_step": account.start_step,
+			"trade_count": account.trade_count,
+			"wins": account.wins,
+			"losses": account.losses,
+			"balance": account.balance,
+			"locked_payout": account.locked_payout,
+			"total_payout": account.total_payout,
+			"max_drawdown_pct": account.max_drawdown_pct,
+			"passes": account.passes,
+			"fails": account.fails,
+			"last_trade_step": account.last_trade_step,
+			"rotation_offset": account.rotation_offset,
+		}
+		for account in sim.all_accounts()
+	])
 
-	for step in range(steps):
-		day = step // max(config.trades_per_day, 1)
-		common_shock = float(rng.normal(0.0, 1.0))
-		regime = regimes[step]
-		active_accounts = [acct for acct in accounts if acct.active(step) and acct.status != "failed"]
-		if not active_accounts:
-			equity_rows.append(
-				{"step": step, "day": day, "bankroll": bankroll, "locked_payout_total": locked_payout_total, "active_balance_total": 0.0, "net_equity": bankroll + locked_payout_total}
-			)
-			continue
+	state = sim.get_state()
+	funnel = sim.get_funnel()
+	diagnostics = sim.get_diagnostics()
 
-		for account in sorted(active_accounts, key=lambda item: (not item.phase.startswith("eval"), item.account_id)):
-			if rng.random() > config.trade_acceptance:
-				trade_rows.append(
-					TradeEvent(
-						step=step,
-						day=day,
-						account_id=account.account_id,
-						phase=account.phase,
-						status_before=account.status,
-						status_after=account.status,
-						was_trade_taken=False,
-						win=False,
-						risk_pct=0.0,
-						risk_amount=0.0,
-						rr=0.0,
-						pnl=0.0,
-						balance_before=account.balance,
-						balance_after=account.balance,
-						locked_payout=0.0,
-						reason="skipped",
-						regime=regime,
-						market_score=common_shock,
-					)
-				)
-				continue
-
-			balance_before = account.balance
-			status_before = account.status
-			risk_pct = _risk_for_account(account, config)
-			risk_amount = balance_before * risk_pct
-			win, p_win, rr, trade_heat, market_score = _trade_outcome(rng, config, regime, account, common_shock, step)
-			pnl = risk_amount * rr if win else -risk_amount
-			account.balance += pnl
-			account.trade_count += 1
-			account.last_trade_step = step
-			account.peak_balance = max(account.peak_balance, account.balance)
-			account.trough_balance = min(account.trough_balance, account.balance)
-			account.max_drawdown_pct = max(account.max_drawdown_pct, account.drawdown_pct())
-			account.cycle_age += 1
-
-			reason = "trade"
-			locked_payout = 0.0
-			status_after = account.status
-
-			if win:
-				account.wins += 1
-				account.current_win_streak += 1
-				account.current_loss_streak = 0
-			else:
-				account.losses += 1
-				account.current_loss_streak += 1
-				account.current_win_streak = 0
-				account.total_loss += abs(pnl)
-
-			if account.phase == "eval1" and account.balance >= account.starting_balance * (1.0 + config.eval_p1_target_pct / 100.0):
-				account.phase = "eval2"
-				account.status = "eval2"
-				account.passes += 1
-				status_after = "eval2"
-				reason = "eval1_passed"
-				account.balance = account.starting_balance
-				account.peak_balance = account.starting_balance
-				account.trough_balance = account.starting_balance
-				
-			elif account.phase == "eval2" and account.balance >= account.starting_balance * (1.0 + config.eval_p2_target_pct / 100.0):
-				account.phase = "funded"
-				account.status = "funded"
-				account.passes += 1
-				status_after = "funded"
-				reason = "eval2_passed"
-				account.starting_balance = config.funded_start_balance
-				account.balance = config.funded_start_balance
-				account.peak_balance = config.funded_start_balance
-				account.trough_balance = config.funded_start_balance
-
-			if account.phase == "funded" and account.balance >= account.starting_balance * (1.0 + config.funded_lock_pct / 100.0):
-				locked_payout = account.balance - account.starting_balance
-				if locked_payout > 0:
-					account.locked_payout += locked_payout
-					account.total_payout += locked_payout
-					locked_payout_total += locked_payout
-					bankroll += locked_payout
-					cash_rows.append({"step": step, "day": day, "event": "payout_locked", "amount": locked_payout, "bankroll": bankroll})
-				if config.profit_reset_after_lock:
-					account.balance = account.starting_balance
-					account.peak_balance = max(account.peak_balance, account.balance)
-					reason = "payout_locked_reset"
-				else:
-					account.status = "completed"
-					status_after = "completed"
-					reason = "payout_completed"
-
-			failure_threshold = 1.0 - (config.eval_fail_pct / 100.0 if account.phase.startswith("eval") else config.funded_fail_pct / 100.0)
-			if account.balance <= account.starting_balance * failure_threshold:
-				account.fails += 1
-				account.status = "failed"
-				status_after = "failed"
-				reason = "failed_drawdown"
-
-			trade_rows.append(
-				TradeEvent(
-					step=step,
-					day=day,
-					account_id=account.account_id,
-					phase=account.phase,
-					status_before=status_before,
-					status_after=status_after,
-					was_trade_taken=True,
-					win=win,
-					risk_pct=risk_pct,
-					risk_amount=risk_amount,
-					rr=rr,
-					pnl=pnl,
-					balance_before=balance_before,
-					balance_after=account.balance,
-					locked_payout=locked_payout,
-					reason=reason,
-					regime=regime,
-					market_score=trade_heat + market_score,
-				)
-			)
-
-		equity_rows.append(
-			{
-				"step": step,
-				"day": day,
-				"bankroll": bankroll,
-				"locked_payout_total": locked_payout_total,
-				"active_balance_total": sum(acct.balance for acct in accounts if acct.active(step) and acct.status != "failed"),
-				"net_equity": bankroll + locked_payout_total,
-			}
-		)
-
-		if (step + 1) % max(config.trades_per_day, 1) == 0:
-			for account in accounts:
-				if account.status != "failed":
-					account.next_active_step = step + 1
-
-		if len([acct for acct in accounts if acct.status == "failed"]) > config.max_cycles_without_replacement:
-			old_id = next_account_id
-			next_account_id, bankroll = _maybe_activate_funded_account(accounts, config, step, next_account_id, bankroll)
-			if next_account_id > old_id:
-				cash_rows.append({"step": step, "day": day, "event": "eval_fee_paid", "amount": -config.eval_fee, "bankroll": bankroll})
-
-	account_summary_rows = []
-	for account in sorted(accounts, key=lambda item: item.account_id):
-		account_summary_rows.append(
-			{
-				"account_id": account.account_id,
-				"phase": account.phase,
-				"status": account.status,
-				"start_step": account.start_step,
-				"trade_count": account.trade_count,
-				"wins": account.wins,
-				"losses": account.losses,
-				"balance": account.balance,
-				"starting_balance": account.starting_balance,
-				"peak_balance": account.peak_balance,
-				"trough_balance": account.trough_balance,
-				"locked_payout": account.locked_payout,
-				"total_payout": account.total_payout,
-				"total_loss": account.total_loss,
-				"current_loss_streak": account.current_loss_streak,
-				"max_drawdown_pct": account.max_drawdown_pct,
-				"passes": account.passes,
-				"fails": account.fails,
-				"last_trade_step": account.last_trade_step,
-			}
-		)
-
-	trade_df = pd.DataFrame([asdict(row) for row in trade_rows])
-	account_df = pd.DataFrame(account_summary_rows)
-	equity_df = pd.DataFrame(equity_rows)
-	cash_df = pd.DataFrame(cash_rows)
-
-	# Calculate Max System Drawdown
 	max_sys_dd = 0.0
 	if not equity_df.empty:
 		peak_equity = equity_df["net_equity"].cummax()
-		drawdowns = (peak_equity - equity_df["net_equity"]) / peak_equity
-		max_sys_dd = float(drawdowns.max()) * 100.0
+		max_sys_dd = float(((peak_equity - equity_df["net_equity"]) / peak_equity).max()) * 100.0
 
-	winning_trades = int(trade_df[trade_df["was_trade_taken"] & trade_df["win"]].shape[0]) if not trade_df.empty else 0
-	losing_trades = int(trade_df[trade_df["was_trade_taken"] & ~trade_df["win"]].shape[0]) if not trade_df.empty else 0
-
-	# Calculate advanced stats
-	total_eval_fees = float(abs(cash_df[cash_df["event"] == "eval_fee_paid"]["amount"].sum())) if not cash_df.empty else 0.0
-	roi_pct = ((float(locked_payout_total) - total_eval_fees) / total_eval_fees * 100.0) if total_eval_fees > 0 else 0.0
-	avg_lifespan = float(account_df[account_df["status"] == "failed"]["trade_count"].mean()) if not account_df[account_df["status"] == "failed"].empty else 0.0
+	taken = trade_df[trade_df["was_trade_taken"]] if not trade_df.empty else trade_df
+	total_eval_fees = (
+		float(abs(cash_df.loc[cash_df["event"] == "eval_fee_paid", "amount"].sum()))
+		if not cash_df.empty else 0.0
+	)
+	locked = float(state["locked_payout_total"])
+	failed = account_df[account_df["status"] == "failed"] if not account_df.empty else account_df
 
 	metrics = {
 		"profile": config.profile,
@@ -529,19 +170,25 @@ def simulate_run(config: SimulationConfig, seed_offset: int = 0) -> RunResult:
 		"cycles": config.cycles,
 		"trades": int(len(trade_df)),
 		"accounts": int(len(account_df)),
-		"total_locked_payout": float(locked_payout_total),
-		"bankroll_end": float(bankroll),
-		"net_equity_end": float(equity_df.iloc[-1]["net_equity"] if not equity_df.empty else bankroll),
+		"total_locked_payout": locked,
+		"bankroll_end": float(state["bankroll"]),
+		"net_equity_end": float(equity_df.iloc[-1]["net_equity"] if not equity_df.empty else state["bankroll"]),
 		"max_system_drawdown_pct": round(max_sys_dd, 2),
-		"roi_vs_fees_pct": round(roi_pct, 2),
-		"avg_account_lifespan_trades": round(avg_lifespan, 1),
-		"winning_trades": winning_trades,
-		"losing_trades": losing_trades,
-		"eval_passes": int((account_df["phase"] == "funded").sum()) if not account_df.empty else 0,
-		"failed_accounts": int((account_df["status"] == "failed").sum()) if not account_df.empty else 0,
-		"locked_payout_events": int(len(cash_df[cash_df["event"] == "payout_locked"])) if not cash_df.empty else 0,
+		"roi_vs_fees_pct": round((locked - total_eval_fees) / total_eval_fees * 100.0, 2) if total_eval_fees > 0 else 0.0,
+		"avg_account_lifespan_trades": round(float(failed["trade_count"].mean()), 1) if not failed.empty else 0.0,
+		"winning_trades": int(taken["win"].sum()) if not taken.empty else 0,
+		"losing_trades": int((~taken["win"]).sum()) if not taken.empty else 0,
+		"eval_passes": int(funnel["passed_p2"]),
+		"failed_accounts": int(len(failed)),
+		"locked_payout_events": int((cash_df["event"] == "payout_locked").sum()) if not cash_df.empty else 0,
+		# The diversification measures, so a CLI run reports the same health
+		# check the dashboard shows rather than payouts with no context.
+		"avg_lifetime_overlap": diagnostics["avg_lifetime_overlap"],
+		"effective_accounts": diagnostics["effective_accounts"],
+		"avg_concurrent_accounts": diagnostics["avg_concurrent_accounts"],
+		"realized_r_per_trade": diagnostics["realized_r_per_trade"],
+		"funnel_conserved": bool(funnel["conserved"]),
 	}
-
 	return RunResult(trade_df, account_df, equity_df, metrics, cash_df)
 
 
@@ -756,19 +403,6 @@ def _print_summary(result: RunResult, config: SimulationConfig, artifacts: dict[
 		best = sweep_df.sort_values("net_equity_end", ascending=False).iloc[0]
 		print(f"Sensitivity Sweep Best:       win_prob={best['win_prob']:.3f}, rr_mean={best['rr_mean']:.2f}, net_equity={_format_money(float(best['net_equity_end']))}")
 		
-	print("-" * 80)
-	print("          END-OF-CYCLE ACCOUNT STATES")
-	print("-" * 80)
-	print(result.account_summary[["account_id", "phase", "status", "trade_count", "balance", "locked_payout", "total_payout", "max_drawdown_pct"]].to_string(index=False))
-	
-	print("-" * 80)
-	print("          SAVED ARTIFACTS")
-	print("-" * 80)
-	for key, value in artifacts.items():
-		if value:
-			print(f"{key.ljust(20)}: {value}")
-	print("=" * 80)
-	
 	if not mc_df.empty:
 		median_payout = mc_df['total_locked_payout'].median()
 		median_equity = mc_df['net_equity_end'].median()
@@ -807,8 +441,13 @@ def build_parser() -> argparse.ArgumentParser:
 	parser.add_argument("--cycles", type=int, default=5, help="Number of cycle blocks to simulate")
 	parser.add_argument("--trades-per-cycle", type=int, default=30, help="Trades per cycle block")
 	parser.add_argument("--trades-per-day", type=int, default=3, help="Trades per day for day-based accounting")
-	parser.add_argument("--pipeline-depth", type=int, default=5, help="Number of staged eval accounts")
-	parser.add_argument("--accounts-per-rotation", type=int, default=4, help="Max funded accounts to keep live")
+	parser.add_argument("--initial-accounts", type=int, default=5, help="Evaluations bought together at step 0")
+	parser.add_argument("--max-concurrent-p1", type=int, default=5, help="Phase 1 evaluations trading at once")
+	parser.add_argument("--max-concurrent-p2", type=int, default=3, help="Phase 2 evaluations trading at once")
+	parser.add_argument("--max-concurrent-funded", type=int, default=5, help="Funded accounts trading at once")
+	parser.add_argument("--p2-buffer-cap", type=int, default=5, help="Accounts queued for a Phase 2 slot")
+	parser.add_argument("--funded-buffer-cap", type=int, default=5, help="Accounts queued for a funded slot")
+	parser.add_argument("--accounts-per-rotation", type=int, default=4, help="Legacy field, retained on the config")
 	parser.add_argument("--initial-fee-bankroll", type=float, default=5000.0, help="Starting cash reserved for evaluation fees")
 	parser.add_argument("--eval-fee", type=float, default=500.0, help="Per-evaluation fee")
 	parser.add_argument("--eval-start-balance", type=float, default=100000.0, help="Starting eval account balance")
@@ -819,7 +458,9 @@ def build_parser() -> argparse.ArgumentParser:
 	parser.add_argument("--funded-lock-pct", type=float, default=3.0, help="Profit lock threshold in percent")
 	parser.add_argument("--funded-fail-pct", type=float, default=6.0, help="Funded failure drawdown in percent")
 	parser.add_argument("--funded-risk-pct", type=float, default=1.0, help="Risk percent per funded trade")
-	parser.add_argument("--base-risk-pct", type=float, default=2.0, help="Base risk percent per eval trade")
+	parser.add_argument("--base-risk-pct", type=float, default=2.0, help="Risk percent per eval trade; fallback for both stages")
+	parser.add_argument("--eval-p1-risk-pct", type=float, default=None, help="Phase 1 risk percent (defaults to --base-risk-pct)")
+	parser.add_argument("--eval-p2-risk-pct", type=float, default=None, help="Phase 2 risk percent (defaults to --base-risk-pct)")
 	parser.add_argument("--loss-risk-multiplier", type=float, default=1.22, help="Eval risk multiplier after each loss")
 	parser.add_argument("--max-risk-pct", type=float, default=3.5, help="Absolute cap on per-trade risk percentage")
 	parser.add_argument("--trade-acceptance", type=float, default=None, help="Chance a candidate setup is actually taken")
@@ -828,7 +469,15 @@ def build_parser() -> argparse.ArgumentParser:
 	parser.add_argument("--rr-mean", type=float, default=None, help="Average reward:risk multiple for winning trades")
 	parser.add_argument("--rr-std", type=float, default=None, help="Reward:risk volatility")
 	parser.add_argument("--rr-min", type=float, default=0.5, help="Minimum sampled reward:risk")
-	parser.add_argument("--rr-max", type=float, default=2.0, help="Maximum sampled reward:risk")
+	# 2.0 used to clip the 'rocket' profile's 2.60 mean down to 1.62 and erase
+	# its identity. 5.0 matches the dashboard so the two report the same run.
+	parser.add_argument("--rr-max", type=float, default=5.0, help="Maximum sampled reward:risk")
+	parser.add_argument("--stagger-trades", type=int, default=25, help="Minimum trades between replacement deployments (0 = auto)")
+	parser.add_argument("--no-stagger", action="store_true", help="Refill replacements immediately -- the copy-trading failure mode")
+	parser.add_argument("--rotation-on-trades", type=int, default=20, help="Funded duty cycle: trades ON")
+	parser.add_argument("--rotation-off-trades", type=int, default=5, help="Funded duty cycle: trades OFF")
+	parser.add_argument("--no-rotation", action="store_true", help="Disable the funded duty cycle")
+	parser.add_argument("--execution-noise-std", type=float, default=0.05, help="Per-account fill slippage on a shared winner's R")
 	parser.add_argument("--win-prob", type=float, default=None, help="Baseline win probability before regime effects")
 	parser.add_argument("--regime-switch-prob", type=float, default=0.08, help="Probability of regime shift per step")
 	parser.add_argument("--no-profit-reset", action="store_true", help="Do not reset funded balance after a payout lock")

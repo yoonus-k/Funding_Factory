@@ -1062,50 +1062,53 @@ class WWASimulator:
                 empty["realized_r_per_trade"] = float(realized_r.mean())
             empty["realized_win_rate"] = float(taken["win"].mean())
 
-        # Per-step percentage return per account, then pairwise correlation.
+        # --- The diversification measure ---------------------------------
+        # Computed FIRST and unconditionally. It is the headline number, and it
+        # needs none of the correlation machinery below -- gating it behind
+        # those early returns is how it silently went n/a.
+        # Two trades is enough for an intersection ratio to mean something --
+        # this is not a correlation and does not need correlation's sample
+        # size. At the old threshold of 5 a fleet that blew up together after
+        # four trades reported "0% overlap", the opposite of what happened.
+        active = taken.groupby("account_id")["step"].apply(set)
+        ids = [account_id for account_id, steps in active.items() if len(steps) >= 2]
+        n = len(ids)
+        empty["compared_accounts"] = n
+        if n >= 2:
+            overlaps = []
+            for i in range(n):
+                for j in range(i + 1, n):
+                    a, b = active[ids[i]], active[ids[j]]
+                    shorter = min(len(a), len(b))
+                    overlaps.append(len(a & b) / shorter if shorter else 0.0)
+            avg_overlap = float(np.mean(overlaps)) if overlaps else 0.0
+            empty["avg_lifetime_overlap"] = avg_overlap
+            denominator = 1.0 + (n - 1) * avg_overlap
+            effective = n / denominator if denominator > 1e-9 else float(n)
+            empty["effective_accounts"] = float(min(max(effective, 1.0), float(n)))
+        else:
+            # Fewer than two comparable accounts: overlap is undefined, not
+            # zero. Reporting 0.0 here would read as "perfectly diversified".
+            empty["avg_lifetime_overlap"] = float("nan")
+            empty["effective_accounts"] = float(n) if n else float("nan")
+
+        # --- The invariant check ------------------------------------------
+        # Per-step return correlation across accounts. Expected ~1.0: co-live
+        # accounts take the same trade. Anything much lower means the "one
+        # trader, one trade" rule has been broken somewhere.
         returns = taken.assign(
             ret=taken["pnl"] / taken["balance_before"].replace(0.0, np.nan)
         ).pivot_table(index="step", columns="account_id", values="ret", aggfunc="mean")
+        empty["overlapping_steps"] = int((returns.notna().sum(axis=1) > 1).sum())
 
-        # Only accounts with enough shared history are comparable.
-        overlap = returns.notna().sum(axis=1)
-        empty["overlapping_steps"] = int((overlap > 1).sum())
         usable = returns.loc[:, returns.notna().sum() >= 5]
-        if usable.shape[1] < 2:
-            return empty
-
-        corr = usable.corr(min_periods=5)
-        mask = np.triu(np.ones(corr.shape, dtype=bool), k=1)
-        pairs = corr.to_numpy()[mask]
-        pairs = pairs[~np.isnan(pairs)]
-        if pairs.size == 0:
-            return empty
-
-        empty["avg_pairwise_correlation"] = float(pairs.mean())
-
-        # Effective N comes from LIFETIME OVERLAP, not from return correlation.
-        # Correlation on shared steps is ~1 by construction here, so using it
-        # would report "no diversification" even for a fleet that takes proper
-        # turns. What actually diversifies is accounts not being alive together.
-        active = taken.groupby("account_id")["step"].apply(set)
-        ids = [account_id for account_id, steps in active.items() if len(steps) >= 5]
-        n = len(ids)
-        empty["compared_accounts"] = n
-        if n < 2:
-            empty["effective_accounts"] = float(max(n, 1))
-            return empty
-
-        overlaps = []
-        for i in range(n):
-            for j in range(i + 1, n):
-                a, b = active[ids[i]], active[ids[j]]
-                shorter = min(len(a), len(b))
-                overlaps.append(len(a & b) / shorter if shorter else 0.0)
-        avg_overlap = float(np.mean(overlaps)) if overlaps else 0.0
-        empty["avg_lifetime_overlap"] = avg_overlap
-        denominator = 1.0 + (n - 1) * avg_overlap
-        effective = n / denominator if denominator > 1e-9 else float(n)
-        empty["effective_accounts"] = float(min(max(effective, 1.0), float(n)))
+        if usable.shape[1] >= 2:
+            corr = usable.corr(min_periods=5)
+            mask = np.triu(np.ones(corr.shape, dtype=bool), k=1)
+            pairs = corr.to_numpy()[mask]
+            pairs = pairs[~np.isnan(pairs)]
+            if pairs.size:
+                empty["avg_pairwise_correlation"] = float(pairs.mean())
         return empty
 
     def get_state(self) -> Dict[str, Any]:
