@@ -1,0 +1,74 @@
+# Baseline simulation settings.
+#
+# This file is the single source of truth for every SimulationConfig field that
+# is NOT a property of the trader (see profiles/) or of the prop firm (see
+# firms/). The CLI and the dashboard both start here, so they cannot drift the
+# way they used to -- the CLI once defaulted to a 3-trade day and a 0.55 common
+# shock while the dashboard used 5 and 0.03, and the two reported different
+# numbers for what looked like the same run.
+#
+# Values below are the measured baseline: every table in CLAUDE.md was produced
+# at these settings.
+
+# --- Horizon --------------------------------------------------------------
+cycles: 3                       # cycle blocks to simulate
+trades_per_cycle: 50            # trades per block; steps = cycles * this
+trades_per_day: 5               # only used for day-based accounting and cooldowns
+seed: 41
+
+# --- Capital --------------------------------------------------------------
+initial_fee_bankroll: 2500.0    # cash reserved for evaluation fees
+# 2500 / 500 = exactly the 5 opening accounts, so at this bankroll the
+# `bankroll >= eval_fee` guard binds before the concurrency caps do.
+
+# --- Risk (whole-number percents, divided by 100 at the point of use) ------
+eval_p1_risk_pct: 2.0
+eval_p2_risk_pct: 1.0
+funded_risk_pct: 1.0
+loss_risk_multiplier: 1.22      # evaluations only; funded accounts stay flat
+max_risk_pct: 3.5               # hard cap after the multiplier
+
+# --- Pipeline width -------------------------------------------------------
+initial_accounts: 5             # evaluations BOUGHT at step 0 (started on a ladder)
+max_concurrent_p1: 5
+max_concurrent_p2: 3
+max_concurrent_funded: 5
+p2_buffer_cap: 5                # accounts queued for a Phase 2 slot
+funded_buffer_cap: 5            # accounts queued for a funded slot
+
+# --- Revolving Door deployment -------------------------------------------
+# Every account live on a step takes that step's trade, so accounts can only
+# decorrelate by NOT being alive together. These three settings are the entire
+# diversification mechanism.
+stagger_enabled: true
+stagger_trades: 25              # gap between deployments; 0 = auto (one trading week)
+rotation_on_trades: 20          # funded duty cycle: trades ON
+rotation_off_trades: 5          # funded duty cycle: trades OFF
+execution_noise_std: 0.05       # fill slippage on a SHARED winner's R; never flips win/loss
+
+# --- Market model ---------------------------------------------------------
+common_shock_std: 0.03
+idiosyncratic_shock_std: 0.05   # retained on the config; the shared stream makes it inert
+rr_min: 0.2
+rr_max: 5.0                     # 2.0 clipped the right tail off every profile
+regime_switch_prob: 0.02
+
+# --- Account rules --------------------------------------------------------
+profit_reset_after_lock: true   # lock the excess and keep trading, don't retire
+max_cycles_without_replacement: 1
+accounts_per_rotation: 12       # legacy field, retained on the config
+
+# --- Artifacts ------------------------------------------------------------
+output_dir: artifacts/wwa_simulation
+
+# --- Batch analysis (CLI only) -------------------------------------------
+generate_sweep: false
+sweep_rr_min: 0.8
+sweep_rr_max: 5.0
+sweep_rr_steps: 10
+sweep_win_min: 0.25
+sweep_win_max: 0.7
+sweep_win_steps: 10
+monte_carlo_runs: 100
+monte_carlo_trades: 150
+monte_carlo_accounts: 10

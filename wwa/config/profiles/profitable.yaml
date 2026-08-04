@@ -1,0 +1,14 @@
+# The control case: a trader who genuinely makes money.
+name: profitable
+label: Profitable
+description: Strong win rate at 2R. Payouts here prove nothing about structure.
+win_prob: 0.58
+rr_mean: 2.00
+rr_std: 0.65
+trade_acceptance: 0.92
+calibrated: true
+realized_r_per_trade: 0.747
+notes: >
+  The only profile whose realized edge matches its nominal one (+0.75 vs +0.74).
+  Useful as a control, useless for testing the "structure extracts money from a
+  zero-EV trader" claim.

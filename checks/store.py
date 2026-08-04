@@ -2,12 +2,12 @@
 
 `RunView` subclasses `WWASimulator` so a stored run answers the same `get_*`
 calls as a live one. This asserts that literally: the derived frames must come
-back identical, not merely similar. It also covers the schema-version guard and
-the cascade delete.
+back identical, not merely similar. It also covers the schema-version guard, the
+v2 → v3 migration and the cascade delete.
 
 Writes to a temporary DB, never the repo copy.
 
-    python check_store.py
+    python checks/store.py
 """
 
 from __future__ import annotations
@@ -18,15 +18,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 DB = Path(tempfile.mkdtemp()) / "wwa.db"
 os.environ["WWA_DB"] = str(DB)
 
-import numpy as np
+import numpy as np  # noqa: E402
 
-from check_common import run  # noqa: E402  (one config definition for every check)
-from store import RunStore, SchemaVersionError  # noqa: E402
+from checks.common import run  # noqa: E402  (one config definition for every check)
+from wwa.store.ledger import SCHEMA_VERSION, RunStore, SchemaVersionError  # noqa: E402
 
 checks: list[bool] = []
 
@@ -37,12 +37,11 @@ def same(name: str, actual, expected) -> None:
     else:
         ok = actual == expected
     checks.append(ok)
-    rendered = str(actual)
-    print(f"  {'ok  ' if ok else 'FAIL'} {name}: {rendered[:70]}")
+    print(f"  {'ok  ' if ok else 'FAIL'} {name}: {str(actual)[:70]}")
 
 
 store = RunStore(DB)
-print(f"db: {DB}\n")
+print(f"db: {DB}  (schema v{SCHEMA_VERSION})\n")
 
 print("== save two runs ==")
 sim = run(11)
@@ -72,6 +71,13 @@ same("config rr_max", sim.config.rr_max, view.config.rr_max)
 same("config initial_accounts", sim.config.initial_accounts, view.config.initial_accounts)
 same("unknown config fields", [], view.meta["unknown_config_fields"])
 
+# The ladder must survive the round trip: purchased_step is what separates
+# "bought" from "started", and without it every stored run looks simultaneous.
+same("purchase steps", [a.purchased_step for a in sim.all_accounts()],
+     [a.purchased_step for a in view.all_accounts()])
+same("start steps", [a.start_step for a in sim.all_accounts()],
+     [a.start_step for a in view.all_accounts()])
+
 live_frame, stored_frame = sim.get_trades(), view.get_trades()
 same("trade frame shape", live_frame.shape, stored_frame.shape)
 same("trade frame dtypes", {}, {c: (str(live_frame[c].dtype), str(stored_frame[c].dtype))
@@ -83,15 +89,20 @@ same("trade frame reasons", True, list(live_frame["reason"]) == list(stored_fram
 
 live_grid, stored_grid = sim.get_tier_grid(gap_threshold=10), view.get_tier_grid(gap_threshold=10)
 same("tier grid lanes", live_grid["lanes"], stored_grid["lanes"])
+same("tier grid total steps", live_grid["total_steps"], stored_grid["total_steps"])
 same("tier grid boxes", True, live_grid["boxes"].reset_index(drop=True).equals(
     stored_grid["boxes"].reset_index(drop=True)))
 same("tier grid cells", True, live_grid["cells"].reset_index(drop=True).equals(
     stored_grid["cells"].reset_index(drop=True)))
+same("tier grid rails", True, live_grid["rails"].reset_index(drop=True).equals(
+    stored_grid["rails"].reset_index(drop=True)))
 
 keys = ("entered", "passed_p1", "passed_p2", "blown_p1", "conserved")
 same("funnel", {k: sim.get_funnel()[k] for k in keys}, {k: view.get_funnel()[k] for k in keys})
 step = sim.current_step // 2
 same("step slice", True, sim.get_step_slice(step).equals(view.get_step_slice(step)))
+same("step slice at 0", True, sim.get_step_slice(0).equals(view.get_step_slice(0)))
+same("pending frame", True, sim.get_pending().equals(view.get_pending()))
 same("diagnostics realized R", round(sim.get_diagnostics()["realized_r_per_trade"], 9),
      round(view.get_diagnostics()["realized_r_per_trade"], 9))
 same("diagnostics overlap", round(sim.get_diagnostics()["avg_lifetime_overlap"], 9),
@@ -116,6 +127,20 @@ orphans = conn.execute(
     "SELECT COUNT(*) FROM trade_event WHERE run_id NOT IN (SELECT run_id FROM run)").fetchone()[0]
 checks.append(orphans == 0)
 print(f"  runs left: {len(store.list_runs())}, orphan trade rows: {orphans}")
+
+print("\n== v2 -> v3 migration ==")
+# Simulate an older file: drop the column and wind the version back.
+conn.execute("ALTER TABLE account DROP COLUMN purchased_step;")
+conn.execute("PRAGMA user_version=2;")
+conn.commit()
+conn.close()
+RunStore(DB)  # migrates
+conn = sqlite3.connect(DB)
+version = conn.execute("PRAGMA user_version;").fetchone()[0]
+columns = [row[1] for row in conn.execute("PRAGMA table_info(account);")]
+same("version after migration", version, SCHEMA_VERSION)
+same("purchased_step restored", True, "purchased_step" in columns)
+same("old rows readable", True, len(RunStore(DB).load_run(run_id).all_accounts()) > 0)
 
 print("\n== schema version guard ==")
 conn.execute("PRAGMA user_version=999;")

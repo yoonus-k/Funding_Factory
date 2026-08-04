@@ -1,0 +1,22 @@
+# Prop-firm rules: what the firm charges and what it demands.
+#
+# Everything here is a term of the account agreement, not a property of the
+# trader. Swapping firms means dropping another file in this directory and
+# passing `--firm <name>`; nothing in the engine needs to change.
+
+name: wwa
+label: WWA (default)
+description: >
+  The staged-evaluation architecture the simulator was built around: two
+  evaluation phases at a fixed fee, then a funded account that locks profit
+  above a threshold instead of paying out on a schedule.
+
+eval_fee: 500.0
+eval_start_balance: 100000.0
+eval_p1_target_pct: 10.0        # profit needed to clear Phase 1
+eval_p2_target_pct: 5.0         # profit needed to clear Phase 2
+eval_fail_pct: 10.0             # drawdown that kills an evaluation
+
+funded_start_balance: 100000.0
+funded_lock_pct: 3.0            # profit above this is locked and paid
+funded_fail_pct: 5.0            # drawdown that kills a funded account

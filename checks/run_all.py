@@ -1,0 +1,40 @@
+"""Run every check, in the order a failure is cheapest to diagnose.
+
+There is no pytest here on purpose: these are not unit tests, they are
+invariants over whole simulated runs and over a live Streamlit script. Each one
+is also useful to read on its own -- the output is the report.
+
+    python checks/run_all.py
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SUITES = [
+    ("parity", "the CLI and the dashboard are one model with one set of defaults"),
+    ("grid", "model and tier-grid invariants, including one trader / one trade"),
+    ("store", "ledger round-trip, migrations, cascade delete"),
+    ("app", "exception sweep over every dashboard state"),
+]
+
+results = []
+for name, blurb in SUITES:
+    print(f"\n{'#' * 78}\n#  checks/{name}.py — {blurb}\n{'#' * 78}")
+    started = time.time()
+    completed = subprocess.run([sys.executable, str(ROOT / "checks" / f"{name}.py")],
+                               cwd=str(ROOT))
+    results.append((name, completed.returncode, time.time() - started))
+
+print(f"\n{'=' * 78}")
+for name, code, elapsed in results:
+    print(f"  {'PASS' if code == 0 else 'FAIL'}  checks/{name}.py   ({elapsed:.1f}s)")
+failed = [name for name, code, _ in results if code != 0]
+if failed:
+    print(f"\n{len(failed)} SUITE(S) FAILED: {', '.join(failed)}")
+    sys.exit(1)
+print("\nALL SUITES PASSED")

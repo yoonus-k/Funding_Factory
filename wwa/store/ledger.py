@@ -32,27 +32,26 @@ from typing import Any, Iterable
 
 import pandas as pd
 
-# The dashboard imports the engine flat (it puts this directory on sys.path);
-# the CLI and tests import it as a package. Try flat first so both entry points
-# resolve the *same* module object -- two copies would mean two distinct
-# AccountState classes and silently broken isinstance/equality.
-try:
-    from wwa_engine import (
-        AccountState, CashEvent, EquityEvent, SimulationConfig, TradeEvent, WWASimulator,
-    )
-except ImportError:  # pragma: no cover - depends on entry point
-    from wwa_simulator.wwa_engine import (
-        AccountState, CashEvent, EquityEvent, SimulationConfig, TradeEvent, WWASimulator,
-    )
+from wwa.engine.simulator import WWASimulator
+from wwa.models.account import AccountState
+from wwa.models.config import SimulationConfig
+from wwa.models.enums import Source
+from wwa.models.events import CashEvent, EquityEvent, TradeEvent
 
-# v2: AccountState.stream_offset -> rotation_offset. The old column held a
-# per-account offset into the trade stream, which the model no longer has:
-# every account live on a step now takes that step's trade. v1 values are not
-# comparable to v2 ones, so the migration renames the column and leaves the
-# numbers, which are meaningless for old runs but structurally valid.
-SCHEMA_VERSION = 2
+# Schema history:
+#   v2  AccountState.stream_offset -> rotation_offset. The old column held a
+#       per-account offset into the trade stream, which the model no longer has:
+#       every account live on a step now takes that step's trade. v1 values are
+#       not comparable to v2 ones, so the migration renames the column and
+#       leaves the numbers -- meaningless for old runs but structurally valid.
+#   v3  AccountState.purchased_step added. Separating purchase from first trade
+#       is what makes the deployment ladder representable. Old runs default to
+#       0, which is right for the opening batch and wrong (harmlessly) for
+#       replacements, whose rail then reads as a wait from step 0.
+SCHEMA_VERSION = 3
 # Overridable so tests and throwaway experiments don't write into the repo copy.
-DEFAULT_DB = Path(os.environ.get("WWA_DB") or Path(__file__).with_name("wwa.db"))
+DEFAULT_DB = Path(os.environ.get("WWA_DB")
+                  or Path(__file__).resolve().parents[2] / "wwa.db")
 
 _SQL_TYPE = {bool: "INTEGER", int: "INTEGER", float: "REAL", str: "TEXT"}
 
@@ -153,6 +152,10 @@ class RunView(WWASimulator):
         self.current_step = self.steps
         self.stagger = int(config.stagger_trades or 0)
         self.stream_length = max(self.steps, 1)
+        # No market and no pipeline: this run already happened. Every derivation
+        # in DerivedViews works off the stored accounts and events alone.
+        self.market = None
+        self.pipeline = None
         self.market_stream = []
         self.regimes = []
         self.next_account_id = (max((a.account_id for a in accounts), default=-1)) + 1
@@ -188,6 +191,7 @@ class RunStore:
     # Ordered, idempotent upgrades keyed by the version they produce.
     MIGRATIONS = {
         2: ["ALTER TABLE account RENAME COLUMN stream_offset TO rotation_offset;"],
+        3: ["ALTER TABLE account ADD COLUMN purchased_step INTEGER NOT NULL DEFAULT 0;"],
     }
 
     def _migrate(self):
@@ -216,7 +220,7 @@ class RunStore:
 
     # -- write ----------------------------------------------------------
     def save_run(self, sim: WWASimulator, label: str | None = None,
-                 source: str = "sim", metrics: dict[str, float] | None = None) -> str:
+                 source: str = Source.SIM, metrics: dict[str, float] | None = None) -> str:
         """Persist a whole run in one transaction. Returns the new run_id."""
         run_id = str(uuid.uuid4())
         config_json = json.dumps(asdict(sim.config), default=str)

@@ -1,0 +1,30 @@
+# The hidden market regime that drives the trader's single trade stream.
+#
+# One regime is in force at a time; each step it may switch with
+# `regime_switch_prob` (see defaults.yaml). The shifts are applied to the
+# trader's baseline win probability and reward:risk before the draw, so a regime
+# makes the SAME trader better or worse -- it is not a second trader.
+#
+# `order` is load-bearing: regime selection is an RNG draw over this sequence,
+# so reordering it changes every seeded result. Add new regimes at the end.
+
+start: clean
+order: [trend, clean, chop, volatile]
+
+regimes:
+  trend:
+    win_shift: 0.09     # added to baseline win probability before the sigmoid
+    rr_shift: 0.28      # added to the reward:risk mean of a winner
+    shock: 0.65         # regime volatility (recorded on the event, not applied)
+  clean:
+    win_shift: 0.04
+    rr_shift: 0.12
+    shock: 0.42
+  chop:
+    win_shift: -0.03
+    rr_shift: -0.08
+    shock: 0.75
+  volatile:
+    win_shift: 0.00
+    rr_shift: 0.05
+    shock: 1.10

@@ -1,0 +1,238 @@
+"""Declarative model parameters, loaded from `wwa/config/*.yaml`.
+
+Three things used to be hardcoded in three different places, and all three drifted:
+
+  * the trader   -- `PROFILE_PRESETS` lived in the CLI, so the dashboard's
+                    profile selector changed a label and nothing else;
+  * the firm     -- account sizes, targets and fees were literals in the CLI's
+                    argparse defaults AND in the dashboard's `build_config`,
+                    with different numbers in each;
+  * the market   -- `REGIME_PARAMS` was a class attribute on the simulator.
+
+They are now data. Editing a YAML file changes the model; adding a file adds a
+profile or a firm without touching Python. Everything is validated on load, so a
+typo in a key fails loudly at startup rather than silently defaulting.
+"""
+
+from __future__ import annotations
+
+from dataclasses import MISSING, dataclass, fields
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+
+
+class PresetError(ValueError):
+    """A config file is missing, malformed, or names a field the model has no slot for."""
+
+
+def _read(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        raise PresetError(f"missing config file: {path}")
+    with path.open(encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+    if not isinstance(data, dict):
+        raise PresetError(f"{path} must contain a YAML mapping, got {type(data).__name__}")
+    return data
+
+
+def _build(kind, data: dict[str, Any], source: Path):
+    """Construct a dataclass from a mapping, naming the file when it goes wrong."""
+    known = {field.name for field in fields(kind)}
+    unknown = sorted(set(data) - known)
+    if unknown:
+        raise PresetError(f"{source}: unknown key(s) {', '.join(unknown)}. "
+                          f"Known keys: {', '.join(sorted(known))}")
+    missing = sorted(
+        field.name for field in fields(kind)
+        if field.name not in data
+        and field.default is MISSING and field.default_factory is MISSING
+    )
+    if missing:
+        raise PresetError(f"{source}: missing required key(s) {', '.join(missing)}")
+    return kind(**data)
+
+
+# ---------------------------------------------------------------------------
+# The trader
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class TraderProfile:
+    """What the person at the keyboard does, independent of firm or structure."""
+
+    name: str
+    label: str
+    description: str
+    win_prob: float
+    rr_mean: float
+    rr_std: float
+    trade_acceptance: float
+    calibrated: bool = False
+    realized_r_per_trade: float | None = None
+    notes: str = ""
+
+    @property
+    def nominal_r_per_trade(self) -> float:
+        """Expectancy in R from the stated parameters alone.
+
+        The realized figure is consistently higher -- see `notes` on each
+        profile. That gap is the single biggest caveat in this simulator.
+        """
+        return self.win_prob * self.rr_mean - (1.0 - self.win_prob)
+
+    @property
+    def edge_gap(self) -> float | None:
+        """Realized minus nominal. Positive means the profile is mislabelled."""
+        if self.realized_r_per_trade is None:
+            return None
+        return self.realized_r_per_trade - self.nominal_r_per_trade
+
+    def as_config_fields(self) -> dict[str, float]:
+        return {"win_prob": self.win_prob, "rr_mean": self.rr_mean,
+                "rr_std": self.rr_std, "trade_acceptance": self.trade_acceptance}
+
+
+# ---------------------------------------------------------------------------
+# The firm
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class FirmRules:
+    """Terms of the account agreement: fees, sizes, targets, kill thresholds."""
+
+    name: str
+    label: str
+    description: str
+    eval_fee: float
+    eval_start_balance: float
+    eval_p1_target_pct: float
+    eval_p2_target_pct: float
+    eval_fail_pct: float
+    funded_start_balance: float
+    funded_lock_pct: float
+    funded_fail_pct: float
+
+    def as_config_fields(self) -> dict[str, float]:
+        skip = {"name", "label", "description"}
+        return {field.name: getattr(self, field.name)
+                for field in fields(self) if field.name not in skip}
+
+    def target_for(self, phase: str) -> tuple[float, float]:
+        """(base balance, target pct) -- the yardstick a stage is measured against."""
+        from wwa.models.enums import Phase
+        if phase == Phase.EVAL1:
+            return self.eval_start_balance, self.eval_p1_target_pct
+        if phase == Phase.EVAL2:
+            return self.eval_start_balance, self.eval_p2_target_pct
+        return self.funded_start_balance, self.funded_lock_pct
+
+
+# ---------------------------------------------------------------------------
+# The market
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class RegimeSpec:
+    """One hidden market regime's effect on the same trader."""
+
+    name: str
+    win_shift: float
+    rr_shift: float
+    shock: float
+
+
+@dataclass(frozen=True)
+class RegimeTable:
+    """The regime set, in a fixed order.
+
+    Order is load-bearing: regime selection is an RNG draw over `order`, so
+    reordering it changes every seeded result.
+    """
+
+    order: tuple[str, ...]
+    start: str
+    specs: dict[str, RegimeSpec]
+
+    def __getitem__(self, name: str) -> RegimeSpec:
+        return self.specs[name]
+
+    def __iter__(self):
+        return iter(self.order)
+
+
+# ---------------------------------------------------------------------------
+# Loading
+# ---------------------------------------------------------------------------
+@lru_cache(maxsize=1)
+def load_defaults() -> dict[str, Any]:
+    """Baseline SimulationConfig fields that belong to neither trader nor firm."""
+    return dict(_read(CONFIG_DIR / "defaults.yaml"))
+
+
+@lru_cache(maxsize=1)
+def load_profiles() -> dict[str, TraderProfile]:
+    directory = CONFIG_DIR / "profiles"
+    out: dict[str, TraderProfile] = {}
+    for path in sorted(directory.glob("*.yaml")):
+        profile = _build(TraderProfile, _read(path), path)
+        if profile.name != path.stem:
+            raise PresetError(f"{path}: name '{profile.name}' does not match the filename")
+        out[profile.name] = profile
+    if not out:
+        raise PresetError(f"no trader profiles found in {directory}")
+    return out
+
+
+@lru_cache(maxsize=1)
+def load_firms() -> dict[str, FirmRules]:
+    directory = CONFIG_DIR / "firms"
+    out: dict[str, FirmRules] = {}
+    for path in sorted(directory.glob("*.yaml")):
+        firm = _build(FirmRules, _read(path), path)
+        if firm.name != path.stem:
+            raise PresetError(f"{path}: name '{firm.name}' does not match the filename")
+        out[firm.name] = firm
+    if not out:
+        raise PresetError(f"no firm rule sets found in {directory}")
+    return out
+
+
+@lru_cache(maxsize=1)
+def load_regimes() -> RegimeTable:
+    data = _read(CONFIG_DIR / "regimes.yaml")
+    order = tuple(data["order"])
+    specs = {name: RegimeSpec(name=name, **values) for name, values in data["regimes"].items()}
+    missing = [name for name in order if name not in specs]
+    if missing:
+        raise PresetError(f"regimes.yaml: order names undefined regime(s) {missing}")
+    extra = [name for name in specs if name not in order]
+    if extra:
+        raise PresetError(f"regimes.yaml: regime(s) {extra} are defined but absent from `order`, "
+                          "so they can never be drawn")
+    if data["start"] not in specs:
+        raise PresetError(f"regimes.yaml: start regime '{data['start']}' is not defined")
+    return RegimeTable(order=order, start=data["start"], specs=specs)
+
+
+def profile(name: str) -> TraderProfile:
+    profiles = load_profiles()
+    if name not in profiles:
+        raise PresetError(f"unknown profile '{name}'. Available: {', '.join(sorted(profiles))}")
+    return profiles[name]
+
+
+def firm(name: str) -> FirmRules:
+    firms = load_firms()
+    if name not in firms:
+        raise PresetError(f"unknown firm '{name}'. Available: {', '.join(sorted(firms))}")
+    return firms[name]
+
+
+def profile_names() -> list[str]:
+    return sorted(load_profiles())
+
+
+def firm_names() -> list[str]:
+    return sorted(load_firms())

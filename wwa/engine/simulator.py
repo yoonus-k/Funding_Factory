@@ -1,0 +1,329 @@
+"""The simulator: one trader, one trade stream, a fleet of accounts.
+
+This is the only implementation of the model. `wwa.cli` and `wwa.app.dashboard`
+are drivers over it, and `wwa.store.RunView` replays it. The model used to exist
+twice and the copies drifted badly -- the CLI's copy drew an independent outcome
+per account, manufacturing the diversification the simulator exists to measure.
+`checks/parity.py` is what keeps that from happening again.
+
+The three collaborators, each in its own module:
+
+    MarketModel   the trader's single trade stream        (engine/market.py)
+    Pipeline      buying, promoting and capping accounts  (engine/pipeline.py)
+    DerivedViews  every get_* the charts read             (engine/views.py)
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from wwa.engine.market import MarketModel, clip
+from wwa.engine.pipeline import PROMOTION, Pipeline
+from wwa.engine.views import DerivedViews
+from wwa.models.account import AccountState
+from wwa.models.config import SimulationConfig
+from wwa.models.enums import CashFlow, Phase, Reason, Status
+from wwa.models.events import CashEvent, EquityEvent, TradeEvent
+
+
+class WWASimulator(DerivedViews):
+    """Steps the fleet forward one trade at a time."""
+
+    def __init__(self, config: SimulationConfig, seed_offset: int = 0):
+        self.config = config
+        self.rng = np.random.default_rng(config.seed + seed_offset)
+        self.steps = config.steps
+
+        # One trader, one continuous trade stream. Every account reads the same
+        # point in it -- diversification comes from *when* an account is alive,
+        # not from giving one trader several markets.
+        self.stagger = self._resolve_stagger()
+        self.stream_length = self.steps + 64
+        self.market = MarketModel(config, self.rng)
+        self.market_stream = self.market.build(self.stream_length)
+        # Kept for anything reading .regimes directly.
+        self.regimes = [tick.regime for tick in self.market_stream[: self.steps]]
+
+        self.accounts: list[AccountState] = []
+        self.p2_waiting: list[AccountState] = []
+        self.funded_waiting: list[AccountState] = []
+
+        self.trade_events: list[TradeEvent] = []
+        self.equity_events: list[EquityEvent] = []
+        self.cash_events: list[CashEvent] = []
+
+        self.next_account_id = 0
+        self.bankroll = float(config.initial_fee_bankroll)
+        self.locked_payout_total = 0.0
+        # Gates how often a replacement evaluation may be bought, which is what
+        # keeps new accounts off the same market stretch as the existing fleet.
+        self.last_purchase_step = -10 ** 9
+        self.current_step = 0
+
+        # Cache for the derived trade frame (rebuilt only when events grow).
+        self._trade_frame_cache = None
+        self._trade_frame_len = -1
+
+        self.pipeline = Pipeline(self)
+        self.pipeline.manage(0)
+
+    # ------------------------------------------------------------------
+    # Setup helpers
+    # ------------------------------------------------------------------
+    def _resolve_stagger(self) -> int:
+        if not self.config.stagger_enabled:
+            return 0
+        if self.config.stagger_trades > 0:
+            return int(self.config.stagger_trades)
+        # Auto: one trading week between deployments.
+        return max(int(self.config.trades_per_day) * 5, 1)
+
+    def rotation_offset(self, account_id: int) -> int:
+        """Interleave duty cycles so co-live accounts rest on different steps.
+
+        With 4 ON / 1 OFF and five accounts, each rests on a different step --
+        the literal revolving door, and the only thing that decorrelates
+        accounts deployed at the same time.
+        """
+        period = int(self.config.rotation_on_trades) + int(self.config.rotation_off_trades)
+        return (account_id % period) if period > 0 else 0
+
+    def make_account(self, account_id: int, phase: str, start_step: int,
+                     purchased_step: int | None = None) -> AccountState:
+        starting_balance = self.config.starting_balance_for(phase)
+        return AccountState(
+            account_id=account_id,
+            phase=phase,
+            status=phase,
+            start_step=start_step,
+            purchased_step=start_step if purchased_step is None else purchased_step,
+            balance=starting_balance,
+            starting_balance=starting_balance,
+            peak_balance=starting_balance,
+            trough_balance=starting_balance,
+            next_active_step=start_step,
+            rotation_offset=self.rotation_offset(account_id),
+        )
+
+    # ------------------------------------------------------------------
+    # Per-step rules
+    # ------------------------------------------------------------------
+    def stream_index(self, step: int) -> int:
+        """Every account reads the same point in the stream.
+
+        Accounts do NOT get their own market. Diversification comes from *when*
+        an account is alive and trading -- staggered deployment, so lifetimes
+        cover different stretches of the trader's run, and duty-cycle rotation,
+        so co-live accounts sit out different steps. That is the Revolving Door:
+        it is about time, not about giving one trader several markets.
+        """
+        return step % self.stream_length
+
+    def is_on_duty(self, account: AccountState, step: int) -> bool:
+        """4 ON / 1 OFF style rotation. Funded fleet only -- evaluations are
+        meant to be cleared fast, not rotated."""
+        on = int(self.config.rotation_on_trades)
+        off = int(self.config.rotation_off_trades)
+        if on <= 0 or off <= 0 or account.phase != Phase.FUNDED:
+            return True
+        return (step + account.rotation_offset) % (on + off) < on
+
+    def risk_for(self, account: AccountState) -> float:
+        """Fraction of balance at risk, after the loss ladder and the hard cap.
+
+        The loss multiplier applies to evaluations only; funded accounts stay
+        flat at `funded_risk_pct`.
+        """
+        base = self.config.risk_pct_for(account.phase)
+        if account.is_evaluation():
+            risk = (base / 100.0) * (self.config.loss_risk_multiplier ** account.current_loss_streak)
+        else:
+            risk = base / 100.0
+        return clip(risk, 0.0001, self.config.max_risk_pct / 100.0)
+
+    def _log(self, account: AccountState, step: int, day: int, tick, index: int,
+             reason: str) -> None:
+        """A no-trade row: a rotation rest or a setup the trader passed on."""
+        self.trade_events.append(TradeEvent(
+            step=step, day=day, account_id=account.account_id, phase=account.phase,
+            status_before=account.status, status_after=account.status, was_trade_taken=False,
+            win=False, risk_pct=0.0, risk_amount=0.0, rr=0.0, pnl=0.0,
+            balance_before=account.balance, balance_after=account.balance,
+            locked_payout=0.0, reason=reason, regime=tick.regime,
+            market_score=tick.shock, stream_index=index,
+            raw_balance_after=account.balance, phase_at_trade=account.phase,
+        ))
+
+    # ------------------------------------------------------------------
+    # Simulation
+    # ------------------------------------------------------------------
+    def step(self) -> bool:
+        """Execute one step. Returns False once the run is over."""
+        if self.current_step >= self.steps:
+            return False
+
+        step = self.current_step
+        day = step // max(self.config.trades_per_day, 1)
+
+        active_accounts = [account for account in self.accounts
+                           if account.active(step) and account.status != Status.FAILED]
+
+        if not active_accounts:
+            self.equity_events.append(EquityEvent(
+                step=step, day=day, bankroll=self.bankroll,
+                locked_payout_total=self.locked_payout_total, active_balance_total=0.0,
+                net_equity=self.bankroll + self.locked_payout_total,
+            ))
+            self.current_step += 1
+            self.pipeline.manage(step + 1)
+            return True
+
+        # Evaluations first, then funded, then by id -- a fixed order so a run is
+        # reproducible regardless of the order accounts entered the list.
+        ordered = sorted(active_accounts,
+                         key=lambda a: (not a.is_evaluation(), a.account_id))
+
+        for account in ordered:
+            index = self.stream_index(step)
+            tick = self.market_stream[index]
+
+            # Rotation: an account that is resting takes no trade this step.
+            account.on_duty = self.is_on_duty(account, step)
+            if not account.on_duty:
+                account.rest_trades += 1
+                self._log(account, step, day, tick, index, Reason.REST)
+                continue
+
+            # Not every candidate setup becomes a trade. The trader made that
+            # call once, when the tick was generated -- so it is skipped on
+            # every account or on none.
+            if not tick.taken:
+                self._log(account, step, day, tick, index, Reason.SKIPPED)
+                continue
+
+            self._execute(account, step, day, tick, index)
+
+        self.equity_events.append(EquityEvent(
+            step=step, day=day, bankroll=self.bankroll,
+            locked_payout_total=self.locked_payout_total,
+            active_balance_total=sum(a.balance for a in self.accounts
+                                     if a.active(step) and a.status != Status.FAILED),
+            net_equity=self.bankroll + self.locked_payout_total,
+        ))
+
+        if (step + 1) % max(self.config.trades_per_day, 1) == 0:
+            for account in self.accounts:
+                if account.status not in Status.FROZEN:
+                    account.next_active_step = step + 1
+
+        self.pipeline.manage(step + 1)
+        self.current_step += 1
+        return True
+
+    def _execute(self, account: AccountState, step: int, day: int, tick, index: int) -> None:
+        """Take this step's trade on one account and apply every rule it trips."""
+        balance_before = account.balance
+        status_before = account.status
+        risk_pct = self.risk_for(account)
+        risk_amount = balance_before * risk_pct
+
+        win = tick.win
+        rr = tick.rr
+        if win and self.config.execution_noise_std > 0.0:
+            # Fill slippage on a SHARED winner. It varies how much R each
+            # account realises; it never flips the outcome.
+            jitter = float(self.rng.normal(1.0, self.config.execution_noise_std))
+            rr = clip(rr * jitter, self.config.rr_min, self.config.rr_max)
+
+        pnl = risk_amount * rr if win else -risk_amount
+        account.balance += pnl
+        # Snapshot before any pass/lock reset rewrites the balance.
+        raw_balance_after = account.balance
+        phase_at_trade = account.phase
+        account.trade_count += 1
+        account.last_trade_step = step
+        account.peak_balance = max(account.peak_balance, account.balance)
+        account.trough_balance = min(account.trough_balance, account.balance)
+        account.max_drawdown_pct = max(account.max_drawdown_pct, account.drawdown_pct())
+        account.cycle_age += 1
+
+        if win:
+            account.wins += 1
+            account.current_win_streak += 1
+            account.current_loss_streak = 0
+        else:
+            account.losses += 1
+            account.current_loss_streak += 1
+            account.current_win_streak = 0
+            account.total_loss += abs(pnl)
+
+        reason = Reason.TRADE
+        locked_payout = 0.0
+        status_after = account.status
+
+        # --- Phase transitions --------------------------------------------
+        # Balance resets on every transition, and peak/trough reset with it, so
+        # drawdown is measured per phase rather than over the account's life.
+        _, target_pct = self.config.target_for(account.phase)
+        cleared = account.balance >= account.starting_balance * (1.0 + target_pct / 100.0)
+
+        if cleared and account.phase in PROMOTION:
+            queue_name, next_phase, waiting_status = PROMOTION[account.phase]
+            reason = Reason.P1_PASSED if account.phase == Phase.EVAL1 else Reason.P2_PASSED
+            account.phase = next_phase
+            account.status = waiting_status
+            account.passes += 1
+            status_after = waiting_status
+            if next_phase == Phase.FUNDED:
+                account.starting_balance = self.config.funded_start_balance
+            account.balance = account.starting_balance
+            account.peak_balance = account.starting_balance
+            account.trough_balance = account.starting_balance
+            self.accounts.remove(account)
+            getattr(self, queue_name).append(account)
+
+        # --- Payout lock: the compounding mechanic -------------------------
+        # The excess goes to locked_payout_total AND to bankroll, which then
+        # funds more evaluation fees. That double-entry is why `net_equity`
+        # double-counts payouts.
+        elif account.phase == Phase.FUNDED and cleared:
+            locked_payout = account.balance - account.starting_balance
+            if locked_payout > 0:
+                account.locked_payout += locked_payout
+                account.total_payout += locked_payout
+                self.locked_payout_total += locked_payout
+                self.bankroll += locked_payout
+                self.cash_events.append(CashEvent(
+                    step=step, day=day, event=CashFlow.PAYOUT,
+                    amount=locked_payout, bankroll=self.bankroll))
+
+            if self.config.profit_reset_after_lock:
+                account.balance = account.starting_balance
+                account.peak_balance = max(account.peak_balance, account.balance)
+                reason = Reason.LOCK_RESET
+            else:
+                account.status = Status.COMPLETED
+                status_after = Status.COMPLETED
+                reason = Reason.PAID
+
+        # --- Failure -------------------------------------------------------
+        floor = 1.0 - self.config.fail_pct_for(account.phase) / 100.0
+        if account.balance <= account.starting_balance * floor:
+            account.fails += 1
+            account.status = Status.FAILED
+            status_after = Status.FAILED
+            reason = Reason.BLOWN
+
+        self.trade_events.append(TradeEvent(
+            step=step, day=day, account_id=account.account_id, phase=account.phase,
+            status_before=status_before, status_after=status_after, was_trade_taken=True,
+            win=win, risk_pct=risk_pct, risk_amount=risk_amount, rr=rr, pnl=pnl,
+            balance_before=balance_before, balance_after=account.balance,
+            locked_payout=locked_payout, reason=reason, regime=tick.regime,
+            market_score=tick.shock, stream_index=index,
+            raw_balance_after=raw_balance_after, phase_at_trade=phase_at_trade,
+        ))
+
+    def run_all(self) -> None:
+        while self.step():
+            pass

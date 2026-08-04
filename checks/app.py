@@ -2,12 +2,12 @@
 
 Uses Streamlit's own harness, which actually executes the script and surfaces
 exceptions -- curl-ing the port does not. Every defect this has caught was one
-that no unit test would have found: a duplicate element ID, an unsupported
-selection on a layered chart, a widget fighting session state.
+no unit test would have found: a duplicate element ID, an unsupported selection
+on a layered chart, a widget fighting session state.
 
 Writes to a temporary ledger, never the repo copy.
 
-    python check_app.py
+    python checks/app.py
 """
 
 from __future__ import annotations
@@ -17,13 +17,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 os.environ["WWA_DB"] = str(Path(tempfile.mkdtemp()) / "apptest.db")
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-APP = str(HERE / "dashboard.py")
+from wwa.models import presets  # noqa: E402
+
+APP = str(ROOT / "dashboard.py")
 failures: list[tuple[str, str]] = []
 
 
@@ -49,13 +51,28 @@ def click(at: AppTest, label: str) -> AppTest:
     raise AssertionError(f"button {label!r} not found among {[b.label for b in at.button]}")
 
 
+def slider(at: AppTest, label: str):
+    match = [s for s in at.slider if s.label == label]
+    return match[0] if match else None
+
+
 print("== baseline ==")
 at = fresh()
 report("initial load", at)
 
-print("\n== stepping ==")
+print("\n== the ladder is on screen before anything has traded ==")
+# The complaint this whole feature answers: at step 0 only one account has
+# traded, so a boxes-only grid showed a single row and the ladder was invisible.
 at = click(at, "Step 1")
 report("after 1 step", at)
+captions = " ".join(block.value for block in at.caption)
+if "bought and waiting to start" not in captions:
+    failures.append(("ladder caption", "step caption does not mention waiting accounts"))
+    print("  FAIL  step caption does not mention the waiting accounts")
+else:
+    print("  ok    step caption names the accounts still waiting to start")
+
+print("\n== stepping ==")
 at = click(at, "Step 10")
 report("after 11 steps", at)
 at = click(at, "Run Complete")
@@ -67,16 +84,15 @@ for glyph, name in [("⏮", "first"), ("◀", "back"), ("▶", "forward"), ("⏭
     report(f"transport {name}", at)
 
 print("\n== cursor slider extremes ==")
-sliders = [s for s in at.slider if "Step cursor" in s.label]
-if not sliders:
+bar = slider(at, "Step cursor")
+if bar is None:
     failures.append(("cursor slider", "not rendered"))
     print("  FAIL  cursor slider not rendered")
 else:
-    slider = sliders[0]
-    for value in [0, 1, slider.max // 2, slider.max]:
-        at = slider.set_value(value).run()
+    for value in [0, 1, bar.max // 2, bar.max]:
+        at = bar.set_value(value).run()
         report(f"cursor = {value}", at)
-        slider = [s for s in at.slider if "Step cursor" in s.label][0]
+        bar = slider(at, "Step cursor")
 
 print("\n== analyst mode ==")
 at = fresh()
@@ -84,6 +100,19 @@ at.radio[0].set_value("Analyst").run()
 report("analyst load", at)
 at = click(at, "Run Complete")
 report("analyst complete run", at)
+
+print("\n== every trader profile ==")
+for name in presets.profile_names():
+    at = fresh()
+    picker = [box for box in at.selectbox if box.label == "Profile"]
+    if not picker:
+        failures.append((f"profile {name}", "Profile selectbox not found"))
+        print(f"  FAIL  Profile selectbox not found")
+        continue
+    at = picker[0].set_value(name).run()
+    at = click(at, "Reset / Apply")
+    at = click(at, "Run Complete")
+    report(f"profile {name}", at)
 
 print("\n== display + pipeline extremes ==")
 for label, value in [
@@ -100,12 +129,12 @@ for label, value in [
 ]:
     at = fresh()
     at.radio[0].set_value("Analyst").run()
-    match = [s for s in at.slider if s.label == label]
-    if not match:
+    control = slider(at, label)
+    if control is None:
         failures.append((f"{label}={value}", "slider not found"))
         print(f"  FAIL  slider {label!r} not found")
         continue
-    at = match[0].set_value(value).run()
+    at = control.set_value(value).run()
     at = click(at, "Reset / Apply")
     at = click(at, "Run Complete")
     report(f"{label} = {value}", at)
@@ -115,6 +144,11 @@ at = fresh()
 at = click(at, "Run Complete")
 at = [c for c in at.checkbox if "Show individual trades" in c.label][0].set_value(False).run()
 report("show_trades off", at)
+at = fresh()
+at = [c for c in at.checkbox if "Override the profile" in c.label][0].set_value(True).run()
+at = click(at, "Reset / Apply")
+at = click(at, "Run Complete")
+report("trader override on", at)
 at = fresh()
 at = [c for c in at.checkbox if "Stagger replacement" in c.label][0].set_value(False).run()
 at = click(at, "Reset / Apply")

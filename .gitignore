@@ -2,7 +2,8 @@
 __pycache__/
 *.py[cod]
 
-# Run ledger (store.py). Local data, not source. Override the location with WWA_DB.
+# Run ledger (wwa/store/ledger.py). Local data, not source.
+# Override the location with the WWA_DB environment variable.
 wwa.db
 wwa.db-wal
 wwa.db-shm

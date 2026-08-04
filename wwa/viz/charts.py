@@ -1,15 +1,11 @@
-"""Chart layer for the WWA dashboard.
+"""Plotly charts for the dashboard.
 
-Colour assignments here are not decorative. Each palette does one job:
+Everything on the page except the tier grid, which is Vega-Lite and lives in
+`wwa.viz.tier_grid`. Both import the same palette so the two rendering stacks
+cannot drift.
 
-  STAGE    ordinal blue ramp  -- pipeline progression (ordered, so a ramp, not a rainbow)
-  STATUS   fixed status hues  -- account outcome; always paired with an icon/label
-  SERIES   categorical slots  -- identity, assigned in fixed order, never cycled
-  DIVERGING blue<->red + grey -- correlation (has polarity, so it diverges around 0)
-
-All three were validated against the Streamlit dark surface (#0E1117) with the
-palette validator; see docs/visualization_plan.md for the recorded results.
-Re-run the validator before changing any hex here.
+Every chart takes a frame or dict that an engine `get_*` method produced. None
+of them derive anything -- put new derivations in `wwa.engine.views`.
 """
 
 from __future__ import annotations
@@ -17,43 +13,11 @@ from __future__ import annotations
 import pandas as pd
 import plotly.graph_objects as go
 
-# --- Surfaces & chrome ----------------------------------------------------
-SURFACE = "#0E1117"
-GRID = "#2c2c2a"
-AXIS = "#383835"
-INK = "#ffffff"
-INK_MUTED = "#898781"
-
-# --- Ordinal ramp: pipeline stages (light -> dark reads as progression) ---
-STAGE = {
-    "eval1": "#184f95",
-    "eval2": "#2a78d6",
-    "funded": "#5598e7",
-    "paid": "#9ec5f4",
-}
-
-# --- Status palette (fixed, never themed; icon + label always accompany) ---
-STATUS = {
-    "good": "#0ca30c",
-    "warning": "#fab219",
-    "serious": "#ec835a",
-    "critical": "#d03b3b",
-}
-
-# --- Categorical identity slots, in fixed order ---------------------------
-SERIES = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181"]
-
-# --- Sequential (magnitude) and diverging (polarity) scales ---------------
-SEQUENTIAL = [[0.0, "#cde2fb"], [0.5, "#2a78d6"], [1.0, "#0d366b"]]
-DIVERGING = [[0.0, "#2a78d6"], [0.5, "#383835"], [1.0, "#d03b3b"]]
-
-STATUS_ICON = {
-    "funded": "●", "eval1": "●", "eval2": "●",
-    "waiting_p2": "◌", "waiting_funded": "◌",
-    "failed": "✕", "completed": "◆",
-}
-
-PHASE_LABEL = {"eval1": "Phase 1", "eval2": "Phase 2", "funded": "Funded"}
+from wwa.models.enums import CashFlow, Phase, Reason
+from wwa.viz.palette import (
+    AXIS, DIVERGING, GRID, INK, INK_MUTED, PHASE_LABEL, SEQUENTIAL, SERIES,
+    STAGE, STATUS, STATUS_ICON, SURFACE,
+)
 
 
 def style(fig: go.Figure, title: str = "", subtitle: str = "", height: int | None = None) -> go.Figure:
@@ -89,7 +53,7 @@ def funnel_sankey(funnel: dict) -> go.Figure:
     labels = ["Purchased", "Phase 1", "Phase 2", "Funded Fleet",
               "Blown in P1", "Blown in P2", "Blown while Funded",
               "Still Running", "Completed"]
-    colors = [STAGE["eval1"], STAGE["eval1"], STAGE["eval2"], STAGE["funded"],
+    colors = [STAGE[Phase.EVAL1], STAGE[Phase.EVAL1], STAGE[Phase.EVAL2], STAGE[Phase.FUNDED],
               STATUS["critical"], STATUS["critical"], STATUS["critical"],
               STATUS["warning"], STAGE["paid"]]
 
@@ -156,8 +120,8 @@ def funnel_table(funnel: dict) -> pd.DataFrame:
 # L3 - Money
 # =========================================================================
 def money_waterfall(cash: pd.DataFrame, starting_bankroll: float) -> go.Figure:
-    fees = float(-cash.loc[cash["event"] == "eval_fee_paid", "amount"].sum()) if not cash.empty else 0.0
-    payouts = float(cash.loc[cash["event"] == "payout_locked", "amount"].sum()) if not cash.empty else 0.0
+    fees = float(-cash.loc[cash["event"] == CashFlow.EVAL_FEE, "amount"].sum()) if not cash.empty else 0.0
+    payouts = float(cash.loc[cash["event"] == CashFlow.PAYOUT, "amount"].sum()) if not cash.empty else 0.0
     ending = starting_bankroll - fees + payouts
     fig = go.Figure(go.Waterfall(
         orientation="v",
@@ -169,13 +133,13 @@ def money_waterfall(cash: pd.DataFrame, starting_bankroll: float) -> go.Figure:
         connector=dict(line=dict(color=AXIS, width=1)),
         increasing=dict(marker=dict(color=STATUS["good"])),
         decreasing=dict(marker=dict(color=STATUS["critical"])),
-        totals=dict(marker=dict(color=STAGE["funded"])),
+        totals=dict(marker=dict(color=STAGE[Phase.FUNDED])),
         hovertemplate="<b>%{x}</b><br>$%{y:,.0f}<extra></extra>",
     ))
     fig.update_yaxes(title_text="USD")
     return style(fig, "Where the Cash Went",
-                 f"{int((cash['event'] == 'eval_fee_paid').sum()) if not cash.empty else 0} evaluations bought · "
-                 f"{int((cash['event'] == 'payout_locked').sum()) if not cash.empty else 0} payouts locked",
+                 f"{int((cash['event'] == CashFlow.EVAL_FEE).sum()) if not cash.empty else 0} evaluations bought · "
+                 f"{int((cash['event'] == CashFlow.PAYOUT).sum()) if not cash.empty else 0} payouts locked",
                  height=380)
 
 
@@ -216,11 +180,11 @@ def deployment_overlap(trades: pd.DataFrame) -> go.Figure:
         return style(fig, "Deployment Overlap", "No trades taken yet")
 
     live = taken.groupby("step")["account_id"].nunique()
-    rested = (trades[trades["reason"] == "rotation_rest"]
+    rested = (trades[trades["reason"] == Reason.REST]
               .groupby("step")["account_id"].nunique().reindex(live.index, fill_value=0))
     fig.add_trace(go.Bar(
         x=live.index, y=live.to_numpy(), name="Trading together",
-        marker=dict(color=STAGE["funded"], line=dict(width=0)),
+        marker=dict(color=STAGE[Phase.FUNDED], line=dict(width=0)),
         hovertemplate="step %{x}<br><b>%{y} accounts on the same trade</b><extra></extra>",
     ))
     fig.add_trace(go.Bar(
@@ -292,9 +256,9 @@ def account_balance(trace: dict, config) -> go.Figure:
     # connected line would imply trades across the gap that never happened, and
     # each phase has its own pass/fail thresholds.
     thresholds = {
-        "eval1": (config.eval_start_balance, config.eval_p1_target_pct, config.eval_fail_pct, "P1 target"),
-        "eval2": (config.eval_start_balance, config.eval_p2_target_pct, config.eval_fail_pct, "P2 target"),
-        "funded": (config.funded_start_balance, config.funded_lock_pct, config.funded_fail_pct, "Payout lock"),
+        Phase.EVAL1: (config.eval_start_balance, config.eval_p1_target_pct, config.eval_fail_pct, "P1 target"),
+        Phase.EVAL2: (config.eval_start_balance, config.eval_p2_target_pct, config.eval_fail_pct, "P2 target"),
+        Phase.FUNDED: (config.funded_start_balance, config.funded_lock_pct, config.funded_fail_pct, "Payout lock"),
     }
     phase_runs, current, start_idx = [], None, 0
     phases = list(trades["phase_at_trade"])
@@ -320,7 +284,7 @@ def account_balance(trace: dict, config) -> go.Figure:
         ))
         first = False
 
-        base, target_pct, fail_pct, target_label = thresholds.get(phase, thresholds["funded"])
+        base, target_pct, fail_pct, target_label = thresholds.get(phase, thresholds[Phase.FUNDED])
         x0, x1 = float(part["step"].min()), float(part["step"].max())
         for value, colour, text in [
             (base, AXIS, "Start"),
