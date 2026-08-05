@@ -25,18 +25,20 @@ import json
 import os
 import sqlite3
 import uuid
-from dataclasses import asdict, fields
+from dataclasses import MISSING, asdict, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 import pandas as pd
 
+from wwa.engine.seating import SeatingChart
 from wwa.engine.simulator import WWASimulator
 from wwa.models.account import AccountState
 from wwa.models.config import SimulationConfig
 from wwa.models.enums import Source
 from wwa.models.events import CashEvent, EquityEvent, TradeEvent
+from wwa.models.slot import Occupancy
 
 # Schema history:
 #   v2  AccountState.stream_offset -> rotation_offset. The old column held a
@@ -48,7 +50,13 @@ from wwa.models.events import CashEvent, EquityEvent, TradeEvent
 #       is what makes the deployment ladder representable. Old runs default to
 #       0, which is right for the opening batch and wrong (harmlessly) for
 #       replacements, whose rail then reads as a wait from step 0.
-SCHEMA_VERSION = 3
+#   v4  Seats. AccountState.seat, plus an `occupancy` table recording which
+#       account held which seat and when. The rotation calendar draws one row
+#       per seat, and a seat's history across tiers cannot be recovered from
+#       the trade log, so it is persisted rather than re-derived. Runs stored
+#       before v4 have no occupancy rows and render with an empty calendar --
+#       their trade log, funnel and equity views are unaffected.
+SCHEMA_VERSION = 4
 # Overridable so tests and throwaway experiments don't write into the repo copy.
 DEFAULT_DB = Path(os.environ.get("WWA_DB")
                   or Path(__file__).resolve().parents[2] / "wwa.db")
@@ -103,6 +111,20 @@ SCHEMA = [
                extra=["  run_id TEXT NOT NULL", "  seq INTEGER NOT NULL", "  ts TEXT"],
                constraints=["  PRIMARY KEY (run_id, seq)",
                             "  FOREIGN KEY (run_id) REFERENCES run(run_id) ON DELETE CASCADE"]),
+    # One row per tenancy of one seat. `seq` preserves the order the seating
+    # chart hands them out, so a reloaded run redraws identically.
+    """CREATE TABLE IF NOT EXISTS occupancy (
+  run_id      TEXT NOT NULL,
+  seq         INTEGER NOT NULL,
+  tier        TEXT NOT NULL,
+  seat        INTEGER NOT NULL,
+  account_id  INTEGER NOT NULL,
+  from_step   INTEGER NOT NULL,
+  to_step     INTEGER,
+  exit_reason TEXT,
+  PRIMARY KEY (run_id, seq),
+  FOREIGN KEY (run_id) REFERENCES run(run_id) ON DELETE CASCADE
+);""",
     """CREATE TABLE IF NOT EXISTS run_metric (
   run_id TEXT NOT NULL,
   name   TEXT NOT NULL,
@@ -136,7 +158,8 @@ class RunView(WWASimulator):
 
     def __init__(self, config: SimulationConfig, meta: dict,
                  accounts: list[AccountState], trade_events: list[TradeEvent],
-                 cash_events: list[CashEvent], equity_events: list[EquityEvent]):
+                 cash_events: list[CashEvent], equity_events: list[EquityEvent],
+                 occupancies: list[Occupancy] | None = None):
         # Intentionally does not call super().__init__: that would build a
         # market stream and re-seed an RNG for a run that is already finished.
         self.config = config
@@ -156,6 +179,11 @@ class RunView(WWASimulator):
         # in DerivedViews works off the stored accounts and events alone.
         self.market = None
         self.pipeline = None
+        # The seating chart IS restored: the calendar draws one row per seat and
+        # a seat's history across tiers cannot be recovered from the trade log,
+        # so it is stored and replayed rather than re-derived.
+        self.seating = SeatingChart(config)
+        self.seating.restore(occupancies or [])
         self.market_stream = []
         self.regimes = []
         self.next_account_id = (max((a.account_id for a in accounts), default=-1)) + 1
@@ -192,6 +220,21 @@ class RunStore:
     MIGRATIONS = {
         2: ["ALTER TABLE account RENAME COLUMN stream_offset TO rotation_offset;"],
         3: ["ALTER TABLE account ADD COLUMN purchased_step INTEGER NOT NULL DEFAULT 0;"],
+        # -1 = "never seated", which is the honest value for a run recorded
+        # before seats existed. It is not 0: seat 0 is a real seat.
+        4: ["ALTER TABLE account ADD COLUMN seat INTEGER NOT NULL DEFAULT -1;",
+            """CREATE TABLE IF NOT EXISTS occupancy (
+  run_id      TEXT NOT NULL,
+  seq         INTEGER NOT NULL,
+  tier        TEXT NOT NULL,
+  seat        INTEGER NOT NULL,
+  account_id  INTEGER NOT NULL,
+  from_step   INTEGER NOT NULL,
+  to_step     INTEGER,
+  exit_reason TEXT,
+  PRIMARY KEY (run_id, seq),
+  FOREIGN KEY (run_id) REFERENCES run(run_id) ON DELETE CASCADE
+);"""],
     }
 
     def _migrate(self):
@@ -252,6 +295,14 @@ class RunStore:
                     f"INSERT INTO {table} ({','.join(lead + names)}) VALUES ({placeholders})",
                     rows(records, dataclass_type, with_seq),
                 )
+            conn.executemany(
+                "INSERT INTO occupancy (run_id, seq, tier, seat, account_id, from_step, "
+                "to_step, exit_reason) VALUES (?,?,?,?,?,?,?,?)",
+                [(run_id, seq, item.tier, int(item.seat), int(item.account_id),
+                  int(item.from_step),
+                  None if item.to_step is None else int(item.to_step), item.exit_reason)
+                 for seq, item in enumerate(sim.seating.occupancies())],
+            )
             if metrics:
                 conn.executemany(
                     "INSERT OR REPLACE INTO run_metric (run_id, name, value) VALUES (?,?,?)",
@@ -300,23 +351,45 @@ class RunStore:
             trades = read("trade_event", TradeEvent, "seq")
             cash = read("cash_event", CashEvent, "seq")
             equity = read("equity_event", EquityEvent, "seq")
+            occupancies = [
+                Occupancy(account_id=int(row["account_id"]), tier=row["tier"],
+                          seat=int(row["seat"]), from_step=int(row["from_step"]),
+                          to_step=None if row["to_step"] is None else int(row["to_step"]),
+                          exit_reason=row["exit_reason"])
+                for row in conn.execute(
+                    "SELECT * FROM occupancy WHERE run_id = ? ORDER BY seq", (run_id,))
+            ]
 
         config, unknown = self._config_from_json(meta["config_json"])
         meta["unknown_config_fields"] = unknown
-        return RunView(config, meta, accounts, trades, cash, equity)
+        return RunView(config, meta, accounts, trades, cash, equity, occupancies)
 
     @staticmethod
     def _config_from_json(config_json: str) -> tuple[SimulationConfig, list[str]]:
         """Rebuild a config, tolerating a run stored by a different build.
 
-        Returns the fields that had to be dropped. Silently ignoring stored
-        config is how two runs stop being comparable without anyone noticing,
-        so the caller gets the list and surfaces it.
+        Returns the fields that had to be dropped or invented. Silently
+        ignoring stored config is how two runs stop being comparable without
+        anyone noticing, so the caller gets the list and surfaces it.
+
+        Fields the model has since gained are filled from the current defaults
+        rather than raising: an older run should still open, and refusing to
+        load it teaches nobody anything.
         """
         data = json.loads(config_json)
-        known = {field.name for field in fields(SimulationConfig)}
-        unknown = sorted(set(data) - known)
-        data = {key: value for key, value in data.items() if key in known}
+        spec = {field.name: field for field in fields(SimulationConfig)}
+        unknown = sorted(set(data) - set(spec))
+        data = {key: value for key, value in data.items() if key in spec}
+
+        required = [name for name, field in spec.items()
+                    if field.default is MISSING and field.default_factory is MISSING]
+        missing = [name for name in required if name not in data]
+        if missing:
+            fallback = asdict(SimulationConfig.from_preset())
+            for name in missing:
+                data[name] = fallback[name]
+            unknown = sorted(unknown + [f"{name} (defaulted)" for name in missing])
+
         data["output_dir"] = Path(data.get("output_dir", "."))
         return SimulationConfig(**data), unknown
 

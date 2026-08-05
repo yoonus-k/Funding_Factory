@@ -22,7 +22,7 @@ from wwa.engine import WWASimulator
 from wwa.models.enums import Action, Phase, Status
 from wwa.store import RunStore
 from wwa.viz import charts, palette
-from wwa.viz.tier_grid import tier_grid
+from wwa.viz.calendar import BAND_TITLE, readable_window, rotation_calendar
 
 SESSION_DEFAULTS = {
     "simulator": None, "mc_results": None, "inspect_account": None,
@@ -227,12 +227,10 @@ def health_check(diag) -> None:
                 "Lower win probability / R:R to test the zero-EV claim.")
 
 
-def tier_grid_tab(sim, panel: Controls, state) -> None:
-    grid = sim.get_tier_grid(gap_threshold=panel.display.gap_threshold,
-                             pad=panel.display.lane_pad,
-                             max_lanes_per_band=panel.display.max_lanes_per_band)
-    boxes, rails = grid["boxes"], grid["rails"]
-    if boxes.empty and rails.empty:
+def calendar_tab(sim, panel: Controls, state) -> None:
+    calendar = sim.get_calendar()
+    cells, seating = calendar["cells"], calendar["seating"]
+    if seating.empty:
         st.info("No accounts yet — step the simulation.")
         return
 
@@ -258,12 +256,23 @@ def tier_grid_tab(sim, panel: Controls, state) -> None:
     step_slice = sim.get_step_slice(cursor)
     trading = int((step_slice["action"] == Action.TRADE).sum()) if not step_slice.empty else 0
     waiting = int((step_slice["action"] == Action.PENDING).sum()) if not step_slice.empty else 0
-    st.caption(f"**Step {cursor}** — {trading} account(s) trading, {waiting} bought and waiting "
-               f"to start · {int(boxes['trades'].sum()) if not boxes.empty else 0:,} trades in "
-               f"{len(boxes)} blocks")
+    duty = sim.get_duty(cursor)
+    per_week = calendar["steps_per_week"]
+    st.caption(
+        f"**Week {cursor // per_week + 1}, step {cursor}** — {trading} account(s) trading, "
+        f"{waiting} bought and waiting to start · Tier 1: "
+        f"{len(duty['trading'])} of {len(duty['occupied'])} seats on duty, "
+        f"{len(duty['resting'])} resting")
+
+    # The cell grain is one trade, so a long run is scrolled, not squashed.
+    window = readable_window(calendar["total_steps"], cursor)
+    if window != (0, calendar["total_steps"] - 1):
+        st.caption(f"Showing steps {window[0]}–{window[1]} of {calendar['total_steps']}; "
+                   "the window follows the cursor.")
     st.altair_chart(
-        tier_grid(grid, cursor=cursor, show_trades=panel.display.show_trades),
-        use_container_width=True, key="tier_grid_chart")
+        rotation_calendar(calendar, cursor=cursor, window=window,
+                          pipeline_first=panel.display.pipeline_first),
+        use_container_width=True, key="rotation_calendar_chart")
 
     left, right = st.columns([2, 3])
     with left:
@@ -296,32 +305,36 @@ def tier_grid_tab(sim, panel: Controls, state) -> None:
                     st.rerun()
     with right:
         st.caption(
-            "**Bands are the pipeline stages.** A box is one stretch of active trading by one "
-            "account inside one stage — an account that progresses appears again in the band "
-            "below, so you watch it fall down the page. A **thin rail** is an account already "
-            "bought and paid for, waiting for its scheduled start (▸): that staircase is the "
-            "deployment ladder, and it is the only thing keeping the fleet from behaving as "
-            "one account. Gaps inside a box are buffer waits and rotation rests."
+            "**A row is a seat, not an account.** Each tier holds a fixed number of seats; when "
+            "an account is binned the row goes quiet until a replacement is seated in it. The "
+            "staircase down the left of each band is the deployment ladder — one week between "
+            "entries — and the duty phase comes from the *seat*, so the seats rest in turn "
+            "rather than the whole fleet resting together. An account that progresses reappears "
+            "in the band above. ◆ locked a payout · ✕ binned · ▲ passed to the next tier."
         )
-        over = {tier: n for tier, n in grid["overflow"].items() if n}
-        if over:
-            st.warning("Lane cap hit — runs not drawn: "
-                       + ", ".join(f"{palette.PHASE_LABEL[t]} {n}" for t, n in over.items())
-                       + ". Raise 'Max lanes per band' under Display.")
-        st.caption("Lanes in use — "
-                   + " · ".join(f"{palette.PHASE_LABEL[t]}: {grid['lanes'].get(t, 0)}"
-                                for t in Phase.ORDER)
-                   + ". A band's height is how parallel that stage actually is.")
-        if not rails.empty:
-            schedule = rails[["account_id", "purchased_step", "scheduled_start", "wait", "started"]]
-            with st.expander(f"🪜 Deployment ladder — {len(rails)} account(s) on a schedule", expanded=False):
-                st.dataframe(
-                    schedule.rename(columns={"account_id": "account", "purchased_step": "bought at",
-                                             "scheduled_start": "starts at", "wait": "waits (steps)"}),
-                    use_container_width=True, hide_index=True)
+        seats = calendar["seats"]
+        st.caption("Seats — " + " · ".join(
+            f"{BAND_TITLE[t]}: {seats.get(t, 0)}" for t in Phase.ORDER) +
+            ". Every seat draws a row whether or not anyone is in it.")
 
-        ids = sorted(set(boxes["account_id"]) | set(rails["account_id"])) if not rails.empty \
-            else sorted(boxes["account_id"].unique().tolist())
+        if duty["occupied"]:
+            st.caption(
+                f"**Revolving door at step {cursor}** — on duty: "
+                + ", ".join(f"S{i + 1}" for i in duty["trading"]) +
+                (" · resting: " + ", ".join(f"S{i + 1}" for i in duty["resting"])
+                 if duty["resting"] else " · nobody resting"))
+
+        turnover = seating.groupby("tier").size().to_dict()
+        with st.expander("🪑 Seat history — who sat where", expanded=False):
+            st.caption(" · ".join(f"{palette.PHASE_LABEL[t]}: {turnover.get(t, 0)} tenancies"
+                                  for t in Phase.ORDER))
+            st.dataframe(
+                seating[["tier", "seat", "account_id", "from_step", "to_step", "exit_reason"]]
+                .rename(columns={"account_id": "account", "from_step": "seated at",
+                                 "to_step": "left at", "exit_reason": "left because"}),
+                use_container_width=True, hide_index=True, height=260)
+
+        ids = sorted(seating["account_id"].unique().tolist())
         if ids:
             default = (ids.index(st.session_state.inspect_account)
                        if st.session_state.inspect_account in ids else 0)
@@ -447,13 +460,13 @@ def main() -> None:
     command_deck(sim, panel, state, funnel, diag, read_only)
     st.markdown("---")
 
-    names = ["🏭 Tier Grid", "🔻 Lifecycle Funnel", "💵 Money", "📈 Distribution"]
+    names = ["🗓 Rotation Calendar", "🔻 Lifecycle Funnel", "💵 Money", "📈 Distribution"]
     if panel.analyst:
         names += ["🔀 Market & Diversification", "🔬 Account Inspector", "📋 Trade Log"]
     tabs = st.tabs(names)
 
     with tabs[0]:
-        tier_grid_tab(sim, panel, state)
+        calendar_tab(sim, panel, state)
     with tabs[1]:
         funnel_tab(funnel)
     with tabs[2]:

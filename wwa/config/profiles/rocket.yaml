@@ -1,14 +1,28 @@
-# Rare, large winners. Lottery-ticket shape.
+# The Rocket -- calibrated to the Revolving Door field guide, p4.
+#
+# The guide states a REALIZED win rate and net return; the simulator takes
+# NOMINAL inputs that pass through a regime shift, a shared shock, a sigmoid and
+# a clipped lognormal before becoming outcomes. The two numbers below were found
+# by search, not chosen -- rerun tools/calibrate_profiles.py to reproduce them.
 name: rocket
-label: Rocket
-description: Wins less than a third of the time but wins big when it does.
-win_prob: 0.31
-rr_mean: 2.60
-rr_std: 1.05
-trade_acceptance: 0.97
-calibrated: false
-realized_r_per_trade: 0.413
+label: The Rocket
+description: Exponential growth then a quick bust. The Revolving Door locked $6K before the crash.
+source: "Revolving Door Strategy field guide, p4 (five equity archetypes)"
+
+win_prob: 0.2813
+rr_mean: 1.7254
+rr_std: 0.75
+trade_acceptance: 0.85
+
+calibrated: true
+realized_r_per_trade: -0.0500
+target_win_rate: 0.31
+target_net_return_pct: -5.0
+target_rd_locked: 6000
 notes: >
-  Nominal +0.116 R, realized +0.413 R. Most sensitive of all the profiles to
-  rr_max: the old CLI default of 2.0 clipped its 2.60 mean down to ~1.62 and
-  erased its identity entirely.
+  Guide target: 31% win rate, -5% net on the trader's own
+  account over 100 trades at 1% risk, which is -0.0500 R per trade.
+  Measured here: 0.3101 win rate, -0.0500 R per trade.
+  The guide says the Revolving Door still extracted $6,000 from this
+  trader; checks/doctrine.py measures whether it does, and reports the gap
+  rather than asserting it.

@@ -59,6 +59,7 @@ FLAGS: list[tuple[str, type, str, str]] = [
     ("--cycles", int, "cycles", "Number of cycle blocks to simulate"),
     ("--trades-per-cycle", int, "trades_per_cycle", "Trades per cycle block"),
     ("--trades-per-day", int, "trades_per_day", "Trades per day for day-based accounting"),
+    ("--days-per-week", int, "days_per_week", "Trading days per week; sets the length of a week"),
 
     ("--initial-accounts", int, "initial_accounts",
      "Evaluations BOUGHT at step 0 (started on a ladder, one per stagger)"),
@@ -95,9 +96,17 @@ FLAGS: list[tuple[str, type, str, str]] = [
     ("--idiosyncratic-shock-std", float, "idiosyncratic_shock_std", "Legacy field; the shared stream makes it inert"),
     ("--regime-switch-prob", float, "regime_switch_prob", "Probability of a regime shift per step"),
 
-    ("--stagger-trades", int, "stagger_trades", "Minimum trades between deployments (0 = auto)"),
+    # Both denominations are accepted. The YAML is written in weeks because the
+    # field guide is; the config stores steps. A --*-trades flag wins over the
+    # --*-weeks one, since it is the more specific instruction.
+    ("--stagger-trades", int, "stagger_trades", "Ladder spacing for the opening batch, in trades"),
+    ("--stagger-weeks", float, "stagger_weeks", "Ladder spacing for the opening batch, in weeks"),
     ("--rotation-on-trades", int, "rotation_on_trades", "Funded duty cycle: trades ON"),
     ("--rotation-off-trades", int, "rotation_off_trades", "Funded duty cycle: trades OFF"),
+    ("--rotation-on-weeks", float, "rotation_on_weeks", "Funded duty cycle: weeks ON (guide: 4)"),
+    ("--rotation-off-weeks", float, "rotation_off_weeks", "Funded duty cycle: weeks OFF (guide: 1)"),
+    ("--funded-profit-split-pct", float, "funded_profit_split_pct",
+     "Share of locked profit the trader keeps (100 = the guide's gross figures)"),
     ("--execution-noise-std", float, "execution_noise_std", "Fill slippage on a shared winner's R"),
 
     ("--max-cycles-without-replacement", int, "max_cycles_without_replacement", "Legacy replacement trigger"),
@@ -121,7 +130,10 @@ def build_parser() -> argparse.ArgumentParser:
                     "fleet, profit locking and fee recycling, with Monte Carlo and a "
                     "sensitivity sweep.",
     )
-    parser.add_argument("--profile", default="declining", choices=presets.profile_names(),
+    # Legacy profiles are accepted but not advertised: an invocation recorded in
+    # a notebook a year ago should still run.
+    parser.add_argument("--profile", default="bleeder",
+                        choices=presets.profile_names(include_legacy=True),
                         help="Trader profile (wwa/config/profiles/*.yaml)")
     parser.add_argument("--firm", default="wwa", choices=presets.firm_names(),
                         help="Prop-firm rule set (wwa/config/firms/*.yaml)")
@@ -129,10 +141,15 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"Directory for charts and CSV outputs (default: {defaults['output_dir']})")
 
     firm_fields = set(presets.firm("wwa").as_config_fields())
-    trader_fields = set(presets.profile("declining").as_config_fields())
+    trader_fields = set(presets.profile("bleeder").as_config_fields())
+    # Resolved once so --help prints the value a bare run actually uses, even for
+    # fields the YAML states in weeks and the config stores in steps.
+    composed = SimulationConfig.from_preset()
     for flag, kind, field, help_text in FLAGS:
         if field in defaults:
             shown = defaults[field]
+        elif hasattr(composed, field):
+            shown = getattr(composed, field)
         elif field in firm_fields:
             shown = "from --firm"
         elif field in trader_fields:

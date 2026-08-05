@@ -1,5 +1,5 @@
 # The control case: a trader who genuinely makes money.
-name: profitable
+name: v1_profitable
 label: Profitable
 description: Strong win rate at 2R. Payouts here prove nothing about structure.
 win_prob: 0.58

@@ -1,0 +1,28 @@
+# The Grinder -- calibrated to the Revolving Door field guide, p4.
+#
+# The guide states a REALIZED win rate and net return; the simulator takes
+# NOMINAL inputs that pass through a regime shift, a shared shock, a sigmoid and
+# a clipped lognormal before becoming outcomes. The two numbers below were found
+# by search, not chosen -- rerun tools/calibrate_profiles.py to reproduce them.
+name: grinder
+label: The Grinder
+description: Slow steady climb, plateau, then mild decline. Multiple lock events.
+source: "Revolving Door Strategy field guide, p4 (five equity archetypes)"
+
+win_prob: 0.3661
+rr_mean: 1.2756
+rr_std: 0.75
+trade_acceptance: 0.85
+
+calibrated: true
+realized_r_per_trade: 0.0200
+target_win_rate: 0.39
+target_net_return_pct: 2.0
+target_rd_locked: 9000
+notes: >
+  Guide target: 39% win rate, +2% net on the trader's own
+  account over 100 trades at 1% risk, which is +0.0200 R per trade.
+  Measured here: 0.3900 win rate, +0.0200 R per trade.
+  The guide says the Revolving Door still extracted $9,000 from this
+  trader; checks/doctrine.py measures whether it does, and reports the gap
+  rather than asserting it.

@@ -7,43 +7,60 @@
 # shock while the dashboard used 5 and 0.03, and the two reported different
 # numbers for what looked like the same run.
 #
-# Values below are the measured baseline: every table in CLAUDE.md was produced
-# at these settings.
+# Values below follow "The Revolving Door Strategy — Complete Field Guide"
+# (docs/), which is the specification this simulator is measured against. Where
+# a value differs from the guide, the comment says why.
 
 # --- Horizon --------------------------------------------------------------
-cycles: 3                       # cycle blocks to simulate
-trades_per_cycle: 50            # trades per block; steps = cycles * this
-trades_per_day: 5               # only used for day-based accounting and cooldowns
+# One cycle is exactly one trading week (trades_per_day * days_per_week), so
+# `cycles` reads as weeks and the default horizon is the guide's own 10-week
+# rotation calendar.
+cycles: 10                      # = weeks
+trades_per_cycle: 25            # = trades_per_day * days_per_week
+trades_per_day: 5
+days_per_week: 5
 seed: 41
 
 # --- Capital --------------------------------------------------------------
-initial_fee_bankroll: 2500.0    # cash reserved for evaluation fees
-# 2500 / 500 = exactly the 5 opening accounts, so at this bankroll the
-# `bankroll >= eval_fee` guard binds before the concurrency caps do.
+# Guide, phase 1: "$5K-$10K personal capital -> 15-20 evaluations via Golden
+# Bullet." At $500 a go, 7500 buys 15.
+initial_fee_bankroll: 7500.0
 
 # --- Risk (whole-number percents, divided by 100 at the point of use) ------
-eval_p1_risk_pct: 2.0
-eval_p2_risk_pct: 1.0
+# Guide rule 06: aggressive eval risk 4-4.5% (Golden Bullet). Rule 07: funded
+# risk 1% fixed, "protect the golden goose".
+eval_p1_risk_pct: 4.5
+eval_p2_risk_pct: 4.0
 funded_risk_pct: 1.0
 loss_risk_multiplier: 1.22      # evaluations only; funded accounts stay flat
-max_risk_pct: 3.5               # hard cap after the multiplier
+max_risk_pct: 5.0               # hard cap; was 3.5, which clipped every eval trade
 
 # --- Pipeline width -------------------------------------------------------
-initial_accounts: 5             # evaluations BOUGHT at step 0 (started on a ladder)
-max_concurrent_p1: 5
-max_concurrent_p2: 3
+# The guide's three-tier architecture, sized by capital:
+#   Tier 1 ACTIVE        $500K  = 5 x $100K funded
+#   Tier 2 BACKUP READY  $500K  = 5 x $100K passed Phase 2, held ready
+#   Tier 3 PIPELINE      $200-300K of evaluations in flight
+# These are also the number of SEATS each tier has, and therefore the number of
+# rows the rotation calendar draws for it.
+initial_accounts: 3             # evaluations BOUGHT at step 0 (started on a ladder)
+max_concurrent_p1: 3
+max_concurrent_p2: 5
 max_concurrent_funded: 5
-p2_buffer_cap: 5                # accounts queued for a Phase 2 slot
-funded_buffer_cap: 5            # accounts queued for a funded slot
+p2_buffer_cap: 5                # accounts queued for a Phase 2 seat
+funded_buffer_cap: 5            # accounts queued for a funded seat
 
 # --- Revolving Door deployment -------------------------------------------
 # Every account live on a step takes that step's trade, so accounts can only
-# decorrelate by NOT being alive together. These three settings are the entire
-# diversification mechanism.
+# decorrelate by NOT being alive together. These settings are the entire
+# diversification mechanism, and the guide states them in weeks:
+#   "Accounts don't start simultaneously. 4-weeks-ON, 1-week-OFF rotation, each
+#    offset by 1 week. Different accounts experience different equity curve
+#    segments. This is the foundational mechanism -- time-diversification."
+# Converted to steps by SimulationConfig.from_preset; see WEEK_FIELDS there.
 stagger_enabled: true
-stagger_trades: 25              # gap between deployments; 0 = auto (one trading week)
-rotation_on_trades: 20          # funded duty cycle: trades ON
-rotation_off_trades: 5          # funded duty cycle: trades OFF
+stagger_weeks: 1                # gap between deployments
+rotation_on_weeks: 4            # funded duty cycle: weeks ON
+rotation_off_weeks: 1           # funded duty cycle: weeks OFF
 execution_noise_std: 0.05       # fill slippage on a SHARED winner's R; never flips win/loss
 
 # --- Market model ---------------------------------------------------------

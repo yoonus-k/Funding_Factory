@@ -17,7 +17,7 @@ This module is imported by BOTH `wwa.viz.charts` (Plotly) and
 
 from __future__ import annotations
 
-from wwa.models.enums import Action, Phase, Status
+from wwa.models.enums import Action, Marker, Phase, Status
 
 # --- Surfaces & chrome ----------------------------------------------------
 SURFACE = "#0E1117"
@@ -62,8 +62,37 @@ PHASE_LABEL = dict(Phase.LABEL)
 ACTION_COLOR = {
     Action.WIN: STATUS["good"],
     Action.LOSS: STATUS["critical"],
+    # Off duty is not a neutral state -- it is the mechanism the whole strategy
+    # is named after, so it gets a hue you can find, not a grey.
     Action.REST: STATUS["serious"],
     Action.SKIP: INK_MUTED,
-    Action.PENDING: "#4a5c78",
+    # The two kinds of "seated but silent", deliberately distinguishable:
+    # READY has passed and is standing by; PENDING is bought and not yet due.
+    Action.READY: "#1f4657",
+    Action.PENDING: "#5a6a86",
 }
 ACTION_LABEL = dict(Action.LABEL)
+
+# How loud each state is allowed to be. Wins and losses are the data and stay at
+# full strength; the standing states are context and recede. Without this a
+# saturated fleet drew as a wall of "backup ready" with the trades lost inside
+# it -- the chart said "the pipeline is full", which is true and useless.
+ACTION_EMPHASIS = {
+    Action.WIN: 1.0,
+    Action.LOSS: 1.0,
+    Action.REST: 0.62,
+    Action.SKIP: 0.45,
+    Action.READY: 0.30,
+    # The reserved-seat run IS the deployment ladder, and "where is the ladder?"
+    # is the question this chart was rebuilt to answer. It does not recede.
+    Action.PENDING: 0.60,
+}
+
+# One-off events drawn ON TOP of a cell, never instead of it.
+MARKER_COLOR = {
+    Marker.LOCK: STATUS["good"],
+    Marker.BIN: STATUS["critical"],
+    Marker.PROMOTE: STAGE["paid"],
+}
+MARKER_GLYPH = dict(Marker.GLYPH)
+MARKER_LABEL = dict(Marker.LABEL)

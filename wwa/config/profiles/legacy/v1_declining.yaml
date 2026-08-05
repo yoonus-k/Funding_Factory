@@ -1,5 +1,5 @@
 # Intended as the losing trader. It is not one.
-name: declining
+name: v1_declining
 label: Declining
 description: Low win rate at low R:R -- the profile the guide calls the loser.
 win_prob: 0.43

@@ -51,6 +51,9 @@ class AccountState:
     # Appended last on purpose: the ledger generates its DDL from field order,
     # so a trailing field is a plain ADD COLUMN migration.
     purchased_step: int = 0
+    # Which seat in its tier this account occupies. -1 = not seated. The seat,
+    # not the account id, sets `rotation_offset` -- see engine/seating.py.
+    seat: int = -1
 
     # -- derived ---------------------------------------------------------
     def drawdown_pct(self) -> float:

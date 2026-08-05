@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from wwa.models.account import AccountState
-from wwa.models.enums import CashFlow, Phase, Status
+from wwa.models.enums import CashFlow, Phase, Reason, Status
 from wwa.models.events import CashEvent
 
 
@@ -33,16 +33,12 @@ class Stage:
     """
 
     phase: str
-    cap_field: str
     inbox: str | None = None
     downstream_queue: str | None = None
     downstream_cap_field: str | None = None
     # Trading days an account must sit out after being promoted into this stage.
     # A funded account gets one; an evaluation starts immediately.
     settle_days: int = 0
-
-    def cap(self, config) -> int:
-        return int(getattr(config, self.cap_field))
 
     def downstream_has_room(self, sim) -> bool:
         if self.downstream_queue is None:
@@ -54,13 +50,13 @@ class Stage:
 class Pipeline:
     """Moves accounts between stages and buys the ones that start it all."""
 
+    # Concurrency is not named here any more: a stage holds exactly as many
+    # accounts as it has seats, and seat counts come from `config.seats_for`.
     STAGES = (
-        Stage(phase=Phase.FUNDED, cap_field="max_concurrent_funded",
-              inbox="funded_waiting", settle_days=1),
-        Stage(phase=Phase.EVAL2, cap_field="max_concurrent_p2",
-              inbox="p2_waiting",
+        Stage(phase=Phase.FUNDED, inbox="funded_waiting", settle_days=1),
+        Stage(phase=Phase.EVAL2, inbox="p2_waiting",
               downstream_queue="funded_waiting", downstream_cap_field="funded_buffer_cap"),
-        Stage(phase=Phase.EVAL1, cap_field="max_concurrent_p1",
+        Stage(phase=Phase.EVAL1,
               downstream_queue="p2_waiting", downstream_cap_field="p2_buffer_cap"),
     )
 
@@ -68,15 +64,6 @@ class Pipeline:
         self.sim = sim
 
     # -- helpers ---------------------------------------------------------
-    def _active(self, stage: Stage) -> list[AccountState]:
-        """Accounts currently occupying a slot in this stage.
-
-        Counts by status, so an account bought at step 0 but scheduled to start
-        at step 50 still holds its slot -- it has been paid for.
-        """
-        return [account for account in self.sim.accounts
-                if account.phase == stage.phase and account.status == stage.phase]
-
     def _holds(self, account: AccountState) -> bool:
         """Identity membership. `in` uses the dataclass __eq__ and would compare
         every field of every account, which gets expensive once the pipeline is
@@ -85,34 +72,51 @@ class Pipeline:
 
     # -- the two things a stage can do -----------------------------------
     def _promote(self, stage: Stage, step: int) -> None:
-        """Pull accounts out of this stage's inbox until it is at capacity."""
+        """Pull accounts out of this stage's inbox until every seat is taken.
+
+        The seat, not a headcount, is the capacity check now. An account leaves
+        its old seat only once a seat here is confirmed free -- vacating first
+        and failing to sit would strand it with no row on the calendar.
+        """
         sim = self.sim
         queue = getattr(sim, stage.inbox)
-        active = self._active(stage)
         settle = stage.settle_days * max(int(sim.config.trades_per_day), 1)
 
-        while len(active) < stage.cap(sim.config) and queue and stage.downstream_has_room(sim):
+        while queue and stage.downstream_has_room(sim):
+            if sim.seating.free_seat(stage.phase) is None:
+                break
             account = queue.pop(0)
+            # `to_step` is the last step the account actually held the seat.
+            # `manage` runs at the END of step-1, so an account promoted here
+            # stopped occupying its old seat then -- not on `step`, which is
+            # when its successor takes it. Getting this wrong overlaps two
+            # tenancies on one seat and puts two accounts on one calendar row.
+            sim.seating.stand(account.account_id, step - 1, Reason.PROMOTED)
+            sim.seating.sit(account, stage.phase, step)
             account.next_active_step = step + settle
             account.status = stage.phase
             if not self._holds(account):
                 sim.accounts.append(account)
-            active.append(account)
 
     def _purchase_budget(self, step: int) -> int:
         """How many evaluations may be bought on this step.
 
-        Deployment timing is the whole diversification mechanism: every account
-        live on a step takes the same trade, so accounts bought together would
-        be clones. `stagger_trades` spaces replacements out; `initial_accounts`
-        is the deliberate exception at step 0, and it is spread over a ladder
-        rather than started at once.
+        The opening batch is the ladder: `initial_accounts` bought at step 0 and
+        started one `stagger` apart, which is the guide's "each offset by 1
+        week". After that the pipeline refills on demand -- rule 04, "maintain
+        the Phase 1 pipeline, continuously pass evaluations", and rule 03,
+        "never have downtime".
+
+        Replacements used to be throttled to one per `stagger` steps, because
+        deployment timing was then the *only* thing decorrelating the fleet.
+        It is not any more: duty phase now comes from the seat an account takes
+        (engine/seating.py), so a replacement inherits its row's rhythm rather
+        than restarting the cycle, and throttling purchases only starved the
+        tiers -- the funded fleet never reached more than two of its five seats.
         """
         sim = self.sim
         if step <= 0:
             return max(int(sim.config.initial_accounts), 1)
-        if sim.stagger > 0:
-            return 1 if step - sim.last_purchase_step >= sim.stagger else 0
         return int(sim.config.max_concurrent_p1)
 
     def _purchase(self, stage: Stage, step: int) -> None:
@@ -122,13 +126,12 @@ class Pipeline:
         real constraint: 2500 / 500 is exactly the 5 opening accounts.
         """
         sim = self.sim
-        active = self._active(stage)
         budget = self._purchase_budget(step)
         day = step // max(int(sim.config.trades_per_day), 1)
         deployed = 0
 
         while (budget > 0
-               and len(active) < stage.cap(sim.config)
+               and sim.seating.free_seat(stage.phase) is not None
                and sim.bankroll >= sim.config.eval_fee
                and stage.downstream_has_room(sim)):
             budget -= 1
@@ -145,8 +148,11 @@ class Pipeline:
             sim.cash_events.append(CashEvent(
                 step=step, day=day, event=CashFlow.EVAL_FEE,
                 amount=-sim.config.eval_fee, bankroll=sim.bankroll))
+            # Seated from the moment it is paid for, not from its first trade:
+            # the seat is occupied while the account sits on the shelf, which is
+            # what stops a replacement being bought into the same row.
+            sim.seating.sit(account, stage.phase, step)
             sim.accounts.append(account)
-            active.append(account)
             sim.last_purchase_step = first_step
             deployed += 1
 

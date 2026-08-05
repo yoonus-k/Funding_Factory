@@ -31,7 +31,7 @@ import pandas as pd  # noqa: E402
 from wwa.cli import main as cli  # noqa: E402
 from wwa.engine import WWASimulator  # noqa: E402
 from wwa.models import presets  # noqa: E402
-from wwa.models.config import SimulationConfig  # noqa: E402
+from wwa.models.config import WEEK_FIELDS, SimulationConfig  # noqa: E402
 
 failures: list[str] = []
 
@@ -69,7 +69,7 @@ print(f"  {'ok  ' if shared else 'FAIL'} SimulationConfig is the models' class")
 
 section("2. DEFAULTS COME FROM YAML, NOT FROM EITHER DRIVER")
 bare = cli.build_config(cli.build_parser().parse_args([]))
-preset = SimulationConfig.from_preset(profile="declining", firm="wwa")
+preset = SimulationConfig.from_preset(profile="bleeder", firm="wwa")
 drift = {field.name: (getattr(bare, field.name), getattr(preset, field.name))
          for field in fields(SimulationConfig)
          if getattr(bare, field.name) != getattr(preset, field.name)}
@@ -79,15 +79,27 @@ check("CLI defaults == preset defaults", drift, {})
 # the model needs may be missing -- from_preset would have raised, so this is
 # really a readability assertion about where each field comes from.
 covered = (set(presets.load_defaults())
-           | set(presets.profile("declining").as_config_fields())
+           | set(presets.profile("bleeder").as_config_fields())
            | set(presets.firm("wwa").as_config_fields())
+           | set(WEEK_FIELDS.values())   # YAML states these in weeks; config stores steps
            | {"profile"})
 check("every config field has a declared source", sorted(SimulationConfig.field_names() - covered), [])
+
+# And the week -> step conversion itself, since it is the one place a YAML key
+# and a config field are deliberately not the same name.
+raw = presets.load_defaults()
+week = int(preset.trades_per_day) * int(preset.days_per_week)
+check("one week in steps", preset.steps_per_week, week)
+for weeks_key, steps_key in WEEK_FIELDS.items():
+    check(f"{weeks_key} -> {steps_key}",
+          getattr(preset, steps_key), int(round(float(raw[weeks_key]) * week)))
+check("the duty cycle is the guide's 4 ON / 1 OFF",
+      (preset.rotation_on_trades / week, preset.rotation_off_trades / week), (4.0, 1.0))
 
 
 section("3. CLI RESULT == DASHBOARD RESULT, SAME CONFIG AND SEED")
 args = cli.build_parser().parse_args([
-    "--profile", "declining", "--cycles", "3", "--seed", "77",
+    "--profile", "bleeder", "--cycles", "3", "--seed", "77",
     "--no-sweep", "--monte-carlo-runs", "2",
 ])
 config = cli.build_config(args)
@@ -115,7 +127,7 @@ section("4. THE CLI OBEYS ONE TRADER, ONE TRADE")
 disagreements = 0
 for seed in (3, 11, 29):
     seeded = cli.build_parser().parse_args([
-        "--profile", "breakeven", "--cycles", "3", "--seed", str(seed),
+        "--profile", "grinder", "--cycles", "3", "--seed", str(seed),
         "--no-sweep", "--monte-carlo-runs", "2", "--initial-accounts", "5",
     ])
     log = cli.simulate_run(cli.build_config(seeded)).trade_log

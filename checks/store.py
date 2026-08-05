@@ -71,12 +71,19 @@ same("config rr_max", sim.config.rr_max, view.config.rr_max)
 same("config initial_accounts", sim.config.initial_accounts, view.config.initial_accounts)
 same("unknown config fields", [], view.meta["unknown_config_fields"])
 
-# The ladder must survive the round trip: purchased_step is what separates
-# "bought" from "started", and without it every stored run looks simultaneous.
-same("purchase steps", [a.purchased_step for a in sim.all_accounts()],
-     [a.purchased_step for a in view.all_accounts()])
-same("start steps", [a.start_step for a in sim.all_accounts()],
-     [a.start_step for a in view.all_accounts()])
+# The ladder and the seats must survive the round trip. `purchased_step` is what
+# separates "bought" from "started" (without it every stored run looks
+# simultaneous) and `seat` is what the calendar draws rows from.
+#
+# Keyed by account id, not positional: a live run holds accounts across three
+# lists (`accounts` + the two queues) while a loaded one has them in one list
+# ordered by id, so a positional compare fails on ordering alone.
+def by_id(source, field):
+    return {a.account_id: getattr(a, field) for a in source.all_accounts()}
+
+
+for field in ("purchased_step", "start_step", "seat", "rotation_offset"):
+    same(f"account.{field}", by_id(sim, field), by_id(view, field))
 
 live_frame, stored_frame = sim.get_trades(), view.get_trades()
 same("trade frame shape", live_frame.shape, stored_frame.shape)
@@ -87,22 +94,26 @@ same("trade frame numerics", True, bool(np.allclose(
     live_frame[numeric].astype(float).fillna(0), stored_frame[numeric].astype(float).fillna(0))))
 same("trade frame reasons", True, list(live_frame["reason"]) == list(stored_frame["reason"]))
 
-live_grid, stored_grid = sim.get_tier_grid(gap_threshold=10), view.get_tier_grid(gap_threshold=10)
-same("tier grid lanes", live_grid["lanes"], stored_grid["lanes"])
-same("tier grid total steps", live_grid["total_steps"], stored_grid["total_steps"])
-same("tier grid boxes", True, live_grid["boxes"].reset_index(drop=True).equals(
-    stored_grid["boxes"].reset_index(drop=True)))
-same("tier grid cells", True, live_grid["cells"].reset_index(drop=True).equals(
-    stored_grid["cells"].reset_index(drop=True)))
-same("tier grid rails", True, live_grid["rails"].reset_index(drop=True).equals(
-    stored_grid["rails"].reset_index(drop=True)))
+# The calendar is the reason `occupancy` is a stored table rather than something
+# re-derived: a seat's history across tiers cannot be recovered from the trade
+# log, so if this drifts the loaded run draws a different chart to the live one.
+live_cal, stored_cal = sim.get_calendar(), view.get_calendar()
+same("calendar seats", live_cal["seats"], stored_cal["seats"])
+same("calendar total steps", live_cal["total_steps"], stored_cal["total_steps"])
+same("calendar steps per week", live_cal["steps_per_week"], stored_cal["steps_per_week"])
+same("calendar seating", True, live_cal["seating"].reset_index(drop=True).equals(
+    stored_cal["seating"].reset_index(drop=True)))
+same("calendar cells", True, live_cal["cells"].reset_index(drop=True).equals(
+    stored_cal["cells"].reset_index(drop=True)))
+same("seating frame", True, sim.get_seating().equals(view.get_seating()))
+for probe in (0, sim.current_step // 2, sim.current_step - 1):
+    same(f"duty at {probe}", sim.get_duty(probe), view.get_duty(probe))
 
 keys = ("entered", "passed_p1", "passed_p2", "blown_p1", "conserved")
 same("funnel", {k: sim.get_funnel()[k] for k in keys}, {k: view.get_funnel()[k] for k in keys})
 step = sim.current_step // 2
 same("step slice", True, sim.get_step_slice(step).equals(view.get_step_slice(step)))
 same("step slice at 0", True, sim.get_step_slice(0).equals(view.get_step_slice(0)))
-same("pending frame", True, sim.get_pending().equals(view.get_pending()))
 same("diagnostics realized R", round(sim.get_diagnostics()["realized_r_per_trade"], 9),
      round(view.get_diagnostics()["realized_r_per_trade"], 9))
 same("diagnostics overlap", round(sim.get_diagnostics()["avg_lifetime_overlap"], 9),
@@ -128,19 +139,29 @@ orphans = conn.execute(
 checks.append(orphans == 0)
 print(f"  runs left: {len(store.list_runs())}, orphan trade rows: {orphans}")
 
-print("\n== v2 -> v3 migration ==")
-# Simulate an older file: drop the column and wind the version back.
+print("\n== v2 -> v4 migration ==")
+# Simulate an older file: drop the newer columns and wind the version back.
 conn.execute("ALTER TABLE account DROP COLUMN purchased_step;")
+conn.execute("ALTER TABLE account DROP COLUMN seat;")
+conn.execute("DROP TABLE occupancy;")
 conn.execute("PRAGMA user_version=2;")
 conn.commit()
 conn.close()
-RunStore(DB)  # migrates
+RunStore(DB)  # migrates 2 -> 3 -> 4
 conn = sqlite3.connect(DB)
 version = conn.execute("PRAGMA user_version;").fetchone()[0]
 columns = [row[1] for row in conn.execute("PRAGMA table_info(account);")]
+tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")]
 same("version after migration", version, SCHEMA_VERSION)
 same("purchased_step restored", True, "purchased_step" in columns)
-same("old rows readable", True, len(RunStore(DB).load_run(run_id).all_accounts()) > 0)
+same("seat restored", True, "seat" in columns)
+same("occupancy table restored", True, "occupancy" in tables)
+migrated = RunStore(DB).load_run(run_id)
+same("old rows readable", True, len(migrated.all_accounts()) > 0)
+# A pre-seat run has no occupancy rows, so it must degrade to an empty calendar
+# rather than raising -- the trade log and funnel are unaffected and still open.
+same("pre-seat run yields an empty calendar", True, migrated.get_calendar()["cells"].empty)
+same("pre-seat run still has its trades", True, len(migrated.get_trades()) > 0)
 
 print("\n== schema version guard ==")
 conn.execute("PRAGMA user_version=999;")

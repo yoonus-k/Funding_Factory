@@ -19,6 +19,7 @@ import numpy as np
 
 from wwa.engine.market import MarketModel, clip
 from wwa.engine.pipeline import PROMOTION, Pipeline
+from wwa.engine.seating import SeatingChart
 from wwa.engine.views import DerivedViews
 from wwa.models.account import AccountState
 from wwa.models.config import SimulationConfig
@@ -64,6 +65,10 @@ class WWASimulator(DerivedViews):
         self._trade_frame_cache = None
         self._trade_frame_len = -1
 
+        # Fixed rows of seats, one set per tier. Seating an account is what
+        # gives it a duty-cycle phase, so this must exist before the pipeline
+        # buys anything.
+        self.seating = SeatingChart(config)
         self.pipeline = Pipeline(self)
         self.pipeline.manage(0)
 
@@ -78,18 +83,11 @@ class WWASimulator(DerivedViews):
         # Auto: one trading week between deployments.
         return max(int(self.config.trades_per_day) * 5, 1)
 
-    def rotation_offset(self, account_id: int) -> int:
-        """Interleave duty cycles so co-live accounts rest on different steps.
-
-        With 4 ON / 1 OFF and five accounts, each rests on a different step --
-        the literal revolving door, and the only thing that decorrelates
-        accounts deployed at the same time.
-        """
-        period = int(self.config.rotation_on_trades) + int(self.config.rotation_off_trades)
-        return (account_id % period) if period > 0 else 0
-
     def make_account(self, account_id: int, phase: str, start_step: int,
                      purchased_step: int | None = None) -> AccountState:
+        """A fresh account. `rotation_offset` stays 0 until it is seated --
+        `SeatingChart.sit` sets it from the seat index, which is what makes the
+        fleet rest in turn instead of all at once."""
         starting_balance = self.config.starting_balance_for(phase)
         return AccountState(
             account_id=account_id,
@@ -102,7 +100,6 @@ class WWASimulator(DerivedViews):
             peak_balance=starting_balance,
             trough_balance=starting_balance,
             next_active_step=start_step,
-            rotation_offset=self.rotation_offset(account_id),
         )
 
     # ------------------------------------------------------------------
@@ -120,8 +117,15 @@ class WWASimulator(DerivedViews):
         return step % self.stream_length
 
     def is_on_duty(self, account: AccountState, step: int) -> bool:
-        """4 ON / 1 OFF style rotation. Funded fleet only -- evaluations are
-        meant to be cleared fast, not rotated."""
+        """The guide's 4-weeks-ON / 1-week-OFF rotation. Funded fleet only --
+        evaluations are meant to be cleared fast, not rotated.
+
+        `rotation_offset` comes from the account's SEAT, so seats rest in turn:
+        with five seats and a five-week period exactly one is off at any moment
+        and four are trading. Taking the offset from `account_id` (as this did)
+        put every rest in the same window and the whole fleet went off duty
+        together -- see checks/grid.py, "the fleet revolves".
+        """
         on = int(self.config.rotation_on_trades)
         off = int(self.config.rotation_off_trades)
         if on <= 0 or off <= 0 or account.phase != Phase.FUNDED:
@@ -287,7 +291,12 @@ class WWASimulator(DerivedViews):
         # funds more evaluation fees. That double-entry is why `net_equity`
         # double-counts payouts.
         elif account.phase == Phase.FUNDED and cleared:
-            locked_payout = account.balance - account.starting_balance
+            # The excess above the starting balance is the payout. The firm
+            # keeps its share; only what the trader receives is recycled into
+            # eval fees. At a 100% split this is the gross figure the field
+            # guide quotes ($3,000 on a 3% lock of $100K).
+            gross = account.balance - account.starting_balance
+            locked_payout = gross * (self.config.funded_profit_split_pct / 100.0)
             if locked_payout > 0:
                 account.locked_payout += locked_payout
                 account.total_payout += locked_payout
@@ -305,6 +314,7 @@ class WWASimulator(DerivedViews):
                 account.status = Status.COMPLETED
                 status_after = Status.COMPLETED
                 reason = Reason.PAID
+                self.seating.stand(account.account_id, step, Reason.PAID)
 
         # --- Failure -------------------------------------------------------
         floor = 1.0 - self.config.fail_pct_for(account.phase) / 100.0
@@ -313,6 +323,9 @@ class WWASimulator(DerivedViews):
             account.status = Status.FAILED
             status_after = Status.FAILED
             reason = Reason.BLOWN
+            # Guide rule 02: bin it and free the seat, so the backup behind it
+            # can be activated on the very next step. "Zero downtime."
+            self.seating.stand(account.account_id, step, Reason.BLOWN)
 
         self.trade_events.append(TradeEvent(
             step=step, day=day, account_id=account.account_id, phase=account.phase,

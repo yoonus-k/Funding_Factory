@@ -17,7 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SUITES = [
     ("parity", "the CLI and the dashboard are one model with one set of defaults"),
-    ("grid", "model and tier-grid invariants, including one trader / one trade"),
+    ("grid", "model and calendar invariants: the fleet revolves, one trader / one trade"),
+    ("doctrine", "the field guide's own numbers -- thresholds, rotation, archetypes"),
     ("store", "ledger round-trip, migrations, cascade delete"),
     ("app", "exception sweep over every dashboard state"),
 ]

@@ -75,6 +75,20 @@ class TraderProfile:
     realized_r_per_trade: float | None = None
     notes: str = ""
 
+    # --- Calibration targets from the field guide, p4 ---------------------
+    # An archetype the guide names comes with published numbers: the trader's
+    # own net return, their win rate, and what the Revolving Door extracted
+    # from them. They live here rather than in the check script so the target
+    # and the parameters that are supposed to hit it sit in one file.
+    source: str = ""
+    target_win_rate: float | None = None
+    target_net_return_pct: float | None = None
+    target_rd_locked: float | None = None
+
+    # Set from the directory, not the file: anything under profiles/legacy/ is
+    # superseded but still loadable, so stored runs referencing it still open.
+    legacy: bool = False
+
     @property
     def nominal_r_per_trade(self) -> float:
         """Expectancy in R from the stated parameters alone.
@@ -114,6 +128,9 @@ class FirmRules:
     funded_start_balance: float
     funded_lock_pct: float
     funded_fail_pct: float
+    # 100 = the trader keeps everything, which is what the field guide's payout
+    # figures assume. Real firms sit at 80-90.
+    funded_profit_split_pct: float = 100.0
 
     def as_config_fields(self) -> dict[str, float]:
         skip = {"name", "label", "description"}
@@ -175,10 +192,19 @@ def load_defaults() -> dict[str, Any]:
 def load_profiles() -> dict[str, TraderProfile]:
     directory = CONFIG_DIR / "profiles"
     out: dict[str, TraderProfile] = {}
-    for path in sorted(directory.glob("*.yaml")):
-        profile = _build(TraderProfile, _read(path), path)
+    # Recursive: `profiles/legacy/` holds the pre-calibration profiles, which
+    # have to stay loadable or runs already in the ledger stop opening.
+    for path in sorted(directory.rglob("*.yaml")):
+        data = _read(path)
+        data.setdefault("legacy", path.parent.name == "legacy")
+        profile = _build(TraderProfile, data, path)
         if profile.name != path.stem:
             raise PresetError(f"{path}: name '{profile.name}' does not match the filename")
+        if profile.name in out:
+            # Two files claiming one name would have the loser silently win on
+            # directory order, and a stored run naming that profile would then
+            # resolve to different trader parameters than it was run with.
+            raise PresetError(f"{path}: profile '{profile.name}' is already defined elsewhere")
         out[profile.name] = profile
     if not out:
         raise PresetError(f"no trader profiles found in {directory}")
@@ -230,8 +256,10 @@ def firm(name: str) -> FirmRules:
     return firms[name]
 
 
-def profile_names() -> list[str]:
-    return sorted(load_profiles())
+def profile_names(include_legacy: bool = False) -> list[str]:
+    """Selectable profiles. Legacy ones load but are hidden unless asked for."""
+    return sorted(name for name, item in load_profiles().items()
+                  if include_legacy or not item.legacy)
 
 
 def firm_names() -> list[str]:

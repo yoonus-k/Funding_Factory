@@ -60,6 +60,22 @@ class Status:
     FROZEN = PARKED + TERMINAL
 
 
+class Marker:
+    """A one-off event drawn on top of a calendar cell, never replacing it.
+
+    A lock happens *on* a winning trade and a bin *on* a losing one, so
+    recolouring the cell would destroy the win/loss reading. These overlay it.
+    """
+
+    LOCK = "lock"
+    BIN = "bin"
+    PROMOTE = "promote"
+
+    GLYPH = {LOCK: "◆", BIN: "✕", PROMOTE: "▲"}
+    LABEL = {LOCK: "Payout locked", BIN: "Binned (hit the loss limit)",
+             PROMOTE: "Passed to the next tier"}
+
+
 class Reason:
     """Why a trade event was written. This is the event log's type tag."""
 
@@ -71,6 +87,8 @@ class Reason:
     BLOWN = "failed_drawdown"
     LOCK_RESET = "payout_locked_reset"
     PAID = "payout_completed"
+    # Not a trade-event tag: why an account vacated a seat (see models/slot.py).
+    PROMOTED = "promoted"
 
     # Reasons that move an account between stages -- what the funnel counts.
     TRANSITIONS = (P1_PASSED, P2_PASSED, PAID, BLOWN)
@@ -82,6 +100,16 @@ class Reason:
         BLOWN: "blown",
         LOCK_RESET: "payout locked",
         PAID: "paid out and closed",
+    }
+
+    # Which calendar marker a logged reason raises. Reasons absent from this
+    # map (a plain trade, a rest, a skip) draw no marker at all.
+    MARKER = {
+        P1_PASSED: Marker.PROMOTE,
+        P2_PASSED: Marker.PROMOTE,
+        BLOWN: Marker.BIN,
+        LOCK_RESET: Marker.LOCK,
+        PAID: Marker.LOCK,
     }
 
 
@@ -100,12 +128,16 @@ class Action:
     TRADE = "trade"
     WAITING = "waiting"
     PENDING = "pending"
+    # Seated but not trading: passed its stage and holding the seat until the
+    # tier below has room. The guide's "Tier 2 backup ready, zero downtime".
+    READY = "ready"
 
-    CELL_KINDS = (WIN, LOSS, REST, SKIP)
+    CELL_KINDS = (WIN, LOSS, REST, SKIP, READY, PENDING)
     SLICE_KINDS = (TRADE, REST, SKIP, WAITING, PENDING)
     LABEL = {
-        WIN: "Win", LOSS: "Loss", REST: "Resting", SKIP: "Skipped",
+        WIN: "Win", LOSS: "Loss", REST: "Off duty", SKIP: "Skipped",
         TRADE: "Traded", WAITING: "In a buffer", PENDING: "Waiting to start",
+        READY: "Backup ready",
     }
 
 

@@ -114,17 +114,18 @@ for name in presets.profile_names():
     at = click(at, "Run Complete")
     report(f"profile {name}", at)
 
-print("\n== display + pipeline extremes ==")
+print("\n== seat counts, risk and deployment extremes ==")
 for label, value in [
-    ("Max lanes per band", 2), ("Max lanes per band", 40),
-    ("Lane padding (steps)", 0), ("Lane padding (steps)", 10),
-    ("Gap threshold (trades)", 1), ("Gap threshold (trades)", 40),
     ("Accounts bought at the start", 1), ("Accounts bought at the start", 10),
-    ("Max Concurrent Phase 1", 1), ("Max Concurrent Phase 1", 10),
-    ("Max Concurrent Phase 2", 10),
+    ("Tier 3 seats (Phase 1)", 1), ("Tier 3 seats (Phase 1)", 10),
+    ("Tier 2 seats (Phase 2)", 1), ("Tier 2 seats (Phase 2)", 10),
+    ("Tier 1 seats (Funded)", 1), ("Tier 1 seats (Funded)", 10),
     ("Phase 2 buffer depth", 1), ("Funded buffer depth", 20),
     ("Max R:R per trade", 2.0), ("Max R:R per trade", 15.0),
-    ("Trades between deployments", 0), ("Trades between deployments", 60),
+    ("Weeks between entries", 0.0), ("Weeks between entries", 4.0),
+    ("Weeks ON", 1.0), ("Weeks OFF", 4.0),
+    ("Bin threshold (%)", 15.0), ("Profit split kept (%)", 80.0),
+    ("Phase 1 Risk (%)", 6.0), ("Hard risk cap (%)", 0.5),
     ("Execution dispersion (R jitter)", 0.0),
 ]:
     at = fresh()
@@ -150,15 +151,19 @@ at = click(at, "Reset / Apply")
 at = click(at, "Run Complete")
 report("trader override on", at)
 at = fresh()
-at = [c for c in at.checkbox if "Stagger replacement" in c.label][0].set_value(False).run()
+at = [c for c in at.checkbox if "Ladder the opening batch" in c.label][0].set_value(False).run()
 at = click(at, "Reset / Apply")
 at = click(at, "Run Complete")
-report("stagger off", at)
+report("ladder off (copy-all)", at)
 at = fresh()
 at = [c for c in at.checkbox if "Duty-cycle rotation" in c.label][0].set_value(False).run()
 at = click(at, "Reset / Apply")
 at = click(at, "Run Complete")
 report("rotation off", at)
+at = fresh()
+at = [c for c in at.checkbox if "Pipeline at the top" in c.label][0].set_value(True).run()
+at = click(at, "Run Complete")
+report("band order flipped", at)
 
 print("\n== multi-sim ==")
 at = fresh()

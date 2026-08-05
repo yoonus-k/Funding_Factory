@@ -232,204 +232,152 @@ class DerivedViews:
         return block
 
     # ------------------------------------------------------------------
-    # The deployment ladder
+    # The rotation calendar
     # ------------------------------------------------------------------
-    RAIL_COLUMNS = ["account_id", "phase", "purchased_step", "scheduled_start",
-                    "start", "end", "wait", "started", "lane"]
+    # One row per seat, one column per trade step -- the field guide's rotation
+    # calendar, at the granularity of a trade instead of a week.
+    #
+    # This replaced a greedy lane-packing scheme in which a row was an artefact
+    # of interval packing: rows meant nothing, an account could move rows
+    # between renders, and there was no way to express the guide's central
+    # distinction between a seat and whoever is sitting in it.
 
-    def get_pending(self) -> pd.DataFrame:
-        """Accounts bought but not yet started -- the deployment ladder itself.
+    SEAT_COLUMNS = ["tier", "seat", "account_id", "from_step", "to_step",
+                    "exit_reason", "open", "row_label"]
 
-        The opening batch pays all its fees at step 0 and then starts one
-        account every `stagger` steps. Without this, the first 25 steps of a run
-        show a single account and the ladder is invisible until it has already
-        happened. Each row is the shelf time between purchase and first trade.
+    def get_seating(self) -> pd.DataFrame:
+        """One row per tenancy: which account held which seat, and for how long.
+
+        Ordered tier → seat → time, which is the order the calendar draws.
         """
+        last = max(int(self.current_step) - 1, 0)
         rows = []
-        for account in sorted(self.all_accounts(), key=lambda a: a.account_id):
-            if account.start_step <= account.purchased_step:
+        for item in self.seating.occupancies():
+            start, end = item.span(last)
+            if start > last or end < start:
+                # Seated past the horizon: the pipeline runs one manage() pass
+                # beyond the final step, so the account bought there never
+                # trades. Drawing it would put a zero-width row on the calendar.
                 continue
             rows.append({
-                "account_id": int(account.account_id),
-                "phase": Phase.EVAL1,
-                "purchased_step": int(account.purchased_step),
-                "scheduled_start": int(account.start_step),
-                "start": int(account.purchased_step),
-                "end": int(account.start_step) - 1,
-                "wait": int(account.wait_steps),
-                "started": bool(account.trade_count > 0),
-                "lane": 0,
+                "tier": item.tier, "seat": int(item.seat),
+                "account_id": int(item.account_id),
+                "from_step": start, "to_step": end,
+                "exit_reason": item.exit_reason, "open": bool(item.open),
+                "row_label": f"S{int(item.seat) + 1} · A{int(item.account_id)}",
             })
-        return pd.DataFrame(rows, columns=self.RAIL_COLUMNS)
+        return pd.DataFrame(rows, columns=self.SEAT_COLUMNS)
 
-    # ------------------------------------------------------------------
-    # Tier grid
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _pack_lanes(spans: list[tuple[int, int]], pad: int) -> list[int]:
-        """Greedy first-fit lane assignment for non-overlapping intervals.
+    CALENDAR_COLUMNS = ["tier", "seat", "account_id", "step", "action", "marker",
+                        "rr", "pnl", "balance", "pct_of_target", "regime"]
 
-        Fed spans sorted by start, first-fit is what turns a staggered
-        deployment into a cascade: each later account finds every earlier lane
-        still busy and drops to a new one. A band's height is therefore how
-        parallel that stage actually is.
+    def get_calendar(self, window: tuple[int, int] | None = None) -> Dict[str, Any]:
+        """Every occupied seat-step, ready to draw.
+
+        A cell exists for each step an account held a seat -- trading or not --
+        so a tenancy is a solid run rather than dots with holes between them.
+        `action` says what happened that step; `marker` overlays the one-off
+        events (lock, bin, promotion) *without* replacing the win/loss colour,
+        because a lock only ever happens on a winner and a bin on a loser.
+
+        `window` clips to `[lo, hi]` inclusive. It exists because the cell grain
+        is one trade: a cell needs a few pixels, so a run longer than the
+        readable width is scrolled rather than squashed.
         """
-        lane_end: list[int] = []
-        lanes: list[int] = []
-        for start, end in spans:
-            lane = next((i for i, last in enumerate(lane_end) if start > last + pad), None)
-            if lane is None:
-                lane = len(lane_end)
-                lane_end.append(start - 1)
-            lane_end[lane] = end
-            lanes.append(lane)
-        return lanes
-
-    def _pack_band(self, part: pd.DataFrame, rails: pd.DataFrame,
-                   pad: int) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """Assign lanes within one band, keeping an account's rail beside its box.
-
-        A rail is the wait between buying an account and starting it. It shares
-        a lane with that account's first box, so the eye follows one horizontal
-        line from purchase through to trading. Accounts still waiting have a
-        rail and no box yet; they get a lane of their own.
-        """
-        part = part.sort_values(["start", "account_id"]).copy()
-        rail_start = dict(zip(rails["account_id"], rails["start"])) if not rails.empty else {}
-
-        units: list[dict] = []
-        first_seen: set[int] = set()
-        for position, box in enumerate(part.itertuples()):
-            start = int(box.start)
-            if box.account_id in rail_start and box.account_id not in first_seen:
-                start = min(start, int(rail_start[box.account_id]))
-                first_seen.add(int(box.account_id))
-            units.append({"kind": "box", "position": position,
-                          "account_id": int(box.account_id),
-                          "start": start, "end": int(box.end)})
-        if not rails.empty:
-            for rail in rails.itertuples():
-                if int(rail.account_id) not in first_seen:
-                    units.append({"kind": "rail", "position": -1,
-                                  "account_id": int(rail.account_id),
-                                  "start": int(rail.start), "end": int(rail.end)})
-
-        units.sort(key=lambda unit: (unit["start"], unit["account_id"]))
-        assigned = self._pack_lanes([(unit["start"], unit["end"]) for unit in units], pad)
-
-        box_lane = [0] * len(part)
-        account_lane: dict[int, int] = {}
-        for unit, lane in zip(units, assigned):
-            account_lane.setdefault(unit["account_id"], lane)
-            if unit["kind"] == "box":
-                box_lane[unit["position"]] = lane
-        part["lane"] = box_lane
-        if not rails.empty:
-            rails = rails.copy()
-            rails["lane"] = [account_lane.get(int(a), 0) for a in rails["account_id"]]
-        return part, rails
-
-    def get_tier_grid(self, gap_threshold: int | None = None, pad: int = 2,
-                      max_lanes_per_band: int = 12) -> Dict[str, Any]:
-        """Everything the tier grid draws.
-
-        `boxes` are stints of active trading, `cells` are the individual
-        account-steps inside them, and `rails` are the scheduled waits before an
-        account's first trade. An account that progresses appears as a new box
-        in the band below, so you watch it fall down the page.
-
-        `total_steps` is the configured horizon, not the steps run so far: the
-        x-axis spans the whole planned run from the first step, so stepping
-        through fills a fixed canvas instead of stretching two cells across it.
-        """
-        blocks = self.get_activity_blocks(gap_threshold=gap_threshold)
-        rails = self.get_pending()
-        lanes = {tier: 0 for tier in Phase.ORDER}
-        overflow = {tier: 0 for tier in Phase.ORDER}
-
-        parts, rail_parts = [], []
-        for tier in Phase.ORDER:
-            part = (blocks[blocks["phase"] == tier] if not blocks.empty
-                    else pd.DataFrame(columns=self.BLOCK_COLUMNS))
-            tier_rails = rails[rails["phase"] == tier] if not rails.empty else rails
-            if part.empty and tier_rails.empty:
-                continue
-
-            part, tier_rails = self._pack_band(part, tier_rails, pad)
-            used = list(part["lane"]) + list(tier_rails["lane"] if not tier_rails.empty else [])
-            lanes[tier] = int(max(used)) + 1 if used else 0
-            overflow[tier] = int((part["lane"] >= max_lanes_per_band).sum())
-            if not tier_rails.empty:
-                overflow[tier] += int((tier_rails["lane"] >= max_lanes_per_band).sum())
-                rail_parts.append(tier_rails[tier_rails["lane"] < max_lanes_per_band])
-            if not part.empty:
-                parts.append(part[part["lane"] < max_lanes_per_band])
-            lanes[tier] = min(lanes[tier], max_lanes_per_band)
-
-        boxes = (pd.concat(parts, ignore_index=True) if parts
-                 else pd.DataFrame(columns=self.BLOCK_COLUMNS + ["lane"]))
-        drawn_rails = (pd.concat(rail_parts, ignore_index=True) if rail_parts
-                       else pd.DataFrame(columns=self.RAIL_COLUMNS))
-
-        # Stable identity for each box, so cells can name the box they belong to
-        # instead of the chart re-deriving it from overlapping step ranges.
-        boxes["box_id"] = range(len(boxes))
-        boxes["pct_of_target"] = [
-            self._pct_of_target(phase, balance)
-            for phase, balance in zip(boxes["phase"], boxes["balance_end"])
-        ]
-        if boxes.empty:
-            boxes["win_rate"] = pd.Series(dtype=float)
-        else:
-            boxes["win_rate"] = boxes["wins"] / boxes["trades"].where(boxes["trades"] > 0, 1)
-
-        return {"boxes": boxes, "cells": self._grid_cells(boxes), "rails": drawn_rails,
-                "lanes": lanes, "overflow": overflow,
-                "max_lanes_per_band": max_lanes_per_band,
-                "total_steps": int(self.steps), "current_step": int(self.current_step)}
-
-    CELL_COLUMNS = ["box_id", "account_id", "phase", "lane", "step", "action", "rr",
-                    "pnl", "balance", "pct_of_target", "regime"]
-
-    def _grid_cells(self, boxes: pd.DataFrame) -> pd.DataFrame:
-        """One row per account-step inside a box -- the atoms of the grid.
-
-        Every step an account spent in a box becomes a cell, including the rests
-        and skips *between* its trades, so a box is a solid run of cells rather
-        than a bar with dots floating in it. Events outside any box are the gaps
-        and are deliberately left out.
-        """
+        seating = self.get_seating()
         frame = self._trade_frame()
-        empty = pd.DataFrame(columns=self.CELL_COLUMNS)
-        if frame.empty or boxes.empty:
-            return empty
+        lo, hi = window if window else (0, max(int(self.steps) - 1, 0))
 
-        spans: dict[int, list[tuple]] = {}
-        for box in boxes.itertuples():
-            spans.setdefault(box.account_id, []).append(
-                (box.start, box.end, box.phase, box.lane, box.box_id))
+        # (account, step) -> the event, so each cell is one dict lookup rather
+        # than a scan of the whole log.
+        events: dict[tuple[int, int], Any] = {}
+        if not frame.empty:
+            for record in frame.itertuples():
+                events[(int(record.account_id), int(record.step))] = record
+
+        # When each account first goes live, so a seat held before that reads as
+        # PENDING (bought and paid for) rather than READY (passed and waiting).
+        starts = {int(a.account_id): int(a.start_step) for a in self.all_accounts()}
 
         rows = []
-        for record in frame.itertuples():
-            for start, end, phase, lane, box_id in spans.get(record.account_id, ()):
-                if start <= record.step <= end and record.phase_at_trade == phase:
-                    if record.was_trade_taken:
-                        action = Action.WIN if record.win else Action.LOSS
-                    elif record.reason == Reason.REST:
-                        action = Action.REST
-                    else:
-                        action = Action.SKIP
-                    balance = float(record.raw_balance_after)
-                    rows.append({
-                        "box_id": int(box_id), "account_id": int(record.account_id),
-                        "phase": phase, "lane": int(lane), "step": int(record.step),
-                        "action": action, "rr": float(record.rr),
-                        "pnl": float(record.pnl), "balance": balance,
-                        "pct_of_target": self._pct_of_target(phase, balance),
-                        "regime": record.regime,
-                    })
-                    break
-        return pd.DataFrame(rows, columns=self.CELL_COLUMNS)
+        for tenancy in seating.itertuples():
+            end = int(tenancy.to_step)
+            # A seat reserved for an account that has not started yet is drawn
+            # all the way to its scheduled start, even past the current step.
+            # That is a schedule, not a forecast -- the fee is already paid and
+            # the rung is fixed -- and it is what makes the deployment ladder a
+            # visible staircase from step 0 instead of something you only see
+            # once it has already happened.
+            if tenancy.open:
+                end = max(end, starts.get(int(tenancy.account_id), 0) - 1)
+            for step in range(max(int(tenancy.from_step), lo), min(end, hi) + 1):
+                record = events.get((int(tenancy.account_id), step))
+                rows.append(self._calendar_cell(tenancy, step, record, starts))
+
+        cells = pd.DataFrame(rows, columns=self.CALENDAR_COLUMNS)
+        seats = {tier: self.config.seats_for(tier) for tier in Phase.ORDER}
+        return {"cells": cells, "seating": seating, "seats": seats,
+                "window": (int(lo), int(hi)),
+                "steps_per_week": int(self.config.steps_per_week),
+                "total_steps": int(self.steps), "current_step": int(self.current_step)}
+
+    def _calendar_cell(self, tenancy, step: int, record, starts: dict) -> dict:
+        """One seat-step. `record` is None when the seat was held but silent."""
+        action, marker = Action.READY, None
+        rr = pnl = 0.0
+        balance = float("nan")
+        regime = ""
+
+        if record is None:
+            # Seated with nothing logged: either bought and waiting for its
+            # scheduled start, or passed and holding the seat until the tier
+            # below has room -- the guide's "backup ready".
+            if step < starts.get(int(tenancy.account_id), 0):
+                action = Action.PENDING
+        else:
+            regime = record.regime
+            balance = float(record.raw_balance_after)
+            if record.was_trade_taken:
+                action = Action.WIN if record.win else Action.LOSS
+                rr, pnl = float(record.rr), float(record.pnl)
+            elif record.reason == Reason.REST:
+                action = Action.REST
+            else:
+                action = Action.SKIP
+            marker = Reason.MARKER.get(record.reason)
+
+        pct = (self._pct_of_target(tenancy.tier, balance)
+               if balance == balance else 0.0)  # NaN-safe
+        return {"tier": tenancy.tier, "seat": int(tenancy.seat),
+                "account_id": int(tenancy.account_id), "step": int(step),
+                "action": action, "marker": marker, "rr": rr, "pnl": pnl,
+                "balance": balance, "pct_of_target": pct, "regime": regime}
+
+    def get_duty(self, step: int) -> Dict[str, Any]:
+        """Which funded seats are on duty right now.
+
+        The revolving-door health readout. At the guide's settings exactly one
+        of five seats is resting at any moment; if this ever reports all-on or
+        all-off, the rotation has collapsed and the fleet is one account wearing
+        several hats.
+        """
+        step = int(step)
+        seats = self.config.seats_for(Phase.FUNDED)
+        on = sorted(self.seating.on_duty_seats(step))
+        # Occupancy AT THIS STEP, read from the tenancy history -- not from the
+        # seating chart's live state, which by the end of a run has every seat
+        # empty and would report the fleet as idle at every step.
+        last = max(int(self.current_step) - 1, 0)
+        occupied = {
+            int(item.seat) for item in self.seating.occupancies()
+            if item.tier == Phase.FUNDED
+            and item.span(last)[0] <= step <= item.span(last)[1]
+        }
+        return {"seats": int(seats), "on_duty": on,
+                "off_duty": [i for i in range(seats) if i not in set(on)],
+                "occupied": sorted(occupied),
+                "trading": sorted(set(on) & occupied),
+                "resting": sorted(occupied - set(on))}
 
     # ------------------------------------------------------------------
     # Step cursor

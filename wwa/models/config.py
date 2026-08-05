@@ -10,6 +10,14 @@ that is where the structure lives, not in the storage shape.
 Percent convention: every `*_pct` field here is a whole-number percent (`2.0`
 means 2%) and is divided by 100 at the point of use. `AccountState.max_drawdown_pct`
 is the exception -- it is a fraction.
+
+Time convention: the model's atom is a trade step, but the doctrine is written in
+**weeks** ("4 weeks ON, 1 week OFF", "each offset by 1 week"). The YAML is
+therefore week-denominated and this class stores steps -- see `WEEK_FIELDS`. Any
+field named `*_trades` is a step count; any YAML key named `*_weeks` is an input
+that gets multiplied by `steps_per_week` on the way in. Storing steps keeps the
+ledger schema unchanged, and it keeps the one place that knows about weeks
+(`from_preset`) separate from the engine, which only ever counts steps.
 """
 
 from __future__ import annotations
@@ -20,6 +28,15 @@ from typing import Any
 
 from wwa.models import presets
 
+# Week-denominated YAML keys and the step-denominated config field each feeds.
+# Accepted from the YAML and from overrides (so the CLI can offer --stagger-weeks
+# alongside --stagger-trades); an explicit step value always wins.
+WEEK_FIELDS = {
+    "rotation_on_weeks": "rotation_on_trades",
+    "rotation_off_weeks": "rotation_off_trades",
+    "stagger_weeks": "stagger_trades",
+}
+
 
 @dataclass(frozen=True)
 class SimulationConfig:
@@ -28,6 +45,7 @@ class SimulationConfig:
     cycles: int
     trades_per_cycle: int
     trades_per_day: int
+    days_per_week: int
     max_concurrent_funded: int
     accounts_per_rotation: int
     initial_fee_bankroll: float
@@ -39,6 +57,10 @@ class SimulationConfig:
     funded_start_balance: float
     funded_lock_pct: float
     funded_fail_pct: float
+    # Share of locked profit the trader actually keeps. Real firms pay 80-90%;
+    # the model shipped 100% for years, which overstates every payout figure.
+    # Left at 100 by default so existing measurements do not silently move.
+    funded_profit_split_pct: float
     funded_risk_pct: float
     eval_p1_risk_pct: float
     eval_p2_risk_pct: float
@@ -103,7 +125,7 @@ class SimulationConfig:
         return {field.name for field in fields(cls)}
 
     @classmethod
-    def from_preset(cls, profile: str = "declining", firm: str = "wwa",
+    def from_preset(cls, profile: str = "bleeder", firm: str = "wwa",
                     **overrides: Any) -> "SimulationConfig":
         """Compose defaults + trader profile + firm rules, then apply overrides.
 
@@ -117,6 +139,18 @@ class SimulationConfig:
         data.update(trader.as_config_fields())
         data.update(rules.as_config_fields())
         data["profile"] = trader.name
+
+        # Weeks -> steps, before the overrides are applied, so an explicit
+        # step-denominated override still wins over the YAML's week value.
+        week = (int(overrides.get("trades_per_day") or data["trades_per_day"])
+                * int(overrides.get("days_per_week") or data["days_per_week"]))
+        for weeks_key, steps_key in WEEK_FIELDS.items():
+            if weeks_key in data:
+                data[steps_key] = int(round(float(data.pop(weeks_key)) * week))
+            if weeks_key in overrides:
+                value = overrides.pop(weeks_key)
+                if value is not None:
+                    data[steps_key] = int(round(float(value) * week))
 
         unknown = sorted(set(overrides) - cls.field_names())
         if unknown:
@@ -140,6 +174,30 @@ class SimulationConfig:
     @property
     def steps(self) -> int:
         return int(self.cycles) * int(self.trades_per_cycle)
+
+    @property
+    def steps_per_week(self) -> int:
+        """Trade steps in one trading week -- the doctrine's unit of rotation."""
+        return max(int(self.trades_per_day) * int(self.days_per_week), 1)
+
+    @property
+    def weeks(self) -> float:
+        """Horizon in weeks. At the shipped defaults one cycle IS one week."""
+        return self.steps / self.steps_per_week
+
+    def seats_for(self, phase: str) -> int:
+        """How many accounts this tier holds at once -- the number of rows the
+        rotation calendar draws for it.
+
+        The doctrine sizes the tiers by capital: Tier 1 and Tier 2 are $500K
+        each (5 x $100K), Tier 3 is $200-300K of evaluations in flight.
+        """
+        from wwa.models.enums import Phase
+        if phase == Phase.EVAL1:
+            return max(int(self.max_concurrent_p1), 1)
+        if phase == Phase.EVAL2:
+            return max(int(self.max_concurrent_p2), 1)
+        return max(int(self.max_concurrent_funded), 1)
 
     @property
     def trader(self) -> presets.TraderProfile:
