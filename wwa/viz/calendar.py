@@ -49,10 +49,11 @@ from __future__ import annotations
 import altair as alt
 import pandas as pd
 
-from wwa.models.enums import Action, Phase
+from wwa.models.enums import Action, Marker, Phase
 from wwa.viz.palette import (
-    ACTION_COLOR, ACTION_EMPHASIS, ACTION_LABEL, AXIS, GRID, INK, INK_MUTED,
-    MARKER_COLOR, MARKER_GLYPH, MARKER_LABEL, PHASE_LABEL, STATUS, SURFACE,
+    ACTION_COLOR, ACTION_EMPHASIS, ACTION_LABEL, AXIS, CELL_BLOWN, CELL_LOCKED,
+    GRID, INK, INK_MUTED, MARKER_COLOR, MARKER_GLYPH, MARKER_LABEL, PHASE_LABEL,
+    STATUS, SURFACE,
 )
 
 # Funded first: it is the money, so it is what the eye should land on, and
@@ -93,8 +94,17 @@ CELL_BUDGET = 20_000
 # drawing.
 alt.data_transformers.enable("default", max_rows=CELL_BUDGET)
 
-LEGEND_ORDER = [Action.WIN, Action.LOSS, Action.REST, Action.SKIP,
-                Action.READY, Action.PENDING]
+# A lock sits next to the win it was taken out of and a blow-up next to the loss
+# that caused it, so the legend reads as four outcomes in two pairs rather than
+# six unrelated swatches.
+LEGEND_ORDER = [Action.WIN, CELL_LOCKED, Action.LOSS, CELL_BLOWN,
+                Action.REST, Action.SKIP, Action.READY, Action.PENDING]
+
+# Which marker deepens its cell's fill. A promotion does NOT: it is a move, not
+# an outcome -- the trade under it was an ordinary win and the account is alive
+# and better off, so it stays a glyph over a full-strength win cell. Locking and
+# blowing out are terminal for that stint, which is what the shade says.
+KIND_OF_MARKER = {Marker.LOCK: CELL_LOCKED, Marker.BIN: CELL_BLOWN}
 LEGEND_EXPR = ("{" + ",".join(f"'{key}':'{ACTION_LABEL[key]}'" for key in LEGEND_ORDER)
                + "}[datum.label]")
 
@@ -349,31 +359,48 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
         cells.loc[waiting, "y1"] = cells.loc[waiting, "row"] + 0.54
         cells["account"] = "A" + cells["account_id"].astype(str)
         cells["band"] = cells["phase"].map(PHASE_LABEL)
-        cells["outcome"] = cells["action"].map(ACTION_LABEL)
-        cells["emphasis"] = cells["action"].map(ACTION_EMPHASIS).fillna(1.0)
+        # A lock or a bin deepens the fill of the cell it lands on; everything
+        # else draws as its action. `action` itself is left alone -- it is the
+        # engine's word for what the account did, and the step slice, the trade
+        # log and `checks/grid.py` all read it. This is a drawing decision, so
+        # it lives here and nowhere upstream.
+        cells["cell_kind"] = cells["action"].where(
+            ~cells["marker"].isin(list(KIND_OF_MARKER)),
+            cells["marker"].map(KIND_OF_MARKER))
+        cells["outcome"] = cells["cell_kind"].map(ACTION_LABEL)
+        cells["emphasis"] = cells["cell_kind"].map(ACTION_EMPHASIS).fillna(1.0)
+        # ONE cell, ONE tooltip. The marker layer used to carry a shorter
+        # tooltip of its own, so hovering a locked win gave "Event: payout
+        # locked" and no R or P&L, while hovering two pixels away gave the R and
+        # P&L and no event -- one cell answering two different questions
+        # depending on where the pointer landed. Both layers now show the same
+        # fields, and the event is one of them.
+        cells["event"] = cells["marker"].map(MARKER_LABEL)
+        tooltip = [
+            alt.Tooltip("account:N", title="Account"),
+            alt.Tooltip("band:N", title="Level"),
+            alt.Tooltip("seat:Q", title="Seat"),
+            alt.Tooltip("step:Q", title="Trade"),
+            alt.Tooltip("outcome:N", title="Outcome"),
+            alt.Tooltip("event:N", title="Event"),
+            alt.Tooltip("rr:Q", title="R", format=".2f"),
+            alt.Tooltip("pnl:Q", title="P&L", format="+$,.0f"),
+            alt.Tooltip("balance:Q", title="Balance", format="$,.0f"),
+            alt.Tooltip("pct_of_target:Q", title="% of level target", format=".0f"),
+            alt.Tooltip("regime:N", title="Regime"),
+        ]
 
-        present = [key for key in LEGEND_ORDER if key in set(cells["action"])]
+        present = [key for key in LEGEND_ORDER if key in set(cells["cell_kind"])]
         layers.append(
             alt.Chart(cells).mark_rect().encode(
                 x=plain_x, x2="x1:Q", y=plain_y, y2="y1:Q",
                 fillOpacity=alt.FillOpacity("emphasis:Q", scale=None, legend=None),
-                color=alt.Color("action:N", scale=alt.Scale(
+                color=alt.Color("cell_kind:N", scale=alt.Scale(
                     domain=present, range=[ACTION_COLOR[key] for key in present]),
                     legend=alt.Legend(title=None, orient="top", direction="horizontal",
                                       labelColor=INK, symbolType="square",
                                       labelExpr=LEGEND_EXPR)),
-                tooltip=[
-                    alt.Tooltip("account:N", title="Account"),
-                    alt.Tooltip("band:N", title="Level"),
-                    alt.Tooltip("seat:Q", title="Seat"),
-                    alt.Tooltip("step:Q", title="Trade"),
-                    alt.Tooltip("outcome:N", title="Outcome"),
-                    alt.Tooltip("rr:Q", title="R", format=".2f"),
-                    alt.Tooltip("pnl:Q", title="P&L", format="+$,.0f"),
-                    alt.Tooltip("balance:Q", title="Balance", format="$,.0f"),
-                    alt.Tooltip("pct_of_target:Q", title="% of level target", format=".0f"),
-                    alt.Tooltip("regime:N", title="Regime"),
-                ],
+                tooltip=tooltip,
             )
         )
 
@@ -382,7 +409,6 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
         if not marks.empty:
             marks["glyph"] = marks["marker"].map(MARKER_GLYPH)
             marks["mark_colour"] = marks["marker"].map(MARKER_COLOR)
-            marks["mark_label"] = marks["marker"].map(MARKER_LABEL)
             marks["mx"] = marks["step"]
             marks["my"] = marks["row"] + 0.5
             layers.append(
@@ -392,10 +418,7 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
                     x=alt.X("mx:Q", scale=x_scale), y=alt.Y("my:Q", scale=y_scale),
                     text="glyph:N",
                     color=alt.Color("mark_colour:N", scale=None, legend=None),
-                    tooltip=[alt.Tooltip("account:N", title="Account"),
-                             alt.Tooltip("mark_label:N", title="Event"),
-                             alt.Tooltip("step:Q", title="Trade"),
-                             alt.Tooltip("balance:Q", title="Balance", format="$,.0f")],
+                    tooltip=tooltip,
                 )
             )
 

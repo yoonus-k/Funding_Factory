@@ -12,11 +12,20 @@ is exactly what happened the last time derivations lived in the UI.
     │                            ⚙ Settings   💾 Runs   ↻ New run   │
     │ Net Equity   Locked   Bankroll   Paid/Bought   Overlap        │
     ├──────────────────────────────────────────────────────────────┤
-    │ 🗓 Rotation Calendar │ 💵 Money │ 📈 Distribution │ …          │
+    │ 🗓 Rotation Calendar │ 💵 Money │ 🔀 Market │ 🔬 Account │ …    │
     │                                                              │
     │   ⏮ ◀ ▶ ⏭   ▶ Step 1   ▶▶ Step 10   ⏭ Run to end   [cursor]  │
     │   ┌────────────────── the calendar, full width ───────────┐   │
+    │   │ 🔍 Live at trade N │ 🩺 Fleet health │ 🪑 Seat history │   │
     └──────────────────────────────────────────────────────────────┘
+
+**One job, one place.** Six top-level tabs run one-run-then-many: the calendar's
+shape, its money, its market, one account of it, every trade of it, then N runs
+of the same settings. An account is traced in exactly one of them -- the
+Account Inspector -- and the calendar page's step table selects into it rather
+than drawing its own smaller copy. A number shown twice on one page reads as two
+measurements, which is why Lifetime Overlap is a header KPI and appears nowhere
+below it.
 
 The sidebar is gone. It held thirty controls permanently beside a chart whose
 whole grain is one trade per column, so the chart -- the thing the simulator is
@@ -371,21 +380,26 @@ def run_view(sim, panel: Controls, state, diag, read_only: bool,
     # toggle here that hid the last three; a mode switch that only decides
     # whether a tab exists is a second page state to reason about and to
     # sweep, in exchange for hiding tabs nobody has to click.
-    tabs = st.tabs(["🗓 Rotation Calendar", "💵 Money", "📈 Distribution",
-                    "🔀 Market & Diversification", "🔬 Account Inspector", "📋 Trade Log"])
+    # Named for the question each answers, and ordered one run -> many runs:
+    # this run's shape, this run's money, this run's market, one account of it,
+    # every trade of it -- then N runs of the same settings. "Distribution" said
+    # what the tab drew rather than what it does, and it drew nothing until a
+    # batch had been run.
+    tabs = st.tabs(["🗓 Rotation Calendar", "💵 Money", "🔀 Market & Diversification",
+                    "🔬 Account Inspector", "📋 Trade Log", "🎲 Multi-Sim"])
 
     with tabs[0]:
         calendar_tab(sim, state, diag, read_only)
     with tabs[1]:
         money_tab(sim, state)
     with tabs[2]:
-        distribution_tab(panel)
-    with tabs[3]:
         diversification_tab(sim, trade_df)
-    with tabs[4]:
+    with tabs[3]:
         inspector_tab(sim, state["accounts"])
-    with tabs[5]:
+    with tabs[4]:
         trade_log_tab(trade_df)
+    with tabs[5]:
+        distribution_tab(panel)
 
 
 # ===========================================================================
@@ -508,19 +522,33 @@ def calendar_tab(sim, state, diag, read_only: bool, expanded: bool = False) -> N
           "calendar the whole page without leaving those buttons behind.")
 
     st.markdown("<div class='wwa-rule'></div>", unsafe_allow_html=True)
-    below = st.tabs([f"🔍 Live at trade {cursor}", "🔀 Fleet health", "🪑 Seat history"])
+    # 🔀 belonged to the top-level "Market & Diversification" tab; two tabs on one
+    # page wearing the same glyph is a page you have to read twice.
+    below = st.tabs([f"🔍 Live at trade {cursor}", "🩺 Fleet health", "🪑 Seat history"])
     with below[0]:
-        step_detail(sim, state, step_slice, duty, seating, cursor)
+        step_detail(step_slice, duty, cursor)
     with below[1]:
         health_check(sim, state, diag)
     with below[2]:
         seat_history(seating)
 
 
-def step_detail(sim, state, step_slice, duty, seating, cursor: int) -> None:
+def step_detail(step_slice, duty, cursor: int) -> None:
+    """Who was alive at the cursor, and which seats were on duty.
+
+    **This panel does not trace an account.** It used to: a "Trace an account"
+    selectbox sat in the right column and an expander below drew the balance
+    curve and the transitions table -- both a strict subset of the Account
+    Inspector tab, off the same `get_account_trace` and the same
+    `charts.account_balance` figure, which is why the two had to be given
+    different Plotly keys to stop Streamlit raising on the duplicate ID. Two
+    controls writing one session key, one of them showing less. Selecting a row
+    here now sets the Inspector's account and says so.
+    """
     left, right = st.columns([3, 2])
     with left:
-        st.caption(f"Every account alive at trade {cursor}. Select a row to trace it.")
+        st.caption(f"Every account alive at trade {cursor}. "
+                   "Select a row to load it into the Account Inspector.")
         if step_slice.empty:
             st.caption("Nothing was trading at this trade.")
         else:
@@ -548,39 +576,23 @@ def step_detail(sim, state, step_slice, duty, seating, cursor: int) -> None:
                     st.session_state.grid_pick = chosen
                     st.session_state.inspect_account = chosen
                     st.rerun()
+        if st.session_state.inspect_account is not None:
+            st.caption(f"Selected **A{int(st.session_state.inspect_account)}** — open the "
+                       "**🔬 Account Inspector** tab for its balance curve, every trade it "
+                       "took and every state it passed through.")
     with right:
+        st.markdown("###### Duty at this trade")
         for phase in Phase.ORDER:
             reading = duty[phase]
             if not reading["occupied"]:
                 continue
             st.caption(
-                f"**{Phase.label(phase)} at trade {cursor}** — on duty: "
+                f"**{Phase.label(phase)}** — on duty: "
                 + (", ".join(f"S{i + 1}" for i in reading["trading"]) or "nobody")
                 + (" · resting: " + ", ".join(f"S{i + 1}" for i in reading["resting"])
                    if reading["resting"] else " · nobody resting"))
-        ids = sorted(seating["account_id"].unique().tolist())
-        if ids:
-            default = (ids.index(st.session_state.inspect_account)
-                       if st.session_state.inspect_account in ids else 0)
-            traced = st.selectbox("Trace an account", ids, index=default,
-                                  format_func=lambda value: f"A{value}", key="trace_pick")
-            if traced != st.session_state.inspect_account:
-                st.session_state.inspect_account = int(traced)
-
-    if st.session_state.inspect_account is not None:
-        chosen_id = int(st.session_state.inspect_account)
-        with st.expander(f"🔬 A{chosen_id} — full trace", expanded=True):
-            trace = sim.get_account_trace(chosen_id)
-            if trace["account"] is None or trace["trades"].empty:
-                st.caption(f"A{chosen_id} has not traded yet.")
-            else:
-                st.plotly_chart(charts.account_balance(trace, sim.config),
-                                use_container_width=True, key="inline_account_balance")
-                if not trace["transitions"].empty:
-                    st.dataframe(
-                        trace["transitions"][["step", "phase_at_trade", "status_before",
-                                              "status_after", "reason", "pnl", "raw_balance_after"]],
-                        use_container_width=True, hide_index=True)
+        if not any(duty[phase]["occupied"] for phase in Phase.ORDER):
+            st.caption("No level is occupied yet.")
 
 
 def seat_history(seating) -> None:
@@ -598,11 +610,21 @@ def seat_history(seating) -> None:
 
 
 def health_check(sim, state, diag) -> None:
+    """Two questions, in this order: is the pipeline full, and is it decorrelated.
+
+    Eight metrics in two unlabelled rows of four read as eight equal numbers.
+    They are not: the first four say how much of the structure is in use, the
+    last three say whether the structure is doing the one thing it exists for.
+    Lifetime Overlap used to open the second row and is gone from here -- it is
+    a header KPI, on screen at all times, and printing it twice on one page
+    invites the reading that they are two different measurements.
+    """
     config = sim.config
     accounts = state["accounts"]
     live = {phase: sum(1 for a in accounts if a.status == phase) for phase in Phase.ORDER}
     pending = sum(1 for a in accounts if a.pending(state["current_step"]))
 
+    st.markdown("###### Seats in use")
     c = st.columns(4)
     c[0].metric("Phase 1", f"{live[Phase.EVAL1]} / {config.seats_for(Phase.EVAL1)}",
                 delta=f"{pending} waiting for a rung" if pending else None, delta_color="off",
@@ -619,18 +641,17 @@ def health_check(sim, state, diag) -> None:
     overlap = diag["avg_lifetime_overlap"]
     eff_n = diag["effective_accounts"]
     corr = diag["avg_pairwise_correlation"]
-    d = st.columns(4)
-    d[0].metric("Lifetime Overlap", "n/a" if pd.isna(overlap) else f"{overlap:.1%}",
-                help="Share of the average account's trading life spent live alongside "
-                     "another account. This — not return correlation — is what decides "
-                     "whether the fleet is diversified.")
-    d[1].metric("Effective Accounts",
+    st.markdown("###### Is the fleet actually revolving?")
+    d = st.columns(3)
+    d[0].metric("Effective Accounts",
                 "n/a" if pd.isna(eff_n) else f"{eff_n:.1f} of {diag['compared_accounts']}",
-                help="Derived from lifetime overlap. 1.0 means the fleet behaves as one account.")
-    d[2].metric("Accounts per Trade", f"{diag['avg_concurrent_accounts']:.1f}",
+                help="Derived from the header's Lifetime Overlap. 1.0 means the fleet behaves "
+                     "as one account however many seats are open.")
+    d[1].metric("Accounts per Trade", f"{diag['avg_concurrent_accounts']:.1f}",
                 help="Mean accounts taking the SAME trade at the same moment. P1 ladder rung = "
-                     f"{diag['stagger_trades']} trades.")
-    d[3].metric("Realized Edge",
+                     f"{diag['stagger_trades']} trades (the diagnostic reports P1's; each "
+                     "level has its own).")
+    d[2].metric("Realized Edge",
                 "n/a" if pd.isna(diag["realized_r_per_trade"])
                 else f"{diag['realized_r_per_trade']:+.3f} R",
                 help="Fleet-weighted per-trade expectancy in R. Check it against the profile "
@@ -772,6 +793,8 @@ def inspector_tab(sim, accounts) -> None:
         status = status_by_id.get(account_id, "unknown")
         return f"A{account_id} — {palette.STATUS_ICON.get(status, '●')} {status}"
 
+    st.caption("The one place an account is traced. Selecting a row in the calendar page's "
+               "**🔍 Live at trade N** table lands here with that account already chosen.")
     index = ids.index(st.session_state.inspect_account) \
         if st.session_state.inspect_account in ids else len(ids) - 1
     chosen = st.selectbox("Account to trace", ids, index=index, format_func=label)

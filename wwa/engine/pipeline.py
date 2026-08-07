@@ -135,6 +135,10 @@ class Pipeline:
             seat = sim.seating.free_seat(stage.phase)
             if seat is None:
                 break
+            # The SAME schedule `sit` will record below -- `start_step_for` is a
+            # pure function of the seat, the step and the starts already claimed,
+            # none of which move between here and there. Asked twice so the fee
+            # can be refused before it is paid, not two independent answers.
             first_step = sim.seating.start_step_for(stage.phase, seat.index, step)
             # Don't pay a fee for a seat that cannot trade before the run ends:
             # that burns bankroll on an account with no trades and inflates the

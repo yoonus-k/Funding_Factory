@@ -216,30 +216,53 @@ assert opening_starts == list(range(0, len(opening_starts) * rung, rung)), \
 opening_seats = seating[(seating["phase"] == Phase.EVAL1) & (seating["from_step"] == 0)]["seat"]
 assert len(set(opening_seats)) == len(opening_seats), "two opening accounts share a seat"
 
-# The ladder is a per-SEAT opening date, applied once during ramp-up: seat k
-# opens at `k * rung` (guide p3, "activate weekly"). It is NOT a queue -- an
-# earlier version made every entrant wait a rung behind the previous one
-# forever, which left four seats permanently idle and one account trading. The
-# guide's own calendar refutes that: Acc 2 is binned in W6 and is ON again in W8.
+# The ladder is a per-SEAT opening date plus a collision rule: seat k opens at
+# `k * rung` (guide p3, "activate weekly"), and an entrant landing on a trade
+# another entrant already claimed is pushed one rung on -- guide p3 rule 01,
+# "Accounts don't start simultaneously". It is NOT a queue: the push is bounded
+# by the seat count, so an entrant waits behind the accounts arriving WITH it
+# and never behind every account that ever arrived. An earlier version did make
+# every entrant wait a rung behind the previous one forever, which left four
+# seats permanently idle and one account trading; the guide's own calendar
+# refutes that -- Acc 2 is binned in W6 and is ON again in W8.
 for phase in Phase.ORDER:
     rung = sim.config.stagger_for(phase)
     if rung <= 0:
         continue
     band = ladder[ladder["phase"] == phase]
+    pushes: list[int] = []
     for row in band.itertuples():
         opens = int(row.seat) * rung
-        assert row.start_step == max(int(row.seated_step), opens), \
+        earliest = max(int(row.seated_step), opens)
+        pushed = int(row.start_step) - earliest
+        pushes.append(pushed // rung)
+        assert pushed >= 0 and pushed % rung == 0, \
             (f"{phase}: A{row.account_id} in seat {row.seat} scheduled at {row.start_step}; "
-             f"seated {row.seated_step}, seat opens at {opens}")
-    print(f"  {phase}: entries scheduled at {sorted(int(s) for s in band['start_step'])}, "
+             f"seated {row.seated_step}, seat opens at {opens}, so the push is {pushed} "
+             f"-- not a whole number of rungs")
+    # THE INVARIANT the collision rule exists for. Before it, 22% of P2 entrants
+    # over 25 seeds started on a trade another entrant also started, because by
+    # then every seat's opening date was in the past and the ladder had become an
+    # opening ramp and nothing else.
+    starts = sorted(int(s) for s in band["start_step"])
+    assert starts == sorted(set(starts)), \
+        (f"{phase}: two entrants scheduled to start on the same trade\n"
+         f"{band[band['start_step'].duplicated(keep=False)]}")
+    print(f"  {phase}: entries scheduled at {starts}, "
           f"seat-to-start waits {[int(w) for w in band['rung_wait']]}")
+    print(f"    collision pushes (rungs): {sorted(set(pushes))}, "
+          f"{sum(1 for p in pushes if p) } of {len(pushes)} entrants pushed at all")
     traded_early = band[band["first_trade_step"].notna()
                         & (band["first_trade_step"] < band["start_step"])]
     assert traded_early.empty, \
         f"{phase}: an account traded before its seat opened\n{traded_early}"
 
 # The ramp-up itself: the seats of the opening batch open one rung apart, and
-# after it a freed seat refills without waiting for a rung.
+# after it a freed seat refills without waiting for a rung UNLESS the trade it
+# would start on is already claimed. That exception is the only wait a post-ramp
+# entrant may have, and it is what stops the ladder degenerating into an opening
+# ramp -- it is not the old queue, which made every entrant wait behind every
+# entrant before it whether or not they collided.
 opening_by_seat = (seating[(seating["phase"] == Phase.EVAL1) & (seating["from_step"] == 0)]
                    .sort_values("seat"))
 rung = sim.config.stagger_for(Phase.EVAL1)
@@ -250,10 +273,19 @@ assert ramp == [i * rung for i in range(len(ramp))], \
 refills = seating[(seating["from_step"] > 0)
                   & (seating["from_step"] >= len(ramp) * rung)]
 if not refills.empty:
+    prompt = refills[refills["start_step"] == refills["from_step"]]
     late = refills[refills["start_step"] > refills["from_step"]]
-    assert late.empty, \
-        f"a seat that had already opened still made its occupant wait:\n{late}"
-    print(f"  {len(refills)} post-ramp tenancies, all activating on the trade they were seated")
+    for row in late.itertuples():
+        # Something else must actually have been holding the trade it wanted.
+        rival = seating[(seating["phase"] == row.phase)
+                        & (seating["account_id"] != row.account_id)
+                        & (seating["start_step"] >= row.from_step)
+                        & (seating["start_step"] < row.start_step)]
+        assert not rival.empty, \
+            (f"A{row.account_id} was seated at {row.from_step} and made to wait until "
+             f"{row.start_step} with no other entrant holding a trade in between")
+    print(f"  {len(refills)} post-ramp tenancies: {len(prompt)} started on the trade they "
+          f"were seated, {len(late)} pushed off a trade another entrant had claimed")
 
 # The ladder must be legible from trade 0, which is the whole point: at trade 0
 # nothing has happened yet, so anything driven only by completed trades draws

@@ -20,7 +20,7 @@ Run after any change to `wwa/cli`, `wwa/app` or `wwa/engine`.
 from __future__ import annotations
 
 import sys
-from dataclasses import asdict, fields
+from dataclasses import fields
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

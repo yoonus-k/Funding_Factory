@@ -64,7 +64,6 @@ FLAGS: list[tuple[str, type, str, str]] = [
      "Evaluations BOUGHT at step 0 (started on a ladder, one per rung)"),
     ("--p2-buffer-cap", int, "p2_buffer_cap", "Accounts queued for a Phase 2 slot"),
     ("--funded-buffer-cap", int, "funded_buffer_cap", "Accounts queued for a funded slot"),
-    ("--accounts-per-rotation", int, "accounts_per_rotation", "Legacy field, retained on the config"),
 
     ("--initial-fee-bankroll", float, "initial_fee_bankroll", "Cash reserved for evaluation fees"),
     ("--eval-fee", float, "eval_fee", "Per-evaluation fee (firm rule)"),
@@ -89,7 +88,6 @@ FLAGS: list[tuple[str, type, str, str]] = [
     ("--rr-min", float, "rr_min", "Minimum sampled reward:risk"),
     ("--rr-max", float, "rr_max", "Maximum sampled reward:risk -- clipping this low erases the profiles"),
     ("--common-shock-std", float, "common_shock_std", "Shared shock magnitude"),
-    ("--idiosyncratic-shock-std", float, "idiosyncratic_shock_std", "Legacy field; the shared stream makes it inert"),
     ("--regime-switch-prob", float, "regime_switch_prob", "Probability of a regime shift per step"),
 
     # The three levels, one row each per setting. Everything is in TRADES --
@@ -112,7 +110,6 @@ FLAGS: list[tuple[str, type, str, str]] = [
      "Share of locked profit the trader keeps (100 = the guide's gross figures)"),
     ("--execution-noise-std", float, "execution_noise_std", "Fill slippage on a shared winner's R"),
 
-    ("--max-cycles-without-replacement", int, "max_cycles_without_replacement", "Legacy replacement trigger"),
     ("--sweep-rr-min", float, "sweep_rr_min", "Sweep grid minimum rr mean"),
     ("--sweep-rr-max", float, "sweep_rr_max", "Sweep grid maximum rr mean"),
     ("--sweep-rr-steps", int, "sweep_rr_steps", "Sweep grid rr points"),
@@ -120,8 +117,6 @@ FLAGS: list[tuple[str, type, str, str]] = [
     ("--sweep-win-max", float, "sweep_win_max", "Sweep grid maximum win probability"),
     ("--sweep-win-steps", int, "sweep_win_steps", "Sweep grid win probability points"),
     ("--monte-carlo-runs", int, "monte_carlo_runs", "Monte Carlo replications"),
-    ("--monte-carlo-trades", int, "monte_carlo_trades", "Monte Carlo trade horizon"),
-    ("--monte-carlo-accounts", int, "monte_carlo_accounts", "Accounts in Monte Carlo validation"),
 ]
 
 

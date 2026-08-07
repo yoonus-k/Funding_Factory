@@ -46,17 +46,6 @@ class DerivedViews:
     def get_trades(self) -> pd.DataFrame:
         return self._trade_frame()
 
-    def get_equity_by_account(self) -> pd.DataFrame:
-        """Per-account balance path over steps (steps x account_id)."""
-        frame = self._trade_frame()
-        if frame.empty:
-            return pd.DataFrame()
-        taken = frame[frame["was_trade_taken"]]
-        if taken.empty:
-            return pd.DataFrame()
-        return taken.pivot_table(index="step", columns="account_id",
-                                 values="balance_after", aggfunc="last")
-
     # ------------------------------------------------------------------
     # Targets
     # ------------------------------------------------------------------
@@ -68,36 +57,8 @@ class DerivedViews:
         return float((balance - base) / goal * 100.0)
 
     # ------------------------------------------------------------------
-    # Lifecycle and funnel
+    # The funnel
     # ------------------------------------------------------------------
-    def get_lifecycle(self) -> pd.DataFrame:
-        """One row per state change or notable event, oldest first.
-
-        Includes synthetic 'purchased' rows so every account's life starts
-        somewhere, which is what lets the funnel conserve flow.
-        """
-        rows = [
-            {
-                "step": account.purchased_step,
-                "day": account.purchased_step // max(self.config.trades_per_day, 1),
-                "account_id": account.account_id, "status_before": "-",
-                "status_after": Phase.EVAL1, "reason": "purchased", "pnl": 0.0,
-                "locked_payout": 0.0, "balance_after": account.starting_balance,
-                "phase": Phase.EVAL1,
-            }
-            for account in self.all_accounts()
-        ]
-        frame = self._trade_frame()
-        if not frame.empty:
-            changes = frame[frame["reason"].isin(Reason.TRANSITIONS + (Reason.LOCK_RESET,))]
-            cols = ["step", "day", "account_id", "status_before", "status_after",
-                    "reason", "pnl", "locked_payout", "balance_after", "phase"]
-            rows.extend(changes[cols].to_dict("records"))
-        result = pd.DataFrame(rows)
-        if result.empty:
-            return result
-        return result.sort_values(["step", "account_id"]).reset_index(drop=True)
-
     def get_funnel(self) -> Dict[str, Any]:
         """Cumulative account funnel with explicit failure sinks.
 
@@ -148,88 +109,6 @@ class DerivedViews:
         counts["pass_rate_p2"] = (len(passed_p2) / len(passed_p1)) if passed_p1 else 0.0
         counts["paid_rate"] = (paid_accounts / entered) if entered else 0.0
         return counts
-
-    # ------------------------------------------------------------------
-    # Activity blocks
-    # ------------------------------------------------------------------
-    BLOCK_COLUMNS = ["account_id", "phase", "start", "end", "trades", "wins", "losses",
-                     "payout", "ended_blown", "balance_start", "balance_end", "r_sum",
-                     "max_dd_pct", "ended", "regime_mix", "r_per_trade"]
-
-    def get_activity_blocks(self, gap_threshold: int | None = None) -> pd.DataFrame:
-        """Contiguous runs of ACTIVE trading per account.
-
-        A block breaks on a phase change AND on any gap longer than
-        `gap_threshold` steps. Buffer waits and rotation rests therefore appear
-        as real gaps, which is what makes the deployment rhythm visible.
-        """
-        if gap_threshold is None:
-            gap_threshold = max(self.config.trades_per_day, 1) * 2
-        frame = self._trade_frame()
-        empty = pd.DataFrame(columns=self.BLOCK_COLUMNS)
-        if frame.empty:
-            return empty
-        taken = frame[frame["was_trade_taken"]]
-        if taken.empty:
-            return empty
-
-        rows = []
-        for account_id, group in taken.groupby("account_id", sort=True):
-            group = group.sort_values("step")
-            block: dict | None = None
-            prev_step = None
-            for record in group.itertuples():
-                broke = (
-                    block is None
-                    or record.phase_at_trade != block["phase"]
-                    or (prev_step is not None and record.step - prev_step > gap_threshold)
-                )
-                if broke:
-                    if block is not None:
-                        rows.append(self._finish_block(block))
-                    block = {"account_id": account_id, "phase": record.phase_at_trade,
-                             "start": record.step, "end": record.step, "trades": 0,
-                             "wins": 0, "losses": 0, "payout": 0.0, "ended_blown": False,
-                             "balance_start": float(record.balance_before),
-                             "balance_end": float(record.raw_balance_after),
-                             "r_sum": 0.0, "max_dd_pct": 0.0, "ended": "running",
-                             "_peak": float(record.balance_before), "_regimes": {}}
-                block["end"] = record.step
-                block["trades"] += 1
-                block["wins"] += int(bool(record.win))
-                block["losses"] += int(not record.win)
-                block["payout"] += float(record.locked_payout)
-                block["ended_blown"] = record.reason == Reason.BLOWN
-                # Charts must show the balance actually reached, not the value
-                # left behind after a pass or payout reset.
-                block["balance_end"] = float(record.raw_balance_after)
-                block["r_sum"] += float(record.rr) if record.win else -1.0
-                block["_peak"] = max(block["_peak"], float(record.raw_balance_after))
-                if block["_peak"] > 0:
-                    drop = (block["_peak"] - float(record.raw_balance_after)) / block["_peak"]
-                    block["max_dd_pct"] = max(block["max_dd_pct"], drop * 100.0)
-                block["_regimes"][record.regime] = block["_regimes"].get(record.regime, 0) + 1
-                block["ended"] = Reason.OUTCOME.get(record.reason, "running")
-                prev_step = record.step
-            if block is not None:
-                rows.append(self._finish_block(block))
-        blocks = pd.DataFrame(rows)
-        if not blocks.empty:
-            # Give single-trade blocks a visible width.
-            blocks["end"] = blocks[["end", "start"]].max(axis=1)
-            blocks.loc[blocks["end"] == blocks["start"], "end"] += 1
-        return blocks
-
-    @staticmethod
-    def _finish_block(block: dict) -> dict:
-        """Collapse the running accumulators into the columns charts read."""
-        regimes = block.pop("_regimes")
-        block.pop("_peak")
-        total = sum(regimes.values()) or 1
-        top = sorted(regimes.items(), key=lambda item: -item[1])[:3]
-        block["regime_mix"] = " · ".join(f"{name} {count / total:.0%}" for name, count in top)
-        block["r_per_trade"] = block["r_sum"] / block["trades"] if block["trades"] else 0.0
-        return block
 
     # ------------------------------------------------------------------
     # The rotation calendar
@@ -588,7 +467,11 @@ class DerivedViews:
         if not self.trade_events:
             return out
 
-        frame = pd.DataFrame([event.__dict__ for event in self.trade_events])
+        # Through the cache like every other derivation. This one method built
+        # its own frame from the event list, so the most-called view on the page
+        # -- header KPI, Fleet health, and every CLI run -- rebuilt ~10k rows
+        # that the ten methods around it were already sharing.
+        frame = self._trade_frame()
         taken = frame[frame["was_trade_taken"]]
         if not taken.empty:
             # Every account trading on the same step takes the same trade, so

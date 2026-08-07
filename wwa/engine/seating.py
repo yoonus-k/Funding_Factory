@@ -19,6 +19,10 @@ Three rules, each of which was a bug before it was a rule:
     replacement back into seat 0.
   * **Duty phase comes from the seat, not the account.** A replacement inherits
     its row's rhythm instead of restarting the cycle.
+  * **No two entrants to a level start on the same trade.** The ladder is a
+    per-seat opening date, so once every seat has opened it stopped separating
+    anything; accounts promoted together entered together. `start_step_for`
+    pushes a colliding entrant one rung on.
 """
 
 from __future__ import annotations
@@ -158,13 +162,53 @@ class SeatingChart:
                 slot.vacated_step = item.to_step
 
     # -- mutations -------------------------------------------------------
-    def start_step_for(self, phase: str, seat_index: int, step: int) -> int:
+    def booked_starts(self, phase: str, step: int) -> set[int]:
+        """Start trades already claimed by entrants to this level.
+
+        Only claims that have not come up yet can be collided with, so this is
+        a handful of entries however long the run is -- one per seat at most,
+        plus the rare tenancy that ended before its rung came up. A tenancy that
+        began trading long ago is not an *entrant* and is not in the way.
+
+        Closed tenancies count too: an account binned while still waiting for
+        its rung leaves its claim behind. Honouring a dead claim costs the next
+        entrant one rung; ignoring it would put two accounts on the same start
+        trade, which is the whole thing this prevents.
+        """
+        return {int(occupancy.start_step)
+                for slot in self.levels[phase]
+                for occupancy in slot.history
+                if int(occupancy.start_step) >= int(step)}
+
+    def start_step_for(self, phase: str, seat_index: int, step: int,
+                       booked: set[int] | None = None) -> int:
         """When an account taking this seat now may take its first trade.
 
-        The seat's opening date or now, whichever is later -- so the ladder
-        shapes the opening ramp and then gets out of the way.
+        Two rules, and the second one is why this is not just a `max`:
+
+          * **the seat's opening date, or now, whichever is later.** Seat k opens
+            at `k * rung`, which ladders the opening batch and then gets out of
+            the way -- a seat that has already opened refills immediately.
+          * **no two entrants to a level start on the same trade.** Field guide
+            p3, rule 01: "Accounts don't start simultaneously." Two accounts
+            promoted on the same trade used to enter on the same trade, because
+            by then every seat's opening date was in the past, so the ladder was
+            an opening ramp and nothing else. Measured over 25 seeds, 22% of P2
+            entrants shared their start trade with another entrant.
+
+        The push is one rung at a time against claims that have not come up yet,
+        so it is not the queue this replaced: a colliding entrant waits behind
+        the accounts arriving *with* it, never behind every account that ever
+        arrived. With nothing else entering, it does not wait at all.
         """
-        return max(int(step), first_activation(seat_index, self.config.stagger_for(phase)))
+        rung = self.config.stagger_for(phase)
+        start = max(int(step), first_activation(seat_index, rung))
+        if rung <= 0:
+            return start
+        claimed = self.booked_starts(phase, step) if booked is None else booked
+        while start in claimed:      # terminates: `claimed` is finite
+            start += rung
+        return start
 
     def sit(self, account, phase: str, step: int) -> Slot | None:
         """Seat an account in the longest-empty seat of a level.

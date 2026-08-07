@@ -46,25 +46,31 @@ max_risk_pct: 4.5              # hard cap; was 3.5, which clipped every eval tra
 #                        information. Sized by the guide's capital split:
 #                        funded $500K = 5 x $100K, P2 $500K held ready, P1
 #                        $200-300K of evaluations in flight.
-#   stagger_trades       THE LADDER. An entrant starts one rung after whoever
-#                        entered this level last, never earlier than now, so
-#                        accounts seated together do not start together --
-#                        which is the only way co-live accounts can decorrelate,
-#                        since they all take the identical trade.
+#   stagger_trades       THE LADDER, in two parts. Seat k of a level opens at
+#                        `k * rung`, which is the opening ramp: A0 starts at
+#                        trade 0, A1 at 5, ... A4 at 20. And no two entrants to
+#                        a level may start on the same trade -- a second account
+#                        arriving on a trade already claimed is pushed one rung
+#                        on. That is the only way co-live accounts can
+#                        decorrelate at entry, since they all take the identical
+#                        trade.
 #
-#                        1 = the field guide's rotation calendar read at TRADE
-#                        grain, which is this model's unit. Its calendar column
-#                        is a week; ours is a trade, so "activate weekly"
-#                        becomes "activate every trade":
+#                        5, because the rung has to be wide enough to see and to
+#                        matter. At 1 the ramp was over by trade 4 and a
+#                        colliding entrant was separated by a single trade --
+#                        less than the duty cycle already gave it. The guide's
+#                        calendar column is a week and ours is a trade, so
+#                        "activate weekly" has no exact rate here; what it fixes
+#                        is the SHAPE, one account per rung:
 #
-#                          trade 0   A0
-#                          trade 1   A0 A1
-#                          trade 2   A0 A1 A2
-#                          trade 3   A0 A1 A2 A3
-#                          trade 4      A1 A2 A3 A4   <- A0 rests, it did its 4
-#                          trade 5   A0    A2 A3 A4
+#                          trade  0   A0
+#                          trade  5   A0 A1
+#                          trade 10   A0 A1 A2
+#                          trade 15   A0 A1 A2 A3
+#                          trade 20   A0 A1 A2 A3 A4
 #
-#                        Five seats, four trading, one resting, forever.
+#                        after which the duty cycle below keeps four of the five
+#                        trading and one resting, forever.
 #   rotation_on_trades   THE DUTY CYCLE. Trades ON then trades OFF, phased by
 #   rotation_off_trades  SEAT, so the seats of a level rest in turn instead of
 #                        the whole level resting at once. Set either to 0 to
@@ -74,17 +80,17 @@ max_risk_pct: 4.5              # hard cap; was 3.5, which clipped every eval tra
 phases:
   eval1:
     seats: 5
-    stagger_trades: 1
+    stagger_trades: 5
     rotation_on_trades: 4
     rotation_off_trades: 1
   eval2:
     seats: 5
-    stagger_trades: 1
+    stagger_trades: 5
     rotation_on_trades: 4
     rotation_off_trades: 1
   funded:
     seats: 5
-    stagger_trades: 1
+    stagger_trades: 5
     rotation_on_trades: 4
     rotation_off_trades: 1
 
@@ -109,15 +115,12 @@ execution_noise_std: 0.05       # fill slippage on a SHARED winner's R; never fl
 
 # --- Market model ---------------------------------------------------------
 common_shock_std: 0.03
-idiosyncratic_shock_std: 0.05   # retained on the config; the shared stream makes it inert
 rr_min: 0.2
 rr_max: 5.0                     # 2.0 clipped the right tail off every profile
 regime_switch_prob: 0.02
 
 # --- Account rules --------------------------------------------------------
 profit_reset_after_lock: true   # lock the excess and keep trading, don't retire
-max_cycles_without_replacement: 1
-accounts_per_rotation: 12       # legacy field, retained on the config
 
 # --- Artifacts ------------------------------------------------------------
 output_dir: artifacts/wwa_simulation
@@ -131,5 +134,3 @@ sweep_win_min: 0.25
 sweep_win_max: 0.7
 sweep_win_steps: 10
 monte_carlo_runs: 100
-monte_carlo_trades: 150
-monte_carlo_accounts: 10

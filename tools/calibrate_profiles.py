@@ -70,9 +70,12 @@ ARCHETYPES = [
 ]
 
 # Not specified by the guide, so held fixed across all five: the archetypes are
-# meant to differ in win rate and outcome, not in how often they pull the
-# trigger or how dispersed their winners are.
-RR_STD, TRADE_ACCEPTANCE = 0.75, 0.85
+# meant to differ in win rate and outcome, not in how dispersed their winners
+# are. Acceptance is 1.0 -- the trader takes every valid setup. It used to be
+# 0.85, which threw away one setup in seven for no modelled reason: the skip
+# draw is independent of the regime, the shock and the win, so it did not model
+# discretion, only a thinner sample of the same distribution.
+RR_STD, TRADE_ACCEPTANCE = 0.75, 1.0
 
 
 def measure(win_prob: float, rr_mean: float) -> tuple[float, float]:
@@ -132,7 +135,7 @@ source: "Revolving Door Strategy field guide, p4 (five equity archetypes)"
 win_prob: {win_prob:.4f}
 rr_mean: {rr_mean:.4f}
 rr_std: {rr_std}
-trade_acceptance: {trade_acceptance}
+trade_acceptance: {trade_acceptance}    # the trader takes every valid setup; nothing is skipped
 
 calibrated: true
 realized_r_per_trade: {realized_r:.4f}

@@ -45,7 +45,6 @@ class SimulationConfig:
     cycles: int
     trades_per_cycle: int
     trades_per_day: int
-    accounts_per_rotation: int
     initial_fee_bankroll: float
     eval_fee: float
     eval_start_balance: float
@@ -66,7 +65,6 @@ class SimulationConfig:
     max_risk_pct: float
     trade_acceptance: float
     common_shock_std: float
-    idiosyncratic_shock_std: float
     rr_mean: float
     rr_std: float
     rr_min: float
@@ -74,7 +72,6 @@ class SimulationConfig:
     win_prob: float
     regime_switch_prob: float
     profit_reset_after_lock: bool
-    max_cycles_without_replacement: int
     output_dir: Path
     generate_sweep: bool
     sweep_rr_min: float
@@ -84,8 +81,6 @@ class SimulationConfig:
     sweep_win_max: float
     sweep_win_steps: int
     monte_carlo_runs: int
-    monte_carlo_trades: int
-    monte_carlo_accounts: int
 
     # --- The three levels -------------------------------------------------
     # One block per level, identical in shape. P1, P2 and Funded are the same

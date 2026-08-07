@@ -73,14 +73,21 @@ check("evals funded by one lock", int(lock_value // config.eval_fee), 6)
 
 print("\n  Rule 10 / p3 — 4 ON, 1 OFF, activate one per rung, AT EVERY LEVEL")
 # The guide's calendar column is a WEEK; this model's column is a TRADE, so its
-# 4-ON/1-OFF and "activate weekly" are read at trade grain. That is the one
-# deliberate reinterpretation in the file, and it is what makes the fleet ramp
-# A0 / A0-A1 / A0-A1-A2 / A0-A1-A2-A3 / A1-A2-A3-A4 over the first five trades.
+# 4-ON/1-OFF is read at trade grain. That is the one deliberate reinterpretation
+# in the file, and it is what keeps four of five seats trading and one resting.
+#
+# "Activate weekly" gets no such exact translation, so the rung is asserted as a
+# SHAPE rather than a rate: strictly positive, so entrants are laddered at all,
+# and at least as wide as one duty period, so the separation it buys outlives a
+# single rest. A rung of 1 satisfied the first and failed the second -- it put
+# a colliding entrant one trade behind, which is less than the duty cycle was
+# already giving it, and the whole opening ramp was over by trade 4.
 for phase in Phase.ORDER:
     on, off = config.rotation_for(phase)
     check(f"{phase}: trades ON", on, 4)
     check(f"{phase}: trades OFF", off, 1)
-    check(f"{phase}: ladder rung", config.stagger_for(phase), 1)
+    check(f"{phase}: ladder rung is at least one duty period",
+          config.stagger_for(phase) >= on + off, True)
     seats = config.seats_for(phase)
     offsets = [rotation_offset(s, on, off) for s in range(seats)]
     # Seat k opens k rungs late, so it must rest k rungs late too, or the seats

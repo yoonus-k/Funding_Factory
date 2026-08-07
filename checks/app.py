@@ -273,6 +273,28 @@ else:
     print("  ok    exit restores the page")
 report("back from expanded", at)
 
+print("\n== one job, one place ==")
+# The calendar page used to carry its own account trace: a second "Trace an
+# account" selectbox and an expander drawing the same `charts.account_balance`
+# figure as the Account Inspector, off the same session key. Two controls
+# writing one value, one of them showing less -- and the duplicate Plotly figure
+# is why the two needed distinct keys to stop Streamlit raising on the ID.
+at = fresh()
+at = click(at, "Run to end")
+tracers = [box.label for box in at.selectbox if "trace" in box.label.lower()]
+if len(tracers) != 1:
+    failures.append(("duplicate tracer", f"expected one account tracer, found {tracers}"))
+    print(f"  FAIL  {len(tracers)} account tracers on the run view: {tracers}")
+else:
+    print(f"  ok    exactly one account tracer ({tracers[0]})")
+overlaps = [m for m in at.metric if "Lifetime Overlap" in m.label]
+if len(overlaps) != 1:
+    failures.append(("duplicate metric", f"Lifetime Overlap rendered {len(overlaps)} times"))
+    print(f"  FAIL  Lifetime Overlap rendered {len(overlaps)} times")
+else:
+    print("  ok    Lifetime Overlap is a header KPI and appears nowhere below it")
+report("run view after the de-duplication", at)
+
 print("\n== the preset reset clears derived widgets ==")
 # Picking a new firm must re-seed the risk numbers, not keep the old firm's.
 at = fresh()

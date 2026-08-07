@@ -92,10 +92,42 @@ ACTION_EMPHASIS = {
     Action.PENDING: 0.55,
 }
 
+# --- The two cells that end something --------------------------------------
+# A payout lock and a blow-up are not just a win and a loss: one is money out of
+# the machine, the other is an account dying. They are the events you scan the
+# calendar FOR, so they get their own fill and their own legend entry rather
+# than a glyph alone.
+#
+# **Same hue, deeper shade.** The fill still has to answer "did this trade win?"
+# first -- see the calendar's marker rule -- so a lock stays green and a blow-up
+# stays red, and only the shade moves. Measured against the #0E1117 surface:
+# the lock fill is dE 29.8 from the win green and the bin fill dE 21.9 from the
+# loss red, which is what makes them readable side by side, and dE 85 / dE 36
+# from the off-duty orange, which is what stops a dead account reading as a
+# resting one. Their contrast against the surface is lower than the palette's
+# usual 3:1 floor (2.80:1 and 2.19:1) and that is the deliberate trade: these
+# cells are never read against the background, only against the cells beside
+# them, and "terminal" is the one thing a deeper shade says for free.
+CELL_LOCKED = "locked"
+CELL_BLOWN = "blown"
+
+ACTION_COLOR[CELL_LOCKED] = "#076b07"
+ACTION_COLOR[CELL_BLOWN] = "#8f2323"
+ACTION_LABEL[CELL_LOCKED] = "Payout locked"
+ACTION_LABEL[CELL_BLOWN] = "Account blown"
+ACTION_EMPHASIS[CELL_LOCKED] = 1.0
+ACTION_EMPHASIS[CELL_BLOWN] = 1.0
+
 # One-off events drawn ON TOP of a cell, never instead of it.
+#
+# **Ink, not the status hue.** Lock was `STATUS["good"]` on a win cell and bin
+# was `STATUS["critical"]` on a loss cell -- each glyph drawn in exactly the
+# colour of the fill underneath it, so the two markers that matter most were
+# invisible and only the promotion triangle ever showed. On the deeper lock and
+# bin fills above, ink is what reads.
 MARKER_COLOR = {
-    Marker.LOCK: STATUS["good"],
-    Marker.BIN: STATUS["critical"],
+    Marker.LOCK: INK,
+    Marker.BIN: INK,
     Marker.PROMOTE: STAGE["paid"],
 }
 MARKER_GLYPH = dict(Marker.GLYPH)

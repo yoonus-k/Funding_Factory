@@ -12,7 +12,7 @@ source: "Revolving Door Strategy field guide, p4 (five equity archetypes)"
 win_prob: 0.4068
 rr_mean: 0.7594
 rr_std: 0.75
-trade_acceptance: 0.85
+trade_acceptance: 1.0    # the trader takes every valid setup; nothing is skipped
 
 calibrated: true
 realized_r_per_trade: -0.1200
