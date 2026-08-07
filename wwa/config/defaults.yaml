@@ -12,13 +12,13 @@
 # a value differs from the guide, the comment says why.
 
 # --- Horizon --------------------------------------------------------------
-# One cycle is exactly one trading week (trades_per_day * days_per_week), so
-# `cycles` reads as weeks and the default horizon is the guide's own 10-week
-# rotation calendar.
-cycles: 10                      # = weeks
-trades_per_cycle: 25            # = trades_per_day * days_per_week
+# THE UNIT IS A TRADE. Nothing in this model is denominated in weeks: the
+# horizon is `cycles * trades_per_cycle` trades, the ladder is measured in
+# trades, and the duty cycle is measured in trades. `trades_per_day` survives
+# only for day-stamped accounting on the event log.
+cycles: 10                      # blocks of trades
+trades_per_cycle: 25            # trades per block -> 250 trades total
 trades_per_day: 5
-days_per_week: 5
 seed: 41
 
 # --- Capital --------------------------------------------------------------
@@ -29,38 +29,82 @@ initial_fee_bankroll: 7500.0
 # --- Risk (whole-number percents, divided by 100 at the point of use) ------
 # Guide rule 06: aggressive eval risk 4-4.5% (Golden Bullet). Rule 07: funded
 # risk 1% fixed, "protect the golden goose".
-eval_p1_risk_pct: 4.5
-eval_p2_risk_pct: 4.0
+eval_p1_risk_pct: 1.0
+eval_p2_risk_pct: 1.0
 funded_risk_pct: 1.0
-loss_risk_multiplier: 1.22      # evaluations only; funded accounts stay flat
-max_risk_pct: 5.0               # hard cap; was 3.5, which clipped every eval trade
+loss_risk_multiplier: 1.0      # evaluations only; funded accounts stay flat
+max_risk_pct: 4.5              # hard cap; was 3.5, which clipped every eval trade
 
-# --- Pipeline width -------------------------------------------------------
-# The guide's three-tier architecture, sized by capital:
-#   Tier 1 ACTIVE        $500K  = 5 x $100K funded
-#   Tier 2 BACKUP READY  $500K  = 5 x $100K passed Phase 2, held ready
-#   Tier 3 PIPELINE      $200-300K of evaluations in flight
-# These are also the number of SEATS each tier has, and therefore the number of
-# rows the rotation calendar draws for it.
-initial_accounts: 3             # evaluations BOUGHT at step 0 (started on a ladder)
-max_concurrent_p1: 3
-max_concurrent_p2: 5
-max_concurrent_funded: 5
+# --- The three levels -----------------------------------------------------
+# P1, P2 and FUNDED are ONE structure with three sets of numbers. Each level
+# holds a fixed number of seats, ladders every account that enters it, and runs
+# its own duty cycle. Nothing below is special-cased by level -- change a number
+# here and only that level changes.
+#
+#   seats                how many accounts the level holds at once. A seat is a
+#                        permanent row on the rotation calendar; an empty row is
+#                        information. Sized by the guide's capital split:
+#                        funded $500K = 5 x $100K, P2 $500K held ready, P1
+#                        $200-300K of evaluations in flight.
+#   stagger_trades       THE LADDER. An entrant starts one rung after whoever
+#                        entered this level last, never earlier than now, so
+#                        accounts seated together do not start together --
+#                        which is the only way co-live accounts can decorrelate,
+#                        since they all take the identical trade.
+#
+#                        1 = the field guide's rotation calendar read at TRADE
+#                        grain, which is this model's unit. Its calendar column
+#                        is a week; ours is a trade, so "activate weekly"
+#                        becomes "activate every trade":
+#
+#                          trade 0   A0
+#                          trade 1   A0 A1
+#                          trade 2   A0 A1 A2
+#                          trade 3   A0 A1 A2 A3
+#                          trade 4      A1 A2 A3 A4   <- A0 rests, it did its 4
+#                          trade 5   A0    A2 A3 A4
+#
+#                        Five seats, four trading, one resting, forever.
+#   rotation_on_trades   THE DUTY CYCLE. Trades ON then trades OFF, phased by
+#   rotation_off_trades  SEAT, so the seats of a level rest in turn instead of
+#                        the whole level resting at once. Set either to 0 to
+#                        leave this level always on.
+#
+# 4 ON / 1 OFF, in trades: the guide's ratio at this model's grain.
+phases:
+  eval1:
+    seats: 5
+    stagger_trades: 1
+    rotation_on_trades: 4
+    rotation_off_trades: 1
+  eval2:
+    seats: 5
+    stagger_trades: 1
+    rotation_on_trades: 4
+    rotation_off_trades: 1
+  funded:
+    seats: 5
+    stagger_trades: 1
+    rotation_on_trades: 4
+    rotation_off_trades: 1
+
+# The guide's rotation calendar is FIVE accounts, entering one block apart:
+# Acc 1 in W1, Acc 2 in W2, ... Acc 5 in W5. That is this number, and the P1
+# `seats` above has to be at least as large or the last rungs have nowhere to
+# sit. The fees all leave the bankroll at trade 0; only the starts are laddered.
+initial_accounts: 5             # evaluations BOUGHT at trade 0 (started on a ladder)
 p2_buffer_cap: 5                # accounts queued for a Phase 2 seat
 funded_buffer_cap: 5            # accounts queued for a funded seat
 
 # --- Revolving Door deployment -------------------------------------------
 # Every account live on a step takes that step's trade, so accounts can only
-# decorrelate by NOT being alive together. These settings are the entire
-# diversification mechanism, and the guide states them in weeks:
-#   "Accounts don't start simultaneously. 4-weeks-ON, 1-week-OFF rotation, each
-#    offset by 1 week. Different accounts experience different equity curve
-#    segments. This is the foundational mechanism -- time-diversification."
-# Converted to steps by SimulationConfig.from_preset; see WEEK_FIELDS there.
+# decorrelate by NOT being alive together:
+#   "Accounts don't start simultaneously. Different accounts experience
+#    different equity curve segments. This is the foundational mechanism --
+#    time-diversification."
+# The per-level ladder and duty cycle above are that mechanism. This switch
+# turns the whole ladder off, which reproduces the copy-all failure mode.
 stagger_enabled: true
-stagger_weeks: 1                # gap between deployments
-rotation_on_weeks: 4            # funded duty cycle: weeks ON
-rotation_off_weeks: 1           # funded duty cycle: weeks OFF
 execution_noise_std: 0.05       # fill slippage on a SHARED winner's R; never flips win/loss
 
 # --- Market model ---------------------------------------------------------

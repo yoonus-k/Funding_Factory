@@ -12,7 +12,7 @@ validator; see docs/visualization_plan.md for the recorded results. Re-run it
 before changing any hex.
 
 This module is imported by BOTH `wwa.viz.charts` (Plotly) and
-`wwa.viz.tier_grid` (Vega-Lite), so the two stacks cannot drift.
+`wwa.viz.calendar` (Vega-Lite), so the two stacks cannot drift.
 """
 
 from __future__ import annotations
@@ -83,9 +83,13 @@ ACTION_EMPHASIS = {
     Action.REST: 0.62,
     Action.SKIP: 0.45,
     Action.READY: 0.30,
-    # The reserved-seat run IS the deployment ladder, and "where is the ladder?"
-    # is the question this chart was rebuilt to answer. It does not recede.
-    Action.PENDING: 0.60,
+    # The reserved-seat run is the ladder's *waiting* half, and it recedes hard.
+    # The ladder is legible from where the solid cells BEGIN -- a staircase of
+    # left edges, as the field guide draws it. Drawn loud and full-height it did
+    # the opposite: five accounts entering 25 trades apart became five bars all
+    # starting at trade 0, and the staircase disappeared into them. It is a thin
+    # dash now (see viz/calendar.py), so it says "reserved" without competing.
+    Action.PENDING: 0.55,
 }
 
 # One-off events drawn ON TOP of a cell, never instead of it.

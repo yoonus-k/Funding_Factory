@@ -31,7 +31,7 @@ import pandas as pd
 from wwa.engine import WWASimulator
 from wwa.models import presets
 from wwa.models.config import SimulationConfig
-from wwa.models.enums import CashFlow, Status
+from wwa.models.enums import CashFlow, Phase, Status
 
 
 @dataclass
@@ -56,16 +56,12 @@ def _format_money(value: float) -> str:
 # shown in --help is read from the YAML, so this table cannot go stale.
 FLAGS: list[tuple[str, type, str, str]] = [
     ("--seed", int, "seed", "Base random seed"),
-    ("--cycles", int, "cycles", "Number of cycle blocks to simulate"),
-    ("--trades-per-cycle", int, "trades_per_cycle", "Trades per cycle block"),
-    ("--trades-per-day", int, "trades_per_day", "Trades per day for day-based accounting"),
-    ("--days-per-week", int, "days_per_week", "Trading days per week; sets the length of a week"),
+    ("--cycles", int, "cycles", "Blocks of trades to simulate"),
+    ("--trades-per-cycle", int, "trades_per_cycle", "Trades per block"),
+    ("--trades-per-day", int, "trades_per_day", "Trades per day for day-stamped accounting"),
 
     ("--initial-accounts", int, "initial_accounts",
-     "Evaluations BOUGHT at step 0 (started on a ladder, one per stagger)"),
-    ("--max-concurrent-p1", int, "max_concurrent_p1", "Phase 1 evaluations trading at once"),
-    ("--max-concurrent-p2", int, "max_concurrent_p2", "Phase 2 evaluations trading at once"),
-    ("--max-concurrent-funded", int, "max_concurrent_funded", "Funded accounts trading at once"),
+     "Evaluations BOUGHT at step 0 (started on a ladder, one per rung)"),
     ("--p2-buffer-cap", int, "p2_buffer_cap", "Accounts queued for a Phase 2 slot"),
     ("--funded-buffer-cap", int, "funded_buffer_cap", "Accounts queued for a funded slot"),
     ("--accounts-per-rotation", int, "accounts_per_rotation", "Legacy field, retained on the config"),
@@ -96,15 +92,22 @@ FLAGS: list[tuple[str, type, str, str]] = [
     ("--idiosyncratic-shock-std", float, "idiosyncratic_shock_std", "Legacy field; the shared stream makes it inert"),
     ("--regime-switch-prob", float, "regime_switch_prob", "Probability of a regime shift per step"),
 
-    # Both denominations are accepted. The YAML is written in weeks because the
-    # field guide is; the config stores steps. A --*-trades flag wins over the
-    # --*-weeks one, since it is the more specific instruction.
-    ("--stagger-trades", int, "stagger_trades", "Ladder spacing for the opening batch, in trades"),
-    ("--stagger-weeks", float, "stagger_weeks", "Ladder spacing for the opening batch, in weeks"),
-    ("--rotation-on-trades", int, "rotation_on_trades", "Funded duty cycle: trades ON"),
-    ("--rotation-off-trades", int, "rotation_off_trades", "Funded duty cycle: trades OFF"),
-    ("--rotation-on-weeks", float, "rotation_on_weeks", "Funded duty cycle: weeks ON (guide: 4)"),
-    ("--rotation-off-weeks", float, "rotation_off_weeks", "Funded duty cycle: weeks OFF (guide: 1)"),
+    # The three levels, one row each per setting. Everything is in TRADES --
+    # there is no week in this model, so there is no second denomination to
+    # convert from and no flag that means the same thing twice.
+    ("--p1-seats", int, "eval1_seats", "Phase 1 seats (calendar rows)"),
+    ("--p2-seats", int, "eval2_seats", "Phase 2 seats (calendar rows)"),
+    ("--funded-seats", int, "funded_seats", "Funded seats (calendar rows)"),
+    ("--p1-stagger-trades", int, "eval1_stagger_trades", "Ladder rung entering Phase 1, in trades"),
+    ("--p2-stagger-trades", int, "eval2_stagger_trades", "Ladder rung entering Phase 2, in trades"),
+    ("--funded-stagger-trades", int, "funded_stagger_trades",
+     "Ladder rung entering Funded, in trades"),
+    ("--p1-rotation-on-trades", int, "eval1_rotation_on_trades", "Phase 1 duty cycle: trades ON"),
+    ("--p1-rotation-off-trades", int, "eval1_rotation_off_trades", "Phase 1 duty cycle: trades OFF"),
+    ("--p2-rotation-on-trades", int, "eval2_rotation_on_trades", "Phase 2 duty cycle: trades ON"),
+    ("--p2-rotation-off-trades", int, "eval2_rotation_off_trades", "Phase 2 duty cycle: trades OFF"),
+    ("--rotation-on-trades", int, "funded_rotation_on_trades", "Funded duty cycle: trades ON"),
+    ("--rotation-off-trades", int, "funded_rotation_off_trades", "Funded duty cycle: trades OFF"),
     ("--funded-profit-split-pct", float, "funded_profit_split_pct",
      "Share of locked profit the trader keeps (100 = the guide's gross figures)"),
     ("--execution-noise-std", float, "execution_noise_std", "Fill slippage on a shared winner's R"),
@@ -142,8 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     firm_fields = set(presets.firm("wwa").as_config_fields())
     trader_fields = set(presets.profile("bleeder").as_config_fields())
-    # Resolved once so --help prints the value a bare run actually uses, even for
-    # fields the YAML states in weeks and the config stores in steps.
+    # Resolved once so --help prints the value a bare run actually uses.
     composed = SimulationConfig.from_preset()
     for flag, kind, field, help_text in FLAGS:
         if field in defaults:
@@ -164,9 +166,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Risk %% per eval trade; fallback for BOTH evaluation stages")
 
     parser.add_argument("--no-stagger", action="store_true",
-                        help="Refill replacements immediately -- the copy-trading failure mode")
+                        help="Start every account the moment it is seated, at every level "
+                             "-- the copy-trading failure mode")
     parser.add_argument("--no-rotation", action="store_true",
-                        help="Disable the funded duty cycle")
+                        help="Disable the duty cycle at all three levels")
     parser.add_argument("--no-profit-reset", action="store_true",
                         help="Retire a funded account after a payout instead of resetting it")
     parser.add_argument("--sweep", action="store_true", help="Run the sensitivity sweep")
@@ -186,12 +189,16 @@ def build_config(args: argparse.Namespace) -> SimulationConfig:
                 overrides[field] = args.base_risk_pct
     if args.output_dir is not None:
         overrides["output_dir"] = args.output_dir
+    # Both switches act on all three levels: the levels are one machine, so
+    # "no rotation" that left two of them rotating would be a lie.
     if args.no_stagger:
         overrides["stagger_enabled"] = False
-        overrides["stagger_trades"] = 0
+        for phase in Phase.ORDER:
+            overrides[f"{phase}_stagger_trades"] = 0
     if args.no_rotation:
-        overrides["rotation_on_trades"] = 0
-        overrides["rotation_off_trades"] = 0
+        for phase in Phase.ORDER:
+            overrides[f"{phase}_rotation_on_trades"] = 0
+            overrides[f"{phase}_rotation_off_trades"] = 0
     if args.no_profit_reset:
         overrides["profit_reset_after_lock"] = False
     if args.sweep:

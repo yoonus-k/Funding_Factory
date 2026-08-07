@@ -1,16 +1,24 @@
 """Who sits where, and therefore who rests when.
 
-The pipeline decides *that* an account moves between tiers; this decides *which
+The pipeline decides *that* an account moves between levels; this decides *which
 seat* it takes when it gets there, and that choice sets its duty-cycle phase.
 
-Two rules, both load-bearing:
+**All three levels work the same way.** P1, P2 and Funded each hold a fixed row
+of seats and each runs its own duty cycle out of `config.rotation_for(phase)`.
+Nothing here branches on which level it is looking at -- if funded behaves
+differently from P1 it is because their numbers differ, not because the code
+knows the difference.
 
-  * **Lowest free seat wins.** Deterministic, so a run is reproducible and the
-    calendar's rows do not shuffle between renders.
-  * **A seat is vacated only when the account actually leaves the tier** -- not
+Three rules, each of which was a bug before it was a rule:
+
+  * **A seat is vacated only when the account actually leaves the level** -- not
     when it passes. An account that has cleared Phase 2 but is waiting for a
-    funded seat keeps its Tier 2 seat and shows as READY, which is the guide's
-    "Tier 2 backup ready, activate immediately, zero downtime".
+    funded seat keeps its P2 seat and shows as READY, which is the guide's
+    "backup ready, activate immediately, zero downtime".
+  * **Least-recently-used seat wins, not lowest index.** Lowest-index put every
+    replacement back into seat 0.
+  * **Duty phase comes from the seat, not the account.** A replacement inherits
+    its row's rhythm instead of restarting the cycle.
 """
 
 from __future__ import annotations
@@ -19,39 +27,78 @@ from wwa.models.enums import Phase
 from wwa.models.slot import Occupancy, Slot
 
 
+def first_activation(seat_index: int, rung: int) -> int:
+    """The earliest trade at which a seat may be used at all. THE LADDER.
+
+    Field guide p3, rule 01: "Accounts don't start simultaneously ... each offset
+    by 1 week", and the core loop's "STAGGER ENTRY: activate weekly". Its
+    rotation calendar draws exactly this -- Acc 1 activates in W1, Acc 2 in W2,
+    ... Acc 5 in W5 -- so seat k opens at `k * rung`.
+
+    **It is a per-seat opening date, not a queue.** An earlier version made every
+    entrant wait one rung behind the previous one *forever*, which meant a
+    replacement bought at trade 5 could not start until trade 125: four seats
+    permanently idle and one account trading, the opposite of the fleet the
+    guide draws. The guide's own calendar refutes it directly -- Acc 2 is binned
+    in W6, sits out W7 and is ON again in W8. Once a seat has opened it refills
+    immediately; the ladder is the ramp-up, and it happens once.
+    """
+    return max(0, int(seat_index)) * max(0, int(rung))
+
+
 def rotation_offset(seat_index: int, on_steps: int, off_steps: int) -> int:
-    """Duty-cycle phase for a seat, in steps.
+    """Duty-cycle phase for a seat, in trades.
 
-    Seat k starts its rest one off-block later than seat k-1, so at the guide's
-    settings (5 seats, 4 weeks ON / 1 week OFF) the offsets are 0, 25, 50, 75,
-    100 over a 125-step period: **exactly one seat resting each week and four
-    trading**, which is what "max 3-4 active simultaneously" means.
+    **Each seat rests after it has served a full ON run of its own**, which is
+    what makes the ladder and the rotation one motion instead of two. Seat k
+    opens `k` rungs late, so its rest has to be `k` rungs late too:
 
-    When the seat count does not divide the period evenly the later seats share
-    a rest week rather than spreading fractionally -- predictable, and week
-    aligned, which matters more here than perfect balance.
+        offset(k) = (-k * off) % period
+
+    At 5 seats, 4 ON / 1 OFF, rung 1 that is offsets 0, 4, 3, 2, 1, and the
+    fleet reads exactly as the strategy describes it:
+
+        trade 0   A0                 A0 opens
+        trade 1   A0 A1              A1 opens
+        trade 2   A0 A1 A2
+        trade 3   A0 A1 A2 A3
+        trade 4      A1 A2 A3 A4     A0 rests -- it has traded its 4
+        trade 5   A0    A2 A3 A4     A1 rests -- it has traded its 4
+
+    Four of five trading from the moment the fleet is up, forever.
+
+    The sign is load-bearing and was wrong. `+k * off` rested seat k *earlier*
+    the later it opened, so A1 (opening at trade 1) went off after two trades
+    instead of four and the fleet never settled into the pattern above.
     """
     period = int(on_steps) + int(off_steps)
     if period <= 0 or off_steps <= 0:
         return 0
-    return (int(seat_index) * int(off_steps)) % period
+    return (-int(seat_index) * int(off_steps)) % period
+
+
+def on_duty(step: int, offset: int, on_steps: int, off_steps: int) -> bool:
+    """Is a seat with this offset trading at this step? The one duty rule."""
+    if int(on_steps) <= 0 or int(off_steps) <= 0:
+        return True
+    return (int(step) + int(offset)) % (int(on_steps) + int(off_steps)) < int(on_steps)
 
 
 class SeatingChart:
-    """The three tiers as fixed rows of seats."""
+    """The three levels as fixed rows of seats."""
 
     def __init__(self, config):
         self.config = config
-        self.tiers: dict[str, list[Slot]] = {
-            tier: [Slot(tier=tier, index=i) for i in range(config.seats_for(tier))]
-            for tier in Phase.ORDER
+        self.levels: dict[str, list[Slot]] = {
+            phase: [Slot(phase=phase, index=i) for i in range(config.seats_for(phase))]
+            for phase in Phase.ORDER
         }
 
     # -- queries ---------------------------------------------------------
-    def seats(self, tier: str) -> list[Slot]:
-        return self.tiers[tier]
+    def seats(self, phase: str) -> list[Slot]:
+        return self.levels[phase]
 
-    def free_seat(self, tier: str) -> Slot | None:
+    def free_seat(self, phase: str) -> Slot | None:
         """The free seat that has been empty longest; unused seats first.
 
         Deterministic, so a run stays reproducible. Least-recently-used rather
@@ -60,9 +107,10 @@ class SeatingChart:
         while the rows beside it stayed empty, and -- worse -- every funded
         replacement inherited seat 0's duty phase, undoing the interleave.
         """
-        free = [slot for slot in self.tiers[tier] if slot.free]
+        free = [slot for slot in self.levels[phase] if slot.free]
         if not free:
             return None
+
         def rank(slot: Slot) -> tuple[int, int, int]:
             if slot.never_used:
                 return (0, 0, slot.index)
@@ -71,17 +119,17 @@ class SeatingChart:
         return min(free, key=rank)
 
     def seat_of(self, account_id: int) -> tuple[str, int] | None:
-        for tier, slots in self.tiers.items():
+        for phase, slots in self.levels.items():
             for slot in slots:
                 if slot.occupant == account_id:
-                    return tier, slot.index
+                    return phase, slot.index
         return None
 
     def occupancies(self) -> list[Occupancy]:
-        """Every tenancy ever, ordered by tier then seat then time."""
+        """Every tenancy ever, ordered by level then seat then time."""
         out: list[Occupancy] = []
-        for tier in Phase.ORDER:
-            for slot in self.tiers[tier]:
+        for phase in Phase.ORDER:
+            for slot in self.levels[phase]:
                 out.extend(slot.history)
         return out
 
@@ -90,16 +138,16 @@ class SeatingChart:
 
         A run loaded back out of SQLite has to answer `get_calendar` exactly as
         the live run did, so occupancy is persisted rather than re-derived --
-        an account's seat history across tiers cannot be recovered from the
+        an account's seat history across levels cannot be recovered from the
         trade log alone.
         """
-        for slots in self.tiers.values():
+        for slots in self.levels.values():
             for slot in slots:
                 slot.history.clear()
                 slot.occupant = None
                 slot.vacated_step = None
         for item in occupancies:
-            slots = self.tiers.get(item.tier)
+            slots = self.levels.get(item.phase)
             if slots is None or item.seat >= len(slots):
                 continue  # seat counts changed since the run was stored
             slot = slots[item.seat]
@@ -110,22 +158,39 @@ class SeatingChart:
                 slot.vacated_step = item.to_step
 
     # -- mutations -------------------------------------------------------
-    def sit(self, account, tier: str, step: int) -> Slot | None:
-        """Seat an account in the lowest free seat of a tier.
+    def start_step_for(self, phase: str, seat_index: int, step: int) -> int:
+        """When an account taking this seat now may take its first trade.
 
-        Returns None when the tier is full, which the pipeline treats as "no
-        capacity" -- the account stays in its buffer. Sets the account's
-        rotation offset from the seat, which is the whole point.
+        The seat's opening date or now, whichever is later -- so the ladder
+        shapes the opening ramp and then gets out of the way.
         """
-        slot = self.free_seat(tier)
+        return max(int(step), first_activation(seat_index, self.config.stagger_for(phase)))
+
+    def sit(self, account, phase: str, step: int) -> Slot | None:
+        """Seat an account in the longest-empty seat of a level.
+
+        Returns None when the level is full, which the pipeline treats as "no
+        capacity" -- the account stays in its buffer. Two things come from the
+        seat, and that is the whole point of seats existing: the duty-cycle
+        phase, and the ladder's opening date.
+
+        The schedule is recorded on the TENANCY because an account is re-dated
+        every time it is promoted, so only the tenancy can say when *this* stint
+        was due to begin.
+        """
+        slot = self.free_seat(phase)
         if slot is None:
             return None
+        on, off = self.config.rotation_for(phase)
+        start = self.start_step_for(phase, slot.index, step)
         slot.occupant = int(account.account_id)
-        slot.history.append(Occupancy(account_id=int(account.account_id), tier=tier,
-                                      seat=slot.index, from_step=int(step)))
+        slot.history.append(Occupancy(
+            account_id=int(account.account_id), phase=phase, seat=slot.index,
+            from_step=int(step), start_step=int(start)))
         account.seat = slot.index
-        account.rotation_offset = rotation_offset(
-            slot.index, self.config.rotation_on_trades, self.config.rotation_off_trades)
+        account.rotation_offset = rotation_offset(slot.index, on, off)
+        account.start_step = int(start)
+        account.next_active_step = int(start)
         return slot
 
     def stand(self, account_id: int, step: int, reason: str | None = None) -> None:
@@ -133,24 +198,20 @@ class SeatingChart:
         found = self.seat_of(account_id)
         if found is None:
             return
-        tier, index = found
-        slot = self.tiers[tier][index]
+        phase, index = found
+        slot = self.levels[phase][index]
         slot.occupant = None
         slot.vacated_step = int(step)
         if slot.history and slot.history[-1].open:
             last = slot.history[-1]
             slot.history[-1] = Occupancy(
-                account_id=last.account_id, tier=last.tier, seat=last.seat,
-                from_step=last.from_step, to_step=int(step), exit_reason=reason)
+                account_id=last.account_id, phase=last.phase, seat=last.seat,
+                from_step=last.from_step, start_step=last.start_step,
+                to_step=int(step), exit_reason=reason)
 
     # -- duty ------------------------------------------------------------
-    def on_duty_seats(self, step: int) -> list[int]:
-        """Funded seats trading at this step. The revolving-door health check."""
-        on = int(self.config.rotation_on_trades)
-        off = int(self.config.rotation_off_trades)
-        seats = self.tiers[Phase.FUNDED]
-        if on <= 0 or off <= 0:
-            return [slot.index for slot in seats]
-        period = on + off
-        return [slot.index for slot in seats
-                if (step + rotation_offset(slot.index, on, off)) % period < on]
+    def on_duty_seats(self, step: int, phase: str = Phase.FUNDED) -> list[int]:
+        """Seats of one level trading at this step. The revolving-door health check."""
+        on, off = self.config.rotation_for(phase)
+        return [slot.index for slot in self.levels[phase]
+                if on_duty(step, rotation_offset(slot.index, on, off), on, off)]

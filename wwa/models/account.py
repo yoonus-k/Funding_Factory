@@ -12,12 +12,16 @@ class AccountState:
     """Mutable state of a single account.
 
     `purchased_step` and `start_step` are deliberately separate. The opening
-    batch is BOUGHT together -- all the fees leave the bankroll at step 0 -- but
-    STARTED on a ladder, one every `stagger` steps. Owning five evaluations does
-    not mean trading all five on day one, and starting them together would make
-    them one account wearing five hats, since every account live on a step takes
-    that step's trade. The gap between the two fields is the deployment ladder,
-    and the tier grid draws it as a scheduled rail.
+    batch is BOUGHT together -- all the fees leave the bankroll at trade 0 -- but
+    STARTED on a ladder, one rung apart. Owning three evaluations does not mean
+    trading all three today, and starting them together would make them one
+    account wearing three hats, since every account live on a trade takes that
+    trade.
+
+    `start_step` is re-dated on every promotion, because every level ladders its
+    entrants. It therefore answers "when is this account next due to trade", NOT
+    "when was a given stint scheduled to begin". For the latter ask the tenancy:
+    `Occupancy.start_step`, which is what the calendar draws.
     """
 
     account_id: int
@@ -51,7 +55,7 @@ class AccountState:
     # Appended last on purpose: the ledger generates its DDL from field order,
     # so a trailing field is a plain ADD COLUMN migration.
     purchased_step: int = 0
-    # Which seat in its tier this account occupies. -1 = not seated. The seat,
+    # Which seat at its level this account occupies. -1 = not seated. The seat,
     # not the account id, sets `rotation_offset` -- see engine/seating.py.
     seat: int = -1
 

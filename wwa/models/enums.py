@@ -24,10 +24,16 @@ class Phase:
     ORDER = (EVAL1, EVAL2, FUNDED)
     EVALUATIONS = (EVAL1, EVAL2)
     LABEL = {EVAL1: "Phase 1", EVAL2: "Phase 2", FUNDED: "Funded"}
+    # For places where the name has to fit: chart bands, sidebar rows, flags.
+    SHORT = {EVAL1: "P1", EVAL2: "P2", FUNDED: "Funded"}
 
     @classmethod
     def rank(cls, phase: str) -> int:
         return cls.ORDER.index(phase)
+
+    @classmethod
+    def short(cls, phase: str) -> str:
+        return cls.SHORT.get(phase, phase)
 
     @classmethod
     def is_evaluation(cls, phase: str) -> bool:
@@ -73,7 +79,7 @@ class Marker:
 
     GLYPH = {LOCK: "◆", BIN: "✕", PROMOTE: "▲"}
     LABEL = {LOCK: "Payout locked", BIN: "Binned (hit the loss limit)",
-             PROMOTE: "Passed to the next tier"}
+             PROMOTE: "Passed to the next level"}
 
 
 class Reason:
@@ -129,7 +135,7 @@ class Action:
     WAITING = "waiting"
     PENDING = "pending"
     # Seated but not trading: passed its stage and holding the seat until the
-    # tier below has room. The guide's "Tier 2 backup ready, zero downtime".
+    # level above has room. The guide's "backup ready, zero downtime".
     READY = "ready"
 
     CELL_KINDS = (WIN, LOSS, REST, SKIP, READY, PENDING)

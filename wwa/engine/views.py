@@ -234,21 +234,22 @@ class DerivedViews:
     # ------------------------------------------------------------------
     # The rotation calendar
     # ------------------------------------------------------------------
-    # One row per seat, one column per trade step -- the field guide's rotation
-    # calendar, at the granularity of a trade instead of a week.
+    # One row per seat, one column per TRADE -- there is no week in this chart
+    # or anywhere else in the model. Three bands, one per level, and the three
+    # are drawn identically because they behave identically.
     #
     # This replaced a greedy lane-packing scheme in which a row was an artefact
     # of interval packing: rows meant nothing, an account could move rows
-    # between renders, and there was no way to express the guide's central
-    # distinction between a seat and whoever is sitting in it.
+    # between renders, and there was no way to express the central distinction
+    # between a seat and whoever is sitting in it.
 
-    SEAT_COLUMNS = ["tier", "seat", "account_id", "from_step", "to_step",
+    SEAT_COLUMNS = ["phase", "seat", "account_id", "from_step", "start_step", "to_step",
                     "exit_reason", "open", "row_label"]
 
     def get_seating(self) -> pd.DataFrame:
         """One row per tenancy: which account held which seat, and for how long.
 
-        Ordered tier → seat → time, which is the order the calendar draws.
+        Ordered level → seat → time, which is the order the calendar draws.
         """
         last = max(int(self.current_step) - 1, 0)
         rows = []
@@ -260,15 +261,15 @@ class DerivedViews:
                 # trades. Drawing it would put a zero-width row on the calendar.
                 continue
             rows.append({
-                "tier": item.tier, "seat": int(item.seat),
+                "phase": item.phase, "seat": int(item.seat),
                 "account_id": int(item.account_id),
-                "from_step": start, "to_step": end,
+                "from_step": start, "start_step": int(item.start_step), "to_step": end,
                 "exit_reason": item.exit_reason, "open": bool(item.open),
                 "row_label": f"S{int(item.seat) + 1} · A{int(item.account_id)}",
             })
         return pd.DataFrame(rows, columns=self.SEAT_COLUMNS)
 
-    CALENDAR_COLUMNS = ["tier", "seat", "account_id", "step", "action", "marker",
+    CALENDAR_COLUMNS = ["phase", "seat", "account_id", "step", "action", "marker",
                         "rr", "pnl", "balance", "pct_of_target", "regime"]
 
     def get_calendar(self, window: tuple[int, int] | None = None) -> Dict[str, Any]:
@@ -295,44 +296,47 @@ class DerivedViews:
             for record in frame.itertuples():
                 events[(int(record.account_id), int(record.step))] = record
 
-        # When each account first goes live, so a seat held before that reads as
-        # PENDING (bought and paid for) rather than READY (passed and waiting).
-        starts = {int(a.account_id): int(a.start_step) for a in self.all_accounts()}
-
         rows = []
         for tenancy in seating.itertuples():
             end = int(tenancy.to_step)
-            # A seat reserved for an account that has not started yet is drawn
-            # all the way to its scheduled start, even past the current step.
-            # That is a schedule, not a forecast -- the fee is already paid and
-            # the rung is fixed -- and it is what makes the deployment ladder a
-            # visible staircase from step 0 instead of something you only see
-            # once it has already happened.
+            # A seat reserved for an occupant that has not started yet is drawn
+            # all the way to its scheduled start, even past the current trade.
+            # That is a schedule, not a forecast -- the seat is taken and the
+            # rung is fixed -- and it is what makes the ladder a visible
+            # staircase from trade 0 instead of something you only see once it
+            # has already happened.
             if tenancy.open:
-                end = max(end, starts.get(int(tenancy.account_id), 0) - 1)
+                end = max(end, int(tenancy.start_step) - 1)
             for step in range(max(int(tenancy.from_step), lo), min(end, hi) + 1):
                 record = events.get((int(tenancy.account_id), step))
-                rows.append(self._calendar_cell(tenancy, step, record, starts))
+                rows.append(self._calendar_cell(tenancy, step, record))
 
         cells = pd.DataFrame(rows, columns=self.CALENDAR_COLUMNS)
-        seats = {tier: self.config.seats_for(tier) for tier in Phase.ORDER}
+        seats = {phase: self.config.seats_for(phase) for phase in Phase.ORDER}
+        # The last trade with anything on it -- including a seat reserved for a
+        # rung that has not come up yet, which is a schedule and does count. The
+        # chart windows to this rather than to the horizon, so a run that has
+        # barely started is drawn at a size you can read.
+        drawn_to = max(int(self.current_step) - 1, 0)
+        if not seating.empty:
+            drawn_to = max(drawn_to, int(seating["to_step"].max()),
+                           int(seating["start_step"].max()) - 1)
         return {"cells": cells, "seating": seating, "seats": seats,
-                "window": (int(lo), int(hi)),
-                "steps_per_week": int(self.config.steps_per_week),
+                "window": (int(lo), int(hi)), "drawn_to": int(drawn_to),
                 "total_steps": int(self.steps), "current_step": int(self.current_step)}
 
-    def _calendar_cell(self, tenancy, step: int, record, starts: dict) -> dict:
-        """One seat-step. `record` is None when the seat was held but silent."""
+    def _calendar_cell(self, tenancy, step: int, record) -> dict:
+        """One seat-trade. `record` is None when the seat was held but silent."""
         action, marker = Action.READY, None
         rr = pnl = 0.0
         balance = float("nan")
         regime = ""
 
         if record is None:
-            # Seated with nothing logged: either bought and waiting for its
-            # scheduled start, or passed and holding the seat until the tier
-            # below has room -- the guide's "backup ready".
-            if step < starts.get(int(tenancy.account_id), 0):
+            # Seated with nothing logged: either waiting for its rung on this
+            # level's ladder, or passed and holding the seat until the level
+            # above has room -- the guide's "backup ready".
+            if step < int(tenancy.start_step):
                 action = Action.PENDING
         else:
             regime = record.regime
@@ -346,34 +350,35 @@ class DerivedViews:
                 action = Action.SKIP
             marker = Reason.MARKER.get(record.reason)
 
-        pct = (self._pct_of_target(tenancy.tier, balance)
+        pct = (self._pct_of_target(tenancy.phase, balance)
                if balance == balance else 0.0)  # NaN-safe
-        return {"tier": tenancy.tier, "seat": int(tenancy.seat),
+        return {"phase": tenancy.phase, "seat": int(tenancy.seat),
                 "account_id": int(tenancy.account_id), "step": int(step),
                 "action": action, "marker": marker, "rr": rr, "pnl": pnl,
                 "balance": balance, "pct_of_target": pct, "regime": regime}
 
-    def get_duty(self, step: int) -> Dict[str, Any]:
-        """Which funded seats are on duty right now.
+    def get_duty(self, step: int, phase: str = Phase.FUNDED) -> Dict[str, Any]:
+        """Which seats of one level are on duty right now.
 
-        The revolving-door health readout. At the guide's settings exactly one
-        of five seats is resting at any moment; if this ever reports all-on or
-        all-off, the rotation has collapsed and the fleet is one account wearing
-        several hats.
+        The revolving-door health readout, and it answers for any level because
+        every level rotates. At the shipped settings exactly one of five seats
+        is resting at any moment; if this ever reports all-on or all-off, that
+        level's rotation has collapsed and it is one account wearing several
+        hats.
         """
         step = int(step)
-        seats = self.config.seats_for(Phase.FUNDED)
-        on = sorted(self.seating.on_duty_seats(step))
+        seats = self.config.seats_for(phase)
+        on = sorted(self.seating.on_duty_seats(step, phase))
         # Occupancy AT THIS STEP, read from the tenancy history -- not from the
         # seating chart's live state, which by the end of a run has every seat
         # empty and would report the fleet as idle at every step.
         last = max(int(self.current_step) - 1, 0)
         occupied = {
             int(item.seat) for item in self.seating.occupancies()
-            if item.tier == Phase.FUNDED
+            if item.phase == phase
             and item.span(last)[0] <= step <= item.span(last)[1]
         }
-        return {"seats": int(seats), "on_duty": on,
+        return {"phase": phase, "seats": int(seats), "on_duty": on,
                 "off_duty": [i for i in range(seats) if i not in set(on)],
                 "occupied": sorted(occupied),
                 "trading": sorted(set(on) & occupied),
@@ -382,7 +387,7 @@ class DerivedViews:
     # ------------------------------------------------------------------
     # Step cursor
     # ------------------------------------------------------------------
-    SLICE_COLUMNS = ["account_id", "tier", "action", "pnl", "balance",
+    SLICE_COLUMNS = ["account_id", "phase", "action", "pnl", "balance",
                      "pct_of_target", "rr", "regime"]
 
     def get_step_slice(self, step: int) -> pd.DataFrame:
@@ -392,8 +397,8 @@ class DerivedViews:
         `pending` is read back out of the trade log -- 'rest' and 'skip' are
         logged explicitly, and 'waiting' is inferred from an account that traded
         both before and after this step but was silent during it (i.e. sitting
-        in a buffer). `pending` comes from the accounts themselves, because a
-        bought-but-not-started account has no trade rows at all yet.
+        in a buffer). `pending` comes from the accounts themselves, because an
+        account waiting for its rung has no trade rows at that step at all.
         """
         frame = self._trade_frame()
         rows = []
@@ -407,7 +412,7 @@ class DerivedViews:
                 else:
                     action = Action.SKIP
                 rows.append({
-                    "account_id": int(record.account_id), "tier": record.phase_at_trade,
+                    "account_id": int(record.account_id), "phase": record.phase_at_trade,
                     "action": action, "pnl": float(record.pnl),
                     "balance": float(record.raw_balance_after),
                     "pct_of_target": self._pct_of_target(record.phase_at_trade,
@@ -424,29 +429,89 @@ class DerivedViews:
                 nxt = after[after["account_id"] == account_id].iloc[0]
                 balance = float(last["balance_after"])
                 rows.append({
-                    "account_id": int(account_id), "tier": nxt["phase_at_trade"],
+                    "account_id": int(account_id), "phase": nxt["phase_at_trade"],
                     "action": Action.WAITING, "pnl": 0.0, "balance": balance,
                     "pct_of_target": self._pct_of_target(nxt["phase_at_trade"], balance),
                     "rr": 0.0, "regime": nxt["regime"],
                 })
 
-        for account in self.all_accounts():
-            if account.purchased_step <= step < account.start_step:
-                rows.append({
-                    "account_id": int(account.account_id), "tier": Phase.EVAL1,
-                    "action": Action.PENDING, "pnl": 0.0,
-                    "balance": float(account.starting_balance),
-                    "pct_of_target": 0.0, "rr": 0.0,
-                    "regime": f"starts at step {account.start_step}",
-                })
+        # Waiting for a rung on the ladder. Read off the TENANCY holding this
+        # step, not off the account: `start_step` on the account is re-dated on
+        # every promotion, so an account laddering into Funded would otherwise
+        # report itself as pending back through its whole evaluation life.
+        balances = {int(a.account_id): float(a.starting_balance) for a in self.all_accounts()}
+        for item in self._tenancies_at(step):
+            if step >= int(item.start_step):
+                continue
+            rows.append({
+                "account_id": int(item.account_id), "phase": item.phase,
+                "action": Action.PENDING, "pnl": 0.0,
+                "balance": balances.get(int(item.account_id), 0.0),
+                "pct_of_target": 0.0, "rr": 0.0,
+                "regime": f"starts at trade {int(item.start_step)}",
+            })
 
         slice_frame = pd.DataFrame(rows, columns=self.SLICE_COLUMNS)
         if slice_frame.empty:
             return slice_frame
-        order = {tier: i for i, tier in enumerate(Phase.ORDER)}
-        slice_frame["_order"] = slice_frame["tier"].map(order).fillna(len(order))
+        order = {phase: i for i, phase in enumerate(Phase.ORDER)}
+        slice_frame["_order"] = slice_frame["phase"].map(order).fillna(len(order))
         return (slice_frame.sort_values(["_order", "account_id"])
                 .drop(columns="_order").reset_index(drop=True))
+
+    # ------------------------------------------------------------------
+    # The ladder
+    # ------------------------------------------------------------------
+    LADDER_COLUMNS = ["phase", "seat", "account_id", "seated_step", "start_step",
+                      "first_trade_step", "rung_wait"]
+
+    def get_ladder(self) -> pd.DataFrame:
+        """Every entry to every level: seat taken, first trade, and the gap.
+
+        The ladder is the one mechanism that makes two accounts different, since
+        co-live accounts take the identical trade -- so it is worth being able to
+        read it as numbers rather than only inferring it from a staircase on the
+        calendar. One row per tenancy, ordered by level then by entry.
+        """
+        frame = self._trade_frame()
+        taken: Dict[int, list] = {}
+        if not frame.empty:
+            traded = frame[frame["was_trade_taken"]]
+            for account_id, steps in traded.groupby("account_id")["step"]:
+                taken[int(account_id)] = sorted(int(s) for s in steps)
+
+        rows = []
+        for tenancy in self.get_seating().itertuples():
+            account_id = int(tenancy.account_id)
+            first = next((s for s in taken.get(account_id, [])
+                          if tenancy.from_step <= s <= tenancy.to_step), None)
+            rows.append({
+                "phase": tenancy.phase, "seat": int(tenancy.seat), "account_id": account_id,
+                "seated_step": int(tenancy.from_step),
+                "start_step": int(tenancy.start_step),
+                "first_trade_step": first,
+                "rung_wait": int(tenancy.start_step) - int(tenancy.from_step),
+            })
+        ladder = pd.DataFrame(rows, columns=self.LADDER_COLUMNS)
+        if ladder.empty:
+            return ladder
+        order = {phase: i for i, phase in enumerate(Phase.ORDER)}
+        ladder["_order"] = ladder["phase"].map(order).fillna(len(order))
+        return (ladder.sort_values(["_order", "seated_step", "account_id"])
+                .drop(columns="_order").reset_index(drop=True))
+
+    def _tenancies_at(self, step: int) -> list:
+        """Every seat tenancy that covers `step`, schedule included."""
+        last = max(int(self.current_step) - 1, 0)
+        out = []
+        for item in self.seating.occupancies():
+            start, end = item.span(last)
+            # An open tenancy runs at least to its scheduled start: the seat is
+            # taken while its occupant waits for its rung.
+            end = max(end, int(item.start_step) - 1) if item.open else end
+            if start <= step <= end:
+                out.append(item)
+        return out
 
     # ------------------------------------------------------------------
     # Per-account and correlation

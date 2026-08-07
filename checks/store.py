@@ -26,6 +26,7 @@ os.environ["WWA_DB"] = str(DB)
 import numpy as np  # noqa: E402
 
 from checks.common import run  # noqa: E402  (one config definition for every check)
+from wwa.models.enums import Phase  # noqa: E402
 from wwa.store.ledger import SCHEMA_VERSION, RunStore, SchemaVersionError  # noqa: E402
 
 checks: list[bool] = []
@@ -46,11 +47,11 @@ print(f"db: {DB}  (schema v{SCHEMA_VERSION})\n")
 print("== save two runs ==")
 sim = run(11)
 diag = sim.get_diagnostics()
-run_id = store.save_run(sim, label="tier-grid baseline", metrics={
+run_id = store.save_run(sim, label="calendar baseline", metrics={
     "locked_payout_total": sim.get_state()["locked_payout_total"],
     "avg_lifetime_overlap": diag["avg_lifetime_overlap"],
 })
-second_id = store.save_run(run(12, initial_accounts=1, max_concurrent_p1=1), label="sequential 1/1")
+second_id = store.save_run(run(12, initial_accounts=1, eval1_seats=1), label="sequential 1/1")
 print(f"  saved {run_id[:8]} and {second_id[:8]}")
 
 print("\n== list ==")
@@ -95,19 +96,21 @@ same("trade frame numerics", True, bool(np.allclose(
 same("trade frame reasons", True, list(live_frame["reason"]) == list(stored_frame["reason"]))
 
 # The calendar is the reason `occupancy` is a stored table rather than something
-# re-derived: a seat's history across tiers cannot be recovered from the trade
+# re-derived: a seat's history across levels cannot be recovered from the trade
 # log, so if this drifts the loaded run draws a different chart to the live one.
 live_cal, stored_cal = sim.get_calendar(), view.get_calendar()
 same("calendar seats", live_cal["seats"], stored_cal["seats"])
 same("calendar total steps", live_cal["total_steps"], stored_cal["total_steps"])
-same("calendar steps per week", live_cal["steps_per_week"], stored_cal["steps_per_week"])
 same("calendar seating", True, live_cal["seating"].reset_index(drop=True).equals(
     stored_cal["seating"].reset_index(drop=True)))
 same("calendar cells", True, live_cal["cells"].reset_index(drop=True).equals(
     stored_cal["cells"].reset_index(drop=True)))
 same("seating frame", True, sim.get_seating().equals(view.get_seating()))
+# Duty at every level: all three rotate now, so all three have to survive.
 for probe in (0, sim.current_step // 2, sim.current_step - 1):
-    same(f"duty at {probe}", sim.get_duty(probe), view.get_duty(probe))
+    for phase in Phase.ORDER:
+        same(f"duty {phase} at {probe}", sim.get_duty(probe, phase), view.get_duty(probe, phase))
+same("ladder frame", True, sim.get_ladder().equals(view.get_ladder()))
 
 keys = ("entered", "passed_p1", "passed_p2", "blown_p1", "conserved")
 same("funnel", {k: sim.get_funnel()[k] for k in keys}, {k: view.get_funnel()[k] for k in keys})
@@ -139,7 +142,7 @@ orphans = conn.execute(
 checks.append(orphans == 0)
 print(f"  runs left: {len(store.list_runs())}, orphan trade rows: {orphans}")
 
-print("\n== v2 -> v4 migration ==")
+print("\n== v2 -> v5 migration ==")
 # Simulate an older file: drop the newer columns and wind the version back.
 conn.execute("ALTER TABLE account DROP COLUMN purchased_step;")
 conn.execute("ALTER TABLE account DROP COLUMN seat;")

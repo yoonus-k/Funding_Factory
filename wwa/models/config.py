@@ -11,13 +11,18 @@ Percent convention: every `*_pct` field here is a whole-number percent (`2.0`
 means 2%) and is divided by 100 at the point of use. `AccountState.max_drawdown_pct`
 is the exception -- it is a fraction.
 
-Time convention: the model's atom is a trade step, but the doctrine is written in
-**weeks** ("4 weeks ON, 1 week OFF", "each offset by 1 week"). The YAML is
-therefore week-denominated and this class stores steps -- see `WEEK_FIELDS`. Any
-field named `*_trades` is a step count; any YAML key named `*_weeks` is an input
-that gets multiplied by `steps_per_week` on the way in. Storing steps keeps the
-ledger schema unchanged, and it keeps the one place that knows about weeks
-(`from_preset`) separate from the engine, which only ever counts steps.
+**Time convention: the unit is a trade.** There is no week in this model. The
+horizon is `cycles * trades_per_cycle` trades, the ladder is `<phase>_stagger_trades`
+trades and the duty cycle is `<phase>_rotation_on/off_trades` trades. An earlier
+version stated all three in weeks and converted on the way in, which meant two
+denominations for one quantity and a chart axis that disagreed with the config.
+
+**Level convention: P1, P2 and Funded are one structure, three sets of numbers.**
+Every level has `<phase>_seats`, `<phase>_stagger_trades`,
+`<phase>_rotation_on_trades` and `<phase>_rotation_off_trades`, named by the
+`Phase` constant, and `phase_field()` is how the engine reads them -- so nothing
+downstream special-cases a level. The YAML nests them under `phases:` and
+`presets.load_defaults` flattens them to these names.
 """
 
 from __future__ import annotations
@@ -28,14 +33,9 @@ from typing import Any
 
 from wwa.models import presets
 
-# Week-denominated YAML keys and the step-denominated config field each feeds.
-# Accepted from the YAML and from overrides (so the CLI can offer --stagger-weeks
-# alongside --stagger-trades); an explicit step value always wins.
-WEEK_FIELDS = {
-    "rotation_on_weeks": "rotation_on_trades",
-    "rotation_off_weeks": "rotation_off_trades",
-    "stagger_weeks": "stagger_trades",
-}
+# The per-level settings, in the order they read. Every one of these exists once
+# per phase as `<phase>_<name>`; see `defaults.yaml: phases`.
+PHASE_FIELDS = ("seats", "stagger_trades", "rotation_on_trades", "rotation_off_trades")
 
 
 @dataclass(frozen=True)
@@ -45,8 +45,6 @@ class SimulationConfig:
     cycles: int
     trades_per_cycle: int
     trades_per_day: int
-    days_per_week: int
-    max_concurrent_funded: int
     accounts_per_rotation: int
     initial_fee_bankroll: float
     eval_fee: float
@@ -89,28 +87,39 @@ class SimulationConfig:
     monte_carlo_trades: int
     monte_carlo_accounts: int
 
-    # --- Revolving Door deployment ---------------------------------------
-    # Every account live on a step takes THAT step's trade, so accounts can only
-    # decorrelate by not being alive together. These are the whole mechanism.
+    # --- The three levels -------------------------------------------------
+    # One block per level, identical in shape. P1, P2 and Funded are the same
+    # machine with different numbers; read them through `phase_field` so no
+    # caller has to know which level it is looking at.
     #
-    # Minimum gap before the next replacement evaluation is bought.
-    # 0 means "auto": one trading week (trades_per_day * 5).
-    stagger_trades: int = 0
-    # Duty cycle for the funded fleet ("4 ON / 1 OFF"), measured in trades.
-    # Both must be > 0 for rotation to engage; 0 means always on.
-    rotation_on_trades: int = 0
-    rotation_off_trades: int = 0
+    #   seats                accounts the level holds at once = calendar rows
+    #   stagger_trades       THE LADDER: trades an entrant waits behind the
+    #                        previous entrant before its first trade here
+    #   rotation_on/off      THE DUTY CYCLE, phased by seat. 0 = always on.
+    eval1_seats: int = 1
+    eval1_stagger_trades: int = 0
+    eval1_rotation_on_trades: int = 0
+    eval1_rotation_off_trades: int = 0
+
+    eval2_seats: int = 1
+    eval2_stagger_trades: int = 0
+    eval2_rotation_on_trades: int = 0
+    eval2_rotation_off_trades: int = 0
+
+    funded_seats: int = 1
+    funded_stagger_trades: int = 0
+    funded_rotation_on_trades: int = 0
+    funded_rotation_off_trades: int = 0
+
+    # --- Revolving Door deployment ---------------------------------------
     # Per-account fill slippage. Multiplicatively jitters realised R on a SHARED
     # winner so co-live accounts are not bit-identical. Never flips win/loss.
     execution_noise_std: float = 0.0
-    # Set False to reproduce the fully-correlated copy-trading failure mode.
+    # Set False to disable EVERY level's ladder at once -- the fully-correlated
+    # copy-trading failure mode, and the control arm in checks/doctrine.py.
     stagger_enabled: bool = True
 
     # --- Pipeline width ---------------------------------------------------
-    # How many evaluations may be trading at once in each stage. 1 reproduces
-    # the original strictly-sequential factory.
-    max_concurrent_p1: int = 1
-    max_concurrent_p2: int = 1
     # Evaluations BOUGHT together at step 0. They are STARTED on a ladder --
     # see AccountState.purchased_step.
     initial_accounts: int = 1
@@ -140,18 +149,6 @@ class SimulationConfig:
         data.update(rules.as_config_fields())
         data["profile"] = trader.name
 
-        # Weeks -> steps, before the overrides are applied, so an explicit
-        # step-denominated override still wins over the YAML's week value.
-        week = (int(overrides.get("trades_per_day") or data["trades_per_day"])
-                * int(overrides.get("days_per_week") or data["days_per_week"]))
-        for weeks_key, steps_key in WEEK_FIELDS.items():
-            if weeks_key in data:
-                data[steps_key] = int(round(float(data.pop(weeks_key)) * week))
-            if weeks_key in overrides:
-                value = overrides.pop(weeks_key)
-                if value is not None:
-                    data[steps_key] = int(round(float(value) * week))
-
         unknown = sorted(set(overrides) - cls.field_names())
         if unknown:
             raise TypeError(f"unknown config field(s): {', '.join(unknown)}")
@@ -175,29 +172,33 @@ class SimulationConfig:
     def steps(self) -> int:
         return int(self.cycles) * int(self.trades_per_cycle)
 
-    @property
-    def steps_per_week(self) -> int:
-        """Trade steps in one trading week -- the doctrine's unit of rotation."""
-        return max(int(self.trades_per_day) * int(self.days_per_week), 1)
+    # -- the three levels, read uniformly ---------------------------------
+    def phase_field(self, phase: str, name: str) -> int:
+        """One level's setting, by name. `phase` is a `Phase` constant.
 
-    @property
-    def weeks(self) -> float:
-        """Horizon in weeks. At the shipped defaults one cycle IS one week."""
-        return self.steps / self.steps_per_week
+        Every per-level setting is stored as `<phase>_<name>`, so this is the
+        only place that has to know the naming scheme -- and no caller has to
+        branch on which level it is looking at. That symmetry is the point: P1,
+        P2 and Funded are one machine with three sets of numbers.
+        """
+        return int(getattr(self, f"{phase}_{name}"))
 
     def seats_for(self, phase: str) -> int:
-        """How many accounts this tier holds at once -- the number of rows the
-        rotation calendar draws for it.
+        """How many accounts this level holds at once -- and therefore how many
+        rows the rotation calendar draws for it."""
+        return max(self.phase_field(phase, "seats"), 1)
 
-        The doctrine sizes the tiers by capital: Tier 1 and Tier 2 are $500K
-        each (5 x $100K), Tier 3 is $200-300K of evaluations in flight.
-        """
-        from wwa.models.enums import Phase
-        if phase == Phase.EVAL1:
-            return max(int(self.max_concurrent_p1), 1)
-        if phase == Phase.EVAL2:
-            return max(int(self.max_concurrent_p2), 1)
-        return max(int(self.max_concurrent_funded), 1)
+    def stagger_for(self, phase: str) -> int:
+        """The ladder rung at this level, in trades. 0 when laddering is off."""
+        if not self.stagger_enabled:
+            return 0
+        return max(self.phase_field(phase, "stagger_trades"), 0)
+
+    def rotation_for(self, phase: str) -> tuple[int, int]:
+        """(trades ON, trades OFF) for this level. (0, 0) means always on."""
+        on = max(self.phase_field(phase, "rotation_on_trades"), 0)
+        off = max(self.phase_field(phase, "rotation_off_trades"), 0)
+        return (on, off) if on > 0 and off > 0 else (0, 0)
 
     @property
     def trader(self) -> presets.TraderProfile:

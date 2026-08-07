@@ -1,13 +1,13 @@
 """Rendering. Two stacks, one palette.
 
-`wwa.viz.tier_grid` is Vega-Lite (Altair); `wwa.viz.charts` is Plotly. The split
-is deliberate -- see those module docstrings for why the grid could not stay on
-Plotly and what it costs (Streamlit will not accept a selection on a layered
-Altair chart, so the grid cannot be a click target).
+`wwa.viz.calendar` is Vega-Lite (Altair); `wwa.viz.charts` is Plotly. The split
+is deliberate -- see those module docstrings for why the calendar could not stay
+on Plotly and what it costs (Streamlit will not accept a selection on a layered
+Altair chart, so the calendar cannot be a click target).
 
-The tier-grid *function* is not re-exported here: it shares a name with its
-module, and binding it would shadow `wwa.viz.tier_grid` for anything importing
-the module. Use `from wwa.viz.tier_grid import tier_grid`.
+The calendar *function* is not re-exported here: `rotation_calendar` lives in a
+module of its own so importing this package does not drag Altair in behind
+Plotly. Use `from wwa.viz.calendar import rotation_calendar`.
 
 Importing this pulls in Plotly and Altair. The engine must stay importable
 without them, so nothing in `wwa.engine` may import this package.

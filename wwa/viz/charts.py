@@ -1,8 +1,8 @@
 """Plotly charts for the dashboard.
 
-Everything on the page except the tier grid, which is Vega-Lite and lives in
-`wwa.viz.tier_grid`. Both import the same palette so the two rendering stacks
-cannot drift.
+Everything on the page except the rotation calendar, which is Vega-Lite and
+lives in `wwa.viz.calendar`. Both import the same palette so the two rendering
+stacks cannot drift.
 
 Every chart takes a frame or dict that an engine `get_*` method produced. None
 of them derive anything -- put new derivations in `wwa.engine.views`.

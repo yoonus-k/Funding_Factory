@@ -14,9 +14,9 @@ A Monte Carlo simulator for the "WWA" prop-firm account architecture. It does **
 wwa/
   models/     data only — no behaviour that simulates anything
     enums.py      Phase, Status, Reason, Action, Marker, CashFlow, Source
-    config.py     SimulationConfig + from_preset() + WEEK_FIELDS
+    config.py     SimulationConfig + from_preset() + the per-level accessors
     account.py    AccountState
-    slot.py       Slot / Occupancy — a seat in a tier and who has sat in it
+    slot.py       Slot / Occupancy — a seat at a level, who sat in it, and when it was due to start
     events.py     MarketTick, TradeEvent, CashEvent, EquityEvent
     presets.py    TraderProfile, FirmRules, RegimeTable + the YAML loaders
   engine/     the model — the ONLY implementation
@@ -27,7 +27,7 @@ wwa/
     views.py      DerivedViews: every get_* the charts read
   viz/        charts — Plotly (charts.py) + Vega-Lite (calendar.py), one palette
   store/      ledger.py — the SQLite run ledger
-  app/        controls.py (sidebar → config) + dashboard.py (the page)
+  app/        controls.py (the settings page → config) + dashboard.py (header + three views)
   cli/        main.py — argparse and batch orchestration
   config/     defaults.yaml, regimes.yaml, profiles/*.yaml, firms/*.yaml
 checks/       parity, grid, doctrine, store, app + run_all
@@ -74,7 +74,9 @@ Start small — the sweep is `sweep_win_steps × sweep_rr_steps` (default 100) *
 | `firms/*.yaml` | the prop firm: fee, account sizes, targets, drawdown limits, lock threshold, profit split |
 | `regimes.yaml` | the hidden market regime table and its draw order |
 
-**Time is written in weeks, stored in steps.** The guide states rotation in weeks ("4 weeks ON, 1 week OFF, each offset by 1 week"), so the YAML does too — `rotation_on_weeks`, `rotation_off_weeks`, `stagger_weeks`. `SimulationConfig.from_preset` multiplies by `steps_per_week` on the way in; the engine only ever counts steps, and the ledger schema is untouched. `WEEK_FIELDS` is the mapping, and the CLI accepts both denominations (`--rotation-on-weeks` and `--rotation-on-trades`), with the step form winning as the more specific instruction. **One cycle is one trading week** at the shipped `trades_per_cycle: 25`, so `cycles` reads as weeks and the default horizon is the guide's own 10-week calendar.
+**The unit is a trade. There is no week.** The horizon is `cycles × trades_per_cycle` trades (10 × 25 = 250 by default), the ladder is `<phase>_stagger_trades` trades, the duty cycle is `<phase>_rotation_on/off_trades` trades, and the calendar's x axis counts trades. An earlier version stated all three in weeks and converted on the way in via a `WEEK_FIELDS` map — two denominations for one quantity, a CLI that offered both, and a chart axis that could not agree with the settings that produced it. `trades_per_day` survives only to day-stamp the event log.
+
+**P1, P2 and Funded are one structure with three sets of numbers.** `defaults.yaml` has a `phases:` block with an identical entry per level — `seats`, `stagger_trades`, `rotation_on_trades`, `rotation_off_trades` — which `presets.load_defaults` flattens to `<phase>_<name>` config fields. The engine reads them through `config.seats_for/stagger_for/rotation_for(phase)`, so **nothing downstream branches on which level it is looking at**. They were three roles before (TIER 1 ACTIVE / TIER 2 BACKUP / TIER 3 PIPELINE) with rotation on the funded fleet only, which meant two thirds of the pipeline had no decorrelation at all and no check noticed, because nothing looked. `checks/parity.py` asserts every level declares every setting and that no config field is week-denominated.
 
 `SimulationConfig.from_preset(profile=..., firm=..., **overrides)` composes them in that order and is **the only supported way to build a config**. Both drivers call it, which is why `checks/parity.py` can assert that a bare CLI invocation lands on byte-identical fields to a bare preset.
 
@@ -94,71 +96,97 @@ Three consequences worth knowing:
 
 Diversification can therefore only come from accounts **not being alive together**:
 
-- **The deployment ladder** — `AccountState.purchased_step` and `.start_step` are separate fields. The opening batch pays every fee at step 0 but starts one account every `stagger` steps (`first_step = step + deployed * stagger` in `Pipeline._purchase`). Owning several evaluations does not mean trading them all on day one.
-- **The duty cycle** — 4 weeks ON / 1 week OFF, funded accounts only, and **its phase comes from the account's SEAT** (`engine/seating.py`), not from its id. Seats rest in turn: at the shipped 5 seats and a 5-week period the offsets are 0/25/50/75/100 steps, so exactly one seat rests each week and four trade. A replacement inherits its seat's rhythm rather than restarting the cycle.
+- **The ladder is a per-SEAT opening date, applied once.** Seat *k* of a level opens at `k × stagger_for(phase)` (`engine/seating.first_activation`), so the guide's calendar falls straight out: Acc 1 activates in W1, Acc 2 in W2, … Acc 5 in W5. Once a seat has opened it refills immediately — the guide draws Acc 2 binned in W6 and ON again in W8. **It is not a queue.** A version that made every entrant wait one rung behind the previous one *forever* left four seats permanently idle with one account trading, which is the opposite of the fleet the guide draws and is exactly what the chart showed. The schedule lives on `Occupancy.start_step`, not the account, because `AccountState.start_step` is re-dated on every promotion and so answers the wrong question for every tenancy but the last.
+- **The duty cycle, at every level.** 4 trades ON / 1 OFF per level, and **its phase comes from the account's SEAT** (`engine/seating.py`), not from its id. **The offset is negated — `(-k × off) % period` — and the sign is load-bearing.** Seat *k* opens *k* rungs late, so it has to rest *k* rungs late or it gets cut short; `+k × off` rested the later-opening seats *earlier*, so A1 went off after two trades instead of four and the fleet never settled. At 5 seats, 4/1, rung 1 the offsets are 0, 4, 3, 2, 1 and the fleet reads exactly as the strategy describes: A0 / A0-A1 / A0-A1-A2 / A0-A1-A2-A3 / A1-A2-A3-A4 — five seats, four trading, one resting, forever. A replacement inherits its seat's rhythm rather than restarting the cycle. A level with fewer seats than off-blocks has stretches where nobody is due to rest — correct, and why `checks/grid.py` §1 asserts `min(on-duty) < seats` rather than `max`.
 - **`execution_noise_std`** — per-account fill slippage on a *shared* winner's R. It never changes win/loss.
 
 > **The rotation used to be inverted, and no test caught it.** `rotation_offset` was `account_id % (on + off)`, which with 20/5 gave offsets 0,1,2,3,4 inside a **one-week** period. Measured: for 16 of every 25 steps all five accounts took the identical trade, and at step 20 the entire fleet was idle. The mechanism the strategy is named after was synchronising the fleet rather than interleaving it. `checks/grid.py` §1 now asserts the duty phase directly — the old "one trader, one trade" check passed this *better* the more synchronised the fleet was, which is why it survived so long.
 
-**Deployment timing is the single highest-impact setting in the model.** The control arm is `checks/doctrine.py` §5: same seed, same trader, same trade stream, the only difference being whether the fleet is laddered and rotated. Over 25 seeds at the shipped defaults, 10 weeks:
+**Deployment timing is the single highest-impact setting in the model.** The control arm is `checks/doctrine.py` §5: same seed, same trader, same trade stream, the only difference being whether the fleet is laddered and rotated. Over 25 seeds, 250 trades:
+
+> ⚠ **The table below was measured at 3 P1 seats, a 5-trade rung and a 100/25 duty cycle, and the shipped defaults are now 5 seats, a 1-trade rung and 4/1.** The *shape* still holds — that is what §5 asserts, and it re-measures on every run — but do not quote these dollar figures. Re-run `python checks/doctrine.py` for current numbers.
 
 | trader | copy-all median | copy-all $0 runs | overlap | **RD** median | **RD** $0 runs | overlap |
 |---|---|---|---|---|---|---|
-| bleeder (−12%) | $0 | 16 / 25 | 20% | **$3,499** | **12 / 25** | 16% |
-| rocket (−5%) | $0 | 17 / 25 | 24% | $0 | **13 / 25** | 11% |
-| flatline (0%) | $67,861 | 9 / 25 | 20% | **$68,839** | **4 / 25** | 11% |
-| grinder (+2%) | $21,171 | 10 / 25 | 20% | **$75,764** | **1 / 25** | 13% |
-| climber (+5%) | $136,708 | 9 / 25 | 21% | **$143,405** | **3 / 25** | 13% |
+| bleeder (−12%) | $0 | 19 / 25 | 24% | **$3,225** | **11 / 25** | 11% |
+| rocket (−5%) | $0 | 17 / 25 | 26% | **$9,125** | **7 / 25** | 7% |
+| flatline (0%) | $58,973 | 10 / 25 | 21% | **$60,768** | **4 / 25** | 10% |
+| grinder (+2%) | $86,183 | 9 / 25 | 21% | $57,650 | **1 / 25** | 10% |
+| climber (+5%) | $115,010 | 9 / 25 | 22% | $86,449 | **1 / 25** | 10% |
 
-Every archetype improves on **both** the median and the frequency of paying nothing — which is the field guide's p2 claim, now reproducible against genuinely negative-expectancy traders. Mean lifetime overlap falls from 21% to 13%.
+**Every archetype pays nothing far less often; the two profitable ones give up median to get there.** Mean lifetime overlap falls from 23% to 10%. That is the field guide's p2 claim for the losing traders — bleeder and rocket go from never paying to paying — and the ordinary tail-versus-median trade for the winning ones, who did not need the structure in the first place.
 
-> **This table replaces an earlier one measured at the pre-doctrine defaults** (150 steps, a broken 4-day/1-day rotation, 2% eval risk, a −5% bin). That table showed the ladder *costing* median to buy the tail. It no longer does, and the reason is §1's bug: with the fleet resting in lockstep, "rotation on" was not buying decorrelation, only downtime. `checks/common.run_legacy()` still reproduces the old settings if you want to see the old numbers.
+> **This table replaces two earlier ones, and the difference between them is the whole lesson.** The first was measured at the pre-doctrine defaults (150 steps, a broken 4-day/1-day rotation) and showed the ladder costing median to buy the tail. The second, after the rotation was fixed but with the ladder still applying only to the opening batch, showed every archetype improving on both. This one applies the ladder at all three levels — and at the time it was measured the ladder was still a *queue*, every entrant waiting one rung behind the last one forever, which is a throttle and is why the median cost came back. The ladder is now a per-seat opening date instead, so this table is one generation behind the model. `checks/common.run_legacy()` still reproduces the oldest settings.
 
-Two things to hold on to:
+Three things to hold on to:
 
-1. **Concurrency is the enemy, not the goal.** Widening `max_concurrent_p1/p2` raises the median while leaving the tail at zero, because the extra accounts are correlated. Any future work that "improves throughput" by adding parallelism is buying median with tail risk.
-2. **`avg_lifetime_overlap` is what to watch.** If it climbs, the fleet is collapsing into one account regardless of how many are open.
+1. **Concurrency is the enemy, not the goal.** Widening `<phase>_seats` raises the median while leaving the tail at zero, because the extra accounts are correlated. Any future work that "improves throughput" by adding parallelism is buying median with tail risk.
+2. **The ladder rung is the opposite trade, and it is not monotonic.** Measured over 25 seeds *while the rung was still a queue* (median payout / runs paying nothing): a rung of 0 gave bleeder $0 and 17/25 zeros; 5 gave $3,225 and 11/25; 10 gave $4,281 and 10/25; 25 gave **$0 and 13/25** — worse than 5 on both counts, because a queue with a 25-trade rung can only ever start ten evaluations in a 250-trade run. That throttle is gone now the rung is a per-seat opening date, and the shipped rung is 1. The lesson that survives is the method: don't assume longer is safer; measure.
+3. **`avg_lifetime_overlap` is what to watch.** If it climbs, the fleet is collapsing into one account regardless of how many are open.
 
 `get_diagnostics()` returns two numbers doing two different jobs. `avg_pairwise_correlation` is now an *invariant check*, not a diversification measure — it is ~1.0 by construction and the dashboard raises an error below 0.8. The real measure is **`avg_lifetime_overlap`**: for each pair, the share of the shorter account's trading life spent live alongside the other. `effective_accounts` derives from it.
 
 ## The pipeline
 
-`wwa/engine/pipeline.py` describes the three tiers as `Stage` objects rather than three near-identical `while` blocks. Order is fixed and load-bearing: **funded, then Phase 2, then Phase 1.** Draining downstream before filling upstream is what lets an account promoted this step free a seat for the account behind it in the same step.
+`wwa/engine/pipeline.py` describes the three levels as `Stage` objects rather than three near-identical `while` blocks. Order is fixed and load-bearing: **funded, then P2, then P1.** Draining downstream before filling upstream is what lets an account promoted this step free a seat for the account behind it in the same step.
 
-**Capacity is seats, not a headcount.** `SeatingChart` owns `config.seats_for(tier)` rows per tier; the pipeline seats an incoming account or leaves it in its buffer. A `Stage` therefore no longer names a cap — there was one source of truth for "how many fit here" and it is the seating chart.
+**A `Stage` names only what genuinely differs** — where its entrants queue, and which buffer it must not overfill. Seat count, ladder rung and duty cycle are all per-level config read by phase, so no line in the pipeline behaves differently for funded than for P1.
+
+**Capacity is seats, not a headcount.** `SeatingChart` owns `config.seats_for(phase)` rows per level; the pipeline seats an incoming account or leaves it in its buffer.
 
 Three rules in `engine/seating.py`, each of which was a bug before it was a rule:
 
-- **A seat is vacated only when the account actually leaves the tier**, not when it passes. An account that has cleared Phase 2 keeps its Tier 2 seat, showing as `READY`, until a funded seat frees — the guide's "Tier 2 backup ready, activate immediately, zero downtime".
+- **A seat is vacated only when the account actually leaves the level**, not when it passes. An account that has cleared Phase 2 keeps its P2 seat, showing as `READY`, until a funded seat frees — the guide's "backup ready, activate immediately, zero downtime".
 - **`to_step` is the last step the account actually held the seat.** `manage()` runs at the end of `step - 1`, so a promotion vacates at `step - 1` while a blow-up vacates at `step`. Getting this wrong overlaps two tenancies on one seat and puts two accounts on one calendar row.
 - **Least-recently-used seat wins, not lowest index.** Lowest-index put every replacement back in seat 0: one row became a conveyor belt of nine short tenancies while the rows beside it stayed empty, and every funded replacement inherited seat 0's duty phase.
 
-`defaults.yaml` ships 3 / 5 / 5 seats — the guide's capital sizing (Tier 3 $200–300K, Tier 2 and Tier 1 $500K each). **Replacement purchases are not rate-limited**; they used to be throttled to one per `stagger` steps, which starved the tiers so badly the funded fleet never filled more than two of its five seats. That throttle existed because deployment timing was then the only decorrelator. It is not any more — the seat is — so `stagger_trades` now governs the opening ladder only.
+`defaults.yaml` ships **5 / 5 / 5 seats** and `initial_accounts: 5`, which is the field guide's own rotation calendar: five accounts entering one block apart, Acc 1 in W1 through Acc 5 in W5. Note the guide contradicts itself — p5 sizes the evaluation pipeline at $200–300K (2–3 accounts) while p3 draws five. The calendar wins, because it is the thing this chart models.
+
+**Purchases are not rate-limited, but entry is.** An evaluation is bought the moment there is a seat and the money; the ladder acts on when it *starts*, not on when it is bought. That distinction matters — an older version throttled the purchase itself, which starved the levels so badly the funded fleet never filled more than two of its five seats. One guard remains: `_purchase` will not buy into a rung that falls past the end of the run, because paying a fee for an account that can never take a trade burns bankroll and inflates the fee total the ROI is measured against.
 
 ## Visualization layer
 
 `wwa/app/dashboard.py` is a thin renderer; charts live in `wwa/viz/` and all data comes from engine methods (`get_calendar`, `get_seating`, `get_duty`, `get_step_slice`, `get_funnel`, `get_lifecycle`, `get_activity_blocks`, `get_account_trace`, `get_correlation_matrix`, `get_equity_by_account`, `get_trades`). Put new derivations in `wwa/engine/views.py`, not the dashboard — that split is what keeps the two config paths from drifting.
 
+### The page: one header, three views, no sidebar
+
+**There is no sidebar.** It held thirty controls permanently beside a chart whose whole grain is one trade per column, so the chart got whatever pixels were left. `st.session_state.view` is one of `run` / `settings` / `library`, reached from the header's ⚙ and 💾 buttons; `wwa/app/controls.py` is now a settings *page*, not a sidebar.
+
+- **A page, not a modal.** Six groups of settings do not fit in an `st.dialog` without becoming a scroll-box, and a page's widgets genuinely exist in the element tree while it is open — which is what lets `checks/app.py` sweep them. Modal nesting would also have blocked the Run Library.
+- **Every settings widget is keyed**, because a widget that is not rendered loses an unkeyed value, and the settings page is not rendered most of the time. Two prefixes, and the split is the state contract: `cfg.*` is seeded from the chosen profile/firm and is **cleared** when either changes (`controls.forget_derived`, wired to both selectboxes' `on_change`); `ui.*` is the user's own navigation choice and is never cleared. Without the clear, picking a new trader silently kept the previous firm's risk numbers while the caption claimed otherwise. `checks/app.py` asserts the re-seed.
+- **Model settings take effect on Apply; chart settings take effect at once.** There is no way to re-deal 250 trades under new rules half way through, so anything that changes the model is behind `✔ Apply & restart run`. Anything that only moves pixels ("P1 at the top") sits next to what it draws and applies immediately. `Controls` therefore carries *only* the model settings — display state lives in plain session keys.
+- **The header renders last, into a container reserved first.** `main()` opens `st.container()`, runs the body, then fills the container. That is what lets the "⚙ N setting(s) changed" badge reflect the widgets on *this* rerun instead of the previous one. A header that lags the widgets under it by one interaction is worse than no header.
+- **View transitions are `on_click` callbacks, never `st.rerun()` at the bottom of the page.** Tearing the settings view down mid-script leaves the widgets that built the config half-registered: Streamlit garbage-collects the state of anything the aborted run did not finish drawing, and the next interaction raises `KeyError: st.session_state has no key "ui.profile"`. Callbacks run *before* the script, so the page is built once, in the view it ends up in.
+- **The settings page carries a provenance readout.** `controls.overrides_against_yaml()` re-composes `from_preset(profile, firm)` at the same seed and diffs it, so the expander says exactly which numbers are yours and which came out of `wwa/config/`. A run you cannot account for is a run you cannot quote.
+- **The step transport lives on the calendar page**, in the same row as the cursor slider — advancing the run and scrubbing the reading head are the same motion in two tenses. `_advance()` is a callback that also parks the cursor on the new live edge; stepping inline left every frame on the page one trade behind the caption above it.
+- **Six tabs, always all six.** There was an Executive/Analyst radio in the header that hid the last three (diversification, inspector, trade log). A mode switch whose only effect is whether a tab exists buys nothing and costs a second page state to reason about and to sweep — tabs already hide their own contents until clicked.
+- **Expand is ours; Streamlit's fullscreen is hidden.** The native expand renders one *element* into an overlay — chart only, no transport, no cursor, and no API to put them there. `⛶ Expand chart` instead hides the page around the chart (header, tabs, the panels below) via a plain `chart_expanded` session flag, so the step buttons and the slider come with it and `checks/app.py` can sweep both states. The native button is hidden by CSS rather than left there to disappoint; Plotly charts keep their modebar. Streamlit's fixed top bar goes the same way: `header[data-testid="stHeader"] {display: none}`, because it floated over the page and cropped the expanded transport row. **Hide the element, not its children** — that one selector is reliable, `stToolbarActions` / `stMainMenu` are not, and flattening the header to `height: 0` is the worst of the three: the bar keeps painting over content that has moved up underneath it. The cost is the running-status widget, which lives inside it.
+- **The lifecycle funnel tab is gone.** `get_funnel()` still runs — its counts are two of the header KPIs and its `conserved` flag still raises a red banner — but the Sankey and its table are no longer drawn. `charts.funnel_sankey` / `charts.funnel_table` remain in `wwa/viz/` unused.
+
 **The lead chart is `wwa.viz.calendar.rotation_calendar`, and it is the one chart that is NOT Plotly.** It is Altair/Vega-Lite; everything else is Plotly in `wwa/viz/charts.py`, importing the same palette from `wwa/viz/palette.py` so the two stacks cannot drift. Bokeh is not an option — `st.bokeh_chart` on Streamlit 1.44 requires Bokeh 2.4 and the installed version is 3.7.
 
-**It is the field guide's rotation calendar (p3), at trade grain instead of week grain.** Three things it is, each of which was wrong in the version before it:
+**Three level bands, one row per seat, one cell per trade.** Four things it is, each of which was wrong in a version before it:
 
-- **A row is a SEAT, not an account and not a packed interval.** The previous grid assigned rows by greedy first-fit packing, so a row meant nothing, an account jumped rows between renders, and there was no way to express the distinction the guide's calendar makes on every line: the row is the seat, the account is whoever is sitting in it. A tier draws exactly `seats_for(tier)` rows whether or not they are occupied — an empty row is information.
-- **The staircase IS the ladder.** Nothing is drawn before an account's first cell. The cascade at the top-left of each band is the one-week entry offset, and it is data. An earlier version drew the purchase-to-start wait as a long grey "rail" bar with a ▸ marker; that appears nowhere in the guide, dominated the canvas, and was really an apology for the ladder not being visible in the *model* at all.
+- **The x axis counts TRADES.** Not weeks, not days — the model has no such unit. It used to tick and label in weeks while the config was *also* week-denominated and the engine counted trades: three denominations for one quantity, and a chart that could not agree with the settings that produced it.
+- **The bands are P1 / P2 / FUNDED and are drawn identically.** They were `TIER 3 · PIPELINE` / `TIER 2 · BACKUP` / `TIER 1 · ACTIVE`, which named three roles and hid the fact that they are one machine with three sets of numbers.
+- **A row is a SEAT, not an account and not a packed interval.** The previous grid assigned rows by greedy first-fit packing, so a row meant nothing and an account jumped rows between renders. The row is the seat; the account is whoever is sitting in it. A band draws exactly `seats_for(phase)` rows whether or not they are occupied — an empty row is information.
+- **The staircase IS the ladder.** Nothing is drawn before an account's first cell. Every level ladders its entrants, so every band opens on a cascade and keeps cascading as seats turn over. An earlier version drew the wait as a long grey "rail" bar with a ▸ marker, which dominated the canvas and was really an apology for the ladder barely existing in the *model*.
 - **A cell is one trade, always the same size.** Bars sized by duration fail at both ends: over 9 steps they stretch into slabs, over 900 they collapse into hairlines.
 
 Consequences worth knowing:
 
 - **A reserved seat is drawn to its scheduled start even past the current step.** That is a schedule, not a forecast — the fee is paid and the rung is fixed — and it is what makes the ladder a visible staircase at step 1 rather than something you notice after it has happened.
-- **Because a cell is one trade, a long run scrolls rather than squashing.** `readable_window()` gives the widest range that still draws ≥ 4px cells (~275 steps at 1100px) and follows the cursor. The 10-week default fits whole, so the green cursor is a narrow band inside a full run.
+- **The window follows the RUN, not the horizon.** `readable_window(total, cursor, drawn_to=...)` gives the widest range that still draws ≥ 4px cells (~275 trades at 1100px), clipped to the last trade that has anything on it — including a seat reserved for a rung that has not come up yet, which is a schedule and does count. Without `drawn_to` a freshly-started run drew 250 columns of which two were occupied, and the honest answer to "where is the ladder?" was "a few pixels wide at the far left of a mostly empty chart". The horizon is not data until it happens. `MIN_SPAN = 40` stops a two-trade run rendering as two slabs.
 - **Markers overlay a cell, they never replace it.** A lock lands on a winning trade and a bin on a losing one, so recolouring would destroy the win/loss reading. ◆ lock, ✕ bin, ▲ promotion.
 - **`ACTION_EMPHASIS` decides what recedes.** Wins and losses are the data and stay at full strength; `READY` and `SKIP` are context and drop to 0.3–0.45. Without this a saturated pipeline drew as a wall of "backup ready" with the trades lost inside it — true, and useless. `PENDING` is the exception at 0.60: it is the ladder.
-- **Band order is Tier 1 first**, matching the guide and putting the money where the eye lands. The "Pipeline at the top" toggle flips it for the "watch an account fall down the page" reading.
+- **Band order is FUNDED first**, putting the money where the eye lands. The "P1 at the top" toggle flips it for the "watch an account fall down the page" reading.
+- **Size is two sliders, and "box width" is the only honest zoom.** A cell is one trade, so asking for wider boxes *is* asking for fewer trades on screen — "Box width (px)" feeds `readable_window(cell_px=...)` and the window narrows around the cursor; "Row height (px)" feeds `rotation_calendar(row_height=...)` and the chart grows down the page. Both are chart options, so they sit beside the chart and apply at once.
+- **The chart pans and zooms in place.** An `alt.selection_interval(bind="scales", encodings=["x","y"])` is added to the *band* layer — the layer's x/y scales resolve as shared (only colour and the opacity channels are independent), so one binding moves every layer, and the band layer is the one that exists even before anything has traded. The tick list therefore runs to the end of the run (`_trade_ticks(..., until=)`), not to the window edge, or the axis goes blank the moment you drag; values outside the domain are simply not drawn. - **The window is where the view starts; `_draw_range` is what exists to be panned onto.** Pan is a client-side scale transform — Vega shows what is in the spec and cannot fetch more — so filtering the data to the window put empty canvas one drag to the right. The drawn range reaches `PAN_MARGIN = 3` window-widths each side, and the band fills, seat rows and tenancy labels follow it too or the background stops dead mid-drag. Two caps had to be reconciled: `CELL_BUDGET = 20_000` rects, enforced *exactly* by a binary search over cumulative per-trade counts (rows per trade are wildly uneven — a level fills over the run and empties when accounts blow out — so an average overshoots on the busy stretch, which is the one you are looking at), and Altair's own 5000-row inline limit, raised to `CELL_BUDGET` at import so there is one number in play instead of two.
 
 Four Vega-Lite / Streamlit specifics that will bite:
 
 - **Layered axes resolve as "shared" and merge, so a later layer carrying `axis=None` wins and the axes vanish entirely.** Exactly one layer declares them. `checks/grid.py` asserts precisely one axis-bearing layer and at most one legend-bearing layer.
-- **The left gutter runs the x domain into negative step numbers.** Those are a layout artefact and must never reach the axis, so ticks are placed explicitly at week boundaries via `_week_ticks()`.
+- **The left gutter runs the x domain into negative trade numbers.** Those are a layout artefact and must never reach the axis, so ticks are placed explicitly on round trade counts via `_trade_ticks()`.
 - **Streamlit 1.44 rejects `on_select` on a layered ("multi-view") Altair chart**, and this calendar is necessarily layered — so the chart itself cannot be a click target. Drill-down runs off the step-slice table (`st.dataframe(on_select="rerun")`) and a selectbox, applied only on change via `grid_pick`.
 - Any two `st.plotly_chart` calls rendering identical figures need distinct `key=` values or Streamlit raises on the duplicate auto-generated ID.
 
@@ -166,7 +194,7 @@ PNG export for Altair needs `vl-convert-python` (installed) — `checks/grid.py`
 
 **The step cursor is a real control, not a live-edge marker.** `get_step_slice(step)` returns who was live at any step and what they did — `trade` / `rest` / `skip` read straight off the logged rows, `waiting` inferred from an account that traded both before and after the step, and `pending` read off the accounts themselves, since a bought-but-not-started account has no trade rows at all yet.
 
-Invariants worth re-checking after any engine change (all verified over 20+ seeds): every taken trade is exactly one win/loss cell; no account-step has two cells; every cell sits inside a drawn tenancy on that tenancy's seat; no seat holds two accounts at once; no account goes backwards through the tiers or is seated after blowing out; every rest falls inside its seat's off phase and every trade inside its on phase.
+Invariants worth re-checking after any engine change (all verified over 20+ seeds): every taken trade is exactly one win/loss cell; no account-trade has two cells; every cell sits inside a drawn tenancy on that tenancy's seat; no seat holds two accounts at once; no account goes backwards through the levels or is seated after blowing out; **at all three levels** every rest falls inside its seat's off phase and every trade inside its on phase; no two entrants to a level are scheduled within one rung of each other; nothing trades before its rung.
 
 **`get_funnel()` self-checks.** Every purchased account must land on exactly one path, so inflow equals outflow at every node. It returns `conserved`; the dashboard renders a red banner if that ever goes False.
 
@@ -178,15 +206,15 @@ Invariants worth re-checking after any engine change (all verified over 20+ seed
 
 ## The run ledger (`wwa/store/ledger.py`)
 
-SQLite sits **at the boundary, not in the hot loop**. The engine computes in memory (pandas over ~10k events beats a round trip through SQL); a finished run is persisted in one transaction on demand via the sidebar's Run Library, or per iteration if "Save each run to the ledger" is ticked before a Multi-Sim.
+SQLite sits **at the boundary, not in the hot loop**. The engine computes in memory (pandas over ~10k events beats a round trip through SQL); a finished run is persisted in one transaction on demand from the header's 💾 Runs view, or per iteration if "Save each run to the ledger" is ticked before a Multi-Sim.
 
 **The reason it exists is `run.source` (`'sim' | 'live'`).** One schema for simulated and real rows means the same charts render either, so a live fleet can start writing here without changing anything downstream.
 
 - **Column DDL is generated from the models' dataclasses** (`_columns()`), so the tables cannot drift from the model. `trade_event`, `cash_event`, `equity_event` and `account` all carry a nullable `ts` the simulator never fills; a live feed has real timestamps and adding it now avoids a migration later.
-- **`PRAGMA user_version` holds the schema version; `RunStore.MIGRATIONS` upgrades in order** and an unbridgeable gap raises `SchemaVersionError` rather than writing mixed-shape rows. Currently **v4**: v1→v2 renamed `account.stream_offset` to `rotation_offset`; v2→v3 added `account.purchased_step`; v3→v4 adds `account.seat` and the `occupancy` table. Add a migration whenever the dataclasses change.
-- **Occupancy is stored, not re-derived.** A seat's history across tiers cannot be recovered from the trade log, and the calendar draws one row per seat, so a run loaded from SQLite would otherwise render a different chart than the live one. `checks/store.py` asserts the calendar frames come back byte-identical. A run stored before v4 has no occupancy rows and degrades to an empty calendar — its trade log, funnel and equity views are unaffected.
+- **`PRAGMA user_version` holds the schema version; `RunStore.MIGRATIONS` upgrades in order** and an unbridgeable gap raises `SchemaVersionError` rather than writing mixed-shape rows. Currently **v5**: v1→v2 renamed `account.stream_offset` to `rotation_offset`; v2→v3 added `account.purchased_step`; v3→v4 added `account.seat` and the `occupancy` table; v4→v5 renames `occupancy.tier` to `occupancy.phase` and adds `occupancy.start_step`, backfilled to `from_step` (a pre-v5 run laddered nothing outside P1, so "started when seated" is what actually happened). Add a migration whenever the dataclasses change.
+- **Occupancy is stored, not re-derived.** A seat's history across levels cannot be recovered from the trade log, and the calendar draws one row per seat, so a run loaded from SQLite would otherwise render a different chart than the live one. `checks/store.py` asserts the calendar frames come back byte-identical. A run stored before v4 has no occupancy rows and degrades to an empty calendar — its trade log, funnel and equity views are unaffected.
 - **`_config_from_json` fills fields the model has gained since the run was stored** rather than raising, and reports them as `<name> (defaulted)` in `meta["unknown_config_fields"]`. Refusing to open an older run teaches nobody anything; silently pretending it was run at today's defaults would be worse.
-- **`RunView` subclasses `WWASimulator` deliberately.** Every `get_*` derivation then works on a stored run *exactly* as on a live one — verified byte-identical for the trade frame, tier grid (boxes, cells and rails), funnel, step slice, pending frame and diagnostics. It has no market stream and no pipeline, so `step()` / `run_all()` raise, and it carries `read_only = True`.
+- **`RunView` subclasses `WWASimulator` deliberately.** Every `get_*` derivation then works on a stored run *exactly* as on a live one — verified byte-identical for the trade frame, calendar (seating and cells), ladder, funnel, step slice, per-level duty and diagnostics. It has no market stream and no pipeline, so `step()` / `run_all()` raise, and it carries `read_only = True`.
 - **Guard on `getattr(sim, "read_only", False)`, never `isinstance`.** Under some entry points the engine module can load twice and an isinstance check silently returns False for a genuine `RunView`.
 - The DB path is `wwa_simulator/wwa.db`, overridable with `WWA_DB` (which is how the check harness keeps it out of the repo). It is gitignored.
 
@@ -227,7 +255,7 @@ The superseded profiles live in `wwa/config/profiles/legacy/` as `v1_*`. They st
   ```python
   from streamlit.testing.v1 import AppTest
   at = AppTest.from_file('dashboard.py', default_timeout=300); at.run()
-  [b for b in at.button if 'Run Complete' in b.label][0].click().run()
+  [b for b in at.button if 'Run to end' in b.label][0].click().run()
   print(at.exception)
   ```
   Note `st.caption` output lands in `at.caption`, not `at.markdown`, and `at.selectbox` is ordered main-area-first — look widgets up by `label`, never by index.

@@ -31,7 +31,8 @@ import pandas as pd  # noqa: E402
 from wwa.cli import main as cli  # noqa: E402
 from wwa.engine import WWASimulator  # noqa: E402
 from wwa.models import presets  # noqa: E402
-from wwa.models.config import WEEK_FIELDS, SimulationConfig  # noqa: E402
+from wwa.models.config import PHASE_FIELDS, SimulationConfig  # noqa: E402
+from wwa.models.enums import Phase  # noqa: E402
 
 failures: list[str] = []
 
@@ -81,20 +82,29 @@ check("CLI defaults == preset defaults", drift, {})
 covered = (set(presets.load_defaults())
            | set(presets.profile("bleeder").as_config_fields())
            | set(presets.firm("wwa").as_config_fields())
-           | set(WEEK_FIELDS.values())   # YAML states these in weeks; config stores steps
            | {"profile"})
 check("every config field has a declared source", sorted(SimulationConfig.field_names() - covered), [])
 
-# And the week -> step conversion itself, since it is the one place a YAML key
-# and a config field are deliberately not the same name.
+# THE UNIT IS A TRADE. Nothing may reintroduce a week: a second denomination for
+# one quantity is how the config, the engine and the chart came to disagree.
+week_named = sorted(name for name in SimulationConfig.field_names()
+                    if "week" in name or "day" in name)
+check("no week-denominated config field", week_named, ["trades_per_day"])
+
+# The three levels are one structure, so every level declares every setting --
+# a level missing one would be a level that behaves differently by accident.
 raw = presets.load_defaults()
-week = int(preset.trades_per_day) * int(preset.days_per_week)
-check("one week in steps", preset.steps_per_week, week)
-for weeks_key, steps_key in WEEK_FIELDS.items():
-    check(f"{weeks_key} -> {steps_key}",
-          getattr(preset, steps_key), int(round(float(raw[weeks_key]) * week)))
-check("the duty cycle is the guide's 4 ON / 1 OFF",
-      (preset.rotation_on_trades / week, preset.rotation_off_trades / week), (4.0, 1.0))
+for phase in Phase.ORDER:
+    for name in PHASE_FIELDS:
+        key = f"{phase}_{name}"
+        check(f"defaults.yaml declares phases.{phase}.{name}",
+              key in raw and getattr(preset, key) == raw[key], True)
+check("seats_for reads the per-level field",
+      [preset.seats_for(p) for p in Phase.ORDER],
+      [preset.phase_field(p, "seats") for p in Phase.ORDER])
+check("every level ladders and rotates",
+      all(preset.stagger_for(p) > 0 and preset.rotation_for(p) != (0, 0) for p in Phase.ORDER),
+      True)
 
 
 section("3. CLI RESULT == DASHBOARD RESULT, SAME CONFIG AND SEED")
@@ -143,15 +153,21 @@ print(f"  {'FAIL' if disagreements else 'ok  '} one trader, one trade holds in t
 
 section("5. FLAGS REACH THE CONFIG")
 flagged = cli.build_config(cli.build_parser().parse_args([
-    "--initial-accounts", "3", "--stagger-trades", "40", "--rr-max", "9.5",
+    "--initial-accounts", "3", "--p1-stagger-trades", "40", "--rr-max", "9.5",
     "--base-risk-pct", "1.5", "--no-rotation", "--firm", "wwa",
 ]))
 check("initial_accounts", flagged.initial_accounts, 3)
-check("stagger_trades", flagged.stagger_trades, 40)
+check("eval1_stagger_trades", flagged.stagger_for(Phase.EVAL1), 40)
 check("rr_max", flagged.rr_max, 9.5)
 check("eval_p1_risk_pct via --base-risk-pct", flagged.eval_p1_risk_pct, 1.5)
 check("eval_p2_risk_pct via --base-risk-pct", flagged.eval_p2_risk_pct, 1.5)
-check("rotation off", (flagged.rotation_on_trades, flagged.rotation_off_trades), (0, 0))
+# --no-rotation acts on all three levels: they are one machine, so switching it
+# off for funded alone would be a lie.
+check("rotation off everywhere", [flagged.rotation_for(p) for p in Phase.ORDER],
+      [(0, 0)] * len(Phase.ORDER))
+laddered_off = cli.build_config(cli.build_parser().parse_args(["--no-stagger"]))
+check("ladder off everywhere", [laddered_off.stagger_for(p) for p in Phase.ORDER],
+      [0] * len(Phase.ORDER))
 
 # A profile really changes the trader now, rather than only the label.
 for name in presets.profile_names():

@@ -19,7 +19,7 @@ import numpy as np
 
 from wwa.engine.market import MarketModel, clip
 from wwa.engine.pipeline import PROMOTION, Pipeline
-from wwa.engine.seating import SeatingChart
+from wwa.engine.seating import SeatingChart, on_duty
 from wwa.engine.views import DerivedViews
 from wwa.models.account import AccountState
 from wwa.models.config import SimulationConfig
@@ -38,7 +38,6 @@ class WWASimulator(DerivedViews):
         # One trader, one continuous trade stream. Every account reads the same
         # point in it -- diversification comes from *when* an account is alive,
         # not from giving one trader several markets.
-        self.stagger = self._resolve_stagger()
         self.stream_length = self.steps + 64
         self.market = MarketModel(config, self.rng)
         self.market_stream = self.market.build(self.stream_length)
@@ -56,16 +55,13 @@ class WWASimulator(DerivedViews):
         self.next_account_id = 0
         self.bankroll = float(config.initial_fee_bankroll)
         self.locked_payout_total = 0.0
-        # Gates how often a replacement evaluation may be bought, which is what
-        # keeps new accounts off the same market stretch as the existing fleet.
-        self.last_purchase_step = -10 ** 9
         self.current_step = 0
 
         # Cache for the derived trade frame (rebuilt only when events grow).
         self._trade_frame_cache = None
         self._trade_frame_len = -1
 
-        # Fixed rows of seats, one set per tier. Seating an account is what
+        # Fixed rows of seats, one set per level. Seating an account is what
         # gives it a duty-cycle phase, so this must exist before the pipeline
         # buys anything.
         self.seating = SeatingChart(config)
@@ -75,13 +71,10 @@ class WWASimulator(DerivedViews):
     # ------------------------------------------------------------------
     # Setup helpers
     # ------------------------------------------------------------------
-    def _resolve_stagger(self) -> int:
-        if not self.config.stagger_enabled:
-            return 0
-        if self.config.stagger_trades > 0:
-            return int(self.config.stagger_trades)
-        # Auto: one trading week between deployments.
-        return max(int(self.config.trades_per_day) * 5, 1)
+    @property
+    def stagger(self) -> int:
+        """The P1 rung, in trades -- what the diagnostics report as the ladder."""
+        return self.config.stagger_for(Phase.EVAL1)
 
     def make_account(self, account_id: int, phase: str, start_step: int,
                      purchased_step: int | None = None) -> AccountState:
@@ -117,20 +110,22 @@ class WWASimulator(DerivedViews):
         return step % self.stream_length
 
     def is_on_duty(self, account: AccountState, step: int) -> bool:
-        """The guide's 4-weeks-ON / 1-week-OFF rotation. Funded fleet only --
-        evaluations are meant to be cleared fast, not rotated.
+        """The duty cycle, at whatever level this account is sitting.
+
+        All three levels rotate, each on its own ON/OFF numbers -- set either to
+        0 in `defaults.yaml: phases` to leave that level always on. Rotation
+        used to be funded-only, which meant two of the three levels had no
+        decorrelation at all and the evaluation pipeline was one account wearing
+        several hats.
 
         `rotation_offset` comes from the account's SEAT, so seats rest in turn:
-        with five seats and a five-week period exactly one is off at any moment
-        and four are trading. Taking the offset from `account_id` (as this did)
-        put every rest in the same window and the whole fleet went off duty
+        with five seats and a 100/25 cycle exactly one is off at any moment and
+        four are trading. Taking the offset from `account_id` (as this did) put
+        every rest in the same window and the whole fleet went off duty
         together -- see checks/grid.py, "the fleet revolves".
         """
-        on = int(self.config.rotation_on_trades)
-        off = int(self.config.rotation_off_trades)
-        if on <= 0 or off <= 0 or account.phase != Phase.FUNDED:
-            return True
-        return (step + account.rotation_offset) % (on + off) < on
+        on, off = self.config.rotation_for(account.phase)
+        return on_duty(step, account.rotation_offset, on, off)
 
     def risk_for(self, account: AccountState) -> float:
         """Fraction of balance at risk, after the loss ladder and the hard cap.

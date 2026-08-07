@@ -10,7 +10,7 @@ Layout:
 
     wwa.models    data only: config, accounts, events, the vocabulary, presets
     wwa.engine    the model: market stream, pipeline, step loop, derivations
-    wwa.viz       charts (Plotly) and the tier grid (Vega-Lite)
+    wwa.viz       charts (Plotly) and the rotation calendar (Vega-Lite)
     wwa.store     the SQLite run ledger
     wwa.app       the Streamlit dashboard
     wwa.cli       the batch command line

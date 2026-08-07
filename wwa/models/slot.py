@@ -1,4 +1,4 @@
-"""A seat in a tier, and who has sat in it.
+"""A seat at a level, and who has sat in it.
 
 The field guide's rotation calendar has one row per *account slot*, not per
 account: `Acc 2 · Alpha` is binned in week 6 and a replacement takes the same
@@ -16,8 +16,9 @@ Modelling that explicitly does two jobs at once, which is why it exists:
     seats rest in turn and a replacement inherits its seat's rhythm rather than
     restarting the cycle.
 
-Tier sizes come from `SimulationConfig.seats_for`, which reads the guide's
-capital allocation: Tier 1 and Tier 2 are $500K each (5 x $100K), Tier 3 is
+Every level has seats -- P1, P2 and Funded are one structure with three sets of
+numbers -- and the count comes from `SimulationConfig.seats_for`, which reads
+the guide's capital allocation: funded and P2 are $500K each (5 x $100K), P1 is
 $200-300K of evaluations in flight.
 """
 
@@ -30,15 +31,26 @@ from dataclasses import dataclass, field
 class Occupancy:
     """One account's tenancy of one seat.
 
+    `from_step` is when the seat was taken; `start_step` is when the occupant is
+    scheduled to take its first trade there, which is later by its level's
+    ladder rung. The gap between them is what the calendar draws as reserved
+    (PENDING) cells, and it is the ladder.
+
     `to_step` is the LAST step the account actually held the seat (inclusive),
     or None while it is still sitting there. `exit_reason` is a `Reason` value:
     promoted onward, blown, or paid out and closed.
+
+    The schedule lives here rather than on the account because an account has
+    one `start_step` and several tenancies -- it is re-dated every time it is
+    promoted, so asking the account when *this* tenancy was due to begin gives
+    the wrong answer for every tenancy but the last.
     """
 
     account_id: int
-    tier: str
+    phase: str
     seat: int
     from_step: int
+    start_step: int = 0
     to_step: int | None = None
     exit_reason: str | None = None
 
@@ -55,7 +67,7 @@ class Occupancy:
 class Slot:
     """One seat: a row in the calendar, occupied by at most one account."""
 
-    tier: str
+    phase: str
     index: int
     occupant: int | None = None
     history: list[Occupancy] = field(default_factory=list)

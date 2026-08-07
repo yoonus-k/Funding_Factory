@@ -184,8 +184,40 @@ class RegimeTable:
 # ---------------------------------------------------------------------------
 @lru_cache(maxsize=1)
 def load_defaults() -> dict[str, Any]:
-    """Baseline SimulationConfig fields that belong to neither trader nor firm."""
-    return dict(_read(CONFIG_DIR / "defaults.yaml"))
+    """Baseline SimulationConfig fields that belong to neither trader nor firm.
+
+    The `phases:` block is nested in the YAML and flat on the config, so it is
+    flattened here rather than in `from_preset` -- that way everything reading
+    the defaults (the CLI's --help, the parity check's "every field has a
+    declared source") sees exactly the keys the config has.
+    """
+    from wwa.models.config import PHASE_FIELDS
+    from wwa.models.enums import Phase
+
+    data = dict(_read(CONFIG_DIR / "defaults.yaml"))
+    levels = data.pop("phases", None)
+    if not isinstance(levels, dict):
+        raise PresetError("defaults.yaml: missing the `phases:` block "
+                          f"(needs one entry per level: {', '.join(Phase.ORDER)})")
+    unknown = sorted(set(levels) - set(Phase.ORDER))
+    if unknown:
+        raise PresetError(f"defaults.yaml: phases names unknown level(s) {', '.join(unknown)}. "
+                          f"Known levels: {', '.join(Phase.ORDER)}")
+    for phase in Phase.ORDER:
+        settings = levels.get(phase)
+        if not isinstance(settings, dict):
+            raise PresetError(f"defaults.yaml: phases.{phase} is missing or not a mapping")
+        stray = sorted(set(settings) - set(PHASE_FIELDS))
+        if stray:
+            raise PresetError(f"defaults.yaml: phases.{phase} has unknown key(s) "
+                              f"{', '.join(stray)}. Known: {', '.join(PHASE_FIELDS)}")
+        for name in PHASE_FIELDS:
+            if name not in settings:
+                raise PresetError(f"defaults.yaml: phases.{phase} is missing '{name}'. "
+                                  "Every level declares every setting -- that symmetry is "
+                                  "the point.")
+            data[f"{phase}_{name}"] = settings[name]
+    return data
 
 
 @lru_cache(maxsize=1)

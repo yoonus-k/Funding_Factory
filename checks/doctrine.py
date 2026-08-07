@@ -49,7 +49,11 @@ def check(name: str, actual, expected, tolerance: float = 0.0) -> None:
 section("1. THE TEN GOLDEN RULES  (structural -- asserted)")
 # ===========================================================================
 config = cfg(1)
-week = config.steps_per_week
+# The doctrine states rotation in weeks; this model has no week, so the
+# comparison is made once, here, against the block the config actually uses.
+# One block is `trades_per_cycle` trades, and the doctrine's 4-ON/1-OFF is
+# therefore 4 blocks on, 1 block off.
+block = int(config.trades_per_cycle)  # kept for the payout arithmetic below
 
 print("\n  Rule 01 — lock at 3%")
 check("funded_lock_pct", config.funded_lock_pct, 3.0)
@@ -67,23 +71,38 @@ check("funded risk", config.funded_risk_pct, 1.0)
 print("\n  Rule 08 — one lock covers six failed evaluations")
 check("evals funded by one lock", int(lock_value // config.eval_fee), 6)
 
-print("\n  Rule 10 / p3 — 4 weeks ON, 1 week OFF, offset by 1 week")
-check("weeks ON", config.rotation_on_trades / week, 4.0)
-check("weeks OFF", config.rotation_off_trades / week, 1.0)
-check("entry offset in weeks", config.stagger_trades / week, 1.0)
-seats = config.seats_for(Phase.FUNDED)
-offsets = [rotation_offset(s, config.rotation_on_trades, config.rotation_off_trades)
-           for s in range(seats)]
-check("one seat enters the rest week at a time", sorted(offsets),
-      [s * config.rotation_off_trades for s in range(seats)])
+print("\n  Rule 10 / p3 — 4 ON, 1 OFF, activate one per rung, AT EVERY LEVEL")
+# The guide's calendar column is a WEEK; this model's column is a TRADE, so its
+# 4-ON/1-OFF and "activate weekly" are read at trade grain. That is the one
+# deliberate reinterpretation in the file, and it is what makes the fleet ramp
+# A0 / A0-A1 / A0-A1-A2 / A0-A1-A2-A3 / A1-A2-A3-A4 over the first five trades.
+for phase in Phase.ORDER:
+    on, off = config.rotation_for(phase)
+    check(f"{phase}: trades ON", on, 4)
+    check(f"{phase}: trades OFF", off, 1)
+    check(f"{phase}: ladder rung", config.stagger_for(phase), 1)
+    seats = config.seats_for(phase)
+    offsets = [rotation_offset(s, on, off) for s in range(seats)]
+    # Seat k opens k rungs late, so it must rest k rungs late too, or the seats
+    # that open last get cut short. The sign here was wrong and A1 went off
+    # after two trades instead of four.
+    check(f"{phase}: each seat rests a full ON run after it opens", offsets,
+          [(-s * off) % (on + off) for s in range(seats)])
+    check(f"{phase}: seats never all rest together", len(set(offsets)), min(seats, on + off))
 
-print("\n  p5 — the three-tier architecture, sized by capital")
-tiers = {t: config.seats_for(t) * config.eval_start_balance for t in Phase.ORDER}
-for tier, capital in tiers.items():
-    print(f"       {Phase.label(tier):<9} {config.seats_for(tier)} seats = ${capital:,.0f}")
-check("Tier 1 is $500K", tiers[Phase.FUNDED], 500_000.0)
-check("Tier 2 is $500K", tiers[Phase.EVAL2], 500_000.0)
-check("Tier 3 is $200-300K", 200_000 <= tiers[Phase.EVAL1] <= 300_000, True)
+print("\n  p5 — three levels, sized by capital")
+levels = {p: config.seats_for(p) * config.eval_start_balance for p in Phase.ORDER}
+for phase, capital in levels.items():
+    print(f"       {Phase.label(phase):<9} {config.seats_for(phase)} seats = ${capital:,.0f}")
+check("Funded is $500K", levels[Phase.FUNDED], 500_000.0)
+check("P2 is $500K", levels[Phase.EVAL2], 500_000.0)
+# The guide contradicts itself here and the calendar wins. p5 sizes the
+# evaluation pipeline at $200-300K, which is 2-3 seats; p3's rotation calendar
+# draws FIVE accounts entering one week apart, which needs five. Five seats is
+# what the calendar the whole chart is modelled on actually shows.
+check("P1 seats the guide's five-account calendar", config.seats_for(Phase.EVAL1) >= 5, True)
+print(f"       (p5 sizes P1 at $200-300K, which is 2-3 seats; p3's calendar draws 5. "
+      f"Shipped: {config.seats_for(Phase.EVAL1)} = ${levels[Phase.EVAL1]:,.0f})")
 
 
 # ===========================================================================
@@ -97,7 +116,7 @@ for seed in SEEDS:
     sim = WWASimulator(cfg(seed))
     sim.run_all()
     seating = sim.get_seating()
-    funded = seating[seating["tier"] == Phase.FUNDED]
+    funded = seating[seating["phase"] == Phase.FUNDED]
     for seat, group in funded.groupby("seat"):
         group = group.sort_values("from_step")
         for previous, following in zip(group.itertuples(), list(group.itertuples())[1:]):
@@ -188,8 +207,13 @@ section("5. COPY-ALL vs THE REVOLVING DOOR  (p2 -- the control arm)")
 # "Most traders copy-trade all funded accounts simultaneously. Breakeven = $0
 # payouts everywhere." Same seed, same trader, same trade stream -- the only
 # difference is whether the accounts are laddered and rotated.
-COPY_ALL = dict(stagger_enabled=False, stagger_trades=0,
-                rotation_on_trades=0, rotation_off_trades=0)
+# Every level, not just funded: leaving P1 and P2 rotating would make the
+# "copy-all" arm a half-measure and understate the difference.
+COPY_ALL = dict(stagger_enabled=False,
+                **{f"{phase}_{name}": 0
+                   for phase in Phase.ORDER
+                   for name in ("stagger_trades", "rotation_on_trades",
+                                "rotation_off_trades")})
 rows = []
 for name in presets.profile_names():
     both = {}

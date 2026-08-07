@@ -29,17 +29,25 @@ from wwa.models.config import SimulationConfig  # noqa: E402
 ARTIFACTS = ROOT / "artifacts"
 
 # The pre-doctrine baseline, kept only so old measurements stay reproducible.
-# Note rotation_on/off 20/5: a ONE-week period, i.e. 4 days on and 1 day off.
-# That, plus an offset taken from account_id, is what made the whole fleet rest
-# in the same window. Preserved here precisely so the regression is testable.
+# Note the 20/5 funded duty cycle: a 25-trade period, i.e. 4 days on and 1 day
+# off where the doctrine wants 4 weeks on and 1 week off. That, plus an offset
+# taken from account_id, is what made the whole fleet rest in the same window.
+# Note also that only the funded level rotated and only the opening batch was
+# laddered -- P1 and P2 had no decorrelation at all. Preserved here precisely so
+# the regression stays testable.
 LEGACY_BASELINE = dict(
     cycles=3, trades_per_cycle=50, trades_per_day=5,
     win_prob=0.40, rr_mean=2.0, rr_std=0.75, trade_acceptance=0.88,
     rr_min=0.2, rr_max=5.0, common_shock_std=0.03, regime_switch_prob=0.02,
     initial_fee_bankroll=2500, eval_fee=500,
-    initial_accounts=5, max_concurrent_p1=5, max_concurrent_p2=3, max_concurrent_funded=5,
-    stagger_enabled=True, stagger_trades=25,
-    rotation_on_trades=20, rotation_off_trades=5, execution_noise_std=0.05,
+    initial_accounts=5,
+    eval1_seats=5, eval2_seats=3, funded_seats=5,
+    stagger_enabled=True,
+    eval1_stagger_trades=25, eval2_stagger_trades=0, funded_stagger_trades=0,
+    eval1_rotation_on_trades=0, eval1_rotation_off_trades=0,
+    eval2_rotation_on_trades=0, eval2_rotation_off_trades=0,
+    funded_rotation_on_trades=20, funded_rotation_off_trades=5,
+    execution_noise_std=0.05,
     eval_p1_risk_pct=2.0, eval_p2_risk_pct=1.0, max_risk_pct=3.5, funded_fail_pct=5.0,
 )
 

@@ -30,25 +30,40 @@ trade — same win, same R. A single person cannot win a trade on one account an
 lose it on another at the same moment, so accounts can only decorrelate by **not
 being alive together**.
 
-Two mechanisms do that, and both are about time:
+Two mechanisms do that, both about time, and **both run at all three levels** —
+P1, P2 and Funded are one structure with three sets of numbers:
 
-- **The ladder** — evaluations are *bought* together but *started* a week apart.
-- **The duty cycle** — 4 weeks on, 1 week off, and its phase comes from the
-  account's **seat**, so the five funded seats rest in turn. Exactly four of
-  five trade at any moment.
+- **The ladder** — seat *k* of a level opens at *k* × rung, once, so the level
+  ramps up instead of switching on all at once. Shipped rung: 1 trade.
+- **The duty cycle** — 4 trades on, 1 off, phased by the account's **seat**, so a
+  level's seats rest in turn rather than the level resting together.
+
+At the shipped 5 seats / rung 1 / 4-on-1-off, a level reads exactly as the
+strategy describes it — five seats, four trading, one resting, forever:
+
+```
+trade 0   A0                    trade 3   A0 A1 A2 A3
+trade 1   A0 A1                 trade 4      A1 A2 A3 A4   A0 rests, it did its 4
+trade 2   A0 A1 A2              trade 5   A0    A2 A3 A4   A1 rests
+```
 
 Same seed, same trader, same trade stream — the only difference being whether
-the fleet is laddered and rotated (25 seeds, 10 weeks):
+the fleet is laddered and rotated (25 seeds, 250 trades; measured at the earlier
+3-seat / rung-5 / 100-on-25-off defaults, so treat the shape as the finding and
+re-run `checks/doctrine.py` for current figures):
 
 | trader | copy-all median | copy-all $0 runs | revolving door | $0 runs |
 |---|---|---|---|---|
-| bleeder (−12% net) | $0 | 16 / 25 | **$3,499** | **12 / 25** |
-| flatline (0%) | $67,861 | 9 / 25 | **$68,839** | **4 / 25** |
-| grinder (+2%) | $21,171 | 10 / 25 | **$75,764** | **1 / 25** |
+| bleeder (−12% net) | $0 | 19 / 25 | **$3,225** | **11 / 25** |
+| rocket (−5%) | $0 | 17 / 25 | **$9,125** | **7 / 25** |
+| flatline (0%) | $58,973 | 10 / 25 | **$60,768** | **4 / 25** |
+| grinder (+2%) | $86,183 | 9 / 25 | $57,650 | **1 / 25** |
 
-Every archetype improves on both the median and how often it pays nothing. The
-rotation calendar draws it: one row per seat, one cell per trade, three tier
-bands, and a staircase down the left where the ladder deploys.
+Every archetype pays nothing far less often. The already-profitable ones give up
+median to get there — the usual tail-versus-median trade — while the losing ones
+go from never paying to paying, which is the claim worth testing. The rotation
+calendar draws it: one row per seat, one cell per trade, three level bands, and
+a staircase where the ladder deploys.
 
 ## Layout
 
@@ -57,7 +72,7 @@ wwa/models   config, accounts, seats, events, the vocabulary, YAML presets
 wwa/engine   the model — market stream, seating, pipeline, step loop, derivations
 wwa/viz      Plotly charts + the Vega-Lite rotation calendar, one shared palette
 wwa/store    the SQLite run ledger (one schema for simulated and live rows)
-wwa/app      Streamlit sidebar and page
+wwa/app      Streamlit: the settings page (controls.py) and the page shell (dashboard.py)
 wwa/cli      argparse and batch orchestration
 wwa/config   defaults.yaml, regimes.yaml, profiles/*.yaml, firms/*.yaml
 checks/      invariants — there is no pytest here on purpose
@@ -65,9 +80,10 @@ tools/       calibrate_profiles.py — solves the archetypes, rewrites their YAM
 ```
 
 Parameters live in `wwa/config/*.yaml`, not in Python literals. Adding a trader
-profile or a prop firm means dropping in a YAML file. Rotation and deployment
-are written in **weeks** there, because the field guide is; the config stores
-steps.
+profile or a prop firm means dropping in a YAML file. **The unit is a trade** —
+there is no week anywhere in this model — and the three levels are configured by
+an identical `phases:` block each, so a level cannot quietly behave differently
+from its neighbours.
 
 ## Caveat that matters
 

@@ -52,11 +52,18 @@ from wwa.models.slot import Occupancy
 #       replacements, whose rail then reads as a wait from step 0.
 #   v4  Seats. AccountState.seat, plus an `occupancy` table recording which
 #       account held which seat and when. The rotation calendar draws one row
-#       per seat, and a seat's history across tiers cannot be recovered from
+#       per seat, and a seat's history across levels cannot be recovered from
 #       the trade log, so it is persisted rather than re-derived. Runs stored
 #       before v4 have no occupancy rows and render with an empty calendar --
 #       their trade log, funnel and equity views are unaffected.
-SCHEMA_VERSION = 4
+#   v5  `occupancy.tier` -> `occupancy.phase` (a pure rename: there are no
+#       tiers, only the three levels the rest of the model already names with
+#       `Phase`), plus `occupancy.start_step` -- when a tenancy is scheduled to
+#       take its first trade, which is one ladder rung after the seat is taken.
+#       It has to live on the tenancy because an account is re-dated on every
+#       promotion. Runs stored before v5 default it to `from_step`, i.e. no
+#       ladder, which is what those runs actually did outside P1.
+SCHEMA_VERSION = 5
 # Overridable so tests and throwaway experiments don't write into the repo copy.
 DEFAULT_DB = Path(os.environ.get("WWA_DB")
                   or Path(__file__).resolve().parents[2] / "wwa.db")
@@ -116,10 +123,11 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS occupancy (
   run_id      TEXT NOT NULL,
   seq         INTEGER NOT NULL,
-  tier        TEXT NOT NULL,
+  phase       TEXT NOT NULL,
   seat        INTEGER NOT NULL,
   account_id  INTEGER NOT NULL,
   from_step   INTEGER NOT NULL,
+  start_step  INTEGER NOT NULL DEFAULT 0,
   to_step     INTEGER,
   exit_reason TEXT,
   PRIMARY KEY (run_id, seq),
@@ -173,14 +181,15 @@ class RunView(WWASimulator):
 
         self.steps = int(meta.get("steps") or 0)
         self.current_step = self.steps
-        self.stagger = int(config.stagger_trades or 0)
+        # `stagger` is a property on the simulator, reading config -- nothing to
+        # restore.
         self.stream_length = max(self.steps, 1)
         # No market and no pipeline: this run already happened. Every derivation
         # in DerivedViews works off the stored accounts and events alone.
         self.market = None
         self.pipeline = None
         # The seating chart IS restored: the calendar draws one row per seat and
-        # a seat's history across tiers cannot be recovered from the trade log,
+        # a seat's history across levels cannot be recovered from the trade log,
         # so it is stored and replayed rather than re-derived.
         self.seating = SeatingChart(config)
         self.seating.restore(occupancies or [])
@@ -235,6 +244,15 @@ class RunStore:
   PRIMARY KEY (run_id, seq),
   FOREIGN KEY (run_id) REFERENCES run(run_id) ON DELETE CASCADE
 );"""],
+        # The rename is pure -- the values were already Phase constants, only
+        # the column called them tiers. `start_step` defaults to 0 and is then
+        # backfilled to `from_step`: a pre-v5 run laddered nothing after P1, so
+        # "scheduled to start the moment it was seated" is what actually
+        # happened, and leaving it at 0 would draw every old tenancy as a
+        # reserved block back to trade 0.
+        5: ["ALTER TABLE occupancy RENAME COLUMN tier TO phase;",
+            "ALTER TABLE occupancy ADD COLUMN start_step INTEGER NOT NULL DEFAULT 0;",
+            "UPDATE occupancy SET start_step = from_step;"],
     }
 
     def _migrate(self):
@@ -296,10 +314,10 @@ class RunStore:
                     rows(records, dataclass_type, with_seq),
                 )
             conn.executemany(
-                "INSERT INTO occupancy (run_id, seq, tier, seat, account_id, from_step, "
-                "to_step, exit_reason) VALUES (?,?,?,?,?,?,?,?)",
-                [(run_id, seq, item.tier, int(item.seat), int(item.account_id),
-                  int(item.from_step),
+                "INSERT INTO occupancy (run_id, seq, phase, seat, account_id, from_step, "
+                "start_step, to_step, exit_reason) VALUES (?,?,?,?,?,?,?,?,?)",
+                [(run_id, seq, item.phase, int(item.seat), int(item.account_id),
+                  int(item.from_step), int(item.start_step),
                   None if item.to_step is None else int(item.to_step), item.exit_reason)
                  for seq, item in enumerate(sim.seating.occupancies())],
             )
@@ -352,8 +370,9 @@ class RunStore:
             cash = read("cash_event", CashEvent, "seq")
             equity = read("equity_event", EquityEvent, "seq")
             occupancies = [
-                Occupancy(account_id=int(row["account_id"]), tier=row["tier"],
+                Occupancy(account_id=int(row["account_id"]), phase=row["phase"],
                           seat=int(row["seat"]), from_step=int(row["from_step"]),
+                          start_step=int(row["start_step"]),
                           to_step=None if row["to_step"] is None else int(row["to_step"]),
                           exit_reason=row["exit_reason"])
                 for row in conn.execute(
