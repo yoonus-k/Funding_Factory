@@ -431,34 +431,6 @@
             each one to the MT5 terminal that trades it, and give it a seat.
         </p>
 
-        <!-- Rehearsal. Made-up trades through the REAL router, so you can watch
-             accounts promote and seats turn over without waiting for the market.
-             It sits on the Fleet tab because the table above it is what moves. -->
-        <div class="section-title" style="margin-top:2rem;">🎲 Simulate trades
-            <span class="hint">you give the outcome; the real router decides who took it</span>
-        </div>
-        <form class="glass-panel form-grid" id="form-rehearse">
-            <label>Win is worth<input name="win_pct" type="number" step="0.1" value="2.0"> %</label>
-            <label>Loss is worth<input name="loss_pct" type="number" step="0.1" value="1.5"> %</label>
-            <div style="display:flex; gap:.5rem; align-items:end;">
-                <button type="button" class="btn" id="btn-win">▲ Fire a WIN</button>
-                <button type="button" class="btn danger" id="btn-loss">▼ Fire a LOSS</button>
-            </div>
-            <label>Or run<input name="run" type="number" value="40"> trades</label>
-            <label>at win rate<input name="win_rate" type="number" value="55"> %</label>
-            <div style="display:flex; gap:.5rem; align-items:end;">
-                <button type="button" class="btn" id="btn-run">Run them</button>
-                <button type="button" class="btn danger" id="btn-clear">Reset fleet</button>
-            </div>
-            <p class="hint">Only the price action is invented. Who copies comes from the
-               real router — resting accounts rest, laddered ones wait — and passing,
-               blowing up and profit locking read the firm's own numbers. Every row is
-               tagged <code>rehearsal</code>; <strong>Clear</strong> removes exactly those.
-               It refuses on a database that holds real signals.</p>
-            <pre id="rehearse-out" class="hint" style="grid-column:1/-1; margin:0;
-                 white-space:pre-wrap; max-height:16rem; overflow:auto;"></pre>
-        </form>
-
         <div class="section-title" style="margin-top:2rem;">➕ Add an account you bought</div>
         <form class="glass-panel form-grid" id="form-account">
             <label>Firm<select name="firm_id" id="firm-select" required></select></label>
@@ -504,7 +476,8 @@
              them supersedes the policy rather than overwriting it, so every past
              routing decision stays explainable by the policy_id it stamped. -->
         <div class="section-title" style="margin-top:1.5rem;">⚙ Seats, ladder rung and duty cycle
-            <span class="hint">rung 1 = each seat opens one trade after the last</span>
+            <span class="hint">rung 1 = each seat opens one trade after the last ·
+                <span id="policy-seated"></span></span>
         </div>
         <form class="glass-panel" id="form-policy">
             <div class="table-scroll">
@@ -526,12 +499,47 @@
                 A seat's start is written when the account is seated, so changing the rung
                 does nothing on its own — leave <strong>re-seat</strong> ticked unless you
                 want the new numbers to apply only to accounts seated from now on.
+                Seat <em>k</em> opens at k × rung and rests k rungs late — that is why the
+                offsets count down.
             </p>
         </form>
         <div class="glass-panel chart-wrap">
             <div id="calendar"></div>
             <p class="hint" id="calendar-note"></p>
         </div>
+
+        <!-- Rehearsal. Made-up trades through the REAL router, so you can watch
+             accounts promote and seats turn over without waiting for the market.
+             It sits directly under the calendar because the calendar is what
+             moves when you press these: a fired trade is a new column of cells,
+             resting seats visibly skip it, and a pass redraws the bands. On the
+             Fleet tab it moved a table of balances, which is the least
+             interesting thing it does. -->
+        <div class="section-title" style="margin-top:1.5rem;">🎲 Simulate trades
+            <span class="hint">you give the outcome; the real router decides who took it</span>
+        </div>
+        <form class="glass-panel form-grid" id="form-rehearse">
+            <label>Win is worth<input name="win_pct" type="number" step="0.1" value="2.0"> %</label>
+            <label>Loss is worth<input name="loss_pct" type="number" step="0.1" value="1.5"> %</label>
+            <div style="display:flex; gap:.5rem; align-items:end;">
+                <button type="button" class="btn" id="btn-win">▲ Fire a WIN</button>
+                <button type="button" class="btn danger" id="btn-loss">▼ Fire a LOSS</button>
+            </div>
+            <label>Or run<input name="run" type="number" value="40"> trades</label>
+            <label>at win rate<input name="win_rate" type="number" value="55"> %</label>
+            <div style="display:flex; gap:.5rem; align-items:end;">
+                <button type="button" class="btn" id="btn-run">Run them</button>
+                <button type="button" class="btn danger" id="btn-clear">Reset fleet</button>
+            </div>
+            <p class="hint">Only the price action is invented. Who copies comes from the
+               real router — resting accounts rest, laddered ones wait — and passing,
+               blowing up and profit locking read the firm's own numbers. Every row is
+               tagged <code>rehearsal</code>; <strong>Clear</strong> removes exactly those.
+               It refuses on a database that holds real signals.</p>
+            <pre id="rehearse-out" class="hint" style="grid-column:1/-1; margin:0;
+                 white-space:pre-wrap; max-height:16rem; overflow:auto;"></pre>
+        </form>
+
         <div class="section-title" style="margin-top:1.5rem;">🔀 Is the fleet actually revolving?</div>
         <div class="portfolio-grid" id="overlap-metrics"></div>
     </section>
@@ -1258,6 +1266,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const policy = await getJSON('/control/policy');
             const summary = document.getElementById('policy-summary');
             if (policy.ok === false) {
+                summary.style.display = '';
                 summary.innerHTML = `<p class="hint">No fleet policy yet. Import the
                     simulator's own defaults so the live fleet runs the seat counts,
                     ladder rungs and duty cycles the model was measured at:</p>
@@ -1268,6 +1277,15 @@ reset ${reset.accounts} account(s) to eval1 and `
                     }
                 };
             } else {
+                // Nothing to say once a policy exists: the editable grid below
+                // carries the same seats, rungs, duty cycle and offsets, and a
+                // read-only copy of the numbers directly above the inputs that
+                // set them is one of them going stale the moment you type.
+                // The panel stays in the tree for the no-policy branch above,
+                // which holds the only "import defaults" button there is.
+                summary.style.display = 'none';
+                summary.innerHTML = '';
+
                 // The editable grid. Rebuilt only when the shape changes, so
                 // typing into a field is not wiped by the next 4s poll.
                 const tbody = document.getElementById('policy-tbody');
@@ -1289,12 +1307,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                 document.getElementById('policy-note').textContent =
                     `policy ${policy.policy_id} · from ${policy.imported_from || 'hand-set'}`;
 
-                summary.innerHTML = (policy.levels || []).map(l =>
-                    `<div><strong>${l.phase}</strong> — ${l.seats} seats · rung ${l.stagger_trades}
-                     · duty ${l.rotation_on_trades} on / ${l.rotation_off_trades} off
-                     · offsets [${l.offsets.join(', ')}]</div>`).join('')
-                    + `<p class="hint">Seat <em>k</em> opens at k × rung and rests k rungs late —
-                       that is why the offsets count down. ${policy.seated.length} account(s) seated.</p>`;
+                document.getElementById('policy-seated').textContent =
+                    `${policy.seated.length} account(s) seated`;
             }
 
             const chart = await getJSON('/live/calendar?width=1100');

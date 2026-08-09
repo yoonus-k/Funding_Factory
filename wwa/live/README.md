@@ -394,7 +394,7 @@ neither is "the real one".
 | tab | what it is for |
 |---|---|
 | 🏦 **Fleet** | every account with its distance to target, fail line and daily limit; the forms that **add an account you bought**, **bind a terminal** to it and **give it a seat**; promote and close |
-| 🪜 **Pipeline & Ladder** | the **live rotation calendar** — one row per seat, one cell per trade, three level bands — plus the seating chart and the overlap metrics |
+| 🪜 **Pipeline & Ladder** | the **live rotation calendar** — one row per seat, one cell per trade, three level bands — the seats/rung/duty editor, **Simulate trades**, and the overlap metrics |
 | 🛡 **Safety** | open alerts and reconciliation drift — broker balance against ours |
 | 💵 **Money** | bankroll, and payouts from request to received |
 | 🖥 **Terminals & Trades** | the original per-terminal view: balances, equity, and which slave copied which master ticket |
