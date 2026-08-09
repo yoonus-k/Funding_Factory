@@ -20,4 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from wwa.live.fleetctl import main  # noqa: E402
 
-main()
+# Exit with the command's own code. Calling `main()` bare discarded it, so a
+# refused edit -- a bad risk percent, an account that does not exist -- printed
+# its error and still exited 0, which is a lie to anything scripting this.
+raise SystemExit(main())
