@@ -29,7 +29,7 @@ from wwa.engine.seating import rotation_offset  # noqa: E402
 from wwa.engine.simulator import WWASimulator  # noqa: E402
 from wwa.models import presets  # noqa: E402
 from wwa.models.config import SimulationConfig  # noqa: E402
-from wwa.models.enums import Phase, Reason  # noqa: E402
+from wwa.models.enums import CashFlow, Phase, Reason  # noqa: E402
 
 failures: list[str] = []
 SEEDS = range(1, 26)
@@ -248,6 +248,93 @@ copy_overlap = np.mean([float(r["copy-all overlap"].rstrip("%")) for r in rows])
 rd_overlap = np.mean([float(r["RD overlap"].rstrip("%")) for r in rows])
 print(f"\n  mean lifetime overlap: copy-all {copy_overlap:.0f}% vs revolving door {rd_overlap:.0f}%")
 check("the revolving door actually decorrelates the fleet", rd_overlap < copy_overlap, True)
+
+
+section("6. THE FIRM RULES THE LIVE SYSTEM FOUND")
+# Phase 6 of docs/production_plan.md. Three real rules the model was missing.
+# They ship OFF so every figure above still reproduces, and this asserts both
+# halves of that: off by default, and biting when switched on.
+#
+# Every number is pinned, including the FIRM's, and neither the default profile
+# nor `firms/wwa.yaml` is consulted. These assertions compare "with the rule"
+# against "without it", which says nothing if neither run gets far enough to
+# pass a phase or reach a payout -- and both the default trader and the firm's
+# thresholds are things an operator is expected to tune. The RULE is under test
+# here, not the trader and not the firm.
+BASE = dict(profile="climber", cycles=20, trades_per_cycle=25, seed=7,
+            eval_p1_target_pct=5.0, eval_p2_target_pct=3.0, funded_lock_pct=2.0,
+            eval_p1_risk_pct=2.0, eval_p2_risk_pct=2.0, funded_risk_pct=2.0,
+            eval_fail_pct=10.0, funded_fail_pct=10.0)
+BASE_CONFIG = default = SimulationConfig.from_preset(**BASE)
+check("daily loss limit ships off", default.daily_loss_pct, None)
+check("minimum trading days ships off", default.min_trading_days, None)
+check("fee refund ships off", default.eval_fee_refundable, False)
+
+
+def _run(**overrides):
+    sim = WWASimulator(SimulationConfig.from_preset(**BASE, **overrides))
+    sim.run_all()
+    return sim
+
+
+baseline = _run()
+base_passes = baseline.get_funnel()["passed_p1"]
+
+# THE LIMIT IS ONLY BINDING WHEN IT IS REACHABLE, and there are TWO ceilings.
+# A day holds `trades_per_day` steps, but the duty cycle rests each seat for
+# `off` of every `on + off` of them -- so an account can only lose on the ~4
+# steps of every 5 that it is actually on duty. The rotation therefore protects
+# against the daily limit as well as against correlation, which is a second-order
+# effect worth knowing before blaming a limit that "does nothing".
+risk = BASE_CONFIG.eval_p1_risk_pct / 100
+on, off = BASE_CONFIG.rotation_for(Phase.EVAL1)
+on_duty_trades = int(BASE_CONFIG.trades_per_day * on / (on + off)) if off else BASE_CONFIG.trades_per_day
+worst_day_pct = (1 - (1 - risk) ** BASE_CONFIG.trades_per_day) * 100
+reachable_pct = (1 - (1 - risk) ** on_duty_trades) * 100
+print(f"  at {BASE_CONFIG.eval_p1_risk_pct}% risk: {BASE_CONFIG.trades_per_day} steps a day "
+      f"caps the worst day at {worst_day_pct:.2f}%, but {on}-on/{off}-off rotation means "
+      f"only {on_duty_trades} are traded — so {reachable_pct:.2f}% is what is REACHABLE")
+
+unreachable = _run(daily_loss_pct=round(worst_day_pct + 0.5, 2))
+check("a limit above the worst possible day never fires",
+      len([e for e in unreachable.trade_events if e.reason == Reason.DAILY_LOSS]), 0)
+
+binding = _run(daily_loss_pct=round(reachable_pct / 2, 2))
+daily_kills = len([e for e in binding.trade_events if e.reason == Reason.DAILY_LOSS])
+check("a reachable daily limit kills accounts", daily_kills > 0, True)
+check("and it costs pass rate", binding.get_funnel()["passed_p1"] < base_passes, True)
+print(f"  passes: {base_passes} with no daily limit, "
+      f"{binding.get_funnel()['passed_p1']} with one ({daily_kills} accounts killed by it)")
+
+# Conservation is the one that would silently poison the dashboard: a new death
+# reason that the funnel does not count turns the red banner on permanently.
+for label, sim in (("no rules", baseline), ("daily limit", binding)):
+    check(f"funnel still conserves — {label}", sim.get_funnel()["conserved"], True)
+
+held = _run(min_trading_days=20)
+check("minimum trading days holds accounts back",
+      held.get_funnel()["passed_p1"] < base_passes, True)
+print(f"  passes: {base_passes} unrestricted, {held.get_funnel()['passed_p1']} "
+      "at 20 minimum trading days")
+
+refunded = _run(eval_fee_refundable=True)
+refunds = [e for e in refunded.cash_events if e.event == CashFlow.FEE_REFUND]
+check("a refundable fee comes back", len(refunds) > 0, True)
+check("and it comes back whole, once per account",
+      round(sum(e.amount for e in refunds), 6),
+      round(len(refunds) * BASE_CONFIG.eval_fee, 6))
+# The refund is a return of money already spent, not profit, so it is tagged
+# FEE_REFUND and never PAYOUT: anything totalling cash events by kind -- the
+# bankroll panel, a payout claim -- must not be able to count it as earnings.
+check("and it is never tagged as a payout",
+      all(e.event == CashFlow.FEE_REFUND for e in refunds), True)
+# NOT "the ending bankroll is higher". It usually is not, and that is the
+# mechanism working rather than failing: the returned fee buys another
+# evaluation, so it leaves as quickly as it arrived. Recycling raises
+# THROUGHPUT, not the balance sitting still at the end.
+print(f"  {len(refunds)} fee(s) refunded; ending bankroll "
+      f"{refunded.get_state()['bankroll']:,.0f} vs {baseline.get_state()['bankroll']:,.0f} "
+      "— lower is the flywheel spending it, not a bug")
 
 
 print(f"\n{'=' * 78}")

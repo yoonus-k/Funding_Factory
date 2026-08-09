@@ -58,6 +58,12 @@ class SimulationConfig:
     # the model shipped 100% for years, which overstates every payout figure.
     # Left at 100 by default so existing measurements do not silently move.
     funded_profit_split_pct: float
+    # --- firm rules the live system found (Phase 6) -----------------------
+    # All three default to OFF so every figure measured before they existed
+    # still reproduces. A firm's YAML turns them on. See presets.FirmRules.
+    daily_loss_pct: float | None
+    min_trading_days: int | None
+    eval_fee_refundable: bool
     funded_risk_pct: float
     eval_p1_risk_pct: float
     eval_p2_risk_pct: float

@@ -212,6 +212,33 @@ Invariants worth re-checking after any engine change (all verified over 20+ seed
 
 **Colours are validated, not chosen.** `wwa/viz/palette.py` uses an ordinal blue ramp for pipeline stages (ordered progression → ramp, never a rainbow), the fixed status palette for outcomes, and categorical slots for identity. All three were run through the palette validator against the Streamlit dark surface `#0E1117`. Re-run it before changing any hex.
 
+## Firm rules the live system found (`daily_loss_pct`, `min_trading_days`, `eval_fee_refundable`)
+
+Back-ported in Phase 6. **All three ship OFF, so every figure in this file still
+reproduces** — a firm's YAML turns them on. Only rules the *engine applies* live in
+`FirmRules`; the others the copier tracks (consistency, news blackouts, weekend holding,
+payout cycle, copy-trading terms) stay in its own database, because a config field the
+engine never reads is the inert-parameter debt this repo already paid off once.
+
+- **`daily_loss_pct`** — percent of the DAY's opening balance, and the one place
+  `trades_per_day` is load-bearing rather than decorative. Tagged `Reason.DAILY_LOSS`,
+  not `BLOWN`: a daily limit and a total drawdown kill at different balances for
+  different reasons, and telling them apart is most of what "why do my evaluations fail"
+  means. **A limit is only binding when it is reachable** — at 1% risk over 5 trades a
+  day the worst possible day compounds to 4.90%, so a 5% limit can never fire and a 4%
+  one fires constantly. `checks/doctrine.py` §6 asserts both halves of that.
+- **`min_trading_days`** — an account cannot clear a phase until it has traded on this
+  many distinct days. At the shipped defaults P1 falls in a handful of trades, which no
+  firm would actually pay out on. Measured: 18 passes unrestricted, 7 at 20 days.
+- **`eval_fee_refundable`** — the fee returns with the FIRST payout, into `bankroll` and
+  **not** into `locked_payout_total`, because a refund returns money already spent rather
+  than earning it. The locked total is what a payout claim is measured on.
+
+**The day's baseline resets with the balance**, on a phase pass and on a payout lock, for
+the same reason peak and trough do: every limit is measured per phase. Without it a P1
+account that cleared at 110k and reset to 100k read as a 10% intraday loss and was killed
+by its own pass — which is exactly what happened the first time this was wired up.
+
 ## The run ledger (`wwa/store/ledger.py`)
 
 SQLite sits **at the boundary, not in the hot loop**. The engine computes in memory (pandas over ~10k events beats a round trip through SQL); a finished run is persisted in one transaction on demand from the header's 💾 Runs view, or per iteration if "Save each run to the ledger" is ticked before a Multi-Sim.

@@ -58,6 +58,16 @@ class AccountState:
     # Which seat at its level this account occupies. -1 = not seated. The seat,
     # not the account id, sets `rotation_offset` -- see engine/seating.py.
     seat: int = -1
+    # --- the firm rules the live system found (Phase 6) -------------------
+    # Balance at the start of the current day, which is what a daily loss limit
+    # is measured against. A day is `step // trades_per_day`, the one place that
+    # field is load-bearing rather than decorative.
+    day_start_balance: float = 0.0
+    last_trade_day: int = -1
+    # Distinct days this account has traded on -- the min_trading_days input.
+    # Counted rather than derived because the account is the thing the rule
+    # applies to and it is asked on every passing trade.
+    trading_days: int = 0
 
     # -- derived ---------------------------------------------------------
     def drawdown_pct(self) -> float:

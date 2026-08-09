@@ -24,3 +24,28 @@ funded_fail_pct: 6.0            # rule 02: "bin losers at -6%. No recovery attem
 # payout figures ($3,000 per 3% lock on $100K) are gross, so 100 reproduces them.
 # Set to 80-90 to see what the architecture yields net of the split.
 funded_profit_split_pct: 100.0
+
+# --- Rules the live system found and the model was missing -------------------
+# Phase 6 of docs/production_plan.md. All three are OFF here, so every figure in
+# CLAUDE.md still reproduces; fill them in from your firm's actual terms and the
+# engine starts applying them. `python fleetctl.py firm list` prints
+# what the live side has for each firm.
+#
+# The three the ENGINE applies. Others the copier tracks -- consistency rules,
+# news blackouts, weekend holding, payout cycle, copy-trading terms -- stay in
+# its database, because a config field the engine never reads is inert debt.
+
+# Percent of the DAY's opening balance. The single most common cause of a real
+# failed evaluation, and until Phase 6 this model had no such rule at all --
+# only the total drawdown below. Expect pass rates to fall when you set it.
+daily_loss_pct: null
+
+# An account cannot clear a phase until it has traded on this many distinct
+# days. The default fleet passes Phase 1 in a handful of trades, which no firm
+# would actually pay out on.
+min_trading_days: null
+
+# Many firms return the evaluation fee with the first payout. It lands in the
+# bankroll, which then buys more evaluations -- so this materially changes the
+# fee-recycling arithmetic the whole strategy rests on.
+eval_fee_refundable: false

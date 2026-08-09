@@ -63,7 +63,11 @@ from wwa.models.slot import Occupancy
 #       It has to live on the tenancy because an account is re-dated on every
 #       promotion. Runs stored before v5 default it to `from_step`, i.e. no
 #       ladder, which is what those runs actually did outside P1.
-SCHEMA_VERSION = 5
+#   v6  The firm rules the live system found (Phase 6):
+#       `AccountState.day_start_balance`, `last_trade_day` and `trading_days`.
+#       All three default to a value that means "this rule was never on", which
+#       is exactly what was true of every run stored before v6.
+SCHEMA_VERSION = 6
 # Overridable so tests and throwaway experiments don't write into the repo copy.
 DEFAULT_DB = Path(os.environ.get("WWA_DB")
                   or Path(__file__).resolve().parents[2] / "wwa.db")
@@ -250,6 +254,11 @@ class RunStore:
         # "scheduled to start the moment it was seated" is what actually
         # happened, and leaving it at 0 would draw every old tenancy as a
         # reserved block back to trade 0.
+        6: ["ALTER TABLE account ADD COLUMN day_start_balance REAL NOT NULL DEFAULT 0;",
+            # -1 = "has never traded a day", which is what a pre-v6 run means:
+            # no daily rule existed, so no day was ever opened.
+            "ALTER TABLE account ADD COLUMN last_trade_day INTEGER NOT NULL DEFAULT -1;",
+            "ALTER TABLE account ADD COLUMN trading_days INTEGER NOT NULL DEFAULT 0;"],
         5: ["ALTER TABLE occupancy RENAME COLUMN tier TO phase;",
             "ALTER TABLE occupancy ADD COLUMN start_step INTEGER NOT NULL DEFAULT 0;",
             "UPDATE occupancy SET start_step = from_step;"],
@@ -270,7 +279,18 @@ class RunStore:
                         f"{self.path} is schema v{version} and no migration to v{target} exists."
                     )
                 for statement in self.MIGRATIONS[target]:
-                    conn.execute(statement)
+                    try:
+                        conn.execute(statement)
+                    except sqlite3.OperationalError as error:
+                        # `ALTER TABLE ... ADD COLUMN` is the one migration verb
+                        # SQLite gives no IF NOT EXISTS spelling for, and the
+                        # column DDL here is generated from the dataclass -- so a
+                        # file created by this build and then stamped to an older
+                        # version already has it. Swallowing this is also what
+                        # makes a migration interrupted between statements
+                        # re-runnable instead of wedging the file on restart.
+                        if "duplicate column name" not in str(error):
+                            raise
                 version = target
                 conn.execute(f"PRAGMA user_version={version};")
             if version != SCHEMA_VERSION:

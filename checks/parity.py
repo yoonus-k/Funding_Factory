@@ -89,7 +89,12 @@ check("every config field has a declared source", sorted(SimulationConfig.field_
 # one quantity is how the config, the engine and the chart came to disagree.
 week_named = sorted(name for name in SimulationConfig.field_names()
                     if "week" in name or "day" in name)
-check("no week-denominated config field", week_named, ["trades_per_day"])
+# `min_trading_days` is the one legitimate day-denominated field: it is a FIRM's
+# calendar rule -- "you must trade on N distinct days before we pay you" -- not
+# the model re-denominating its own unit. `trades_per_day` is what converts
+# between them, and Phase 6 is where it stopped being decorative.
+check("no week-denominated config field", week_named,
+      ["min_trading_days", "trades_per_day"])
 
 # The three levels are one structure, so every level declares every setting --
 # a level missing one would be a level that behaves differently by accident.

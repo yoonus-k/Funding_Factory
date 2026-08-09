@@ -132,6 +132,25 @@ class FirmRules:
     # figures assume. Real firms sit at 80-90.
     funded_profit_split_pct: float = 100.0
 
+    # --- rules the live system found and the model was missing ----------
+    # Back-ported in Phase 6 of docs/production_plan.md. All three default to
+    # OFF, so every measurement taken before they existed still reproduces --
+    # setting them in a firm's YAML is what turns each rule on.
+    #
+    # Only rules the ENGINE APPLIES live here. The others the copier tracks
+    # (consistency, news blackouts, weekend holding, payout cycle, copy-trading
+    # terms) stay in its own database, because a config field nothing reads is
+    # the inert-parameter debt this repo has already paid off once.
+
+    # The most common single cause of a failed evaluation, and the model had
+    # only a total drawdown limit. Percent of the day's opening balance.
+    daily_loss_pct: float | None = None
+    # A fleet that clears Phase 1 in two trades cannot actually collect.
+    min_trading_days: int | None = None
+    # Many firms return the evaluation fee with the first payout, which changes
+    # the fee-recycling arithmetic the whole strategy rests on.
+    eval_fee_refundable: bool = False
+
     def as_config_fields(self) -> dict[str, float]:
         skip = {"name", "label", "description"}
         return {field.name: getattr(self, field.name)

@@ -142,7 +142,7 @@ orphans = conn.execute(
 checks.append(orphans == 0)
 print(f"  runs left: {len(store.list_runs())}, orphan trade rows: {orphans}")
 
-print("\n== v2 -> v5 migration ==")
+print(f"\n== v2 -> v{SCHEMA_VERSION} migration ==")
 # Simulate an older file: drop the newer columns and wind the version back.
 conn.execute("ALTER TABLE account DROP COLUMN purchased_step;")
 conn.execute("ALTER TABLE account DROP COLUMN seat;")

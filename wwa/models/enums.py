@@ -91,19 +91,27 @@ class Reason:
     P1_PASSED = "eval1_passed"
     P2_PASSED = "eval2_passed"
     BLOWN = "failed_drawdown"
+    # A separate tag from BLOWN on purpose: a daily limit and a total drawdown
+    # kill an account for different reasons and at different balances, and
+    # telling them apart is most of what "why do my evaluations fail" means.
+    DAILY_LOSS = "failed_daily_loss"
     LOCK_RESET = "payout_locked_reset"
     PAID = "payout_completed"
     # Not a trade-event tag: why an account vacated a seat (see models/slot.py).
     PROMOTED = "promoted"
 
     # Reasons that move an account between stages -- what the funnel counts.
-    TRANSITIONS = (P1_PASSED, P2_PASSED, PAID, BLOWN)
+    TRANSITIONS = (P1_PASSED, P2_PASSED, PAID, BLOWN, DAILY_LOSS)
+    # Both ways an account dies. `get_funnel` counts them together -- an account
+    # is blown either way -- while the trade log keeps them apart.
+    DEATHS = (BLOWN, DAILY_LOSS)
 
     # How a stint ended, in words a chart tooltip can show.
     OUTCOME = {
         P1_PASSED: "passed to Phase 2",
         P2_PASSED: "passed to Funded",
         BLOWN: "blown",
+        DAILY_LOSS: "blown (daily loss limit)",
         LOCK_RESET: "payout locked",
         PAID: "paid out and closed",
     }
@@ -114,6 +122,7 @@ class Reason:
         P1_PASSED: Marker.PROMOTE,
         P2_PASSED: Marker.PROMOTE,
         BLOWN: Marker.BIN,
+        DAILY_LOSS: Marker.BIN,
         LOCK_RESET: Marker.LOCK,
         PAID: Marker.LOCK,
     }
@@ -152,6 +161,9 @@ class CashFlow:
 
     EVAL_FEE = "eval_fee_paid"
     PAYOUT = "payout_locked"
+    # A refund is not profit: it returns money already spent, so it reaches the
+    # bankroll without touching `locked_payout_total`.
+    FEE_REFUND = "eval_fee_refunded"
 
 
 class Source:

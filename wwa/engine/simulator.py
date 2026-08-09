@@ -221,6 +221,16 @@ class WWASimulator(DerivedViews):
 
     def _execute(self, account: AccountState, step: int, day: int, tick, index: int) -> None:
         """Take this step's trade on one account and apply every rule it trips."""
+        # A DAY, and this is the one place `trades_per_day` is load-bearing
+        # rather than decorative. The day's opening balance is what a firm's
+        # daily loss limit is measured against, and `trading_days` is what its
+        # minimum-trading-days rule counts.
+        day_index = step // max(self.config.trades_per_day, 1)
+        if account.last_trade_day != day_index:
+            account.day_start_balance = account.balance
+            account.last_trade_day = day_index
+            account.trading_days += 1
+
         balance_before = account.balance
         status_before = account.status
         risk_pct = self.risk_for(account)
@@ -266,6 +276,13 @@ class WWASimulator(DerivedViews):
         _, target_pct = self.config.target_for(account.phase)
         cleared = account.balance >= account.starting_balance * (1.0 + target_pct / 100.0)
 
+        # A firm's minimum trading days holds a passing account in place until
+        # it has been there long enough to collect. Off unless the firm's YAML
+        # sets it, so every figure measured before this existed reproduces.
+        if (cleared and self.config.min_trading_days
+                and account.trading_days < int(self.config.min_trading_days)):
+            cleared = False
+
         if cleared and account.phase in PROMOTION:
             queue_name, next_phase, waiting_status = PROMOTION[account.phase]
             reason = Reason.P1_PASSED if account.phase == Phase.EVAL1 else Reason.P2_PASSED
@@ -278,6 +295,11 @@ class WWASimulator(DerivedViews):
             account.balance = account.starting_balance
             account.peak_balance = account.starting_balance
             account.trough_balance = account.starting_balance
+            # The day's baseline resets with them, for the same reason: every
+            # limit is measured per phase, not over the account's life. Without
+            # this a Phase 1 account that cleared at 110k and reset to 100k
+            # looked like a 10% intraday loss and was killed by its own pass.
+            account.day_start_balance = account.balance
             self.accounts.remove(account)
             getattr(self, queue_name).append(account)
 
@@ -300,10 +322,22 @@ class WWASimulator(DerivedViews):
                 self.cash_events.append(CashEvent(
                     step=step, day=day, event=CashFlow.PAYOUT,
                     amount=locked_payout, bankroll=self.bankroll))
+                # Many firms return the evaluation fee with the FIRST payout.
+                # It goes to the bankroll, not to the locked total, because it
+                # is a refund of money already spent rather than profit -- and
+                # the bankroll is what buys the next evaluation.
+                if self.config.eval_fee_refundable and account.total_payout == locked_payout:
+                    self.bankroll += self.config.eval_fee
+                    self.cash_events.append(CashEvent(
+                        step=step, day=day, event=CashFlow.FEE_REFUND,
+                        amount=self.config.eval_fee, bankroll=self.bankroll))
 
             if self.config.profit_reset_after_lock:
                 account.balance = account.starting_balance
                 account.peak_balance = max(account.peak_balance, account.balance)
+                # Same reason as the phase reset above: locking profit is not a
+                # loss, and the daily limit must not read it as one.
+                account.day_start_balance = account.balance
                 reason = Reason.LOCK_RESET
             else:
                 account.status = Status.COMPLETED
@@ -312,8 +346,22 @@ class WWASimulator(DerivedViews):
                 self.seating.stand(account.account_id, step, Reason.PAID)
 
         # --- Failure -------------------------------------------------------
+        # The daily limit is checked FIRST and tagged separately. It bites at a
+        # smaller loss than the total drawdown does, so an account that trips
+        # both on one trade died of the daily one -- and telling them apart is
+        # most of what "why do my evaluations fail" means.
+        daily_pct = self.config.daily_loss_pct
+        daily_floor = (account.day_start_balance * (1.0 - float(daily_pct) / 100.0)
+                       if daily_pct else None)
         floor = 1.0 - self.config.fail_pct_for(account.phase) / 100.0
-        if account.balance <= account.starting_balance * floor:
+
+        if daily_floor is not None and account.balance <= daily_floor:
+            account.fails += 1
+            account.status = Status.FAILED
+            status_after = Status.FAILED
+            reason = Reason.DAILY_LOSS
+            self.seating.stand(account.account_id, step, Reason.DAILY_LOSS)
+        elif account.balance <= account.starting_balance * floor:
             account.fails += 1
             account.status = Status.FAILED
             status_after = Status.FAILED
