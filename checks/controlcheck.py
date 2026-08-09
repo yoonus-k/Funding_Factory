@@ -91,11 +91,29 @@ def mint(node: str, role: str) -> str:
 print(f"db   : {DB}")
 print(f"port : {PORT}\n")
 
+# The server's output goes to a FILE, not a pipe. Nothing reads a pipe during
+# the run, so once the OS buffer fills (64KB on Windows) uvicorn blocks on its
+# own log write and stops answering -- the suite then hangs on whatever request
+# happens to be next, which looks exactly like a deadlock in that endpoint. It
+# is a function of how many requests have been made, so adding a section to this
+# file is what tips it over. A file also survives the process for the dump below.
+LOG = DB.parent / "server.log"
+log_handle = open(LOG, "w", encoding="utf-8")
+
 server = subprocess.Popen(
     [sys.executable, "-m", "uvicorn", "wwa.live.api:app", "--port", str(PORT),
      "--host", "127.0.0.1"],
-    cwd=ROOT, env={**os.environ}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    cwd=ROOT, env={**os.environ}, stdout=log_handle, stderr=subprocess.STDOUT,
     text=True)
+
+
+def server_log(tail: int = 4000) -> str:
+    log_handle.flush()
+    try:
+        return LOG.read_text(encoding="utf-8", errors="replace")[-tail:]
+    except OSError as error:
+        return f"(could not read {LOG}: {error})"
+
 
 # Wait for it rather than sleeping a guessed amount.
 for _ in range(60):
@@ -107,7 +125,7 @@ for _ in range(60):
         time.sleep(0.5)
 else:
     server.kill()
-    print("server never came up:\n" + (server.stdout.read() if server.stdout else ""))
+    print("server never came up:\n" + server_log())
     raise SystemExit(1)
 
 try:
@@ -378,12 +396,20 @@ try:
     ok("the balance restarts from the new level's base", not strays,
        "; ".join(strays[:3]) or f"{len(marked)} reset(s) checked")
 
+except BaseException:
+    # A call that times out or 500s is unreadable without the server's own
+    # output. Print it before the teardown below.
+    import traceback
+    traceback.print_exc()
+    print("\n---- server log ----\n" + server_log())
+    raise SystemExit(1)
 finally:
     server.terminate()
     try:
         server.wait(timeout=10)
     except subprocess.TimeoutExpired:
         server.kill()
+    log_handle.close()
 
 print("\n" + "=" * 62)
 if all(checks):
