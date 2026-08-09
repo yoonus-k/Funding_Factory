@@ -7,3 +7,13 @@ __pycache__/
 wwa.db
 wwa.db-wal
 wwa.db-shm
+
+# The live fleet (wwa/live/). Live data and live credentials -- these must never
+# reach a commit. The bootstrap key is a working admin credential and the .env
+# carries deployment config. Pathless patterns, because the database follows
+# WWA_TRADESYNC_DB and does not always sit next to the code.
+tradesync.db
+tradesync.db-wal
+tradesync.db-shm
+bootstrap_admin_key.txt
+*.env
