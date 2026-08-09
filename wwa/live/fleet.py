@@ -280,6 +280,9 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
             "equity": row["equity"],
             "starting_balance": row["starting_balance"],
             "max_drawdown_pct": row["max_drawdown_pct"],
+            # What one trade here may lose. The slave sizes from it, so it is
+            # fleet-table information and not a settings-page detail.
+            "risk_pct": row["risk_pct"],
             "headroom": room,
             "trading_days": days,
             "min_trading_days": row["min_trading_days"],

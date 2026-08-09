@@ -1,7 +1,7 @@
 # WWA — From Simulator to Trading System
 
-> **Status: all six phases of §11 are implemented.** Phases 0–4 in `Master_Slave_Copy/`
-> (schema v5); Phase 5 in `wwa/store/live.py` + `checks/livecheck.py`; Phase 6 in
+> **Status: all six phases of §11 are implemented.** Phases 0–4 in `wwa/live/`
+> (schema v8); Phase 5 in `wwa/store/live.py` + `checks/livecheck.py`; Phase 6 in
 > `tools/calibrate_live.py` and the three firm rules now modelled in `wwa/`
 > (`checks/doctrine.py` §6).
 >
@@ -595,9 +595,13 @@ reality. It is the only writer of `seat`, `occupancy` and `routing_decision`.
    global halt → node stale → account not seated → `seq < occupancy.start_seq` (the ladder)
    → `not on_duty(seq, rotation_offset, on, off)` (the duty cycle) → daily-loss lock →
    fail-line proximity → fleet risk cap → firm blackout.
-3. Size the survivors: `computed_volume` from the account's balance, the firm's risk
-   percent, the loss-streak multiplier and `max_risk_pct` — server-side, using the *same*
-   `risk_for()` code path as the simulator.
+3. Size the survivors: `computed_risk_pct` from **the account's own `prop_account.risk_pct`**
+   (default 1%), clipped by `max_risk_pct`, plus `computed_volume` as that risk in account
+   currency. As built this reads the account, not the firm and not the phase: two accounts
+   at one level are different amounts of money and different amounts of nerve. **The percent
+   is then sent to the slave on `/trades/active`** and the terminal turns it into lots,
+   because the contract specs are only there. The first cut computed the figure and shipped
+   nothing, so the EA sized off a hand-typed account-size ratio and none of this mattered.
 4. Write every verdict, `copy` and `skip` alike, to `routing_decision` in one transaction.
 5. Publish per-node instruction queues.
 

@@ -260,10 +260,9 @@ Safety tab to flip it. **A default is a decision.** A fleet that never threw the
 running `copy-all` — the arm `checks/doctrine.py` §5 measures as paying bleeder $0 in 19 of
 25 runs — while the operator read "Revolving Door" on every other screen. The key, the
 command, the endpoint and the button are gone; live schema **v7** deletes the row.
-`routed_tickets()` now returns a set and only a set.
 
 The one state that is not routed is **no fleet policy at all**, and it fails closed and
-loudly: `routed_tickets` raises `NoPolicy`, `/trades/active` and `/orders/pending` answer
+loudly: `routed_instructions` raises `NoPolicy`, `/trades/active` and `/orders/pending` answer
 **503**, `/admin/status` reports `routing: "no policy -- slaves are being refused"`. Serving
 everything there would be the same mistake in a fallback, and serving nothing silently
 would be a fleet that looks healthy and trades air. `checks/controlcheck.py` asserts the
@@ -275,11 +274,38 @@ positions.** `signal.expires_at` stops a slave that has been offline an hour fro
 everything it missed at prices an hour stale. But the EA reads a ticket's *absence* from
 `/trades/active` as "the master closed it" (`CheckForClosedTrades`), so dropping the ticket
 at TTL told every terminal to flatten a position the master still held — at the shipped 120
-seconds, about two minutes after entry. `routed_tickets` now serves a decision once
+seconds, about two minutes after entry. `routed_instructions` now serves a decision once
 `delivered_at` is set regardless of expiry, and `expire_signals` skips delivered signals for
 the same reason: the distinction has to hold in both places or wiring the sweep into a timer
 re-introduces it. `checks/controlcheck.py` asserts both halves — a delivered instruction
 survives expiry, an uncollected one still expires.
+
+**Risk is a property of the ACCOUNT — `prop_account.risk_pct`, defaulting to 1%, live schema
+v8.** It was read off `fleet_policy` by phase, so every account at a level risked the same
+and no single one could be turned down; worse, **the number was never sent anywhere**. The
+router computed `computed_risk_pct`, stored it on the decision, and the slave sized off
+`SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE` typed into the EA — so the policy's three
+`*_risk_pct` columns decided nothing about a live order. Now `router.risk_pct_for` reads the
+account, clips by `max_risk_pct`, and the figure rides out on `/trades/active`; the terminal
+turns it into lots, because only it has the contract specs. Set it with
+`fleetctl.py account risk`, `POST /control/accounts/{id}/risk`, or the fleet table's **risk**
+button; every change is audited with its old value. Two follow-on rules in the EA, each of
+which was a bug the moment sizing stopped being a fixed ratio:
+
+- **A partial close is detected from the master's own reduction applied to what we opened**
+  (`TradeMapping.master_lots` / `intended_lots`), never by re-running the sizing function.
+  Sizing applies ±`LOT_VARIANCE_PCT` jitter and risk sizing reads a balance that moves
+  between polls, so two calls disagree and the difference reads as a partial close that
+  never happened — whittling the position down a slice per poll.
+- **The heuristic duplicate-guard sizes the same way the order would have been**
+  (`ExpectedLots`, the unjittered centre). It identifies a position this EA already opened
+  but lost the mapping to; if it stops recognising them, the trade is opened a *second* time.
+
+The three policy `*_risk_pct` columns stay imported and printed by `policy show` — they are a
+faithful copy of the simulator policy the fleet was built from — but `max_risk_pct` is the
+only one that now affects a live order. **The simulator itself is unchanged**: there, risk is
+a property of the strategy under test and every account at a level is identical by
+construction, so a per-account field would be the inert parameter this repo has paid off once.
 
 The data comes from `wwa/live/tradesync.db` — the trade copier, whose build-out
 is [docs/production_plan.md](docs/production_plan.md). The mapping that matters:

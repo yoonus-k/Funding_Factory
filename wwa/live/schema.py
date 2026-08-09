@@ -45,7 +45,7 @@ import sqlite3
 #     its own arithmetic.
 # v6  `payout_request.at_seq` -- the trade a payout lock reset the balance on.
 # v7  `dispatch_mode` deleted. Routing is unconditional; there is no shadow.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 class SchemaVersionError(RuntimeError):
@@ -240,6 +240,12 @@ CREATE TABLE IF NOT EXISTS prop_account (
     daily_start_balance REAL,
     day_rollover_date   TEXT,
     max_drawdown_pct REAL    NOT NULL DEFAULT 0,
+    -- What ONE trade on this account may lose, as a percent of its balance.
+    -- Per account and not per phase: two accounts can sit at the same level on
+    -- different firms, different sizes and different amounts of the operator's
+    -- nerve, and the number that sizes a real order belongs to the thing that
+    -- gets blown up. Clipped by `fleet_policy.max_risk_pct` at routing time.
+    risk_pct         REAL    NOT NULL DEFAULT 1.0,
     purchased_at     TEXT,
     activated_at     TEXT,
     closed_at        TEXT,
@@ -578,6 +584,14 @@ V6 = ["ALTER TABLE payout_request ADD COLUMN at_seq INTEGER"]
 # than left in `meta` for something to read one day and act on.
 V7 = ["DELETE FROM meta WHERE key = 'dispatch_mode'"]
 
+# Risk became a property of the ACCOUNT. It was read off the policy by phase
+# (`eval_p1_risk_pct` and friends), which sized every account at a level
+# identically and could not be changed for one of them -- and, worse, was never
+# sent to the terminal, so the slave sized off a hand-typed account-size ratio
+# and the policy's risk numbers decided nothing at all. 1.0 is the default the
+# column carries and what every existing account inherits.
+V8 = ["ALTER TABLE prop_account ADD COLUMN risk_pct REAL NOT NULL DEFAULT 1.0"]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -585,6 +599,7 @@ MIGRATIONS: dict[int, list[str]] = {
     5: V5,
     6: V6,
     7: V7,
+    8: V8,
 }
 
 

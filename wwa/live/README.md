@@ -635,6 +635,9 @@ accounts still on the ladder and accounts near a fail line simply do not see the
 With no fleet policy loaded it returns **503**, because a router with no opinion must not
 be read as clearance. `/orders/pending` follows the same rule.
 
+Each row also carries **`risk_pct` — that node's own account's risk**, so the same master
+trade goes out to two slaves as two different sizes. See "Sizing" below.
+
 **A delivered instruction outlives the signal TTL.** `signal.expires_at` exists so a slave
 back from an hour offline does not open everything it missed at prices an hour stale — it
 gates *entry*. It must not retire an instruction the slave already acted on, because the
@@ -655,6 +658,44 @@ an account whose remaining room is under `daily_proximity_pct` / `fail_proximity
 its allowance. Phase 2 already computed the headroom, and leaving a known-unsafe route open
 with the number sitting right there would be a choice rather than an omission.
 **Reconciliation, orphan detection and alerting are still Phase 4.**
+
+### Sizing: risk is a property of the account
+
+**Each prop account carries `risk_pct` — what ONE trade on it may lose, as a percent of
+its balance. The default is 1%.**
+
+```bash
+python fleetctl.py account add --firm wwa --login 5100234 --server FTMO-Server --risk 0.5
+python fleetctl.py account risk --account 3 --risk 2.0
+python fleetctl.py account list          # the `risk` column
+```
+…and the **risk** button on each row of the fleet table, and
+`POST /control/accounts/{id}/risk`. Every change goes to the audit log with its old value.
+
+The split of work is the same one the rest of this file draws: **the server decides the
+percent, the terminal turns it into lots**, because the symbol's contract specs live in
+MetaTrader and nowhere else. `router.evaluate` clips the account's number by the policy's
+`max_risk_pct`, records it on the routing decision, and ships it on `/trades/active`; the
+slave computes `balance × risk% ÷ (stop distance × value per lot)`.
+
+Three consequences:
+
+- **`MASTER_ACCOUNT_SIZE` / `SLAVE_ACCOUNT_SIZE` on the slave EA are now a fallback only.**
+  A trade with no stop loss cannot be sized from risk — there is no distance to divide by —
+  so those two still scale it. Every other trade ignores them.
+- **The risk is measured on the MASTER's entry and stop**, not on this account's jittered
+  ones. Our fill is a few points away and the stop is nudged ±2 pips; sizing off those
+  would make the position size depend on slippage.
+- **A change applies to the next signal, not to open positions.** A routing decision
+  records the risk it was made under, and re-sizing a position already in the market is a
+  second trade wearing the first one's ticket.
+
+Before this, the three `*_risk_pct` columns on `fleet_policy` were the only risk setting,
+they were identical for every account at a level, and **they were never sent anywhere** —
+the slave sized off the hand-typed account-size ratio, so those columns decided nothing.
+They are still imported and still shown by `policy show`, because they are a faithful copy
+of the simulator policy the fleet was built from, but `max_risk_pct` is now the only one
+that affects a live order.
 
 ### Safety (Phase 4)
 | endpoint | role | purpose |

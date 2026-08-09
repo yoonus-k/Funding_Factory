@@ -14,8 +14,12 @@ input string   API_KEY              = "";                          // API Key (R
 input int      POLL_INTERVAL_MS     = 500;                         // Polling interval (ms)
 
 //--- Input Parameters - Account Scaling
-input double   MASTER_ACCOUNT_SIZE  = 200000;  // Master account size ($)
-input double   SLAVE_ACCOUNT_SIZE   = 100000;  // This slave account size ($)
+//    FALLBACK ONLY. Lots normally come from the risk percent the server sends
+//    with each trade -- set per prop account with `fleetctl.py account risk`,
+//    default 1%. These two are used when a trade arrives with no stop loss,
+//    which is the one case risk cannot be computed from.
+input double   MASTER_ACCOUNT_SIZE  = 200000;  // Master account size ($) - no-SL fallback
+input double   SLAVE_ACCOUNT_SIZE   = 100000;  // This slave account size ($) - no-SL fallback
 
 //--- Input Parameters - Volume Variance
 input double   LOT_VARIANCE_PCT     = 3.0;     // Lot size variance (+/- %)
@@ -44,6 +48,14 @@ struct TradeMapping
    ulong  slave_ticket;
    double master_sl;
    double master_tp;
+   // What the master traded when we opened, and what we opened. A partial
+   // close is detected from the RATIO of these two, never by re-running the
+   // sizing function: sizing applies random jitter, so calling it twice gives
+   // two answers and the difference reads as a partial close that never
+   // happened. Under risk sizing it would be worse still -- the balance moves
+   // between polls, so every poll would compute a different target.
+   double master_lots;
+   double intended_lots;
 };
 
 struct PendingTrade
@@ -52,6 +64,7 @@ struct PendingTrade
    string   symbol;
    int      order_type;
    double   lot_size;
+   double   risk_pct;
    double   open_price;
    double   sl;
    double   tp;
@@ -66,6 +79,10 @@ struct OrderMapping
    double master_price;
    double master_sl;
    double master_tp;
+   // Carried so a triggered pending order hands a complete mapping to
+   // g_mappings -- otherwise a partial close after the trigger is undetectable.
+   double master_lots;
+   double intended_lots;
 };
 
 struct PendingOrderQueue
@@ -74,6 +91,7 @@ struct PendingOrderQueue
    string   symbol;
    int      order_type;
    double   lot_size;
+   double   risk_pct;
    double   price;
    double   sl;
    double   tp;
@@ -111,6 +129,11 @@ void RecoverStateFromGlobals()
             g_mappings[size].slave_ticket  = slave_ticket;
             g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
             g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
+            // The sizing baseline did not survive the restart. Zero means "no
+            // baseline", which suppresses partial-close inference on this
+            // position -- correct: a guess here trims a live trade.
+            g_mappings[size].master_lots   = 0.0;
+            g_mappings[size].intended_lots = PositionGetDouble(POSITION_VOLUME);
             Print("[S] recovered pos linked ", PositionGetString(POSITION_SYMBOL));
          }
          else
@@ -132,6 +155,9 @@ void RecoverStateFromGlobals()
             g_order_mappings[size].master_price  = OrderGetDouble(ORDER_PRICE_OPEN);
             g_order_mappings[size].master_sl     = OrderGetDouble(ORDER_SL);
             g_order_mappings[size].master_tp     = OrderGetDouble(ORDER_TP);
+            // No baseline survived the restart -- see the position path above.
+            g_order_mappings[size].master_lots   = 0.0;
+            g_order_mappings[size].intended_lots = OrderGetDouble(ORDER_VOLUME_CURRENT);
             Print("[S] recovered pnd linked ", OrderGetString(ORDER_SYMBOL));
          }
          else
@@ -176,6 +202,8 @@ void RecoverStateFromBackend()
             g_mappings[size].slave_ticket  = slave_ticket;
             g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
             g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
+            g_mappings[size].master_lots   = 0.0;
+            g_mappings[size].intended_lots = PositionGetDouble(POSITION_VOLUME);
             LinkPosition(master_ticket, slave_ticket);
             Print("[S] DB rec pos: ", PositionGetString(POSITION_SYMBOL));
          }
@@ -188,6 +216,9 @@ void RecoverStateFromBackend()
             g_order_mappings[size].master_price  = OrderGetDouble(ORDER_PRICE_OPEN);
             g_order_mappings[size].master_sl     = OrderGetDouble(ORDER_SL);
             g_order_mappings[size].master_tp     = OrderGetDouble(ORDER_TP);
+            // No baseline survived the restart -- see the position path above.
+            g_order_mappings[size].master_lots   = 0.0;
+            g_order_mappings[size].intended_lots = OrderGetDouble(ORDER_VOLUME_CURRENT);
             GlobalVariableSet("TS_O_" + IntegerToString(master_ticket), (double)slave_ticket);
             Print("[S] DB rec pnd: ", OrderGetString(ORDER_SYMBOL));
          }
@@ -576,7 +607,11 @@ void PollActiveTrades()
       double sl            = ExtractJSONNumber(obj, "sl");
       double tp            = ExtractJSONNumber(obj, "tp");
       string status        = ExtractJSONString(obj, "status");
-      
+      // Set per PROP ACCOUNT on the server and sent per node, so the same
+      // master trade arrives at two slaves carrying two different numbers.
+      // Absent or 0 means an older backend -- fall back to ratio scaling.
+      double risk_pct      = ExtractJSONNumber(obj, "risk_pct");
+
       if(master_ticket > 0 && status == "Open")
       {
          // 1. Maintain local list for CheckForClosedTrades
@@ -641,11 +676,11 @@ void PollActiveTrades()
             pos = obj_end + 1;
             continue;
          }
-         
+
          if(!IsOrderFailed(master_ticket) && !IsOrderInQueue(master_ticket))
          {
             // Note: Use AddToPending (replaces AddTradeToQueue in current file)
-            AddToPending(master_ticket, symbol, type, lot_size, price, sl, tp);
+            AddToPending(master_ticket, symbol, type, lot_size, risk_pct, price, sl, tp);
          }
          else if(IsMasterTicketMapped(master_ticket))
          {
@@ -662,25 +697,28 @@ void PollActiveTrades()
 //+------------------------------------------------------------------+
 //| Add a market trade to the pending queue with random delay           |
 //+------------------------------------------------------------------+
-void AddToPending(int master_ticket, string symbol, int order_type, 
-                  double lot_size, double open_price, double sl, double tp)
+void AddToPending(int master_ticket, string symbol, int order_type,
+                  double lot_size, double risk_pct,
+                  double open_price, double sl, double tp)
 {
    int size = ArraySize(g_pending);
    ArrayResize(g_pending, size + 1);
-   
+
    int delay_ms = MIN_DELAY_MS + (MathRand() % (MAX_DELAY_MS - MIN_DELAY_MS + 1));
-   
+
    g_pending[size].master_ticket = master_ticket;
    g_pending[size].symbol        = symbol;
    g_pending[size].order_type    = order_type;
    g_pending[size].lot_size      = lot_size;
+   g_pending[size].risk_pct      = risk_pct;
    g_pending[size].open_price    = open_price;
    g_pending[size].sl            = sl;
    g_pending[size].tp            = tp;
    g_pending[size].execute_at    = TimeCurrent() + (int)(delay_ms / 1000);
-   
+
    Print("[S] Q: ", symbol, " ", (order_type == 0 ? "B" : "S"),
-         " ref:", master_ticket, " d:", delay_ms, "ms");
+         " ref:", master_ticket, " risk:", DoubleToString(risk_pct, 2), "%",
+         " d:", delay_ms, "ms");
 }
 
 //+------------------------------------------------------------------+
@@ -692,7 +730,10 @@ void ProcessPendingTrades()
    {
       if(TimeCurrent() >= g_pending[i].execute_at)
       {
-         if(TryHeuristicMatchPosition(g_pending[i].master_ticket, g_pending[i].symbol, g_pending[i].order_type, g_pending[i].lot_size))
+         if(TryHeuristicMatchPosition(g_pending[i].master_ticket, g_pending[i].symbol,
+                                      g_pending[i].order_type, g_pending[i].lot_size,
+                                      g_pending[i].risk_pct, g_pending[i].open_price,
+                                      g_pending[i].sl))
          {
             // Trade executed successfully during a previous timeout or manual overlap
             RemovePending(i);
@@ -710,8 +751,16 @@ void ProcessPendingTrades()
 //+------------------------------------------------------------------+
 void ExecuteMarketTrade(PendingTrade &trade)
 {
-   double scaled_lots = CalculateScaledLots(trade.symbol, trade.lot_size);
-   
+   double scaled_lots = TargetLots(trade.symbol, trade.lot_size, trade.risk_pct,
+                                   trade.open_price, trade.sl);
+   if(scaled_lots <= 0.0)
+   {
+      Print("[S] ERR: cannot size ", trade.symbol, " (risk ", trade.risk_pct,
+            "%, entry ", trade.open_price, ", sl ", trade.sl, ")");
+      AddFailedOrder(trade.master_ticket);
+      return;
+   }
+
    double point = SymbolInfoDouble(trade.symbol, SYMBOL_POINT);
    int    digits = (int)SymbolInfoInteger(trade.symbol, SYMBOL_DIGITS);
    double pip_value = point * 10;
@@ -752,10 +801,13 @@ void ExecuteMarketTrade(PendingTrade &trade)
          g_mappings[size].slave_ticket  = result.order; // MT5 Position Identifier matches the originating Order Ticket
          g_mappings[size].master_sl     = trade.sl;
          g_mappings[size].master_tp     = trade.tp;
+         g_mappings[size].master_lots   = trade.lot_size;
+         g_mappings[size].intended_lots = scaled_lots;
          LinkPosition(trade.master_ticket, result.order);
-         
+
          Print("[S] +", trade.symbol, " ", (trade.order_type == 0 ? "B" : "S"),
-               " ", scaled_lots, " sl:", adjusted_sl, " tp:", adjusted_tp);
+               " ", scaled_lots, " (risk ", DoubleToString(trade.risk_pct, 2), "%)",
+               " sl:", adjusted_sl, " tp:", adjusted_tp);
       }
       else
       {
@@ -811,10 +863,21 @@ void CheckAndModifyTrade(int master_ticket, double master_lots, double new_sl, d
          {
             string symbol = PositionGetString(POSITION_SYMBOL);
             double pos_vol = PositionGetDouble(POSITION_VOLUME);
-            double target_vol = CalculateScaledLots(symbol, master_lots);
-            
+
+            // The master's own reduction, applied to what WE opened. Re-sizing
+            // from scratch here was wrong twice over: the jitter in the sizing
+            // functions makes two calls disagree by up to LOT_VARIANCE_PCT, and
+            // under risk sizing the balance moves between polls -- either one
+            // reads as a partial close the master never made, and the position
+            // gets whittled down a slice per poll.
+            double opened_at_master = g_mappings[i].master_lots;
+            double target_vol = pos_vol;
+            if(opened_at_master > 0.0 && master_lots > 0.0)
+               target_vol = BrokerLots(symbol, g_mappings[i].intended_lots
+                                               * (master_lots / opened_at_master));
+
             // --- Check Partial Close ---
-            if(target_vol < pos_vol - 0.001) 
+            if(target_vol < pos_vol - 0.001)
             {
                double diff = pos_vol - target_vol;
                double min_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
@@ -1008,16 +1071,17 @@ void PollPendingOrders()
       double sl            = ExtractJSONNumber(obj, "sl");
       double tp            = ExtractJSONNumber(obj, "tp");
       string status        = ExtractJSONString(obj, "status");
-      
+      double risk_pct      = ExtractJSONNumber(obj, "risk_pct");
+
       if(master_ticket > 0 && status == "Pending")
       {
          ArrayResize(master_orders_from_api, order_count + 1);
          master_orders_from_api[order_count] = master_ticket;
          order_count++;
-         
+
          if(!IsOrderMapped(master_ticket) && !IsOrderInQueue(master_ticket) && !IsOrderFailed(master_ticket))
          {
-            AddOrderToQueue(master_ticket, symbol, order_type, lot_size, price, sl, tp);
+            AddOrderToQueue(master_ticket, symbol, order_type, lot_size, risk_pct, price, sl, tp);
          }
          else if(IsOrderMapped(master_ticket))
          {
@@ -1037,17 +1101,19 @@ void PollPendingOrders()
 //| Add a pending order to the delay queue                               |
 //+------------------------------------------------------------------+
 void AddOrderToQueue(int master_ticket, string symbol, int order_type,
-                     double lot_size, double price, double sl, double tp)
+                     double lot_size, double risk_pct,
+                     double price, double sl, double tp)
 {
    int size = ArraySize(g_pending_orders);
    ArrayResize(g_pending_orders, size + 1);
-   
+
    int delay_ms = MIN_DELAY_MS + (MathRand() % (MAX_DELAY_MS - MIN_DELAY_MS + 1));
-   
+
    g_pending_orders[size].master_ticket = master_ticket;
    g_pending_orders[size].symbol        = symbol;
    g_pending_orders[size].order_type    = order_type;
    g_pending_orders[size].lot_size      = lot_size;
+   g_pending_orders[size].risk_pct      = risk_pct;
    g_pending_orders[size].price         = price;
    g_pending_orders[size].sl            = sl;
    g_pending_orders[size].tp            = tp;
@@ -1078,8 +1144,18 @@ void ProcessPendingOrderQueue()
 //+------------------------------------------------------------------+
 void ExecutePendingOrder(PendingOrderQueue &order)
 {
-   double scaled_lots = CalculateScaledLots(order.symbol, order.lot_size);
-   
+   // Sized off the ORDER's own price, not the market: a pending order's risk is
+   // the distance from where it will fill to its stop.
+   double scaled_lots = TargetLots(order.symbol, order.lot_size, order.risk_pct,
+                                   order.price, order.sl);
+   if(scaled_lots <= 0.0)
+   {
+      Print("[S] ERR: cannot size pnd ", order.symbol, " (risk ", order.risk_pct,
+            "%, price ", order.price, ", sl ", order.sl, ")");
+      AddFailedOrder(order.master_ticket);
+      return;
+   }
+
    double point = SymbolInfoDouble(order.symbol, SYMBOL_POINT);
    int    digits = (int)SymbolInfoInteger(order.symbol, SYMBOL_DIGITS);
    double pip_value = point * 10;
@@ -1134,6 +1210,8 @@ void ExecutePendingOrder(PendingOrderQueue &order)
          g_order_mappings[size].master_price  = order.price;
          g_order_mappings[size].master_sl     = order.sl;
          g_order_mappings[size].master_tp     = order.tp;
+         g_order_mappings[size].master_lots   = order.lot_size;
+         g_order_mappings[size].intended_lots = scaled_lots;
          GlobalVariableSet("TS_O_" + IntegerToString(order.master_ticket), (double)result.order);
          
          string type_name = GetOrderTypeName(order.order_type);
@@ -1292,6 +1370,8 @@ void DeleteSlaveOrder(int mapping_index)
                g_mappings[size].slave_ticket  = pos_ticket;
                g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
                g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
+               g_mappings[size].master_lots   = g_order_mappings[mapping_index].master_lots;
+               g_mappings[size].intended_lots = g_order_mappings[mapping_index].intended_lots;
                LinkPosition(master_ticket, pos_ticket);
                GlobalVariableDel("TS_O_" + IntegerToString(master_ticket));
                Print("[S] Pnd triggered -> promoted to pos ", PositionGetString(POSITION_SYMBOL));
@@ -1370,6 +1450,120 @@ double CalculateScaledLots(string symbol, double master_lots)
    
    scaled_lots = MathFloor(scaled_lots / lot_step) * lot_step;
    return NormalizeDouble(scaled_lots, 2);
+}
+
+//+------------------------------------------------------------------+
+//| Round a volume to what the broker will actually accept             |
+//+------------------------------------------------------------------+
+double BrokerLots(string symbol, double lots)
+{
+   double min_lot  = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   double max_lot  = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
+   double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+   if(lot_step <= 0.0) lot_step = 0.01;
+
+   lots = MathFloor(lots / lot_step) * lot_step;
+   if(lots < min_lot) lots = min_lot;
+   if(lots > max_lot) lots = max_lot;
+   return NormalizeDouble(lots, 2);
+}
+
+//+------------------------------------------------------------------+
+//| Lots that put RISK_PCT of THIS account's balance on the stop       |
+//|                                                                    |
+//| The server decides the percent -- it is a property of the prop     |
+//| account, set with `fleetctl.py account risk` -- and the terminal    |
+//| turns it into lots, because the contract specs live here and        |
+//| nowhere else. Inverse of RiskAmount() above, and it must stay that  |
+//| way: that function is what reports realised R back.                 |
+//|                                                                    |
+//| The distance comes from the MASTER's entry and stop, not from this  |
+//| account's jittered ones. It is the trade's intended risk; our own   |
+//| fill is a few points away and the stop is nudged +/- 2 pips, so     |
+//| sizing off those would make the risk depend on slippage.            |
+//+------------------------------------------------------------------+
+double RawRiskLots(string symbol, double risk_pct, double entry, double sl)
+{
+   if(risk_pct <= 0.0 || sl <= 0.0 || entry <= 0.0) return 0.0;
+
+   double distance = MathAbs(entry - sl);
+   if(distance <= 0.0) return 0.0;
+
+   double tick_value = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
+   double tick_size  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick_value <= 0.0 || tick_size <= 0.0) return 0.0;
+
+   double loss_per_lot = distance / tick_size * tick_value;
+   if(loss_per_lot <= 0.0) return 0.0;
+
+   // Balance, not equity: the firm measures its limits on the balance, and
+   // sizing off equity makes every open position change the next trade's size.
+   double risk_money = AccountInfoDouble(ACCOUNT_BALANCE) * risk_pct / 100.0;
+   if(risk_money <= 0.0) return 0.0;
+
+   return risk_money / loss_per_lot;
+}
+
+//+------------------------------------------------------------------+
+//| The same, jittered and rounded to what the broker accepts          |
+//+------------------------------------------------------------------+
+double RiskLots(string symbol, double risk_pct, double entry, double sl)
+{
+   double lots = RawRiskLots(symbol, risk_pct, entry, sl);
+   if(lots <= 0.0) return 0.0;
+
+   // The same anti-correlation jitter the ratio path applies. It perturbs how
+   // much R this account realises on a shared outcome -- `execution_noise_std`
+   // in the model -- and never changes whether the trade wins.
+   double variance = LOT_VARIANCE_PCT / 100.0;
+   lots *= 1.0 + ((MathRand() % 2001 - 1000) / 1000.0) * variance;
+
+   double final_lots = BrokerLots(symbol, lots);
+
+   // Clamping UP to the broker's minimum silently overshoots the risk, and on
+   // a prop account that is the failure this whole system exists to avoid. It
+   // is still taken -- refusing would strand a seat on a technicality -- but
+   // the real number is printed so it is never a surprise in the statement.
+   double unjittered = RawRiskLots(symbol, risk_pct, entry, sl);
+   if(unjittered > 0.0 && final_lots > unjittered * 1.25)
+      Print("[S] WARN: broker min lot forces ",
+            DoubleToString(risk_pct * final_lots / unjittered, 2),
+            "% risk on ", symbol, ", asked for ", DoubleToString(risk_pct, 2), "%");
+
+   return final_lots;
+}
+
+//+------------------------------------------------------------------+
+//| What this account should trade for one master signal               |
+//|                                                                    |
+//| Risk sizing when the server sent a percent AND the trade has a      |
+//| stop; the account-size ratio otherwise. A trade with no stop cannot  |
+//| be sized from risk at all -- there is no distance to divide by --    |
+//| so the fallback is not a legacy path, it is the only answer.         |
+//+------------------------------------------------------------------+
+double TargetLots(string symbol, double master_lots, double risk_pct,
+                  double entry, double sl)
+{
+   double lots = RiskLots(symbol, risk_pct, entry, sl);
+   if(lots > 0.0) return lots;
+   return CalculateScaledLots(symbol, master_lots);
+}
+
+//+------------------------------------------------------------------+
+//| The same target WITHOUT jitter -- what we would have opened        |
+//|                                                                    |
+//| The heuristic matchers below look for a position this EA already    |
+//| opened but lost the mapping to, and they identify it by volume. So  |
+//| they need the centre of the distribution, not another draw from it: |
+//| `TargetLots` jitters, and matching a jittered figure against a      |
+//| jittered figure doubles the spread the tolerance has to cover.      |
+//+------------------------------------------------------------------+
+double ExpectedLots(string symbol, double master_lots, double risk_pct,
+                    double entry, double sl)
+{
+   double lots = RawRiskLots(symbol, risk_pct, entry, sl);
+   if(lots > 0.0) return lots;
+   return master_lots * (SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE);
 }
 
 //+------------------------------------------------------------------+
@@ -1670,10 +1864,14 @@ void SyncStateToBackend()
 //+------------------------------------------------------------------+
 //| Heuristic Mapping: Try to find an existing unmapped position        |
 //+------------------------------------------------------------------+
-bool TryHeuristicMatchPosition(int master_ticket, string symbol, int order_type, double master_lots)
+bool TryHeuristicMatchPosition(int master_ticket, string symbol, int order_type,
+                               double master_lots, double risk_pct,
+                               double entry, double sl)
 {
-   double scale_ratio = SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE;
-   double base_lots = master_lots * scale_ratio;
+   // Sized the same way the order would have been, or this stops recognising
+   // our own positions the moment risk sizing is in play -- and an unrecognised
+   // position means the trade is opened a SECOND time.
+   double base_lots = ExpectedLots(symbol, master_lots, risk_pct, entry, sl);
    double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
    double max_variance = base_lots * (LOT_VARIANCE_PCT / 100.0);
    double lot_tolerance = MathMax(lot_step, max_variance * 2.0); // Allow safe margin for rounding
@@ -1710,6 +1908,12 @@ bool TryHeuristicMatchPosition(int master_ticket, string symbol, int order_type,
                g_mappings[size].slave_ticket  = pos_ticket;
                g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
                g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
+               // Adopted, not opened by us: what the master held at ITS entry is
+               // unknowable here, so leave the pair at zero. `CheckAndModifyTrade`
+               // reads that as "no baseline" and declines to infer a partial
+               // close rather than inferring one from a guess.
+               g_mappings[size].master_lots   = 0.0;
+               g_mappings[size].intended_lots = pos_volume;
                LinkPosition(master_ticket, pos_ticket);
                Print("[S] heuristic linked pos ", symbol);
                return true;
@@ -1723,10 +1927,11 @@ bool TryHeuristicMatchPosition(int master_ticket, string symbol, int order_type,
 //+------------------------------------------------------------------+
 //| Heuristic Mapping: Try to find an existing unmapped pending order   |
 //+------------------------------------------------------------------+
-bool TryHeuristicMatchPending(int master_ticket, string symbol, int order_type, double master_lots, double master_price)
+bool TryHeuristicMatchPending(int master_ticket, string symbol, int order_type,
+                              double master_lots, double master_price,
+                              double risk_pct, double sl)
 {
-   double scale_ratio = SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE;
-   double base_lots = master_lots * scale_ratio;
+   double base_lots = ExpectedLots(symbol, master_lots, risk_pct, master_price, sl);
    double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
    double max_variance = base_lots * (LOT_VARIANCE_PCT / 100.0);
    double lot_tolerance = MathMax(lot_step, max_variance * 2.0);
@@ -1779,6 +1984,8 @@ bool TryHeuristicMatchPending(int master_ticket, string symbol, int order_type, 
                g_order_mappings[size].master_price  = ord_price;
                g_order_mappings[size].master_sl     = OrderGetDouble(ORDER_SL);
                g_order_mappings[size].master_tp     = OrderGetDouble(ORDER_TP);
+               g_order_mappings[size].master_lots   = 0.0;
+               g_order_mappings[size].intended_lots = ord_volume;
                GlobalVariableSet("TS_O_" + IntegerToString(master_ticket), (double)order_ticket);
                Print("[S] heuristic linked pnd ", symbol);
                return true;

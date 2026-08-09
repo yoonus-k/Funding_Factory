@@ -118,15 +118,6 @@ print(f"port : {PORT}\n")
 LOG = DB.parent / "server.log"
 log_handle = open(LOG, "w", encoding="utf-8")
 
-# The server's output goes to a FILE, not a pipe. Nothing reads a pipe during
-# the run, so once the OS buffer fills (64KB on Windows) uvicorn blocks on its
-# own log write and stops answering -- the suite then hangs on whatever request
-# happens to be next, which looks exactly like a deadlock in that endpoint. It
-# is a function of how many requests have been made, so adding a section to this
-# file is what tips it over. A file also survives the process for the dump below.
-LOG = DB.parent / "server.log"
-log_handle = open(LOG, "w", encoding="utf-8")
-
 server = subprocess.Popen(
     [sys.executable, "-m", "uvicorn", "wwa.live.api:app", "--port", str(PORT),
      "--host", "127.0.0.1"],
@@ -140,7 +131,6 @@ def server_log(tail: int = 4000) -> str:
         return LOG.read_text(encoding="utf-8", errors="replace")[-tail:]
     except OSError as error:
         return f"(could not read {LOG}: {error})"
-
 
 # Wait for it rather than sleeping a guessed amount.
 for _ in range(60):
@@ -255,6 +245,13 @@ try:
     mine = [t for t in active if t["master_ticket"] == 7001]
     ok("the routed slave is served the trade", status == 200 and len(mine) == 1,
        f"HTTP {status}, {len(active)} trade(s)")
+    if mine:
+        # Sizing is the account's number, not the master's lots and not a ratio
+        # typed into the EA. This is the half of the handshake that was missing:
+        # the router computed a risk percent and never sent it anywhere.
+        ok("it carries THIS account's risk percent",
+           mine[0].get("risk_pct") == 1.0, f"risk_pct={mine[0].get('risk_pct')}")
+
     # THE TTL MUST NOT CLOSE LIVE POSITIONS. `expires_at` stops a slave that has
     # been offline from opening stale trades; it must not retire a signal the
     # slave already acted on, because absence from /trades/active is exactly how
@@ -279,6 +276,25 @@ try:
        not any(t["master_ticket"] == 7002 for t in active),
        f"{[t['master_ticket'] for t in active]}")
     call("/trades/close", MASTER, {"master_ticket": 7002})
+
+    print("\n== risk is per account ==")
+    status, result = call(f"/control/accounts/{account_ids[1]}/risk", ADMIN,
+                          {"risk_pct": 0.25})
+    ok("risk can be set on one account", status == 200 and result["ok"]
+       and result["risk_pct"] == 0.25, f"HTTP {status}, {result.get('error', '')}")
+    status, accounts = call("/control/accounts", DASH)
+    by_id = {a["account_id"]: a for a in accounts["accounts"]}
+    ok("and the others keep theirs",
+       by_id[account_ids[1]]["risk_pct"] == 0.25
+       and by_id[account_ids[0]]["risk_pct"] == 1.0,
+       f"{[by_id[i]['risk_pct'] for i in account_ids]}")
+    status, result = call(f"/control/accounts/{account_ids[1]}/risk", ADMIN,
+                          {"risk_pct": 95})
+    ok("a fat-finger risk is refused", status != 200 or not result.get("ok"),
+       str(result.get("error"))[:60])
+    status, result = call(f"/control/accounts/{account_ids[1]}/risk", ADMIN,
+                          {"risk_pct": 1.0})
+    ok("and it can be put back", status == 200 and result["ok"])
 
     print("\n== the calendar is the simulator's own chart ==")
     status, chart = call("/live/calendar?width=900", DASH)
@@ -350,7 +366,7 @@ try:
     status, audit = call("/control/audit", DASH)
     actions = [row["action"] for row in audit["audit"]]
     ok("every write is audited",
-       {"account_add", "seat", "promote"} <= set(actions),
+       {"account_add", "seat", "promote", "account_risk"} <= set(actions),
        f"{len(actions)} entries")
     ok("audited to the KEY, not to a generic name",
        all(row["actor"] == "ctl_admin" for row in audit["audit"]),
@@ -466,13 +482,6 @@ try:
     ok("the balance restarts from the new level's base", not strays,
        "; ".join(strays[:3]) or f"{len(marked)} reset(s) checked")
 
-except BaseException:
-    # A call that times out or 500s is unreadable without the server's own
-    # output. Print it before the teardown below.
-    import traceback
-    traceback.print_exc()
-    print("\n---- server log ----\n" + server_log())
-    raise SystemExit(1)
 except BaseException:
     # A call that times out or 500s is unreadable without the server's own
     # output. Print it before the teardown below.

@@ -11,6 +11,7 @@ already authenticated and already audited.
     python fleetctl.py account add --firm wwa --login 5100234 --server FTMO-Server \\
                                    --label "FTMO 100k #1" --phase eval1 --charge-fee
     python fleetctl.py account list
+    python fleetctl.py account risk --account 1 --risk 0.5
 
     python fleetctl.py node list
     python fleetctl.py node bind --node Slv_1 --account 1
@@ -141,7 +142,7 @@ def cmd_account_add(args) -> int:
             label=args.label, phase=args.phase, starting_balance=args.starting_balance,
             currency=args.currency, external_ref=args.external_ref,
             purchased_at=args.purchased_at, note=args.note, reference=args.reference,
-            charge_fee=args.charge_fee, actor=ACTOR)
+            charge_fee=args.charge_fee, risk_pct=args.risk, actor=ACTOR)
         if not result["ok"]:
             print(result["error"], file=sys.stderr)
             return 1
@@ -149,6 +150,7 @@ def cmd_account_add(args) -> int:
 
     print(f"  account {result['account_id']}: {args.label or args.login} "
           f"@ {args.firm} ({args.phase}, start {result['starting_balance']:,.0f})")
+    print(f"  risk {result['risk_pct']:.2f}% per trade — `account risk` to change it")
     if result["fee_booked"]:
         print(f"  cash_flow: eval_fee {result['fee_booked']:,.2f}")
     print(f"  bind a terminal to it: python fleetctl.py node bind "
@@ -166,7 +168,7 @@ def cmd_account_list(args) -> int:
     def money(value) -> str:
         return f"{value:+,.0f}" if value is not None else "-"
 
-    header = (f"{'id':<4}{'label':<22}{'firm':<10}{'phase':<8}{'balance':>12}"
+    header = (f"{'id':<4}{'label':<22}{'firm':<10}{'phase':<8}{'risk':>7}{'balance':>12}"
               f"{'to target':>12}{'to fail':>12}{'to daily':>12}  {'node':<12}status")
     print(header)
     print("-" * len(header))
@@ -175,6 +177,7 @@ def cmd_account_list(args) -> int:
         days = f"{a['trading_days']}/{a['min_trading_days']}" if a["min_trading_days"] else ""
         print(f"{a['account_id']:<4}{(a['label'] or a['broker_login'])[:21]:<22}"
               f"{a['firm_id'][:9]:<10}{a['phase']:<8}"
+              f"{(a['risk_pct'] or 0):>6.2f}%"
               f"{(a['balance'] or 0):>12,.0f}{money(room['target']):>12}"
               f"{money(room['fail']):>12}{money(room['daily']):>12}  "
               f"{(a['node'] or '-'):<12}{a['node_status']}"
@@ -394,6 +397,22 @@ def cmd_account_credentials(args) -> int:
         conn.commit()
     print(f"  account {args.account} now trades login {result['login']} "
           f"on {result['server']}")
+    return 0
+
+
+def cmd_account_risk(args) -> int:
+    """The one number that turns the master's trade into money at stake."""
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.account_risk(conn, args.account, args.risk, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  account {args.account} ({result['label']}): "
+          f"{result['previous']:.2f}% -> {result['risk_pct']:.2f}% per trade")
+    print("  Applies to the NEXT signal. Open positions keep the size they were "
+          "opened at.")
     return 0
 
 
@@ -652,11 +671,19 @@ def main() -> int:
     add.add_argument("--note")
     add.add_argument("--charge-fee", dest="charge_fee", action="store_true",
                      help="also record the firm's eval fee as a cash_flow")
+    add.add_argument("--risk", type=float, default=control.DEFAULT_RISK_PCT,
+                     help="percent of balance one trade may lose "
+                          f"(default {control.DEFAULT_RISK_PCT})")
     add.set_defaults(func=cmd_account_add)
 
     alist = account.add_parser("list")
     alist.add_argument("--all", action="store_true", help="include closed accounts")
     alist.set_defaults(func=cmd_account_list)
+
+    arisk = account.add_parser("risk", help="what one trade on it may lose, in percent")
+    arisk.add_argument("--account", type=int, required=True)
+    arisk.add_argument("--risk", type=float, required=True)
+    arisk.set_defaults(func=cmd_account_risk)
 
     acred = account.add_parser("credentials",
                                help="re-point an account at the broker account a pass issued")

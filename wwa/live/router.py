@@ -25,7 +25,7 @@ this code runs the Revolving Door, because the copy-all arm is the one
 it behind a default was shipping the arm that does not work.
 
 The one state that is not "routed" is **no policy at all**, and it fails closed
-and loudly: `routed_tickets` raises `NoPolicy`, the slave endpoints answer 503,
+and loudly: `routed_instructions` raises `NoPolicy`, the slave endpoints answer 503,
 and nothing trades until `fleetctl.py policy import` has been run. Falling back
 to copy-all there would be the same mistake wearing a different hat -- silently
 trading a fleet the router has no opinion about.
@@ -202,12 +202,20 @@ def _stale(last_ping: str | None, limit_seconds: int) -> bool:
     return age > limit_seconds
 
 
-def _risk_pct_for(policy: sqlite3.Row, phase: str) -> float:
-    if phase == Phase.EVAL1:
-        return float(policy["eval_p1_risk_pct"] or 0.0)
-    if phase == Phase.EVAL2:
-        return float(policy["eval_p2_risk_pct"] or 0.0)
-    return float(policy["funded_risk_pct"] or 0.0)
+def risk_pct_for(account: sqlite3.Row, policy: sqlite3.Row) -> float:
+    """What one trade on this account may lose, in percent of its balance.
+
+    **The account owns this number, not the policy and not the phase.** It used
+    to be read off `fleet_policy` by level, which meant every account at a level
+    risked the same and no single one could be turned down -- and since the
+    figure was never sent to the terminal, the slave sized off a hand-typed
+    account-size ratio and the policy's risk columns decided nothing whatsoever.
+
+    `max_risk_pct` still clips it: a per-account number the operator can raise
+    needs a fleet-wide ceiling above it, or one bad edit sizes one order at 40%.
+    """
+    return min(float(account["risk_pct"] or 0.0),
+               float(policy["max_risk_pct"] or 100.0))
 
 
 def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
@@ -316,13 +324,15 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
                 verdicts.append(skip(SKIP_NEAR_FAIL))
                 continue
 
-        risk_pct = min(_risk_pct_for(policy, phase), float(policy["max_risk_pct"] or 100.0))
+        risk_pct = risk_pct_for(row, policy)
         verdict["decision"] = "copy"
         verdict["reason"] = COPY_ON_DUTY
         verdict["computed_risk_pct"] = risk_pct
         # Risk in account currency. Turning it into lots needs the symbol's
         # contract specs, which only the terminal has -- so the slave still sizes
-        # the order, from a risk figure the server decided.
+        # the order, from a risk figure the server decided. `computed_risk_pct`
+        # is the half that travels: it rides out on `/trades/active`, and the
+        # slave multiplies it by its own balance and the stop distance.
         verdict["computed_volume"] = round((row["balance"] or base) * risk_pct / 100.0, 2)
         verdicts.append(verdict)
 
@@ -398,11 +408,11 @@ def _tally(verdicts) -> dict:
 # Dispatch
 # ---------------------------------------------------------------------------
 
-def routed_tickets(conn: sqlite3.Connection, node_id: str) -> set[int]:
-    """Master tickets this node is cleared to copy. Everything else it never sees.
+def routed_instructions(conn: sqlite3.Connection, node_id: str) -> dict[int, float]:
+    """Master tickets this node is cleared to copy, each with its risk percent.
 
-    An empty set is a real answer -- a resting account, an account still on its
-    ladder rung, an account near a fail line. `NoPolicy` is the other thing
+    An empty mapping is a real answer -- a resting account, an account still on
+    its ladder rung, an account near a fail line. `NoPolicy` is the other thing
     entirely: the router cannot have an opinion yet, and the caller must say so
     rather than serve either everything or nothing.
 
@@ -418,12 +428,13 @@ def routed_tickets(conn: sqlite3.Connection, node_id: str) -> set[int]:
     """
     current_policy(conn)        # raises NoPolicy; an unrouted fleet does not trade
     rows = conn.execute("""
-        SELECT s.master_ticket FROM routing_decision d
+        SELECT s.master_ticket, d.computed_risk_pct FROM routing_decision d
           JOIN signal s USING (signal_id)
          WHERE d.node_id = ? AND d.decision = 'copy' AND s.status = 'open'
            AND (d.delivered_at IS NOT NULL OR s.expires_at > ?)
     """, (node_id, now())).fetchall()
-    return {int(r["master_ticket"]) for r in rows if r["master_ticket"] is not None}
+    return {int(r["master_ticket"]): float(r["computed_risk_pct"] or 0.0)
+            for r in rows if r["master_ticket"] is not None}
 
 
 def mark_delivered(conn: sqlite3.Connection, node_id: str, tickets) -> None:
@@ -446,7 +457,7 @@ def expire_signals(conn: sqlite3.Connection) -> int:
     it missed at prices an hour stale.
 
     A signal somebody already ACTED on is not stale, it is running, and retiring
-    it here would pull the ticket out of `routed_tickets` and have every
+    it here would pull the ticket out of `routed_instructions` and have every
     terminal holding that position close it. Only undelivered signals expire --
     the same distinction that function draws, and it has to be drawn in both
     places or wiring this into a sweep would re-introduce the bug it documents.

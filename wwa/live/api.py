@@ -107,6 +107,10 @@ class TradeResponse(BaseModel):
     tp: float
     status: str
     updated_at: str
+    # THIS node's risk, off its own account. The slave turns it into lots,
+    # because only the terminal knows the symbol's contract specs. 0 means
+    # "size it the old way" -- see `_for_node`.
+    risk_pct: float = 0.0
 
 class OrderPlace(BaseModel):
     master_ticket: int
@@ -136,6 +140,7 @@ class OrderResponse(BaseModel):
     tp: float
     status: str
     updated_at: str
+    risk_pct: float = 0.0
 
 # --- Telemetry Models ---
 class AccountMetrics(BaseModel):
@@ -332,8 +337,8 @@ def _close_trade(master_ticket: int, issued_by: str) -> dict:
 def close_trade(trade: TradeClose, principal: Principal = require("master")):
     return _close_trade(trade.master_ticket, principal.node_id)
 
-def _routed_or_503(conn, node_id: str) -> set:
-    """This node's cleared tickets, or a loud refusal.
+def _routed_or_503(conn, node_id: str) -> dict:
+    """This node's cleared tickets and their risk percents, or a loud refusal.
 
     Routing is unconditional, so "no fleet policy" cannot quietly degrade to
     copy-all -- that is the arm the whole architecture exists to avoid -- and it
@@ -341,9 +346,27 @@ def _routed_or_503(conn, node_id: str) -> set:
     and retry, and the fleet trades nothing until a policy is imported.
     """
     try:
-        return router.routed_tickets(conn, node_id)
+        return router.routed_instructions(conn, node_id)
     except router.NoPolicy as error:
         raise HTTPException(status_code=503, detail=str(error))
+
+
+def _for_node(rows: list[dict], allowed: dict[int, float]) -> list[dict]:
+    """Keep what this node was routed, and stamp each row with its own risk.
+
+    `risk_pct` belongs to the ACCOUNT, so the same master trade goes out to two
+    slaves carrying two different numbers -- which is the whole point of it
+    being per account. The row is a copy of the master's trade with one field
+    added; the master's `lot_size` still travels, because a trade with no stop
+    cannot be sized from risk and the slave falls back to scaling it.
+    """
+    out = []
+    for row in rows:
+        ticket = int(row["master_ticket"])
+        if ticket not in allowed:
+            continue
+        out.append({**row, "risk_pct": allowed[ticket]})
+    return out
 
 
 @app.get("/trades/active", response_model=List[TradeResponse])
@@ -362,8 +385,7 @@ def get_active_trades(principal: Principal = require("slave")):
         cursor.execute("SELECT * FROM active_trades WHERE status = 'Open'")
         rows = [dict(row) for row in cursor.fetchall()]
 
-        allowed = _routed_or_503(conn, principal.node_id)
-        rows = [r for r in rows if int(r["master_ticket"]) in allowed]
+        rows = _for_node(rows, _routed_or_503(conn, principal.node_id))
         router.mark_delivered(conn, principal.node_id,
                               [r["master_ticket"] for r in rows])
         return rows
@@ -440,8 +462,7 @@ def get_pending_orders(principal: Principal = require("slave")):
         cursor.execute("SELECT * FROM pending_orders WHERE status = 'Pending'")
         rows = [dict(row) for row in cursor.fetchall()]
 
-        allowed = _routed_or_503(conn, principal.node_id)
-        rows = [r for r in rows if int(r["master_ticket"]) in allowed]
+        rows = _for_node(rows, _routed_or_503(conn, principal.node_id))
         router.mark_delivered(conn, principal.node_id,
                               [r["master_ticket"] for r in rows])
         return rows
@@ -1088,7 +1109,7 @@ def telegram_signal(signal: TelegramSignal, principal: Principal = require("mast
             symbol=signal.symbol, order_type=signal.order_type,
             price=signal.open_price, sl=signal.sl, tp=signal.tp)
         # A Telegram signal is a signal. Without this it got no `seq` and no
-        # routing decision, so `routed_tickets` matched nothing and the trade
+        # routing decision, so `routed_instructions` matched nothing and the trade
         # copied to NOBODY -- silently. Phase 3 wired only the Master EA path
         # and this one was missed.
         routed = _record_signal(

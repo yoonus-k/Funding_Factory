@@ -418,6 +418,7 @@
             <table class="data-table">
                 <thead><tr>
                     <th>id</th><th>label</th><th>firm</th><th>phase</th><th>seat</th>
+                    <th class="num">risk</th>
                     <th class="num">balance</th><th class="num">to target</th>
                     <th class="num">to fail</th><th class="num">to daily</th>
                     <th>terminal</th><th>status</th><th>actions</th>
@@ -471,6 +472,10 @@
             </select></label>
             <label>Starting balance<input name="starting_balance" type="number" step="any"
                    placeholder="from the firm"></label>
+            <label>Risk per trade %<input name="risk_pct" type="number" step="any"
+                   value="1" min="0.01" max="20">
+                <span class="hint">what ONE trade here may lose — the slave sizes from it</span>
+            </label>
             <label class="check"><input type="checkbox" name="charge_fee" checked>
                 Book the evaluation fee now
                 <span class="hint">it left your card today; the bankroll is the ROI denominator</span>
@@ -1041,6 +1046,10 @@
                     <td>${a.firm_id}</td>
                     <td>${a.phase}</td>
                     <td>${seat}</td>
+                    <td class="num" title="What one trade here may lose. The slave sizes from it.">${
+                        a.risk_pct === null || a.risk_pct === undefined
+                            ? '<span class="unset">—</span>'
+                            : Number(a.risk_pct).toFixed(2) + '%'}</td>
                     <td class="num">${money(a.balance)}</td>
                     <td class="num">${signed(room.target)}</td>
                     <td class="num">${signed(room.fail)}</td>
@@ -1050,6 +1059,8 @@
                     <td>
                         <button class="btn small" data-act="seat" data-id="${a.account_id}">seat</button>
                         <button class="btn small" data-act="promote" data-id="${a.account_id}">promote</button>
+                        <button class="btn small" data-act="risk" data-id="${a.account_id}"
+                                title="Percent of balance one trade may lose. Takes effect on the next signal.">risk</button>
                         <button class="btn small" data-act="login" data-id="${a.account_id}"
                                 title="A pass issues a NEW broker account. Record its login here.">login</button>
                         <button class="btn small danger" data-act="close" data-id="${a.account_id}">close</button>
@@ -1094,6 +1105,18 @@
                                   + (login ? `, login ${login}`
                                            : ' — set its new login with the “login” button'),
                                   'good');
+            } else if (button.dataset.act === 'risk') {
+                const account = accountsCache.find(a => String(a.account_id) === String(id));
+                const current = account && account.risk_pct != null ? account.risk_pct : 1;
+                const entered = prompt('Percent of balance ONE trade may lose on this '
+                                       + 'account. Applies to the next signal — open '
+                                       + 'positions keep the size they opened at.',
+                                       String(current));
+                if (!entered) return;
+                const result = await post(`/control/accounts/${id}/risk`,
+                                          { risk_pct: Number(entered) });
+                if (result) toast(`account ${id}: risk ${result.previous.toFixed(2)}% → `
+                                  + `${result.risk_pct.toFixed(2)}% per trade`, 'good');
             } else if (button.dataset.act === 'login') {
                 const account = accountsCache.find(a => String(a.account_id) === String(id));
                 const login = prompt('New broker login', account ? account.broker_login : '');
@@ -1120,9 +1143,11 @@
             const body = Object.fromEntries(form.entries());
             body.charge_fee = form.get('charge_fee') === 'on';
             body.starting_balance = body.starting_balance ? Number(body.starting_balance) : null;
+            body.risk_pct = body.risk_pct ? Number(body.risk_pct) : null;
             const result = await post('/control/accounts', body);
             if (result) {
                 toast(`account ${result.account_id} added`
+                      + `, risk ${result.risk_pct.toFixed(2)}% per trade`
                       + (result.fee_booked ? `, fee ${money(result.fee_booked, 2)} booked` : ''), 'good');
                 event.target.reset();
                 refreshFleet(true);

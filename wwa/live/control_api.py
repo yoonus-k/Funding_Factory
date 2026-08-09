@@ -102,7 +102,17 @@ def account_add(body: dict, principal: Principal = require("admin")):
             external_ref=body.get("external_ref"),
             purchased_at=body.get("purchased_at"), note=body.get("note"),
             reference=body.get("reference"),
+            risk_pct=body.get("risk_pct") or control.DEFAULT_RISK_PCT,
             charge_fee=bool(body.get("charge_fee")), actor=_actor(principal)), conn)
+
+
+@router.post("/control/accounts/{account_id}/risk")
+def account_risk(account_id: int, body: dict, principal: Principal = require("admin")):
+    """Set what one trade on this account may lose, in percent of its balance."""
+    with get_db() as conn:
+        return _apply(control.account_risk(conn, account_id,
+                                           body.get("risk_pct"),
+                                           _actor(principal)), conn)
 
 
 @router.post("/control/accounts/{account_id}/close")

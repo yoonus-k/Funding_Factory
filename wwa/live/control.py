@@ -66,6 +66,28 @@ POLICY_COLUMNS = [
 CASH_KINDS = ("eval_fee", "payout", "refund", "chargeback", "adjustment")
 CLOSE_REASONS = ("blown", "passed", "paid_out", "retired")
 
+# What one trade on an account may lose, in percent of its balance. 1% is the
+# default a new account is created with and the value every account carried
+# through the migration that added the column.
+DEFAULT_RISK_PCT = 1.0
+# Not a rule, a typo guard: this is the number that sizes real orders, and the
+# difference between 2 and 20 is one keystroke. `fleet_policy.max_risk_pct` is
+# the operator's actual ceiling and is applied at routing time.
+MAX_SANE_RISK_PCT = 20.0
+
+
+def _valid_risk(risk_pct) -> tuple[bool, str]:
+    try:
+        value = float(risk_pct)
+    except (TypeError, ValueError):
+        return False, f"risk must be a number, not {risk_pct!r}"
+    if value <= 0:
+        return False, "risk must be above 0 -- an account that risks nothing trades nothing"
+    if value > MAX_SANE_RISK_PCT:
+        return False, (f"{value}% per trade is past the {MAX_SANE_RISK_PCT}% guard. "
+                       "If that is genuinely what you want, set it in the database.")
+    return True, ""
+
 
 def _fail(message: str, **extra) -> dict:
     return {"ok": False, "error": message, **extra}
@@ -165,18 +187,26 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
                 starting_balance: float | None = None, currency: str = "USD",
                 external_ref: str | None = None, purchased_at: str | None = None,
                 note: str | None = None, reference: str | None = None,
-                charge_fee: bool = False, actor: str = "operator") -> dict:
+                charge_fee: bool = False, risk_pct: float = DEFAULT_RISK_PCT,
+                actor: str = "operator") -> dict:
     """Record an evaluation you have bought.
 
     `charge_fee` books the fee at PURCHASE, because that is when the money left.
     A fee entered a week later is a bankroll that was wrong for a week, and the
     bankroll is the denominator of every ROI figure this system reports.
+
+    `risk_pct` is what one trade on it may lose. It defaults to 1% rather than
+    to anything derived, because the number that sizes real orders should be one
+    you chose and can read back, not one that fell out of a policy import.
     """
     firm = conn.execute("SELECT * FROM firm WHERE firm_id=?", (firm_id,)).fetchone()
     if firm is None:
         return _fail(f"no firm {firm_id!r}")
     if phase not in ("eval1", "eval2", "funded"):
         return _fail(f"phase must be eval1, eval2 or funded, not {phase!r}")
+    valid, error = _valid_risk(risk_pct)
+    if not valid:
+        return _fail(error)
 
     start = starting_balance
     if start is None:
@@ -188,10 +218,11 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
             INSERT INTO prop_account
                 (firm_id, label, external_ref, broker_login, broker_server, currency,
                  phase, status, starting_balance, balance, peak_balance, trough_balance,
-                 purchased_at, note, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 risk_pct, purchased_at, note, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (firm_id, label, external_ref, login, server, currency, phase, phase,
-              start, start, start, start, purchased_at or stamp, note, stamp, stamp))
+              start, start, start, start, float(risk_pct),
+              purchased_at or stamp, note, stamp, stamp))
     except sqlite3.Error as error:
         return _fail(f"could not add: {error}")
     account_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
@@ -205,8 +236,10 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
             VALUES (?,?,'eval_fee',?,?,?,?,?)
         """, (account_id, firm_id, fee, currency, purchased_at or stamp, reference, actor))
     safety.audit(conn, actor, "account_add", "account", str(account_id),
-                 after={"firm": firm_id, "login": login, "phase": phase})
-    return _ok(account_id=account_id, starting_balance=start, fee_booked=fee)
+                 after={"firm": firm_id, "login": login, "phase": phase,
+                        "risk_pct": float(risk_pct)})
+    return _ok(account_id=account_id, starting_balance=start, fee_booked=fee,
+               risk_pct=float(risk_pct))
 
 
 def account_list(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
@@ -244,6 +277,37 @@ def account_credentials(conn: sqlite3.Connection, account_id: int,
     safety.audit(conn, actor, "account_credentials", "account", str(account_id),
                  before=before, after=after)
     return _ok(account_id=account_id, **after)
+
+
+def account_risk(conn: sqlite3.Connection, account_id: int, risk_pct: float,
+                 actor: str = "operator") -> dict:
+    """Set what one trade on this account may lose, in percent of its balance.
+
+    Takes effect on the NEXT signal, not on open positions: a routing decision
+    records the risk it was made under, and re-sizing a position that is already
+    in the market is a second trade wearing the first one's ticket.
+
+    The old value goes to the audit log. Changing what an account risks is the
+    single most consequential edit in this system -- it is the one number that
+    turns the master's trade into money at stake -- so it must be answerable
+    after the fact.
+    """
+    row = conn.execute("SELECT risk_pct, label, broker_login FROM prop_account "
+                       "WHERE account_id=?", (account_id,)).fetchone()
+    if row is None:
+        return _fail(f"no account {account_id}")
+    valid, error = _valid_risk(risk_pct)
+    if not valid:
+        return _fail(error)
+
+    before = float(row["risk_pct"] or 0.0)
+    after = float(risk_pct)
+    conn.execute("UPDATE prop_account SET risk_pct=?, updated_at=? WHERE account_id=?",
+                 (after, now(), account_id))
+    safety.audit(conn, actor, "account_risk", "account", str(account_id),
+                 before={"risk_pct": before}, after={"risk_pct": after})
+    return _ok(account_id=account_id, risk_pct=after, previous=before,
+               label=row["label"] or row["broker_login"])
 
 
 def account_close(conn: sqlite3.Connection, account_id: int, reason: str,
@@ -738,8 +802,10 @@ def payout_list(conn: sqlite3.Connection) -> list[dict]:
 
 __all__ = [
     "FIRM_SETTABLE", "POLICY_COLUMNS", "CASH_KINDS", "CLOSE_REASONS",
+    "DEFAULT_RISK_PCT", "MAX_SANE_RISK_PCT",
     "firm_import", "firm_set", "firm_list",
     "account_add", "account_list", "account_close",
+    "account_credentials", "account_risk",
     "node_list", "node_bind",
     "cash_add", "bankroll",
     "policy_import", "policy_show", "seat", "unseat", "promote",
