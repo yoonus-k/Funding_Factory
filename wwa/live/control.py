@@ -1,0 +1,749 @@
+"""Every fleet operation, once, as functions that return data.
+
+**This file exists so the control centre and the CLI cannot drift.** Before it,
+`fleetctl.py` held the only implementation of "add an account", "record a
+promotion", "receive a payout" -- SQL interleaved with `print()`. Putting a
+button on those meant either calling a function that writes to stdout and
+returns an exit code, or writing the INSERT a second time in a request handler.
+The second option is how this repository got a CLI with its own copy of the
+model, and that copy drifted and manufactured the diversification the simulator
+exists to measure. So: the operation lives here and returns a dict; `fleetctl`
+formats that dict for a terminal; `api` returns it as JSON.
+
+Three rules the functions here follow:
+
+- **They take an open connection and do not commit.** The caller owns the
+  transaction, so an API handler can do two things atomically -- `promote` is a
+  stand-down, a seating and a `phase_transition` row, and a half-applied
+  promotion leaves an account with no seat.
+- **They return what happened, never what to say about it.** No `print`, no
+  `sys.exit`, no argparse objects. A refusal is a `{"ok": False, "error": ...}`,
+  not an exit code, because HTTP needs a status and a terminal needs a message
+  and neither is the other.
+- **They take an `actor`.** Every write is attributable -- `fleetctl` passes the
+  shell user, `api` passes the API key's node id. `audit_log` is worth nothing
+  if half its rows say "operator".
+
+What is NOT here: reconciliation, routing verdicts, alert raising, seat
+arithmetic. Those already had a home in `safety.py` and `router.py` before this
+file existed, and moving them would be the same mistake in the other direction.
+This is the operator's surface, not the machine's.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from . import fleet, router, safety
+from .db import now
+
+# The live-only firm rules, and the type each is coerced to on the way in. A
+# form posts strings; argparse gives typed values; the database wants one shape.
+FIRM_SETTABLE: dict[str, type] = {
+    "daily_loss_pct": float, "drawdown_is_trailing": int, "min_trading_days": int,
+    "consistency_max_day_pct": float, "news_blackout_minutes": int,
+    "weekend_holding_allowed": int, "payout_cycle_days": int,
+    "eval_fee_refundable": int, "copy_trading_allowed": int,
+    "max_funded_accounts": int, "terms_url": str, "terms_reviewed_at": str,
+    "notes": str, "label": str,
+    # The shared ones too, so a box with no YAML on it is not stuck.
+    "eval_fee": float, "eval_start_balance": float, "eval_p1_target_pct": float,
+    "eval_p2_target_pct": float, "eval_fail_pct": float,
+    "funded_start_balance": float, "funded_lock_pct": float,
+    "funded_fail_pct": float, "funded_profit_split_pct": float,
+}
+
+POLICY_COLUMNS = [
+    "eval1_seats", "eval1_stagger_trades", "eval1_rotation_on_trades",
+    "eval1_rotation_off_trades", "eval2_seats", "eval2_stagger_trades",
+    "eval2_rotation_on_trades", "eval2_rotation_off_trades", "funded_seats",
+    "funded_stagger_trades", "funded_rotation_on_trades", "funded_rotation_off_trades",
+    "eval_p1_risk_pct", "eval_p2_risk_pct", "funded_risk_pct",
+    "loss_risk_multiplier", "max_risk_pct",
+]
+
+CASH_KINDS = ("eval_fee", "payout", "refund", "chargeback", "adjustment")
+CLOSE_REASONS = ("blown", "passed", "paid_out", "retired")
+
+
+def _fail(message: str, **extra) -> dict:
+    return {"ok": False, "error": message, **extra}
+
+
+def _ok(**fields) -> dict:
+    return {"ok": True, **fields}
+
+
+# ---------------------------------------------------------------------------
+# firms
+# ---------------------------------------------------------------------------
+
+def firm_import(conn: sqlite3.Connection, directory: str | Path) -> dict:
+    """Import the simulator's own firm YAML, so live rules and modelled rules
+    cannot disagree about the numbers they share.
+
+    A re-import deliberately leaves the live-only columns alone: `daily_loss_pct`
+    and friends are not in the YAML (`presets._build` raises on a key
+    `FirmRules` has no field for), so overwriting them with NULL on every import
+    would silently disarm the rules that actually fail evaluations.
+    """
+    try:
+        import yaml
+    except ImportError:
+        return _fail("pyyaml is not installed here -- use firm_set to enter the "
+                     "numbers by hand")
+
+    path = Path(directory)
+    if not path.exists():
+        return _fail(f"no such directory: {path}")
+    files = sorted(path.glob("*.yaml"))
+    if not files:
+        return _fail(f"no *.yaml in {path}")
+
+    imported, skipped = [], []
+    for file in files:
+        data = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
+        missing = [f for f in fleet.YAML_FIRM_FIELDS
+                   if f not in data and f != "funded_profit_split_pct"]
+        if missing:
+            skipped.append({"file": file.name, "missing": missing})
+            continue
+        values = {f: data.get(f, 100.0 if f == "funded_profit_split_pct" else None)
+                  for f in fleet.YAML_FIRM_FIELDS}
+        firm_id = data.get("name") or file.stem
+        columns = ", ".join(fleet.YAML_FIRM_FIELDS)
+        updates = ", ".join(f"{f}=excluded.{f}" for f in fleet.YAML_FIRM_FIELDS)
+        conn.execute(f"""
+            INSERT INTO firm (firm_id, label, {columns}, imported_from, updated_at)
+            VALUES (?,?,{','.join('?' * len(fleet.YAML_FIRM_FIELDS))},?,?)
+            ON CONFLICT(firm_id) DO UPDATE SET
+                label=excluded.label, {updates},
+                imported_from=excluded.imported_from, updated_at=excluded.updated_at
+        """, [firm_id, data.get("label") or firm_id,
+              *[values[f] for f in fleet.YAML_FIRM_FIELDS], str(file), now()])
+        imported.append({"firm_id": firm_id, "file": file.name})
+    return _ok(imported=imported, skipped=skipped)
+
+
+def firm_set(conn: sqlite3.Connection, firm_id: str, changes: dict) -> dict:
+    """Set the rules that are not in any YAML because the engine cannot read them."""
+    clean = {}
+    for key, value in changes.items():
+        if key not in FIRM_SETTABLE or value is None or value == "":
+            continue
+        try:
+            clean[key] = FIRM_SETTABLE[key](value)
+        except (TypeError, ValueError):
+            return _fail(f"{key}: {value!r} is not a {FIRM_SETTABLE[key].__name__}")
+    if not clean:
+        return _fail("nothing to set")
+    if conn.execute("SELECT 1 FROM firm WHERE firm_id=?", (firm_id,)).fetchone() is None:
+        return _fail(f"no firm {firm_id!r}")
+    assignments = ", ".join(f"{k}=?" for k in clean)
+    conn.execute(f"UPDATE firm SET {assignments}, updated_at=? WHERE firm_id=?",
+                 [*clean.values(), now(), firm_id])
+    return _ok(firm_id=firm_id, changed=clean)
+
+
+def firm_list(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute("SELECT * FROM firm ORDER BY firm_id").fetchall()
+    out = []
+    for row in rows:
+        record = dict(row)
+        record["unset"] = [f for f in fleet.LIVE_ONLY_FIRM_FIELDS if record.get(f) is None]
+        out.append(record)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# accounts
+# ---------------------------------------------------------------------------
+
+def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: str,
+                label: str | None = None, phase: str = "eval1",
+                starting_balance: float | None = None, currency: str = "USD",
+                external_ref: str | None = None, purchased_at: str | None = None,
+                note: str | None = None, reference: str | None = None,
+                charge_fee: bool = False, actor: str = "operator") -> dict:
+    """Record an evaluation you have bought.
+
+    `charge_fee` books the fee at PURCHASE, because that is when the money left.
+    A fee entered a week later is a bankroll that was wrong for a week, and the
+    bankroll is the denominator of every ROI figure this system reports.
+    """
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?", (firm_id,)).fetchone()
+    if firm is None:
+        return _fail(f"no firm {firm_id!r}")
+    if phase not in ("eval1", "eval2", "funded"):
+        return _fail(f"phase must be eval1, eval2 or funded, not {phase!r}")
+
+    start = starting_balance
+    if start is None:
+        start = (firm["funded_start_balance"] if phase == "funded"
+                 else firm["eval_start_balance"])
+    stamp = now()
+    try:
+        conn.execute("""
+            INSERT INTO prop_account
+                (firm_id, label, external_ref, broker_login, broker_server, currency,
+                 phase, status, starting_balance, balance, peak_balance, trough_balance,
+                 purchased_at, note, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """, (firm_id, label, external_ref, login, server, currency, phase, phase,
+              start, start, start, start, purchased_at or stamp, note, stamp, stamp))
+    except sqlite3.Error as error:
+        return _fail(f"could not add: {error}")
+    account_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    fee = None
+    if charge_fee:
+        fee = -abs(firm["eval_fee"])
+        conn.execute("""
+            INSERT INTO cash_flow (account_id, firm_id, kind, amount, currency,
+                                   at_ts, reference, entered_by)
+            VALUES (?,?,'eval_fee',?,?,?,?,?)
+        """, (account_id, firm_id, fee, currency, purchased_at or stamp, reference, actor))
+    safety.audit(conn, actor, "account_add", "account", str(account_id),
+                 after={"firm": firm_id, "login": login, "phase": phase})
+    return _ok(account_id=account_id, starting_balance=start, fee_booked=fee)
+
+
+def account_list(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
+    return fleet.fleet_view(conn, include_closed=include_closed)
+
+
+def account_credentials(conn: sqlite3.Connection, account_id: int,
+                        login: str | None = None, server: str | None = None,
+                        actor: str = "operator") -> dict:
+    """Point an account at a different set of broker books.
+
+    **A pass does not give you the same account at a higher level -- the firm
+    issues a NEW one, with a new login.** The `account_id` is ours and never
+    changes, which is the whole reason it exists: it is what carries a seat, a
+    tenancy history and a balance curve across three sets of broker books. Only
+    the login moves, and it has to be recorded or the terminal on that seat is
+    reporting an account we are no longer trading.
+
+    Also the repair path for a login typed wrong at purchase. The old value goes
+    into the audit log, so "which account was that really?" stays answerable.
+    """
+    row = conn.execute("SELECT broker_login, broker_server FROM prop_account "
+                       "WHERE account_id=?", (account_id,)).fetchone()
+    if row is None:
+        return _fail(f"no account {account_id}")
+    if not login and not server:
+        return _fail("give a login, a server, or both")
+
+    before = {"login": row["broker_login"], "server": row["broker_server"]}
+    after = {"login": login or row["broker_login"],
+             "server": server or row["broker_server"]}
+    conn.execute("UPDATE prop_account SET broker_login=?, broker_server=?, updated_at=? "
+                 "WHERE account_id=?",
+                 (after["login"], after["server"], now(), account_id))
+    safety.audit(conn, actor, "account_credentials", "account", str(account_id),
+                 before=before, after=after)
+    return _ok(account_id=account_id, **after)
+
+
+def account_close(conn: sqlite3.Connection, account_id: int, reason: str,
+                  actor: str = "operator", at_seq: int | None = None) -> dict:
+    """Close an account and free its seat.
+
+    `at_seq` is the signal it died on, inclusive -- the ✕ on the calendar is
+    drawn at the tenancy's `to_seq`, so the same off-by-one that moved a
+    promotion also moved a blow-up onto the trade after the one that killed it.
+    Defaults to the last signal that has happened.
+    """
+    if reason not in CLOSE_REASONS:
+        return _fail(f"reason must be one of {', '.join(CLOSE_REASONS)}")
+    stamp = now()
+    changed = conn.execute(
+        "UPDATE prop_account SET closed_at=?, close_reason=?, status=?, updated_at=? "
+        "WHERE account_id=? AND closed_at IS NULL",
+        (stamp, reason, "failed" if reason == "blown" else "completed",
+         stamp, account_id)).rowcount
+    if not changed:
+        return _fail("no open account with that id")
+    # A closed account must not keep a seat: the seat is the scarce thing, and
+    # the account behind it in the buffer is waiting for exactly this.
+    router.stand_account(conn, account_id, reason,
+                         (router.current_seq(conn) - 1) if at_seq is None else int(at_seq))
+    safety.audit(conn, actor, "account_close", "account", str(account_id),
+                 after={"reason": reason})
+    return _ok(account_id=account_id, reason=reason)
+
+
+# ---------------------------------------------------------------------------
+# nodes
+# ---------------------------------------------------------------------------
+
+def node_list(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute("""
+        SELECT n.*, a.label, a.firm_id FROM node n
+        LEFT JOIN prop_account a USING (account_id) ORDER BY n.role, n.node_id
+    """).fetchall()
+    return [dict(r, status=fleet.node_status(r["last_ping"])) for r in rows]
+
+
+def node_bind(conn: sqlite3.Connection, node_id: str, account_id: int,
+              force: bool = False, actor: str = "operator") -> dict:
+    """Attach a terminal to an account, and backfill what it already reported.
+
+    Refuses a second terminal on one account unless forced, because two
+    terminals on one account double every trade -- which shows up as a
+    reconciliation breach hours later rather than as an error here.
+    """
+    if conn.execute("SELECT 1 FROM prop_account WHERE account_id=?",
+                    (account_id,)).fetchone() is None:
+        return _fail(f"no account {account_id}")
+    if conn.execute("SELECT 1 FROM node WHERE node_id=?", (node_id,)).fetchone() is None:
+        return _fail(f"no node {node_id!r} -- a terminal registers itself on its "
+                     "first sync, so start the EA and look again")
+    taken = conn.execute("SELECT node_id FROM node WHERE account_id=? AND node_id<>?",
+                         (account_id, node_id)).fetchone()
+    if taken and not force:
+        return _fail(f"account {account_id} is already bound to {taken['node_id']!r}. "
+                     "Two terminals on one account double every trade.",
+                     needs_force=True, bound_to=taken["node_id"])
+    result = fleet.bind_node(conn, node_id, account_id)
+    safety.audit(conn, actor, "node_bind", "account", str(account_id),
+                 after={"node": node_id})
+    return _ok(node_id=node_id, account_id=account_id, **result)
+
+
+# ---------------------------------------------------------------------------
+# cash
+# ---------------------------------------------------------------------------
+
+def cash_add(conn: sqlite3.Connection, *, kind: str, amount: float,
+             account_id: int | None = None, firm_id: str | None = None,
+             currency: str = "USD", at_ts: str | None = None,
+             reference: str | None = None, note: str | None = None,
+             actor: str = "operator") -> dict:
+    """Book real money. Signs are enforced here, not trusted from the caller:
+    fees leave, payouts arrive, and a bankroll with those the wrong way round is
+    worse than one with no entries at all."""
+    if kind not in CASH_KINDS:
+        return _fail(f"kind must be one of {', '.join(CASH_KINDS)}")
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        return _fail(f"amount {amount!r} is not a number")
+    if kind == "adjustment":
+        signed = amount                       # the one kind that may go either way
+    elif kind in ("eval_fee", "chargeback"):
+        signed = -abs(amount)
+    else:
+        signed = abs(amount)
+
+    if firm_id is None and account_id:
+        row = conn.execute("SELECT firm_id FROM prop_account WHERE account_id=?",
+                           (account_id,)).fetchone()
+        firm_id = row["firm_id"] if row else None
+    conn.execute("""
+        INSERT INTO cash_flow (account_id, firm_id, kind, amount, currency,
+                               at_ts, reference, entered_by, note)
+        VALUES (?,?,?,?,?,?,?,?,?)
+    """, (account_id, firm_id, kind, signed, currency, at_ts or now(),
+          reference, actor, note))
+    return _ok(kind=kind, amount=signed, account_id=account_id)
+
+
+def bankroll(conn: sqlite3.Connection) -> dict:
+    return fleet.bankroll(conn)
+
+
+# ---------------------------------------------------------------------------
+# policy and seats
+# ---------------------------------------------------------------------------
+
+def policy_import(conn: sqlite3.Connection, file: str | Path,
+                  actor: str = "operator") -> dict:
+    """Make the simulator's `defaults.yaml` the live fleet policy.
+
+    The nested `phases:` block flattens to `<phase>_<name>` here exactly as
+    `presets.load_defaults` flattens it for `SimulationConfig`, so the fleet runs
+    the seat counts, ladder rungs and duty cycles the model was measured at --
+    rather than a set of numbers someone typed twice.
+    """
+    try:
+        import yaml
+    except ImportError:
+        return _fail("pyyaml is not installed here")
+    path = Path(file)
+    if not path.exists():
+        return _fail(f"no such file: {path}")
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    flat = dict(data)
+    for phase, block in (data.get("phases") or {}).items():
+        for key, value in (block or {}).items():
+            flat[f"{phase}_{key}"] = value
+
+    missing = [c for c in POLICY_COLUMNS if c not in flat]
+    if missing:
+        return _fail(f"{path.name} is missing {', '.join(missing)}")
+
+    # Supersede rather than overwrite. Every routing decision stamps its
+    # policy_id, so "why did A3 rest on trade 412" stays answerable after the
+    # policy has moved on.
+    stamp = now()
+    conn.execute("UPDATE fleet_policy SET effective_to=? WHERE effective_to IS NULL",
+                 (stamp,))
+    columns = ", ".join(POLICY_COLUMNS)
+    conn.execute(f"""
+        INSERT INTO fleet_policy (effective_from, {columns}, created_by, imported_from)
+        VALUES (?,{','.join('?' * len(POLICY_COLUMNS))},?,?)
+    """, [stamp, *[flat[c] for c in POLICY_COLUMNS], actor, str(path)])
+    policy_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    safety.audit(conn, actor, "policy_import", "policy", str(policy_id),
+                 after={"file": str(path)})
+    return _ok(policy_id=policy_id, settings={c: flat[c] for c in POLICY_COLUMNS})
+
+
+def policy_set(conn: sqlite3.Connection, settings: dict, actor: str = "operator") -> dict:
+    """Write a new fleet policy from explicit numbers, superseding the current one.
+
+    The seat count, ladder rung and duty cycle are the three settings that decide
+    what the fleet actually does, and until this existed the only way to change
+    them was to edit `defaults.yaml` and re-import -- which is fine on a laptop
+    and useless from a browser.
+
+    It supersedes rather than edits, exactly as `policy_import` does: every
+    routing decision stamps its `policy_id`, so "why did A3 rest on signal 412"
+    stays answerable after the policy has moved on. Anything not supplied is
+    carried forward from the policy in force.
+    """
+    try:
+        current = dict(router.current_policy(conn))
+    except router.NoPolicy:
+        current = {}
+
+    values = {}
+    for column in POLICY_COLUMNS:
+        raw = settings.get(column, current.get(column))
+        if raw is None:
+            return _fail(f"{column} has no value, and no current policy to inherit from")
+        try:
+            values[column] = int(raw) if column.endswith(
+                ("_seats", "_trades")) else float(raw)
+        except (TypeError, ValueError):
+            return _fail(f"{column}: {raw!r} is not a number")
+        if values[column] < 0:
+            return _fail(f"{column} cannot be negative")
+
+    for phase in ("eval1", "eval2", "funded"):
+        if values[f"{phase}_seats"] < 1:
+            return _fail(f"{phase} needs at least one seat")
+        # A duty cycle with no ON block never trades; one with no OFF block
+        # never rests, which is the copy-all arm wearing the fleet's clothes.
+        if values[f"{phase}_rotation_on_trades"] < 1:
+            return _fail(f"{phase} rotation_on_trades must be at least 1 -- "
+                         "a level that never trades is not a level")
+
+    stamp = now()
+    conn.execute("UPDATE fleet_policy SET effective_to=? WHERE effective_to IS NULL",
+                 (stamp,))
+    columns = ", ".join(POLICY_COLUMNS)
+    conn.execute(f"""
+        INSERT INTO fleet_policy (effective_from, {columns}, created_by, imported_from)
+        VALUES (?,{','.join('?' * len(POLICY_COLUMNS))},?,?)
+    """, [stamp, *[values[c] for c in POLICY_COLUMNS], actor, "control centre"])
+    policy_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    changed = {k: v for k, v in values.items() if current.get(k) != v}
+    safety.audit(conn, actor, "policy_set", "policy", str(policy_id),
+                 before={k: current.get(k) for k in changed}, after=changed)
+    return _ok(policy_id=policy_id, changed=changed, settings=values)
+
+
+def reseat_all(conn: sqlite3.Connection, actor: str = "operator") -> list[dict]:
+    """Re-apply the current policy's rungs to everyone already seated.
+
+    Changing the ladder rung means nothing on its own: a seat's `start_seq` was
+    written when the account was seated, under the old rung, and nothing
+    re-reads it. Occupancy is rebuilt rather than edited because
+    `start_step_for` reads the seats already claimed -- re-seating on top of
+    stale rows would push every entrant a rung further out than intended.
+
+    Accounts keep their phase; only where they sit and when they start moves.
+    """
+    sitting = conn.execute("""
+        SELECT o.account_id, a.phase FROM occupancy o
+        JOIN prop_account a USING (account_id)
+        WHERE o.to_seq IS NULL AND a.closed_at IS NULL
+        ORDER BY o.account_id
+    """).fetchall()
+    conn.execute("DELETE FROM occupancy WHERE to_seq IS NULL")
+
+    out = []
+    for row in sitting:
+        result = router.seat_account(conn, row["account_id"], row["phase"])
+        if result.get("seated"):
+            out.append({"account_id": row["account_id"], "phase": row["phase"],
+                        "seat": result["seat_index"], "start_seq": result["start_seq"]})
+    safety.audit(conn, actor, "reseat_all", "fleet", None,
+                 after={"reseated": len(out)})
+    return out
+
+
+def policy_show(conn: sqlite3.Connection) -> dict:
+    """The seating chart the fleet will actually run, per level, plus who sits where."""
+    try:
+        policy = router.current_policy(conn)
+    except router.NoPolicy as error:
+        return _fail(str(error))
+
+    from .seating_bridge import Phase, rotation_offset
+    levels = []
+    for phase in Phase.ORDER:
+        seats = policy[f"{phase}_seats"]
+        on = policy[f"{phase}_rotation_on_trades"]
+        off = policy[f"{phase}_rotation_off_trades"]
+        levels.append({
+            "phase": phase,
+            "seats": seats,
+            "stagger_trades": policy[f"{phase}_stagger_trades"],
+            "rotation_on_trades": on,
+            "rotation_off_trades": off,
+            "offsets": [rotation_offset(k, on, off) for k in range(seats)],
+        })
+
+    seated = conn.execute("""
+        SELECT o.phase, o.seat_index, o.account_id, o.start_seq, o.from_seq, a.label
+          FROM occupancy o LEFT JOIN prop_account a USING (account_id)
+         WHERE o.to_seq IS NULL ORDER BY o.phase, o.seat_index
+    """).fetchall()
+    return _ok(policy_id=policy["policy_id"],
+               imported_from=policy["imported_from"],
+               levels=levels,
+               risk={"eval1": policy["eval_p1_risk_pct"],
+                     "eval2": policy["eval_p2_risk_pct"],
+                     "funded": policy["funded_risk_pct"],
+                     "cap": policy["max_risk_pct"],
+                     "fail_proximity_pct": policy["fail_proximity_pct"],
+                     "daily_proximity_pct": policy["daily_proximity_pct"]},
+               seated=[dict(r) for r in seated])
+
+
+def seat(conn: sqlite3.Connection, account_id: int, phase: str,
+         actor: str = "operator") -> dict:
+    try:
+        result = router.seat_account(conn, account_id, phase)
+    except router.NoPolicy as error:
+        return _fail(str(error))
+    if not result["seated"]:
+        return _fail(result["error"])
+    safety.audit(conn, actor, "seat", "account", str(account_id),
+                 after={"phase": phase, "seat": result["seat_index"]})
+    return _ok(**result)
+
+
+def unseat(conn: sqlite3.Connection, account_id: int, reason: str,
+           actor: str = "operator") -> dict:
+    if not router.stand_account(conn, account_id, reason):
+        return _fail("that account holds no seat")
+    safety.audit(conn, actor, "unseat", "account", str(account_id),
+                 after={"reason": reason})
+    return _ok(account_id=account_id, reason=reason)
+
+
+def promote(conn: sqlite3.Connection, account_id: int, to_phase: str,
+            reason: str = "passed", evidence: str | None = None,
+            actor: str = "operator", at_seq: int | None = None,
+            login: str | None = None, server: str | None = None) -> dict:
+    """Move an account up a level, effective on the trade that earned it.
+
+    `login`/`server` are the NEW broker credentials, because a pass is not the
+    same account at a higher level -- the firm issues a fresh one. Ours keeps its
+    `account_id`, its seat and its history; only the books underneath it change.
+    Optional, since the email announcing the pass and the one carrying the
+    credentials do not always arrive together; `account_credentials` sets them
+    later.
+
+    A pass is a FIRM decision, not a computed one -- it arrives by email, and
+    this is where you record that it did. The account is stood down and re-seated,
+    so it re-enters on the ladder rather than starting on the same trade as
+    anything promoted alongside it.
+
+    **`at_seq` is the signal the account passed ON, and it is inclusive.** The
+    account held its old seat through that trade and traded on it, so the old
+    tenancy ends there and the new one is taken from `at_seq + 1` -- it cannot
+    trade the level it just left and the level it just entered on one signal.
+    Pass it explicitly whenever the pass was caused by a trade you are in the
+    middle of processing; `router.current_seq()` is the NEXT signal's number, so
+    reading it there stamps the promotion one trade into the future. It did, and
+    it put a "Passed to the next level" marker on the trade AFTER the winner
+    while the account took one more trade at the level it had already cleared.
+
+    The default is the last signal that has actually happened, which is right for
+    the ordinary case: an email arrives between trades.
+    """
+    row = conn.execute("SELECT phase, balance FROM prop_account WHERE account_id=?",
+                       (account_id,)).fetchone()
+    if row is None:
+        return _fail(f"no account {account_id}")
+    if to_phase not in ("eval2", "funded"):
+        return _fail("promote to eval2 or funded")
+
+    at_seq = (router.current_seq(conn) - 1) if at_seq is None else int(at_seq)
+    router.stand_account(conn, account_id, "promoted", at_seq)
+    try:
+        result = router.seat_account(conn, account_id, to_phase, at_seq + 1)
+    except router.NoPolicy as error:
+        return _fail(str(error))
+    if not result["seated"]:
+        return _fail(result["error"] + " -- the account is now unseated")
+
+    conn.execute("""
+        INSERT INTO phase_transition (account_id, from_phase, to_phase, reason,
+                                      at_seq, at_ts, balance_at, confirmed_by,
+                                      evidence_ref)
+        VALUES (?,?,?,?,?,?,?,?,?)
+    """, (account_id, row["phase"], to_phase, reason,
+          at_seq if at_seq >= 0 else None, now(),
+          row["balance"], actor, evidence))
+    if login or server:
+        account_credentials(conn, account_id, login, server, actor)
+    safety.audit(conn, actor, "promote", "account", str(account_id),
+                 after={"from": row["phase"], "to": to_phase, "evidence": evidence,
+                        "login": login})
+    return _ok(account_id=account_id, from_phase=row["phase"], to_phase=to_phase,
+               login=login, **result)
+
+
+def overlap(conn: sqlite3.Connection) -> dict:
+    """The number the whole architecture exists to hold down.
+
+    Copy-all measures ~23% in the simulator; the Revolving Door ~10%. A rise
+    means the fleet is collapsing into one account regardless of how many
+    accounts are open.
+    """
+    stats = router.overlap(conn)
+    reasons = conn.execute(
+        "SELECT decision, reason, COUNT(*) AS n FROM routing_decision "
+        "GROUP BY decision, reason ORDER BY n DESC").fetchall()
+    return {**stats, "verdicts": [dict(r) for r in reasons]}
+
+
+# ---------------------------------------------------------------------------
+# safety
+# ---------------------------------------------------------------------------
+
+def alerts(conn: sqlite3.Connection, severity: str | None = None) -> list[dict]:
+    return safety.open_alerts(conn, severity)
+
+
+def reconciliations(conn: sqlite3.Connection, account_id: int | None = None,
+                    limit: int = 20) -> list[dict]:
+    query, params = "SELECT * FROM reconciliation", []
+    if account_id:
+        query += " WHERE account_id = ?"
+        params.append(account_id)
+    query += " ORDER BY recon_id DESC LIMIT ?"
+    params.append(limit)
+    return [dict(r) for r in conn.execute(query, params).fetchall()]
+
+
+def lock(conn: sqlite3.Connection, account_id: int, reason: str,
+         actor: str = "operator") -> dict:
+    safety.lock_account(conn, account_id, reason, actor)
+    return _ok(account_id=account_id, reason=reason)
+
+
+def unlock(conn: sqlite3.Connection, account_id: int, actor: str = "operator") -> dict:
+    return _ok(account_id=account_id, was_locked=safety.unlock_account(conn, account_id, actor))
+
+
+def audit_log(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
+    rows = conn.execute("SELECT * FROM audit_log ORDER BY audit_id DESC LIMIT ?",
+                        (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# payouts
+# ---------------------------------------------------------------------------
+
+def payout_request(conn: sqlite3.Connection, account_id: int, amount: float,
+                   note: str | None = None, actor: str = "operator",
+                   at_seq: int | None = None) -> dict:
+    """Ask for money. This does NOT move the bankroll.
+
+    The simulator locks profit the instant the balance clears the threshold;
+    reality has a firm reviewing it for a fortnight and sometimes saying no.
+    `payout_receive` is what books the cash, when it is real.
+
+    `at_seq` is the signal the lock was earned on. A lock resets the account's
+    balance, and a reset has to land ON a trade or the calendar's balance curve
+    runs straight through it. Left NULL when a payout is entered by hand long
+    after the fact -- there is no trade to put it on, and the calendar draws no
+    diamond rather than inventing one.
+    """
+    conn.execute("""
+        INSERT INTO payout_request (account_id, requested_at, requested_amount,
+                                    status, note, at_seq)
+        VALUES (?,?,?,'requested',?,?)
+    """, (account_id, now(), float(amount), note,
+          None if at_seq is None else int(at_seq)))
+    payout_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    safety.audit(conn, actor, "payout_request", "account", str(account_id),
+                 after={"payout_id": payout_id, "amount": amount})
+    return _ok(payout_id=payout_id, amount=float(amount))
+
+
+def payout_receive(conn: sqlite3.Connection, payout_id: int, amount: float | None = None,
+                   fee: float | None = None, reference: str | None = None,
+                   actor: str = "operator") -> dict:
+    row = conn.execute("SELECT * FROM payout_request WHERE payout_id=?",
+                       (payout_id,)).fetchone()
+    if row is None:
+        return _fail(f"no payout {payout_id}")
+    received = float(amount) if amount is not None else row["requested_amount"]
+    status = "paid" if received >= row["requested_amount"] else "partial"
+    conn.execute("""
+        UPDATE payout_request SET status=?, received_at=?, received_amount=?,
+                                  firm_fee=?, reference=? WHERE payout_id=?
+    """, (status, now(), received, fee, reference, payout_id))
+    conn.execute("""
+        INSERT INTO cash_flow (account_id, kind, amount, at_ts, reference,
+                               entered_by, note)
+        VALUES (?, 'payout', ?, ?, ?, ?, ?)
+    """, (row["account_id"], received - (fee or 0.0), now(), reference, actor,
+          f"payout {payout_id}"))
+    safety.audit(conn, actor, "payout_receive", "account", str(row["account_id"]),
+                 after={"payout_id": payout_id, "received": received, "fee": fee})
+    return _ok(payout_id=payout_id, status=status, received=received, fee=fee)
+
+
+def payout_deny(conn: sqlite3.Connection, payout_id: int, reason: str,
+                actor: str = "operator") -> dict:
+    changed = conn.execute(
+        "UPDATE payout_request SET status='denied', denial_reason=? WHERE payout_id=?",
+        (reason, payout_id)).rowcount
+    if not changed:
+        return _fail(f"no payout {payout_id}")
+    safety.audit(conn, actor, "payout_deny", "payout", str(payout_id),
+                 after={"reason": reason})
+    return _ok(payout_id=payout_id, reason=reason)
+
+
+def payout_list(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute("""
+        SELECT p.*, a.label FROM payout_request p
+        LEFT JOIN prop_account a USING (account_id) ORDER BY p.payout_id DESC
+    """).fetchall()
+    return [dict(r) for r in rows]
+
+
+__all__ = [
+    "FIRM_SETTABLE", "POLICY_COLUMNS", "CASH_KINDS", "CLOSE_REASONS",
+    "firm_import", "firm_set", "firm_list",
+    "account_add", "account_list", "account_close",
+    "node_list", "node_bind",
+    "cash_add", "bankroll",
+    "policy_import", "policy_show", "seat", "unseat", "promote",
+    "overlap",
+    "alerts", "reconciliations", "lock", "unlock", "audit_log",
+    "payout_request", "payout_receive", "payout_deny", "payout_list",
+]

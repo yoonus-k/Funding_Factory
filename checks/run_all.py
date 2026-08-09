@@ -21,6 +21,11 @@ SUITES = [
     ("doctrine", "the field guide's own numbers -- thresholds, rotation, archetypes"),
     ("store", "ledger round-trip, migrations, cascade delete"),
     ("app", "exception sweep over every dashboard state"),
+    # Needs a trade-copier database, which the repository does not carry, so it
+    # SKIPS cleanly rather than failing. Listed anyway: a suite you have to
+    # remember to run is a suite that stops being run.
+    ("livecheck", "a live fleet renders through the simulator's own derivations"),
+    ("controlcheck", "the control centre, end to end -- every button, over HTTP"),
 ]
 
 results = []

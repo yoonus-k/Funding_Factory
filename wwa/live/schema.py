@@ -1,0 +1,721 @@
+"""Schema definition and ordered migrations.
+
+Phase 1 of docs/production_plan.md -- durability. Before this, the backend kept
+only *currently open* positions: `/slaves/sync` deleted every row for a slave and
+rewrote it from the terminal's report. When a trade closed, its row vanished. So
+there was no P&L history, no fill archive, no audit trail, and therefore no live
+win rate, no R multiple, no rotation calendar and no way to run the simulator's
+own checks against reality.
+
+**The split this file introduces is the whole point.**
+
+    slave_trades   a CACHE of what is open right now. Truncated and rewritten on
+                   every sync, which is correct for a cache and is what the
+                   dashboard reads.
+    execution      the RECORD. Append-only, never truncated, one row per order
+                   this system ever placed. `/slaves/recovery` reads this.
+
+The bug was not the truncation. The bug was using the cache as the system of
+record: a sync arriving during an MT5 reconnect, with a short position list,
+destroyed the ticket mapping that recovery depends on.
+
+Versioning follows `wwa/store/ledger.py`: `PRAGMA user_version` holds the number,
+`MIGRATIONS` upgrades in order, and a gap with no migration raises rather than
+writing mixed-shape rows.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+# v1  Everything that existed before versioning: the six original tables, plus
+#     Phase 0's `api_key` and `risk_state`. Stamped, not created -- an existing
+#     database is already at v1 and must not be rebuilt under it.
+# v2  Phase 1. Durable executions, closed-trade history, append-only telemetry
+#     and an append-only command log.
+# v3  Phase 2. Identity: firms, prop accounts, nodes and the cash ledger, plus
+#     `account_id` on the Phase 1 tables. Until now the system knew `Slv_3` and
+#     nothing else -- not which firm, not which login, not which rules apply.
+# v4  Phase 3. The fleet manager: signals with a sequence number, versioned
+#     policy, seats, occupancy and -- the point of the whole exercise --
+#     `routing_decision`, one row per (signal x account) saying whether that
+#     account took that trade and why not.
+# v5  Phase 4. Safety: reconciliation against the broker, alerts, an audit log,
+#     payout tracking, and per-account routing locks. The system stops trusting
+#     its own arithmetic.
+# v6  `payout_request.at_seq` -- the trade a payout lock reset the balance on.
+# v7  `dispatch_mode` deleted. Routing is unconditional; there is no shadow.
+SCHEMA_VERSION = 7
+
+
+class SchemaVersionError(RuntimeError):
+    """The file on disk was written by a schema this code cannot bridge."""
+
+
+# --------------------------------------------------------------------------
+# v2 -- Phase 1 tables
+# --------------------------------------------------------------------------
+
+EXECUTION_DDL = """
+CREATE TABLE IF NOT EXISTS execution (
+    execution_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    slave_id      TEXT    NOT NULL,
+    master_ticket INTEGER NOT NULL,
+    slave_ticket  INTEGER NOT NULL,
+    symbol        TEXT    NOT NULL,
+    order_type    INTEGER NOT NULL,
+    volume        REAL    NOT NULL,
+    open_price    REAL    NOT NULL,
+    sl            REAL,
+    tp            REAL,
+    -- What 1R was worth on this account, in account currency. Null until the
+    -- terminal tells us; without it `r_multiple` cannot be computed and the
+    -- trade contributes to P&L but not to the R statistics.
+    risk_amount   REAL,
+    opened_at     TEXT    NOT NULL,
+    -- Liveness, for inferring a close the terminal never reported.
+    last_seen_at  TEXT    NOT NULL,
+    last_profit   REAL    NOT NULL DEFAULT 0,
+    missing_since TEXT,
+    status        TEXT    NOT NULL CHECK (status IN ('open','closed')),
+    -- Slave tickets are unique within a terminal; master tickets are not,
+    -- because a master ticket can legitimately be copied again after a close.
+    UNIQUE (slave_id, slave_ticket)
+)
+"""
+
+EXECUTION_CLOSE_DDL = """
+CREATE TABLE IF NOT EXISTS execution_close (
+    execution_id INTEGER PRIMARY KEY REFERENCES execution(execution_id) ON DELETE CASCADE,
+    closed_at    TEXT NOT NULL,
+    close_price  REAL,
+    gross_pnl    REAL NOT NULL,
+    commission   REAL NOT NULL DEFAULT 0,
+    swap         REAL NOT NULL DEFAULT 0,
+    net_pnl      REAL NOT NULL,
+    r_multiple   REAL,
+    close_reason TEXT,
+    -- 'reported'  the terminal sent us the deal, so the numbers are exact.
+    -- 'inferred'  the position stopped appearing in telemetry and we closed it
+    --             at its last known floating profit. Commission and swap are
+    --             unknown and left at 0, so net_pnl is approximate.
+    -- Kept as a column rather than a flag because every downstream statistic
+    -- should be able to say how much of it is measured and how much is guessed.
+    close_source TEXT NOT NULL CHECK (close_source IN ('reported','inferred'))
+)
+"""
+
+ACCOUNT_SNAPSHOT_DDL = """
+CREATE TABLE IF NOT EXISTS account_snapshot (
+    snapshot_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id        TEXT NOT NULL,
+    role           TEXT NOT NULL CHECK (role IN ('master','slave')),
+    ts             TEXT NOT NULL,
+    balance        REAL NOT NULL,
+    equity         REAL NOT NULL,
+    margin_level   REAL,
+    floating_pnl   REAL,
+    open_positions INTEGER NOT NULL DEFAULT 0
+)
+"""
+
+SIGNAL_EVENT_DDL = """
+CREATE TABLE IF NOT EXISTS signal_event (
+    event_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    master_ticket INTEGER NOT NULL,
+    kind          TEXT    NOT NULL,
+    symbol        TEXT,
+    order_type    INTEGER,
+    price         REAL,
+    sl            REAL,
+    tp            REAL,
+    volume        REAL,
+    at_ts         TEXT    NOT NULL,
+    issued_by     TEXT    NOT NULL
+)
+"""
+
+META_DDL = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+)
+"""
+
+INDEXES = [
+    # Recovery and the close sweep both ask "what is still open for this slave".
+    "CREATE INDEX IF NOT EXISTS ix_execution_slave_status ON execution(slave_id, status)",
+    "CREATE INDEX IF NOT EXISTS ix_execution_master ON execution(master_ticket)",
+    "CREATE INDEX IF NOT EXISTS ix_execution_opened ON execution(opened_at)",
+    "CREATE INDEX IF NOT EXISTS ix_close_at ON execution_close(closed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_snapshot_node_ts ON account_snapshot(node_id, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_snapshot_ts ON account_snapshot(ts)",
+    "CREATE INDEX IF NOT EXISTS ix_signal_event_ticket ON signal_event(master_ticket, at_ts)",
+]
+
+V2 = [EXECUTION_DDL, EXECUTION_CLOSE_DDL, ACCOUNT_SNAPSHOT_DDL, SIGNAL_EVENT_DDL,
+      META_DDL] + INDEXES + [
+    # Seed `execution` from whatever is open right now, so the upgrade does not
+    # lose the live ticket mapping. Without this, every slave would come back
+    # from `/slaves/recovery` with nothing and re-copy its open positions.
+    """INSERT OR IGNORE INTO execution
+         (slave_id, master_ticket, slave_ticket, symbol, order_type, volume,
+          open_price, sl, tp, opened_at, last_seen_at, last_profit, status)
+       SELECT slave_id, master_ticket, slave_ticket, symbol, type, volume,
+              open_price, sl, tp, updated_at, updated_at, profit, 'open'
+         FROM slave_trades""",
+]
+
+# --------------------------------------------------------------------------
+# v3 -- Phase 2 tables
+# --------------------------------------------------------------------------
+
+# The live twin of `wwa/config/firms/*.yaml`, plus the terms the simulator does
+# not model. `fleet.py firm import` seeds the shared columns straight from that
+# YAML so the two cannot drift; the live-only ones below it are DB-first,
+# because adding them to the YAML would break `presets._build`, which raises on
+# any key the model has no field for. Phase 6 is where the simulator grows them.
+FIRM_DDL = """
+CREATE TABLE IF NOT EXISTS firm (
+    firm_id                 TEXT PRIMARY KEY,
+    label                   TEXT NOT NULL,
+    eval_fee                REAL NOT NULL,
+    eval_start_balance      REAL NOT NULL,
+    eval_p1_target_pct      REAL NOT NULL,
+    eval_p2_target_pct      REAL NOT NULL,
+    eval_fail_pct           REAL NOT NULL,
+    funded_start_balance    REAL NOT NULL,
+    funded_lock_pct         REAL NOT NULL,
+    funded_fail_pct         REAL NOT NULL,
+    funded_profit_split_pct REAL NOT NULL DEFAULT 100.0,
+    -- The rules that actually kill evaluations, none of which the simulator has.
+    -- A daily loss limit fails more accounts than the total drawdown does.
+    daily_loss_pct          REAL,
+    drawdown_is_trailing    INTEGER NOT NULL DEFAULT 0,
+    min_trading_days        INTEGER,
+    consistency_max_day_pct REAL,
+    news_blackout_minutes   INTEGER,
+    weekend_holding_allowed INTEGER NOT NULL DEFAULT 1,
+    payout_cycle_days       INTEGER,
+    -- Many firms refund the evaluation fee with the first payout, which changes
+    -- the fee-recycling arithmetic the whole strategy rests on.
+    eval_fee_refundable     INTEGER NOT NULL DEFAULT 0,
+    -- Account terms. Recorded, not enforced: which firm permits what, and when
+    -- that was last checked.
+    copy_trading_allowed    INTEGER,
+    max_funded_accounts     INTEGER,
+    terms_url               TEXT,
+    terms_reviewed_at       TEXT,
+    notes                   TEXT,
+    imported_from           TEXT,
+    updated_at              TEXT NOT NULL
+)
+"""
+
+# The live twin of `AccountState`. What the simulator's version has no room for
+# is identity: a login, a server, a firm, a fee receipt. `account_id` there is an
+# integer the simulator invented; here it names a real thing you paid for.
+PROP_ACCOUNT_DDL = """
+CREATE TABLE IF NOT EXISTS prop_account (
+    account_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    firm_id          TEXT    NOT NULL REFERENCES firm(firm_id),
+    label            TEXT,
+    external_ref     TEXT,
+    broker_login     TEXT    NOT NULL,
+    broker_server    TEXT    NOT NULL,
+    currency         TEXT    NOT NULL DEFAULT 'USD',
+    phase            TEXT    NOT NULL CHECK (phase IN ('eval1','eval2','funded')),
+    status           TEXT    NOT NULL,
+    -- CACHE of the broker's number, refreshed from telemetry. Reconciliation
+    -- (Phase 4) is what decides truth; until then `broker_balance` is simply
+    -- the last thing the terminal said.
+    balance          REAL,
+    broker_balance   REAL,
+    equity           REAL,
+    starting_balance REAL    NOT NULL,
+    peak_balance     REAL,
+    trough_balance   REAL,
+    -- Rolled at the UTC date change. Phase 4 replaces this with the firm's own
+    -- rollover hour, which is what the daily loss limit is actually measured on.
+    daily_start_balance REAL,
+    day_rollover_date   TEXT,
+    max_drawdown_pct REAL    NOT NULL DEFAULT 0,
+    purchased_at     TEXT,
+    activated_at     TEXT,
+    closed_at        TEXT,
+    close_reason     TEXT,
+    note             TEXT,
+    created_at       TEXT    NOT NULL,
+    updated_at       TEXT    NOT NULL,
+    UNIQUE (firm_id, broker_login, broker_server)
+)
+"""
+
+# A node is a terminal running an EA; an account is a thing you bought. They are
+# 1:1 in practice and different in kind -- the account outlives a reinstall, and
+# moving a terminal to another VPS changes the node and not the account.
+# `account_id` is nullable because a node registers itself the first time it
+# syncs, before anyone has told the system what it is.
+NODE_DDL = """
+CREATE TABLE IF NOT EXISTS node (
+    node_id        TEXT PRIMARY KEY,
+    role           TEXT NOT NULL CHECK (role IN ('master','slave')),
+    account_id     INTEGER REFERENCES prop_account(account_id),
+    broker         TEXT,
+    ea_version     TEXT,
+    terminal_build INTEGER,
+    first_seen     TEXT NOT NULL,
+    last_ping      TEXT,
+    note           TEXT
+)
+"""
+
+# The bankroll, and it does not come from MT5. Card and bank movement, entered
+# by hand or imported -- and the denominator of the whole strategy's ROI.
+CASH_FLOW_DDL = """
+CREATE TABLE IF NOT EXISTS cash_flow (
+    flow_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER REFERENCES prop_account(account_id),
+    firm_id    TEXT REFERENCES firm(firm_id),
+    kind       TEXT NOT NULL CHECK (kind IN
+                 ('eval_fee','fee_refund','payout','chargeback','adjustment')),
+    amount     REAL NOT NULL,
+    currency   TEXT NOT NULL DEFAULT 'USD',
+    at_ts      TEXT NOT NULL,
+    reference  TEXT,
+    entered_by TEXT NOT NULL,
+    note       TEXT
+)
+"""
+
+V3 = [FIRM_DDL, PROP_ACCOUNT_DDL, NODE_DDL, CASH_FLOW_DDL,
+      # Resolved at write time from slave_id -> node -> account. Nullable, since
+      # an unbound node still trades and its rows must still be recorded;
+      # `fleet.py node bind` backfills them.
+      "ALTER TABLE execution ADD COLUMN account_id INTEGER REFERENCES prop_account(account_id)",
+      "ALTER TABLE account_snapshot ADD COLUMN account_id INTEGER REFERENCES prop_account(account_id)",
+      "CREATE INDEX IF NOT EXISTS ix_account_firm ON prop_account(firm_id, status)",
+      "CREATE INDEX IF NOT EXISTS ix_node_account ON node(account_id)",
+      "CREATE INDEX IF NOT EXISTS ix_execution_account ON execution(account_id, status)",
+      "CREATE INDEX IF NOT EXISTS ix_snapshot_account ON account_snapshot(account_id, ts)",
+      "CREATE INDEX IF NOT EXISTS ix_cash_account ON cash_flow(account_id, at_ts)",
+      # Every slave that has ever synced is already known by name, so register
+      # them as unbound nodes rather than making the operator type them in.
+      """INSERT OR IGNORE INTO node (node_id, role, broker, first_seen, last_ping)
+           SELECT slave_id, 'slave', broker, connected_at, last_ping FROM slave_accounts""",
+      """INSERT OR IGNORE INTO node (node_id, role, broker, first_seen, last_ping)
+           SELECT master_id, 'master', broker, connected_at, last_ping FROM master_accounts""",
+      ]
+
+# --------------------------------------------------------------------------
+# v4 -- Phase 3 tables
+# --------------------------------------------------------------------------
+
+# `seq` IS the simulator's `step`. That is the keystone of this design: it means
+# `on_duty(seq, offset, on, off)`, `first_activation(seat, rung)` and
+# `start_step_for` are used LIVE AND UNMODIFIED, straight out of
+# `wwa/engine/seating.py`. Wall-clock still exists on every row for forensics --
+# it just is not what the duty cycle is denominated in.
+SIGNAL_DDL = """
+CREATE TABLE IF NOT EXISTS signal (
+    signal_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq           INTEGER NOT NULL UNIQUE,
+    origin        TEXT    NOT NULL,
+    master_node   TEXT,
+    master_ticket INTEGER,
+    kind          TEXT    NOT NULL CHECK (kind IN ('market','pending')),
+    symbol        TEXT    NOT NULL,
+    order_type    INTEGER NOT NULL,
+    master_volume REAL,
+    risk_pct      REAL,
+    price         REAL    NOT NULL,
+    sl            REAL,
+    tp            REAL,
+    received_at   TIMESTAMP_TEXT,
+    expires_at    TEXT,
+    status        TEXT    NOT NULL CHECK (status IN ('open','closed','cancelled','expired'))
+)
+"""
+
+# Versioned, because changing the duty cycle mid-flight without recording it
+# makes every past routing decision unexplainable. `policy_id` is stamped on
+# every decision, so "why did A3 rest on trade 412" stays answerable after the
+# policy has moved on.
+FLEET_POLICY_DDL = """
+CREATE TABLE IF NOT EXISTS fleet_policy (
+    policy_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    effective_from TEXT NOT NULL,
+    effective_to   TEXT,
+    eval1_seats INTEGER, eval1_stagger_trades INTEGER,
+    eval1_rotation_on_trades INTEGER, eval1_rotation_off_trades INTEGER,
+    eval2_seats INTEGER, eval2_stagger_trades INTEGER,
+    eval2_rotation_on_trades INTEGER, eval2_rotation_off_trades INTEGER,
+    funded_seats INTEGER, funded_stagger_trades INTEGER,
+    funded_rotation_on_trades INTEGER, funded_rotation_off_trades INTEGER,
+    eval_p1_risk_pct REAL, eval_p2_risk_pct REAL, funded_risk_pct REAL,
+    loss_risk_multiplier REAL, max_risk_pct REAL,
+    -- Stop routing to an account whose remaining room is under this share of
+    -- its limit. The seat is spent; bin it deliberately rather than by accident.
+    fail_proximity_pct  REAL NOT NULL DEFAULT 20.0,
+    daily_proximity_pct REAL NOT NULL DEFAULT 20.0,
+    signal_ttl_seconds  INTEGER NOT NULL DEFAULT 120,
+    node_stale_seconds  INTEGER NOT NULL DEFAULT 30,
+    created_by TEXT NOT NULL, note TEXT, imported_from TEXT
+)
+"""
+
+# One row per calendar row. `SeatingChart` owns the selection rule (longest-empty
+# first, never lowest-index) and this is where its state is kept between
+# requests.
+SEAT_DDL = """
+CREATE TABLE IF NOT EXISTS seat (
+    seat_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    phase       TEXT NOT NULL,
+    seat_index  INTEGER NOT NULL,
+    occupant_id INTEGER REFERENCES prop_account(account_id),
+    vacated_seq INTEGER,
+    UNIQUE (phase, seat_index)
+)
+"""
+
+# Stored, never re-derived -- exactly as in `wwa/store/ledger.py`. A seat's
+# history across levels cannot be recovered from the trade log, and the rotation
+# calendar draws one row per seat.
+OCCUPANCY_DDL = """
+CREATE TABLE IF NOT EXISTS occupancy (
+    occupancy_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id   INTEGER NOT NULL REFERENCES prop_account(account_id),
+    phase        TEXT    NOT NULL,
+    seat_index   INTEGER NOT NULL,
+    from_seq     INTEGER NOT NULL,
+    -- THE LADDER. One rung past the seat's opening date, pushed on again if
+    -- another entrant already claimed that trade.
+    start_seq    INTEGER NOT NULL,
+    to_seq       INTEGER,
+    from_ts      TEXT    NOT NULL,
+    to_ts        TEXT,
+    exit_reason  TEXT
+)
+"""
+
+# THE TABLE THIS WHOLE PLAN IS FOR. One row per (signal, seated account), written
+# BEFORE dispatch, for skips as well as copies. It is the live equivalent of a
+# calendar cell: it says what each account did with each trade, and why not.
+ROUTING_DECISION_DDL = """
+CREATE TABLE IF NOT EXISTS routing_decision (
+    decision_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    signal_id         INTEGER NOT NULL REFERENCES signal(signal_id) ON DELETE CASCADE,
+    seq               INTEGER NOT NULL,
+    account_id        INTEGER NOT NULL REFERENCES prop_account(account_id),
+    node_id           TEXT,
+    decision          TEXT    NOT NULL CHECK (decision IN ('copy','skip')),
+    reason            TEXT    NOT NULL,
+    phase             TEXT,
+    seat_index        INTEGER,
+    rotation_offset   INTEGER,
+    computed_volume   REAL,
+    computed_risk_pct REAL,
+    policy_id         INTEGER REFERENCES fleet_policy(policy_id),
+    decided_at        TEXT    NOT NULL,
+    -- Set when a node has actually collected the instruction. A decision that
+    -- was never collected did not happen, however confidently it was recorded.
+    delivered_at      TEXT,
+    UNIQUE (signal_id, account_id)
+)
+"""
+
+# A pass is a FIRM decision that arrives by email, not something we compute.
+PHASE_TRANSITION_DDL = """
+CREATE TABLE IF NOT EXISTS phase_transition (
+    transition_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES prop_account(account_id),
+    from_phase    TEXT,
+    to_phase      TEXT,
+    reason        TEXT NOT NULL,
+    at_seq        INTEGER,
+    at_ts         TEXT NOT NULL,
+    balance_at    REAL,
+    confirmed_by  TEXT,
+    evidence_ref  TEXT
+)
+"""
+
+V4 = [SIGNAL_DDL.replace("TIMESTAMP_TEXT", "TEXT"), FLEET_POLICY_DDL, SEAT_DDL,
+      OCCUPANCY_DDL, ROUTING_DECISION_DDL, PHASE_TRANSITION_DDL,
+      "ALTER TABLE signal_event ADD COLUMN signal_id INTEGER REFERENCES signal(signal_id)",
+      "CREATE INDEX IF NOT EXISTS ix_signal_status ON signal(status, seq)",
+      "CREATE INDEX IF NOT EXISTS ix_signal_ticket ON signal(master_ticket)",
+      "CREATE INDEX IF NOT EXISTS ix_decision_account ON routing_decision(account_id, seq)",
+      "CREATE INDEX IF NOT EXISTS ix_decision_node ON routing_decision(node_id, decision, delivered_at)",
+      "CREATE INDEX IF NOT EXISTS ix_occupancy_phase ON occupancy(phase, seat_index, from_seq)",
+      "CREATE INDEX IF NOT EXISTS ix_occupancy_account ON occupancy(account_id)",
+      ]
+
+# --------------------------------------------------------------------------
+# v5 -- Phase 4 tables
+# --------------------------------------------------------------------------
+
+# **The broker is truth.** Every telemetry post is a chance to ask whether what
+# we believe about an account matches what the account actually says, and the
+# answer is recorded rather than assumed.
+#
+# `balance_delta` is not only a fault detector. Our expected balance is built
+# from the trade record, and closes we only INFERRED carry no commission and no
+# swap -- so a persistent drift is a measure of how much of the record is
+# approximate. It is a quality metric with a fault detector attached.
+RECONCILIATION_DDL = """
+CREATE TABLE IF NOT EXISTS reconciliation (
+    recon_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id        INTEGER NOT NULL REFERENCES prop_account(account_id),
+    at_ts             TEXT NOT NULL,
+    our_balance       REAL,
+    broker_balance    REAL,
+    balance_delta     REAL,
+    our_open_count    INTEGER,
+    broker_open_count INTEGER,
+    orphan_count      INTEGER NOT NULL DEFAULT 0,
+    verdict           TEXT NOT NULL CHECK (verdict IN ('match','drift','breach')),
+    detail            TEXT
+)
+"""
+
+# Raised conditions, with a lifecycle. `cleared_at` matters as much as
+# `raised_at`: an alert that cannot clear itself becomes noise, and noise is how
+# a real one gets missed.
+ALERT_DDL = """
+CREATE TABLE IF NOT EXISTS alert (
+    alert_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    severity   TEXT NOT NULL CHECK (severity IN ('info','warn','critical')),
+    account_id INTEGER REFERENCES prop_account(account_id),
+    node_id    TEXT,
+    -- One live alert per (kind, subject). Re-raising bumps `last_seen` and the
+    -- count instead of adding a row, so a condition that persists for an hour
+    -- is one alert seen 720 times, not 720 alerts.
+    dedupe_key TEXT NOT NULL,
+    raised_at  TEXT NOT NULL,
+    last_seen  TEXT NOT NULL,
+    seen_count INTEGER NOT NULL DEFAULT 1,
+    cleared_at TEXT,
+    notified_at TEXT,
+    detail     TEXT
+)
+"""
+
+# Every manual override: halt, unhalt, lock, unlock, force entry, seat change,
+# policy change, key rotation. Who, what, when, and what it looked like before.
+AUDIT_LOG_DDL = """
+CREATE TABLE IF NOT EXISTS audit_log (
+    audit_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor        TEXT NOT NULL,
+    action       TEXT NOT NULL,
+    subject_type TEXT,
+    subject_id   TEXT,
+    before_json  TEXT,
+    after_json   TEXT,
+    at_ts        TEXT NOT NULL,
+    source       TEXT
+)
+"""
+
+# The simulator locks profit instantly and adds it to the bankroll on the same
+# step. Reality has a request, a wait of days, a fee, and the possibility of
+# denial -- and the bankroll must not count money that has not arrived.
+PAYOUT_REQUEST_DDL = """
+CREATE TABLE IF NOT EXISTS payout_request (
+    payout_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id       INTEGER NOT NULL REFERENCES prop_account(account_id),
+    requested_at     TEXT NOT NULL,
+    requested_amount REAL NOT NULL,
+    status           TEXT NOT NULL CHECK (status IN
+                       ('requested','approved','paid','denied','partial')),
+    received_at      TEXT,
+    received_amount  REAL,
+    firm_fee         REAL,
+    denial_reason    TEXT,
+    reference        TEXT,
+    note             TEXT,
+    -- The signal the lock was earned ON, inclusive. A funded account resets to
+    -- its starting balance when it locks, exactly as in the model, and without
+    -- this the balance curve compounds straight through the lock and the
+    -- calendar has no trade to draw the diamond over.
+    at_seq           INTEGER
+)
+"""
+
+V5 = [RECONCILIATION_DDL, ALERT_DDL, AUDIT_LOG_DDL, PAYOUT_REQUEST_DDL,
+      # Stop routing to ONE account without stopping the fleet. A blown account
+      # is normal in this architecture -- "bin losers, no recovery attempts" --
+      # so a fail-line breach must not halt everything else.
+      "ALTER TABLE prop_account ADD COLUMN routing_locked INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE prop_account ADD COLUMN routing_lock_reason TEXT",
+      "ALTER TABLE prop_account ADD COLUMN routing_locked_at TEXT",
+      # The daily loss limit is measured from the FIRM's rollover hour, not from
+      # midnight UTC. Phase 2 approximated and said so; this is the real thing.
+      "ALTER TABLE firm ADD COLUMN daily_reset_hour_utc INTEGER NOT NULL DEFAULT 0",
+      # Simultaneous exposure across the whole fleet, as a percent of the sum of
+      # account balances. Widening seats without this just moves the risk.
+      "ALTER TABLE fleet_policy ADD COLUMN max_fleet_risk_pct REAL NOT NULL DEFAULT 100.0",
+      "ALTER TABLE fleet_policy ADD COLUMN recon_tolerance_abs REAL NOT NULL DEFAULT 5.0",
+      "ALTER TABLE fleet_policy ADD COLUMN recon_tolerance_pct REAL NOT NULL DEFAULT 0.5",
+      "CREATE UNIQUE INDEX IF NOT EXISTS ix_alert_live ON alert(dedupe_key) WHERE cleared_at IS NULL",
+      "CREATE INDEX IF NOT EXISTS ix_alert_open ON alert(cleared_at, severity, raised_at)",
+      "CREATE INDEX IF NOT EXISTS ix_recon_account ON reconciliation(account_id, at_ts)",
+      "CREATE INDEX IF NOT EXISTS ix_audit_at ON audit_log(at_ts)",
+      "CREATE INDEX IF NOT EXISTS ix_payout_account ON payout_request(account_id, status)",
+      ]
+
+# A payout lock is a balance reset, and a reset has to happen ON a trade or the
+# curve runs straight through it. `at_seq` is that trade. Nullable, because a
+# payout entered by hand months after the fact genuinely has no signal number --
+# the calendar simply draws no diamond for it.
+V6 = ["ALTER TABLE payout_request ADD COLUMN at_seq INTEGER"]
+
+# Routing stopped being a mode. `dispatch_mode` was seeded to 'shadow' in v4 and
+# every fleet that never threw the switch was running `copy-all` -- the arm
+# `checks/doctrine.py` §5 measures as paying a losing trader nothing. The router's
+# decision is now what the slaves receive, always, so the key is deleted rather
+# than left in `meta` for something to read one day and act on.
+V7 = ["DELETE FROM meta WHERE key = 'dispatch_mode'"]
+
+MIGRATIONS: dict[int, list[str]] = {
+    2: V2,
+    3: V3,
+    4: V4,
+    5: V5,
+    6: V6,
+    7: V7,
+}
+
+
+# The original copier tables -- schema "v1", from before any of this was
+# versioned. They live here rather than in `api.py` because `migrate()` builds
+# on them (the v2 migration seeds `execution` from `slave_trades`), and the CLI
+# has to be able to create a database from nothing. When only the API created
+# them, `python -m wwa.live.fleetctl firm import` against a fresh file died with
+# `no such table: slave_trades` -- setup step one, on a box where the EAs had
+# not connected yet.
+V1_TABLES = [
+    """CREATE TABLE IF NOT EXISTS active_trades (
+        master_ticket INTEGER PRIMARY KEY, symbol TEXT NOT NULL,
+        order_type INTEGER NOT NULL, lot_size REAL NOT NULL, open_price REAL NOT NULL,
+        sl REAL NOT NULL, tp REAL NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS pending_orders (
+        master_ticket INTEGER PRIMARY KEY, symbol TEXT NOT NULL,
+        order_type INTEGER NOT NULL, lot_size REAL NOT NULL, price REAL NOT NULL,
+        sl REAL NOT NULL, tp REAL NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+    # The telemetry tables. `connected_at` is the first time a terminal ever
+    # reported and is preserved across re-syncs; `last_ping` is what
+    # `fleet.node_status` reads to call a node online. Both are required by the
+    # v3 migration, which seeds `node` from these two tables.
+    """CREATE TABLE IF NOT EXISTS master_accounts (
+        master_id TEXT PRIMARY KEY, connected_at TEXT, last_ping TEXT,
+        broker TEXT NOT NULL DEFAULT 'Unknown', initial_balance REAL,
+        balance REAL NOT NULL DEFAULT 0, equity REAL NOT NULL DEFAULT 0,
+        margin_level REAL NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS slave_accounts (
+        slave_id TEXT PRIMARY KEY, connected_at TEXT, last_ping TEXT,
+        broker TEXT NOT NULL DEFAULT 'Unknown', initial_balance REAL,
+        balance REAL NOT NULL DEFAULT 0, equity REAL NOT NULL DEFAULT 0,
+        margin_level REAL NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS master_live_trades (
+        master_id TEXT NOT NULL, ticket INTEGER NOT NULL, symbol TEXT NOT NULL,
+        type INTEGER NOT NULL, volume REAL NOT NULL, open_price REAL NOT NULL,
+        sl REAL NOT NULL, tp REAL NOT NULL, profit REAL NOT NULL,
+        updated_at TEXT NOT NULL, PRIMARY KEY (master_id, ticket))""",
+    """CREATE TABLE IF NOT EXISTS slave_trades (
+        slave_id TEXT NOT NULL, master_ticket INTEGER NOT NULL,
+        slave_ticket INTEGER NOT NULL, symbol TEXT NOT NULL, type INTEGER NOT NULL,
+        volume REAL NOT NULL, open_price REAL NOT NULL, sl REAL NOT NULL,
+        tp REAL NOT NULL, profit REAL NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY (slave_id, master_ticket))""",
+]
+
+# Columns added to the v1 tables before versioning existed. Guarded by a
+# table_info check rather than try/except so an unrelated OperationalError still
+# surfaces.
+V1_ADDITIONS = {
+    "master_accounts": [("initial_balance", "REAL"),
+                        ("broker", "TEXT NOT NULL DEFAULT 'Unknown'")],
+    "slave_accounts": [("initial_balance", "REAL"),
+                       ("broker", "TEXT NOT NULL DEFAULT 'Unknown'")],
+}
+
+
+def create_base_tables(conn: sqlite3.Connection) -> None:
+    """Create the v1 tables if they are not there. Safe to call every start."""
+    for statement in V1_TABLES:
+        conn.execute(statement)
+    for table, columns in V1_ADDITIONS.items():
+        have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, decl in columns:
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    conn.execute("UPDATE master_accounts SET initial_balance = balance "
+                 "WHERE initial_balance IS NULL")
+
+
+def ensure(conn: sqlite3.Connection) -> int:
+    """Base tables, then every migration. The one call a fresh database needs."""
+    create_base_tables(conn)
+    return migrate(conn)
+
+
+def _fresh_install(conn: sqlite3.Connection) -> bool:
+    """True when the file has no tables at all.
+
+    An existing database predates versioning and reads as user_version 0, which
+    is indistinguishable from empty by the pragma alone. Asking whether any of
+    the original tables exist is what tells them apart -- and getting this wrong
+    would run the v2 migration against a database that never had a v1.
+    """
+    row = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+        "AND name IN ('active_trades','slave_trades','master_accounts')"
+    ).fetchone()
+    return row[0] == 0
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """Bring the file up to SCHEMA_VERSION. Returns the version it started at.
+
+    Callers create the v1 tables first (`main.init_db`), so this only ever has
+    to apply v2 and later. Every statement is written to be re-runnable --
+    IF NOT EXISTS, INSERT OR IGNORE -- with one exception SQLite gives no such
+    spelling for: `ALTER TABLE ... ADD COLUMN` raises if the column is already
+    there. That is swallowed below, so a migration interrupted between
+    statements re-runs cleanly instead of wedging the database on restart.
+    """
+    version = conn.execute("PRAGMA user_version;").fetchone()[0]
+    started_at = version
+
+    if version == 0:
+        # Either brand new or a pre-versioning database. Both are structurally
+        # v1 by the time this runs, because init_db has already created the
+        # original tables with CREATE TABLE IF NOT EXISTS.
+        _fresh_install(conn)     # kept for readability; both paths stamp v1
+        version = 1
+        conn.execute("PRAGMA user_version=1;")
+
+    while version < SCHEMA_VERSION:
+        target = version + 1
+        if target not in MIGRATIONS:
+            raise SchemaVersionError(
+                f"database is schema v{version} and no migration to v{target} exists.")
+        for statement in MIGRATIONS[target]:
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError as error:
+                if "duplicate column name" not in str(error):
+                    raise
+        version = target
+        conn.execute(f"PRAGMA user_version={version};")
+        conn.commit()
+        print(f"[schema] migrated to v{version}", flush=True)
+
+    if version != SCHEMA_VERSION:
+        raise SchemaVersionError(
+            f"database is schema v{version}, this code writes v{SCHEMA_VERSION}. "
+            "Add a migration rather than writing mixed-shape rows into it.")
+
+    return started_at

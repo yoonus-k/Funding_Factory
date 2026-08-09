@@ -23,6 +23,28 @@ Needs `numpy`, `pandas`, `matplotlib`, `plotly`, `streamlit`, `pyyaml`, and
 `vl-convert-python` for PNG export. No install step — the entry points put the
 repo root on `sys.path`.
 
+## …and run it for real
+
+`wwa/live/` is the live half: an MT5 master/slave trade copier on a VPS
+that runs **this same structure on real accounts**. The keystone is that a
+signal's sequence number *is* the simulator's `step`, so the seating rules are
+loaded from `wwa/` by file path and run live unmodified — one implementation of
+the ladder and the duty cycle, not two.
+
+| you want to | read |
+|---|---|
+| deploy it, and operate it day to day | [wwa/live/README.md](wwa/live/README.md) — setup Steps 0–7, then *Running it day to day* |
+| know why it is built this way | [docs/production_plan.md](docs/production_plan.md) — the design record, 6 phases, 18 tables |
+| draw the real fleet | the dashboard's **💾 Runs → 📡 Live fleet** — same charts, via `wwa/store/live.py` |
+| simulate *yourself* instead of an archetype | `python tools/calibrate_live.py --write` |
+
+**Routing is unconditional** — a slave receives the signals routed to it and
+nothing else. There is no shadow mode and no switch: a fleet running this code
+runs the Revolving Door, because the alternative is the `copy-all` control arm
+below, and that arm pays a losing trader nothing. Import a policy before you
+point slaves at the box; until one exists they are refused with a 503 rather
+than quietly served every trade.
+
 ## The one thing to understand
 
 **One trader, one trade.** Every account live on a step takes *that step's*

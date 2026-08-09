@@ -1,0 +1,1433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trade Sync Command Center</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #0b0c10;
+            --panel-bg: rgba(18, 18, 20, 0.6);
+            --panel-border: rgba(255, 255, 255, 0.08);
+            --text-main: #fcfcfc;
+            --text-muted: #8b8b96;
+            --accent-green: #00E676;
+            --accent-green-glow: rgba(0, 230, 118, 0.2);
+            --accent-red: #FF1744;
+            --accent-red-glow: rgba(255, 23, 68, 0.2);
+            --accent-blue: #2979FF;
+            --accent-blue-glow: rgba(41, 121, 255, 0.2);
+            --accent-purple: #7C4DFF;
+            --font-family: 'Outfit', sans-serif;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: var(--font-family);
+        }
+
+        body {
+            background-color: var(--bg-color);
+            background-image: radial-gradient(circle at 15% 50%, rgba(41, 121, 255, 0.08), transparent 25%),
+                              radial-gradient(circle at 85% 30%, rgba(124, 77, 255, 0.08), transparent 25%);
+            color: var(--text-main);
+            min-height: 100vh;
+            padding: 2rem;
+            line-height: 1.5;
+            background-attachment: fixed;
+        }
+
+        .glass-panel {
+            background: var(--panel-bg);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--panel-border);
+            border-radius: 16px;
+            padding: 1.5rem;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
+
+        .glass-panel:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+        }
+
+        /* Header */
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 2rem;
+            padding: 1rem 2rem;
+        }
+
+        .title-wrapper h1 {
+            font-size: 1.5rem;
+            font-weight: 600;
+            background: linear-gradient(90deg, #fff, #a5a5b0);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .status-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 1.5rem;
+            font-size: 0.9rem;
+            color: var(--text-muted);
+        }
+
+        .live-indicator {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            color: var(--accent-green);
+            font-weight: 500;
+        }
+
+        .pulse-dot {
+            width: 8px;
+            height: 8px;
+            background-color: var(--accent-green);
+            border-radius: 50%;
+            box-shadow: 0 0 8px var(--accent-green);
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(0.95); box-shadow: 0 0 0 0 var(--accent-green-glow); }
+            70% { transform: scale(1); box-shadow: 0 0 0 6px rgba(0, 230, 118, 0); }
+            100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(0, 230, 118, 0); }
+        }
+
+        /* Global Portfolio */
+        .portfolio-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 1.5rem;
+            margin-bottom: 2.5rem;
+        }
+
+        .metric-card {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+
+        .metric-title {
+            color: var(--text-muted);
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            font-weight: 500;
+        }
+
+        .metric-value {
+            font-size: 2.5rem;
+            font-weight: 700;
+            letter-spacing: -1px;
+        }
+
+        .profit-pos { color: var(--accent-green); text-shadow: 0 0 12px var(--accent-green-glow); }
+        .profit-neg { color: var(--accent-red); text-shadow: 0 0 12px var(--accent-red-glow); }
+
+        /* Accounts Grid */
+        .section-title {
+            font-size: 1.25rem;
+            font-weight: 600;
+            margin-bottom: 1rem;
+            color: #fff;
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+        }
+
+        .accounts-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            gap: 1.5rem;
+            margin-bottom: 2.5rem;
+        }
+
+        .account-card {
+            border-top: 3px solid transparent;
+        }
+
+        .account-card.master { border-top-color: var(--accent-purple); }
+        .account-card.slave { border-top-color: var(--accent-blue); }
+
+        .acc-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 1rem;
+            padding-bottom: 0.75rem;
+            border-bottom: 1px solid var(--panel-border);
+        }
+
+        .acc-name {
+            font-weight: 600;
+            font-size: 1.1rem;
+        }
+
+        .acc-role {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            padding: 2px 8px;
+            border-radius: 12px;
+            background: rgba(255,255,255,0.1);
+        }
+        
+        .role-master { background: rgba(124, 77, 255, 0.2); color: #B388FF;}
+        .role-slave { background: rgba(41, 121, 255, 0.2); color: #82B1FF;}
+
+        .acc-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 0.5rem;
+            font-size: 0.9rem;
+        }
+
+        .acc-label { color: var(--text-muted); }
+        .acc-val { font-weight: 500; }
+
+        /* Trades Linker */
+        .trades-container {
+            width: 100%;
+            border-collapse: separate;
+            border-spacing: 0 8px;
+        }
+
+        .trades-header {
+            color: var(--text-muted);
+            font-size: 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            text-align: left;
+        }
+
+        .trades-header th {
+            padding: 0 1rem 0.5rem 1rem;
+            font-weight: 500;
+        }
+
+        .master-row {
+            background: var(--panel-bg);
+            backdrop-filter: blur(16px);
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .master-row:hover {
+            background: rgba(255, 255, 255, 0.05);
+        }
+
+        .master-row td {
+            padding: 1.2rem 1rem;
+            border-top: 1px solid var(--panel-border);
+            border-bottom: 1px solid var(--panel-border);
+        }
+
+        .master-row td:first-child {
+            border-left: 1px solid var(--panel-border);
+            border-top-left-radius: 12px;
+            border-bottom-left-radius: 12px;
+        }
+
+        .master-row td:last-child {
+            border-right: 1px solid var(--panel-border);
+            border-top-right-radius: 12px;
+            border-bottom-right-radius: 12px;
+        }
+
+        .type-buy { color: var(--accent-blue); font-weight: 600; }
+        .type-sell { color: var(--accent-red); font-weight: 600; }
+
+        .slave-table-wrapper {
+            padding: 0;
+            overflow: hidden;
+            transition: max-height 0.3s ease-out;
+            max-height: 0;
+        }
+        
+        .slave-row.expanded .slave-table-wrapper {
+            max-height: 800px;
+        }
+
+        .slave-row > td {
+            padding: 0;
+            border: none;
+        }
+
+        .inner-table {
+            width: 95%;
+            margin: 0.5rem auto 1.5rem auto;
+            border-collapse: collapse;
+            background: rgba(0, 0, 0, 0.2);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+
+        .inner-table th, .inner-table td {
+            padding: 0.75rem 1rem;
+            text-align: left;
+            font-size: 0.85rem;
+            border-bottom: 1px solid rgba(255,255,255,0.03);
+        }
+
+        .inner-table th {
+            color: var(--text-muted);
+            background: rgba(255,255,255,0.02);
+            font-weight: 500;
+        }
+        
+        /* Utility */
+        .symbol-badge {
+            background: rgba(255,255,255,0.1);
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            font-size: 0.85rem;
+        }
+        
+        .chevron {
+            display: inline-block;
+            transition: transform 0.3s ease;
+        }
+        .expanded-master .chevron {
+            transform: rotate(180deg);
+        }
+
+        /* ---- The control centre: tabs, tables and forms ------------------
+           Five views instead of one long scroll. The tab is a plain button and
+           the panel a plain section, because a page that manages real money
+           should not depend on a framework to render its own state. */
+        .tabbar { display:flex; gap:.5rem; flex-wrap:wrap; margin:1.25rem 0; }
+        .tab {
+            background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.10);
+            color:var(--text-dim,#9aa3b2); padding:.55rem 1rem; border-radius:10px;
+            font-size:.9rem; cursor:pointer; transition:all .18s ease;
+        }
+        .tab:hover { background:rgba(255,255,255,.08); color:#fff; }
+        .tab.active {
+            background:rgba(94,129,244,.18); border-color:rgba(94,129,244,.45); color:#fff;
+        }
+        .tab-panel { display:none; }
+        .tab-panel.active { display:block; }
+
+        .hint { color:var(--text-dim,#8a93a3); font-size:.78rem; font-weight:400; }
+        .section-title .hint { margin-left:.6rem; }
+
+        .table-scroll { overflow-x:auto; }        /* wide tables scroll, the page never does */
+        .data-table { width:100%; border-collapse:collapse; font-size:.85rem; }
+        .data-table th {
+            text-align:left; padding:.55rem .6rem; color:var(--text-dim,#8a93a3);
+            font-weight:500; border-bottom:1px solid rgba(255,255,255,.10);
+            white-space:nowrap;
+        }
+        .data-table td {
+            padding:.5rem .6rem; border-bottom:1px solid rgba(255,255,255,.05);
+            white-space:nowrap;
+        }
+        .data-table tr:hover td { background:rgba(255,255,255,.03); }
+        .data-table .num { text-align:right; font-variant-numeric:tabular-nums; }
+        /* A dash is not a zero. An unset firm rule means "no such rule", and
+           rendering it as 0 would read as "no room left". */
+        .data-table .unset { color:#5b6373; }
+
+        .form-grid {
+            display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+            gap:1rem; padding:1.25rem; align-items:end;
+        }
+        .form-grid label { display:flex; flex-direction:column; gap:.35rem;
+                           font-size:.8rem; color:var(--text-dim,#8a93a3); }
+        .form-grid label.check { flex-direction:row; align-items:center; gap:.5rem; }
+        .form-grid input, .form-grid select {
+            background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.12);
+            color:#fff; padding:.5rem .6rem; border-radius:8px; font-size:.9rem;
+        }
+        .form-grid button, .btn {
+            background:rgba(94,129,244,.22); border:1px solid rgba(94,129,244,.5);
+            color:#fff; padding:.55rem 1rem; border-radius:8px; cursor:pointer;
+            font-size:.85rem;
+        }
+        .form-grid button:hover, .btn:hover { background:rgba(94,129,244,.35); }
+        .btn.small { padding:.3rem .6rem; font-size:.75rem; }
+        .btn.danger { background:rgba(239,83,80,.18); border-color:rgba(239,83,80,.5); }
+        .form-grid .hint { grid-column:1 / -1; }
+
+        .chart-wrap { padding:1rem; overflow-x:auto; }
+        .alert-row {
+            display:flex; gap:1rem; align-items:baseline; padding:.7rem 1rem;
+            border-left:3px solid var(--accent-red,#ef5350); margin-bottom:.5rem;
+            background:rgba(239,83,80,.07); border-radius:0 8px 8px 0;
+        }
+        .alert-row.warn { border-left-color:#ffb300; background:rgba(255,179,0,.07); }
+        .alert-row.info { border-left-color:#4a9eff; background:rgba(74,158,255,.07); }
+        .alert-kind { font-weight:600; }
+        .toast {
+            position:fixed; right:1.25rem; bottom:1.25rem; z-index:99;
+            padding:.8rem 1.1rem; border-radius:10px; font-size:.85rem; max-width:420px;
+            background:rgba(20,24,33,.96); border:1px solid rgba(255,255,255,.16);
+            box-shadow:0 8px 30px rgba(0,0,0,.5);
+        }
+        .toast.bad { border-color:rgba(239,83,80,.6); }
+        .toast.good { border-color:rgba(38,166,154,.6); }
+    </style>
+</head>
+<body>
+
+    <header class="glass-panel">
+        <div class="title-wrapper">
+            <h1>Trade Sync Command Center</h1>
+        </div>
+        <div class="status-wrapper">
+            <span id="clock">00:00:00</span>
+            <div class="live-indicator" id="sync-status"
+                 title="Click to forget the stored API key and re-enter it"
+                 style="cursor:pointer" onclick="forgetKey()">
+                <div class="pulse-dot"></div>
+                Live Sync
+            </div>
+        </div>
+    </header>
+
+    <!-- The tab bar. Five views, ordered the way the day runs: what the fleet
+         IS, what it is DOING, whether it is in trouble, what it earned, and the
+         raw terminal view that predates all of it. -->
+    <nav class="tabbar" id="tabbar">
+        <button class="tab active" data-tab="fleet">🏦 Fleet</button>
+        <button class="tab" data-tab="pipeline">🪜 Pipeline &amp; Ladder</button>
+        <button class="tab" data-tab="safety">🛡 Safety</button>
+        <button class="tab" data-tab="money">💵 Money</button>
+        <button class="tab" data-tab="terminals">🖥 Terminals &amp; Trades</button>
+    </nav>
+
+    <!-- ==================== FLEET ==================== -->
+    <section class="tab-panel active" id="panel-fleet">
+        <div class="section-title">🏦 Prop accounts
+            <span class="hint">distance to target, fail line and daily limit — from that firm's own numbers</span>
+        </div>
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead><tr>
+                    <th>id</th><th>label</th><th>firm</th><th>phase</th><th>seat</th>
+                    <th class="num">balance</th><th class="num">to target</th>
+                    <th class="num">to fail</th><th class="num">to daily</th>
+                    <th>terminal</th><th>status</th><th>actions</th>
+                </tr></thead>
+                <tbody id="fleet-tbody"></tbody>
+            </table>
+        </div>
+        <p class="hint" id="fleet-empty" style="display:none">
+            No accounts yet. Add the evaluations you have bought below — then bind
+            each one to the MT5 terminal that trades it, and give it a seat.
+        </p>
+
+        <!-- Rehearsal. Made-up trades through the REAL router, so you can watch
+             accounts promote and seats turn over without waiting for the market.
+             It sits on the Fleet tab because the table above it is what moves. -->
+        <div class="section-title" style="margin-top:2rem;">🎲 Simulate trades
+            <span class="hint">you give the outcome; the real router decides who took it</span>
+        </div>
+        <form class="glass-panel form-grid" id="form-rehearse">
+            <label>Win is worth<input name="win_pct" type="number" step="0.1" value="2.0"> %</label>
+            <label>Loss is worth<input name="loss_pct" type="number" step="0.1" value="1.5"> %</label>
+            <div style="display:flex; gap:.5rem; align-items:end;">
+                <button type="button" class="btn" id="btn-win">▲ Fire a WIN</button>
+                <button type="button" class="btn danger" id="btn-loss">▼ Fire a LOSS</button>
+            </div>
+            <label>Or run<input name="run" type="number" value="40"> trades</label>
+            <label>at win rate<input name="win_rate" type="number" value="55"> %</label>
+            <div style="display:flex; gap:.5rem; align-items:end;">
+                <button type="button" class="btn" id="btn-run">Run them</button>
+                <button type="button" class="btn danger" id="btn-clear">Reset fleet</button>
+            </div>
+            <p class="hint">Only the price action is invented. Who copies comes from the
+               real router — resting accounts rest, laddered ones wait — and passing,
+               blowing up and profit locking read the firm's own numbers. Every row is
+               tagged <code>rehearsal</code>; <strong>Clear</strong> removes exactly those.
+               It refuses on a database that holds real signals.</p>
+            <pre id="rehearse-out" class="hint" style="grid-column:1/-1; margin:0;
+                 white-space:pre-wrap; max-height:16rem; overflow:auto;"></pre>
+        </form>
+
+        <div class="section-title" style="margin-top:2rem;">➕ Add an account you bought</div>
+        <form class="glass-panel form-grid" id="form-account">
+            <label>Firm<select name="firm_id" id="firm-select" required></select></label>
+            <label>Broker login<input name="login" required placeholder="5100234"></label>
+            <label>Broker server<input name="server" required placeholder="FTMO-Server"></label>
+            <label>Label<input name="label" placeholder="FTMO 100k #1"></label>
+            <label>Phase<select name="phase">
+                <option value="eval1">eval1</option>
+                <option value="eval2">eval2</option>
+                <option value="funded">funded</option>
+            </select></label>
+            <label>Starting balance<input name="starting_balance" type="number" step="any"
+                   placeholder="from the firm"></label>
+            <label class="check"><input type="checkbox" name="charge_fee" checked>
+                Book the evaluation fee now
+                <span class="hint">it left your card today; the bankroll is the ROI denominator</span>
+            </label>
+            <button type="submit">Add account</button>
+        </form>
+
+        <div class="section-title" style="margin-top:2rem;">🖇 Bind a terminal to an account</div>
+        <form class="glass-panel form-grid" id="form-bind">
+            <label>Terminal<select name="node_id" id="node-select" required></select></label>
+            <label>Account<select name="account_id" id="bind-account" required></select></label>
+            <button type="submit">Bind</button>
+            <p class="hint">A terminal appears here the first time its EA syncs. Binding
+               backfills everything it already reported and seeds the balance.</p>
+        </form>
+    </section>
+
+    <!-- ==================== PIPELINE ==================== -->
+    <section class="tab-panel" id="panel-pipeline">
+        <div class="section-title">🪜 The rotation calendar
+            <span class="hint">one row per seat · one cell per trade · three level bands</span>
+        </div>
+        <div class="glass-panel" id="policy-summary"></div>
+
+        <!-- The three settings that decide what the fleet actually does. Editing
+             them supersedes the policy rather than overwriting it, so every past
+             routing decision stays explainable by the policy_id it stamped. -->
+        <div class="section-title" style="margin-top:1.5rem;">⚙ Seats, ladder rung and duty cycle
+            <span class="hint">rung 1 = each seat opens one trade after the last</span>
+        </div>
+        <form class="glass-panel" id="form-policy">
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr><th>level</th><th>seats</th><th>ladder rung</th>
+                        <th>trades ON</th><th>trades OFF</th><th>offsets</th></tr></thead>
+                    <tbody id="policy-tbody"></tbody>
+                </table>
+            </div>
+            <div style="display:flex; gap:.6rem; align-items:center; margin-top:1rem; flex-wrap:wrap;">
+                <button type="submit" class="btn">Apply policy</button>
+                <label class="hint" style="display:flex; align-items:center; gap:.4rem;">
+                    <input type="checkbox" id="policy-reseat" checked>
+                    re-seat everyone on the new rungs
+                </label>
+                <span class="hint" id="policy-note"></span>
+            </div>
+            <p class="hint" style="margin-top:.6rem;">
+                A seat's start is written when the account is seated, so changing the rung
+                does nothing on its own — leave <strong>re-seat</strong> ticked unless you
+                want the new numbers to apply only to accounts seated from now on.
+            </p>
+        </form>
+        <div class="glass-panel chart-wrap">
+            <div id="calendar"></div>
+            <p class="hint" id="calendar-note"></p>
+        </div>
+        <div class="section-title" style="margin-top:1.5rem;">🔀 Is the fleet actually revolving?</div>
+        <div class="portfolio-grid" id="overlap-metrics"></div>
+    </section>
+
+    <!-- ==================== SAFETY ==================== -->
+    <section class="tab-panel" id="panel-safety">
+        <div class="section-title">🛡 Open alerts</div>
+        <div id="alerts-list"></div>
+        <div class="section-title" style="margin-top:2rem;">🔍 Reconciliation — broker versus our record</div>
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead><tr>
+                    <th>acct</th><th>when</th><th class="num">ours</th><th class="num">broker</th>
+                    <th class="num">delta</th><th class="num">open</th><th class="num">orphans</th><th>verdict</th>
+                </tr></thead>
+                <tbody id="recon-tbody"></tbody>
+            </table>
+        </div>
+        <p class="hint">Drift is a quality metric before it is a fault: an inferred close
+           carries no commission and no swap, so a small persistent delta measures how
+           much of the record is approximate.</p>
+    </section>
+
+    <!-- ==================== MONEY ==================== -->
+    <section class="tab-panel" id="panel-money">
+        <div class="section-title">💵 Bankroll
+            <span class="hint">fees out, payouts in — this does not come from MT5</span>
+        </div>
+        <div class="portfolio-grid" id="bankroll-metrics"></div>
+        <div class="section-title" style="margin-top:2rem;">🏷 Payouts</div>
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead><tr><th>id</th><th>account</th><th class="num">requested</th>
+                    <th class="num">received</th><th>status</th><th>actions</th></tr></thead>
+                <tbody id="payout-tbody"></tbody>
+            </table>
+        </div>
+        <form class="glass-panel form-grid" id="form-payout" style="margin-top:1rem;">
+            <label>Account<select name="account_id" id="payout-account" required></select></label>
+            <label>Amount<input name="amount" type="number" step="any" required></label>
+            <button type="submit">Request payout</button>
+            <p class="hint">Requesting does not move the bankroll. Record it as received
+               when the money actually arrives.</p>
+        </form>
+    </section>
+
+    <!-- ==================== TERMINALS (the original page) ==================== -->
+    <section class="tab-panel" id="panel-terminals">
+
+    <div class="portfolio-grid">
+        <div class="glass-panel metric-card">
+            <div class="metric-title">Total Portfolio Balance</div>
+            <div class="metric-value" id="global-balance">$0.00</div>
+        </div>
+        <div class="glass-panel metric-card">
+            <div class="metric-title">Total Equity</div>
+            <div class="metric-value" id="global-equity">$0.00</div>
+        </div>
+        <div class="glass-panel metric-card">
+            <div class="metric-title">Net Floating Profit</div>
+            <div class="metric-value" id="global-profit">$0.00</div>
+        </div>
+    </div>
+
+    <div class="section-title">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+        Account Grid
+    </div>
+    <div class="accounts-grid" id="accounts-container">
+        <!-- Account cards injected here -->
+    </div>
+
+    <div class="section-title" style="margin-top:2rem;">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+        The Trades Linker
+    </div>
+    <table class="trades-container">
+        <thead>
+            <tr class="trades-header">
+                <th>Master Ticket</th>
+                <th>Symbol</th>
+                <th>Type</th>
+                <th>Volume</th>
+                <th>Open Price</th>
+                <th>Slaves Linked</th>
+                <th>Master Profit</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody id="trades-tbody">
+            <!-- Trades injected here -->
+        </tbody>
+    </table>
+
+    </section><!-- /panel-terminals -->
+
+    <!-- Vega, for the rotation calendar. The spec is built server-side by the
+         SAME `wwa.viz.calendar.rotation_calendar` the simulator's dashboard
+         uses, so this is a renderer and not a second implementation of the
+         chart. Loaded from a CDN: if the box or the browser has no outbound
+         internet, the Pipeline tab says so rather than showing a blank panel. -->
+    <script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
+
+    <script>
+        // Start Clock
+        setInterval(() => {
+            const now = new Date();
+            document.getElementById('clock').textContent = now.toLocaleTimeString();
+        }, 1000);
+
+        function formatMoney(amount) {
+            return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
+        }
+
+        function formatMoneyOrNA(amount) {
+            return Number.isFinite(amount) && amount > 0 ? formatMoney(amount) : 'N/A';
+        }
+
+        function formatPercent(value) {
+            if (!Number.isFinite(value)) return 'N/A';
+            const sign = value >= 0 ? '+' : '';
+            return `${sign}${value.toFixed(2)}%`;
+        }
+
+        function formatPips(price) {
+            return price.toFixed(5).replace(/\.?0+$/, '');
+        }
+
+        function toggleRow(ticket) {
+            const masterRow = document.getElementById(`master-${ticket}`);
+            const slaveRow = document.getElementById(`slave-${ticket}`);
+            
+            masterRow.classList.toggle('expanded-master');
+            slaveRow.classList.toggle('expanded');
+        }
+
+        function getOrderTypeStr(type) {
+            switch(type) {
+                case 0: return '<span class="type-buy">BUY</span>';
+                case 1: return '<span class="type-sell">SELL</span>';
+                case 2: return '<span class="type-buy">BUY LIMIT</span>';
+                case 3: return '<span class="type-sell">SELL LIMIT</span>';
+                case 4: return '<span class="type-buy">BUY STOP</span>';
+                case 5: return '<span class="type-sell">SELL STOP</span>';
+                default: return 'UNKNOWN';
+            }
+        }
+
+        // --- API key -----------------------------------------------------
+        // The page itself is public (it is an empty shell); /dashboard/data is
+        // not. The key lives in localStorage so it survives a refresh, and is
+        // sent as a header rather than a query string so it stays out of the
+        // proxy's access log and the browser's history.
+        const KEY_STORE = 'wwa_dashboard_key';
+
+        function apiKey() {
+            let key = localStorage.getItem(KEY_STORE);
+            if (!key) {
+                key = window.prompt(
+                    'Dashboard API key\n\n' +
+                    'Mint one on the VPS:\n' +
+                    '  python keys.py add --node browser --role dashboard');
+                if (key) localStorage.setItem(KEY_STORE, key.trim());
+            }
+            return key ? key.trim() : '';
+        }
+
+        function forgetKey() {
+            localStorage.removeItem(KEY_STORE);
+            location.reload();
+        }
+
+        function setStatus(text, colorVar) {
+            const statusEl = document.getElementById('sync-status');
+            statusEl.innerHTML = '<div class="pulse-dot" style="background:var(' + colorVar +
+                                 ');box-shadow:0 0 8px var(' + colorVar + ')"></div> ' + text;
+            statusEl.style.color = 'var(' + colorVar + ')';
+        }
+
+        async function fetchDashboardData() {
+            try {
+                const response = await fetch('/dashboard/data', {
+                    headers: { 'X-API-Key': apiKey() }
+                });
+
+                if (response.status === 401 || response.status === 403) {
+                    // A stored key that stopped working is worse than no key:
+                    // it retries silently forever. Drop it and ask again.
+                    localStorage.removeItem(KEY_STORE);
+                    setStatus('Auth failed', '--accent-red');
+                    console.error('Dashboard auth failed - key cleared, reload to re-enter.');
+                    return;
+                }
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+
+                const data = await response.json();
+                setStatus('Live Sync', '--accent-green');
+                renderDashboard(data);
+            } catch (error) {
+                console.error("Dashboard Sync Failed:", error);
+                setStatus('Offline', '--accent-red');
+            }
+        }
+
+        function renderDashboard(data) {
+            // 1. Calculate Globals
+            let totalBalance = 0;
+            let totalEquity = 0;
+            let totalProfit = 0;
+
+            const allAccounts = [...data.master_accounts, ...data.slave_accounts];
+
+            // Sort all arrays for stable rendering
+            data.master_accounts.sort((a, b) => a.master_id.localeCompare(b.master_id));
+            data.slave_accounts.sort((a, b) => a.slave_id.localeCompare(b.slave_id));
+            data.master_live_trades.sort((a, b) => a.ticket - b.ticket);
+            data.slave_executions.sort((a, b) => a.slave_id.localeCompare(b.slave_id) || a.slave_ticket - b.slave_ticket);
+
+            allAccounts.forEach(acc => {
+                totalBalance += acc.balance;
+                totalEquity += acc.equity;
+            });
+            
+            // Calculate accurate Master Profit from live trades
+            let totalMasterFloating = 0;
+            data.master_live_trades.forEach(t => totalMasterFloating += t.profit);
+            
+            // Calculate accurate Slave Profit
+            let totalSlaveFloating = 0;
+            data.slave_executions.forEach(t => totalSlaveFloating += t.profit);
+            
+            totalProfit = totalMasterFloating + totalSlaveFloating;
+
+            document.getElementById('global-balance').textContent = formatMoney(totalBalance);
+            document.getElementById('global-equity').textContent = formatMoney(totalEquity);
+            
+            const profitEl = document.getElementById('global-profit');
+            profitEl.textContent = formatMoney(totalProfit);
+            profitEl.className = 'metric-value ' + (totalProfit >= 0 ? 'profit-pos' : 'profit-neg');
+
+            // 2. Render Accounts
+            const accGrid = document.getElementById('accounts-container');
+            let accHtml = '';
+
+            data.master_accounts.forEach(m => {
+                const initialBalance = Number.isFinite(m.initial_balance) ? m.initial_balance : m.balance;
+                const profitPct = initialBalance > 0 ? ((m.equity - initialBalance) / initialBalance) * 100 : NaN;
+                const profitClass = Number.isFinite(profitPct) ? (profitPct >= 0 ? 'profit-pos' : 'profit-neg') : '';
+                accHtml += `
+                    <div class="glass-panel account-card master">
+                        <div class="acc-header">
+                            <span class="acc-name">${m.master_id}</span>
+                            <span class="acc-role role-master">Master</span>
+                        </div>
+                        <div class="acc-row"><span class="acc-label">Broker</span><span class="acc-val">${m.broker}</span></div>
+                        <div class="acc-row"><span class="acc-label">Initial Balance</span><span class="acc-val">${formatMoney(initialBalance)}</span></div>
+                        <div class="acc-row"><span class="acc-label">Balance</span><span class="acc-val">${formatMoney(m.balance)}</span></div>
+                        <div class="acc-row"><span class="acc-label">Equity</span><span class="acc-val">${formatMoney(m.equity)}</span></div>
+                        <div class="acc-row"><span class="acc-label">Profit %</span><span class="acc-val ${profitClass}">${formatPercent(profitPct)}</span></div>
+                        <div class="acc-row"><span class="acc-label">Margin Level</span><span class="acc-val">${m.margin_level.toFixed(2)}%</span></div>
+                    </div>
+                `;
+            });
+
+            data.slave_accounts.forEach(s => {
+                const initialBalance = Number.isFinite(s.initial_balance) && s.initial_balance > 0 ? s.initial_balance : NaN;
+                const profitPct = initialBalance > 0 ? ((s.equity - initialBalance) / initialBalance) * 100 : NaN;
+                const profitClass = Number.isFinite(profitPct) ? (profitPct >= 0 ? 'profit-pos' : 'profit-neg') : '';
+                accHtml += `
+                    <div class="glass-panel account-card slave">
+                        <div class="acc-header">
+                            <span class="acc-name">${s.slave_id}</span>
+                            <span class="acc-role role-slave">Slave</span>
+                        </div>
+                        <div class="acc-row"><span class="acc-label">Broker</span><span class="acc-val">${s.broker}</span></div>
+                        <div class="acc-row"><span class="acc-label">Initial Balance</span><span class="acc-val">${formatMoneyOrNA(initialBalance)}</span></div>
+                        <div class="acc-row"><span class="acc-label">Balance</span><span class="acc-val">${formatMoney(s.balance)}</span></div>
+                        <div class="acc-row"><span class="acc-label">Equity</span><span class="acc-val">${formatMoney(s.equity)}</span></div>
+                        <div class="acc-row"><span class="acc-label">Profit %</span><span class="acc-val ${profitClass}">${formatPercent(profitPct)}</span></div>
+                        <div class="acc-row"><span class="acc-label">Margin Level</span><span class="acc-val">${s.margin_level.toFixed(2)}%</span></div>
+                    </div>
+                `;
+            });
+            accGrid.innerHTML = accHtml;
+
+            // 3. Render Trades Linker
+            const tbody = document.getElementById('trades-tbody');
+            
+            // Get currently expanded rows to preserve state
+            const expandedRows = new Set();
+            document.querySelectorAll('.expanded-master').forEach(row => {
+                expandedRows.add(row.id.replace('master-', ''));
+            });
+
+            let tradesHtml = '';
+            
+            // Map mapped slaves
+            const mappedSlavesByMaster = {};
+            data.slave_executions.forEach(se => {
+                if(se.master_ticket > 0) {
+                    if(!mappedSlavesByMaster[se.master_ticket]) mappedSlavesByMaster[se.master_ticket] = [];
+                    mappedSlavesByMaster[se.master_ticket].push(se);
+                }
+            });
+
+            // Iterate Master Trades
+            data.master_live_trades.forEach(mt => {
+                const slaves = mappedSlavesByMaster[mt.ticket] || [];
+                const isExpanded = expandedRows.has(mt.ticket.toString());
+                const masterClass = isExpanded ? "master-row expanded-master" : "master-row";
+                const slaveClass = isExpanded ? "slave-row expanded" : "slave-row";
+                
+                const profitClass = mt.profit >= 0 ? 'profit-pos' : 'profit-neg';
+
+                tradesHtml += `
+                    <tr class="${masterClass}" id="master-${mt.ticket}" onclick="toggleRow(${mt.ticket})">
+                        <td>#${mt.ticket}</td>
+                        <td><span class="symbol-badge">${mt.symbol}</span></td>
+                        <td>${getOrderTypeStr(mt.type)}</td>
+                        <td>${mt.volume.toFixed(2)}</td>
+                        <td>${formatPips(mt.open_price)}</td>
+                        <td>${slaves.length} Linked</td>
+                        <td class="${profitClass}">${formatMoney(mt.profit)}</td>
+                        <td><span class="chevron">▼</span></td>
+                    </tr>
+                    <tr class="${slaveClass}" id="slave-${mt.ticket}">
+                        <td colspan="8">
+                            <div class="slave-table-wrapper">
+                                <table class="inner-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Slave ID</th>
+                                            <th>Slave Ticket</th>
+                                            <th>Exec Type</th>
+                                            <th>Volume</th>
+                                            <th>Exec Price</th>
+                                            <th>SL</th>
+                                            <th>TP</th>
+                                            <th>Floating Profit</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                `;
+                
+                if(slaves.length === 0) {
+                    tradesHtml += `<tr><td colspan="8" style="text-align:center; padding: 1rem; color:var(--text-muted)">Waiting for execution...</td></tr>`;
+                } else {
+                    slaves.forEach(s => {
+                        const sProfitClass = s.profit >= 0 ? 'profit-pos' : 'profit-neg';
+                        tradesHtml += `
+                            <tr>
+                                <td style="font-weight:600; color:#82B1FF;">${s.slave_id}</td>
+                                <td>#${s.slave_ticket}</td>
+                                <td>${getOrderTypeStr(s.type)}</td>
+                                <td>${s.volume.toFixed(2)}</td>
+                                <td>${formatPips(s.open_price)}</td>
+                                <td>${formatPips(s.sl)}</td>
+                                <td>${formatPips(s.tp)}</td>
+                                <td class="${sProfitClass}">${formatMoney(s.profit)}</td>
+                            </tr>
+                        `;
+                    });
+                }
+                
+                tradesHtml += `
+                                    </tbody>
+                                </table>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            });
+            
+            // Also display unmapped manual trades (master_ticket = 0)
+            const manualSlaves = data.slave_executions.filter(se => se.master_ticket === 0);
+            if(manualSlaves.length > 0) {
+                 tradesHtml += `
+                    <tr class="master-row">
+                        <td colspan="8" style="text-align:center; padding: 2rem 1rem; color:var(--accent-red); font-weight:600; letter-spacing:1px; background:rgba(255,23,68,0.05); border-radius: 12px; margin-top: 1rem;">
+                           ⚠️ ${manualSlaves.length} MANUAL / UNMAPPED SLAVE TRADES DETECTED ⚠️
+                        </td>
+                    </tr>
+                `;
+                manualSlaves.forEach(ms => {
+                    const profitClass = ms.profit >= 0 ? 'profit-pos' : 'profit-neg';
+                    tradesHtml += `
+                        <tr class="master-row" style="border-left: 3px solid var(--accent-red)">
+                            <td><span style="color:var(--text-muted)">Unmapped</span></td>
+                            <td><span class="symbol-badge">${ms.symbol}</span></td>
+                            <td>${getOrderTypeStr(ms.type)}</td>
+                            <td>${ms.volume.toFixed(2)}</td>
+                            <td>${formatPips(ms.open_price)}</td>
+                            <td><span style="color:var(--accent-red)">Orphaned in <strong>${ms.slave_id}</strong></span></td>
+                            <td class="${profitClass}">${formatMoney(ms.profit)}</td>
+                            <td></td>
+                        </tr>
+                    `;
+                });
+            }
+
+            if(data.master_live_trades.length === 0 && manualSlaves.length === 0) {
+                tradesHtml = `<tr><td colspan="8" style="text-align:center; padding: 3rem; color:var(--text-muted)">No active trades found in the network.</td></tr>`;
+            }
+
+            tbody.innerHTML = tradesHtml;
+        }
+
+        // Boot
+        async function pollDashboard() {
+            await fetchDashboardData();
+            setTimeout(pollDashboard, 2000);
+        }
+
+        pollDashboard();
+
+        /* =====================================================================
+           THE CONTROL CENTRE
+           =====================================================================
+           Two loops, deliberately different speeds.
+
+           The terminal view polls every 2s because floating P&L moves every
+           tick. The fleet view is driven by `/live/version` -- three counters
+           (last signal seq, last execution id, open alert count) that between
+           them move on every event that changes the picture. Only when one
+           moves does anything refetch. Rebuilding a 20,000-cell chart because a
+           price ticked would make the page unusable for the sake of a number
+           already shown two panels up. */
+
+        const api = (path, options = {}) => fetch(path, {
+            ...options,
+            headers: { 'X-API-Key': apiKey(), 'Content-Type': 'application/json',
+                       ...(options.headers || {}) },
+        });
+
+        async function getJSON(path) {
+            const response = await api(path);
+            if (!response.ok && response.status !== 409) throw new Error('HTTP ' + response.status);
+            return response.json();
+        }
+
+        /* Every write goes through here, so a refusal from `control.py` is
+           surfaced instead of being swallowed. The API returns
+           {ok:false, error:"..."} with a 400 -- that error text is written for
+           a person to read, so show it verbatim. */
+        async function post(path, body) {
+            const response = await api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+            let data = {};
+            try { data = await response.json(); } catch (e) { /* empty body */ }
+            if (!response.ok || data.ok === false) {
+                toast(data.error || ('HTTP ' + response.status), 'bad');
+                return null;
+            }
+            return data;
+        }
+
+        function toast(message, kind) {
+            const el = document.createElement('div');
+            el.className = 'toast ' + (kind || '');
+            el.textContent = message;
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 6000);
+        }
+
+        const money = (v, digits = 0) => v === null || v === undefined
+            ? '<span class="unset">—</span>'
+            : (v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString(undefined,
+                  { minimumFractionDigits: digits, maximumFractionDigits: digits });
+        const signed = (v) => v === null || v === undefined
+            ? '<span class="unset">—</span>'
+            : (v >= 0 ? '+' : '') + v.toLocaleString(undefined, { maximumFractionDigits: 0 });
+
+        // ---- tabs ---------------------------------------------------------
+        let activeTab = localStorage.getItem('wwa_tab') || 'fleet';
+
+        function showTab(name) {
+            activeTab = name;
+            localStorage.setItem('wwa_tab', name);
+            document.querySelectorAll('.tab').forEach(b =>
+                b.classList.toggle('active', b.dataset.tab === name));
+            document.querySelectorAll('.tab-panel').forEach(p =>
+                p.classList.toggle('active', p.id === 'panel-' + name));
+            refreshFleet(true);
+        }
+        document.getElementById('tabbar').addEventListener('click', (event) => {
+            if (event.target.dataset.tab) showTab(event.target.dataset.tab);
+        });
+
+        // ---- fleet --------------------------------------------------------
+        let accountsCache = [];
+
+        async function renderFleet() {
+            const view = await getJSON('/control/accounts');
+            accountsCache = view.accounts || [];
+            const tbody = document.getElementById('fleet-tbody');
+            document.getElementById('fleet-empty').style.display =
+                accountsCache.length ? 'none' : 'block';
+
+            tbody.innerHTML = accountsCache.map(a => {
+                const room = a.headroom || {};
+                const seat = a.seat === null || a.seat === undefined
+                    ? '<span class="unset">unseated</span>'
+                    : `${a.phase} · ${a.seat}`;
+                const days = a.min_trading_days
+                    ? ` <span class="hint">days ${a.trading_days}/${a.min_trading_days}</span>` : '';
+                const locked = a.routing_locked
+                    ? ` <span style="color:var(--accent-red)">LOCKED</span>` : '';
+                return `<tr>
+                    <td>${a.account_id}</td>
+                    <td>${a.label || a.broker_login}${locked}</td>
+                    <td>${a.firm_id}</td>
+                    <td>${a.phase}</td>
+                    <td>${seat}</td>
+                    <td class="num">${money(a.balance)}</td>
+                    <td class="num">${signed(room.target)}</td>
+                    <td class="num">${signed(room.fail)}</td>
+                    <td class="num">${signed(room.daily)}</td>
+                    <td>${a.node || '<span class="unset">—</span>'}</td>
+                    <td>${a.node_status}${days}</td>
+                    <td>
+                        <button class="btn small" data-act="seat" data-id="${a.account_id}">seat</button>
+                        <button class="btn small" data-act="promote" data-id="${a.account_id}">promote</button>
+                        <button class="btn small" data-act="login" data-id="${a.account_id}"
+                                title="A pass issues a NEW broker account. Record its login here.">login</button>
+                        <button class="btn small danger" data-act="close" data-id="${a.account_id}">close</button>
+                    </td></tr>`;
+            }).join('');
+
+            // Fill the selects that reference accounts, so a form cannot name
+            // an account that does not exist.
+            const options = accountsCache.map(a =>
+                `<option value="${a.account_id}">${a.account_id} — ${a.label || a.broker_login}</option>`).join('');
+            ['bind-account', 'payout-account'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el && el.innerHTML !== options) el.innerHTML = options;
+            });
+        }
+
+        document.getElementById('fleet-tbody').addEventListener('click', async (event) => {
+            const button = event.target.closest('button[data-act]');
+            if (!button) return;
+            const id = button.dataset.id;
+            if (button.dataset.act === 'seat') {
+                const phase = prompt('Seat at which level? eval1 / eval2 / funded', 'eval1');
+                if (!phase) return;
+                const result = await post(`/control/accounts/${id}/seat`, { phase });
+                if (result) toast(`account ${id} → ${phase} seat ${result.seat_index}, `
+                                  + `first trade at seq ${result.start_seq}`, 'good');
+            } else if (button.dataset.act === 'promote') {
+                const to = prompt('Promote to? eval2 / funded', 'eval2');
+                if (!to) return;
+                const evidence = prompt('Evidence (the firm\'s email id, a statement) — optional') || null;
+                // A pass does not hand back the same account at a higher level:
+                // the firm issues a NEW one. Ours keeps its id — that is what
+                // carries the seat, the tenancy history and the balance curve —
+                // so only the broker login moves, and it has to be recorded or
+                // the terminal on that seat reports books we no longer trade.
+                const login = prompt('The NEW broker login the firm issued — '
+                                     + 'leave blank if the email has not arrived yet') || null;
+                const result = await post(`/control/accounts/${id}/promote`,
+                                          { to_phase: to, evidence, login });
+                if (result) toast(`account ${id}: ${result.from_phase} → ${to}, `
+                                  + `seat ${result.seat_index}`
+                                  + (login ? `, login ${login}`
+                                           : ' — set its new login with the “login” button'),
+                                  'good');
+            } else if (button.dataset.act === 'login') {
+                const account = accountsCache.find(a => String(a.account_id) === String(id));
+                const login = prompt('New broker login', account ? account.broker_login : '');
+                if (!login) return;
+                const server = prompt('Broker server (blank keeps the current one)',
+                                      account ? account.broker_server : '') || null;
+                const result = await post(`/control/accounts/${id}/credentials`,
+                                          { login, server });
+                if (result) toast(`account ${id} now trades login ${result.login} `
+                                  + `on ${result.server}`, 'good');
+            } else if (button.dataset.act === 'close') {
+                const reason = prompt('Close reason: blown / passed / paid_out / retired', 'blown');
+                if (!reason) return;
+                const result = await post(`/control/accounts/${id}/close`, { reason });
+                if (result) toast(`account ${id} closed (${reason}); its seat is free`, 'good');
+            }
+            invalidate();
+            refreshFleet(true);
+        });
+
+        document.getElementById('form-account').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const form = new FormData(event.target);
+            const body = Object.fromEntries(form.entries());
+            body.charge_fee = form.get('charge_fee') === 'on';
+            body.starting_balance = body.starting_balance ? Number(body.starting_balance) : null;
+            const result = await post('/control/accounts', body);
+            if (result) {
+                toast(`account ${result.account_id} added`
+                      + (result.fee_booked ? `, fee ${money(result.fee_booked, 2)} booked` : ''), 'good');
+                event.target.reset();
+                refreshFleet(true);
+            }
+        });
+
+        document.getElementById('form-bind').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const form = new FormData(event.target);
+            const node = form.get('node_id');
+            const result = await post(`/control/nodes/${node}/bind`,
+                                      { account_id: Number(form.get('account_id')) });
+            if (result) {
+                toast(`${node} → account ${result.account_id}: backfilled `
+                      + `${result.executions_backfilled} execution(s)`, 'good');
+                refreshFleet(true);
+            }
+        });
+
+        async function renderPickers() {
+            const [firms, nodes] = await Promise.all([
+                getJSON('/control/firms'), getJSON('/control/nodes')]);
+            const firmSelect = document.getElementById('firm-select');
+            const firmOptions = (firms.firms || []).map(f =>
+                `<option value="${f.firm_id}">${f.label || f.firm_id}</option>`).join('');
+            if (firmSelect.innerHTML !== firmOptions) firmSelect.innerHTML = firmOptions;
+
+            const nodeSelect = document.getElementById('node-select');
+            const nodeOptions = (nodes.nodes || []).filter(n => n.role === 'slave' || n.role === 'master')
+                .map(n => `<option value="${n.node_id}">${n.node_id} (${n.role}, ${n.status})`
+                          + `${n.account_id ? ' → account ' + n.account_id : ' — unbound'}</option>`).join('');
+            if (nodeSelect.innerHTML !== nodeOptions) nodeSelect.innerHTML = nodeOptions;
+        }
+
+        // ---- rehearsal ----------------------------------------------------
+        const rehearseOut = document.getElementById('rehearse-out');
+
+        async function rehearse(body) {
+            const form = new FormData(document.getElementById('form-rehearse'));
+            rehearseOut.textContent = 'running…';
+            const result = await post('/control/rehearse', {
+                win_pct: Number(form.get('win_pct')),
+                loss_pct: Number(form.get('loss_pct')),
+                win_rate: Number(form.get('win_rate')),
+                ...body,
+            });
+            if (!result) { rehearseOut.textContent = ''; return; }
+
+            if (result.cleared) {
+                const reset = result.cleared.reset;
+                rehearseOut.textContent =
+                    `cleared ${result.cleared.signals} signal(s), `
+                    + `${result.cleared.executions} execution(s), `
+                    + `${result.cleared.payouts} payout(s).`
+                    + (reset ? `
+reset ${reset.accounts} account(s) to eval1 and `
+                               + `re-seated ${reset.reseated.length}.` : '')
+                    + ' Real history untouched.';
+            } else if (result.trades !== undefined) {
+                const lines = result.events.map(e =>
+                    `seq ${String(e.seq).padStart(4)}  account ${e.account_id}  `
+                    + `${Math.round(e.before).toLocaleString()} → `
+                    + `${Math.round(e.after).toLocaleString()}  ${e.event}`);
+                rehearseOut.textContent =
+                    `${result.trades} trade(s), ${result.taken} account-trade(s) taken\n`
+                    + (lines.join('\n') || 'nothing passed or blew up — try more trades, '
+                                         + 'or a bigger win %');
+            } else {
+                // A single trade: the interesting part is the VERDICT tally --
+                // who was on duty, who was resting, who is still on the ladder.
+                const tally = Object.entries(result.tally || {})
+                    .map(([reason, n]) => `  ${reason.padEnd(24)}${n}`).join('\n');
+                const moves = (result.outcomes || []).map(o =>
+                    `  account ${o.account_id}  ${Math.round(o.before).toLocaleString()} → `
+                    + `${Math.round(o.after).toLocaleString()}`
+                    + (o.event ? `  ${o.event}` : '')).join('\n');
+                rehearseOut.textContent =
+                    `seq ${result.seq}: ${result.pct > 0 ? '+' : ''}${result.pct}% to `
+                    + `${result.took.length} account(s)\n${tally}\n${moves}`;
+            }
+            invalidate();
+            refreshFleet(true);
+        }
+
+        document.getElementById('btn-win').onclick = () => {
+            const form = new FormData(document.getElementById('form-rehearse'));
+            rehearse({ win_pct: Number(form.get('win_pct')), loss_pct: null });
+        };
+        document.getElementById('btn-loss').onclick = () => {
+            const form = new FormData(document.getElementById('form-rehearse'));
+            rehearse({ win_pct: null, loss_pct: Number(form.get('loss_pct')) });
+        };
+        document.getElementById('btn-run').onclick = () => {
+            const form = new FormData(document.getElementById('form-rehearse'));
+            rehearse({ run: Number(form.get('run')) });
+        };
+        document.getElementById('btn-clear').onclick = () => {
+            if (confirm('Delete every rehearsal trade AND reset every account back to '
+                        + 'eval1 at its starting balance? Real history is untouched.')) {
+                rehearse({ clear: true });
+            }
+        };
+
+        // ---- pipeline -----------------------------------------------------
+        let calendarVersion = null;
+
+        async function renderPipeline(force) {
+            const policy = await getJSON('/control/policy');
+            const summary = document.getElementById('policy-summary');
+            if (policy.ok === false) {
+                summary.innerHTML = `<p class="hint">No fleet policy yet. Import the
+                    simulator's own defaults so the live fleet runs the seat counts,
+                    ladder rungs and duty cycles the model was measured at:</p>
+                    <button class="btn" id="btn-policy-import">Import wwa/config/defaults.yaml</button>`;
+                document.getElementById('btn-policy-import').onclick = async () => {
+                    if (await post('/control/policy/import', {})) {
+                        toast('policy imported', 'good'); renderPipeline(true);
+                    }
+                };
+            } else {
+                // The editable grid. Rebuilt only when the shape changes, so
+                // typing into a field is not wiped by the next 4s poll.
+                const tbody = document.getElementById('policy-tbody');
+                const stamp = JSON.stringify(policy.levels);
+                if (force || tbody.dataset.stamp !== stamp) {
+                    tbody.dataset.stamp = stamp;
+                    tbody.innerHTML = (policy.levels || []).map(l => `<tr>
+                        <td><strong>${l.phase}</strong></td>
+                        <td><input class="pol" data-k="${l.phase}_seats" type="number"
+                                   min="1" value="${l.seats}" style="width:5rem"></td>
+                        <td><input class="pol" data-k="${l.phase}_stagger_trades" type="number"
+                                   min="0" value="${l.stagger_trades}" style="width:5rem"></td>
+                        <td><input class="pol" data-k="${l.phase}_rotation_on_trades" type="number"
+                                   min="1" value="${l.rotation_on_trades}" style="width:5rem"></td>
+                        <td><input class="pol" data-k="${l.phase}_rotation_off_trades" type="number"
+                                   min="0" value="${l.rotation_off_trades}" style="width:5rem"></td>
+                        <td class="hint">[${l.offsets.join(', ')}]</td></tr>`).join('');
+                }
+                document.getElementById('policy-note').textContent =
+                    `policy ${policy.policy_id} · from ${policy.imported_from || 'hand-set'}`;
+
+                summary.innerHTML = (policy.levels || []).map(l =>
+                    `<div><strong>${l.phase}</strong> — ${l.seats} seats · rung ${l.stagger_trades}
+                     · duty ${l.rotation_on_trades} on / ${l.rotation_off_trades} off
+                     · offsets [${l.offsets.join(', ')}]</div>`).join('')
+                    + `<p class="hint">Seat <em>k</em> opens at k × rung and rests k rungs late —
+                       that is why the offsets count down. ${policy.seated.length} account(s) seated.</p>`;
+            }
+
+            const chart = await getJSON('/live/calendar?width=1100');
+            const note = document.getElementById('calendar-note');
+            if (chart.unavailable || !chart.spec) {
+                document.getElementById('calendar').innerHTML = '';
+                note.textContent = 'Nothing to draw yet: ' + (chart.unavailable
+                    || 'no accounts have been seated, so there are no seats to show.');
+                return;
+            }
+            if (typeof vegaEmbed === 'undefined') {
+                note.textContent = 'The chart library did not load — this page fetches Vega '
+                    + 'from a CDN, so the browser needs outbound internet.';
+                return;
+            }
+            await vegaEmbed('#calendar', chart.spec, { actions: false, renderer: 'canvas' });
+            const s = chart.summary || {};
+            note.textContent = `${s.steps} signal(s) · ${s.cells} cell(s) · `
+                + `showing trades ${s.window ? s.window[0] + '–' + s.window[1] : '—'}`
+                + (s.conserved === false ? ' · ⚠ the funnel does not balance' : '');
+        }
+
+        document.getElementById('form-policy').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const settings = {};
+            document.querySelectorAll('#policy-tbody input.pol').forEach(input => {
+                settings[input.dataset.k] = Number(input.value);
+            });
+            const result = await post('/control/policy', {
+                settings, reseat: document.getElementById('policy-reseat').checked });
+            if (!result) return;
+            const moved = (result.reseated || []).map(r =>
+                `account ${r.account_id} → ${r.phase} seat ${r.seat} at signal ${r.start_seq}`);
+            toast(`policy ${result.policy_id} applied`
+                  + (moved.length ? `; re-seated ${moved.length}` : ''), 'good');
+            if (moved.length) console.log(moved.join('\n'));
+            invalidate();
+            renderPipeline(true);
+        });
+
+        async function renderOverlap() {
+            const stats = await getJSON('/control/overlap');
+            const card = (title, value, hint) => `<div class="glass-panel metric-card">
+                <div class="metric-title">${title}</div>
+                <div class="metric-value">${value}</div>
+                <div class="hint">${hint || ''}</div></div>`;
+            document.getElementById('overlap-metrics').innerHTML =
+                card('Pairwise overlap',
+                     stats.avg_pairwise_overlap === null ? '—' : stats.avg_pairwise_overlap,
+                     'the number this whole architecture exists to hold down')
+                + card('Effective accounts', stats.effective_accounts ?? '—',
+                       'how many independent accounts you really have')
+                + card('Signals', stats.signals ?? 0,
+                       'each one routed per account — copy-all measures ~23%');
+        }
+
+        // ---- safety -------------------------------------------------------
+        async function renderSafety() {
+            const [alerts, recon] = await Promise.all([
+                getJSON('/alerts'), getJSON('/reconciliation?limit=15')]);
+
+            const rows = alerts.alerts || alerts || [];
+            document.getElementById('alerts-list').innerHTML = rows.length
+                ? rows.map(a => `<div class="alert-row ${a.severity}">
+                        <span class="alert-kind">${a.kind}</span>
+                        <span>account ${a.account_id ?? '—'}</span>
+                        <span class="hint">since ${a.raised_at}${a.seen_count > 1 ? ` ×${a.seen_count}` : ''}</span>
+                        <span class="hint">${(a.detail || '').slice(0, 160)}</span>
+                    </div>`).join('')
+                : '<p class="hint">No open alerts.</p>';
+
+            const list = recon.reconciliation || recon || [];
+            document.getElementById('recon-tbody').innerHTML = list.map(r => `<tr>
+                <td>${r.account_id}</td><td>${(r.at_ts || '').slice(0, 19)}</td>
+                <td class="num">${money(r.our_balance, 2)}</td>
+                <td class="num">${money(r.broker_balance, 2)}</td>
+                <td class="num">${signed(r.balance_delta)}</td>
+                <td class="num">${r.broker_open_count}</td>
+                <td class="num">${r.orphan_count}</td>
+                <td>${r.verdict}</td></tr>`).join('');
+        }
+
+        // ---- money --------------------------------------------------------
+        async function renderMoney() {
+            const [book, payouts] = await Promise.all([
+                getJSON('/control/bankroll'), getJSON('/control/payouts')]);
+            const card = (title, value, hint) => `<div class="glass-panel metric-card">
+                <div class="metric-title">${title}</div><div class="metric-value">${value}</div>
+                <div class="hint">${hint || ''}</div></div>`;
+            document.getElementById('bankroll-metrics').innerHTML =
+                card('Net', money(book.net, 2), 'payouts received less fees paid')
+                + card('Fees paid', money(book.fees_paid, 2), 'the ROI denominator')
+                + card('Received', money(book.received, 2), '')
+                + card('ROI', (book.roi_pct ?? 0).toFixed(1) + '%', '');
+
+            document.getElementById('payout-tbody').innerHTML = (payouts.payouts || []).map(p => `<tr>
+                <td>${p.payout_id}</td><td>${p.label || p.account_id}</td>
+                <td class="num">${money(p.requested_amount, 2)}</td>
+                <td class="num">${p.received_amount === null ? '<span class="unset">—</span>'
+                                                             : money(p.received_amount, 2)}</td>
+                <td>${p.status}</td>
+                <td>${p.status === 'requested'
+                    ? `<button class="btn small" data-pay="${p.payout_id}">received</button>` : ''}</td>
+                </tr>`).join('');
+        }
+
+        document.getElementById('payout-tbody').addEventListener('click', async (event) => {
+            const id = event.target.dataset?.pay;
+            if (!id) return;
+            const amount = prompt('Amount that actually arrived (blank = the full request)');
+            const fee = prompt('Firm/wire fee, if any') || null;
+            const reference = prompt('Reference (wire id)') || null;
+            const result = await post(`/control/payouts/${id}/receive`, {
+                amount: amount ? Number(amount) : null,
+                fee: fee ? Number(fee) : null, reference });
+            if (result) { toast(`payout ${id} ${result.status}`, 'good'); renderMoney(); }
+        });
+
+        document.getElementById('form-payout').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const form = new FormData(event.target);
+            const result = await post('/control/payouts', {
+                account_id: Number(form.get('account_id')), amount: Number(form.get('amount')) });
+            if (result) {
+                toast(`payout ${result.payout_id} requested — not in the bankroll until it arrives`, 'good');
+                event.target.reset(); renderMoney();
+            }
+        });
+
+        // ---- the version-driven loop ---------------------------------------
+        function invalidate() { calendarVersion = null; }
+
+        async function refreshFleet(force) {
+            try {
+                const version = await getJSON('/live/version');
+                const stamp = `${version.signals}:${version.execution}:${version.closes}:${version.alerts}`;
+                if (!force && stamp === calendarVersion) return;
+                calendarVersion = stamp;
+
+                // Only the visible panel is rendered. Four tabs' worth of
+                // fetches on every tick would make the poll the slowest thing
+                // on the page, and three of them would be invisible.
+                if (activeTab === 'fleet') { await renderFleet(); await renderPickers(); }
+                else if (activeTab === 'pipeline') { await renderPipeline(force); await renderOverlap(); }
+                else if (activeTab === 'safety') await renderSafety();
+                else if (activeTab === 'money') await renderMoney();
+            } catch (error) {
+                console.error('control refresh failed:', error);
+            }
+        }
+
+        async function pollControl() {
+            await refreshFleet(false);
+            setTimeout(pollControl, 4000);
+        }
+
+        showTab(activeTab);
+        pollControl();
+    </script>
+</body>
+</html>

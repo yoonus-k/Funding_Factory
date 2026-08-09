@@ -1,0 +1,432 @@
+"""Reconciliation, alerts, locks and the audit trail.
+
+Phase 4 of docs/production_plan.md. The system stops trusting its own arithmetic.
+
+**The broker is truth.** Every `/slaves/sync` already carries the broker's own
+answer -- its balance and its open positions -- so every sync is a reconciliation
+opportunity and no separate polling loop is needed.
+
+Three principles, each of which is a rule rather than a preference:
+
+  * **Never auto-close anything.** A manual trade and a failed reconciliation
+    look identical from here, and closing the wrong one is unrecoverable. Alert
+    and let a human decide -- which is what the existing dashboard's rogue-trade
+    banner already does, and it is right.
+  * **A breach locks one account, not the fleet.** Binning a loser is *normal*
+    in this architecture -- field guide rule 02, "bin losers at -6%, no recovery
+    attempts". Halting everything because one evaluation died would be the
+    system fighting the strategy.
+  * **A restart never re-opens.** On boot nothing is routed to an account until
+    it has reconciled at least once, so a backend that comes back up after an
+    outage cannot re-issue an hour of stale signals.
+
+**Drift is a quality metric before it is a fault.** Our expected balance is built
+from the trade record, and a close we only INFERRED carries no commission and no
+swap. So a small persistent drift measures how much of the record is approximate;
+it is only a fault above the policy's tolerance.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from . import notify
+from .db import now, set_halt
+
+# Alert kinds. Strings, not an enum, for the same reason `wwa/models/enums.py`
+# gives: they travel through JSON, SQLite and a Telegram message unchanged.
+RECON_DRIFT = "recon_drift"
+ORPHAN_UNMAPPED = "orphan_unmapped"
+ORPHAN_UNROUTED = "orphan_unrouted"
+FAIL_BREACH = "fail_line_breach"
+DAILY_BREACH = "daily_loss_breach"
+NODE_STALE = "node_stale"
+POSITION_MISMATCH = "position_mismatch"
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# ---------------------------------------------------------------------------
+# Alerts
+# ---------------------------------------------------------------------------
+
+def raise_alert(conn: sqlite3.Connection, kind: str, severity: str, summary: str,
+                dedupe_key: str, account_id: int | None = None,
+                node_id: str | None = None, detail: dict | None = None) -> int:
+    """Raise or refresh an alert. Returns its id.
+
+    Deduplicated on `dedupe_key` while it is live, so a condition that persists
+    for an hour is one alert seen 720 times rather than 720 alerts. Only the
+    first sighting is pushed -- re-notifying every five seconds is how a real
+    alert gets muted.
+    """
+    stamp = now()
+    payload = json.dumps(detail or {}, default=str)
+    existing = conn.execute(
+        "SELECT alert_id, seen_count FROM alert WHERE dedupe_key=? AND cleared_at IS NULL",
+        (dedupe_key,)).fetchone()
+
+    if existing:
+        conn.execute(
+            "UPDATE alert SET last_seen=?, seen_count=?, detail=? WHERE alert_id=?",
+            (stamp, existing["seen_count"] + 1, payload, existing["alert_id"]))
+        return existing["alert_id"]
+
+    conn.execute("""
+        INSERT INTO alert (kind, severity, account_id, node_id, dedupe_key,
+                           raised_at, last_seen, detail)
+        VALUES (?,?,?,?,?,?,?,?)
+    """, (kind, severity, account_id, node_id, dedupe_key, stamp, stamp, payload))
+    alert_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    label = None
+    if account_id:
+        row = conn.execute("SELECT label FROM prop_account WHERE account_id=?",
+                           (account_id,)).fetchone()
+        label = row["label"] if row else str(account_id)
+    if notify.alert(kind, severity, summary, detail, label or node_id):
+        conn.execute("UPDATE alert SET notified_at=? WHERE alert_id=?", (stamp, alert_id))
+    print(f"[alert] {severity.upper()} {kind}: {summary}", flush=True)
+    return alert_id
+
+
+def clear_alert(conn: sqlite3.Connection, dedupe_key: str) -> int:
+    """Close a live alert whose condition has gone away."""
+    return conn.execute(
+        "UPDATE alert SET cleared_at=? WHERE dedupe_key=? AND cleared_at IS NULL",
+        (now(), dedupe_key)).rowcount
+
+
+def open_alerts(conn: sqlite3.Connection, severity: str | None = None) -> list[dict]:
+    query = "SELECT * FROM alert WHERE cleared_at IS NULL"
+    params: list = []
+    if severity:
+        query += " AND severity = ?"
+        params.append(severity)
+    query += " ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, raised_at"
+    return [dict(r) for r in conn.execute(query, params)]
+
+
+# ---------------------------------------------------------------------------
+# Audit
+# ---------------------------------------------------------------------------
+
+def audit(conn: sqlite3.Connection, actor: str, action: str,
+          subject_type: str | None = None, subject_id=None,
+          before: dict | None = None, after: dict | None = None,
+          source: str = "api") -> None:
+    conn.execute("""
+        INSERT INTO audit_log (actor, action, subject_type, subject_id,
+                               before_json, after_json, at_ts, source)
+        VALUES (?,?,?,?,?,?,?,?)
+    """, (actor, action, subject_type, None if subject_id is None else str(subject_id),
+          json.dumps(before, default=str) if before else None,
+          json.dumps(after, default=str) if after else None, now(), source))
+
+
+# ---------------------------------------------------------------------------
+# Per-account routing lock
+# ---------------------------------------------------------------------------
+
+def lock_account(conn: sqlite3.Connection, account_id: int, reason: str,
+                 actor: str = "system") -> None:
+    """Stop routing to ONE account. Not a close, and not a fleet halt.
+
+    The account keeps its seat and its history; it simply stops being offered
+    trades until a human looks. Closing it is a separate, deliberate act --
+    `fleetctl.py account close` -- because a lock is reversible and a close is
+    the firm's verdict, not ours.
+    """
+    row = conn.execute("SELECT routing_locked FROM prop_account WHERE account_id=?",
+                       (account_id,)).fetchone()
+    if row is None or row["routing_locked"]:
+        return
+    conn.execute("UPDATE prop_account SET routing_locked=1, routing_lock_reason=?, "
+                 "routing_locked_at=?, updated_at=? WHERE account_id=?",
+                 (reason, now(), now(), account_id))
+    audit(conn, actor, "lock_account", "prop_account", account_id,
+          after={"reason": reason}, source="safety")
+
+
+def unlock_account(conn: sqlite3.Connection, account_id: int, actor: str) -> bool:
+    changed = conn.execute(
+        "UPDATE prop_account SET routing_locked=0, routing_lock_reason=NULL, "
+        "routing_locked_at=NULL, updated_at=? WHERE account_id=? AND routing_locked=1",
+        (now(), account_id)).rowcount
+    if changed:
+        audit(conn, actor, "unlock_account", "prop_account", account_id, source="cli")
+    return bool(changed)
+
+
+# ---------------------------------------------------------------------------
+# Boot guard
+# ---------------------------------------------------------------------------
+
+def mark_boot(conn: sqlite3.Connection) -> None:
+    """Record that the process (re)started.
+
+    Until an account reconciles after this moment, nothing is routed to it. A
+    backend returning from an outage must not re-issue an hour of stale signals
+    to a terminal that has been offline just as long.
+    """
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('booted_at', ?)",
+                 (now(),))
+    conn.commit()
+
+
+def booted_at(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute("SELECT value FROM meta WHERE key='booted_at'").fetchone()
+    return row["value"] if row else None
+
+
+def reconciled_since_boot(conn: sqlite3.Connection) -> set[int]:
+    """Accounts that have reported to us since the process started."""
+    boot = booted_at(conn)
+    if not boot:
+        return set()
+    rows = conn.execute(
+        "SELECT DISTINCT account_id FROM reconciliation WHERE at_ts >= ?", (boot,)).fetchall()
+    return {r["account_id"] for r in rows}
+
+
+# ---------------------------------------------------------------------------
+# Reconciliation
+# ---------------------------------------------------------------------------
+
+def expected_balance(conn: sqlite3.Connection, account_id: int) -> float | None:
+    """What the trade record says this account should hold.
+
+    Starting balance plus every closed trade's net P&L. Deliberately built from
+    the record rather than read from the cache, because comparing the cache to
+    the broker would compare the broker to itself -- `touch_account` sets it
+    from telemetry.
+    """
+    row = conn.execute("SELECT starting_balance FROM prop_account WHERE account_id=?",
+                       (account_id,)).fetchone()
+    if row is None or row["starting_balance"] is None:
+        return None
+    realised = conn.execute("""
+        SELECT COALESCE(SUM(c.net_pnl), 0.0)
+          FROM execution e JOIN execution_close c USING (execution_id)
+         WHERE e.account_id = ?
+    """, (account_id,)).fetchone()[0]
+    return float(row["starting_balance"]) + float(realised or 0.0)
+
+
+def reconcile(conn: sqlite3.Connection, account_id: int, node_id: str,
+              broker_balance: float, broker_trades, policy) -> dict:
+    """Compare what we believe about an account to what the broker just said.
+
+    Called from `/slaves/sync`, where the telemetry post IS the broker's report.
+    Returns the verdict; raises and clears alerts as a side effect.
+    """
+    ours = expected_balance(conn, account_id)
+    delta = None if ours is None else round(broker_balance - ours, 2)
+
+    reported = {int(t.slave_ticket) for t in broker_trades}
+    our_open = conn.execute(
+        "SELECT slave_ticket, master_ticket FROM execution "
+        "WHERE account_id=? AND status='open'", (account_id,)).fetchall()
+    our_tickets = {int(r["slave_ticket"]) for r in our_open}
+
+    orphans = _orphans(conn, account_id, broker_trades)
+    verdict = "match"
+    detail: dict = {"orphans": orphans}
+
+    tolerance = max(float(policy["recon_tolerance_abs"]),
+                    abs(broker_balance) * float(policy["recon_tolerance_pct"]) / 100.0)
+    if delta is not None and abs(delta) > tolerance:
+        verdict = "drift"
+        detail["balance"] = {"ours": ours, "broker": broker_balance,
+                             "delta": delta, "tolerance": round(tolerance, 2)}
+        inferred = conn.execute("""
+            SELECT COUNT(*) FROM execution e JOIN execution_close c USING (execution_id)
+             WHERE e.account_id=? AND c.close_source='inferred'
+        """, (account_id,)).fetchone()[0]
+        detail["inferred_closes"] = inferred
+        raise_alert(
+            conn, RECON_DRIFT, "warn",
+            f"balance differs from the record by {delta:+,.2f} "
+            f"(tolerance {tolerance:,.2f}; {inferred} inferred close(s))",
+            dedupe_key=f"{RECON_DRIFT}:{account_id}", account_id=account_id,
+            node_id=node_id, detail=detail)
+    else:
+        clear_alert(conn, f"{RECON_DRIFT}:{account_id}")
+
+    # A position we think is open that the broker does not report is normal for
+    # `CLOSE_GRACE_SECONDS` -- `executions.sweep_closes` owns that. Only the
+    # reverse is a mismatch worth naming here.
+    if reported - our_tickets:
+        detail["unknown_positions"] = sorted(reported - our_tickets)
+
+    if orphans:
+        verdict = "breach"
+        kinds = {o["kind"] for o in orphans}
+        kind = ORPHAN_UNROUTED if ORPHAN_UNROUTED in kinds else ORPHAN_UNMAPPED
+        raise_alert(
+            conn, kind, "critical",
+            f"{len(orphans)} position(s) open on this account that the router did "
+            f"not authorise. NOT closed automatically -- check the terminal.",
+            dedupe_key=f"orphan:{account_id}", account_id=account_id,
+            node_id=node_id, detail={"orphans": orphans})
+    else:
+        clear_alert(conn, f"orphan:{account_id}")
+
+    conn.execute("""
+        INSERT INTO reconciliation (account_id, at_ts, our_balance, broker_balance,
+                                    balance_delta, our_open_count, broker_open_count,
+                                    orphan_count, verdict, detail)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+    """, (account_id, now(), ours, broker_balance, delta, len(our_tickets),
+          len(reported), len(orphans), verdict, json.dumps(detail, default=str)))
+
+    return {"verdict": verdict, "delta": delta, "orphans": len(orphans)}
+
+
+def _orphans(conn: sqlite3.Connection, account_id: int, broker_trades) -> list[dict]:
+    """Positions the router did not authorise.
+
+    Two kinds, and the distinction matters when you go to look at the terminal:
+
+      * `unmapped`   -- no signal has that master ticket. Somebody clicked Buy
+                        on the slave, or the master's signal never arrived.
+      * `unrouted`   -- the signal exists and this account's verdict was `skip`.
+                        The EA is not obeying the router, or somebody opened the
+                        position by hand.
+
+    Both are always counted. This used to return nothing unless dispatch was in
+    enforce mode, which was correct while a shadow fleet was *supposed* to take
+    everything; routing is unconditional now, so a position the router did not
+    authorise is a fault wherever it came from.
+    """
+    out = []
+    for t in broker_trades:
+        master_ticket = int(t.master_ticket)
+        if master_ticket <= 0:
+            out.append({"kind": ORPHAN_UNMAPPED, "slave_ticket": int(t.slave_ticket),
+                        "symbol": t.symbol, "master_ticket": master_ticket})
+            continue
+        row = conn.execute("""
+            SELECT d.decision FROM signal s
+              LEFT JOIN routing_decision d
+                     ON d.signal_id = s.signal_id AND d.account_id = ?
+             WHERE s.master_ticket = ? ORDER BY s.seq DESC LIMIT 1
+        """, (account_id, master_ticket)).fetchone()
+        if row is None:
+            out.append({"kind": ORPHAN_UNMAPPED, "slave_ticket": int(t.slave_ticket),
+                        "symbol": t.symbol, "master_ticket": master_ticket})
+        elif row["decision"] != "copy":
+            out.append({"kind": ORPHAN_UNROUTED, "slave_ticket": int(t.slave_ticket),
+                        "symbol": t.symbol, "master_ticket": master_ticket,
+                        "verdict": row["decision"]})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Limit breaches
+# ---------------------------------------------------------------------------
+
+def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
+                 headroom: dict) -> list[str]:
+    """Has this account crossed a line the firm cares about?
+
+    A breach **locks** the account and alerts. It does not close it and it does
+    not halt the fleet: the firm decides whether an account is dead, and binning
+    losers is what this architecture does on purpose.
+    """
+    breached = []
+
+    if headroom.get("fail") is not None and headroom["fail"] <= 0:
+        breached.append(FAIL_BREACH)
+        lock_account(conn, account_id, "fail line breached")
+        raise_alert(
+            conn, FAIL_BREACH, "critical",
+            f"balance {account['balance']:,.2f} is past the fail line. Routing to "
+            "this account is LOCKED. Confirm with the firm, then "
+            "`fleetctl.py account close`.",
+            dedupe_key=f"{FAIL_BREACH}:{account_id}", account_id=account_id,
+            detail={"balance": account["balance"], "headroom": headroom})
+    else:
+        clear_alert(conn, f"{FAIL_BREACH}:{account_id}")
+
+    if headroom.get("daily") is not None and headroom["daily"] <= 0:
+        breached.append(DAILY_BREACH)
+        lock_account(conn, account_id, "daily loss limit breached")
+        raise_alert(
+            conn, DAILY_BREACH, "critical",
+            f"daily loss limit breached (-{firm['daily_loss_pct']}% from "
+            f"{account['daily_start_balance']:,.2f}). Routing LOCKED.",
+            dedupe_key=f"{DAILY_BREACH}:{account_id}", account_id=account_id,
+            detail={"balance": account["balance"], "headroom": headroom})
+    else:
+        clear_alert(conn, f"{DAILY_BREACH}:{account_id}")
+
+    return breached
+
+
+def check_stale_nodes(conn: sqlite3.Connection, limit_seconds: int) -> int:
+    """Alert on terminals that have stopped reporting.
+
+    A stale node is already refused by the router, but silence is exactly the
+    failure you do not notice: nothing errors, trades simply stop copying.
+    """
+    cutoff = (_utcnow() - timedelta(seconds=limit_seconds)).isoformat()
+    rows = conn.execute("""
+        SELECT n.node_id, n.last_ping, n.account_id, a.label
+          FROM node n LEFT JOIN prop_account a USING (account_id)
+         WHERE n.account_id IS NOT NULL
+    """).fetchall()
+    stale = 0
+    for row in rows:
+        key = f"{NODE_STALE}:{row['node_id']}"
+        if row["last_ping"] and row["last_ping"] >= cutoff:
+            clear_alert(conn, key)
+            continue
+        stale += 1
+        raise_alert(conn, NODE_STALE, "warn",
+                    f"{row['node_id']} has not reported since {row['last_ping'] or 'ever'}",
+                    dedupe_key=key, account_id=row["account_id"],
+                    node_id=row["node_id"], detail={"last_ping": row["last_ping"]})
+    return stale
+
+
+def systemic_halt_check(conn: sqlite3.Connection) -> bool:
+    """Trip the fleet halt only for things that are wrong with the SYSTEM.
+
+    One account blowing up is the strategy working. Several at once, or the
+    router being disobeyed, is the system not working -- and that is the only
+    kind of thing that should stop everything.
+    """
+    if conn.execute("SELECT is_halted FROM risk_state WHERE id=1").fetchone()["is_halted"]:
+        return False
+
+    unrouted = conn.execute(
+        "SELECT COUNT(*) FROM alert WHERE kind=? AND cleared_at IS NULL",
+        (ORPHAN_UNROUTED,)).fetchone()[0]
+    if unrouted:
+        set_halt(conn, True, "router is being disobeyed (unrouted positions)", "system")
+        audit(conn, "system", "auto_halt", "fleet", None,
+              after={"reason": ORPHAN_UNROUTED, "accounts": unrouted}, source="safety")
+        notify.alert("auto_halt", "critical",
+                     "FLEET HALTED: positions are open that the router did not "
+                     "authorise. Every route is now refused.", {"accounts": unrouted})
+        return True
+
+    recent = (_utcnow() - timedelta(minutes=30)).isoformat()
+    breaches = conn.execute(
+        "SELECT COUNT(DISTINCT account_id) FROM alert "
+        "WHERE kind IN (?,?) AND raised_at >= ? AND cleared_at IS NULL",
+        (FAIL_BREACH, DAILY_BREACH, recent)).fetchone()[0]
+    if breaches >= 3:
+        set_halt(conn, True, f"{breaches} accounts breached within 30 minutes", "system")
+        audit(conn, "system", "auto_halt", "fleet", None,
+              after={"reason": "multi_breach", "accounts": breaches}, source="safety")
+        notify.alert("auto_halt", "critical",
+                     f"FLEET HALTED: {breaches} accounts breached a limit within "
+                     "30 minutes. That is not one bad evaluation.", None)
+        return True
+    return False

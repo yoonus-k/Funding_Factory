@@ -45,6 +45,8 @@ If it only changes pixels it sits next to what it draws and applies at once.
 from __future__ import annotations
 
 import random
+import sqlite3
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -53,7 +55,7 @@ from wwa.app import controls as settings
 from wwa.app.controls import Controls
 from wwa.engine import WWASimulator
 from wwa.models.enums import Action, Phase
-from wwa.store import RunStore
+from wwa.store import RunStore, live
 from wwa.viz import charts, palette
 from wwa.viz.calendar import BAND_TITLE, readable_window, rotation_calendar
 
@@ -331,6 +333,8 @@ def library_view(read_only: bool) -> None:
             "realized_r_per_trade": diag["realized_r_per_trade"]})
         st.success(f"Saved {saved[:8]}")
 
+    _live_section()
+
     catalogue = store.list_runs(limit=100)
     if catalogue.empty:
         st.caption("Nothing saved yet.")
@@ -351,6 +355,46 @@ def library_view(read_only: bool) -> None:
     pick[2].button("🗑 Delete", use_container_width=True, on_click=_delete_run)
 
     st.dataframe(catalogue, use_container_width=True, hide_index=True)
+
+
+def _live_section() -> None:
+    """Open the real fleet in the same charts.
+
+    `LiveView` subclasses `RunView` subclasses `WWASimulator`, so every `get_*`
+    the page calls works unchanged -- the calendar cannot tell a live fleet from
+    a simulated one, which is what `run.source` was put in the ledger for.
+    """
+    st.markdown("<div class='wwa-rule'></div>", unsafe_allow_html=True)
+    st.markdown("##### 📡 Live fleet")
+    st.caption("The trade copier's own database, rendered by these charts. Read-only: "
+               "the transport is disabled because a live fleet is advanced by the "
+               "market, not by this page.")
+
+    row = st.columns([6, 2, 2], vertical_alignment="bottom")
+    path = row[0].text_input(
+        "Path to `tradesync.db`", value=str(live.DEFAULT_LIVE_DB), key="live_path",
+        help="Usually a copy pulled down from /var/backups/tradesync on the VPS.")
+    row[1].button("📡 Open live", use_container_width=True,
+                  on_click=_load_live, args=(path,))
+
+    if st.session_state.get("live_error"):
+        st.warning(st.session_state.pop("live_error"))
+
+
+def _load_live(path: str) -> None:
+    try:
+        view = live.LiveView.open(path)
+    except (live.LiveDataMissing, sqlite3.Error) as error:
+        st.session_state.live_error = str(error)
+        return
+    st.session_state.simulator = view
+    st.session_state.loaded_run = (
+        f"{view.meta['label']} · {view.steps} signals · "
+        f"{Path(view.meta['fetched_from']).name}")
+    st.session_state.inspect_account = None
+    st.session_state.grid_pick = None
+    st.session_state.pop("cursor", None)
+    st.session_state.view = "run"
 
 
 def _load_run(describe) -> None:

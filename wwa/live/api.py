@@ -1,0 +1,1213 @@
+"""Trade Sync Engine API.
+
+Phase 0 of docs/production_plan.md -- "stop the bleeding". Every endpoint below
+now requires an API key (see auth.py), the two `/admin` endpoints that could wipe
+or leak the database are gone, SQLite runs in WAL with a busy timeout (db.py),
+and the risk state survives a restart.
+
+What has NOT changed: every path, request body and response shape the EAs already
+speak. The only wire-level difference is the `X-API-Key` header, so the migration
+is "update the EAs, then flip WWA_AUTH_MODE to enforce" -- see README.
+"""
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel
+from typing import List
+import sqlite3
+import os
+from datetime import datetime, timedelta
+
+from . import executions
+from . import fleet
+from . import router
+from . import notify
+from . import safety
+from . import schema
+from . import seating_bridge
+from .auth import Principal, init_auth, make_guard, AUTH_MODE
+from .db import (current_risk_pct, enable_wal, get_db, init_risk, now, read_risk,
+                record_result, set_halt)
+
+app = FastAPI(title="Trade Sync Engine API")
+
+require = make_guard(get_db)
+
+# The operator's surface -- accounts, seats, promotions, money, the live chart.
+# It is a router in its own module because this file is the EA wire protocol and
+# the two have different audiences, different auth and different reasons to
+# change. See `control_api.py`; the logic is in `control.py`, once.
+from . import control_api  # noqa: E402
+app.include_router(control_api.router)
+
+
+def init_db():
+    """Create the database if it is not there, then bring it to the current schema.
+
+    The v1 DDL used to sit inline here, which made `api` the only thing that
+    could create a database -- so the CLI could not run against a fresh file at
+    all. It lives in `schema.py` now, next to the migrations that build on it.
+    """
+    with get_db() as conn:
+        schema.create_base_tables(conn)
+        # Phase 0 additions: keys, and a risk state that outlives the process.
+        init_auth(conn)
+        init_risk(conn)
+        conn.commit()
+
+        # Phase 1: the durable record. Runs after the v1 tables exist, because
+        # the migration seeds `execution` from whatever `slave_trades` holds.
+        started_at = schema.migrate(conn)
+        if started_at < schema.SCHEMA_VERSION:
+            print(f"[schema] database upgraded v{started_at} -> v{schema.SCHEMA_VERSION}",
+                  flush=True)
+
+
+# Initialize DB on startup. WAL first -- it is a file property and wants setting
+# before anything opens a long-lived read.
+enable_wal()
+init_db()
+# A restart never re-opens: until an account reports to us again, nothing is
+# routed to it. A backend returning from an outage must not re-issue an hour of
+# stale signals to a terminal that has been offline just as long.
+with get_db() as _conn:
+    safety.mark_boot(_conn)
+if AUTH_MODE != "enforce":
+    print(f"[auth] *** WWA_AUTH_MODE={AUTH_MODE!r} -- unauthenticated requests are "
+          "being ALLOWED. This is a migration setting, not a steady state. ***",
+          flush=True)
+
+# ======================== MODELS ========================
+
+class TradeOpen(BaseModel):
+    master_ticket: int
+    symbol: str
+    order_type: int
+    lot_size: float
+    open_price: float
+    sl: float
+    tp: float
+
+class TradeModify(BaseModel):
+    master_ticket: int
+    sl: float
+    tp: float
+    lot_size: float | None = None
+
+class TradeClose(BaseModel):
+    master_ticket: int
+
+class TradeResponse(BaseModel):
+    master_ticket: int
+    symbol: str
+    order_type: int
+    lot_size: float
+    open_price: float
+    sl: float
+    tp: float
+    status: str
+    updated_at: str
+
+class OrderPlace(BaseModel):
+    master_ticket: int
+    symbol: str
+    order_type: int      # 2=BuyLimit, 3=SellLimit, 4=BuyStop, 5=SellStop
+    lot_size: float
+    price: float
+    sl: float
+    tp: float
+
+class OrderModify(BaseModel):
+    master_ticket: int
+    price: float
+    sl: float
+    tp: float
+
+class OrderDelete(BaseModel):
+    master_ticket: int
+
+class OrderResponse(BaseModel):
+    master_ticket: int
+    symbol: str
+    order_type: int
+    lot_size: float
+    price: float
+    sl: float
+    tp: float
+    status: str
+    updated_at: str
+
+# --- Telemetry Models ---
+class AccountMetrics(BaseModel):
+    initial_balance: float | None = None
+    balance: float
+    equity: float
+    margin_level: float
+    broker: str = "Unknown"
+
+class MasterTradeMetrics(BaseModel):
+    ticket: int
+    symbol: str
+    type: int
+    volume: float
+    price: float
+    sl: float
+    tp: float
+    profit: float
+
+class MasterSync(BaseModel):
+    master_id: str
+    account: AccountMetrics
+    trades: List[MasterTradeMetrics]
+
+class SlaveTradeMetrics(BaseModel):
+    master_ticket: int
+    slave_ticket: int
+    symbol: str
+    type: int
+    volume: float
+    price: float
+    sl: float
+    tp: float
+    profit: float
+
+class SlaveSync(BaseModel):
+    slave_id: str
+    account: AccountMetrics
+    trades: List[SlaveTradeMetrics]
+
+# --- Closed deals (Phase 1) ---
+# Optional and additive: the server already infers closes from telemetry, so a
+# fleet running the old EAs still gets a complete history. What this buys is
+# EXACTNESS -- the real close price, and the commission and swap that turn a
+# floating profit into the number on the account statement.
+class ClosedDeal(BaseModel):
+    slave_ticket: int
+    master_ticket: int
+    symbol: str
+    order_type: int
+    volume: float
+    open_price: float
+    close_price: float | None = None
+    gross_pnl: float
+    commission: float = 0.0
+    swap: float = 0.0
+    # What 1R was worth on this account, in account currency. The terminal knows
+    # it (SL distance x volume x tick value) and the server does not, so it has
+    # to travel. Without it the trade counts toward P&L but not toward R.
+    risk_amount: float | None = None
+    close_reason: str | None = None
+    opened_at: str | None = None
+    closed_at: str | None = None
+
+class ClosedDealBatch(BaseModel):
+    slave_id: str
+    deals: List[ClosedDeal]
+
+# ======================== TRADE ENDPOINTS ========================
+
+@app.post("/trades/open")
+def open_trade(trade: TradeOpen, principal: Principal = require("master")):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        stamp = now()
+        executions.log_signal_event(
+            conn, trade.master_ticket, "open", principal.node_id,
+            symbol=trade.symbol, order_type=trade.order_type, price=trade.open_price,
+            sl=trade.sl, tp=trade.tp, volume=trade.lot_size)
+        routed = _record_signal(
+            conn, trade.master_ticket, "market", trade.symbol, trade.order_type,
+            trade.open_price, trade.sl, trade.tp, trade.lot_size,
+            origin="master_ea", issued_by=principal.node_id)
+        try:
+            cursor.execute("""
+                INSERT INTO active_trades (master_ticket, symbol, order_type, lot_size, open_price, sl, tp, status, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', ?)
+            """, (trade.master_ticket, trade.symbol, trade.order_type, trade.lot_size, trade.open_price, trade.sl, trade.tp, stamp))
+            conn.commit()
+        except sqlite3.IntegrityError:
+            # If it already exists, update it to ensure we don't return 400
+            # This makes the endpoint idempotent and prevents infinite retry loops on timeout
+            cursor.execute("""
+                UPDATE active_trades SET status = 'Open', lot_size = ?, updated_at = ? WHERE master_ticket = ?
+            """, (trade.lot_size, stamp, trade.master_ticket))
+            conn.commit()
+    return {"message": "Trade opened/updated successfully", "routing": routed}
+
+@app.post("/trades/modify")
+def modify_trade(trade: TradeModify, principal: Principal = require("master")):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        stamp = now()
+        executions.log_signal_event(
+            conn, trade.master_ticket, "modify", principal.node_id,
+            sl=trade.sl, tp=trade.tp, volume=trade.lot_size)
+        if trade.lot_size is not None and trade.lot_size > 0:
+            cursor.execute("""
+                UPDATE active_trades SET sl = ?, tp = ?, lot_size = ?, updated_at = ? WHERE master_ticket = ? AND status = 'Open'
+            """, (trade.sl, trade.tp, trade.lot_size, stamp, trade.master_ticket))
+        else:
+            cursor.execute("""
+                UPDATE active_trades SET sl = ?, tp = ?, updated_at = ? WHERE master_ticket = ? AND status = 'Open'
+            """, (trade.sl, trade.tp, stamp, trade.master_ticket))
+
+        if cursor.rowcount == 0:
+            pass # Idempotent: Active trade not found or already closed (no error returned)
+        conn.commit()
+    return {"message": "Trade modified successfully"}
+
+
+def _record_signal(conn, master_ticket: int, kind: str, symbol: str, order_type: int,
+                   price: float, sl, tp, volume, origin: str, issued_by: str,
+                   risk_pct=None) -> dict | None:
+    """Give the master's intent a sequence number and route it.
+
+    **`seq` is the simulator's `step`.** That is what lets `on_duty`,
+    `first_activation` and `start_step_for` be used live and unmodified -- see
+    seating_bridge.py.
+
+    Idempotent on `master_ticket`: an EA retrying a post must not consume a
+    second sequence number, because a gap in the sequence is a gap in the duty
+    cycle every account is phased against.
+
+    Returns None when no fleet policy is configured yet, which is not an error --
+    the copier keeps working exactly as it did before Phase 3 until someone
+    imports one.
+    """
+    existing = conn.execute(
+        "SELECT signal_id, seq FROM signal WHERE master_ticket=? AND status='open'",
+        (master_ticket,)).fetchone()
+    if existing:
+        return {"signal_id": existing["signal_id"], "seq": existing["seq"], "reused": True}
+
+    try:
+        policy = router.current_policy(conn)
+    except router.NoPolicy:
+        return None
+
+    seq = router.current_seq(conn)
+    stamp = now()
+    expires = (datetime.fromisoformat(stamp)
+               + timedelta(seconds=int(policy["signal_ttl_seconds"]))).isoformat()
+    conn.execute("""
+        INSERT INTO signal (seq, origin, master_node, master_ticket, kind, symbol,
+                            order_type, master_volume, risk_pct, price, sl, tp,
+                            received_at, expires_at, status)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open')
+    """, (seq, origin, issued_by, master_ticket, kind, symbol, order_type, volume,
+          risk_pct, price, sl, tp, stamp, expires))
+    signal_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.commit()
+
+    summary = router.route(conn, signal_id, seq)
+    print(f"[route] seq {seq} #{master_ticket} {symbol}: "
+          f"{summary['copy']} copy / {summary['skip']} skip {summary['reasons']}",
+          flush=True)
+    return {"signal_id": signal_id, "seq": seq, **summary}
+
+
+def _close_signal(conn, master_ticket: int, status: str = "closed") -> None:
+    conn.execute("UPDATE signal SET status=? WHERE master_ticket=? AND status='open'",
+                 (status, master_ticket))
+
+
+def _close_trade(master_ticket: int, issued_by: str) -> dict:
+    """The close, factored out so `/telegram/close` can reuse it.
+
+    It cannot simply call the route function any more: that would pass FastAPI's
+    `Depends` sentinel in place of the injected principal.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
+        executions.log_signal_event(conn, master_ticket, "close", issued_by)
+        _close_signal(conn, master_ticket)
+        cursor.execute("""
+            UPDATE active_trades SET status = 'Closed', updated_at = ? WHERE master_ticket = ? AND status = 'Open'
+        """, (now(), master_ticket))
+        conn.commit()
+    return {"message": "Trade closed successfully"}
+
+
+@app.post("/trades/close")
+def close_trade(trade: TradeClose, principal: Principal = require("master")):
+    return _close_trade(trade.master_ticket, principal.node_id)
+
+def _routed_or_503(conn, node_id: str) -> set:
+    """This node's cleared tickets, or a loud refusal.
+
+    Routing is unconditional, so "no fleet policy" cannot quietly degrade to
+    copy-all -- that is the arm the whole architecture exists to avoid -- and it
+    must not quietly degrade to silence either. The slave gets a 503 it will log
+    and retry, and the fleet trades nothing until a policy is imported.
+    """
+    try:
+        return router.routed_tickets(conn, node_id)
+    except router.NoPolicy as error:
+        raise HTTPException(status_code=503, detail=str(error))
+
+
+@app.get("/trades/active", response_model=List[TradeResponse])
+def get_active_trades(principal: Principal = require("slave")):
+    """What THIS node should copy -- and only that.
+
+    It needs no EA update to mean this: the caller is already authenticated, so
+    the server knows which node is asking and therefore which account it is
+    bound to. Resting accounts, accounts still on their ladder rung and accounts
+    near a fail line simply do not see the trade. That is what makes the copier
+    the Revolving Door instead of `copy-all`, the arm `checks/doctrine.py` §5
+    measures as paying a losing trader nothing.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM active_trades WHERE status = 'Open'")
+        rows = [dict(row) for row in cursor.fetchall()]
+
+        allowed = _routed_or_503(conn, principal.node_id)
+        rows = [r for r in rows if int(r["master_ticket"]) in allowed]
+        router.mark_delivered(conn, principal.node_id,
+                              [r["master_ticket"] for r in rows])
+        return rows
+
+# ======================== PENDING ORDER ENDPOINTS ========================
+
+@app.post("/orders/place")
+def place_order(order: OrderPlace, principal: Principal = require("master")):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        stamp = now()
+        executions.log_signal_event(
+            conn, order.master_ticket, "place", principal.node_id,
+            symbol=order.symbol, order_type=order.order_type, price=order.price,
+            sl=order.sl, tp=order.tp, volume=order.lot_size)
+        routed = _record_signal(
+            conn, order.master_ticket, "pending", order.symbol, order.order_type,
+            order.price, order.sl, order.tp, order.lot_size,
+            origin="master_ea", issued_by=principal.node_id)
+        try:
+            cursor.execute("""
+                INSERT INTO pending_orders (master_ticket, symbol, order_type, lot_size, price, sl, tp, status, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
+            """, (order.master_ticket, order.symbol, order.order_type, order.lot_size, order.price, order.sl, order.tp, stamp))
+            conn.commit()
+        except sqlite3.IntegrityError:
+            cursor.execute("""
+                UPDATE pending_orders SET status = 'Pending', lot_size = ?, updated_at = ? WHERE master_ticket = ?
+            """, (order.lot_size, stamp, order.master_ticket))
+            conn.commit()
+    return {"message": "Order placed/updated successfully", "routing": routed}
+
+@app.post("/orders/modify")
+def modify_order(order: OrderModify, principal: Principal = require("master")):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        executions.log_signal_event(
+            conn, order.master_ticket, "modify_order", principal.node_id,
+            price=order.price, sl=order.sl, tp=order.tp)
+        cursor.execute("""
+            UPDATE pending_orders SET price = ?, sl = ?, tp = ?, updated_at = ? WHERE master_ticket = ? AND status = 'Pending'
+        """, (order.price, order.sl, order.tp, now(), order.master_ticket))
+        conn.commit()
+    return {"message": "Order modified successfully"}
+
+@app.post("/orders/delete")
+def delete_order(order: OrderDelete, principal: Principal = require("master")):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        executions.log_signal_event(conn, order.master_ticket, "cancel", principal.node_id)
+        _close_signal(conn, order.master_ticket, "cancelled")
+        cursor.execute("""
+            UPDATE pending_orders SET status = 'Deleted', updated_at = ? WHERE master_ticket = ? AND status = 'Pending'
+        """, (now(), order.master_ticket))
+        conn.commit()
+    return {"message": "Order deleted successfully"}
+
+@app.post("/orders/triggered")
+def trigger_order(order: OrderDelete, principal: Principal = require("master")):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        executions.log_signal_event(conn, order.master_ticket, "trigger", principal.node_id)
+        cursor.execute("""
+            UPDATE pending_orders SET status = 'Triggered', updated_at = ? WHERE master_ticket = ? AND status = 'Pending'
+        """, (now(), order.master_ticket))
+        conn.commit()
+    return {"message": "Order marked as triggered"}
+
+@app.get("/orders/pending", response_model=List[OrderResponse])
+def get_pending_orders(principal: Principal = require("slave")):
+    """Pending orders for this node. Routed exactly as `/trades/active` is."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM pending_orders WHERE status = 'Pending'")
+        rows = [dict(row) for row in cursor.fetchall()]
+
+        allowed = _routed_or_503(conn, principal.node_id)
+        rows = [r for r in rows if int(r["master_ticket"]) in allowed]
+        router.mark_delivered(conn, principal.node_id,
+                              [r["master_ticket"] for r in rows])
+        return rows
+
+# ======================== DASHBOARD & TELEMETRY ENDPOINTS ========================
+
+@app.post("/master/sync", dependencies=[require("master")])
+def sync_master(sync: MasterSync):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        stamp = now()
+
+        cursor.execute("SELECT connected_at, initial_balance FROM master_accounts WHERE master_id=?", (sync.master_id,))
+        row = cursor.fetchone()
+        connected_at = row["connected_at"] if row else stamp
+
+        configured_initial_balance = (
+            sync.account.initial_balance
+            if sync.account.initial_balance is not None and sync.account.initial_balance > 0
+            else None
+        )
+        if configured_initial_balance is not None:
+            initial_balance = configured_initial_balance
+        else:
+            initial_balance = row["initial_balance"] if row and row["initial_balance"] is not None else 0.0
+
+        cursor.execute("""
+            INSERT OR REPLACE INTO master_accounts (master_id, connected_at, last_ping, broker, initial_balance, balance, equity, margin_level)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (sync.master_id, connected_at, stamp, sync.account.broker, initial_balance, sync.account.balance, sync.account.equity, sync.account.margin_level))
+
+        cursor.execute("DELETE FROM master_live_trades WHERE master_id=?", (sync.master_id,))
+        for t in sync.trades:
+            cursor.execute("""
+                INSERT INTO master_live_trades (master_id, ticket, symbol, type, volume, open_price, sl, tp, profit, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (sync.master_id, t.ticket, t.symbol, t.type, t.volume, t.price, t.sl, t.tp, t.profit, stamp))
+
+            # Auto-heal execution tables in case of backend restarts to prevent orphaned states
+            if t.type in (0, 1):
+                cursor.execute("""
+                    INSERT OR IGNORE INTO active_trades (master_ticket, symbol, order_type, lot_size, open_price, sl, tp, status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', ?)
+                """, (t.ticket, t.symbol, t.type, t.volume, t.price, t.sl, t.tp, stamp))
+            elif t.type in (2, 3, 4, 5):
+                cursor.execute("""
+                    INSERT OR IGNORE INTO pending_orders (master_ticket, symbol, order_type, lot_size, price, sl, tp, status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
+                """, (t.ticket, t.symbol, t.type, t.volume, t.price, t.sl, t.tp, stamp))
+
+        # Identity. A node registers itself on its first sync rather than being
+        # refused for want of paperwork; `account_id` stays null until someone
+        # binds it, and `fleetctl.py node bind` backfills what came before.
+        account_id = fleet.register_node(conn, sync.master_id, "master",
+                                         sync.account.broker, stamp)
+        if account_id:
+            fleet.touch_account(conn, account_id, sync.account.balance,
+                                sync.account.equity, stamp)
+
+        # Append-only series alongside the "latest" row above. `master_accounts`
+        # answers "where is it now"; this answers "where has it been", which is
+        # what a drawdown that recovered before anyone looked needs.
+        executions.snapshot(conn, sync.master_id, "master", sync.account,
+                            open_positions=len(sync.trades),
+                            floating_pnl=sum(t.profit for t in sync.trades),
+                            stamp=stamp, account_id=account_id)
+
+        conn.commit()
+    return {"message": "Master synced successfully"}
+
+@app.post("/slaves/sync", dependencies=[require("slave")])
+def sync_slave(sync: SlaveSync):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        stamp = now()
+
+        cursor.execute("SELECT connected_at, initial_balance FROM slave_accounts WHERE slave_id=?", (sync.slave_id,))
+        row = cursor.fetchone()
+        connected_at = row["connected_at"] if row else stamp
+
+        configured_initial_balance = (
+            sync.account.initial_balance
+            if sync.account.initial_balance is not None and sync.account.initial_balance > 0
+            else None
+        )
+        if configured_initial_balance is not None:
+            initial_balance = configured_initial_balance
+        else:
+            initial_balance = row["initial_balance"] if row and row["initial_balance"] is not None else 0.0
+
+        cursor.execute("""
+            INSERT OR REPLACE INTO slave_accounts (slave_id, connected_at, last_ping, broker, initial_balance, balance, equity, margin_level)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (sync.slave_id, connected_at, stamp, sync.account.broker, initial_balance, sync.account.balance, sync.account.equity, sync.account.margin_level))
+
+        # `slave_trades` is now explicitly a CACHE of what is open right now.
+        # Truncate-and-rewrite is correct for that, and it is what the dashboard
+        # reads. The durable record lives in `execution` and is never truncated,
+        # which is what makes `/slaves/recovery` safe (see executions.py).
+        cursor.execute("DELETE FROM slave_trades WHERE slave_id=?", (sync.slave_id,))
+        for t in sync.trades:
+            cursor.execute("""
+                INSERT INTO slave_trades (slave_id, master_ticket, slave_ticket, symbol, type, volume, open_price, sl, tp, profit, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (sync.slave_id, t.master_ticket, t.slave_ticket, t.symbol, t.type, t.volume, t.price, t.sl, t.tp, t.profit, stamp))
+
+        # The record. `observe` creates an execution for anything new and
+        # refreshes liveness; `sweep_closes` closes what has been absent past
+        # the grace period. No EA change is needed for either -- the payload
+        # above already carries every field an execution row wants.
+        account_id = fleet.register_node(conn, sync.slave_id, "slave",
+                                         sync.account.broker, stamp)
+        if account_id:
+            fleet.touch_account(conn, account_id, sync.account.balance,
+                                sync.account.equity, stamp)
+
+        # RECONCILIATION. This post IS the broker's own report -- its balance and
+        # its open positions -- so every sync is the comparison, and no separate
+        # polling loop is needed. See safety.py.
+        recon = None
+        if account_id:
+            try:
+                policy = router.current_policy(conn)
+                recon = safety.reconcile(conn, account_id, sync.slave_id,
+                                         sync.account.balance, sync.trades, policy)
+                account = conn.execute(
+                    "SELECT * FROM prop_account WHERE account_id=?", (account_id,)).fetchone()
+                firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                                    (account["firm_id"],)).fetchone()
+                if firm is not None:
+                    safety.check_limits(conn, account_id, account, firm,
+                                        fleet.headroom(account, firm))
+                safety.check_stale_nodes(conn, int(policy["node_stale_seconds"]))
+                safety.systemic_halt_check(conn)
+            except router.NoPolicy:
+                pass    # nothing to reconcile against until a policy exists
+
+        executions.observe(conn, sync.slave_id, sync.trades, stamp, account_id)
+        executions.sweep_closes(conn, sync.slave_id)
+        executions.snapshot(conn, sync.slave_id, "slave", sync.account,
+                            open_positions=len(sync.trades),
+                            floating_pnl=sum(t.profit for t in sync.trades),
+                            stamp=stamp, account_id=account_id)
+
+        conn.commit()
+        executions.maybe_prune(conn)
+    return {"message": "Slave synced successfully", "reconciliation": recon}
+
+@app.get("/slaves/recovery/{slave_id}", dependencies=[require("slave")])
+def slave_recovery(slave_id: str):
+    """Ticket mapping that survives a crash -- read from the record, not the cache.
+
+    This used to read `slave_trades`, which `/slaves/sync` deletes and rewrites
+    from whatever the terminal reported. A sync arriving during an MT5 reconnect
+    therefore destroyed the mapping this endpoint exists to protect.
+    """
+    with get_db() as conn:
+        return executions.open_map(conn, slave_id)
+
+# ======================== THE TRADE RECORD ========================
+
+@app.post("/executions/closed", dependencies=[require("slave")])
+def report_closed(batch: ClosedDealBatch):
+    """Exact close data from a terminal's own deal history.
+
+    Idempotent by design: an EA that reconnects and replays its recent history
+    should repair the record, not corrupt it. A deal already stored as
+    `inferred` is upgraded to `reported` and its approximate P&L replaced.
+    """
+    outcomes: dict[str, int] = {}
+    with get_db() as conn:
+        row = conn.execute("SELECT account_id FROM node WHERE node_id=?",
+                           (batch.slave_id,)).fetchone()
+        account_id = row["account_id"] if row else None
+        for deal in batch.deals:
+            outcome = executions.record_close(conn, batch.slave_id, deal, account_id)
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+        conn.commit()
+    return {"message": "Closed deals recorded", "counts": outcomes}
+
+
+@app.get("/fleet", dependencies=[require("dashboard")])
+def fleet_view(include_closed: bool = False):
+    """Who is who: every account with its firm, node, headroom and realised P&L.
+
+    `headroom` is a distance in account currency to each line that matters --
+    target, fail, daily loss -- computed from the firm's own numbers. A `null`
+    means the firm has not declared that rule, which is not the same as no room
+    and must not be rendered as zero.
+
+    Read-only. Phase 4 is where anything acts on these figures.
+    """
+    with get_db() as conn:
+        return fleet.fleet_view(conn, include_closed=include_closed)
+
+
+@app.get("/routing/recent", dependencies=[require("dashboard")])
+def routing_recent(limit: int = 25):
+    """The last N signals with every account's verdict. The calendar, in text.
+
+    Skips are here as well as copies, which is the point -- a decision log with
+    only the copies in it cannot answer "why did A3 not take that trade".
+    """
+    with get_db() as conn:
+        return router.recent(conn, limit=max(1, min(int(limit), 200)))
+
+
+@app.get("/routing/overlap", dependencies=[require("dashboard")])
+def routing_overlap():
+    """The number to watch: how much of the fleet is really one account.
+
+    `CLAUDE.md` -- "if `avg_lifetime_overlap` climbs, the fleet is collapsing
+    into one account regardless of how many are open." Copy-all measures 23% in
+    the simulator, the Revolving Door 10%; this is what the fleet actually did.
+    """
+    with get_db() as conn:
+        return router.overlap(conn)
+
+
+@app.get("/nodes/{node_id}/instructions", dependencies=[require("slave", "dashboard")])
+def node_instructions(node_id: str):
+    """What this node is cleared to copy, with the reasoning attached.
+
+    A per-node view of `routing_decision`. `/trades/active` is what the EA
+    actually polls; this is for looking at what the router decided and why.
+    """
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT d.seq, d.decision, d.reason, d.phase, d.seat_index,
+                   d.rotation_offset, d.computed_risk_pct, d.delivered_at,
+                   s.master_ticket, s.symbol, s.order_type, s.price, s.sl, s.tp, s.status
+              FROM routing_decision d JOIN signal s USING (signal_id)
+             WHERE d.node_id = ? ORDER BY d.seq DESC LIMIT 100
+        """, (node_id,)).fetchall()
+        return {"node_id": node_id, "decisions": [dict(r) for r in rows]}
+
+
+@app.get("/alerts", dependencies=[require("dashboard")])
+def alerts_view(severity: str | None = None, include_cleared: bool = False):
+    """Live conditions, most severe first.
+
+    An alert that persists is one row seen N times, not N rows -- re-raising
+    bumps the count. Conditions that go away clear themselves, because an alert
+    that cannot clear becomes noise and noise is how a real one gets missed.
+    """
+    with get_db() as conn:
+        if include_cleared:
+            rows = conn.execute(
+                "SELECT * FROM alert ORDER BY raised_at DESC LIMIT 200").fetchall()
+            return [dict(r) for r in rows]
+        return safety.open_alerts(conn, severity)
+
+
+@app.get("/reconciliation", dependencies=[require("dashboard")])
+def reconciliation_view(account_id: int | None = None, limit: int = 50):
+    """Broker versus our record, per account.
+
+    `balance_delta` is a quality metric before it is a fault: closes we only
+    INFERRED carry no commission and no swap, so a small persistent drift
+    measures how much of the record is approximate. `detail.inferred_closes`
+    says how much.
+    """
+    query, params = "SELECT * FROM reconciliation", []
+    if account_id:
+        query += " WHERE account_id = ?"
+        params.append(account_id)
+    query += " ORDER BY recon_id DESC LIMIT ?"
+    params.append(max(1, min(int(limit), 500)))
+    with get_db() as conn:
+        return [dict(r) for r in conn.execute(query, params)]
+
+
+class LockCommand(BaseModel):
+    account_id: int
+    reason: str = "manual"
+
+
+@app.post("/admin/lock")
+def admin_lock(cmd: LockCommand, principal: Principal = require("admin")):
+    """Stop routing to ONE account. Not a close, and not a fleet halt."""
+    with get_db() as conn:
+        safety.lock_account(conn, cmd.account_id, cmd.reason, principal.node_id)
+        conn.commit()
+    return {"message": f"account {cmd.account_id} locked", "reason": cmd.reason}
+
+
+@app.post("/admin/unlock")
+def admin_unlock(cmd: LockCommand, principal: Principal = require("admin")):
+    with get_db() as conn:
+        ok = safety.unlock_account(conn, cmd.account_id, principal.node_id)
+        conn.commit()
+    return {"message": f"account {cmd.account_id} "
+                       f"{'unlocked' if ok else 'was not locked'}"}
+
+
+@app.get("/audit", dependencies=[require("admin")])
+def audit_view(limit: int = 100):
+    """Every override, and who made it."""
+    with get_db() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM audit_log ORDER BY audit_id DESC LIMIT ?",
+            (max(1, min(int(limit), 500)),))]
+
+
+@app.get("/bankroll", dependencies=[require("dashboard")])
+def bankroll_view():
+    """Fees out, payouts in, net. The strategy's actual scoreboard.
+
+    Not the simulator's `net_equity`, which double-counts every payout (it lands
+    in the bankroll AND in the locked total) and is not a cash figure.
+    """
+    with get_db() as conn:
+        return fleet.bankroll(conn)
+
+
+@app.get("/executions/history", dependencies=[require("dashboard")])
+def execution_history(slave_id: str | None = None, limit: int = 200):
+    """Closed trades, newest first. The thing that did not exist before Phase 1."""
+    query = """
+        SELECT e.execution_id, e.slave_id, e.master_ticket, e.slave_ticket, e.symbol,
+               e.order_type, e.volume, e.open_price, e.risk_amount, e.opened_at,
+               c.closed_at, c.close_price, c.gross_pnl, c.commission, c.swap,
+               c.net_pnl, c.r_multiple, c.close_reason, c.close_source
+          FROM execution e JOIN execution_close c USING (execution_id)
+    """
+    params: list = []
+    if slave_id:
+        query += " WHERE e.slave_id = ?"
+        params.append(slave_id)
+    query += " ORDER BY c.closed_at DESC LIMIT ?"
+    params.append(max(1, min(int(limit), 2000)))
+
+    with get_db() as conn:
+        return [dict(r) for r in conn.execute(query, params)]
+
+
+@app.get("/stats", dependencies=[require("dashboard")])
+def stats(slave_id: str | None = None):
+    """Live win rate and R per trade -- per account and for the fleet.
+
+    This is the payoff of Phase 1 and the input to Phase 6: the simulator's
+    trader profile can stop being one of five archetypes from the field guide
+    and become a measurement of this operator.
+
+    `reported_share` is not decoration. R computed over inferred closes is
+    approximate (no commission, no swap, often no risk_amount), so a figure with
+    a low reported share is an estimate and should be read as one.
+    """
+    where, params = ("WHERE e.slave_id = ?", [slave_id]) if slave_id else ("", [])
+    with get_db() as conn:
+        # Grouped by ACCOUNT where one is bound, by node where none is. The
+        # account is the unit that matters -- it is what the firm's rules apply
+        # to -- but a node trading before anyone bound it still has to report.
+        rows = conn.execute(f"""
+            SELECT COALESCE(a.label, e.slave_id)                   AS slave_id,
+                   e.account_id                                    AS account_id,
+                   a.firm_id                                       AS firm_id,
+                   COUNT(*)                                        AS trades,
+                   SUM(CASE WHEN c.net_pnl > 0 THEN 1 ELSE 0 END)  AS wins,
+                   SUM(c.net_pnl)                                  AS net_pnl,
+                   AVG(c.r_multiple)                               AS avg_r,
+                   COUNT(c.r_multiple)                             AS trades_with_r,
+                   SUM(CASE WHEN c.close_source='reported' THEN 1 ELSE 0 END) AS reported
+              FROM execution e
+              JOIN execution_close c USING (execution_id)
+              LEFT JOIN prop_account a ON a.account_id = e.account_id
+              {where}
+             GROUP BY COALESCE(CAST(e.account_id AS TEXT), e.slave_id)
+             ORDER BY 1
+        """, params).fetchall()
+
+    def shape(row) -> dict:
+        trades = row["trades"] or 0
+        return {
+            "slave_id": row["slave_id"],
+            "account_id": row["account_id"],
+            "firm_id": row["firm_id"],
+            "trades": trades,
+            "wins": row["wins"] or 0,
+            "win_rate": round((row["wins"] or 0) / trades, 4) if trades else None,
+            "net_pnl": round(row["net_pnl"] or 0.0, 2),
+            "r_per_trade": round(row["avg_r"], 4) if row["avg_r"] is not None else None,
+            "trades_with_r": row["trades_with_r"] or 0,
+            "reported_share": round((row["reported"] or 0) / trades, 4) if trades else None,
+        }
+
+    per_account = [shape(r) for r in rows]
+    total = sum(a["trades"] for a in per_account)
+    fleet = {
+        "trades": total,
+        "wins": sum(a["wins"] for a in per_account),
+        "net_pnl": round(sum(a["net_pnl"] for a in per_account), 2),
+        "win_rate": (round(sum(a["wins"] for a in per_account) / total, 4)
+                     if total else None),
+        # Weighted by trade count, not a mean of means: an account with three
+        # trades must not count as much as one with three hundred.
+        "r_per_trade": (round(
+            sum(a["r_per_trade"] * a["trades_with_r"] for a in per_account
+                if a["r_per_trade"] is not None)
+            / sum(a["trades_with_r"] for a in per_account), 4)
+            if sum(a["trades_with_r"] for a in per_account) else None),
+    }
+    return {"fleet": fleet, "accounts": per_account}
+
+@app.get("/dashboard/data", dependencies=[require("dashboard")])
+def get_dashboard_data():
+    with get_db() as conn:
+        cursor = conn.cursor()
+
+        cursor.execute("SELECT * FROM master_accounts ORDER BY master_id")
+        masters = [dict(r) for r in cursor.fetchall()]
+
+        cursor.execute("SELECT * FROM slave_accounts ORDER BY slave_id")
+        slaves = [dict(r) for r in cursor.fetchall()]
+
+        cursor.execute("SELECT * FROM master_live_trades ORDER BY master_id, ticket")
+        master_lived = [dict(r) for r in cursor.fetchall()]
+
+        cursor.execute("SELECT * FROM active_trades WHERE status = 'Open' ORDER BY master_ticket")
+        active_signals = [dict(r) for r in cursor.fetchall()]
+
+        cursor.execute("SELECT * FROM pending_orders WHERE status = 'Pending' ORDER BY master_ticket")
+        pending_signals = [dict(r) for r in cursor.fetchall()]
+
+        cursor.execute("SELECT * FROM slave_trades ORDER BY slave_id, slave_ticket")
+        slave_execs = [dict(r) for r in cursor.fetchall()]
+
+        risk = read_risk(conn)
+
+        return {
+            "master_accounts": masters,
+            "slave_accounts": slaves,
+            "master_live_trades": master_lived,
+            "active_signals": active_signals,
+            "pending_signals": pending_signals,
+            "slave_executions": slave_execs,
+            "risk": {
+                "is_halted": bool(risk["is_halted"]),
+                "halt_reason": risk["halt_reason"],
+                "consecutive_losses": risk["consecutive_losses"],
+                "current_risk_pct": current_risk_pct(risk),
+            },
+        }
+
+# ======================== HEALTH & ADMIN ========================
+#
+# `/admin/reset` and `/admin/db` are DELETED, not disabled.
+#   * reset truncated all six tables of a live fleet on one unauthenticated POST.
+#   * db interpolated row values straight into HTML with no escaping -- a broker
+#     or symbol string was enough for stored XSS -- and rendered the whole
+#     database to anyone who asked.
+# Neither belongs in a process that manages real accounts. Use a SQLite client
+# over SSH; that path is already authenticated and already audited.
+
+@app.get("/health")
+def health():
+    """Deliberately public and deliberately thin.
+
+    An uptime monitor has to reach it without a credential, so it says whether
+    the service is up and nothing about the fleet. Detail lives behind
+    `/admin/status`.
+    """
+    try:
+        with get_db() as conn:
+            conn.execute("SELECT 1").fetchone()
+        database = "ok"
+    except Exception:
+        database = "unreachable"
+
+    critical, halted = 0, False
+    if database == "ok":
+        with get_db() as conn:
+            critical = conn.execute(
+                "SELECT COUNT(*) FROM alert WHERE cleared_at IS NULL AND severity='critical'"
+            ).fetchone()[0]
+            halted = bool(read_risk(conn)["is_halted"])
+
+    degraded = database != "ok" or AUTH_MODE != "enforce" or critical or halted
+    return JSONResponse(
+        status_code=200 if database == "ok" else 503,
+        content={"status": "degraded" if degraded else "ok",
+                 "database": database,
+                 "auth_mode": AUTH_MODE,
+                 # Counts and a flag, never which account or why: this endpoint
+                 # is public so an uptime monitor can reach it.
+                 "critical_alerts": critical,
+                 "halted": halted},
+    )
+
+
+@app.get("/admin/status")
+def admin_status(principal: Principal = require("admin")):
+    with get_db() as conn:
+        risk = read_risk(conn)
+        counts = {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("active_trades", "pending_orders", "master_accounts",
+                          "slave_accounts", "master_live_trades", "slave_trades")
+        }
+        counts.update({
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("execution", "execution_close", "account_snapshot",
+                          "signal_event", "prop_account", "signal",
+                          "routing_decision", "occupancy")
+        })
+        boot = safety.booted_at(conn)
+        try:
+            policy = dict(router.current_policy(conn))
+            routing = "enforced"
+        except router.NoPolicy:
+            # Not a mode -- a fault. Every slave is being refused with a 503
+            # until a policy exists, and health is where that must be visible.
+            policy, routing = None, "no policy -- slaves are being refused"
+        open_executions = conn.execute(
+            "SELECT COUNT(*) FROM execution WHERE status='open'").fetchone()[0]
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        counts.update({
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("reconciliation", "alert", "audit_log")
+        })
+        alerts = safety.open_alerts(conn)
+        locked = [dict(r) for r in conn.execute(
+            "SELECT account_id, label, routing_lock_reason FROM prop_account "
+            "WHERE routing_locked=1")]
+        awaiting = conn.execute(
+            "SELECT COUNT(*) FROM prop_account WHERE closed_at IS NULL").fetchone()[0]             - len(safety.reconciled_since_boot(conn))
+        keys = conn.execute(
+            "SELECT node_id, role, created_at, last_used FROM api_key "
+            "WHERE revoked_at IS NULL ORDER BY node_id").fetchall()
+    return {
+        "auth_mode": AUTH_MODE,
+        "schema_version": version,
+        "open_executions": open_executions,
+        "routing": routing,
+        "policy": policy,
+        # Which seating code this box is running is a question with an answer,
+        # not an assumption -- see seating_bridge.py.
+        "seating_source": seating_bridge.source_fingerprint(),
+        "booted_at": boot,
+        "accounts_awaiting_reconciliation": max(0, awaiting),
+        "locked_accounts": locked,
+        "open_alerts": {"critical": sum(1 for a in alerts if a["severity"] == "critical"),
+                        "warn": sum(1 for a in alerts if a["severity"] == "warn"),
+                        "info": sum(1 for a in alerts if a["severity"] == "info")},
+        "notifications": "telegram" if notify.configured() else "not configured",
+        "asked_by": principal.node_id,
+        "risk": {
+            "is_halted": bool(risk["is_halted"]),
+            "halt_reason": risk["halt_reason"],
+            "halted_at": risk["halted_at"],
+            "halted_by": risk["halted_by"],
+            "consecutive_losses": risk["consecutive_losses"],
+            "current_risk_pct": current_risk_pct(risk),
+        },
+        "row_counts": counts,
+        "keys": [dict(k) for k in keys],
+    }
+
+
+class HaltCommand(BaseModel):
+    reason: str = "manual"
+
+
+@app.post("/admin/halt")
+def admin_halt(cmd: HaltCommand, principal: Principal = require("admin")):
+    """Trip the kill switch. Persisted, so a restart does not clear it.
+
+    Nothing trips this automatically yet -- automatic drawdown halts are Phase 4.
+    """
+    with get_db() as conn:
+        set_halt(conn, True, cmd.reason, principal.node_id)
+        safety.audit(conn, principal.node_id, "halt", "fleet", after={"reason": cmd.reason})
+        conn.commit()
+    print(f"[risk] HALTED by {principal.node_id}: {cmd.reason}", flush=True)
+    return {"message": "System halted", "reason": cmd.reason}
+
+
+@app.post("/admin/unhalt")
+def admin_unhalt(principal: Principal = require("admin")):
+    with get_db() as conn:
+        set_halt(conn, False, None, principal.node_id)
+        safety.audit(conn, principal.node_id, "unhalt", "fleet")
+        conn.commit()
+    print(f"[risk] halt cleared by {principal.node_id}", flush=True)
+    return {"message": "Halt cleared"}
+
+
+@app.get("/", response_class=HTMLResponse)
+async def read_dashboard():
+    """The UI shell only. It carries no data -- `/dashboard/data` is what needs
+    the key, and the page asks for one before it calls anything."""
+    dashboard_path = os.path.join(os.path.dirname(__file__), "web", "dashboard.html")
+    if os.path.exists(dashboard_path):
+        with open(dashboard_path, "r", encoding="utf-8") as f:
+            return f.read()
+    return "<h1>Dashboard UI Not Found (web/dashboard.html is missing)</h1>"
+
+# ======================== TELEGRAM COPIER & RISK ENGINE ========================
+#
+# The risk ladder now reads and writes `risk_state` in SQLite. It used to be
+# class attributes on an in-process object, with `Restart=always` in the systemd
+# unit -- so a crash silently reset the loss streak and cleared the halt.
+
+class TelegramSignal(BaseModel):
+    master_ticket: int
+    symbol: str
+    order_type: int
+    open_price: float
+    sl: float
+    tp: float
+
+class TelegramPendingSignal(BaseModel):
+    master_ticket: int
+    symbol: str
+    order_type: int
+    price: float
+    sl: float
+    tp: float
+
+class TelegramTradeResult(BaseModel):
+    master_ticket: int
+    pnl_amount: float
+
+class TelegramCommand(BaseModel):
+    master_ticket: int
+
+@app.post("/telegram/signal")
+def telegram_signal(signal: TelegramSignal, principal: Principal = require("master")):
+    with get_db() as conn:
+        risk = read_risk(conn)
+        if risk["is_halted"]:
+            return {"message": "System is halted due to DD limits.",
+                    "reason": risk["halt_reason"]}
+
+        current = current_risk_pct(risk)
+        # The risk percent is ALSO written into `active_trades.lot_size`, which
+        # is a column with two meanings and is how a wrong number reaches a live
+        # order. It stays only because the EAs read that column; `signal.risk_pct`
+        # below is the honest copy, and it is what Phase 3's router sizes from.
+        lot_size = current
+
+        executions.log_signal_event(
+            conn, signal.master_ticket, "open", principal.node_id,
+            symbol=signal.symbol, order_type=signal.order_type,
+            price=signal.open_price, sl=signal.sl, tp=signal.tp)
+        # A Telegram signal is a signal. Without this it got no `seq` and no
+        # routing decision, so `routed_tickets` matched nothing and the trade
+        # copied to NOBODY -- silently. Phase 3 wired only the Master EA path
+        # and this one was missed.
+        routed = _record_signal(
+            conn, signal.master_ticket, "market", signal.symbol, signal.order_type,
+            signal.open_price, signal.sl, signal.tp, None,
+            origin="telegram", issued_by=principal.node_id, risk_pct=current)
+        conn.execute("""
+            INSERT OR REPLACE INTO active_trades (master_ticket, symbol, order_type, lot_size, open_price, sl, tp, status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', ?)
+        """, (signal.master_ticket, signal.symbol, signal.order_type, lot_size, signal.open_price, signal.sl, signal.tp, now()))
+        conn.commit()
+    return {"message": "Signal accepted", "calculated_risk": current, "routing": routed}
+
+@app.post("/telegram/pending")
+def telegram_pending(signal: TelegramPendingSignal, principal: Principal = require("master")):
+    with get_db() as conn:
+        risk = read_risk(conn)
+        if risk["is_halted"]:
+            return {"message": "System is halted due to DD limits.",
+                    "reason": risk["halt_reason"]}
+
+        current = current_risk_pct(risk)
+        lot_size = current      # same two-meanings column as above; same reason
+
+        executions.log_signal_event(
+            conn, signal.master_ticket, "place", principal.node_id,
+            symbol=signal.symbol, order_type=signal.order_type,
+            price=signal.price, sl=signal.sl, tp=signal.tp)
+        routed = _record_signal(
+            conn, signal.master_ticket, "pending", signal.symbol, signal.order_type,
+            signal.price, signal.sl, signal.tp, None,
+            origin="telegram", issued_by=principal.node_id, risk_pct=current)
+        conn.execute("""
+            INSERT OR REPLACE INTO pending_orders (master_ticket, symbol, order_type, lot_size, price, sl, tp, status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
+        """, (signal.master_ticket, signal.symbol, signal.order_type, lot_size, signal.price, signal.sl, signal.tp, now()))
+        conn.commit()
+    return {"message": "Pending signal accepted", "calculated_risk": current, "routing": routed}
+
+@app.post("/telegram/trade_result", dependencies=[require("master")])
+def telegram_trade_result(result: TelegramTradeResult):
+    with get_db() as conn:
+        streak = record_result(conn, result.pnl_amount)
+    return {"message": "Trade result processed", "consecutive_losses": streak}
+
+@app.post("/telegram/close")
+def telegram_close(trade: TradeClose, principal: Principal = require("master")):
+    return _close_trade(trade.master_ticket, principal.node_id)
+
+@app.post("/telegram/breakeven")
+def telegram_breakeven(cmd: TelegramCommand, principal: Principal = require("master")):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        executions.log_signal_event(conn, cmd.master_ticket, "breakeven", principal.node_id)
+        cursor.execute("UPDATE active_trades SET status = 'Move_BE' WHERE master_ticket = ?", (cmd.master_ticket,))
+        conn.commit()
+    return {"message": "Break-even command logged"}
+
+@app.post("/telegram/force_entry")
+def telegram_force_entry(cmd: TelegramCommand, principal: Principal = require("master")):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        if cmd.master_ticket == 0:
+            cursor.execute("SELECT * FROM pending_orders WHERE status = 'Pending' ORDER BY master_ticket DESC LIMIT 1")
+        else:
+            cursor.execute("SELECT * FROM pending_orders WHERE master_ticket = ? AND status = 'Pending'", (cmd.master_ticket,))
+        row = cursor.fetchone()
+        if row:
+            orig_type = row["order_type"]
+            new_type = 0 if orig_type in (2, 4) else 1
+
+            executions.log_signal_event(
+                conn, row["master_ticket"], "force_entry", principal.node_id,
+                symbol=row["symbol"], order_type=new_type, price=row["price"],
+                sl=row["sl"], tp=row["tp"], volume=row["lot_size"])
+            cursor.execute("""
+                INSERT OR REPLACE INTO active_trades (master_ticket, symbol, order_type, lot_size, open_price, sl, tp, status, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', ?)
+            """, (row["master_ticket"], row["symbol"], new_type, row["lot_size"], row["price"], row["sl"], row["tp"], now()))
+
+            cursor.execute("UPDATE pending_orders SET status = 'Forced' WHERE master_ticket = ?", (row["master_ticket"],))
+            conn.commit()
+            return {"message": f"Forced entry for ticket {row['master_ticket']}"}
+    return {"message": "Pending order not found"}
+
+@app.post("/telegram/reset_risk")
+def reset_risk(principal: Principal = require("admin")):
+    """Clears the loss ladder AND the halt. Admin-only: it is the one call that
+    can un-stop a stopped system, and it used to be open to the internet."""
+    with get_db() as conn:
+        conn.execute("UPDATE risk_state SET consecutive_losses = 0, updated_at = ? WHERE id = 1",
+                     (now(),))
+        set_halt(conn, False, None, principal.node_id)
+        safety.audit(conn, principal.node_id, "reset_risk", "fleet")
+        conn.commit()
+    print(f"[risk] reset by {principal.node_id}", flush=True)
+    return {"message": "Risk reset"}
+
+@app.get("/telegram/status", dependencies=[require("master", "dashboard")])
+def telegram_status():
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM active_trades WHERE status = 'Open' ORDER BY master_ticket DESC")
+        signals = [dict(row) for row in cursor.fetchall()]
+        risk = read_risk(conn)
+
+    return {
+        "risk": {
+            "consecutive_losses": risk["consecutive_losses"],
+            "current_risk_pct": current_risk_pct(risk),
+            "is_halted": bool(risk["is_halted"]),
+        },
+        "signals": signals
+    }
+
+@app.get("/telegram/dashboard", response_class=HTMLResponse)
+async def read_telegram_dashboard():
+    dashboard_path = os.path.join(os.path.dirname(__file__), "Telegram_Copy", "dashboard_telegram.html")
+    if os.path.exists(dashboard_path):
+        with open(dashboard_path, "r", encoding="utf-8") as f:
+            return f.read()
+    return "<h1>Telegram Dashboard Not Found</h1>"

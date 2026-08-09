@@ -1,8 +1,12 @@
 # WWA — From Simulator to Control Room
 
 > **Status:** §2 (Tier Grid), §3 (data plumbing), §4 (SQLite ledger) and the two model
-> decisions in §8 are **implemented**. §5 (architecture) and §6 (live-readiness) are still
-> plan only — and §5 is now the load-bearing one: the model is still written twice.
+> decisions in §8 are **implemented**. §5's duplicate model is gone — the restructure into
+> `wwa/` did it, and `checks/parity.py` keeps it gone.
+>
+> **§5–§7 are superseded by [production_plan.md](production_plan.md).** They sketched a
+> `live/` adapter before the trade copier existed and before the package layout settled;
+> the live-readiness checklist in §6 survives intact inside the newer document.
 
 Two things drove this document:
 

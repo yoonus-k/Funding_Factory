@@ -27,10 +27,11 @@ wwa/
     views.py      DerivedViews: every get_* the charts read
   viz/        charts — Plotly (charts.py) + Vega-Lite (calendar.py), one palette
   store/      ledger.py — the SQLite run ledger
+              live.py   — the LIVE fleet, read out of the trade copier's database
   app/        controls.py (the settings page → config) + dashboard.py (header + three views)
   cli/        main.py — argparse and batch orchestration
   config/     defaults.yaml, regimes.yaml, profiles/*.yaml, firms/*.yaml
-checks/       parity, grid, doctrine, store, app + run_all
+checks/       parity, grid, doctrine, store, app, livecheck + run_all
 tools/        calibrate_profiles.py — solves the archetypes, rewrites their YAML
 dashboard.py  streamlit entry point (3 lines)
 simulate.py   CLI entry point (3 lines)
@@ -238,6 +239,114 @@ engine never reads is the inert-parameter debt this repo already paid off once.
 the same reason peak and trough do: every limit is measured per phase. Without it a P1
 account that cleared at 110k and reset to 100k read as a 10% intraday loss and was killed
 by its own pass — which is exactly what happened the first time this was wired up.
+
+## The live fleet (`wwa/store/live.py`)
+
+**`LiveView` subclasses `RunView` subclasses `WWASimulator`, so the rotation calendar
+draws a real fleet with no second implementation.** That was the stated point of
+`run.source` from the day the ledger was written, and it is now load-bearing: the page
+calls `get_calendar`, `get_seating`, `get_duty`, `get_funnel`, `get_diagnostics` and the
+rest without asking what it is looking at. `checks/livecheck.py` asserts all eleven answer
+and that the frames come back with identical columns.
+
+**Routing is unconditional, and there is no switch — that is a deliberate removal, not an
+omission.** `wwa/live/router.py` shipped behind a `dispatch_mode` meta key defaulting to
+`shadow`: decisions computed and recorded while every slave still received every trade,
+with `fleetctl.py dispatch --mode enforce`, `POST /control/dispatch` and a button on the
+Safety tab to flip it. **A default is a decision.** A fleet that never threw the switch was
+running `copy-all` — the arm `checks/doctrine.py` §5 measures as paying bleeder $0 in 19 of
+25 runs — while the operator read "Revolving Door" on every other screen. The key, the
+command, the endpoint and the button are gone; live schema **v7** deletes the row.
+`routed_tickets()` now returns a set and only a set.
+
+The one state that is not routed is **no fleet policy at all**, and it fails closed and
+loudly: `routed_tickets` raises `NoPolicy`, `/trades/active` and `/orders/pending` answer
+**503**, `/admin/status` reports `routing: "no policy -- slaves are being refused"`. Serving
+everything there would be the same mistake in a fallback, and serving nothing silently
+would be a fleet that looks healthy and trades air. `checks/controlcheck.py` asserts the
+endpoint is a 404 and that nothing downstream reports a `mode` — a `mode` field is how a
+switch grows back.
+
+The data comes from `wwa/live/tradesync.db` — the trade copier, whose build-out
+is [docs/production_plan.md](docs/production_plan.md). The mapping that matters:
+
+| copier | model |
+|---|---|
+| `signal.seq` | **`step`** — the keystone. The live system counts signals, so `on_duty`, `first_activation` and `start_step_for` run live and unmodified. |
+| `routing_decision` + `execution_close` | `TradeEvent` — one cell per seat-trade, skips included |
+| `occupancy` | `Occupancy` — seats, the ladder, tenancies |
+| `fleet_policy` + `firm` | `SimulationConfig`, composed through `from_preset` and overridden |
+
+Three places it is lossy, all deliberate:
+
+- **An open position's cell shows its FLOATING P&L** and moves. Hiding it until it closed
+  would leave a hole exactly where the attention should be. Only *closed* trades compound
+  into the balance curve, or the same money would be counted twice.
+- **Every skip that is not a rest collapses to `Action.SKIP`.** The router has nine
+  reasons and the model has one word for "seated, did not trade". The router's own word
+  survives in `TradeEvent.reason`, so the tooltip and the trade log keep it; only the
+  colour is shared. Growing `models/enums.py` to carry live-only states would put the
+  vocabulary in two places.
+- **`regime` is blank.** Live there is no hidden regime — the market is the market, not a
+  state the model drew. Left empty rather than invented.
+
+**A promotion recorded after the last signal stretches the horizon rather than falling off
+the edge.** The firm's email arrives when it arrives, so `phase_transition` rows past
+`max(seq)` become events of their own and `steps` grows to cover them. Without that
+`get_funnel()`'s `conserved` flag went False on every live render — a mapping gap crying
+wolf on a check that is real.
+
+**`at_seq` and `to_seq` are INCLUSIVE — the signal the thing happened ON — and
+`router.current_seq()` is the NEXT signal, so it is the wrong number to stamp them with.**
+`control.promote` and `control.account_close` take an explicit `at_seq`: the old tenancy
+ends there (the account held that seat and traded on it) and the new one is taken from
+`at_seq + 1`, because nothing trades the level it left and the level it entered on one
+signal. Reading `current_seq()` inside the processing of a trade put the ▲ one trade past
+the winner that earned it and let the account take one more trade at a level it had
+already cleared — and drew the same trade twice, once on each band. The default is
+`current_seq() - 1`, the last signal that actually happened, which is right for the
+ordinary case of an email arriving between trades. `router.stand_account` additionally
+refuses to set `to_seq` below the tenancy's own `from_seq`, so a promotion recorded before
+the fleet has taken a single trade cannot draw a backwards bar.
+
+**A pass and a payout lock RESET the balance, live as well as in the model, and the live
+balance curve is accumulated rather than read.** `execution_close` records a trade's P&L,
+not the account balance after it — the broker owns that number and it arrives on
+telemetry, not per trade — so `store/live.py::_trades` sums from a per-account `running`
+base. That sum used to run straight through every promotion, and a Phase 2 account
+carrying its Phase 1 balance read as **248% of a target it had not been set yet**.
+`RESET_TO` maps the three resetting reasons to the level whose base they reset to; the
+seed is lazy, taken from the phase on the account's *first* trade, because
+`AccountState.starting_balance` is the base of whatever level it is on **now** and would
+start a funded account's Phase 1 curve at the funded base. `raw_balance_after` keeps the
+balance the trade actually reached and `balance_after` the post-reset value — the
+simulator's own convention, and why the calendar plots `raw`: the cell that earned the
+pass must show the number that earned it. A funded lock has no occupancy row to be read
+off (the account keeps its seat and keeps trading), so `payout_request.at_seq` — **schema
+v6** — is what puts the ◆ on a trade and the reset after it. It is nullable: a payout
+entered by hand months later has no signal number, and the calendar draws nothing rather
+than inventing one.
+
+**A pass issues a NEW broker account; only `account_id` survives it.** That id is ours and
+is what carries a seat, a tenancy history and a balance curve across three sets of broker
+books — so the login has to move with the promotion or the terminal on that seat is
+reporting an account we no longer trade. `control.promote` takes `login`/`server`
+(optional: the email announcing the pass and the one carrying the credentials do not
+always arrive together) and `control.account_credentials` sets or corrects them later,
+with the old value in the audit log. Surfaced in all three places: `promote --login`,
+`account credentials`, `POST /control/accounts/{id}/credentials`, and the fleet table's
+`login` button.
+
+**The rehearsal CYCLE is what `checks/controlcheck.py` asserts, not one rehearsal.** Both
+bugs in this area only appear on the second run: `rehearse.clear()` left `phase_transition`
+rows behind, and since `at_seq` is a signal number a stale promotion was re-drawn on
+whatever trade later occupied that seq — a losing cell wearing "Passed to the next level",
+and an account that had apparently cleared Phase 1 five times. A single fresh rehearsal
+passes every check; run → reset → run is what the operator actually does. The clear is
+scoped to `confirmed_by='rehearsal'`, so a pass an operator recorded by hand survives it.
+Note the section has to lift `min_trading_days` first: a rehearsal stamps every trade with
+the same timestamp, so under that gate nothing is ever promoted and the assertions pass by
+having nothing to look at.
 
 ## The run ledger (`wwa/store/ledger.py`)
 

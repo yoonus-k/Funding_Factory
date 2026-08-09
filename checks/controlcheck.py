@@ -1,0 +1,393 @@
+"""The control centre, end to end: every button the page has, over HTTP.
+
+Boots the real service against a throwaway database, mints real keys, and walks
+the setup a new operator actually walks -- import firms, add accounts, register
+terminals, bind, seat, signal, promote, request a payout. Then it
+checks the two things the page is FOR:
+
+  * the rotation calendar comes back as a Vega-Lite spec built by
+    `wwa.viz.calendar` -- not a bespoke JSON shape a second chart would need
+  * `/live/version` moves when something happens and does not when nothing does,
+    because that is what stops the browser rebuilding a 20,000-cell chart on a
+    price tick
+
+It also asserts the role split: a `dashboard` key can draw everything and change
+nothing.
+
+    python checks/controlcheck.py
+
+Needs `uvicorn` and a free port. Writes only to a temp directory.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+DB = Path(tempfile.mkdtemp()) / "tradesync.db"
+os.environ["WWA_TRADESYNC_DB"] = str(DB)
+os.environ["WWA_AUTH_MODE"] = "enforce"
+
+checks: list[bool] = []
+
+
+def ok(name: str, condition: bool, detail: str = "") -> None:
+    checks.append(bool(condition))
+    print(f"  {'ok  ' if condition else 'FAIL'} {name}{('  ' + detail) if detail else ''}")
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+PORT = free_port()
+BASE = f"http://127.0.0.1:{PORT}"
+
+
+def call(path: str, key: str, body=None, method=None):
+    """Returns (status, parsed-body). Never raises on an HTTP error status --
+    a 400 carrying an explanation is a result this check wants to read."""
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(
+        BASE + path, data=data, method=method or ("POST" if data is not None else "GET"),
+        headers={"X-API-Key": key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, json.loads(response.read() or b"null")
+    except urllib.error.HTTPError as error:
+        raw = error.read()
+        try:
+            return error.code, json.loads(raw or b"null")
+        except json.JSONDecodeError:
+            return error.code, {"raw": raw.decode(errors="replace")[:200]}
+
+
+def mint(node: str, role: str) -> str:
+    from wwa.live import keys as keys_module
+    out = subprocess.run([sys.executable, "-m", "wwa.live.keys", "add",
+                          "--node", node, "--role", role],
+                         capture_output=True, text=True, cwd=ROOT,
+                         env={**os.environ}).stdout
+    for token in out.split():
+        if len(token) >= 32 and token.replace("-", "").replace("_", "").isalnum():
+            return token
+    raise RuntimeError(f"no key in output for {node}: {out!r}")
+
+
+print(f"db   : {DB}")
+print(f"port : {PORT}\n")
+
+server = subprocess.Popen(
+    [sys.executable, "-m", "uvicorn", "wwa.live.api:app", "--port", str(PORT),
+     "--host", "127.0.0.1"],
+    cwd=ROOT, env={**os.environ}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    text=True)
+
+# Wait for it rather than sleeping a guessed amount.
+for _ in range(60):
+    try:
+        with urllib.request.urlopen(BASE + "/health", timeout=2) as response:
+            if response.status == 200:
+                break
+    except Exception:                                          # noqa: BLE001
+        time.sleep(0.5)
+else:
+    server.kill()
+    print("server never came up:\n" + (server.stdout.read() if server.stdout else ""))
+    raise SystemExit(1)
+
+try:
+    ADMIN = mint("ctl_admin", "admin")
+    DASH = mint("ctl_browser", "dashboard")
+    MASTER = mint("Master_C", "master")
+    SLAVE = mint("Slv_C1", "slave")
+
+    print("== roles ==")
+    status, _ = call("/control/accounts", DASH)
+    ok("dashboard key can read the fleet", status == 200)
+    status, _ = call("/control/accounts", DASH, {"firm_id": "wwa", "login": "1"})
+    ok("dashboard key CANNOT write", status == 403, f"got {status}")
+    status, _ = call("/control/accounts", "not-a-key")
+    ok("a bad key is refused", status == 401, f"got {status}")
+
+    print("\n== setup, the way an operator walks it ==")
+    status, result = call("/control/firms/import", ADMIN,
+                          {"dir": str(ROOT / "wwa" / "config" / "firms")})
+    ok("firms import", status == 200 and result["imported"],
+       f"{len(result.get('imported', []))} firm(s)")
+    status, result = call("/control/firms/wwa", ADMIN,
+                          {"daily_loss_pct": 5, "min_trading_days": 3})
+    ok("live-only firm rules set", status == 200 and result["changed"]["daily_loss_pct"] == 5.0)
+
+    status, result = call("/control/policy/import", ADMIN,
+                          {"file": str(ROOT / "wwa" / "config" / "defaults.yaml")})
+    ok("policy import", status == 200, f"policy {result.get('policy_id')}")
+
+    account_ids = []
+    for index in range(3):
+        status, result = call("/control/accounts", ADMIN, {
+            "firm_id": "wwa", "login": f"51000{index}", "server": "FTMO-Server",
+            "label": f"FTMO 100k #{index + 1}", "phase": "eval1", "charge_fee": True})
+        if status == 200:
+            account_ids.append(result["account_id"])
+    ok("three accounts added", len(account_ids) == 3, str(account_ids))
+
+    status, book = call("/control/bankroll", DASH)
+    ok("fees hit the bankroll", book["fees_paid"] == 1500.0, f"${book['fees_paid']}")
+
+    # A terminal registers itself on its first sync -- so sync, then bind.
+    call("/slaves/sync", SLAVE, {
+        "slave_id": "Slv_C1",
+        "account": {"broker": "FTMO", "balance": 100000, "equity": 100000, "margin_level": 0},
+        "trades": []})
+    status, nodes = call("/control/nodes", DASH)
+    ok("the terminal registered itself",
+       any(n["node_id"] == "Slv_C1" for n in nodes["nodes"]))
+    status, result = call("/control/nodes/Slv_C1/bind", ADMIN, {"account_id": account_ids[0]})
+    ok("bind terminal to account", status == 200 and result["ok"])
+
+    print("\n== seats and the ladder ==")
+    starts = []
+    for account_id in account_ids:
+        status, result = call(f"/control/accounts/{account_id}/seat", ADMIN, {"phase": "eval1"})
+        if status == 200:
+            starts.append((result["seat_index"], result["start_seq"]))
+    ok("all three seated", len(starts) == 3, str(starts))
+    ok("seats are distinct", len({s for s, _ in starts}) == 3)
+    # The ladder: seat k opens at k x rung, so three entrants cannot share a
+    # first trade. This is the invariant checks/grid.py asserts in the model.
+    ok("no two entrants start on the same signal",
+       len({q for _, q in starts}) == 3, str(sorted(q for _, q in starts)))
+
+    status, accounts = call("/control/accounts", DASH)
+    seated = [a for a in accounts["accounts"] if a["seat"] is not None]
+    ok("fleet view reports each seat", len(seated) == 3)
+
+    print("\n== a signal flows ==")
+    before_version = call("/live/version", DASH)[1]
+    call("/trades/open", MASTER, {
+        "master_ticket": 7001, "symbol": "EURUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 1.1, "sl": 1.09, "tp": 1.12})
+    after_version = call("/live/version", DASH)[1]
+    ok("a signal moves /live/version", after_version["seq"] != before_version["seq"]
+       or after_version != before_version, f"{before_version} -> {after_version}")
+    same_again = call("/live/version", DASH)[1]
+    ok("nothing happening does NOT move it", same_again == after_version)
+
+    status, overlap = call("/control/overlap", DASH)
+    ok("routing decisions were recorded", status == 200 and overlap["signals"] >= 1,
+       f"{overlap['signals']} signal(s)")
+
+    print("\n== the calendar is the simulator's own chart ==")
+    status, chart = call("/live/calendar?width=900", DASH)
+    ok("calendar endpoint answers", status == 200)
+    if chart.get("spec"):
+        spec = chart["spec"]
+        ok("it is a Vega-Lite spec", "$schema" in spec and "vega-lite" in spec["$schema"])
+        ok("it is the layered rotation calendar", len(spec.get("layer", [])) >= 4,
+           f"{len(spec.get('layer', []))} layers")
+        # The same invariant checks/grid.py asserts about the Streamlit chart:
+        # layered axes merge, so exactly one layer may declare them.
+        axis_layers = sum(
+            1 for layer in spec.get("layer", [])
+            for channel in ("x", "y")
+            if isinstance(layer.get("encoding", {}).get(channel), dict)
+            and layer["encoding"][channel].get("axis") not in (None, "null"))
+        ok("axes are declared once, not merged away", axis_layers <= 2, f"{axis_layers} axis channel(s)")
+        ok("summary reports the fleet", chart["summary"]["seats"]["eval1"] == 5,
+           json.dumps(chart["summary"]["seats"]))
+    else:
+        ok("calendar rendered", False, str(chart.get("unavailable"))[:120])
+
+    status, cached = call("/live/calendar?width=900", DASH)
+    ok("the spec is cached between polls", cached.get("cached") is True)
+
+    print("\n== promotion, payout, routing ==")
+    # A pass issues a NEW broker account. Ours keeps its id -- that is what
+    # carries the seat, the history and the balance curve across three sets of
+    # books -- so the login is what has to move, and it moves here.
+    status, result = call(f"/control/accounts/{account_ids[0]}/promote", ADMIN,
+                          {"to_phase": "eval2", "evidence": "email 2026-08-09",
+                           "login": "9900001"})
+    ok("promote re-seats on the ladder", status == 200 and result["ok"],
+       f"eval2 seat {result.get('seat_index')} at seq {result.get('start_seq')}")
+
+    status, accounts = call("/control/accounts", DASH)
+    moved = next(a for a in accounts["accounts"] if a["account_id"] == account_ids[0])
+    ok("a pass re-points the account at the broker account it issued",
+       moved["broker_login"] == "9900001" and moved["phase"] == "eval2",
+       f"login {moved['broker_login']}, phase {moved['phase']}")
+    status, result = call(f"/control/accounts/{account_ids[0]}/credentials", ADMIN,
+                          {"login": "9900002"})
+    ok("and the login can be corrected afterwards",
+       status == 200 and result["login"] == "9900002")
+
+    status, result = call("/control/payouts", ADMIN,
+                          {"account_id": account_ids[0], "amount": 3000})
+    payout_id = result.get("payout_id")
+    ok("payout requested", status == 200)
+    status, book = call("/control/bankroll", DASH)
+    ok("a REQUEST does not move the bankroll", book["received"] == 0, f"${book['received']}")
+    status, result = call(f"/control/payouts/{payout_id}/receive", ADMIN,
+                          {"amount": 3000, "fee": 25, "reference": "wire 8812"})
+    ok("payout received", status == 200 and result["status"] == "paid")
+    status, book = call("/control/bankroll", DASH)
+    ok("receiving DOES move it", book["received"] == 2975.0, f"${book['received']}")
+
+    # Routing is not a mode. There is no endpoint to turn it off, and nothing
+    # downstream may report one -- a `mode` field is how a switch grows back.
+    status, _ = call("/control/dispatch", ADMIN, {"mode": "shadow"})
+    ok("routing cannot be switched off", status == 404, f"HTTP {status}")
+    status, stats = call("/control/overlap", DASH)
+    ok("and nothing reports a dispatch mode", "mode" not in stats,
+       ", ".join(sorted(stats)))
+    status, admin = call("/admin/status", ADMIN)
+    ok("status says routing is enforced", admin.get("routing") == "enforced",
+       str(admin.get("routing")))
+
+    status, audit = call("/control/audit", DASH)
+    actions = [row["action"] for row in audit["audit"]]
+    ok("every write is audited",
+       {"account_add", "seat", "promote"} <= set(actions),
+       f"{len(actions)} entries")
+    ok("audited to the KEY, not to a generic name",
+       all(row["actor"] == "ctl_admin" for row in audit["audit"]),
+       ", ".join(sorted({row["actor"] for row in audit["audit"]})))
+
+    # -----------------------------------------------------------------------
+    # The rehearsal CYCLE, not one rehearsal. Both bugs this section exists for
+    # only appear on the second run: `clear` left `phase_transition` behind, so
+    # stale promotions were re-drawn on whatever trade later occupied their
+    # `at_seq`; and `promote` read `router.current_seq()`, which is the NEXT
+    # signal, so the marker landed one trade past the winner that earned it.
+    # A single fresh rehearsal passes both. Run -> reset -> run is what the
+    # operator actually does.
+    # -----------------------------------------------------------------------
+    # `force` because the checks above put one hand-recorded signal and one
+    # hand-recorded promotion in this database, and rehearsing into a record
+    # that holds real rows is exactly what the guard is there to refuse.
+    print("\n== rehearse, reset, rehearse again ==")
+    # A rehearsal fires every trade with the same timestamp, so a fleet under a
+    # `min_trading_days` gate can never clear one -- and this database was set
+    # to 3 above. Lift it, or the promotions this section is here to inspect
+    # never happen and the assertions pass by having nothing to look at.
+    call("/control/firms/wwa", ADMIN, {"min_trading_days": 0})
+    RUN = {"win_rate": 60, "win_pct": 2.0, "loss_pct": 1.0, "force": True}
+    call("/control/rehearse", ADMIN, {**RUN, "run": 20, "seed": 3})
+    status, cleared = call("/control/rehearse", ADMIN, {"clear": True})
+    ok("reset answers", status == 200 and cleared["ok"])
+
+    # Scoped to `confirmed_by='rehearsal'` on purpose: a clear must take the
+    # made-up promotions and LEAVE the one an operator recorded by hand, which
+    # is a real firm decision about a real account.
+    MADE_UP = "SELECT account_id, from_phase, to_phase, at_seq FROM phase_transition " \
+              "WHERE confirmed_by='rehearsal'"
+    with sqlite3.connect(DB) as probe:
+        probe.row_factory = sqlite3.Row
+        left = len(probe.execute(MADE_UP).fetchall())
+        real = probe.execute("SELECT COUNT(*) FROM phase_transition "
+                             "WHERE confirmed_by<>'rehearsal'").fetchone()[0]
+        ok("a reset takes the rehearsal's phase transitions with it", left == 0,
+           f"{left} row(s) survived — they would re-draw on unrelated trades")
+        ok("and leaves the ones an operator recorded", real == 1, f"{real} kept")
+
+    status, second = call("/control/rehearse", ADMIN, {**RUN, "run": 25, "seed": 7})
+    ok("the second rehearsal runs", status == 200 and second["ok"],
+       f"{second.get('trades')} trades, {second.get('taken')} taken")
+
+    with sqlite3.connect(DB) as probe:
+        probe.row_factory = sqlite3.Row
+        moves = probe.execute(MADE_UP).fetchall()
+        seen = [(r["account_id"], r["from_phase"]) for r in moves]
+        ok("the second rehearsal promoted somebody", len(moves) >= 1,
+           f"{len(moves)} transition(s) — with none, the two checks below "
+           f"pass by having nothing to look at")
+        ok("no account passes the same level twice", len(seen) == len(set(seen)),
+           f"{len(moves)} transition(s), {len(seen) - len(set(seen))} repeat(s)")
+
+        # The marker is drawn over the cell at `at_seq`. That cell must be a
+        # trade THAT account won -- a "Passed to the next level" glyph on a
+        # losing trade is what sent us here.
+        astray = [f"A{r['account_id']}@{r['at_seq']}" for r in moves
+                  if (probe.execute("""
+                      SELECT c.net_pnl FROM routing_decision d
+                        JOIN signal s USING (signal_id)
+                        JOIN execution e ON e.account_id = d.account_id
+                                        AND e.master_ticket = s.master_ticket
+                        JOIN execution_close c USING (execution_id)
+                       WHERE d.account_id=? AND d.seq=?""",
+                      (r["account_id"], r["at_seq"])).fetchone() or (0,))[0] <= 0]
+        ok("every pass sits on the winning trade that earned it", not astray,
+           ", ".join(astray) or f"{len(moves)} checked")
+
+        spans = probe.execute("SELECT account_id, phase, from_seq, to_seq FROM occupancy").fetchall()
+        ok("no tenancy ends before it began",
+           all(r["to_seq"] is None or r["to_seq"] >= r["from_seq"] for r in spans))
+        clash = probe.execute("""
+            SELECT COUNT(*) FROM occupancy a JOIN occupancy b
+              ON a.account_id = b.account_id AND a.occupancy_id < b.occupancy_id
+             WHERE COALESCE(a.to_seq, 1000000) >= b.from_seq
+               AND a.from_seq <= COALESCE(b.to_seq, 1000000)""").fetchone()[0]
+        ok("an account never holds two seats on one signal", clash == 0,
+           f"{clash} overlapping tenancy pair(s)")
+
+    # A pass and a lock RESET the balance -- the firm issues a fresh account at
+    # the next level's base, and a funded account that locks starts again from
+    # its own. The curve used to compound straight through both, so a Phase 2
+    # account carried its Phase 1 balance and read as 248% of a target it had
+    # not been set yet. The cell that EARNED the reset must still show the
+    # number that earned it, which is why the calendar plots `raw_balance_after`.
+    from wwa.store.live import LiveView                          # noqa: E402
+    cells = LiveView.open(DB).get_calendar()["cells"]
+    view = LiveView.open(DB)
+    marked = cells[cells["marker"].notna()]
+    ok("passes and locks are marked on the calendar", len(marked) >= 1,
+       f"{len(marked)} marker(s)")
+    ok("the cell that earned it still shows the balance that earned it",
+       bool((marked["pct_of_target"] >= 100).all()),
+       f"lowest {marked['pct_of_target'].min():.0f}% of target")
+
+    strays = []
+    for _, mark in marked.iterrows():
+        later = cells[(cells["account_id"] == mark["account_id"])
+                      & (cells["step"] > mark["step"])
+                      & cells["balance"].notna()]
+        if later.empty:
+            continue
+        nxt = later.sort_values("step").iloc[0]
+        base = view.config.starting_balance_for(nxt["phase"])
+        # One trade off a fresh account cannot be more than a few percent from
+        # its base; a curve that never reset lands 10%+ above it.
+        if abs(float(nxt["balance"]) - base) > base * 0.05:
+            strays.append(f"A{int(mark['account_id'])}@{int(mark['step'])}"
+                          f"->{float(nxt['balance']):,.0f} vs base {base:,.0f}")
+    ok("the balance restarts from the new level's base", not strays,
+       "; ".join(strays[:3]) or f"{len(marked)} reset(s) checked")
+
+finally:
+    server.terminate()
+    try:
+        server.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        server.kill()
+
+print("\n" + "=" * 62)
+if all(checks):
+    print(f"ALL {len(checks)} CONTROL CHECKS PASSED")
+    raise SystemExit(0)
+print(f"{checks.count(False)} of {len(checks)} FAILED")
+raise SystemExit(1)

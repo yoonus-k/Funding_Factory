@@ -1,0 +1,788 @@
+"""Manage firms, accounts, nodes and the cash ledger. Run it on the VPS.
+
+A CLI rather than HTTP endpoints, for the same reason as `keys.py`: these are
+the operations that define what the system is allowed to trade, and SSH is
+already authenticated and already audited.
+
+    python fleetctl.py firm import --dir ../wwa/config/firms
+    python fleetctl.py firm set --firm wwa --daily-loss-pct 5 --min-trading-days 3
+    python fleetctl.py firm list
+
+    python fleetctl.py account add --firm wwa --login 5100234 --server FTMO-Server \\
+                                   --label "FTMO 100k #1" --phase eval1 --charge-fee
+    python fleetctl.py account list
+
+    python fleetctl.py node list
+    python fleetctl.py node bind --node Slv_1 --account 1
+
+    python fleetctl.py cash add --kind payout --amount 3000 --account 1 --ref "wire 8812"
+    python fleetctl.py bankroll
+
+    python fleetctl.py policy import --file ../wwa/config/defaults.yaml
+    python fleetctl.py seat --account 1 --phase eval1
+    python fleetctl.py promote --account 1 --to eval2 --evidence "email 2026-08-09"
+    python fleetctl.py overlap
+
+    python fleetctl.py alerts -v
+    python fleetctl.py recon --account 1
+    python fleetctl.py lock --account 3 --reason "firm emailed a warning"
+    python fleetctl.py payout request --account 1 --amount 3000
+    python fleetctl.py payout receive --payout 1 --fee 25 --reference "wire 8812"
+    python fleetctl.py audit
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import control
+from . import fleet
+from . import router
+from . import rehearse
+from . import safety
+from . import schema
+from . import seating_bridge
+from .db import get_db, init_risk, now
+
+ACTOR = os.environ.get("USER") or os.environ.get("USERNAME") or "operator"
+
+
+def _ensure(conn):
+    """Base tables, migrations, and the persisted risk state.
+
+    `init_risk` is here and not only in the API's startup because the router
+    reads `risk_state` on every decision -- so a CLI-only box (or a rehearsal
+    against a fresh file) hit `no such table: risk_state` the first time it
+    routed anything. Both entry points must be able to create a database.
+    """
+    schema.ensure(conn)
+    init_risk(conn)
+
+
+# ---------------------------------------------------------------------------
+# firm
+# ---------------------------------------------------------------------------
+
+def cmd_firm_import(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.firm_import(conn, args.dir)
+        if not result["ok"]:
+            print(result["error"] + "\nOn the VPS the config ships with the "
+                  "package: --dir ./wwa/config/firms", file=sys.stderr)
+            return 1
+        conn.commit()
+    for skip in result["skipped"]:
+        print(f"  skip {skip['file']}: missing {', '.join(skip['missing'])}")
+    for done in result["imported"]:
+        print(f"  imported {done['firm_id']} from {done['file']}")
+    print("\nThe rules that actually fail evaluations are not in the YAML. Set them:")
+    print("  python fleetctl.py firm set --firm <id> --daily-loss-pct 5 "
+          "--min-trading-days 3 --copy-trading-allowed 0")
+    return 0
+
+
+FIRM_SETTABLE = control.FIRM_SETTABLE
+
+
+def cmd_firm_set(args) -> int:
+    changes = {name: getattr(args, name, None) for name in FIRM_SETTABLE}
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.firm_set(conn, args.firm, changes)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    for key, value in result["changed"].items():
+        print(f"  {args.firm}.{key} = {value}")
+    return 0
+
+
+def cmd_firm_list(_args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        rows = control.firm_list(conn)
+    if not rows:
+        print("no firms. `fleetctl.py firm import --dir ./wwa/config/firms`")
+        return 0
+    for d in rows:
+        print(f"\n{d['firm_id']}  ({d['label']})")
+        print(f"  fee {d['eval_fee']:.0f} | P1 +{d['eval_p1_target_pct']}% "
+              f"| P2 +{d['eval_p2_target_pct']}% | fail -{d['eval_fail_pct']}% "
+              f"| lock +{d['funded_lock_pct']}% | split {d['funded_profit_split_pct']}%")
+        unset = d["unset"]
+        daily = f"-{d['daily_loss_pct']}%" if d['daily_loss_pct'] is not None else "NOT SET"
+        print(f"  daily loss {daily} | min days {d['min_trading_days'] or 'NOT SET'} "
+              f"| trailing DD {'yes' if d['drawdown_is_trailing'] else 'no'} "
+              f"| copy trading {_tri(d['copy_trading_allowed'])}")
+        if unset:
+            print(f"  unset: {', '.join(unset)}")
+    return 0
+
+
+def _tri(value) -> str:
+    return "unknown" if value is None else ("allowed" if value else "NOT allowed")
+
+
+# ---------------------------------------------------------------------------
+# account
+# ---------------------------------------------------------------------------
+
+def cmd_account_add(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.account_add(
+            conn, firm_id=args.firm, login=args.login, server=args.server,
+            label=args.label, phase=args.phase, starting_balance=args.starting_balance,
+            currency=args.currency, external_ref=args.external_ref,
+            purchased_at=args.purchased_at, note=args.note, reference=args.reference,
+            charge_fee=args.charge_fee, actor=ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+
+    print(f"  account {result['account_id']}: {args.label or args.login} "
+          f"@ {args.firm} ({args.phase}, start {result['starting_balance']:,.0f})")
+    if result["fee_booked"]:
+        print(f"  cash_flow: eval_fee {result['fee_booked']:,.2f}")
+    print(f"  bind a terminal to it: python fleetctl.py node bind "
+          f"--node <SLAVE_ID> --account {result['account_id']}")
+    return 0
+
+
+def cmd_account_list(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        view = control.account_list(conn, include_closed=args.all)
+    if not view["accounts"]:
+        print("no accounts. `fleetctl.py account add --firm <id> --login ... --server ...`")
+        return 0
+    def money(value) -> str:
+        return f"{value:+,.0f}" if value is not None else "-"
+
+    header = (f"{'id':<4}{'label':<22}{'firm':<10}{'phase':<8}{'balance':>12}"
+              f"{'to target':>12}{'to fail':>12}{'to daily':>12}  {'node':<12}status")
+    print(header)
+    print("-" * len(header))
+    for a in view["accounts"]:
+        room = a["headroom"]
+        days = f"{a['trading_days']}/{a['min_trading_days']}" if a["min_trading_days"] else ""
+        print(f"{a['account_id']:<4}{(a['label'] or a['broker_login'])[:21]:<22}"
+              f"{a['firm_id'][:9]:<10}{a['phase']:<8}"
+              f"{(a['balance'] or 0):>12,.0f}{money(room['target']):>12}"
+              f"{money(room['fail']):>12}{money(room['daily']):>12}  "
+              f"{(a['node'] or '-'):<12}{a['node_status']}"
+              + (f"  days {days}" if days else "")
+              + (f"  LOCKED: {a['routing_lock_reason']}" if a.get("routing_locked") else ""))
+    if view["unbound_nodes"]:
+        print("\nUNBOUND NODES (trading, but not attached to any account):")
+        for n in view["unbound_nodes"]:
+            print(f"  {n['node_id']:<12}{n['role']:<8}{n['status']}")
+    return 0
+
+
+def cmd_account_close(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.account_close(conn, args.account, args.reason, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  account {args.account} closed: {args.reason}")
+    print("  Its seat is free; whatever is behind it in the buffer can take it.")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# node
+# ---------------------------------------------------------------------------
+
+def cmd_node_list(_args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        rows = control.node_list(conn)
+    if not rows:
+        print("no nodes yet -- they register themselves the first time they sync")
+        return 0
+    print(f"{'node':<14}{'role':<8}{'account':<26}{'status':<10}last ping")
+    for r in rows:
+        bound = (f"{r['account_id']} {r['label'] or ''}".strip()
+                 if r["account_id"] else "-- UNBOUND --")
+        print(f"{r['node_id']:<14}{r['role']:<8}{bound[:25]:<26}"
+              f"{r['status']:<10}{r['last_ping'] or '-'}")
+    return 0
+
+
+def cmd_node_bind(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.node_bind(conn, args.node, args.account, args.force, ACTOR)
+        if not result["ok"]:
+            print(result["error"]
+                  + (" Pass --force only if you know that is what you want."
+                     if result.get("needs_force") else ""), file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  {args.node} -> account {args.account}")
+    print(f"  backfilled {result['executions_backfilled']} execution(s), "
+          f"{result['snapshots_backfilled']} snapshot(s)"
+          + ("; state seeded from telemetry" if result["seeded_from_telemetry"] else ""))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# cash
+# ---------------------------------------------------------------------------
+
+def cmd_cash_add(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.cash_add(
+            conn, kind=args.kind, amount=args.amount, account_id=args.account,
+            firm_id=args.firm, currency=args.currency, at_ts=args.at,
+            reference=args.reference, note=args.note, actor=ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  {args.kind} {result['amount']:+,.2f} {args.currency}"
+          + (f" on account {args.account}" if args.account else ""))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# policy, seats, dispatch  (Phase 3)
+# ---------------------------------------------------------------------------
+
+POLICY_COLUMNS = [
+    "eval1_seats", "eval1_stagger_trades", "eval1_rotation_on_trades",
+    "eval1_rotation_off_trades", "eval2_seats", "eval2_stagger_trades",
+    "eval2_rotation_on_trades", "eval2_rotation_off_trades", "funded_seats",
+    "funded_stagger_trades", "funded_rotation_on_trades", "funded_rotation_off_trades",
+    "eval_p1_risk_pct", "eval_p2_risk_pct", "funded_risk_pct",
+    "loss_risk_multiplier", "max_risk_pct",
+]
+
+
+def cmd_policy_import(args) -> int:
+    """Read the simulator's `defaults.yaml` and make it the live policy.
+
+    The nested `phases:` block flattens to `<phase>_<name>` here exactly as
+    `presets.load_defaults` flattens it for `SimulationConfig`, so the fleet runs
+    the seat counts, ladder rungs and duty cycles the simulator was measured at.
+    """
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.policy_import(conn, args.file, ACTOR)
+        if not result["ok"]:
+            print(result["error"] + "\nOn the VPS the config ships with the "
+                  "package: --file ./wwa/config/defaults.yaml", file=sys.stderr)
+            return 1
+        conn.commit()
+        policy = router.current_policy(conn)
+
+    print(f"  policy {result['policy_id']} active, from {Path(args.file).name}")
+    _print_policy(policy)
+    return 0
+
+
+def _print_policy(policy) -> None:
+    for phase in ("eval1", "eval2", "funded"):
+        seats = policy[f"{phase}_seats"]
+        rung = policy[f"{phase}_stagger_trades"]
+        on, off = policy[f"{phase}_rotation_on_trades"], policy[f"{phase}_rotation_off_trades"]
+        offsets = [seating_bridge.rotation_offset(k, on, off) for k in range(seats)]
+        print(f"    {phase:<7} {seats} seats | rung {rung} | duty {on} on / {off} off "
+              f"| offsets {offsets}")
+    print(f"    risk P1 {policy['eval_p1_risk_pct']}% P2 {policy['eval_p2_risk_pct']}% "
+          f"funded {policy['funded_risk_pct']}% (cap {policy['max_risk_pct']}%)")
+    print(f"    stop routing at {policy['fail_proximity_pct']}% of the fail allowance, "
+          f"{policy['daily_proximity_pct']}% of the daily")
+
+
+def cmd_policy_show(_args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        try:
+            policy = router.current_policy(conn)
+        except router.NoPolicy as error:
+            print(error, file=sys.stderr)
+            return 1
+        print(f"  policy {policy['policy_id']} (from {policy['imported_from'] or 'hand-set'})")
+        _print_policy(policy)
+        seats = conn.execute("""
+            SELECT o.phase, o.seat_index, o.account_id, a.label, o.start_seq, o.from_seq
+              FROM occupancy o LEFT JOIN prop_account a USING (account_id)
+             WHERE o.to_seq IS NULL ORDER BY o.phase, o.seat_index
+        """).fetchall()
+        print("\n  seated:")
+        if not seats:
+            print("    nobody. `fleetctl.py seat --account N --phase eval1`")
+        for s in seats:
+            print(f"    {s['phase']:<7} seat {s['seat_index']}  "
+                  f"account {s['account_id']} {s['label'] or ''}  "
+                  f"first trade at seq {s['start_seq']}")
+    return 0
+
+
+def cmd_seat(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.seat(conn, args.account, args.phase, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  account {args.account} -> {args.phase} seat {result['seat_index']}")
+    print(f"  duty offset {result['rotation_offset']}, first trade at seq "
+          f"{result['start_seq']}" + (f" (waited {result['rungs_waited']} trades "
+                                      "behind another entrant)"
+                                      if result["rungs_waited"] else ""))
+    return 0
+
+
+def cmd_unseat(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.unseat(conn, args.account, args.reason, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  account {args.account} stood down: {args.reason}")
+    return 0
+
+
+def cmd_promote(args) -> int:
+    """Move an account up a level. A pass is a FIRM decision, not a computed one --
+    it arrives by email, and this is where you record that it did."""
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.promote(conn, args.account, args.to, args.reason,
+                                 args.evidence, ACTOR,
+                                 login=args.login, server=args.server)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  account {args.account}: {result['from_phase']} -> {args.to} ({args.reason})")
+    print(f"  seat {result['seat_index']}, first trade at seq {result['start_seq']}")
+    if args.login:
+        print(f"  new broker login {args.login} — re-point the terminal on that seat")
+    else:
+        print("  NOTE: a pass issues a NEW broker account. Record its login with "
+              "`account credentials` when the email arrives.")
+    return 0
+
+
+def cmd_account_credentials(args) -> int:
+    """A pass issues a new broker account. The id stays ours; the login moves."""
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.account_credentials(conn, args.account, args.login,
+                                             args.server, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  account {args.account} now trades login {result['login']} "
+          f"on {result['server']}")
+    return 0
+
+
+def cmd_overlap(_args) -> int:
+    """The number to watch. Copy-all measures ~23% in the simulator; the
+    Revolving Door ~10%. Above that, the fleet is collapsing into one account."""
+    with get_db() as conn:
+        _ensure(conn)
+        stats = control.overlap(conn)
+        reasons = stats["verdicts"]
+    print(f"  {stats['signals']} signal(s) | "
+          f"{stats['accounts_trading']} account(s) took at least one")
+    print(f"  average pairwise overlap : {stats['avg_pairwise_overlap']}")
+    print(f"  effective accounts       : {stats['effective_accounts']}")
+    print(f"  trades per account       : {stats['trades_per_account']}")
+    print("\n  verdicts:")
+    for r in reasons:
+        print(f"    {r['decision']:<5} {r['reason']:<22}{r['n']:>6}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# safety  (Phase 4)
+# ---------------------------------------------------------------------------
+
+def cmd_alerts(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        rows = control.alerts(conn, args.severity)
+    if not rows:
+        print("  no open alerts")
+        return 0
+    for a in rows:
+        seen = f" (x{a['seen_count']})" if a["seen_count"] > 1 else ""
+        pushed = "" if a["notified_at"] else "  [not pushed]"
+        print(f"  {a['severity'].upper():<9}{a['kind']:<22}"
+              f"account {a['account_id'] or '-'}  since {a['raised_at']}{seen}{pushed}")
+        if args.verbose and a["detail"]:
+            print(f"      {a['detail'][:400]}")
+    return 0
+
+
+def cmd_recon(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        rows = control.reconciliations(conn, args.account, args.limit)
+    if not rows:
+        print("  nothing reconciled yet -- it happens on every /slaves/sync")
+        return 0
+    print(f"{'acct':<6}{'when':<28}{'ours':>12}{'broker':>12}{'delta':>10}"
+          f"{'open':>6}{'orph':>6}  verdict")
+    for r in rows:
+        def num(v, w=12): return f"{v:>{w},.2f}" if v is not None else f"{'-':>{w}}"
+        print(f"{r['account_id']:<6}{r['at_ts'][:26]:<28}{num(r['our_balance'])}"
+              f"{num(r['broker_balance'])}{num(r['balance_delta'], 10)}"
+              f"{r['broker_open_count']:>6}{r['orphan_count']:>6}  {r['verdict']}")
+    print("\n  Drift is a QUALITY metric before it is a fault: an inferred close "
+          "carries\n  no commission and no swap, so a small persistent delta measures "
+          "how much of\n  the record is approximate. `executions/history` shows "
+          "close_source per trade.")
+    return 0
+
+
+def cmd_lock(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        control.lock(conn, args.account, args.reason, ACTOR)
+        conn.commit()
+    print(f"  account {args.account} locked: {args.reason}")
+    print("  It keeps its seat and its history; it just stops being offered trades.")
+    return 0
+
+
+def cmd_unlock(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.unlock(conn, args.account, ACTOR)
+        conn.commit()
+    print(f"  account {args.account} "
+          f"{'unlocked' if result['was_locked'] else 'was not locked'}")
+    return 0
+
+
+def cmd_payout(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        if args.action == "request":
+            result = control.payout_request(conn, args.account, args.amount,
+                                            args.note, ACTOR)
+            conn.commit()
+            print(f"  payout {result['payout_id']} requested: {result['amount']:,.2f}")
+            print("  NOT in the bankroll yet -- record it with `payout receive` when the "
+                  "money\n  actually arrives. The simulator locks profit instantly; "
+                  "reality does not.")
+            return 0
+
+        if args.action == "receive":
+            result = control.payout_receive(conn, args.payout, args.amount, args.fee,
+                                            args.reference, ACTOR)
+            if not result["ok"]:
+                print(result["error"], file=sys.stderr)
+                return 1
+            conn.commit()
+            print(f"  payout {args.payout} {result['status']}: {result['received']:,.2f}"
+                  + (f" less {args.fee:,.2f} fee" if args.fee else ""))
+            return 0
+
+        if args.action == "deny":
+            result = control.payout_deny(conn, args.payout, args.reason, ACTOR)
+            if not result["ok"]:
+                print(result["error"], file=sys.stderr)
+                return 1
+            conn.commit()
+            print(f"  payout {args.payout} DENIED: {args.reason}")
+            return 0
+
+        rows = control.payout_list(conn)
+    if not rows:
+        print("  no payouts recorded")
+        return 0
+    print(f"{'id':<5}{'account':<24}{'requested':>12}{'received':>12}  status")
+    for r in rows:
+        got = f"{r['received_amount']:>12,.2f}" if r["received_amount"] is not None else f"{'-':>12}"
+        print(f"{r['payout_id']:<5}{(r['label'] or r['account_id'])[:23]:<24}"
+              f"{r['requested_amount']:>12,.2f}{got}  {r['status']}")
+    return 0
+
+
+def cmd_audit(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        rows = control.audit_log(conn, args.limit)
+    if not rows:
+        print("  nothing audited yet")
+        return 0
+    for r in rows:
+        subject = f"{r['subject_type']}:{r['subject_id']}" if r["subject_type"] else ""
+        print(f"  {r['at_ts'][:19]}  {r['actor']:<14}{r['action']:<18}{subject:<22}"
+              f"{r['after_json'] or ''}")
+    return 0
+
+
+def cmd_bankroll(_args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        book = control.bankroll(conn)
+    print(json.dumps(book, indent=2))
+    if book["fees_paid"] == 0:
+        print("\nNo evaluation fees recorded. The bankroll is the denominator of "
+              "every ROI figure -- add them with `cash add --kind eval_fee`.")
+    return 0
+
+
+def cmd_rehearse(args) -> int:
+    """Fire made-up trades through the real router, to watch the system work.
+
+    Not the simulator -- `simulate.py` answers whether the structure pays a
+    losing trader. This answers whether YOUR fleet is wired up: does an account
+    promote when it clears its target, does its seat free, does the account
+    behind it take that seat.
+    """
+    with get_db() as conn:
+        _ensure(conn)
+
+        if args.clear:
+            removed = rehearse.clear(conn, reset=not args.keep_accounts)
+            conn.commit()
+            print(f"  removed {removed['signals']} rehearsal signal(s), "
+                  f"{removed['executions']} execution(s), "
+                  f"{removed['decisions']} decision(s), "
+                  f"{removed['payouts']} payout(s)")
+            if removed.get("reset"):
+                seats = removed["reset"]["reseated"]
+                print(f"  reset {removed['reset']['accounts']} account(s) to eval1 "
+                      f"and re-seated {len(seats)}:")
+                for account_id, seat, start_seq in seats:
+                    print(f"    account {account_id} -> eval1 seat {seat}, "
+                          f"first trade at seq {start_seq}")
+            print("  Real trading history is untouched.")
+            return 0
+
+        real = rehearse.is_dirty(conn)
+        if real and not args.force:
+            print(f"this database holds {real} REAL signal(s). Rehearsal rows would sit "
+                  "beside them in\nthe record the ROI is measured against. Use a copy, "
+                  "or pass --force.", file=sys.stderr)
+            return 1
+
+        if args.run:
+            results = rehearse.session(conn, args.run, args.win_rate,
+                                       args.win or 1.5, args.loss or 1.0, args.seed)
+            conn.commit()
+            events = [(r["seq"], o) for r in results for o in r["outcomes"] if o["event"]]
+            took = sum(len(r["took"]) for r in results)
+            print(f"  {args.run} trade(s) at {args.win_rate:.0f}% win rate; "
+                  f"{took} account-trade(s) taken")
+            for seq, outcome in events:
+                print(f"    seq {seq:>4}  account {outcome['account_id']}  "
+                      f"{outcome['before']:,.0f} -> {outcome['after']:,.0f}  "
+                      f"{outcome['event']}")
+            if not events:
+                print("    nothing passed or blew up -- try more trades, or a bigger --win")
+        else:
+            if args.win is None and args.loss is None:
+                print("give it an outcome: --win 1.5 or --loss 1.0", file=sys.stderr)
+                return 2
+            pct = args.win if args.win is not None else -abs(args.loss)
+            result = rehearse.fire(conn, pct)
+            conn.commit()
+            print(f"  seq {result['seq']}: {pct:+.2f}% to {len(result['took'])} account(s) "
+                  f"{result['took']}")
+            for reason, count in sorted(result["tally"].items()):
+                print(f"    {reason:<24}{count:>4}")
+            for outcome in result["outcomes"]:
+                line = (f"    account {outcome['account_id']}  "
+                        f"{outcome['before']:,.0f} -> {outcome['after']:,.0f}")
+                print(line + (f"  {outcome['event']}" if outcome["event"] else ""))
+
+    print("\n  fleetctl.py account list      -- where everyone is now")
+    print("  fleetctl.py policy show       -- who holds which seat")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="group", required=True)
+
+    firm = sub.add_parser("firm").add_subparsers(dest="action", required=True)
+    imp = firm.add_parser("import", help="seed firms from the simulator's YAML")
+    imp.add_argument("--dir", default=str(Path(__file__).resolve().parents[1]
+                                          / "wwa" / "config" / "firms"))
+    imp.set_defaults(func=cmd_firm_import)
+
+    fset = firm.add_parser("set", help="set the live-only rules and terms")
+    fset.add_argument("--firm", required=True)
+    for name, kind in FIRM_SETTABLE.items():
+        fset.add_argument(f"--{name.replace('_', '-')}", dest=name, type=kind, default=None)
+    fset.set_defaults(func=cmd_firm_set)
+
+    firm.add_parser("list").set_defaults(func=cmd_firm_list)
+
+    account = sub.add_parser("account").add_subparsers(dest="action", required=True)
+    add = account.add_parser("add")
+    add.add_argument("--firm", required=True)
+    add.add_argument("--login", required=True)
+    add.add_argument("--server", required=True)
+    add.add_argument("--label")
+    add.add_argument("--external-ref", dest="external_ref")
+    add.add_argument("--phase", default="eval1", choices=["eval1", "eval2", "funded"])
+    add.add_argument("--starting-balance", dest="starting_balance", type=float)
+    add.add_argument("--currency", default="USD")
+    add.add_argument("--purchased-at", dest="purchased_at")
+    add.add_argument("--reference")
+    add.add_argument("--note")
+    add.add_argument("--charge-fee", dest="charge_fee", action="store_true",
+                     help="also record the firm's eval fee as a cash_flow")
+    add.set_defaults(func=cmd_account_add)
+
+    alist = account.add_parser("list")
+    alist.add_argument("--all", action="store_true", help="include closed accounts")
+    alist.set_defaults(func=cmd_account_list)
+
+    acred = account.add_parser("credentials",
+                               help="re-point an account at the broker account a pass issued")
+    acred.add_argument("--account", type=int, required=True)
+    acred.add_argument("--login")
+    acred.add_argument("--server")
+    acred.set_defaults(func=cmd_account_credentials)
+
+    aclose = account.add_parser("close")
+    aclose.add_argument("--account", type=int, required=True)
+    aclose.add_argument("--reason", required=True,
+                        choices=["blown", "passed", "paid_out", "retired"])
+    aclose.set_defaults(func=cmd_account_close)
+
+    node = sub.add_parser("node").add_subparsers(dest="action", required=True)
+    node.add_parser("list").set_defaults(func=cmd_node_list)
+    bind = node.add_parser("bind")
+    bind.add_argument("--node", required=True)
+    bind.add_argument("--account", type=int, required=True)
+    bind.add_argument("--force", action="store_true")
+    bind.set_defaults(func=cmd_node_bind)
+
+    cash = sub.add_parser("cash").add_subparsers(dest="action", required=True)
+    cadd = cash.add_parser("add")
+    cadd.add_argument("--kind", required=True,
+                      choices=["eval_fee", "fee_refund", "payout", "chargeback", "adjustment"])
+    cadd.add_argument("--amount", type=float, required=True)
+    cadd.add_argument("--account", type=int)
+    cadd.add_argument("--firm")
+    cadd.add_argument("--currency", default="USD")
+    cadd.add_argument("--at")
+    cadd.add_argument("--reference")
+    cadd.add_argument("--note")
+    cadd.set_defaults(func=cmd_cash_add)
+
+    sub.add_parser("bankroll").set_defaults(func=cmd_bankroll)
+
+    policy = sub.add_parser("policy").add_subparsers(dest="action", required=True)
+    pimp = policy.add_parser("import", help="make the simulator's defaults.yaml live")
+    pimp.add_argument("--file", default=str(Path(__file__).resolve().parents[1]
+                                            / "wwa" / "config" / "defaults.yaml"))
+    pimp.set_defaults(func=cmd_policy_import)
+    policy.add_parser("show").set_defaults(func=cmd_policy_show)
+
+    seat = sub.add_parser("seat", help="give an account a seat, on the ladder")
+    seat.add_argument("--account", type=int, required=True)
+    seat.add_argument("--phase", required=True, choices=["eval1", "eval2", "funded"])
+    seat.set_defaults(func=cmd_seat)
+
+    unseat = sub.add_parser("unseat")
+    unseat.add_argument("--account", type=int, required=True)
+    unseat.add_argument("--reason", default="retired",
+                        choices=["blown", "promoted", "paid_out", "retired"])
+    unseat.set_defaults(func=cmd_unseat)
+
+    promote = sub.add_parser("promote", help="record a firm's pass and re-seat")
+    promote.add_argument("--account", type=int, required=True)
+    promote.add_argument("--to", required=True, choices=["eval2", "funded"])
+    promote.add_argument("--reason", default="eval1_passed")
+    promote.add_argument("--evidence", help="email id, statement file, screenshot")
+    # A pass issues a NEW broker account. Ours keeps its id -- that is what
+    # carries the seat and the history -- but the books underneath it change.
+    promote.add_argument("--login", help="the NEW broker login the firm issued")
+    promote.add_argument("--server", help="its broker server, if that changed too")
+    promote.set_defaults(func=cmd_promote)
+
+    sub.add_parser("overlap", help="how much of the fleet is really one account")\
+       .set_defaults(func=cmd_overlap)
+
+    alerts = sub.add_parser("alerts", help="live conditions, most severe first")
+    alerts.add_argument("--severity", choices=["info", "warn", "critical"])
+    alerts.add_argument("--verbose", "-v", action="store_true")
+    alerts.set_defaults(func=cmd_alerts)
+
+    recon = sub.add_parser("recon", help="broker versus our record")
+    recon.add_argument("--account", type=int)
+    recon.add_argument("--limit", type=int, default=20)
+    recon.set_defaults(func=cmd_recon)
+
+    lock = sub.add_parser("lock", help="stop routing to one account")
+    lock.add_argument("--account", type=int, required=True)
+    lock.add_argument("--reason", default="manual")
+    lock.set_defaults(func=cmd_lock)
+
+    unlock = sub.add_parser("unlock")
+    unlock.add_argument("--account", type=int, required=True)
+    unlock.set_defaults(func=cmd_unlock)
+
+    payout = sub.add_parser("payout", help="request / receive / deny / list payouts")
+    payout.add_argument("action", nargs="?", default="list",
+                        choices=["list", "request", "receive", "deny"])
+    payout.add_argument("--account", type=int)
+    payout.add_argument("--payout", type=int)
+    payout.add_argument("--amount", type=float)
+    payout.add_argument("--fee", type=float)
+    payout.add_argument("--reason")
+    payout.add_argument("--reference")
+    payout.add_argument("--note")
+    payout.set_defaults(func=cmd_payout)
+
+    audit = sub.add_parser("audit", help="every override, and who made it")
+    audit.add_argument("--limit", type=int, default=50)
+    audit.set_defaults(func=cmd_audit)
+
+    rehearse = sub.add_parser(
+        "rehearse", help="fire made-up trades through the real router, to watch it work")
+    rehearse.add_argument("--win", type=float, metavar="PCT",
+                          help="a winner worth +PCT%% to each account that took it")
+    rehearse.add_argument("--loss", type=float, metavar="PCT", help="a loser worth -PCT%%")
+    rehearse.add_argument("--run", type=int, metavar="N",
+                          help="fire N trades instead of one, at --win-rate")
+    rehearse.add_argument("--win-rate", type=float, default=45.0,
+                          help="percent of the N that win (default 45)")
+    rehearse.add_argument("--seed", type=int, help="make a --run reproducible")
+    rehearse.add_argument("--clear", action="store_true",
+                          help="delete every rehearsal row, leaving real history alone")
+    rehearse.add_argument("--keep-accounts", action="store_true",
+                          help="with --clear: delete the trades but leave phases and "
+                               "balances where they ended up")
+    rehearse.add_argument("--force", action="store_true",
+                          help="rehearse even though this database holds real signals")
+    rehearse.set_defaults(func=cmd_rehearse)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

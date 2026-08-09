@@ -1,0 +1,1826 @@
+//+------------------------------------------------------------------+
+//|                                             TradeSyncSlave.mq5   |
+//|                              Trade Sync Engine - Slave EA        |
+//|            Receives trades & orders from the API and executes     |
+//+------------------------------------------------------------------+
+#property copyright "Trade Sync Engine"
+#property version   "2.00"
+#property strict
+
+//--- Input Parameters - Connection
+input string   API_URL              = "https://sync.example.com";  // API Base URL
+input string   SLAVE_ID             = "Slave_01";                  // Dashboard ID
+input string   API_KEY              = "";                          // API Key (REQUIRED - see keys.py)
+input int      POLL_INTERVAL_MS     = 500;                         // Polling interval (ms)
+
+//--- Input Parameters - Account Scaling
+input double   MASTER_ACCOUNT_SIZE  = 200000;  // Master account size ($)
+input double   SLAVE_ACCOUNT_SIZE   = 100000;  // This slave account size ($)
+
+//--- Input Parameters - Volume Variance
+input double   LOT_VARIANCE_PCT     = 3.0;     // Lot size variance (+/- %)
+
+//--- Input Parameters - Time Delay Variance  
+input int      MIN_DELAY_MS         = 1000;    // Minimum entry delay (ms)
+input int      MAX_DELAY_MS         = 4000;    // Maximum entry delay (ms)
+
+//--- Input Parameters - SL/TP Variance
+input double   SL_VARIANCE_PIPS     = 2.0;     // SL variance (+/- pips)
+input double   TP_VARIANCE_PIPS     = 2.0;     // TP variance (+/- pips)
+
+//--- Input Parameters - Pending Order Price Variance
+input double   PRICE_VARIANCE_PIPS  = 1.5;     // Pending order price variance (+/- pips)
+
+//--- Input Parameters - Magic Number
+input int      MAGIC_NUMBER         = 0;       // Magic Number (0 = looks manual)
+
+//--- Input Parameters - Max Slippage
+input int      MAX_SLIPPAGE         = 30;      // Max slippage (points)
+
+//--- Structures for position mapping
+struct TradeMapping
+{
+   int    master_ticket;
+   ulong  slave_ticket;
+   double master_sl;
+   double master_tp;
+};
+
+struct PendingTrade
+{
+   int      master_ticket;
+   string   symbol;
+   int      order_type;
+   double   lot_size;
+   double   open_price;
+   double   sl;
+   double   tp;
+   datetime execute_at;
+};
+
+//--- Structures for pending order mapping
+struct OrderMapping
+{
+   int    master_ticket;
+   ulong  slave_ticket;       // Slave's pending order ticket
+   double master_price;
+   double master_sl;
+   double master_tp;
+};
+
+struct PendingOrderQueue
+{
+   int      master_ticket;
+   string   symbol;
+   int      order_type;
+   double   lot_size;
+   double   price;
+   double   sl;
+   double   tp;
+   datetime execute_at;
+};
+
+//--- Global Variables
+TradeMapping       g_mappings[];           // Position: Master -> Slave mapping
+PendingTrade       g_pending[];            // Market trades waiting for delay
+OrderMapping       g_order_mappings[];     // Pending orders: Master -> Slave mapping
+PendingOrderQueue  g_pending_orders[];     // Pending orders waiting for delay
+bool               g_initialized = false;
+int                g_failed_orders[];  // Track failed order refs to avoid infinite retry
+int                g_api_active_tickets[]; // Current master tickets from API (Active)
+
+//+------------------------------------------------------------------+
+//| Recover mapped trades from Global Variables after a restart         |
+//+------------------------------------------------------------------+
+void RecoverStateFromGlobals()
+{
+   int total = GlobalVariablesTotal();
+   for(int i = total - 1; i >= 0; i--)
+   {
+      string name = GlobalVariableName(i);
+      if(StringFind(name, "TS_P_") == 0)
+      {
+         int master_ticket = (int)StringToInteger(StringSubstr(name, 5));
+         ulong slave_ticket = (ulong)GlobalVariableGet(name);
+         
+         if(PositionSelectByTicket(slave_ticket))
+         {
+            int size = ArraySize(g_mappings);
+            ArrayResize(g_mappings, size + 1);
+            g_mappings[size].master_ticket = master_ticket;
+            g_mappings[size].slave_ticket  = slave_ticket;
+            g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
+            g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
+            Print("[S] recovered pos linked ", PositionGetString(POSITION_SYMBOL));
+         }
+         else
+         {
+            GlobalVariableDel(name);
+         }
+      }
+      else if(StringFind(name, "TS_O_") == 0)
+      {
+         int master_ticket = (int)StringToInteger(StringSubstr(name, 5));
+         ulong slave_ticket = (ulong)GlobalVariableGet(name);
+         
+         if(OrderSelect(slave_ticket))
+         {
+            int size = ArraySize(g_order_mappings);
+            ArrayResize(g_order_mappings, size + 1);
+            g_order_mappings[size].master_ticket = master_ticket;
+            g_order_mappings[size].slave_ticket  = slave_ticket;
+            g_order_mappings[size].master_price  = OrderGetDouble(ORDER_PRICE_OPEN);
+            g_order_mappings[size].master_sl     = OrderGetDouble(ORDER_SL);
+            g_order_mappings[size].master_tp     = OrderGetDouble(ORDER_TP);
+            Print("[S] recovered pnd linked ", OrderGetString(ORDER_SYMBOL));
+         }
+         else
+         {
+            GlobalVariableDel(name);
+         }
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Recover mapped trades from Backend Database                         |
+//+------------------------------------------------------------------+
+void RecoverStateFromBackend()
+{
+   string url = API_URL + "/slaves/recovery/" + SLAVE_ID;
+   string response = SendHTTPGet(url);
+   
+   if(response == "" || response == "[]") return;
+   
+   int pos = 0;
+   while(true)
+   {
+      int obj_start = StringFind(response, "{", pos);
+      if(obj_start == -1) break;
+      
+      int obj_end = StringFind(response, "}", obj_start);
+      if(obj_end == -1) break;
+      
+      string obj = StringSubstr(response, obj_start, obj_end - obj_start + 1);
+      
+      int   master_ticket = (int)ExtractJSONNumber(obj, "master_ticket");
+      ulong slave_ticket  = (ulong)ExtractJSONNumber(obj, "slave_ticket");
+      
+      if(master_ticket > 0 && slave_ticket > 0)
+      {
+         if(PositionSelectByTicket(slave_ticket))
+         {
+            int size = ArraySize(g_mappings);
+            ArrayResize(g_mappings, size + 1);
+            g_mappings[size].master_ticket = master_ticket;
+            g_mappings[size].slave_ticket  = slave_ticket;
+            g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
+            g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
+            LinkPosition(master_ticket, slave_ticket);
+            Print("[S] DB rec pos: ", PositionGetString(POSITION_SYMBOL));
+         }
+         else if(OrderSelect(slave_ticket))
+         {
+            int size = ArraySize(g_order_mappings);
+            ArrayResize(g_order_mappings, size + 1);
+            g_order_mappings[size].master_ticket = master_ticket;
+            g_order_mappings[size].slave_ticket  = slave_ticket;
+            g_order_mappings[size].master_price  = OrderGetDouble(ORDER_PRICE_OPEN);
+            g_order_mappings[size].master_sl     = OrderGetDouble(ORDER_SL);
+            g_order_mappings[size].master_tp     = OrderGetDouble(ORDER_TP);
+            GlobalVariableSet("TS_O_" + IntegerToString(master_ticket), (double)slave_ticket);
+            Print("[S] DB rec pnd: ", OrderGetString(ORDER_SYMBOL));
+         }
+      }
+      
+      pos = obj_end + 1;
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Expert initialization function                                     |
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   MathSrand(GetTickCount());
+   RecoverStateFromGlobals();
+   
+   if(ArraySize(g_mappings) == 0 && ArraySize(g_order_mappings) == 0)
+   {
+      RecoverStateFromBackend();
+   }
+   
+   EventSetMillisecondTimer(POLL_INTERVAL_MS);
+   
+   Print("[S] Ready. Endpoint: ", API_URL);
+   Print("[S] Ratio: ", MASTER_ACCOUNT_SIZE, "/", SLAVE_ACCOUNT_SIZE,
+         " | D: ", MIN_DELAY_MS, "-", MAX_DELAY_MS, "ms",
+         " | LV: +/-", LOT_VARIANCE_PCT, "%",
+         " | SV: +/-", SL_VARIANCE_PIPS, "p",
+         " | TV: +/-", TP_VARIANCE_PIPS, "p",
+         " | PV: +/-", PRICE_VARIANCE_PIPS, "p");
+   
+   g_initialized = true;
+   return(INIT_SUCCEEDED);
+}
+
+//+------------------------------------------------------------------+
+//| Get the correct filling mode for the symbol                         |
+//+------------------------------------------------------------------+
+ENUM_ORDER_TYPE_FILLING GetFillingMode(string symbol)
+{
+   int filling = (int)SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
+   
+   if((filling & SYMBOL_FILLING_FOK) != 0) return ORDER_FILLING_FOK;
+   if((filling & SYMBOL_FILLING_IOC) != 0) return ORDER_FILLING_IOC;
+   
+   return ORDER_FILLING_RETURN;
+}
+
+//+------------------------------------------------------------------+
+//| Expert deinitialization function                                    |
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+{
+   EventKillTimer();
+   Print("[S] Stopped. Code: ", reason);
+}
+
+//+------------------------------------------------------------------+
+//| Timer function - main polling loop                                  |
+//+------------------------------------------------------------------+
+void OnTimer()
+{
+   if(!g_initialized) return;
+   
+   static int tick_counter = 0;
+   static int close_report_counter = 0;
+   tick_counter++;
+   close_report_counter++;
+
+   // 1. Process delayed market trades
+   ProcessPendingTrades();
+   
+   // 2. Process delayed pending orders
+   ProcessPendingOrderQueue();
+   
+   // 3. Poll api for active market trades
+   PollActiveTrades();
+   
+   // 4. Poll api for pending orders - MUST BE AFTER PollActiveTrades
+   // for the Trigger/Active cross-reference logic to work correctly
+   PollPendingOrders();
+   
+   // 5. Sync dashboard telemetry
+   if(tick_counter >= 10)
+   {
+      SyncStateToBackend();
+      tick_counter = 0;
+   }
+
+   // 6. Report closed deals -- every 60s, not every 5s. Scanning 48 hours of
+   //    deal history is far more work than a telemetry post, and the record
+   //    does not need to be current to the second. The backend's own inference
+   //    covers the gap either way.
+   if(close_report_counter >= 120)
+   {
+      ReportClosedDeals();
+      close_report_counter = 0;
+   }
+}
+
+// =====================================================================
+// ================= CLOSED DEAL REPORTING (Phase 1) ===================
+// =====================================================================
+//
+// The backend can already infer a close by noticing a position stop appearing
+// in telemetry, so this is an ACCURACY upgrade, not a requirement -- an old EA
+// still produces a complete history, just an approximate one. What reporting
+// buys is the real close price and the commission and swap, which is the
+// difference between "about $120" and the number on the account statement.
+//
+// It reads the terminal's own deal history and never places, modifies or closes
+// anything. It is driven off DEAL_POSITION_ID rather than off g_mappings, so it
+// catches every way a position can end -- SL, TP, master close, manual close,
+// stop out -- including the ones no other code path notices.
+
+#define CLOSE_LOOKBACK_HOURS 48
+
+ulong g_reported_positions[];   // position ids already posted this session
+
+//+------------------------------------------------------------------+
+//| Remember which master ticket a slave position belongs to           |
+//|                                                                    |
+//| TS_P_<master> -> slave, used by the existing recovery path.        |
+//| TS_M_<slave>  -> master, the reverse, which is what a closed deal  |
+//| needs: history gives a position id and nothing else. It outlives   |
+//| the mapping on purpose -- a position closes and RemoveMapping runs |
+//| long before the deal is reported.                                  |
+//+------------------------------------------------------------------+
+void LinkPosition(int master_ticket, ulong slave_ticket)
+{
+   GlobalVariableSet("TS_P_" + IntegerToString(master_ticket), (double)slave_ticket);
+   GlobalVariableSet("TS_M_" + IntegerToString((long)slave_ticket), (double)master_ticket);
+}
+
+bool IsPositionReported(ulong position_id)
+{
+   for(int i = 0; i < ArraySize(g_reported_positions); i++)
+      if(g_reported_positions[i] == position_id) return true;
+   return false;
+}
+
+void MarkPositionReported(ulong position_id)
+{
+   int size = ArraySize(g_reported_positions);
+   ArrayResize(g_reported_positions, size + 1);
+   g_reported_positions[size] = position_id;
+}
+
+//+------------------------------------------------------------------+
+//| Broker server time -> ISO-8601 UTC                                 |
+//|                                                                    |
+//| Deal times are in BROKER server time, which is not UTC and differs |
+//| per broker. TimeCurrent()-TimeGMT() is the broker's offset, so     |
+//| subtracting it lands on GMT. Without this every timestamp would be |
+//| out by 2-3 hours and would sort against the server's own UTC rows. |
+//+------------------------------------------------------------------+
+string IsoUTC(datetime server_time)
+{
+   datetime gmt = server_time - (TimeCurrent() - TimeGMT());
+   MqlDateTime t;
+   TimeToStruct(gmt, t);
+   return StringFormat("%04d-%02d-%02dT%02d:%02d:%02d",
+                       t.year, t.mon, t.day, t.hour, t.min, t.sec);
+}
+
+//+------------------------------------------------------------------+
+//| Value of the stop distance in account currency = 1R                |
+//+------------------------------------------------------------------+
+double RiskAmount(string symbol, double volume, double open_price, double sl)
+{
+   if(sl <= 0.0 || volume <= 0.0) return 0.0;
+   double tick_value = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
+   double tick_size  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick_size <= 0.0 || tick_value <= 0.0) return 0.0;
+   return MathAbs(open_price - sl) / tick_size * tick_value * volume;
+}
+
+string CloseReasonName(long reason)
+{
+   switch((int)reason)
+   {
+      case DEAL_REASON_SL:     return "sl";
+      case DEAL_REASON_TP:     return "tp";
+      case DEAL_REASON_SO:     return "stopout";
+      case DEAL_REASON_EXPERT: return "master_close";
+      case DEAL_REASON_CLIENT:
+      case DEAL_REASON_MOBILE:
+      case DEAL_REASON_WEB:    return "manual";
+      default:                 return "";
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Scan the deal history and post anything closed but not yet sent    |
+//+------------------------------------------------------------------+
+void ReportClosedDeals()
+{
+   datetime from = TimeCurrent() - CLOSE_LOOKBACK_HOURS * 3600;
+   if(!HistorySelect(from, TimeCurrent() + 3600)) return;
+
+   // PASS 1 -- one scan of the window, collecting only the position ids that
+   // closed and are ours. Reading each position's deals inline here would make
+   // the whole thing quadratic in the size of the history window.
+   ulong candidates[];
+   int   found = 0;
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+   {
+      ulong deal = HistoryDealGetTicket(i);
+      if(deal == 0) continue;
+
+      long entry = HistoryDealGetInteger(deal, DEAL_ENTRY);
+      if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) continue;
+
+      ulong position_id = (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+      if(position_id == 0 || IsPositionReported(position_id)) continue;
+
+      // Ours only. The reverse link is written when the position is opened and
+      // dropped once the close has been accepted.
+      if(!GlobalVariableCheck("TS_M_" + IntegerToString((long)position_id))) continue;
+
+      ArrayResize(candidates, found + 1);
+      candidates[found] = position_id;
+      found++;
+   }
+   if(found == 0) return;
+
+   // PASS 2 -- pull each position's own deals. HistorySelectByPosition replaces
+   // the cache with just this position, which is why pass 1 had to finish first.
+   string payload = "";
+   int    count   = 0;
+   ulong  batch[];        // only THIS batch's ids -- see the delete below
+
+   for(int k = 0; k < found; k++)
+   {
+      ulong position_id = candidates[k];
+      int master_ticket = (int)GlobalVariableGet("TS_M_" + IntegerToString((long)position_id));
+      if(!HistorySelectByPosition((long)position_id)) continue;
+
+      double open_price = 0.0, sl = 0.0, close_price = 0.0;
+      double volume = 0.0, profit = 0.0, commission = 0.0, swap = 0.0;
+      datetime opened_at = 0, closed_at = 0;
+      string symbol = "";
+      int order_type = 0;
+      long close_reason = -1;
+      bool has_close = false;
+
+      for(int j = 0; j < HistoryDealsTotal(); j++)
+      {
+         ulong d = HistoryDealGetTicket(j);
+         if(d == 0) continue;
+         long entry = HistoryDealGetInteger(d, DEAL_ENTRY);
+
+         if(entry == DEAL_ENTRY_IN)
+         {
+            // The opening deal carries the entry price and the stop, which is
+            // what turns a P&L into an R multiple.
+            open_price = HistoryDealGetDouble(d, DEAL_PRICE);
+            sl         = HistoryDealGetDouble(d, DEAL_SL);
+            opened_at  = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
+            // A closing deal is the OPPOSITE side, so take the direction from
+            // the opening one and there is nothing to invert.
+            order_type = (HistoryDealGetInteger(d, DEAL_TYPE) == DEAL_TYPE_BUY) ? 0 : 1;
+            if(symbol == "") symbol = HistoryDealGetString(d, DEAL_SYMBOL);
+            if(volume == 0.0) volume = HistoryDealGetDouble(d, DEAL_VOLUME);
+         }
+         else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
+         {
+            // Summed, not assigned: a partially closed position has several
+            // OUT deals and the trade's result is all of them together.
+            close_price  = HistoryDealGetDouble(d, DEAL_PRICE);
+            profit      += HistoryDealGetDouble(d, DEAL_PROFIT);
+            commission  += HistoryDealGetDouble(d, DEAL_COMMISSION);
+            swap        += HistoryDealGetDouble(d, DEAL_SWAP);
+            closed_at    = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
+            close_reason = HistoryDealGetInteger(d, DEAL_REASON);
+            if(symbol == "") symbol = HistoryDealGetString(d, DEAL_SYMBOL);
+            has_close = true;
+         }
+      }
+      if(!has_close) continue;
+
+      double risk = RiskAmount(symbol, volume, open_price, sl);
+
+      if(count > 0) payload += ",";
+      payload += StringFormat(
+         "{\"slave_ticket\":%I64u,\"master_ticket\":%d,\"symbol\":\"%s\",\"order_type\":%d,"
+         "\"volume\":%.2f,\"open_price\":%.5f,\"close_price\":%.5f,\"gross_pnl\":%.2f,"
+         "\"commission\":%.2f,\"swap\":%.2f,%s\"close_reason\":\"%s\","
+         "\"opened_at\":\"%s\",\"closed_at\":\"%s\"}",
+         position_id, master_ticket, symbol, order_type,
+         volume, open_price, close_price, profit, commission, swap,
+         (risk > 0.0 ? StringFormat("\"risk_amount\":%.2f,", risk) : ""),
+         CloseReasonName(close_reason),
+         IsoUTC(opened_at == 0 ? closed_at : opened_at),
+         IsoUTC(closed_at));
+
+      ArrayResize(batch, count + 1);
+      batch[count] = position_id;
+      count++;
+
+      // Marked whether or not the post lands, so a permanently rejected deal
+      // cannot spin every minute. The reverse link below is the durable half:
+      // it survives, so a lost report is re-sent after the next restart.
+      MarkPositionReported(position_id);
+   }
+
+   if(count == 0) return;
+
+   string body = "{\"slave_id\":\"" + SLAVE_ID + "\",\"deals\":[" + payload + "]}";
+   if(PostClosedDeals(body))
+   {
+      Print("[S] reported ", count, " closed deal(s)");
+      // Only THIS batch, and only on success. Dropping the link for a deal
+      // whose post failed would lose it for good -- the next restart would
+      // skip it as "not ours".
+      for(int i = 0; i < count; i++)
+         GlobalVariableDel("TS_M_" + IntegerToString((long)batch[i]));
+   }
+}
+
+//+------------------------------------------------------------------+
+//| POST closed deals. Silent on failure -- the backend infers closes  |
+//| from telemetry anyway, so a dropped report costs precision, not    |
+//| the record itself.                                                 |
+//+------------------------------------------------------------------+
+bool PostClosedDeals(string json_body)
+{
+   char   post_data[];
+   char   result_data[];
+   string result_headers;
+   string headers = AuthHeader(true);
+
+   StringToCharArray(json_body, post_data, 0, StringLen(json_body));
+   int res = WebRequest("POST", API_URL + "/executions/closed", headers, 5000,
+                        post_data, result_data, result_headers);
+   if(res == 200) return true;
+   Print("[S] closed-deal report failed: HTTP ", res);
+   return false;
+}
+
+// =====================================================================
+// ================= MARKET TRADE MANAGEMENT ===========================
+// =====================================================================
+
+//+------------------------------------------------------------------+
+//| Poll the API for active master trades                               |
+//+------------------------------------------------------------------+
+void PollActiveTrades()
+{
+   string url = API_URL + "/trades/active";
+   string response = SendHTTPGet(url);
+   
+   if(response == "") return;
+   
+   int trade_count = 0;
+   int master_tickets_from_api[];
+   
+   // Clear for current sync
+   ArrayFree(g_api_active_tickets);
+   
+   int pos = 0;
+   while(true)
+   {
+      int obj_start = StringFind(response, "{", pos);
+      if(obj_start == -1) break;
+      
+      int obj_end = StringFind(response, "}", obj_start);
+      if(obj_end == -1) break;
+      
+      string obj = StringSubstr(response, obj_start, obj_end - obj_start + 1);
+      
+      int    master_ticket = (int)ExtractJSONNumber(obj, "ticket");
+      if(master_ticket == 0) master_ticket = (int)ExtractJSONNumber(obj, "master_ticket");
+      
+      string symbol        = ExtractJSONString(obj, "symbol");
+      int    type          = (int)ExtractJSONNumber(obj, "type");
+      if(type == 0 && StringFind(obj, "\"order_type\"") != -1) type = (int)ExtractJSONNumber(obj, "order_type");
+      
+      double lot_size      = ExtractJSONNumber(obj, "lot_size");
+      if(lot_size == 0) lot_size = ExtractJSONNumber(obj, "volume");
+      if(lot_size == 0) lot_size = ExtractJSONNumber(obj, "lots");
+      
+      double price         = ExtractJSONNumber(obj, "price");
+      if(price == 0) price = ExtractJSONNumber(obj, "open_price");
+      double sl            = ExtractJSONNumber(obj, "sl");
+      double tp            = ExtractJSONNumber(obj, "tp");
+      string status        = ExtractJSONString(obj, "status");
+      
+      if(master_ticket > 0 && status == "Open")
+      {
+         // 1. Maintain local list for CheckForClosedTrades
+         ArrayResize(master_tickets_from_api, trade_count + 1);
+         master_tickets_from_api[trade_count] = master_ticket;
+         trade_count++;
+
+         // 2. Populate global active list for Smart Handoff (pending sync)
+         int t_size = ArraySize(g_api_active_tickets);
+         ArrayResize(g_api_active_tickets, t_size + 1);
+         g_api_active_tickets[t_size] = master_ticket;
+         
+         // Master Triggered Native Handling: Hand off from pending state early
+         if(IsOrderMapped(master_ticket))
+         {
+            int o_idx = GetOrderMappingIndex(master_ticket);
+            if(o_idx != -1)
+            {
+               ulong s_ticket = g_order_mappings[o_idx].slave_ticket;
+               
+               bool is_still_pending = false;
+               for(int o=0; o<OrdersTotal(); o++) {
+                  if(OrderGetTicket(o) == s_ticket) { is_still_pending = true; break; }
+               }
+               
+               if(is_still_pending)
+               {
+                  Print("[S] Master triggered. Slave #", s_ticket, " still pending. Forcing market entry.");
+                  MqlTradeRequest r = {};
+                  MqlTradeResult res = {};
+                  r.action = TRADE_ACTION_REMOVE;
+                  r.order = s_ticket;
+                  if(OrderSend(r, res)) {
+                     RemoveOrderMapping(o_idx);
+                     // Let it fall through to AddToPending to quickly open as market!
+                  }
+                  else
+                  {
+                     Print("[S] ERR: Failed to delete pending order. Skipping forced entry string for now to avoid double trade. rc:", res.retcode);
+                     pos = obj_end + 1;
+                     continue;
+                  }
+               }
+               else
+               {
+                  // It's no longer pending... it probably triggered!
+                  // Do nothing here; let DeleteSlaveOrder natively handle the promotion.
+                  pos = obj_end + 1;
+                  continue;
+               }
+            }
+         }
+
+         // SMART HANDOFF: If we already have a mapping (position or pending), skip market entry
+         if(IsMasterTicketMapped(master_ticket) || IsMasterTicketPending(master_ticket))
+         {
+            // Even if mapped, we should still handle modifications
+            if(IsMasterTicketMapped(master_ticket))
+            {
+               CheckAndModifyTrade(master_ticket, lot_size, sl, tp);
+            }
+            pos = obj_end + 1;
+            continue;
+         }
+         
+         if(!IsOrderFailed(master_ticket) && !IsOrderInQueue(master_ticket))
+         {
+            // Note: Use AddToPending (replaces AddTradeToQueue in current file)
+            AddToPending(master_ticket, symbol, type, lot_size, price, sl, tp);
+         }
+         else if(IsMasterTicketMapped(master_ticket))
+         {
+            CheckAndModifyTrade(master_ticket, lot_size, sl, tp);
+         }
+      }
+      
+      pos = obj_end + 1;
+   }
+   
+   CheckForClosedTrades(master_tickets_from_api, trade_count);
+}
+
+//+------------------------------------------------------------------+
+//| Add a market trade to the pending queue with random delay           |
+//+------------------------------------------------------------------+
+void AddToPending(int master_ticket, string symbol, int order_type, 
+                  double lot_size, double open_price, double sl, double tp)
+{
+   int size = ArraySize(g_pending);
+   ArrayResize(g_pending, size + 1);
+   
+   int delay_ms = MIN_DELAY_MS + (MathRand() % (MAX_DELAY_MS - MIN_DELAY_MS + 1));
+   
+   g_pending[size].master_ticket = master_ticket;
+   g_pending[size].symbol        = symbol;
+   g_pending[size].order_type    = order_type;
+   g_pending[size].lot_size      = lot_size;
+   g_pending[size].open_price    = open_price;
+   g_pending[size].sl            = sl;
+   g_pending[size].tp            = tp;
+   g_pending[size].execute_at    = TimeCurrent() + (int)(delay_ms / 1000);
+   
+   Print("[S] Q: ", symbol, " ", (order_type == 0 ? "B" : "S"),
+         " ref:", master_ticket, " d:", delay_ms, "ms");
+}
+
+//+------------------------------------------------------------------+
+//| Process pending market trades whose delay has expired               |
+//+------------------------------------------------------------------+
+void ProcessPendingTrades()
+{
+   for(int i = ArraySize(g_pending) - 1; i >= 0; i--)
+   {
+      if(TimeCurrent() >= g_pending[i].execute_at)
+      {
+         if(TryHeuristicMatchPosition(g_pending[i].master_ticket, g_pending[i].symbol, g_pending[i].order_type, g_pending[i].lot_size))
+         {
+            // Trade executed successfully during a previous timeout or manual overlap
+            RemovePending(i);
+            continue;
+         }
+         
+         ExecuteMarketTrade(g_pending[i]);
+         RemovePending(i);
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Execute a market trade with variance applied                        |
+//+------------------------------------------------------------------+
+void ExecuteMarketTrade(PendingTrade &trade)
+{
+   double scaled_lots = CalculateScaledLots(trade.symbol, trade.lot_size);
+   
+   double point = SymbolInfoDouble(trade.symbol, SYMBOL_POINT);
+   int    digits = (int)SymbolInfoInteger(trade.symbol, SYMBOL_DIGITS);
+   double pip_value = point * 10;
+   
+   double sl_offset = ((MathRand() % 2001 - 1000) / 1000.0) * SL_VARIANCE_PIPS * pip_value;
+   double tp_offset = ((MathRand() % 2001 - 1000) / 1000.0) * TP_VARIANCE_PIPS * pip_value;
+   
+   double adjusted_sl = (trade.sl > 0) ? NormalizeDouble(trade.sl + sl_offset, digits) : 0;
+   double adjusted_tp = (trade.tp > 0) ? NormalizeDouble(trade.tp + tp_offset, digits) : 0;
+   
+   double ask = SymbolInfoDouble(trade.symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(trade.symbol, SYMBOL_BID);
+   double price = (trade.order_type == 0) ? ask : bid;
+   
+   MqlTradeRequest request = {};
+   MqlTradeResult  result  = {};
+   
+   request.action    = TRADE_ACTION_DEAL;
+   request.symbol    = trade.symbol;
+   request.volume    = scaled_lots;
+   request.type      = (trade.order_type == 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   request.price     = price;
+   request.sl        = adjusted_sl;
+   request.tp        = adjusted_tp;
+   request.deviation = MAX_SLIPPAGE;
+   request.magic     = MAGIC_NUMBER;
+   request.comment      = "";
+   request.type_filling = GetFillingMode(trade.symbol);
+   request.type_time    = ORDER_TIME_GTC;
+   
+   if(OrderSend(request, result))
+   {
+      if(result.retcode == TRADE_RETCODE_DONE || result.retcode == TRADE_RETCODE_PLACED)
+      {
+         int size = ArraySize(g_mappings);
+         ArrayResize(g_mappings, size + 1);
+         g_mappings[size].master_ticket = trade.master_ticket;
+         g_mappings[size].slave_ticket  = result.order; // MT5 Position Identifier matches the originating Order Ticket
+         g_mappings[size].master_sl     = trade.sl;
+         g_mappings[size].master_tp     = trade.tp;
+         LinkPosition(trade.master_ticket, result.order);
+         
+         Print("[S] +", trade.symbol, " ", (trade.order_type == 0 ? "B" : "S"),
+               " ", scaled_lots, " sl:", adjusted_sl, " tp:", adjusted_tp);
+      }
+      else
+      {
+         Print("[S] ERR: fill rc:", result.retcode, " ", result.comment);
+         AddFailedOrder(trade.master_ticket);
+      }
+   }
+   else
+   {
+      Print("[S] ERR: fill e:", GetLastError(), " ", trade.symbol, " ", scaled_lots);
+      AddFailedOrder(trade.master_ticket);
+   }
+}
+
+// Function FindAndMapPosition completely removed as it was inherently unsafe.
+
+//+------------------------------------------------------------------+
+//| Check and modify SL/TP if master has changed them                   |
+//+------------------------------------------------------------------+
+void CheckAndModifyTrade(int master_ticket, double master_lots, double new_sl, double new_tp)
+{
+   for(int i = 0; i < ArraySize(g_mappings); i++)
+   {
+      if(g_mappings[i].master_ticket == master_ticket)
+      {
+         bool updated = false;
+         
+         // 1. Auto-Heal: Check if broker swapped ticket via partial close split
+         if(!PositionSelectByTicket(g_mappings[i].slave_ticket))
+         {
+            ulong new_ticket = 0;
+            for(int k = 0; k < PositionsTotal(); k++)
+            {
+               ulong current_pos = PositionGetTicket(k);
+               if(PositionGetInteger(POSITION_IDENTIFIER) == (long)g_mappings[i].slave_ticket)
+               {
+                  new_ticket = current_pos;
+                  break;
+               }
+            }
+            if(new_ticket > 0)
+            {
+               Print("[S] Auto- healed swapped slave ticket: ", g_mappings[i].slave_ticket, " -> ", new_ticket);
+               g_mappings[i].slave_ticket = new_ticket;
+            }
+            else
+            {
+               return; // Position missing naturally, CheckForClosedTrades will handle removal
+            }
+         }
+         
+         if(PositionSelectByTicket(g_mappings[i].slave_ticket))
+         {
+            string symbol = PositionGetString(POSITION_SYMBOL);
+            double pos_vol = PositionGetDouble(POSITION_VOLUME);
+            double target_vol = CalculateScaledLots(symbol, master_lots);
+            
+            // --- Check Partial Close ---
+            if(target_vol < pos_vol - 0.001) 
+            {
+               double diff = pos_vol - target_vol;
+               double min_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+               double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+               double max_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
+               
+               diff = MathFloor(diff / lot_step) * lot_step;
+               diff = NormalizeDouble(diff, 2);
+               
+               if(diff >= min_lot) 
+               {
+                  if(diff > max_lot) diff = max_lot;
+                  
+                  MqlTradeRequest req = {};
+                  MqlTradeResult  res = {};
+                  req.action = TRADE_ACTION_DEAL;
+                  req.position = g_mappings[i].slave_ticket;
+                  req.symbol = symbol;
+                  req.volume = diff;
+                  int type = (int)PositionGetInteger(POSITION_TYPE);
+                  req.type = (type == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+                  req.price = (type == POSITION_TYPE_BUY) ? SymbolInfoDouble(symbol, SYMBOL_BID) : SymbolInfoDouble(symbol, SYMBOL_ASK);
+                  req.deviation = MAX_SLIPPAGE;
+                  req.magic = MAGIC_NUMBER;
+                  req.type_filling = GetFillingMode(symbol);
+                  
+                  if(OrderSend(req, res)) {
+                     Print("[S] Partial close ", diff, " lots mapped to #", master_ticket);
+                  } else {
+                     Print("[S] ERR partial close e:", GetLastError());
+                  }
+               }
+            }
+
+            // --- Check SL/TP Changes ---
+            if(MathAbs(new_sl - g_mappings[i].master_sl) > _Point ||
+               MathAbs(new_tp - g_mappings[i].master_tp) > _Point)
+            {
+               double pip_value = SymbolInfoDouble(symbol, SYMBOL_POINT) * 10;
+               int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+               
+               double sl_offset = ((MathRand() % 2001 - 1000) / 1000.0) * SL_VARIANCE_PIPS * pip_value;
+               double tp_offset = ((MathRand() % 2001 - 1000) / 1000.0) * TP_VARIANCE_PIPS * pip_value;
+               
+               double adjusted_sl = (new_sl > 0) ? NormalizeDouble(new_sl + sl_offset, digits) : 0;
+               double adjusted_tp = (new_tp > 0) ? NormalizeDouble(new_tp + tp_offset, digits) : 0;
+               
+               MqlTradeRequest request = {};
+               MqlTradeResult  result  = {};
+               
+               request.action   = TRADE_ACTION_SLTP;
+               request.position = g_mappings[i].slave_ticket;
+               request.symbol   = symbol;
+               request.sl       = adjusted_sl;
+               request.tp       = adjusted_tp;
+               
+               if(OrderSend(request, result))
+               {
+                  if(result.retcode == TRADE_RETCODE_DONE) {
+                     Print("[S] ~mod sl=", adjusted_sl, " tp=", adjusted_tp);
+                     updated = true;
+                  }
+               }
+            }
+            else
+            {
+               updated = true; // No change needed
+            }
+         }
+         else
+         {
+            // Position missing, CheckForClosedTrades will handle local removal soon
+            return; 
+         }
+         
+         // Only update state if successful, so we retry next tick on failure
+         if(updated)
+         {
+            g_mappings[i].master_sl = new_sl;
+            g_mappings[i].master_tp = new_tp;
+         }
+         break;
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Check for trades closed on master                                   |
+//+------------------------------------------------------------------+
+void CheckForClosedTrades(int &api_tickets[], int count)
+{
+   for(int i = ArraySize(g_mappings) - 1; i >= 0; i--)
+   {
+      bool found = false;
+      for(int j = 0; j < count; j++)
+      {
+         if(api_tickets[j] == g_mappings[i].master_ticket)
+         {
+            found = true;
+            break;
+         }
+      }
+      
+      if(!found)
+         CloseSlavePosition(i);
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Close a slave position                                              |
+//+------------------------------------------------------------------+
+void CloseSlavePosition(int mapping_index)
+{
+   ulong slave_ticket = g_mappings[mapping_index].slave_ticket;
+   
+   if(!PositionSelectByTicket(slave_ticket))
+   {
+      Print("[S] already gone.");
+      RemoveMapping(mapping_index);
+      return;
+   }
+   
+   string symbol    = PositionGetString(POSITION_SYMBOL);
+   double volume    = PositionGetDouble(POSITION_VOLUME);
+   int    pos_type  = (int)PositionGetInteger(POSITION_TYPE);
+   
+   double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
+   double close_price = (pos_type == POSITION_TYPE_BUY) ? bid : ask;
+   
+   MqlTradeRequest request = {};
+   MqlTradeResult  result  = {};
+   
+   request.action    = TRADE_ACTION_DEAL;
+   request.position  = slave_ticket;
+   request.symbol    = symbol;
+   request.volume    = volume;
+   request.type      = (pos_type == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+   request.price     = close_price;
+   request.deviation = MAX_SLIPPAGE;
+   request.magic        = MAGIC_NUMBER;
+   request.type_filling = GetFillingMode(symbol);
+   request.type_time    = ORDER_TIME_GTC;
+   
+   if(OrderSend(request, result))
+   {
+      if(result.retcode == TRADE_RETCODE_DONE || result.retcode == TRADE_RETCODE_PLACED)
+         Print("[S] -closed ", symbol);
+      else
+         Print("[S] ERR: close rc:", result.retcode);
+   }
+   else
+      Print("[S] ERR: close e:", GetLastError());
+   
+   RemoveMapping(mapping_index);
+}
+
+// =====================================================================
+// ================ PENDING ORDER MANAGEMENT ===========================
+// =====================================================================
+
+//+------------------------------------------------------------------+
+//| Poll the API for pending orders                                     |
+//+------------------------------------------------------------------+
+void PollPendingOrders()
+{
+   string url = API_URL + "/orders/pending";
+   string response = SendHTTPGet(url);
+   
+   if(response == "") return;
+   
+   int order_count = 0;
+   int master_orders_from_api[];
+   
+   int pos = 0;
+   while(true)
+   {
+      int obj_start = StringFind(response, "{", pos);
+      if(obj_start == -1) break;
+      
+      int obj_end = StringFind(response, "}", obj_start);
+      if(obj_end == -1) break;
+      
+      string obj = StringSubstr(response, obj_start, obj_end - obj_start + 1);
+      
+      int    master_ticket = (int)ExtractJSONNumber(obj, "master_ticket");
+      string symbol        = ExtractJSONString(obj, "symbol");
+      int    order_type    = (int)ExtractJSONNumber(obj, "order_type");
+      double lot_size      = ExtractJSONNumber(obj, "lot_size");
+      double price         = ExtractJSONNumber(obj, "price");
+      double sl            = ExtractJSONNumber(obj, "sl");
+      double tp            = ExtractJSONNumber(obj, "tp");
+      string status        = ExtractJSONString(obj, "status");
+      
+      if(master_ticket > 0 && status == "Pending")
+      {
+         ArrayResize(master_orders_from_api, order_count + 1);
+         master_orders_from_api[order_count] = master_ticket;
+         order_count++;
+         
+         if(!IsOrderMapped(master_ticket) && !IsOrderInQueue(master_ticket) && !IsOrderFailed(master_ticket))
+         {
+            AddOrderToQueue(master_ticket, symbol, order_type, lot_size, price, sl, tp);
+         }
+         else if(IsOrderMapped(master_ticket))
+         {
+            // Check for modifications
+            CheckAndModifyOrder(master_ticket, price, sl, tp);
+         }
+      }
+      
+      pos = obj_end + 1;
+   }
+   
+   // Check for deleted/triggered orders
+   CheckForDeletedOrders(master_orders_from_api, order_count);
+}
+
+//+------------------------------------------------------------------+
+//| Add a pending order to the delay queue                               |
+//+------------------------------------------------------------------+
+void AddOrderToQueue(int master_ticket, string symbol, int order_type,
+                     double lot_size, double price, double sl, double tp)
+{
+   int size = ArraySize(g_pending_orders);
+   ArrayResize(g_pending_orders, size + 1);
+   
+   int delay_ms = MIN_DELAY_MS + (MathRand() % (MAX_DELAY_MS - MIN_DELAY_MS + 1));
+   
+   g_pending_orders[size].master_ticket = master_ticket;
+   g_pending_orders[size].symbol        = symbol;
+   g_pending_orders[size].order_type    = order_type;
+   g_pending_orders[size].lot_size      = lot_size;
+   g_pending_orders[size].price         = price;
+   g_pending_orders[size].sl            = sl;
+   g_pending_orders[size].tp            = tp;
+   g_pending_orders[size].execute_at    = TimeCurrent() + (int)(delay_ms / 1000);
+   
+   string type_name = GetOrderTypeName(order_type);
+   Print("[S] Q pnd: ", symbol, " ", type_name,
+         " @", price, " d:", delay_ms, "ms");
+}
+
+//+------------------------------------------------------------------+
+//| Process queued pending orders whose delay has expired                |
+//+------------------------------------------------------------------+
+void ProcessPendingOrderQueue()
+{
+   for(int i = ArraySize(g_pending_orders) - 1; i >= 0; i--)
+   {
+      if(TimeCurrent() >= g_pending_orders[i].execute_at)
+      {
+         ExecutePendingOrder(g_pending_orders[i]);
+         RemovePendingOrder(i);
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Execute a pending order with variance                                |
+//+------------------------------------------------------------------+
+void ExecutePendingOrder(PendingOrderQueue &order)
+{
+   double scaled_lots = CalculateScaledLots(order.symbol, order.lot_size);
+   
+   double point = SymbolInfoDouble(order.symbol, SYMBOL_POINT);
+   int    digits = (int)SymbolInfoInteger(order.symbol, SYMBOL_DIGITS);
+   double pip_value = point * 10;
+   
+   // Apply price variance
+   double price_offset = ((MathRand() % 2001 - 1000) / 1000.0) * PRICE_VARIANCE_PIPS * pip_value;
+   double adjusted_price = NormalizeDouble(order.price + price_offset, digits);
+   
+   // Apply SL/TP variance
+   double sl_offset = ((MathRand() % 2001 - 1000) / 1000.0) * SL_VARIANCE_PIPS * pip_value;
+   double tp_offset = ((MathRand() % 2001 - 1000) / 1000.0) * TP_VARIANCE_PIPS * pip_value;
+   
+   double adjusted_sl = (order.sl > 0) ? NormalizeDouble(order.sl + sl_offset, digits) : 0;
+   double adjusted_tp = (order.tp > 0) ? NormalizeDouble(order.tp + tp_offset, digits) : 0;
+   
+   // Map order type
+   ENUM_ORDER_TYPE mt5_type;
+   switch(order.order_type)
+   {
+      case 2: mt5_type = ORDER_TYPE_BUY_LIMIT;  break;
+      case 3: mt5_type = ORDER_TYPE_SELL_LIMIT; break;
+      case 4: mt5_type = ORDER_TYPE_BUY_STOP;   break;
+      case 5: mt5_type = ORDER_TYPE_SELL_STOP;  break;
+      default: 
+         Print("[S] ERR: unknown type: ", order.order_type);
+         return;
+   }
+   
+   MqlTradeRequest request = {};
+   MqlTradeResult  result  = {};
+   
+   request.action       = TRADE_ACTION_PENDING;
+   request.symbol       = order.symbol;
+   request.volume       = scaled_lots;
+   request.type         = mt5_type;
+   request.price        = adjusted_price;
+   request.sl           = adjusted_sl;
+   request.tp           = adjusted_tp;
+   request.magic        = MAGIC_NUMBER;
+   request.comment      = "";
+   request.type_filling = GetFillingMode(order.symbol);
+   request.type_time    = ORDER_TIME_GTC;
+   
+   if(OrderSend(request, result))
+   {
+      if(result.retcode == TRADE_RETCODE_DONE || result.retcode == TRADE_RETCODE_PLACED)
+      {
+         int size = ArraySize(g_order_mappings);
+         ArrayResize(g_order_mappings, size + 1);
+         g_order_mappings[size].master_ticket = order.master_ticket;
+         g_order_mappings[size].slave_ticket  = result.order;
+         g_order_mappings[size].master_price  = order.price;
+         g_order_mappings[size].master_sl     = order.sl;
+         g_order_mappings[size].master_tp     = order.tp;
+         GlobalVariableSet("TS_O_" + IntegerToString(order.master_ticket), (double)result.order);
+         
+         string type_name = GetOrderTypeName(order.order_type);
+         Print("[S] +pnd ", order.symbol, " ", type_name,
+               " ", scaled_lots, " @", adjusted_price,
+               " sl:", adjusted_sl, " tp:", adjusted_tp);
+      }
+      else
+      {
+         Print("[S] ERR: pnd rc:", result.retcode, " ", result.comment);
+         AddFailedOrder(order.master_ticket);
+      }
+   }
+   else
+   {
+      Print("[S] ERR: pnd e:", GetLastError(), " ", order.symbol);
+      // Track as failed to prevent infinite retry
+      AddFailedOrder(order.master_ticket);
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Check and modify pending orders if master has changed them          |
+//+------------------------------------------------------------------+
+void CheckAndModifyOrder(int master_ticket, double new_price, double new_sl, double new_tp)
+{
+   for(int i = 0; i < ArraySize(g_order_mappings); i++)
+   {
+      if(g_order_mappings[i].master_ticket == master_ticket)
+      {
+         if(MathAbs(new_price - g_order_mappings[i].master_price) > _Point ||
+            MathAbs(new_sl - g_order_mappings[i].master_sl) > _Point ||
+            MathAbs(new_tp - g_order_mappings[i].master_tp) > _Point)
+         {
+            // Check if our slave order still exists
+            bool slave_order_exists = false;
+            for(int j = 0; j < OrdersTotal(); j++)
+            {
+               if(OrderGetTicket(j) == g_order_mappings[i].slave_ticket)
+               {
+                  slave_order_exists = true;
+                  break;
+               }
+            }
+            
+            if(!slave_order_exists)
+            {
+               // Order already triggered or deleted locally
+               RemoveOrderMapping(i);
+               return;
+            }
+            
+            // Select the order to get its symbol
+            if(!OrderSelect(g_order_mappings[i].slave_ticket))
+               return;
+            
+            string symbol = OrderGetString(ORDER_SYMBOL);
+            double pip_value = SymbolInfoDouble(symbol, SYMBOL_POINT) * 10;
+            int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+            
+            double price_offset = ((MathRand() % 2001 - 1000) / 1000.0) * PRICE_VARIANCE_PIPS * pip_value;
+            double sl_offset = ((MathRand() % 2001 - 1000) / 1000.0) * SL_VARIANCE_PIPS * pip_value;
+            double tp_offset = ((MathRand() % 2001 - 1000) / 1000.0) * TP_VARIANCE_PIPS * pip_value;
+            
+            double adjusted_price = NormalizeDouble(new_price + price_offset, digits);
+            double adjusted_sl = (new_sl > 0) ? NormalizeDouble(new_sl + sl_offset, digits) : 0;
+            double adjusted_tp = (new_tp > 0) ? NormalizeDouble(new_tp + tp_offset, digits) : 0;
+            
+            MqlTradeRequest request = {};
+            MqlTradeResult  result  = {};
+            
+            request.action = TRADE_ACTION_MODIFY;
+            request.order  = g_order_mappings[i].slave_ticket;
+            request.price  = adjusted_price;
+            request.sl     = adjusted_sl;
+            request.tp     = adjusted_tp;
+            
+            if(OrderSend(request, result))
+            {
+               if(result.retcode == TRADE_RETCODE_DONE) {
+                  Print("[S] ~pnd p=", adjusted_price, " sl=", adjusted_sl, " tp=", adjusted_tp);
+                  g_order_mappings[i].master_price = new_price;
+                  g_order_mappings[i].master_sl    = new_sl;
+                  g_order_mappings[i].master_tp    = new_tp;
+               }
+            }
+         }
+         break;
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Check for deleted/triggered orders on master                        |
+//+------------------------------------------------------------------+
+void CheckForDeletedOrders(int &api_orders[], int count)
+{
+   for(int i = ArraySize(g_order_mappings) - 1; i >= 0; i--)
+   {
+      bool found = false;
+      for(int j = 0; j < count; j++)
+      {
+         if(api_orders[j] == g_order_mappings[i].master_ticket)
+         {
+            found = true;
+            break;
+         }
+      }
+      
+      if(!found)
+      {
+         // Master pending order was deleted or triggered - evaluate removal/promotion
+         DeleteSlaveOrder(i);
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Delete a slave pending order                                        |
+//+------------------------------------------------------------------+
+void DeleteSlaveOrder(int mapping_index)
+{
+   int master_ticket = g_order_mappings[mapping_index].master_ticket;
+   ulong slave_ticket = g_order_mappings[mapping_index].slave_ticket;
+   
+   // Check if slave order still exists as a pending order
+   bool exists = false;
+   for(int i = 0; i < OrdersTotal(); i++)
+   {
+      if(OrderGetTicket(i) == slave_ticket)
+      {
+         exists = true;
+         break;
+      }
+   }
+   
+   if(!exists)
+   {
+      // Pending order is gone - check if it TRIGGERED (became a position)
+      // by searching for a position that originated from this order ticket
+      bool promoted = false;
+      for(int i = 0; i < PositionsTotal(); i++)
+      {
+         ulong pos_ticket = PositionGetTicket(i);
+         if(pos_ticket > 0)
+         {
+            // MT5: when a pending order triggers, the resulting position
+            // has a ticket equal to the order ticket OR the POSITION_IDENTIFIER matches the order ticket.
+            // On MetaQuotes servers, the Position Ticket identifies the trade.
+            if(pos_ticket == slave_ticket || PositionGetInteger(POSITION_IDENTIFIER) == (long)slave_ticket)
+            {
+               // PROMOTE: move from g_order_mappings -> g_mappings
+               int size = ArraySize(g_mappings);
+               ArrayResize(g_mappings, size + 1);
+               g_mappings[size].master_ticket = master_ticket;
+               g_mappings[size].slave_ticket  = pos_ticket;
+               g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
+               g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
+               LinkPosition(master_ticket, pos_ticket);
+               GlobalVariableDel("TS_O_" + IntegerToString(master_ticket));
+               Print("[S] Pnd triggered -> promoted to pos ", PositionGetString(POSITION_SYMBOL));
+               promoted = true;
+               break;
+            }
+         }
+      }
+      
+      if(!promoted)
+         Print("[S] Pnd already gone (deleted).");
+      
+      RemoveOrderMapping(mapping_index);
+      return;
+   }
+   
+   // 1. Double-Check against the Dashboard: If the Master Order is gone from 'Pending' 
+   // but is now in the 'Active/Market' Trades list, we SHOUD NOT delete our slave order.
+   // Instead, we let it live until it triggers naturally (or we catch it in the promotion check next loop).
+   for(int k = 0; k < ArraySize(g_api_active_tickets); k++)
+   {
+      if(g_api_active_tickets[k] == master_ticket)
+      {
+         Print("[S] Master Pending #", master_ticket, " is now ACTIVE. Keeping slave order #", slave_ticket);
+         return; // ABORT DELETION.
+      }
+   }
+
+   // Order still exists as pending - delete it
+   MqlTradeRequest request = {};
+   MqlTradeResult  result  = {};
+   
+   request.action = TRADE_ACTION_REMOVE;
+   request.order  = slave_ticket;
+   
+   if(OrderSend(request, result))
+   {
+      if(result.retcode == TRADE_RETCODE_DONE)
+      {
+         Print("[S] -pnd del success");
+         RemoveOrderMapping(mapping_index); // ONLY REMOVE IF SUCCESSFUL
+      }
+      else
+      {
+         Print("[S] ERR: pnd del rejected rc:", result.retcode, " (keeping mapping)");
+      }
+   }
+   else
+   {
+      Print("[S] ERR: del send failed e:", GetLastError(), " (keeping mapping)");
+   }
+}
+
+// =====================================================================
+// ==================== SHARED UTILITIES ===============================
+// =====================================================================
+
+//+------------------------------------------------------------------+
+//| Calculate scaled lot size with variance                              |
+//+------------------------------------------------------------------+
+double CalculateScaledLots(string symbol, double master_lots)
+{
+   double scale_ratio = SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE;
+   double scaled_lots = master_lots * scale_ratio;
+   
+   double variance = LOT_VARIANCE_PCT / 100.0;
+   double random_factor = 1.0 + ((MathRand() % 2001 - 1000) / 1000.0) * variance;
+   scaled_lots = NormalizeDouble(scaled_lots * random_factor, 2);
+   
+   double min_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   double max_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
+   double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+   
+   if(scaled_lots < min_lot) scaled_lots = min_lot;
+   if(scaled_lots > max_lot) scaled_lots = max_lot;
+   
+   scaled_lots = MathFloor(scaled_lots / lot_step) * lot_step;
+   return NormalizeDouble(scaled_lots, 2);
+}
+
+//+------------------------------------------------------------------+
+//| Get order type name string                                          |
+//+------------------------------------------------------------------+
+string GetOrderTypeName(int type)
+{
+   switch(type)
+   {
+      case 2: return "BUY LIMIT";
+      case 3: return "SELL LIMIT";
+      case 4: return "BUY STOP";
+      case 5: return "SELL STOP";
+      default: return "UNKNOWN";
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Request headers, including the API key                              |
+//|                                                                     |
+//| Every endpoint this EA calls requires X-API-Key. The key is per-node |
+//| and is minted on the VPS with keys.py; it is shown once and stored   |
+//| only as a hash, so a lost key is replaced rather than recovered.     |
+//+------------------------------------------------------------------+
+string AuthHeader(bool with_json = false)
+{
+   string headers = "";
+   if(with_json)
+      headers += "Content-Type: application/json\r\n";
+   if(StringLen(API_KEY) > 0)
+      headers += "X-API-Key: " + API_KEY + "\r\n";
+   return headers;
+}
+
+//+------------------------------------------------------------------+
+//| HTTP GET request                                                    |
+//+------------------------------------------------------------------+
+string SendHTTPGet(string url)
+{
+   char   post_data[];
+   char   result_data[];
+   string result_headers;
+   string headers = AuthHeader();
+
+   ArrayResize(post_data, 0);
+
+   int res = WebRequest("GET", url, headers, 5000, post_data, result_data, result_headers);
+
+   if(res == 200)
+      return CharArrayToString(result_data);
+
+   if(res == 401 || res == 403)
+   {
+      // Called out by name: without this a wrong or missing key looks exactly
+      // like a generic backend failure, and you go looking at the VPS.
+      Print("[S] AUTH FAILED (HTTP ", res, "). Set API_KEY on this EA. ",
+            "Mint one on the VPS: python keys.py add --node ", SLAVE_ID, " --role slave");
+      return "";
+   }
+
+   if(res == -1)
+   {
+      int err = GetLastError();
+      if(err == 4060)
+         Print("[S] URL blocked. Whitelist: ", API_URL);
+   }
+   
+   return "";
+}
+
+//+------------------------------------------------------------------+
+//| JSON parsing utilities                                              |
+//+------------------------------------------------------------------+
+double ExtractJSONNumber(string json, string key)
+{
+   string search = "\"" + key + "\":";
+   int pos = StringFind(json, search);
+   if(pos == -1) return 0;
+   
+   pos += StringLen(search);
+   while(pos < StringLen(json) && StringGetCharacter(json, pos) == ' ')
+      pos++;
+   
+   int end = pos;
+   while(end < StringLen(json))
+   {
+      int ch = StringGetCharacter(json, end);
+      if(ch != '-' && ch != '.' && (ch < '0' || ch > '9'))
+         break;
+      end++;
+   }
+   
+   string num_str = StringSubstr(json, pos, end - pos);
+   return StringToDouble(num_str);
+}
+
+string ExtractJSONString(string json, string key)
+{
+   string search = "\"" + key + "\":\"";
+   int pos = StringFind(json, search);
+   if(pos == -1) return "";
+   
+   pos += StringLen(search);
+   int end = StringFind(json, "\"", pos);
+   if(end == -1) return "";
+   
+   return StringSubstr(json, pos, end - pos);
+}
+
+// =====================================================================
+// ================== MAPPING MANAGEMENT ===============================
+// =====================================================================
+
+//--- Position mappings
+bool IsMasterTicketMapped(int master_ticket)
+{
+   for(int i = 0; i < ArraySize(g_mappings); i++)
+      if(g_mappings[i].master_ticket == master_ticket) return true;
+   return false;
+}
+
+bool IsMasterTicketPending(int master_ticket)
+{
+   for(int i = 0; i < ArraySize(g_pending); i++)
+      if(g_pending[i].master_ticket == master_ticket) return true;
+   return false;
+}
+
+void RemoveMapping(int index)
+{
+   GlobalVariableDel("TS_P_" + IntegerToString(g_mappings[index].master_ticket));
+   int size = ArraySize(g_mappings);
+   for(int i = index; i < size - 1; i++)
+      g_mappings[i] = g_mappings[i + 1];
+   ArrayResize(g_mappings, size - 1);
+}
+
+void RemovePending(int index)
+{
+   int size = ArraySize(g_pending);
+   for(int i = index; i < size - 1; i++)
+      g_pending[i] = g_pending[i + 1];
+   ArrayResize(g_pending, size - 1);
+}
+
+//--- Pending order mappings
+int GetOrderMappingIndex(int master_ticket)
+{
+   for(int i = 0; i < ArraySize(g_order_mappings); i++)
+      if(g_order_mappings[i].master_ticket == master_ticket) return i;
+   return -1;
+}
+
+bool IsOrderMapped(int master_ticket)
+{
+   for(int i = 0; i < ArraySize(g_order_mappings); i++)
+      if(g_order_mappings[i].master_ticket == master_ticket) return true;
+   return false;
+}
+
+bool IsOrderInQueue(int master_ticket)
+{
+   for(int i = 0; i < ArraySize(g_pending_orders); i++)
+      if(g_pending_orders[i].master_ticket == master_ticket) return true;
+   return false;
+}
+
+bool IsOrderFailed(int master_ticket)
+{
+   for(int i = 0; i < ArraySize(g_failed_orders); i++)
+      if(g_failed_orders[i] == master_ticket) return true;
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| Send Telemetry HTTP POST (Silent, no retries, 1s timeout)           |
+//+------------------------------------------------------------------+
+void SendTelemetryHTTPPost(string url, string json_body)
+{
+   char   post_data[];
+   char   result_data[];
+   string result_headers;
+   string headers = AuthHeader(true);
+
+   StringToCharArray(json_body, post_data, 0, StringLen(json_body));
+   WebRequest("POST", url, headers, 1000, post_data, result_data, result_headers);
+}
+
+//+------------------------------------------------------------------+
+//| Sync complete slave account state and live trades to dashboard     |
+//+------------------------------------------------------------------+
+void SyncStateToBackend()
+{
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   double equity  = AccountInfoDouble(ACCOUNT_EQUITY);
+   double margin  = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
+   string broker  = AccountInfoString(ACCOUNT_COMPANY);
+   
+   string json = "{";
+   json += "\"slave_id\":\"" + SLAVE_ID + "\",";
+   json += "\"account\":{";
+   json += "\"broker\":\"" + broker + "\",";
+   json += "\"initial_balance\":" + DoubleToString(SLAVE_ACCOUNT_SIZE, 2) + ",";
+   json += "\"balance\":" + DoubleToString(balance, 2) + ",";
+   json += "\"equity\":" + DoubleToString(equity, 2) + ",";
+   json += "\"margin_level\":" + DoubleToString(margin, 2);
+   json += "},";
+   json += "\"trades\":[";
+   
+   bool first = true;
+   
+   for(int i = 0; i < PositionsTotal(); i++)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket > 0)
+      {
+         string symbol = PositionGetString(POSITION_SYMBOL);
+         int type      = (int)PositionGetInteger(POSITION_TYPE);
+         double vol    = PositionGetDouble(POSITION_VOLUME);
+         double price  = PositionGetDouble(POSITION_PRICE_OPEN);
+         double sl     = PositionGetDouble(POSITION_SL);
+         double tp     = PositionGetDouble(POSITION_TP);
+         double profit = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+         
+         int master_ticket = 0;
+         for(int j = 0; j < ArraySize(g_mappings); j++)
+         {
+            if(g_mappings[j].slave_ticket == ticket)
+            {
+               master_ticket = g_mappings[j].master_ticket;
+               break;
+            }
+         }
+         
+         if(!first) json += ",";
+         json += "{";
+         json += "\"master_ticket\":" + IntegerToString(master_ticket) + ",";
+         json += "\"slave_ticket\":" + IntegerToString(ticket) + ",";
+         json += "\"symbol\":\"" + symbol + "\",";
+         json += "\"type\":" + IntegerToString(type) + ",";
+         json += "\"volume\":" + DoubleToString(vol, 2) + ",";
+         json += "\"price\":" + DoubleToString(price, 5) + ",";
+         json += "\"sl\":" + DoubleToString(sl, 5) + ",";
+         json += "\"tp\":" + DoubleToString(tp, 5) + ",";
+         json += "\"profit\":" + DoubleToString(profit, 2);
+         json += "}";
+         first = false;
+      }
+   }
+   
+   for(int i = 0; i < OrdersTotal(); i++)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket > 0)
+      {
+         int type = (int)OrderGetInteger(ORDER_TYPE);
+         if(type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP)
+         {
+            string symbol = OrderGetString(ORDER_SYMBOL);
+            double vol    = OrderGetDouble(ORDER_VOLUME_CURRENT);
+            double price  = OrderGetDouble(ORDER_PRICE_OPEN);
+            double sl     = OrderGetDouble(ORDER_SL);
+            double tp     = OrderGetDouble(ORDER_TP);
+            
+            int master_ticket = 0;
+            for(int j = 0; j < ArraySize(g_order_mappings); j++)
+            {
+               if(g_order_mappings[j].slave_ticket == ticket)
+               {
+                  master_ticket = g_order_mappings[j].master_ticket;
+                  break;
+               }
+            }
+            
+            if(!first) json += ",";
+            json += "{";
+            json += "\"master_ticket\":" + IntegerToString(master_ticket) + ",";
+            json += "\"slave_ticket\":" + IntegerToString(ticket) + ",";
+            json += "\"symbol\":\"" + symbol + "\",";
+            json += "\"type\":" + IntegerToString(type) + ",";
+            json += "\"volume\":" + DoubleToString(vol, 2) + ",";
+            json += "\"price\":" + DoubleToString(price, 5) + ",";
+            json += "\"sl\":" + DoubleToString(sl, 5) + ",";
+            json += "\"tp\":" + DoubleToString(tp, 5) + ",";
+            json += "\"profit\":0.0";
+            json += "}";
+            first = false;
+         }
+      }
+   }
+   
+   json += "]}";
+   
+   string url = API_URL + "/slaves/sync";
+   SendTelemetryHTTPPost(url, json);
+}
+
+//+------------------------------------------------------------------+
+//| Heuristic Mapping: Try to find an existing unmapped position        |
+//+------------------------------------------------------------------+
+bool TryHeuristicMatchPosition(int master_ticket, string symbol, int order_type, double master_lots)
+{
+   double scale_ratio = SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE;
+   double base_lots = master_lots * scale_ratio;
+   double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+   double max_variance = base_lots * (LOT_VARIANCE_PCT / 100.0);
+   double lot_tolerance = MathMax(lot_step, max_variance * 2.0); // Allow safe margin for rounding
+   
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong pos_ticket = PositionGetTicket(i);
+      if(pos_ticket > 0)
+      {
+         // Skip if already mapped
+         bool already_mapped = false;
+         for(int j = 0; j < ArraySize(g_mappings); j++)
+         {
+            if(g_mappings[j].slave_ticket == pos_ticket)
+            {
+               already_mapped = true;
+               break;
+            }
+         }
+         if(already_mapped) continue;
+         
+         // Check criteria
+         if(PositionGetString(POSITION_SYMBOL) == symbol &&
+            PositionGetInteger(POSITION_TYPE) == order_type &&
+            (MAGIC_NUMBER == 0 || PositionGetInteger(POSITION_MAGIC) == MAGIC_NUMBER))
+         {
+            double pos_volume = PositionGetDouble(POSITION_VOLUME);
+            if(MathAbs(pos_volume - base_lots) <= lot_tolerance)
+            {
+               // Match found!
+               int size = ArraySize(g_mappings);
+               ArrayResize(g_mappings, size + 1);
+               g_mappings[size].master_ticket = master_ticket;
+               g_mappings[size].slave_ticket  = pos_ticket;
+               g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
+               g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
+               LinkPosition(master_ticket, pos_ticket);
+               Print("[S] heuristic linked pos ", symbol);
+               return true;
+            }
+         }
+      }
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| Heuristic Mapping: Try to find an existing unmapped pending order   |
+//+------------------------------------------------------------------+
+bool TryHeuristicMatchPending(int master_ticket, string symbol, int order_type, double master_lots, double master_price)
+{
+   double scale_ratio = SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE;
+   double base_lots = master_lots * scale_ratio;
+   double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+   double max_variance = base_lots * (LOT_VARIANCE_PCT / 100.0);
+   double lot_tolerance = MathMax(lot_step, max_variance * 2.0);
+   
+   double pip_value = SymbolInfoDouble(symbol, SYMBOL_POINT) * 10;
+   double price_tolerance = PRICE_VARIANCE_PIPS * pip_value * 2.0; // Allow safe margin
+   
+   ENUM_ORDER_TYPE mt5_type;
+   switch(order_type)
+   {
+      case 2: mt5_type = ORDER_TYPE_BUY_LIMIT;  break;
+      case 3: mt5_type = ORDER_TYPE_SELL_LIMIT; break;
+      case 4: mt5_type = ORDER_TYPE_BUY_STOP;   break;
+      case 5: mt5_type = ORDER_TYPE_SELL_STOP;  break;
+      default: return false;
+   }
+   
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong order_ticket = OrderGetTicket(i);
+      if(order_ticket > 0)
+      {
+         // Skip if already mapped
+         bool already_mapped = false;
+         for(int j = 0; j < ArraySize(g_order_mappings); j++)
+         {
+            if(g_order_mappings[j].slave_ticket == order_ticket)
+            {
+               already_mapped = true;
+               break;
+            }
+         }
+         if(already_mapped) continue;
+         
+         if(OrderGetString(ORDER_SYMBOL) == symbol &&
+            OrderGetInteger(ORDER_TYPE) == mt5_type &&
+            (MAGIC_NUMBER == 0 || OrderGetInteger(ORDER_MAGIC) == MAGIC_NUMBER))
+         {
+            double ord_volume = OrderGetDouble(ORDER_VOLUME_INITIAL);
+            double ord_price  = OrderGetDouble(ORDER_PRICE_OPEN);
+            
+            if(MathAbs(ord_volume - base_lots) <= lot_tolerance &&
+               MathAbs(ord_price - master_price) <= price_tolerance)
+            {
+               // Match found!
+               int size = ArraySize(g_order_mappings);
+               ArrayResize(g_order_mappings, size + 1);
+               g_order_mappings[size].master_ticket = master_ticket;
+               g_order_mappings[size].slave_ticket  = order_ticket;
+               g_order_mappings[size].master_price  = ord_price;
+               g_order_mappings[size].master_sl     = OrderGetDouble(ORDER_SL);
+               g_order_mappings[size].master_tp     = OrderGetDouble(ORDER_TP);
+               GlobalVariableSet("TS_O_" + IntegerToString(master_ticket), (double)order_ticket);
+               Print("[S] heuristic linked pnd ", symbol);
+               return true;
+            }
+         }
+      }
+   }
+   return false;
+}
+
+void AddFailedOrder(int master_ticket)
+{
+   if(!IsOrderFailed(master_ticket))
+   {
+      int size = ArraySize(g_failed_orders);
+      ArrayResize(g_failed_orders, size + 1);
+      g_failed_orders[size] = master_ticket;
+   }
+}
+
+void RemoveOrderMapping(int index)
+{
+   GlobalVariableDel("TS_O_" + IntegerToString(g_order_mappings[index].master_ticket));
+   int size = ArraySize(g_order_mappings);
+   for(int i = index; i < size - 1; i++)
+      g_order_mappings[i] = g_order_mappings[i + 1];
+   ArrayResize(g_order_mappings, size - 1);
+}
+
+void RemovePendingOrder(int index)
+{
+   int size = ArraySize(g_pending_orders);
+   for(int i = index; i < size - 1; i++)
+      g_pending_orders[i] = g_pending_orders[i + 1];
+   ArrayResize(g_pending_orders, size - 1);
+}
+
+//+------------------------------------------------------------------+
+//| OnTick - not used but required                                      |
+//+------------------------------------------------------------------+
+void OnTick()
+{
+   // All logic handled by OnTimer
+}
+//+------------------------------------------------------------------+
