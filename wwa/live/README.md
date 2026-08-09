@@ -635,6 +635,15 @@ accounts still on the ladder and accounts near a fail line simply do not see the
 With no fleet policy loaded it returns **503**, because a router with no opinion must not
 be read as clearance. `/orders/pending` follows the same rule.
 
+**A delivered instruction outlives the signal TTL.** `signal.expires_at` exists so a slave
+back from an hour offline does not open everything it missed at prices an hour stale — it
+gates *entry*. It must not retire an instruction the slave already acted on, because the
+EA reads a ticket's absence from `/trades/active` as "the master closed it": at the default
+120 seconds that closed every copied position about two minutes after it opened. Once
+`routing_decision.delivered_at` is set, the ticket is served until the master's trade
+actually closes. `checks/controlcheck.py` asserts both halves — the delivered one survives
+expiry, the uncollected one still expires.
+
 Skips carry a reason, and the order is the order they are checked in — the reason recorded
 is the *first* thing that disqualified the account:
 

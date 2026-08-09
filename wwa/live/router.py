@@ -405,13 +405,23 @@ def routed_tickets(conn: sqlite3.Connection, node_id: str) -> set[int]:
     ladder rung, an account near a fail line. `NoPolicy` is the other thing
     entirely: the router cannot have an opinion yet, and the caller must say so
     rather than serve either everything or nothing.
+
+    **The TTL gates ENTRY, not continued existence, and conflating the two
+    closed live positions.** `expires_at` exists so a slave back from an hour
+    offline does not open everything it missed at prices an hour stale. But the
+    slave reads absence from `/trades/active` as "the master closed it", so
+    dropping a ticket at TTL told every terminal to flatten a position the
+    master still held -- at the default 120 seconds, roughly two minutes after
+    entry. Once a decision has been DELIVERED the instruction stands until the
+    master's trade actually closes, which `active_trades.status` decides and
+    `/trades/active` already filters on.
     """
     current_policy(conn)        # raises NoPolicy; an unrouted fleet does not trade
     rows = conn.execute("""
         SELECT s.master_ticket FROM routing_decision d
           JOIN signal s USING (signal_id)
          WHERE d.node_id = ? AND d.decision = 'copy' AND s.status = 'open'
-           AND s.expires_at > ?
+           AND (d.delivered_at IS NOT NULL OR s.expires_at > ?)
     """, (node_id, now())).fetchall()
     return {int(r["master_ticket"]) for r in rows if r["master_ticket"] is not None}
 
@@ -434,6 +444,12 @@ def expire_signals(conn: sqlite3.Connection) -> int:
 
     A slave that has been offline an hour must not come back and open everything
     it missed at prices an hour stale.
+
+    A signal somebody already ACTED on is not stale, it is running, and retiring
+    it here would pull the ticket out of `routed_tickets` and have every
+    terminal holding that position close it. Only undelivered signals expire --
+    the same distinction that function draws, and it has to be drawn in both
+    places or wiring this into a sweep would re-introduce the bug it documents.
     """
     try:
         policy = current_policy(conn)
@@ -441,9 +457,12 @@ def expire_signals(conn: sqlite3.Connection) -> int:
         return 0
     cutoff = (datetime.now(timezone.utc).replace(tzinfo=None)
               - timedelta(seconds=int(policy["signal_ttl_seconds"]))).isoformat()
-    return conn.execute(
-        "UPDATE signal SET status='expired' WHERE status='open' AND received_at < ?",
-        (cutoff,)).rowcount
+    return conn.execute("""
+        UPDATE signal SET status='expired'
+         WHERE status='open' AND received_at < ?
+           AND signal_id NOT IN (SELECT signal_id FROM routing_decision
+                                  WHERE delivered_at IS NOT NULL)
+    """, (cutoff,)).rowcount
 
 
 # ---------------------------------------------------------------------------

@@ -270,6 +270,17 @@ would be a fleet that looks healthy and trades air. `checks/controlcheck.py` ass
 endpoint is a 404 and that nothing downstream reports a `mode` — a `mode` field is how a
 switch grows back.
 
+**The signal TTL gates ENTRY, not continued existence, and conflating the two closed live
+positions.** `signal.expires_at` stops a slave that has been offline an hour from opening
+everything it missed at prices an hour stale. But the EA reads a ticket's *absence* from
+`/trades/active` as "the master closed it" (`CheckForClosedTrades`), so dropping the ticket
+at TTL told every terminal to flatten a position the master still held — at the shipped 120
+seconds, about two minutes after entry. `routed_tickets` now serves a decision once
+`delivered_at` is set regardless of expiry, and `expire_signals` skips delivered signals for
+the same reason: the distinction has to hold in both places or wiring the sweep into a timer
+re-introduces it. `checks/controlcheck.py` asserts both halves — a delivered instruction
+survives expiry, an uncollected one still expires.
+
 The data comes from `wwa/live/tradesync.db` — the trade copier, whose build-out
 is [docs/production_plan.md](docs/production_plan.md). The mapping that matters:
 

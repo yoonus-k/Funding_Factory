@@ -76,6 +76,24 @@ def call(path: str, key: str, body=None, method=None):
             return error.code, {"raw": raw.decode(errors="replace")[:200]}
 
 
+def poke(*statements: str) -> None:
+    """Reach into the database behind the running server.
+
+    Used only to AGE things the check cannot wait out -- a signal TTL is 120
+    seconds and this suite must not take two minutes to prove one branch.
+
+    Closed explicitly. `with sqlite3.connect(...)` commits but does not close,
+    and the leaked handle holds a WAL lock that hangs the next server request.
+    """
+    conn = sqlite3.connect(DB, timeout=10)
+    try:
+        for statement in statements:
+            conn.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def mint(node: str, role: str) -> str:
     from wwa.live import keys as keys_module
     out = subprocess.run([sys.executable, "-m", "wwa.live.keys", "add",
@@ -90,6 +108,15 @@ def mint(node: str, role: str) -> str:
 
 print(f"db   : {DB}")
 print(f"port : {PORT}\n")
+
+# The server's output goes to a FILE, not a pipe. Nothing reads a pipe during
+# the run, so once the OS buffer fills (64KB on Windows) uvicorn blocks on its
+# own log write and stops answering -- the suite then hangs on whatever request
+# happens to be next, which looks exactly like a deadlock in that endpoint. It
+# is a function of how many requests have been made, so adding a section to this
+# file is what tips it over. A file also survives the process for the dump below.
+LOG = DB.parent / "server.log"
+log_handle = open(LOG, "w", encoding="utf-8")
 
 # The server's output goes to a FILE, not a pipe. Nothing reads a pipe during
 # the run, so once the OS buffer fills (64KB on Windows) uvicorn blocks on its
@@ -178,6 +205,19 @@ try:
     status, result = call("/control/nodes/Slv_C1/bind", ADMIN, {"account_id": account_ids[0]})
     ok("bind terminal to account", status == 200 and result["ok"])
 
+    # Sync AGAIN, now that the terminal is attached to an account. Nothing is
+    # routed to an account that has not reported since the process started, so
+    # the first sync -- made while the node was still unbound -- reconciles
+    # nothing and every decision comes back `awaiting_reconciliation`.
+    call("/slaves/sync", SLAVE, {
+        "slave_id": "Slv_C1",
+        "account": {"broker": "FTMO", "balance": 100000, "equity": 100000, "margin_level": 0},
+        "trades": []})
+    status, admin = call("/admin/status", ADMIN)
+    ok("the bound terminal has reconciled",
+       admin.get("accounts_awaiting_reconciliation", 1) < len(account_ids),
+       f"{admin.get('accounts_awaiting_reconciliation')} still awaiting")
+
     print("\n== seats and the ladder ==")
     starts = []
     for account_id in account_ids:
@@ -209,6 +249,36 @@ try:
     status, overlap = call("/control/overlap", DASH)
     ok("routing decisions were recorded", status == 200 and overlap["signals"] >= 1,
        f"{overlap['signals']} signal(s)")
+
+    print("\n== what the slave is actually told ==")
+    status, active = call("/trades/active", SLAVE)
+    mine = [t for t in active if t["master_ticket"] == 7001]
+    ok("the routed slave is served the trade", status == 200 and len(mine) == 1,
+       f"HTTP {status}, {len(active)} trade(s)")
+    # THE TTL MUST NOT CLOSE LIVE POSITIONS. `expires_at` stops a slave that has
+    # been offline from opening stale trades; it must not retire a signal the
+    # slave already acted on, because absence from /trades/active is exactly how
+    # the EA is told the master closed. Age the signal well past its TTL and the
+    # instruction has to survive -- the trade is still open on the master.
+    poke("UPDATE signal SET expires_at='2000-01-01T00:00:00' WHERE master_ticket=7001")
+    status, active = call("/trades/active", SLAVE)
+    ok("a delivered instruction outlives the signal TTL",
+       any(t["master_ticket"] == 7001 for t in active),
+       f"{len(active)} trade(s) after expiry")
+
+    # The other half: a signal nobody ever collected still expires, or an EA
+    # back from an outage opens an hour of stale trades at today's prices.
+    call("/trades/open", MASTER, {
+        "master_ticket": 7002, "symbol": "GBPUSD", "order_type": 1, "lot_size": 1.0,
+        "open_price": 1.27, "sl": 1.28, "tp": 1.25})
+    poke("UPDATE signal SET expires_at='2000-01-01T00:00:00' WHERE master_ticket=7002",
+         "UPDATE routing_decision SET delivered_at=NULL WHERE signal_id IN "
+         "(SELECT signal_id FROM signal WHERE master_ticket=7002)")
+    status, active = call("/trades/active", SLAVE)
+    ok("an UNCOLLECTED one still expires",
+       not any(t["master_ticket"] == 7002 for t in active),
+       f"{[t['master_ticket'] for t in active]}")
+    call("/trades/close", MASTER, {"master_ticket": 7002})
 
     print("\n== the calendar is the simulator's own chart ==")
     status, chart = call("/live/calendar?width=900", DASH)
@@ -396,6 +466,13 @@ try:
     ok("the balance restarts from the new level's base", not strays,
        "; ".join(strays[:3]) or f"{len(marked)} reset(s) checked")
 
+except BaseException:
+    # A call that times out or 500s is unreadable without the server's own
+    # output. Print it before the teardown below.
+    import traceback
+    traceback.print_exc()
+    print("\n---- server log ----\n" + server_log())
+    raise SystemExit(1)
 except BaseException:
     # A call that times out or 500s is unreadable without the server's own
     # output. Print it before the teardown below.
