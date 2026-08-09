@@ -60,6 +60,9 @@ python checks/app.py         # exception sweep over ~55 dashboard states
 
 python tools/calibrate_profiles.py           # report the archetype solve
 python tools/calibrate_profiles.py --write   # and rewrite wwa/config/profiles/*.yaml
+
+python tools/calibrate_live.py               # solve a profile from YOUR OWN record
+python tools/calibrate_live.py --write       # and write wwa/config/profiles/live.yaml
 ```
 
 Start small — the sweep is `sweep_win_steps × sweep_rr_steps` (default 100) *full simulations*, and Monte Carlo is another 100 on top.
@@ -379,6 +382,24 @@ SQLite sits **at the boundary, not in the hot loop**. The engine computes in mem
 **Nominal is not realized, and that is the whole reason `tools/calibrate_profiles.py` exists.** `win_prob` passes through a regime shift, a shared shock and a sigmoid before it becomes an outcome (bleeder: nominal 0.407 → realized 0.430), and `rr_mean` is the centre of a clipped lognormal, not the mean of the winners it produces. Feeding the guide's numbers in *directly* gives something else entirely — which is exactly how the previous five profiles ended up positive-EV while calling themselves losers. Re-run the tool rather than editing the YAML by hand; `calibrated: true` is meant to mean a measurement.
 
 The superseded profiles live in `wwa/config/profiles/legacy/` as `v1_*`. They still load — a stored run naming one must still open — but `presets.profile_names()` hides them unless asked. `checks/common.run_legacy()` reproduces the old settings wholesale.
+
+**`tools/calibrate_live.py` solves a profile from the operator's own record**, which is
+the point of Phase 6: the trader the model runs stops being one of the guide's five
+illustrations and becomes a measurement of you. It reads the trade copier's database,
+takes the **master's signals deduplicated across the fleet** (one signal is one trade the
+trader took, however many accounts copied it — averaging over executions would weight a
+signal by how many accounts happened to be on duty, which is a property of the rotation
+and not of the trader), and runs the same bisection `calibrate_profiles.py` uses.
+
+Two guards, both of which exist because a profile that *looks* measured but is not is
+worse than an archetype that admits what it is:
+
+- **It refuses under 200 trades** unless you pass `--force`, and prints the Wilson 95%
+  interval either way. Below that the interval is wider than the spread between the
+  guide's own archetypes.
+- **It uses `close_source='reported'` by default.** An inferred close carries no
+  commission and no swap, so including it biases R upward by exactly the cost of trading.
+  The report says what share of the sample is exact.
 
 **A note on which "realized R" you are reading.** Calibration measures the *trade stream*: one account, every trade, no rotation — the trader's own record, which is what the guide's "net return" describes. `get_diagnostics()["realized_r_per_trade"]` is *fleet-weighted* and will differ, because accounts are promoted out of winning streaks and blow out of losing ones. Neither is wrong; they answer different questions.
 
