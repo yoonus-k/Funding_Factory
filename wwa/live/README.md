@@ -20,7 +20,7 @@
 11. [Troubleshooting](#troubleshooting)
 
 > **Status: all six phases of [../docs/production_plan.md](../docs/production_plan.md) are
-> implemented.** Every endpoint requires an `X-API-Key`; the two `/admin` endpoints that
+> implemented.** The control centre is behind one dashboard key and the two `/admin` endpoints that
 > could wipe or dump the database are gone; there is a durable, append-only trade record
 > with real closed-trade P&L; accounts, firms and terminals have names; the **fleet
 > manager** decides per signal per account who copies and who sits it out; every
@@ -111,7 +111,7 @@ wwa/live/
 ├── control_api.py       # HTTP for every operator action — thin, no logic
 ├── control.py           # THE operations, once. api and fleetctl both call these
 ├── views.py             # the live rotation calendar, as a Vega-Lite spec
-├── auth.py              # API keys, roles, the auth dependency
+├── auth.py              # the one dashboard key, and the node-id header
 ├── db.py                # SQLite connection (WAL) + persisted risk state
 ├── schema.py            # Table DDL + ordered, versioned migrations
 ├── executions.py        # The durable trade record: open, observe, close, recover
@@ -120,16 +120,24 @@ wwa/live/
 ├── safety.py            # Reconciliation, alerts, locks, the audit trail
 ├── notify.py            # Telegram push (stdlib only, fail-soft, optional)
 ├── seating_bridge.py    # re-exports the simulator's ladder/duty rules unmodified
-├── keys.py              # CLI: mint / list / revoke API keys
 ├── fleetctl.py          # CLI: the same operations, formatted for a terminal
-├── deploy.sh            # One-command VPS deployment script
+├── deploy.sh            # Server side of the deploy: venv, systemd, Caddy, backups
+├── push.ps1             # Windows side: pack, upload, run deploy.sh, verify
 ├── requirements.txt     # fastapi, uvicorn, pydantic, pyyaml + numpy/pandas/altair
 ├── web/dashboard.html   # The control centre
 └── ea/Trade_M.mq5, Trade_S.mq5    # Master and Slave EA source
 ```
 
 From the repo root: `python serve.py` runs the service, `python fleetctl.py …` the CLI.
-On the VPS they are `uvicorn wwa.live.api:app` and `python -m wwa.live.fleetctl`.
+On the VPS the service is `uvicorn wwa.live.api:app` under systemd, and the CLI is the
+**`tradesync` wrapper** the deploy installs — `tradesync fleetctl …`, `tradesync keys …`.
+
+> **On the VPS, never invoke the modules directly.** `./venv/bin/python -m wwa.live.keys`
+> inherits no environment, so `db.py` falls back to `<package>/tradesync.db` and silently
+> creates a *second* database while the service reads the one named in `tradesync.env`.
+> The symptom is a policy import and freshly minted keys that the running service cannot
+> see, and slaves refused with 503 for "no policy". The wrapper sources that same env
+> file, so there is one database by construction.
 
 ---
 
@@ -138,8 +146,10 @@ On the VPS they are `uvicorn wwa.live.api:app` and `python -m wwa.live.fleetctl`
 ### Prerequisites
 
 - A VPS running **Ubuntu 24.04** (or similar Linux).
-- SSH access to the VPS.
-- Port **8080** must be open.
+- SSH access to the VPS, by key. See Step 0.
+- **443** open with a domain, or **8080** open without one. On a hosted VPS that usually
+  means two firewalls — the provider's, in front of `ufw` — and a port has to be open in
+  both. [docs/deploy_hostinger.md](../../docs/deploy_hostinger.md) walks through it.
 
 ### Step 0: SSH keys, not a password
 
@@ -154,18 +164,28 @@ ssh-copy-id root@<your-vps>
 systemctl restart ssh
 ```
 
-### Step 1: Upload Files to VPS
+### Step 1: Upload and deploy — one command
 
 Copy the `wwa/` package. That is the whole upload — the service, the CLI, the seating
-rules, the chart code and the YAML config are all inside it.
+rules, the chart code and the YAML config are all inside it. From the **repo root**:
 
 ```powershell
-$REPO = "<path-to>\wwa_simulator"
-$VPS  = "root@<your-vps>"
-
-scp -r "$REPO\wwa" "${VPS}:/root/"
-ssh $VPS "cd /root && bash wwa/live/deploy.sh"
+.\wwa\live\push.ps1 -VpsHost <your-vps>                            # interim, plain HTTP :8080
+.\wwa\live\push.ps1 -VpsHost <your-vps> -Domain sync.example.com   # TLS, the real one
 ```
+
+`push.ps1` packs, uploads, runs `deploy.sh` over SSH and health-checks the result from
+*your* machine as well as from the box — a service that is up but firewalled off passes
+the second check and fails the first, and only the first is the one the terminals care
+about. For a Hostinger VPS specifically — the panel firewall in front of `ufw`, the DNS
+record, the interim-to-TLS flip — follow [docs/deploy_hostinger.md](../../docs/deploy_hostinger.md).
+
+> **It ships a tarball rather than `scp -r wwa`, and refuses to upload one containing a
+> credential.** The recursive copy this section used to prescribe sent the whole tree,
+> including the developer machine's `tradesync.db` (landing beside the real fleet's), any
+> `*.env`, `bootstrap_admin_key.txt`, and `__pycache__` — where a `.pyc` whose source has
+> been deleted still imports. `push.ps1` lists the archive and aborts if any of those
+> four patterns are in it.
 
 > **An earlier version copied twelve named files plus three more into a `wwa_src/`
 > directory that `seating_bridge.py` loaded by path**, to keep numpy and pandas off the
@@ -178,83 +198,121 @@ ssh $VPS "cd /root && bash wwa/live/deploy.sh"
 > `checks/grid.py` run. `seating_bridge.py` refuses to start rather than fall back to a
 > local copy — one rule, one implementation. See §13 of the production plan.
 
-### Step 2: Run the Deployment Script
+### Step 2: What `deploy.sh` does
+
+`push.ps1` runs it for you. By hand — from a Linux box, or when debugging — it is run
+from the directory holding `wwa/`, not from inside it:
 
 ```bash
 ssh root@<your-vps>
+cd /root/wwa-deploy       # wherever the package was unpacked
 
 # With a domain pointed at this box -- Caddy gets a Let's Encrypt certificate,
 # uvicorn binds to localhost, and 8080 stops being reachable from outside.
-DOMAIN=sync.example.com bash deploy.sh
+DOMAIN=sync.example.com bash wwa/live/deploy.sh
 
-# Without one (NOT recommended: API keys travel in cleartext):
-bash deploy.sh
+# Without one (NOT recommended: the dashboard key travels in cleartext and the
+# EA endpoints, which carry none, are open to the world):
+bash wwa/live/deploy.sh
 ```
 
 The script will:
-1. Install Python 3, pip and sqlite3.
-2. Create the project at `/opt/tradesync/` (mode 700) with all Python files.
-3. Create a virtualenv and install dependencies.
-4. Write `/opt/tradesync/tradesync.env` (mode 600) with the auth mode and DB path.
+0. With `DOMAIN` set: **refuse to continue unless that name already resolves to this
+   box.** A certificate that cannot be issued leaves uvicorn on localhost and 8080
+   closed — the API unreachable from everywhere, for a reason nothing points at.
+   `SKIP_DNS_CHECK=1` overrides it.
+1. Install Python 3, pip, sqlite3, curl and ufw.
+2. **Stage** the package at `/opt/tradesync/.stage` (the install is mode 700).
+3. Create a virtualenv and install dependencies — before anything stops.
+4. Write `/opt/tradesync/tradesync.env` (mode 600) on a first install, and **keep it**
+   on every later one, including the dashboard key it minted on the first run.
 5. Create a **systemd service** with `Restart=on-failure` and a burst limit.
-6. With `DOMAIN` set: install Caddy, get a certificate, close port 8080.
-7. Install a **backup timer** — `sqlite3 .backup` every 15 minutes into
+6. Stop the service, **swap** `wwa/` (keeping the old tree as `wwa.old`), start it.
+7. Allow SSH, configure the ports, and **enable ufw**. With `DOMAIN` set: install Caddy,
+   get a certificate, close 8080.
+8. Install a **backup timer** — `sqlite3 .backup` every 15 minutes into
    `/var/backups/tradesync`, kept 7 days.
+
+It then curls `/health` on the box and **exits non-zero if the service is not
+answering**, printing the rollback command rather than "Deployment Complete".
+
+> **Steps 2, 4, 6 and 7 are written for the second run, not the first.** `cp -r` over an
+> existing install merges, so a module deleted from the repo stayed importable on the
+> server — a stale second copy of a rule this design says exists once. Rewriting
+> `tradesync.env` every run silently turned Telegram alerting off whenever the deploy
+> shell no longer had the token exported. And `ufw allow` against an *inactive* ufw
+> returns success, changes nothing, and reads in the log exactly like a firewall being
+> configured.
 
 `LimitNOFILE=65535` is still set, which prevents the "Too many open files" failure seen
 under heavy polling load.
 
-### Step 3: Mint API keys
+### Step 3: The dashboard key
 
-Every endpoint requires an `X-API-Key` header. Keys are per-node and role-scoped
-(`master` · `slave` · `dashboard` · `admin`); they are stored only as a SHA-256 hash, so a
-key is **shown once** and a lost one is replaced rather than recovered.
-
-```bash
-cd /opt/tradesync   # commands below: A=./venv/bin/python; or use the web UI at /
-./venv/bin/python -m wwa.live.keys add --node Master_01 --role master
-./venv/bin/python -m wwa.live.keys add --node Slv_1     --role slave
-./venv/bin/python -m wwa.live.keys add --node Slv_2     --role slave
-./venv/bin/python -m wwa.live.keys add --node browser   --role dashboard
-./venv/bin/python -m wwa.live.keys list
-```
-
-On a first install the server mints a bootstrap **admin** key and writes it to
-`/opt/tradesync/bootstrap_admin_key.txt`. Revoke it once the real keys work:
+**There is one credential in this system and it belongs to your browser.**
+`deploy.sh` mints it on the first install, writes it to
+`/opt/tradesync/tradesync.env` as `WWA_DASHBOARD_KEY`, and prints it at the end of the
+run. It never regenerates it on a redeploy — that would log you out of your own control
+centre with no warning.
 
 ```bash
-./venv/bin/python -m wwa.live.keys revoke --node bootstrap
+grep WWA_DASHBOARD_KEY /opt/tradesync/tradesync.env
 ```
 
-Revocation takes effect within ~5 seconds (`auth.CACHE_TTL`), because key lookups are
-cached to keep 500 ms polling off the database.
+Open `https://sync.example.com/`, paste it once, and this browser remembers it in
+`localStorage`. Click the **Live Sync** indicator to forget it.
 
-### Step 4: Migrating a fleet that is already running
+To change it: `WWA_DASHBOARD_KEY=<new> bash wwa/live/deploy.sh`, or edit
+`tradesync.env` and `systemctl restart tradesync`. Leave it unset and the control
+centre is **open** — `/health` then reports the service as `degraded`, which is
+the only warning you get.
 
-Auth is fail-closed, so flipping it on before the EAs send a key stops every copy. Do it
-in this order and there is no window where trades are missed:
+#### The terminals carry no key at all
 
-1. **Recompile and re-attach the EAs first**, with `API_KEY` filled in. Old backends
-   ignore the extra header, so the fleet keeps working exactly as before.
-2. **Then deploy this backend** with `WWA_AUTH_MODE=enforce` (the default).
+There used to be a per-node key table with four roles, minted with a `keys.py`
+CLI, one secret per MT5 terminal. It is gone, and `wwa/live/auth.py` records why:
+**the terminals and the API run on the same box**, so those keys authenticated a
+loopback call to itself. Their real cost was operational — six secrets to mint,
+distribute, paste into five terminals and re-issue on every rebuild.
 
-If you must deploy the backend first, set `WWA_AUTH_MODE=warn` in
-`/opt/tradesync/tradesync.env` and restart. Unauthenticated requests are then allowed and
-logged loudly — watch `journalctl -u tradesync -f` until nothing warns, then flip back to
-`enforce`. `warn` is a migration setting, not a resting state; `/health` reports the
-service as `degraded` while it is on.
+Each EA now needs exactly two settings:
+
+| input | value |
+|---|---|
+| `API_URL` | `http://127.0.0.1:8080` — the loopback address, **not** the domain |
+| `MASTER_ID` / `SLAVE_ID` | the node id you bound with `fleetctl node bind` |
+
+The EA sends that id as `X-Node-Id`. **That is identity, not authentication** —
+`/trades/active` has to know which slave is asking or it cannot route, and a
+request that does not say gets served nothing.
+
+Because those endpoints take no credential, **Caddy refuses them from off the
+box**: `/trades/*`, `/orders/*`, `/master/sync`, `/slaves/*`,
+`/executions/closed` and `/telegram/*` answer 403 through the public domain and
+work normally on loopback. Point an EA at the domain by mistake and it fails
+loudly instead of trading unauthenticated over the internet.
+
+> If the terminals ever move off this VPS, that is the moment per-node keys have
+> to come back — the loopback argument is the entire basis for their absence.
 
 ### Step 5: Verify
 
 ```bash
 curl https://sync.example.com/health
-# {"status":"ok","database":"ok","auth_mode":"enforce"}
+# {"status":"ok","database":"ok","dashboard_auth":"enforced"}
 
-curl -H "X-API-Key: <admin key>" https://sync.example.com/admin/status
+curl -H "X-API-Key: $KEY" https://sync.example.com/admin/status
+
+# and the boundary that replaces the per-node keys -- 403 from outside,
+# 200 from the box itself:
+curl -o /dev/null -w '%{http_code}
+' https://sync.example.com/trades/active
+curl -o /dev/null -w '%{http_code}
+' -H 'X-Node-Id: Slv_1' http://127.0.0.1:8080/trades/active
 ```
 
-Then open `https://sync.example.com/` in a browser. The page will prompt once for the
-`dashboard` key and remember it; click the **Live Sync** indicator to forget it.
+Then open `https://sync.example.com/` in a browser. The page prompts once for the
+dashboard key and remembers it; click the **Live Sync** indicator to forget it.
 
 ### Step 6: Name the fleet
 
@@ -267,28 +325,28 @@ cd /opt/tradesync   # commands below: A=./venv/bin/python; or use the web UI at 
 
 # 1. Firms. Import the shared numbers straight from the simulator's own YAML so
 #    the live rules and the model's cannot drift.
-./venv/bin/python -m wwa.live.fleetctl firm import --dir ./wwa/config/firms      # scp wwa/config/firms/*.yaml here
+tradesync fleetctl firm import --dir ./wwa/config/firms      # scp wwa/config/firms/*.yaml here
 
 # 2. The rules that actually fail evaluations, none of which are in that YAML.
-./venv/bin/python -m wwa.live.fleetctl firm set --firm wwa \
+tradesync fleetctl firm set --firm wwa \
         --daily-loss-pct 5 --min-trading-days 3 --drawdown-is-trailing 0 \
         --eval-fee-refundable 1 --copy-trading-allowed 0 --terms-reviewed-at 2026-08-07
-./venv/bin/python -m wwa.live.fleetctl firm list      # prints what is still unset
+tradesync fleetctl firm list      # prints what is still unset
 
 # 3. Accounts. --charge-fee also books the eval fee into the cash ledger.
-./venv/bin/python -m wwa.live.fleetctl account add --firm wwa --login 5100234 \
+tradesync fleetctl account add --firm wwa --login 5100234 \
         --server FTMO-Server --label "FTMO 100k #1" --phase eval1 --charge-fee
 
 # 4. Bind terminal to account. Backfills that node's existing executions and
 #    snapshots, and seeds the account's balance from its latest telemetry.
-./venv/bin/python -m wwa.live.fleetctl node list
-./venv/bin/python -m wwa.live.fleetctl node bind --node Slv_1 --account 1
+tradesync fleetctl node list
+tradesync fleetctl node bind --node Slv_1 --account 1
 
 # 5. The bankroll. It does NOT come from MT5 -- fees and payouts are card and
 #    bank movement, and they are the denominator of every ROI figure.
-./venv/bin/python -m wwa.live.fleetctl cash add --kind payout --amount 3000 --account 1 --reference "wire 8812"
-./venv/bin/python -m wwa.live.fleetctl bankroll
-./venv/bin/python -m wwa.live.fleetctl account list
+tradesync fleetctl cash add --kind payout --amount 3000 --account 1 --reference "wire 8812"
+tradesync fleetctl bankroll
+tradesync fleetctl account list
 ```
 
 `account list` shows, per account, the distance in dollars to its **target**, its **fail
@@ -321,17 +379,17 @@ cd /opt/tradesync   # commands below: A=./venv/bin/python; or use the web UI at 
 
 # 1. The policy: seats, ladder rung and duty cycle, straight from the
 #    simulator's defaults.yaml. Versioned -- every decision stamps its policy_id.
-./venv/bin/python -m wwa.live.fleetctl policy import --file ./wwa/config/defaults.yaml
+tradesync fleetctl policy import --file ./wwa/config/defaults.yaml
 
 # 2. Seat the accounts. Each gets the longest-empty seat, that seat's duty
 #    offset, and a first-trade sequence one ladder rung per seat index.
-for i in 1 2 3 4 5; do ./venv/bin/python -m wwa.live.fleetctl seat --account $i --phase eval1; done
-./venv/bin/python -m wwa.live.fleetctl policy show
+for i in 1 2 3 4 5; do tradesync fleetctl seat --account $i --phase eval1; done
+tradesync fleetctl policy show
 
 # 3. From the first signal on, the slaves get only what the router gives them.
 #    This is how you check it is giving them the right thing: ~10% is the
 #    Revolving Door, ~23% means the fleet has collapsed into one account.
-./venv/bin/python -m wwa.live.fleetctl overlap
+tradesync fleetctl overlap
 ```
 
 **Steps 1 and 2 are not optional and they are not "later".** With no policy the router
@@ -361,7 +419,7 @@ so you record it — and two accounts promoted on the same signal do *not* start
 signal, because `start_step_for` pushes the second one a rung on:
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl promote --account 2 --to eval2 --evidence "email 2026-08-09"
+tradesync fleetctl promote --account 2 --to eval2 --evidence "email 2026-08-09"
 ```
 
 #### Reading `overlap`
@@ -387,7 +445,7 @@ warning `CLAUDE.md` describes — the fleet collapsing into one account.
 
 ## The control centre
 
-**Open `https://<your-box>/` and paste a `dashboard`-role key.** Everything below can
+**Open `https://<your-box>/` and paste the dashboard key once.** Everything below can
 be done from there — the CLI and the page call the same functions in `control.py`, so
 neither is "the real one".
 
@@ -495,9 +553,10 @@ draws, pointed at real accounts.
 1. Drag `Trade_Copier\Trade_M` onto **any chart**.
 2. Set the inputs:
    - `MASTER_ID`: Unique name for the dashboard (e.g., `Master_FTMO`).
-   - `API_URL`: your API base URL.
-   - `API_KEY`: **required** — the `master`-role key from `keys.py add`.
-     The `node` you pass to `keys.py` should match `MASTER_ID` so the logs line up.
+   - `API_URL`: `http://127.0.0.1:8080` — the loopback address, **not** the public
+     domain. Caddy answers 403 on this EA's endpoints from outside.
+   - There is no key input. `MASTER_ID` rides out as `X-Node-Id`, so make it the same
+     node id you bound with `fleetctl node bind` or the logs will not line up.
 3. Check **"Allow Algo Trading"** and click OK.
 
 ---
@@ -510,9 +569,8 @@ Just like the Master, drag `Trade_S` onto any chart and allow WebRequests to the
 ### Slave EA Inputs
 | Input | Default | Description |
 |-------|---------|-------------|
-| `API_URL` | `https://sync.example.com` | Command Center URL |
-| `SLAVE_ID` | `Slave_01` | **CRITICAL:** Unique ID for the dashboard |
-| `API_KEY` | *(empty)* | **REQUIRED:** this node's `slave`-role key. One key per slave — a shared key cannot be revoked for one terminal. |
+| `API_URL` | `http://127.0.0.1:8080` | **Loopback, not the domain.** The terminals share the box with the API; Caddy answers 403 on these paths from outside. |
+| `SLAVE_ID` | `Slave_01` | **CRITICAL:** this node's id, sent as `X-Node-Id`. It is what `/trades/active` routes on — a wrong one is served nothing, not everything. |
 | `POLL_INTERVAL_MS` | `500` | How often to check for signals |
 | `MASTER_ACCOUNT_SIZE`| `200000`| Used to calculate base lot scaling |
 | `SLAVE_ACCOUNT_SIZE` | `100000`| Used to calculate base lot scaling and sent as dashboard initial balance baseline |
@@ -559,26 +617,32 @@ If a Slave terminal crashes or the EA is removed, the moment you attach it again
 
 ## API Reference
 
-Every endpoint below requires `X-API-Key`. The **role** column is the minimum role;
-`admin` may call anything, so a locked-out operator can always drive the system by hand.
+**The `auth` column is the whole story: `key` or `open`.**
+
+`key` means the `X-API-Key` header carrying `WWA_DASHBOARD_KEY` — the control centre and
+the `/admin` switches, the only surface reachable from off the box.
+
+`open` means the EA wire protocol, which takes no credential because the terminals call
+it over loopback (see `auth.py`), and which **Caddy refuses from outside**. Those
+endpoints read `X-Node-Id` for identity, not for authentication.
 
 ### Telemetry Endpoints
-| endpoint | role | purpose |
+| endpoint | auth | purpose |
 |---|---|---|
-| `POST /master/sync` | master | Master account equity + physical master trades |
-| `POST /slaves/sync` | slave | Slave account equity + all terminal trades |
-| `GET /dashboard/data` | dashboard | Hydrates the frontend UI (now also returns `risk`) |
-| `GET /slaves/recovery/{slave_id}` | slave | Ticket mapping, to survive an MT5 crash |
+| `POST /master/sync` | open | Master account equity + physical master trades |
+| `POST /slaves/sync` | open | Slave account equity + all terminal trades |
+| `GET /dashboard/data` | key | Hydrates the frontend UI (now also returns `risk`) |
+| `GET /slaves/recovery/{slave_id}` | open | Ticket mapping, to survive an MT5 crash |
 
 ### Signal Endpoints
-| endpoint | role | purpose |
+| endpoint | auth | purpose |
 |---|---|---|
-| `POST /trades/open` | master | Push new market execution |
-| `POST /trades/modify` | master | Update sl/tp |
-| `POST /trades/close` | master | Terminate active trades |
-| `GET /trades/active` | slave | Fetched by slaves to build processing queues |
-| `/orders/place` · `/modify` · `/delete` · `/triggered` | master | Pending orders |
-| `GET /orders/pending` | slave | Pending orders for the slave queue |
+| `POST /trades/open` | open | Push new market execution |
+| `POST /trades/modify` | open | Update sl/tp |
+| `POST /trades/close` | open | Terminate active trades |
+| `GET /trades/active` | open | Fetched by slaves to build processing queues |
+| `/orders/place` · `/modify` · `/delete` · `/triggered` | open | Pending orders |
+| `GET /orders/pending` | open | Pending orders for the slave queue |
 
 ### Telegram Endpoints
 `/telegram/signal` · `/pending` · `/trade_result` · `/close` · `/breakeven` ·
@@ -587,11 +651,11 @@ Every endpoint below requires `X-API-Key`. The **role** column is the minimum ro
 system, and it used to be open to the internet.
 
 ### The trade record (Phase 1)
-| endpoint | role | purpose |
+| endpoint | auth | purpose |
 |---|---|---|
-| `POST /executions/closed` | slave | Exact close data from a terminal's deal history |
-| `GET /executions/history` | dashboard | Closed trades, newest first. `?slave_id=` `?limit=` |
-| `GET /stats` | dashboard | Live win rate, net P&L and R per trade, per account and fleet |
+| `POST /executions/closed` | open | Exact close data from a terminal's deal history |
+| `GET /executions/history` | key | Closed trades, newest first. `?slave_id=` `?limit=` |
+| `GET /stats` | key | Live win rate, net P&L and R per trade, per account and fleet |
 
 **`slave_trades` is a cache; `execution` is the record.** The cache holds what is open right
 now and is truncated and rewritten on every sync — correct for a cache, and what the
@@ -610,10 +674,10 @@ everything an execution row needs, so an old fleet still produces a complete his
 an approximate one. Updating `Trade_S.mq5` adds the exact numbers and the R multiple.
 
 ### Identity (Phase 2)
-| endpoint | role | purpose |
+| endpoint | auth | purpose |
 |---|---|---|
-| `GET /fleet` | dashboard | Every account with its firm, node, headroom and realised P&L. `?include_closed=true` |
-| `GET /bankroll` | dashboard | Fees out, payouts in, net, ROI |
+| `GET /fleet` | key | Every account with its firm, node, headroom and realised P&L. `?include_closed=true` |
+| `GET /bankroll` | key | Fees out, payouts in, net, ROI |
 
 `GET /fleet` is read-only. **Phase 4 is where anything acts on headroom** — nothing stops
 routing to an account near its fail line yet.
@@ -622,10 +686,10 @@ routing to an account near its fail line yet.
 payout (it lands in the bankroll *and* in the locked total) and is not a cash figure.
 
 ### Routing (Phase 3)
-| endpoint | role | purpose |
+| endpoint | auth | purpose |
 |---|---|---|
-| `GET /routing/recent` | dashboard | The last N signals with every account's verdict — skips included |
-| `GET /routing/overlap` | dashboard | Pairwise overlap, effective accounts, trades per account |
+| `GET /routing/recent` | key | The last N signals with every account's verdict — skips included |
+| `GET /routing/overlap` | key | Pairwise overlap, effective accounts, trades per account |
 | `GET /nodes/{id}/instructions` | slave · dashboard | What one node was routed, and the reason |
 
 **`GET /trades/active` is the endpoint whose meaning changed**, and it needed no EA update
@@ -698,12 +762,12 @@ of the simulator policy the fleet was built from, but `max_risk_pct` is now the 
 that affects a live order.
 
 ### Safety (Phase 4)
-| endpoint | role | purpose |
+| endpoint | auth | purpose |
 |---|---|---|
-| `GET /alerts` | dashboard | Live conditions, most severe first. `?severity=` `?include_cleared=` |
-| `GET /reconciliation` | dashboard | Broker versus our record, per account |
-| `POST /admin/lock` · `/admin/unlock` | admin | Stop / resume routing to **one** account |
-| `GET /audit` | admin | Every override, and who made it |
+| `GET /alerts` | key | Live conditions, most severe first. `?severity=` `?include_cleared=` |
+| `GET /reconciliation` | key | Broker versus our record, per account |
+| `POST /admin/lock` · `/admin/unlock` | key | Stop / resume routing to **one** account |
+| `GET /audit` | key | Every override, and who made it |
 
 **The broker is truth, and every `/slaves/sync` is the comparison.** The post already
 carries the broker's own balance and its open positions, so reconciliation needs no
@@ -732,10 +796,10 @@ again, so a backend returning from an outage cannot re-issue an hour of stale si
 terminal that was offline just as long. The skip reason is `awaiting_reconciliation`.
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl alerts -v
-./venv/bin/python -m wwa.live.fleetctl recon --account 1
-./venv/bin/python -m wwa.live.fleetctl lock --account 3 --reason "firm emailed a warning"
-./venv/bin/python -m wwa.live.fleetctl audit
+tradesync fleetctl alerts -v
+tradesync fleetctl recon --account 1
+tradesync fleetctl lock --account 3 --reason "firm emailed a warning"
+tradesync fleetctl audit
 ```
 
 #### Payouts are not money until they arrive
@@ -745,9 +809,9 @@ has a request, a wait of days, a fee and the possibility of denial — so the ba
 only on receipt:
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl payout request --account 1 --amount 3000
-./venv/bin/python -m wwa.live.fleetctl payout receive --payout 1 --fee 25 --reference "wire 8812"
-./venv/bin/python -m wwa.live.fleetctl payout deny    --payout 2 --reason "consistency rule"
+tradesync fleetctl payout request --account 1 --amount 3000
+tradesync fleetctl payout receive --payout 1 --fee 25 --reference "wire 8812"
+tradesync fleetctl payout deny    --payout 2 --reason "consistency rule"
 ```
 
 #### Alerts to Telegram
@@ -771,12 +835,12 @@ alert gets muted.
 `halted` — counts and a flag, never which account or why.
 
 ### Operations
-| endpoint | role | purpose |
+| endpoint | auth | purpose |
 |---|---|---|
-| `GET /health` | *(public)* | Uptime probe. Says up/down and the auth mode, nothing about the fleet. |
-| `GET /admin/status` | admin | Risk state, row counts, live keys |
-| `POST /admin/halt` | admin | Trip the kill switch. **Persisted — survives a restart.** |
-| `POST /admin/unhalt` | admin | Clear it |
+| `GET /health` | *(public)* | Uptime probe. Says up/down and whether the dashboard key is set, nothing about the fleet. |
+| `GET /admin/status` | key | Risk state, row counts, routing, seating source |
+| `POST /admin/halt` | key | Trip the kill switch. **Persisted — survives a restart.** |
+| `POST /admin/unhalt` | key | Clear it |
 
 **`/admin/reset` and `/admin/db` are deleted.** The first truncated all six tables of a
 live fleet on one unauthenticated POST; the second rendered the whole database to anyone
@@ -786,18 +850,21 @@ who asked, interpolating row values into HTML with no escaping. Use `sqlite3` ov
 
 ## Troubleshooting
 
-- **`AUTH FAILED (HTTP 401)` in the MT5 log**
-  The EA's `API_KEY` input is empty or the key was revoked. Mint a new one
-  (`python -m wwa.live.keys add --node <ID> --role <master|slave>`) and paste it into the input.
-  401 means the key was not recognised; **403** means it was, but the role is wrong — a
-  `slave` key cannot post signals and a `master` key cannot poll them.
+- **`REFUSED (HTTP 403)` in the MT5 log**
+  The EA is calling the public domain, where Caddy refuses the wire endpoints. Those take
+  no credential, so they are only reachable on loopback: set `API_URL` to
+  `http://127.0.0.1:8080` and allow that URL in **Tools → Options → Expert Advisors →
+  WebRequest**.
+- **A slave polls happily but copies nothing**
+  Its `SLAVE_ID` is not a node bound to an account, so it routes to nothing — which is the
+  safe direction, and silent. Check `fleetctl nodes`; the id in `X-Node-Id` must match
+  exactly. A 503 instead means there is no fleet policy at all: `fleetctl policy import`.
 - **Dashboard shows "Auth failed"**
-  The stored browser key is wrong or revoked; it has been cleared. Reload and paste a
-  valid `dashboard`-role key.
-- **Everything 401s right after a deploy**
-  The EAs have not been updated with keys yet. Set `WWA_AUTH_MODE=warn` in
-  `/opt/tradesync/tradesync.env`, `systemctl restart tradesync`, update the EAs, then set
-  it back to `enforce`. See [Step 4](#step-4-migrating-a-fleet-that-is-already-running).
+  The stored browser key is wrong; it has been cleared. Reload and paste the value of
+  `WWA_DASHBOARD_KEY` from `/opt/tradesync/tradesync.env`.
+- **`/health` says `degraded` with `dashboard_auth: "OPEN"`**
+  `WWA_DASHBOARD_KEY` is unset, so the control centre has no credential at all. Set it in
+  `/opt/tradesync/tradesync.env` and `systemctl restart tradesync`.
 - **`database is locked` in the API log**
   Should no longer happen — SQLite runs in WAL with a 10 s busy timeout. If it does, a
   long-running external query (an open `sqlite3` shell, a stalled backup) is holding a

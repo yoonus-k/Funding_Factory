@@ -1,7 +1,7 @@
 """The control centre, end to end: every button the page has, over HTTP.
 
-Boots the real service against a throwaway database, mints real keys, and walks
-the setup a new operator actually walks -- import firms, add accounts, register
+Boots the real service against a throwaway database and walks the setup a new
+operator actually walks -- import firms, add accounts, register
 terminals, bind, seat, signal, promote, request a payout. Then it
 checks the two things the page is FOR:
 
@@ -11,8 +11,10 @@ checks the two things the page is FOR:
     because that is what stops the browser rebuilding a 20,000-cell chart on a
     price tick
 
-It also asserts the role split: a `dashboard` key can draw everything and change
-nothing.
+It also asserts where the one credential sits: the control surface takes the
+dashboard key and refuses a wrong one, and the EA endpoints take none at all --
+the second half matters as much as the first, because a fleet that stops copying
+after an auth change fails silently.
 
     python checks/controlcheck.py
 
@@ -38,7 +40,9 @@ sys.path.insert(0, str(ROOT))
 
 DB = Path(tempfile.mkdtemp()) / "tradesync.db"
 os.environ["WWA_TRADESYNC_DB"] = str(DB)
-os.environ["WWA_AUTH_MODE"] = "enforce"
+# The one credential in the system. The server is a subprocess and inherits it.
+KEY = "controlcheck-dashboard-key-not-a-real-one"
+os.environ["WWA_DASHBOARD_KEY"] = KEY
 
 checks: list[bool] = []
 
@@ -58,13 +62,22 @@ PORT = free_port()
 BASE = f"http://127.0.0.1:{PORT}"
 
 
-def call(path: str, key: str, body=None, method=None):
+def call(path: str, who: str, body=None, method=None, key: str | None = KEY):
     """Returns (status, parsed-body). Never raises on an HTTP error status --
-    a 400 carrying an explanation is a result this check wants to read."""
+    a 400 carrying an explanation is a result this check wants to read.
+
+    `who` is the node id, which is identity and not a credential: it routes
+    `/trades/active` and names the actor in `audit_log`. `key` is the dashboard
+    key, and only the control surface looks at it -- pass a wrong one, or None,
+    to check that the guard is where it is supposed to be.
+    """
     data = json.dumps(body).encode() if body is not None else None
+    headers = {"X-Node-Id": who, "Content-Type": "application/json"}
+    if key is not None:
+        headers["X-API-Key"] = key
     request = urllib.request.Request(
         BASE + path, data=data, method=method or ("POST" if data is not None else "GET"),
-        headers={"X-API-Key": key, "Content-Type": "application/json"})
+        headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.status, json.loads(response.read() or b"null")
@@ -92,18 +105,6 @@ def poke(*statements: str) -> None:
         conn.commit()
     finally:
         conn.close()
-
-
-def mint(node: str, role: str) -> str:
-    from wwa.live import keys as keys_module
-    out = subprocess.run([sys.executable, "-m", "wwa.live.keys", "add",
-                          "--node", node, "--role", role],
-                         capture_output=True, text=True, cwd=ROOT,
-                         env={**os.environ}).stdout
-    for token in out.split():
-        if len(token) >= 32 and token.replace("-", "").replace("_", "").isalnum():
-            return token
-    raise RuntimeError(f"no key in output for {node}: {out!r}")
 
 
 print(f"db   : {DB}")
@@ -146,18 +147,28 @@ else:
     raise SystemExit(1)
 
 try:
-    ADMIN = mint("ctl_admin", "admin")
-    DASH = mint("ctl_browser", "dashboard")
-    MASTER = mint("Master_C", "master")
-    SLAVE = mint("Slv_C1", "slave")
+    # Node ids now, not keys. Nothing is minted, because there is nothing to
+    # mint: one dashboard key, in the environment.
+    ADMIN = "ctl_admin"
+    DASH = "ctl_browser"
+    MASTER = "Master_C"
+    SLAVE = "Slv_C1"
 
-    print("== roles ==")
+    print("== auth ==")
+    # The whole guard, in four lines. The control surface is the only thing
+    # reachable from off the box, so it is the only thing that takes a key --
+    # and the EA endpoints must keep working without one, or a fleet that has
+    # been "secured" quietly stops copying.
     status, _ = call("/control/accounts", DASH)
-    ok("dashboard key can read the fleet", status == 200)
-    status, _ = call("/control/accounts", DASH, {"firm_id": "wwa", "login": "1"})
-    ok("dashboard key CANNOT write", status == 403, f"got {status}")
-    status, _ = call("/control/accounts", "not-a-key")
-    ok("a bad key is refused", status == 401, f"got {status}")
+    ok("the dashboard key reads the fleet", status == 200)
+    status, _ = call("/control/accounts", ADMIN, {"firm_id": "wwa", "login": "1"})
+    ok("the dashboard key also writes", status in (200, 400), f"got {status}")
+    status, _ = call("/control/accounts", DASH, key="not-the-key")
+    ok("a wrong key is refused", status == 401, f"got {status}")
+    status, _ = call("/control/accounts", DASH, key=None)
+    ok("no key at all is refused", status == 401, f"got {status}")
+    status, _ = call("/trades/active", SLAVE, key=None)
+    ok("an EA endpoint needs no key", status in (200, 503), f"got {status}")
 
     print("\n== setup, the way an operator walks it ==")
     status, result = call("/control/firms/import", ADMIN,
@@ -368,7 +379,7 @@ try:
     ok("every write is audited",
        {"account_add", "seat", "promote", "account_risk"} <= set(actions),
        f"{len(actions)} entries")
-    ok("audited to the KEY, not to a generic name",
+    ok("audited to the CALLER, not to a generic name",
        all(row["actor"] == "ctl_admin" for row in audit["audit"]),
        ", ".join(sorted({row["actor"] for row in audit["audit"]})))
 

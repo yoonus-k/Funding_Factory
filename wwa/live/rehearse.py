@@ -54,54 +54,14 @@ def is_dirty(conn: sqlite3.Connection) -> int:
     return row[0] if row else 0
 
 
-def reset_fleet(conn: sqlite3.Connection) -> dict:
-    """Put every account back where it started: phase, balance, seat.
-
-    Deleting the rehearsal *trades* is not a reset. The trades are gone but the
-    consequences are not -- an account that passed is still in eval2, on an
-    eval2 seat, at a balance that came from trades which no longer exist. The
-    first version of `--clear` did exactly that and left a fleet that could not
-    be rehearsed again meaningfully, which is the opposite of what "clear" says.
-
-    So this walks it back: reopen anything closed, put it in eval1 at the firm's
-    own starting balance, drop every occupancy row, and re-seat in account
-    order so the ladder rungs come out as they did the first time.
-    """
-    accounts = conn.execute("""
-        SELECT a.account_id, f.eval_start_balance
-          FROM prop_account a JOIN firm f USING (firm_id)
-         ORDER BY a.account_id
-    """).fetchall()
-
-    stamp = now()
-    for row in accounts:
-        start = row["eval_start_balance"]
-        conn.execute("""
-            UPDATE prop_account
-               SET phase='eval1', status='eval1', closed_at=NULL, close_reason=NULL,
-                   balance=?, equity=?, starting_balance=?, peak_balance=?,
-                   trough_balance=?, daily_start_balance=?, max_drawdown_pct=0,
-                   routing_locked=0, routing_lock_reason=NULL, updated_at=?
-             WHERE account_id=?
-        """, (start, start, start, start, start, start, stamp, row["account_id"]))
-
-    # Seats are rebuilt rather than edited: `start_step_for` reads the seats
-    # that are already claimed, so re-seating on top of stale rows would push
-    # every entrant a rung further out than it was.
-    conn.execute("DELETE FROM occupancy")
-    reseated = []
-    for row in accounts:
-        result = router.seat_account(conn, row["account_id"], "eval1")
-        if result.get("seated"):
-            reseated.append((row["account_id"], result["seat_index"], result["start_seq"]))
-    return {"accounts": len(accounts), "reseated": reseated}
-
-
 def clear(conn: sqlite3.Connection, reset: bool = True) -> dict:
     """Remove every rehearsal row, leaving real history untouched.
 
     `reset` also walks the accounts themselves back to eval1 -- see
-    `reset_fleet` for why removing the trades alone is not enough.
+    `control.reset_fleet` for why removing the trades alone is not enough. That
+    function used to live here; it is the same walk-back the full system reset
+    needs, and two copies of "put the fleet back where it started" is how the
+    two would come to disagree about what "started" means.
     """
     tickets = [r[0] for r in conn.execute(
         "SELECT master_ticket FROM signal WHERE origin=?", (ORIGIN,))]
@@ -142,7 +102,7 @@ def clear(conn: sqlite3.Connection, reset: bool = True) -> dict:
         "DELETE FROM reconciliation WHERE detail LIKE 'rehearsal:%'").rowcount
 
     if reset:
-        removed["reset"] = reset_fleet(conn)
+        removed["reset"] = control.reset_fleet(conn)
     return removed
 
 

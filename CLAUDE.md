@@ -252,6 +252,28 @@ calls `get_calendar`, `get_seating`, `get_duty`, `get_funnel`, `get_diagnostics`
 rest without asking what it is looking at. `checks/livecheck.py` asserts all eleven answer
 and that the frames come back with identical columns.
 
+**There is ONE credential: `WWA_DASHBOARD_KEY`, and it belongs to the browser.** The
+per-node key table (`api_key`, four roles, SHA-256 hashes, a lookup cache, a bootstrap key
+on disk, a `keys.py` CLI, an `API_KEY` input on every EA) is gone — live schema **v9**
+drops the table. The reason is topology: the five MT5 terminals run on the same VPS as the
+API and call `http://127.0.0.1:8080`, so **those keys authenticated a loopback call to
+itself** while costing six secrets to mint, paste into five terminals and re-issue on every
+rebuild — and one of them once landed in the fallback database while the service read
+another. The EA wire endpoints therefore take no credential, and `deploy.sh` **refuses them
+at Caddy** (`/trades/*`, `/orders/*`, `/master/sync`, `/slaves/*`, `/executions/closed`,
+`/telegram/*` → 403 through the domain, 200 on loopback), because "no key" is only safe
+while nothing off the box can reach them. If the terminals ever move off this VPS, that is
+the condition that brings node keys back.
+
+**An EA still says who it is, in `X-Node-Id`, and that is identity rather than
+authentication.** `/trades/active` routes per account, so the caller's id used to fall out
+of the key it presented — removing keys without replacing that would have silently turned
+the fleet back into `copy-all`, the arm `checks/doctrine.py` §5 measures as paying bleeder
+$0 in 19 of 25 runs. An unknown node id routes to *nothing*, which is the safe direction.
+`checks/controlcheck.py` asserts both halves: the control surface refuses a wrong key and a
+missing one, and an EA endpoint answers with no key at all. `/health` reports
+`dashboard_auth: "OPEN"` and `status: degraded` when the key is unset.
+
 **Routing is unconditional, and there is no switch — that is a deliberate removal, not an
 omission.** `wwa/live/router.py` shipped behind a `dispatch_mode` meta key defaulting to
 `shadow`: decisions computed and recorded while every slave still received every trade,
@@ -308,7 +330,14 @@ a property of the strategy under test and every account at a level is identical 
 construction, so a per-account field would be the inert parameter this repo has paid off once.
 
 The data comes from `wwa/live/tradesync.db` — the trade copier, whose build-out
-is [docs/production_plan.md](docs/production_plan.md). The mapping that matters:
+is [docs/production_plan.md](docs/production_plan.md). **Deploying it is
+`wwa/live/push.ps1` (Windows side: pack, upload, verify) driving
+`wwa/live/deploy.sh` (server side: venv, systemd, Caddy, ufw, backups), with the
+VPS runbook in [docs/deploy_hostinger.md](docs/deploy_hostinger.md).** Both halves
+are written for the *re*-deploy: the code is staged and swapped rather than copied
+over the top, `tradesync.env` survives, and the push refuses to ship an archive
+containing `tradesync.db`, `bootstrap_admin_key.txt` or a `.env`. The mapping that
+matters:
 
 | copier | model |
 |---|---|

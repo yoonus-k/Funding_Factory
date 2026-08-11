@@ -690,20 +690,24 @@
             }
         }
 
-        // --- API key -----------------------------------------------------
-        // The page itself is public (it is an empty shell); /dashboard/data is
-        // not. The key lives in localStorage so it survives a refresh, and is
-        // sent as a header rather than a query string so it stays out of the
-        // proxy's access log and the browser's history.
+        // --- The dashboard key -------------------------------------------
+        // The ONE credential in the system, and it is this browser's. The page
+        // itself is public (an empty shell); /dashboard/data and every control
+        // route are not. Asked for once, kept in localStorage so it survives a
+        // refresh and a reboot, and sent as a header rather than a query string
+        // so it stays out of the proxy's access log and the browser's history.
+        //
+        // The terminals carry no key at all -- they reach the API over
+        // loopback. See wwa/live/auth.py.
         const KEY_STORE = 'wwa_dashboard_key';
 
         function apiKey() {
             let key = localStorage.getItem(KEY_STORE);
             if (!key) {
                 key = window.prompt(
-                    'Dashboard API key\n\n' +
-                    'Mint one on the VPS:\n' +
-                    '  python keys.py add --node browser --role dashboard');
+                    'Dashboard key\n\n' +
+                    'Asked once, then remembered on this browser.\n' +
+                    'It is WWA_DASHBOARD_KEY from the server\'s tradesync.env.');
                 if (key) localStorage.setItem(KEY_STORE, key.trim());
             }
             return key ? key.trim() : '';

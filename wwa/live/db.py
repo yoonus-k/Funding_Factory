@@ -25,8 +25,28 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-DB_PATH = Path(os.environ.get("WWA_TRADESYNC_DB")
-               or Path(__file__).resolve().parent / "tradesync.db")
+_ENV_DB = os.environ.get("WWA_TRADESYNC_DB")
+DB_PATH = Path(_ENV_DB or Path(__file__).resolve().parent / "tradesync.db")
+
+# The fallback is a developer convenience that becomes a trap on a server.
+#
+# systemd hands the service `WWA_TRADESYNC_DB` out of `tradesync.env`, so it
+# opens /opt/tradesync/tradesync.db. A CLI command typed over SSH inherits no
+# such variable, silently lands on this fallback -- /opt/tradesync/wwa/live/
+# tradesync.db -- and CREATES IT. You then have two databases: the fleet policy
+# and the API keys in one, the running service reading the other, and the only
+# symptom is that every slave is refused with a 503 for "no policy" while
+# `keys list` cheerfully shows the keys you just minted.
+#
+# It is worse than a split brain, because the fallback lives inside the package
+# directory that `deploy.sh` replaces on every redeploy: that state was never
+# going to survive anyway. Hence a warning rather than a quiet default. Use the
+# `tradesync` wrapper the deploy installs, which sources the env file.
+if not _ENV_DB:
+    import sys
+    print(f"[db] WWA_TRADESYNC_DB is unset -- falling back to {DB_PATH}. "
+          "If a service is running against a different file, this process is "
+          "writing to the wrong database.", file=sys.stderr, flush=True)
 
 # How long a blocked writer waits before giving up, in ms. Generous: a stalled
 # request is recoverable, a dropped trade signal is not.

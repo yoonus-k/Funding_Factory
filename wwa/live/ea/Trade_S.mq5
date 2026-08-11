@@ -10,7 +10,6 @@
 //--- Input Parameters - Connection
 input string   API_URL              = "https://sync.example.com";  // API Base URL
 input string   SLAVE_ID             = "Slave_01";                  // Dashboard ID
-input string   API_KEY              = "";                          // API Key (REQUIRED - see keys.py)
 input int      POLL_INTERVAL_MS     = 500;                         // Polling interval (ms)
 
 //--- Input Parameters - Account Scaling
@@ -1582,19 +1581,20 @@ string GetOrderTypeName(int type)
 }
 
 //+------------------------------------------------------------------+
-//| Request headers, including the API key                              |
-//|                                                                     |
-//| Every endpoint this EA calls requires X-API-Key. The key is per-node |
-//| and is minted on the VPS with keys.py; it is shown once and stored   |
-//| only as a hash, so a lost key is replaced rather than recovered.     |
+//| Request headers. No credential -- this EA and the API share a box    |
+//| and talk over 127.0.0.1, so a key here would authenticate a call to  |
+//| itself. Caddy refuses these paths from off the machine.              |
+//|                                                                      |
+//| X-Node-Id is IDENTITY, not authentication, and it is required:       |
+//| /trades/active routes per account, so a request that does not say    |
+//| which slave is asking is served nothing.                             |
 //+------------------------------------------------------------------+
 string AuthHeader(bool with_json = false)
 {
    string headers = "";
    if(with_json)
       headers += "Content-Type: application/json\r\n";
-   if(StringLen(API_KEY) > 0)
-      headers += "X-API-Key: " + API_KEY + "\r\n";
+   headers += "X-Node-Id: " + SLAVE_ID + "\r\n";
    return headers;
 }
 
@@ -1617,10 +1617,11 @@ string SendHTTPGet(string url)
 
    if(res == 401 || res == 403)
    {
-      // Called out by name: without this a wrong or missing key looks exactly
-      // like a generic backend failure, and you go looking at the VPS.
-      Print("[S] AUTH FAILED (HTTP ", res, "). Set API_KEY on this EA. ",
-            "Mint one on the VPS: python keys.py add --node ", SLAVE_ID, " --role slave");
+      // These paths take no credential, so a 401 here means the request never
+      // reached the loopback service -- it went through the public domain and
+      // Caddy refused it. Named, because otherwise it reads as a backend fault.
+      Print("[S] REFUSED (HTTP ", res, "). API_URL must be the loopback address ",
+            "http://127.0.0.1:8080, not the public domain. Currently: ", API_URL);
       return "";
    }
 

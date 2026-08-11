@@ -29,7 +29,8 @@ from __future__ import annotations
 import sqlite3
 
 # v1  Everything that existed before versioning: the six original tables, plus
-#     Phase 0's `api_key` and `risk_state`. Stamped, not created -- an existing
+#     Phase 0's `api_key` (dropped again at v9) and `risk_state`. Stamped, not
+#     created -- an existing
 #     database is already at v1 and must not be rebuilt under it.
 # v2  Phase 1. Durable executions, closed-trade history, append-only telemetry
 #     and an append-only command log.
@@ -45,7 +46,9 @@ import sqlite3
 #     its own arithmetic.
 # v6  `payout_request.at_seq` -- the trade a payout lock reset the balance on.
 # v7  `dispatch_mode` deleted. Routing is unconditional; there is no shadow.
-SCHEMA_VERSION = 8
+# v8  `prop_account.risk_pct` -- risk is a property of the account.
+# v9  `api_key` deleted. One dashboard key in the environment; see auth.py.
+SCHEMA_VERSION = 9
 
 
 class SchemaVersionError(RuntimeError):
@@ -592,6 +595,18 @@ V7 = ["DELETE FROM meta WHERE key = 'dispatch_mode'"]
 # column carries and what every existing account inherits.
 V8 = ["ALTER TABLE prop_account ADD COLUMN risk_pct REAL NOT NULL DEFAULT 1.0"]
 
+# v9. `api_key` deleted. The terminals and the API share a box and talk over
+# loopback, so a per-node key authenticated a call to itself -- six secrets to
+# mint, paste into five terminals and re-issue on every rebuild, guarding a path
+# that never left the machine. The one credential that guards something
+# reachable is the browser's, and it is a single value in the environment
+# (`WWA_DASHBOARD_KEY`), not a table. See `auth.py`.
+#
+# Dropping rather than leaving it empty is deliberate: a key table still sitting
+# there is an invitation to write to it, and `/admin/status` would go on
+# reporting a "keys" list that means nothing.
+V9 = ["DROP TABLE IF EXISTS api_key"]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -600,6 +615,7 @@ MIGRATIONS: dict[int, list[str]] = {
     6: V6,
     7: V7,
     8: V8,
+    9: V9,
 }
 
 

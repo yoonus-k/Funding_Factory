@@ -676,6 +676,268 @@ def promote(conn: sqlite3.Connection, account_id: int, to_phase: str,
                login=login, **result)
 
 
+def reset_fleet(conn: sqlite3.Connection) -> dict:
+    """Put every account back where it started: phase, balance, seat.
+
+    Deleting the *trades* is not a reset. The trades are gone but the
+    consequences are not -- an account that passed is still in eval2, on an
+    eval2 seat, at a balance that came from trades which no longer exist. The
+    first version of the rehearsal's `--clear` did exactly that and left a fleet
+    that could not be rehearsed again meaningfully, which is the opposite of
+    what "clear" says.
+
+    So this walks it back: reopen anything closed, put it in eval1 at the firm's
+    own starting balance, drop every occupancy row, and re-seat in account order
+    so the ladder rungs come out as they did the first time.
+
+    `risk_pct` is deliberately NOT reset. It is a setting the operator chose for
+    that account, in the same class as the firm's rules and the fleet policy --
+    not something the running system produced.
+    """
+    accounts = conn.execute("""
+        SELECT a.account_id, f.eval_start_balance
+          FROM prop_account a JOIN firm f USING (firm_id)
+         ORDER BY a.account_id
+    """).fetchall()
+
+    stamp = now()
+    for row in accounts:
+        start = row["eval_start_balance"]
+        conn.execute("""
+            UPDATE prop_account
+               SET phase='eval1', status='eval1', closed_at=NULL, close_reason=NULL,
+                   balance=?, equity=?, starting_balance=?, peak_balance=?,
+                   trough_balance=?, daily_start_balance=?, max_drawdown_pct=0,
+                   routing_locked=0, routing_lock_reason=NULL, updated_at=?
+             WHERE account_id=?
+        """, (start, start, start, start, start, start, stamp, row["account_id"]))
+
+    # Seats are rebuilt rather than edited: `start_step_for` reads the seats
+    # that are already claimed, so re-seating on top of stale rows would push
+    # every entrant a rung further out than it was.
+    conn.execute("DELETE FROM occupancy")
+    reseated = []
+    for row in accounts:
+        try:
+            result = router.seat_account(conn, row["account_id"], "eval1")
+        except router.NoPolicy:
+            # No policy is a legitimate state -- a box that has not run
+            # `policy import` yet. The accounts are still reset; they simply
+            # hold no seat until there is a seating chart to give them one.
+            break
+        if result.get("seated"):
+            reseated.append((row["account_id"], result["seat_index"], result["start_seq"]))
+    return {"accounts": len(accounts), "reseated": reseated}
+
+
+# ---------------------------------------------------------------------------
+# the full system reset
+# ---------------------------------------------------------------------------
+
+# What has to be typed to mean it. A reset is one request away from wiping the
+# record the ROI is measured against, and "are you sure?" is a dialog people
+# dismiss.
+RESET_CONFIRM = "RESET"
+
+# **Every table in the live database, and what a reset does to it.** The order
+# is the order it is safe to empty in -- children before parents, because
+# `get_db` turns foreign keys ON and a delete in the wrong order raises rather
+# than silently orphaning.
+#
+#   moving  emptied, always. Trades, routing decisions, telemetry, seats,
+#           tenancies, alerts, reconciliations -- everything the system
+#           PRODUCED while it ran. This is "the moving part".
+#   money   emptied unless `keep_cash`. Card charges and payouts are records of
+#           things that happened outside this system, so they are the one bucket
+#           where a reset destroys evidence rather than state.
+#   fleet   `prop_account`: put back to eval1 at the firm's starting balance and
+#           re-seated, or deleted outright under `wipe_accounts`.
+#   state   `risk_state`: the loss ladder is zeroed, the KILL SWITCH is not.
+#   keep    never touched. Keys, firms, the fleet policy, the terminals and the
+#           audit log -- what the system IS and what it was told, rather than
+#           what it has done.
+#
+# A table missing from this list is left alone and reported as `unclassified`;
+# `checks/controlcheck.py` asserts the list covers the whole schema, so a table
+# added in a later migration fails a check here rather than quietly surviving a
+# reset that claims to be full.
+RESET_TABLES: tuple[tuple[str, str, str], ...] = (
+    ("execution_close", "moving", "how every copied trade ended"),
+    ("execution", "moving", "every order this system placed"),
+    ("routing_decision", "moving", "who took which signal, and why not"),
+    ("signal_event", "moving", "modifications and closes on the master's trades"),
+    ("signal", "moving", "the master's trade stream — the live `step` counter"),
+    ("occupancy", "moving", "seat tenancies: the ladder and the calendar's rows"),
+    ("seat", "moving", "who currently sits where"),
+    ("phase_transition", "moving", "recorded passes"),
+    ("reconciliation", "moving", "broker-versus-us comparisons"),
+    ("alert", "moving", "raised and cleared conditions"),
+    ("account_snapshot", "moving", "balance/equity telemetry"),
+    ("payout_request", "money", "payouts asked for and received"),
+    ("cash_flow", "money", "the bankroll: fees out, payouts in"),
+    ("slave_trades", "moving", "the open-position cache each slave rewrites"),
+    ("master_live_trades", "moving", "the master's open positions, as reported"),
+    ("active_trades", "moving", "the master's live trade cache"),
+    ("pending_orders", "moving", "the master's working orders"),
+    ("slave_accounts", "moving", "slave terminal telemetry"),
+    ("master_accounts", "moving", "master terminal telemetry"),
+    ("prop_account", "fleet", "the evaluations you bought"),
+    ("risk_state", "state", "the loss ladder and the kill switch"),
+    ("node", "keep", "the terminals and which account each one trades"),
+    ("firm", "keep", "the firms' rules"),
+    ("fleet_policy", "keep", "seats, ladder rungs and duty cycles"),
+    ("audit_log", "keep", "who did what, including this reset"),
+    ("meta", "keep", "schema bookkeeping"),
+)
+
+# SQLite's own AUTOINCREMENT counters. Not part of the schema anyone wrote, and
+# the reason ids carry on from 895 after a "reset to initial state".
+RESET_INTERNAL = ("sqlite_sequence",)
+
+
+def _reset_disposition(keep_cash: bool, wipe_accounts: bool) -> dict[str, str]:
+    """What actually happens to each table under these options."""
+    plan = {}
+    for table, bucket, _ in RESET_TABLES:
+        if bucket == "money":
+            plan[table] = "clear" if not keep_cash else "keep"
+        elif bucket == "moving":
+            plan[table] = "clear"
+        elif bucket == "fleet":
+            plan[table] = "delete" if wipe_accounts else "reset"
+        else:
+            plan[table] = bucket if bucket == "keep" else "reset"
+    return plan
+
+
+def _table_count(conn: sqlite3.Connection, table: str) -> int:
+    try:
+        return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+    except sqlite3.OperationalError:
+        return 0                      # a table this build has not created yet
+
+
+def system_reset_preview(conn: sqlite3.Connection, *, keep_cash: bool = False,
+                         wipe_accounts: bool = False) -> dict:
+    """Exactly what a reset would destroy, with row counts. Changes nothing.
+
+    The page shows this before the button does anything, because "reset the
+    system" means different things to the person pressing it and to the schema,
+    and the gap between those two is where a real trading record dies.
+    """
+    plan = _reset_disposition(keep_cash, wipe_accounts)
+    known = {t for t, _, _ in RESET_TABLES} | set(RESET_INTERNAL)
+    present = {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+
+    clears, keeps = [], []
+    for table, bucket, why in RESET_TABLES:
+        entry = {"table": table, "rows": _table_count(conn, table),
+                 "why": why, "bucket": bucket, "action": plan[table]}
+        (keeps if plan[table] == "keep" else clears).append(entry)
+
+    book = fleet.bankroll(conn)
+    return _ok(confirm_with=RESET_CONFIRM,
+               clears=clears, keeps=keeps,
+               rows_affected=sum(c["rows"] for c in clears),
+               accounts=_table_count(conn, "prop_account"),
+               signals=_table_count(conn, "signal"),
+               money={"fees_paid": book["fees_paid"], "received": book["received"],
+                      "kept": keep_cash},
+               unclassified=sorted(present - known))
+
+
+def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
+                 keep_cash: bool = False, wipe_accounts: bool = False,
+                 actor: str = "operator") -> dict:
+    """Put the whole live system back to the state it was in before it ran.
+
+    **What this is not.** The rehearsal's own reset takes back exactly the rows
+    tagged `rehearsal` and leaves real trading history standing -- that is a
+    surgical undo of a test. This is the other thing: it empties the record
+    itself. Everything the system PRODUCED goes; everything it WAS TOLD stays.
+    Keys, firms, the fleet policy, the terminals and their bindings, and the
+    audit log all survive, so the fleet comes back up on the same seats and the
+    same rules with nothing behind it.
+
+    Three deliberate refusals to be tidy:
+
+    - **The kill switch is not cleared.** A halt is a decision an operator made
+      about the world, not machinery this reset owns; `db.set_halt` exists
+      precisely because a halt that clears itself is worse than no halt. The
+      loss ladder underneath it *is* zeroed, because that is a count of trades
+      that no longer exist.
+    - **The audit log survives, and the reset writes itself into it** with the
+      row counts it destroyed. A wipe that also wipes the record of the wipe is
+      indistinguishable from data loss.
+    - **Nothing routes until every terminal reconciles again.** The boot guard
+      reads `reconciliation` rows, and they have just gone -- so the fleet has
+      to re-prove itself against the broker before it is trusted with a signal.
+      That is the correct posture after the record has been emptied.
+    """
+    if (confirm or "").strip().upper() != RESET_CONFIRM:
+        return _fail(f"type {RESET_CONFIRM} to confirm -- this empties the live record",
+                     confirm_with=RESET_CONFIRM)
+    if wipe_accounts and keep_cash:
+        # cash_flow and payout_request both point at prop_account. Keeping the
+        # ledger while deleting what it refers to is a foreign key error at
+        # best and an unreadable bankroll at worst.
+        return _fail("deleting the accounts takes their fees and payouts with them -- "
+                     "either keep the accounts, or let the cash ledger go too")
+
+    before = system_reset_preview(conn, keep_cash=keep_cash, wipe_accounts=wipe_accounts)
+    plan = _reset_disposition(keep_cash, wipe_accounts)
+
+    emptied: dict[str, int] = {}
+    for table, bucket, _ in RESET_TABLES:
+        if plan[table] != "clear":
+            continue
+        try:
+            emptied[table] = conn.execute(f"DELETE FROM {table}").rowcount
+        except sqlite3.OperationalError:
+            continue                  # not created on this build; nothing to empty
+
+    if wipe_accounts:
+        # A node outlives the account it was trading -- the terminal is still
+        # there and still syncing -- so it is unbound rather than deleted.
+        conn.execute("UPDATE node SET account_id=NULL")
+        emptied["prop_account"] = conn.execute("DELETE FROM prop_account").rowcount
+        reset = {"accounts": 0, "reseated": []}
+    else:
+        reset = reset_fleet(conn)
+
+    # The loss ladder counted trades that no longer exist. The halt does not.
+    conn.execute("UPDATE risk_state SET consecutive_losses=0, updated_at=? WHERE id=1",
+                 (now(),))
+    halted = conn.execute("SELECT is_halted, halt_reason FROM risk_state "
+                          "WHERE id=1").fetchone()
+
+    # AUTOINCREMENT counters, so ids start at 1 again rather than carrying on
+    # from the run that was just deleted. Only for tables actually emptied --
+    # `prop_account` keeps its counter when its rows survive.
+    for table in emptied:
+        conn.execute("DELETE FROM sqlite_sequence WHERE name=?", (table,))
+
+    safety.audit(conn, actor, "system_reset", "system", None,
+                 before={"rows": {c["table"]: c["rows"] for c in before["clears"]
+                                  if c["rows"]},
+                         "fees_paid": before["money"]["fees_paid"],
+                         "received": before["money"]["received"]},
+                 after={"kept_cash": keep_cash, "wiped_accounts": wipe_accounts,
+                        "accounts_reset": reset["accounts"],
+                        "reseated": len(reset["reseated"])})
+    return _ok(emptied={k: v for k, v in emptied.items() if v},
+               rows_deleted=sum(emptied.values()),
+               accounts_reset=reset["accounts"],
+               accounts_wiped=wipe_accounts,
+               reseated=[{"account_id": a, "seat": s, "start_seq": q}
+                         for a, s, q in reset["reseated"]],
+               kept=[k["table"] for k in before["keeps"]],
+               still_halted=bool(halted["is_halted"]) if halted else False,
+               halt_reason=halted["halt_reason"] if halted else None,
+               note="every terminal must reconcile again before anything is routed to it")
+
+
 def overlap(conn: sqlite3.Connection) -> dict:
     """The number the whole architecture exists to hold down.
 
@@ -802,7 +1064,8 @@ def payout_list(conn: sqlite3.Connection) -> list[dict]:
 
 __all__ = [
     "FIRM_SETTABLE", "POLICY_COLUMNS", "CASH_KINDS", "CLOSE_REASONS",
-    "DEFAULT_RISK_PCT", "MAX_SANE_RISK_PCT",
+    "DEFAULT_RISK_PCT", "MAX_SANE_RISK_PCT", "RESET_CONFIRM", "RESET_TABLES",
+    "reset_fleet", "system_reset", "system_reset_preview",
     "firm_import", "firm_set", "firm_list",
     "account_add", "account_list", "account_close",
     "account_credentials", "account_risk",

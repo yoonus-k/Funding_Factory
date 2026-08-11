@@ -1,0 +1,185 @@
+<#
+.SYNOPSIS
+    Upload the `wwa` package to the VPS and run wwa/live/deploy.sh on it.
+
+.DESCRIPTION
+    One command from Windows. It locates the repo from its own path, so it can
+    be invoked from anywhere:
+
+        .\wwa\live\push.ps1 -VpsHost 203.0.113.10
+        .\wwa\live\push.ps1 -VpsHost 203.0.113.10 -Domain sync.example.com
+
+    The runbook is docs/deploy_hostinger.md; this is the step it automates.
+
+    IT SHIPS A TARBALL, NOT `scp -r wwa`. The recursive copy the README used to
+    give sent everything in the tree, and three of those things must never reach
+    a server:
+
+      * `wwa/live/tradesync.db` -- the DEVELOPER's fleet. Landing next to the
+        real one is at best confusing and at worst the file the service opens.
+      * `wwa/live/bootstrap_admin_key.txt` and any `*.env` -- working live
+        credentials, in cleartext, uploaded on every deploy.
+      * `__pycache__` -- a .pyc whose source no longer exists still imports.
+
+    A tarball also makes the upload one transfer instead of a few hundred, which
+    over a home connection is the difference between seconds and minutes.
+
+    Idempotent: run it again to redeploy. deploy.sh stages and swaps, keeps the
+    previous tree at /opt/tradesync/wwa.old, and preserves tradesync.env.
+
+.PARAMETER VpsHost
+    IP or hostname of the VPS.
+
+.PARAMETER Domain
+    The name Caddy should get a certificate for. Omit it and the API is plain
+    HTTP on :8080: the dashboard key crosses the internet in cleartext and the
+    EA endpoints, which carry no credential at all, are open to the world --
+    fine for a first look, not for real accounts.
+
+.PARAMETER User
+    SSH user. Defaults to root, which is what a fresh Hostinger box gives you.
+
+.PARAMETER Port
+    SSH port. Defaults to 22.
+
+.PARAMETER DashboardKey
+    Set WWA_DASHBOARD_KEY on the server, replacing whatever is there. Leave it
+    off: deploy.sh mints one on the first install and never touches it again,
+    because rotating it on a redeploy logs the operator out of their own control
+    centre with no warning. Pass it only when you mean to change the key.
+
+.PARAMETER AllowPorts
+    Ports to keep open when ufw is enabled, beyond SSH and the API's own.
+    Comma-separated, ufw syntax: "3389/tcp,5900/tcp".
+
+    THIS IS NOT OPTIONAL ON A BOX THAT ALSO RUNS THE MT5 TERMINALS. The deploy
+    turns ufw on, and a firewall that has only heard of SSH and the API takes
+    XRDP down with it -- which you discover when the RDP client stops
+    connecting, long after the deploy that "only touched the API".
+
+.PARAMETER SkipDnsCheck
+    Deploy with -Domain even though the A record does not yet point here. Only
+    for a proxy in front; otherwise the certificate will not issue.
+#>
+
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$VpsHost,
+    [string]$Domain = "",
+    [string]$User = "root",
+    [int]$Port = 22,
+    [string]$DashboardKey = "",
+    [string]$AllowPorts = "",
+    [switch]$SkipDnsCheck
+)
+
+$ErrorActionPreference = "Stop"
+
+# Run from the repo root whatever directory the user invoked from: the script
+# lives at wwa/live/push.ps1, so the root is two levels up. deploy.sh asserts
+# the same thing server-side, but failing here costs no upload.
+$repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+Push-Location $repo
+try {
+    if (-not (Test-Path "wwa\live\deploy.sh")) {
+        throw "wwa\live\deploy.sh not found under $repo -- is this the repo root?"
+    }
+    foreach ($exe in @("ssh", "scp", "tar")) {
+        if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) {
+            throw "$exe is not on PATH. Windows 10+ ships all three; enable the OpenSSH Client feature."
+        }
+    }
+
+    $target = "${User}@${VpsHost}"
+    $ssh = @("-p", "$Port", $target)
+    $tgz = Join-Path $env:TEMP "wwa-deploy-$(Get-Date -Format yyyyMMdd-HHmmss).tgz"
+
+    Write-Host "=== Push to $target ===" -ForegroundColor Cyan
+    if (-not $Domain) {
+        Write-Host "  !! No -Domain: plain HTTP on :8080. The dashboard key crosses" -ForegroundColor Yellow
+        Write-Host "  !! the internet in cleartext and the EA endpoints are open." -ForegroundColor Yellow
+    }
+
+    # --- 1. Pack ------------------------------------------------------------
+    # bsdtar (the `tar` shipped with Windows) honours --exclude, and the
+    # patterns are matched against the stored path, so `wwa/live/tradesync.db`
+    # is caught by the bare filename.
+    Write-Host "[1/4] Packing wwa/ ..."
+    $excludes = @(
+        "--exclude=__pycache__",
+        "--exclude=*.pyc",
+        "--exclude=tradesync.db",
+        "--exclude=tradesync.db-wal",
+        "--exclude=tradesync.db-shm",
+        "--exclude=bootstrap_admin_key.txt",
+        "--exclude=*.env",
+        "--exclude=.stage"
+    )
+    & tar -czf $tgz @excludes wwa
+    if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
+    $mb = [math]::Round((Get-Item $tgz).Length / 1MB, 2)
+    Write-Host "      $mb MB"
+
+    # A packed tarball is the last chance to catch a credential before it is on
+    # someone else's disk. Cheap to check, and the failure it prevents is one
+    # you cannot undo by deleting the file afterwards.
+    $listing = & tar -tzf $tgz
+    $leaked = $listing | Where-Object {
+        $_ -match "tradesync\.db|bootstrap_admin_key|\.env$|__pycache__"
+    }
+    if ($leaked) {
+        throw "Refusing to upload -- these should have been excluded:`n  $($leaked -join "`n  ")"
+    }
+
+    # --- 2. Upload ----------------------------------------------------------
+    Write-Host "[2/4] Uploading..."
+    & scp -P $Port $tgz "${target}:/tmp/wwa-deploy.tgz"
+    if ($LASTEXITCODE -ne 0) { throw "scp failed with exit code $LASTEXITCODE" }
+
+    # --- 3. Unpack and deploy ----------------------------------------------
+    # Into a scratch directory that is emptied first, so a module deleted from
+    # the repo is not still sitting in the staging area to be re-shipped.
+    Write-Host "[3/4] Running deploy.sh on the server..."
+    $env_prefix = ""
+    if ($DashboardKey){ $env_prefix += " WWA_DASHBOARD_KEY=$DashboardKey" }
+    if ($Domain)      { $env_prefix += " DOMAIN=$Domain" }
+    if ($AllowPorts)  { $env_prefix += " WWA_ALLOW_PORTS=$AllowPorts" }
+    if ($SkipDnsCheck){ $env_prefix += " SKIP_DNS_CHECK=1" }
+
+    $remote = @(
+        "set -e",
+        "rm -rf /root/wwa-deploy && mkdir -p /root/wwa-deploy",
+        "tar -xzf /tmp/wwa-deploy.tgz -C /root/wwa-deploy",
+        "rm -f /tmp/wwa-deploy.tgz",
+        "cd /root/wwa-deploy",
+        "$($env_prefix.Trim()) bash wwa/live/deploy.sh"
+    ) -join "; "
+
+    & ssh @ssh $remote
+    $deployCode = $LASTEXITCODE
+
+    # --- 4. Verify from HERE ------------------------------------------------
+    # deploy.sh already curls 127.0.0.1 on the box. This is the different
+    # question: can the machine that will actually be talking to it reach it?
+    # A service that is up but firewalled off answers the first check and not
+    # this one, and the terminals only care about this one.
+    Write-Host "[4/4] Checking reachability from this machine..."
+    $base = if ($Domain) { "https://$Domain" } else { "http://${VpsHost}:8080" }
+    try {
+        $r = Invoke-RestMethod -Uri "$base/health" -TimeoutSec 15
+        Write-Host "      $base/health -> $($r | ConvertTo-Json -Compress)" -ForegroundColor Green
+    } catch {
+        Write-Host "      $base/health unreachable: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "      If the box says it is healthy, this is the firewall --" -ForegroundColor Yellow
+        Write-Host "      check the Hostinger panel firewall as well as ufw." -ForegroundColor Yellow
+    }
+
+    if ($deployCode -ne 0) {
+        throw "deploy.sh exited $deployCode -- see the output above, and journalctl -u tradesync -n 50 on the box."
+    }
+    Write-Host "=== Done. Control centre: $base ===" -ForegroundColor Cyan
+}
+finally {
+    if ($tgz -and (Test-Path $tgz)) { Remove-Item $tgz -Force }
+    Pop-Location
+}

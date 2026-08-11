@@ -1,13 +1,18 @@
 """Trade Sync Engine API.
 
-Phase 0 of docs/production_plan.md -- "stop the bleeding". Every endpoint below
-now requires an API key (see auth.py), the two `/admin` endpoints that could wipe
-or leak the database are gone, SQLite runs in WAL with a busy timeout (db.py),
-and the risk state survives a restart.
+Phase 0 of docs/production_plan.md -- "stop the bleeding": the two `/admin`
+endpoints that could wipe or leak the database are gone, SQLite runs in WAL with
+a busy timeout (db.py), and the risk state survives a restart.
 
-What has NOT changed: every path, request body and response shape the EAs already
-speak. The only wire-level difference is the `X-API-Key` header, so the migration
-is "update the EAs, then flip WWA_AUTH_MODE to enforce" -- see README.
+**The EA wire endpoints below take no credential.** The terminals share this box
+and call `http://127.0.0.1:8080`, so a key here authenticated a loopback call to
+itself; `auth.py` has the full reasoning and `deploy.sh` refuses these paths at
+Caddy so nothing off the box can reach them. The one guarded surface is the
+control centre (`control_api.py`) and the `/admin` switches, behind a single
+`WWA_DASHBOARD_KEY`.
+
+An EA still says who it is, in `X-Node-Id` -- `/trades/active` cannot route
+without knowing which slave is asking. That is identity, not authentication.
 """
 
 from fastapi import FastAPI, HTTPException
@@ -25,13 +30,11 @@ from . import notify
 from . import safety
 from . import schema
 from . import seating_bridge
-from .auth import Principal, init_auth, make_guard, AUTH_MODE
+from .auth import ACTOR, DASHBOARD, NODE, key_configured
 from .db import (current_risk_pct, enable_wal, get_db, init_risk, now, read_risk,
                 record_result, set_halt)
 
 app = FastAPI(title="Trade Sync Engine API")
-
-require = make_guard(get_db)
 
 # The operator's surface -- accounts, seats, promotions, money, the live chart.
 # It is a router in its own module because this file is the EA wire protocol and
@@ -50,8 +53,7 @@ def init_db():
     """
     with get_db() as conn:
         schema.create_base_tables(conn)
-        # Phase 0 additions: keys, and a risk state that outlives the process.
-        init_auth(conn)
+        # Phase 0 addition: a risk state that outlives the process.
         init_risk(conn)
         conn.commit()
 
@@ -72,10 +74,6 @@ init_db()
 # stale signals to a terminal that has been offline just as long.
 with get_db() as _conn:
     safety.mark_boot(_conn)
-if AUTH_MODE != "enforce":
-    print(f"[auth] *** WWA_AUTH_MODE={AUTH_MODE!r} -- unauthenticated requests are "
-          "being ALLOWED. This is a migration setting, not a steady state. ***",
-          flush=True)
 
 # ======================== MODELS ========================
 
@@ -212,18 +210,18 @@ class ClosedDealBatch(BaseModel):
 # ======================== TRADE ENDPOINTS ========================
 
 @app.post("/trades/open")
-def open_trade(trade: TradeOpen, principal: Principal = require("master")):
+def open_trade(trade: TradeOpen, node: str = NODE):
     with get_db() as conn:
         cursor = conn.cursor()
         stamp = now()
         executions.log_signal_event(
-            conn, trade.master_ticket, "open", principal.node_id,
+            conn, trade.master_ticket, "open", node,
             symbol=trade.symbol, order_type=trade.order_type, price=trade.open_price,
             sl=trade.sl, tp=trade.tp, volume=trade.lot_size)
         routed = _record_signal(
             conn, trade.master_ticket, "market", trade.symbol, trade.order_type,
             trade.open_price, trade.sl, trade.tp, trade.lot_size,
-            origin="master_ea", issued_by=principal.node_id)
+            origin="master_ea", issued_by=node)
         try:
             cursor.execute("""
                 INSERT INTO active_trades (master_ticket, symbol, order_type, lot_size, open_price, sl, tp, status, updated_at)
@@ -240,12 +238,12 @@ def open_trade(trade: TradeOpen, principal: Principal = require("master")):
     return {"message": "Trade opened/updated successfully", "routing": routed}
 
 @app.post("/trades/modify")
-def modify_trade(trade: TradeModify, principal: Principal = require("master")):
+def modify_trade(trade: TradeModify, node: str = NODE):
     with get_db() as conn:
         cursor = conn.cursor()
         stamp = now()
         executions.log_signal_event(
-            conn, trade.master_ticket, "modify", principal.node_id,
+            conn, trade.master_ticket, "modify", node,
             sl=trade.sl, tp=trade.tp, volume=trade.lot_size)
         if trade.lot_size is not None and trade.lot_size > 0:
             cursor.execute("""
@@ -320,7 +318,7 @@ def _close_trade(master_ticket: int, issued_by: str) -> dict:
     """The close, factored out so `/telegram/close` can reuse it.
 
     It cannot simply call the route function any more: that would pass FastAPI's
-    `Depends` sentinel in place of the injected principal.
+    `Depends` sentinel in place of the injected node id.
     """
     with get_db() as conn:
         cursor = conn.cursor()
@@ -334,8 +332,8 @@ def _close_trade(master_ticket: int, issued_by: str) -> dict:
 
 
 @app.post("/trades/close")
-def close_trade(trade: TradeClose, principal: Principal = require("master")):
-    return _close_trade(trade.master_ticket, principal.node_id)
+def close_trade(trade: TradeClose, node: str = NODE):
+    return _close_trade(trade.master_ticket, node)
 
 def _routed_or_503(conn, node_id: str) -> dict:
     """This node's cleared tickets and their risk percents, or a loud refusal.
@@ -370,7 +368,7 @@ def _for_node(rows: list[dict], allowed: dict[int, float]) -> list[dict]:
 
 
 @app.get("/trades/active", response_model=List[TradeResponse])
-def get_active_trades(principal: Principal = require("slave")):
+def get_active_trades(node: str = NODE):
     """What THIS node should copy -- and only that.
 
     It needs no EA update to mean this: the caller is already authenticated, so
@@ -385,26 +383,26 @@ def get_active_trades(principal: Principal = require("slave")):
         cursor.execute("SELECT * FROM active_trades WHERE status = 'Open'")
         rows = [dict(row) for row in cursor.fetchall()]
 
-        rows = _for_node(rows, _routed_or_503(conn, principal.node_id))
-        router.mark_delivered(conn, principal.node_id,
+        rows = _for_node(rows, _routed_or_503(conn, node))
+        router.mark_delivered(conn, node,
                               [r["master_ticket"] for r in rows])
         return rows
 
 # ======================== PENDING ORDER ENDPOINTS ========================
 
 @app.post("/orders/place")
-def place_order(order: OrderPlace, principal: Principal = require("master")):
+def place_order(order: OrderPlace, node: str = NODE):
     with get_db() as conn:
         cursor = conn.cursor()
         stamp = now()
         executions.log_signal_event(
-            conn, order.master_ticket, "place", principal.node_id,
+            conn, order.master_ticket, "place", node,
             symbol=order.symbol, order_type=order.order_type, price=order.price,
             sl=order.sl, tp=order.tp, volume=order.lot_size)
         routed = _record_signal(
             conn, order.master_ticket, "pending", order.symbol, order.order_type,
             order.price, order.sl, order.tp, order.lot_size,
-            origin="master_ea", issued_by=principal.node_id)
+            origin="master_ea", issued_by=node)
         try:
             cursor.execute("""
                 INSERT INTO pending_orders (master_ticket, symbol, order_type, lot_size, price, sl, tp, status, updated_at)
@@ -419,11 +417,11 @@ def place_order(order: OrderPlace, principal: Principal = require("master")):
     return {"message": "Order placed/updated successfully", "routing": routed}
 
 @app.post("/orders/modify")
-def modify_order(order: OrderModify, principal: Principal = require("master")):
+def modify_order(order: OrderModify, node: str = NODE):
     with get_db() as conn:
         cursor = conn.cursor()
         executions.log_signal_event(
-            conn, order.master_ticket, "modify_order", principal.node_id,
+            conn, order.master_ticket, "modify_order", node,
             price=order.price, sl=order.sl, tp=order.tp)
         cursor.execute("""
             UPDATE pending_orders SET price = ?, sl = ?, tp = ?, updated_at = ? WHERE master_ticket = ? AND status = 'Pending'
@@ -432,10 +430,10 @@ def modify_order(order: OrderModify, principal: Principal = require("master")):
     return {"message": "Order modified successfully"}
 
 @app.post("/orders/delete")
-def delete_order(order: OrderDelete, principal: Principal = require("master")):
+def delete_order(order: OrderDelete, node: str = NODE):
     with get_db() as conn:
         cursor = conn.cursor()
-        executions.log_signal_event(conn, order.master_ticket, "cancel", principal.node_id)
+        executions.log_signal_event(conn, order.master_ticket, "cancel", node)
         _close_signal(conn, order.master_ticket, "cancelled")
         cursor.execute("""
             UPDATE pending_orders SET status = 'Deleted', updated_at = ? WHERE master_ticket = ? AND status = 'Pending'
@@ -444,10 +442,10 @@ def delete_order(order: OrderDelete, principal: Principal = require("master")):
     return {"message": "Order deleted successfully"}
 
 @app.post("/orders/triggered")
-def trigger_order(order: OrderDelete, principal: Principal = require("master")):
+def trigger_order(order: OrderDelete, node: str = NODE):
     with get_db() as conn:
         cursor = conn.cursor()
-        executions.log_signal_event(conn, order.master_ticket, "trigger", principal.node_id)
+        executions.log_signal_event(conn, order.master_ticket, "trigger", node)
         cursor.execute("""
             UPDATE pending_orders SET status = 'Triggered', updated_at = ? WHERE master_ticket = ? AND status = 'Pending'
         """, (now(), order.master_ticket))
@@ -455,21 +453,21 @@ def trigger_order(order: OrderDelete, principal: Principal = require("master")):
     return {"message": "Order marked as triggered"}
 
 @app.get("/orders/pending", response_model=List[OrderResponse])
-def get_pending_orders(principal: Principal = require("slave")):
+def get_pending_orders(node: str = NODE):
     """Pending orders for this node. Routed exactly as `/trades/active` is."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM pending_orders WHERE status = 'Pending'")
         rows = [dict(row) for row in cursor.fetchall()]
 
-        rows = _for_node(rows, _routed_or_503(conn, principal.node_id))
-        router.mark_delivered(conn, principal.node_id,
+        rows = _for_node(rows, _routed_or_503(conn, node))
+        router.mark_delivered(conn, node,
                               [r["master_ticket"] for r in rows])
         return rows
 
 # ======================== DASHBOARD & TELEMETRY ENDPOINTS ========================
 
-@app.post("/master/sync", dependencies=[require("master")])
+@app.post("/master/sync")
 def sync_master(sync: MasterSync):
     with get_db() as conn:
         cursor = conn.cursor()
@@ -533,7 +531,7 @@ def sync_master(sync: MasterSync):
         conn.commit()
     return {"message": "Master synced successfully"}
 
-@app.post("/slaves/sync", dependencies=[require("slave")])
+@app.post("/slaves/sync")
 def sync_slave(sync: SlaveSync):
     with get_db() as conn:
         cursor = conn.cursor()
@@ -611,7 +609,7 @@ def sync_slave(sync: SlaveSync):
         executions.maybe_prune(conn)
     return {"message": "Slave synced successfully", "reconciliation": recon}
 
-@app.get("/slaves/recovery/{slave_id}", dependencies=[require("slave")])
+@app.get("/slaves/recovery/{slave_id}")
 def slave_recovery(slave_id: str):
     """Ticket mapping that survives a crash -- read from the record, not the cache.
 
@@ -624,7 +622,7 @@ def slave_recovery(slave_id: str):
 
 # ======================== THE TRADE RECORD ========================
 
-@app.post("/executions/closed", dependencies=[require("slave")])
+@app.post("/executions/closed")
 def report_closed(batch: ClosedDealBatch):
     """Exact close data from a terminal's own deal history.
 
@@ -644,7 +642,7 @@ def report_closed(batch: ClosedDealBatch):
     return {"message": "Closed deals recorded", "counts": outcomes}
 
 
-@app.get("/fleet", dependencies=[require("dashboard")])
+@app.get("/fleet", dependencies=[DASHBOARD])
 def fleet_view(include_closed: bool = False):
     """Who is who: every account with its firm, node, headroom and realised P&L.
 
@@ -659,7 +657,7 @@ def fleet_view(include_closed: bool = False):
         return fleet.fleet_view(conn, include_closed=include_closed)
 
 
-@app.get("/routing/recent", dependencies=[require("dashboard")])
+@app.get("/routing/recent", dependencies=[DASHBOARD])
 def routing_recent(limit: int = 25):
     """The last N signals with every account's verdict. The calendar, in text.
 
@@ -670,7 +668,7 @@ def routing_recent(limit: int = 25):
         return router.recent(conn, limit=max(1, min(int(limit), 200)))
 
 
-@app.get("/routing/overlap", dependencies=[require("dashboard")])
+@app.get("/routing/overlap", dependencies=[DASHBOARD])
 def routing_overlap():
     """The number to watch: how much of the fleet is really one account.
 
@@ -682,7 +680,7 @@ def routing_overlap():
         return router.overlap(conn)
 
 
-@app.get("/nodes/{node_id}/instructions", dependencies=[require("slave", "dashboard")])
+@app.get("/nodes/{node_id}/instructions")
 def node_instructions(node_id: str):
     """What this node is cleared to copy, with the reasoning attached.
 
@@ -700,7 +698,7 @@ def node_instructions(node_id: str):
         return {"node_id": node_id, "decisions": [dict(r) for r in rows]}
 
 
-@app.get("/alerts", dependencies=[require("dashboard")])
+@app.get("/alerts", dependencies=[DASHBOARD])
 def alerts_view(severity: str | None = None, include_cleared: bool = False):
     """Live conditions, most severe first.
 
@@ -716,7 +714,7 @@ def alerts_view(severity: str | None = None, include_cleared: bool = False):
         return safety.open_alerts(conn, severity)
 
 
-@app.get("/reconciliation", dependencies=[require("dashboard")])
+@app.get("/reconciliation", dependencies=[DASHBOARD])
 def reconciliation_view(account_id: int | None = None, limit: int = 50):
     """Broker versus our record, per account.
 
@@ -741,24 +739,24 @@ class LockCommand(BaseModel):
 
 
 @app.post("/admin/lock")
-def admin_lock(cmd: LockCommand, principal: Principal = require("admin")):
+def admin_lock(cmd: LockCommand, node: str = ACTOR):
     """Stop routing to ONE account. Not a close, and not a fleet halt."""
     with get_db() as conn:
-        safety.lock_account(conn, cmd.account_id, cmd.reason, principal.node_id)
+        safety.lock_account(conn, cmd.account_id, cmd.reason, node)
         conn.commit()
     return {"message": f"account {cmd.account_id} locked", "reason": cmd.reason}
 
 
 @app.post("/admin/unlock")
-def admin_unlock(cmd: LockCommand, principal: Principal = require("admin")):
+def admin_unlock(cmd: LockCommand, node: str = ACTOR):
     with get_db() as conn:
-        ok = safety.unlock_account(conn, cmd.account_id, principal.node_id)
+        ok = safety.unlock_account(conn, cmd.account_id, node)
         conn.commit()
     return {"message": f"account {cmd.account_id} "
                        f"{'unlocked' if ok else 'was not locked'}"}
 
 
-@app.get("/audit", dependencies=[require("admin")])
+@app.get("/audit", dependencies=[DASHBOARD])
 def audit_view(limit: int = 100):
     """Every override, and who made it."""
     with get_db() as conn:
@@ -767,7 +765,7 @@ def audit_view(limit: int = 100):
             (max(1, min(int(limit), 500)),))]
 
 
-@app.get("/bankroll", dependencies=[require("dashboard")])
+@app.get("/bankroll", dependencies=[DASHBOARD])
 def bankroll_view():
     """Fees out, payouts in, net. The strategy's actual scoreboard.
 
@@ -778,7 +776,7 @@ def bankroll_view():
         return fleet.bankroll(conn)
 
 
-@app.get("/executions/history", dependencies=[require("dashboard")])
+@app.get("/executions/history", dependencies=[DASHBOARD])
 def execution_history(slave_id: str | None = None, limit: int = 200):
     """Closed trades, newest first. The thing that did not exist before Phase 1."""
     query = """
@@ -799,7 +797,7 @@ def execution_history(slave_id: str | None = None, limit: int = 200):
         return [dict(r) for r in conn.execute(query, params)]
 
 
-@app.get("/stats", dependencies=[require("dashboard")])
+@app.get("/stats", dependencies=[DASHBOARD])
 def stats(slave_id: str | None = None):
     """Live win rate and R per trade -- per account and for the fleet.
 
@@ -867,7 +865,7 @@ def stats(slave_id: str | None = None):
     }
     return {"fleet": fleet, "accounts": per_account}
 
-@app.get("/dashboard/data", dependencies=[require("dashboard")])
+@app.get("/dashboard/data", dependencies=[DASHBOARD])
 def get_dashboard_data():
     with get_db() as conn:
         cursor = conn.cursor()
@@ -940,12 +938,16 @@ def health():
             ).fetchone()[0]
             halted = bool(read_risk(conn)["is_halted"])
 
-    degraded = database != "ok" or AUTH_MODE != "enforce" or critical or halted
+    # An unguarded control centre is degraded, not ok: on a public host it is
+    # the one credential that guards anything, so a missing key has to be
+    # visible somewhere an uptime monitor already looks.
+    dashboard_auth = "enforced" if key_configured() else "OPEN"
+    degraded = database != "ok" or not key_configured() or critical or halted
     return JSONResponse(
         status_code=200 if database == "ok" else 503,
         content={"status": "degraded" if degraded else "ok",
                  "database": database,
-                 "auth_mode": AUTH_MODE,
+                 "dashboard_auth": dashboard_auth,
                  # Counts and a flag, never which account or why: this endpoint
                  # is public so an uptime monitor can reach it.
                  "critical_alerts": critical,
@@ -954,7 +956,7 @@ def health():
 
 
 @app.get("/admin/status")
-def admin_status(principal: Principal = require("admin")):
+def admin_status(node: str = ACTOR):
     with get_db() as conn:
         risk = read_risk(conn)
         counts = {
@@ -989,11 +991,8 @@ def admin_status(principal: Principal = require("admin")):
             "WHERE routing_locked=1")]
         awaiting = conn.execute(
             "SELECT COUNT(*) FROM prop_account WHERE closed_at IS NULL").fetchone()[0]             - len(safety.reconciled_since_boot(conn))
-        keys = conn.execute(
-            "SELECT node_id, role, created_at, last_used FROM api_key "
-            "WHERE revoked_at IS NULL ORDER BY node_id").fetchall()
     return {
-        "auth_mode": AUTH_MODE,
+        "dashboard_auth": "enforced" if key_configured() else "OPEN",
         "schema_version": version,
         "open_executions": open_executions,
         "routing": routing,
@@ -1008,7 +1007,7 @@ def admin_status(principal: Principal = require("admin")):
                         "warn": sum(1 for a in alerts if a["severity"] == "warn"),
                         "info": sum(1 for a in alerts if a["severity"] == "info")},
         "notifications": "telegram" if notify.configured() else "not configured",
-        "asked_by": principal.node_id,
+        "asked_by": node,
         "risk": {
             "is_halted": bool(risk["is_halted"]),
             "halt_reason": risk["halt_reason"],
@@ -1018,7 +1017,6 @@ def admin_status(principal: Principal = require("admin")):
             "current_risk_pct": current_risk_pct(risk),
         },
         "row_counts": counts,
-        "keys": [dict(k) for k in keys],
     }
 
 
@@ -1027,26 +1025,26 @@ class HaltCommand(BaseModel):
 
 
 @app.post("/admin/halt")
-def admin_halt(cmd: HaltCommand, principal: Principal = require("admin")):
+def admin_halt(cmd: HaltCommand, node: str = ACTOR):
     """Trip the kill switch. Persisted, so a restart does not clear it.
 
     Nothing trips this automatically yet -- automatic drawdown halts are Phase 4.
     """
     with get_db() as conn:
-        set_halt(conn, True, cmd.reason, principal.node_id)
-        safety.audit(conn, principal.node_id, "halt", "fleet", after={"reason": cmd.reason})
+        set_halt(conn, True, cmd.reason, node)
+        safety.audit(conn, node, "halt", "fleet", after={"reason": cmd.reason})
         conn.commit()
-    print(f"[risk] HALTED by {principal.node_id}: {cmd.reason}", flush=True)
+    print(f"[risk] HALTED by {node}: {cmd.reason}", flush=True)
     return {"message": "System halted", "reason": cmd.reason}
 
 
 @app.post("/admin/unhalt")
-def admin_unhalt(principal: Principal = require("admin")):
+def admin_unhalt(node: str = ACTOR):
     with get_db() as conn:
-        set_halt(conn, False, None, principal.node_id)
-        safety.audit(conn, principal.node_id, "unhalt", "fleet")
+        set_halt(conn, False, None, node)
+        safety.audit(conn, node, "unhalt", "fleet")
         conn.commit()
-    print(f"[risk] halt cleared by {principal.node_id}", flush=True)
+    print(f"[risk] halt cleared by {node}", flush=True)
     return {"message": "Halt cleared"}
 
 
@@ -1090,7 +1088,7 @@ class TelegramCommand(BaseModel):
     master_ticket: int
 
 @app.post("/telegram/signal")
-def telegram_signal(signal: TelegramSignal, principal: Principal = require("master")):
+def telegram_signal(signal: TelegramSignal, node: str = NODE):
     with get_db() as conn:
         risk = read_risk(conn)
         if risk["is_halted"]:
@@ -1105,7 +1103,7 @@ def telegram_signal(signal: TelegramSignal, principal: Principal = require("mast
         lot_size = current
 
         executions.log_signal_event(
-            conn, signal.master_ticket, "open", principal.node_id,
+            conn, signal.master_ticket, "open", node,
             symbol=signal.symbol, order_type=signal.order_type,
             price=signal.open_price, sl=signal.sl, tp=signal.tp)
         # A Telegram signal is a signal. Without this it got no `seq` and no
@@ -1115,7 +1113,7 @@ def telegram_signal(signal: TelegramSignal, principal: Principal = require("mast
         routed = _record_signal(
             conn, signal.master_ticket, "market", signal.symbol, signal.order_type,
             signal.open_price, signal.sl, signal.tp, None,
-            origin="telegram", issued_by=principal.node_id, risk_pct=current)
+            origin="telegram", issued_by=node, risk_pct=current)
         conn.execute("""
             INSERT OR REPLACE INTO active_trades (master_ticket, symbol, order_type, lot_size, open_price, sl, tp, status, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', ?)
@@ -1124,7 +1122,7 @@ def telegram_signal(signal: TelegramSignal, principal: Principal = require("mast
     return {"message": "Signal accepted", "calculated_risk": current, "routing": routed}
 
 @app.post("/telegram/pending")
-def telegram_pending(signal: TelegramPendingSignal, principal: Principal = require("master")):
+def telegram_pending(signal: TelegramPendingSignal, node: str = NODE):
     with get_db() as conn:
         risk = read_risk(conn)
         if risk["is_halted"]:
@@ -1135,13 +1133,13 @@ def telegram_pending(signal: TelegramPendingSignal, principal: Principal = requi
         lot_size = current      # same two-meanings column as above; same reason
 
         executions.log_signal_event(
-            conn, signal.master_ticket, "place", principal.node_id,
+            conn, signal.master_ticket, "place", node,
             symbol=signal.symbol, order_type=signal.order_type,
             price=signal.price, sl=signal.sl, tp=signal.tp)
         routed = _record_signal(
             conn, signal.master_ticket, "pending", signal.symbol, signal.order_type,
             signal.price, signal.sl, signal.tp, None,
-            origin="telegram", issued_by=principal.node_id, risk_pct=current)
+            origin="telegram", issued_by=node, risk_pct=current)
         conn.execute("""
             INSERT OR REPLACE INTO pending_orders (master_ticket, symbol, order_type, lot_size, price, sl, tp, status, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
@@ -1149,27 +1147,27 @@ def telegram_pending(signal: TelegramPendingSignal, principal: Principal = requi
         conn.commit()
     return {"message": "Pending signal accepted", "calculated_risk": current, "routing": routed}
 
-@app.post("/telegram/trade_result", dependencies=[require("master")])
+@app.post("/telegram/trade_result")
 def telegram_trade_result(result: TelegramTradeResult):
     with get_db() as conn:
         streak = record_result(conn, result.pnl_amount)
     return {"message": "Trade result processed", "consecutive_losses": streak}
 
 @app.post("/telegram/close")
-def telegram_close(trade: TradeClose, principal: Principal = require("master")):
-    return _close_trade(trade.master_ticket, principal.node_id)
+def telegram_close(trade: TradeClose, node: str = NODE):
+    return _close_trade(trade.master_ticket, node)
 
 @app.post("/telegram/breakeven")
-def telegram_breakeven(cmd: TelegramCommand, principal: Principal = require("master")):
+def telegram_breakeven(cmd: TelegramCommand, node: str = NODE):
     with get_db() as conn:
         cursor = conn.cursor()
-        executions.log_signal_event(conn, cmd.master_ticket, "breakeven", principal.node_id)
+        executions.log_signal_event(conn, cmd.master_ticket, "breakeven", node)
         cursor.execute("UPDATE active_trades SET status = 'Move_BE' WHERE master_ticket = ?", (cmd.master_ticket,))
         conn.commit()
     return {"message": "Break-even command logged"}
 
 @app.post("/telegram/force_entry")
-def telegram_force_entry(cmd: TelegramCommand, principal: Principal = require("master")):
+def telegram_force_entry(cmd: TelegramCommand, node: str = NODE):
     with get_db() as conn:
         cursor = conn.cursor()
         if cmd.master_ticket == 0:
@@ -1182,7 +1180,7 @@ def telegram_force_entry(cmd: TelegramCommand, principal: Principal = require("m
             new_type = 0 if orig_type in (2, 4) else 1
 
             executions.log_signal_event(
-                conn, row["master_ticket"], "force_entry", principal.node_id,
+                conn, row["master_ticket"], "force_entry", node,
                 symbol=row["symbol"], order_type=new_type, price=row["price"],
                 sl=row["sl"], tp=row["tp"], volume=row["lot_size"])
             cursor.execute("""
@@ -1196,19 +1194,19 @@ def telegram_force_entry(cmd: TelegramCommand, principal: Principal = require("m
     return {"message": "Pending order not found"}
 
 @app.post("/telegram/reset_risk")
-def reset_risk(principal: Principal = require("admin")):
+def reset_risk(node: str = ACTOR):
     """Clears the loss ladder AND the halt. Admin-only: it is the one call that
     can un-stop a stopped system, and it used to be open to the internet."""
     with get_db() as conn:
         conn.execute("UPDATE risk_state SET consecutive_losses = 0, updated_at = ? WHERE id = 1",
                      (now(),))
-        set_halt(conn, False, None, principal.node_id)
-        safety.audit(conn, principal.node_id, "reset_risk", "fleet")
+        set_halt(conn, False, None, node)
+        safety.audit(conn, node, "reset_risk", "fleet")
         conn.commit()
-    print(f"[risk] reset by {principal.node_id}", flush=True)
+    print(f"[risk] reset by {node}", flush=True)
     return {"message": "Risk reset"}
 
-@app.get("/telegram/status", dependencies=[require("master", "dashboard")])
+@app.get("/telegram/status")
 def telegram_status():
     with get_db() as conn:
         cursor = conn.cursor()

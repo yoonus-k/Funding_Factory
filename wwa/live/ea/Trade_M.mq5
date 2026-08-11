@@ -8,10 +8,9 @@
 #property strict
 
 //--- Input Parameters
-input string   API_URL        = "https://sync.example.com";  // API Base URL
+input string   API_URL        = "http://127.0.0.1:8899";  // API Base URL
 input string   MASTER_ID      = "Master_01";                  // Dashboard ID
 input double   MASTER_ACCOUNT_SIZE = 200000.0;                // Initial/Target Balance
-input string   API_KEY        = "";                           // API Key (REQUIRED - see keys.py)
 input int      RETRY_ATTEMPTS = 3;                            // Max retry attempts on failure
 input int      RETRY_DELAY_MS = 1000;                         // Delay between retries (ms)
 
@@ -515,17 +514,17 @@ void BroadcastOrderModify(int ticket, double price, double sl, double tp)
 // =====================================================================
 
 //+------------------------------------------------------------------+
-//| Request headers, including the API key                              |
-//|                                                                     |
-//| Every endpoint this EA calls requires X-API-Key. The key is per-node |
-//| and is minted on the VPS with keys.py; it is shown once and stored   |
-//| only as a hash, so a lost key is replaced rather than recovered.     |
+//| Request headers. No credential -- this EA and the API share a box    |
+//| and talk over 127.0.0.1, so a key here would authenticate a call to  |
+//| itself. Caddy refuses these paths from off the machine.              |
+//|                                                                      |
+//| X-Node-Id is IDENTITY, not authentication: it is what the signal is  |
+//| attributed to in the audit trail.                                    |
 //+------------------------------------------------------------------+
 string AuthHeader()
 {
    string headers = "Content-Type: application/json\r\n";
-   if(StringLen(API_KEY) > 0)
-      headers += "X-API-Key: " + API_KEY + "\r\n";
+   headers += "X-Node-Id: " + MASTER_ID + "\r\n";
    return headers;
 }
 
@@ -551,10 +550,11 @@ bool SendHTTPPost(string url, string json_body)
 
       if(res == 401 || res == 403)
       {
-         // Retrying will not fix a bad key, so don't burn RETRY_ATTEMPTS on it.
-         // Named explicitly because otherwise this reads as a backend outage.
-         Print("[M] AUTH FAILED (HTTP ", res, "). Set API_KEY on this EA. ",
-               "Mint one on the VPS: python keys.py add --node ", MASTER_ID, " --role master");
+         // These paths take no credential, so a refusal means the request never
+         // reached the loopback service -- it went out through the public domain
+         // and Caddy refused it. Retrying will not fix that.
+         Print("[M] REFUSED (HTTP ", res, "). API_URL must be the loopback address ",
+               "http://127.0.0.1:8080, not the public domain. Currently: ", API_URL);
          return false;
       }
 

@@ -14,8 +14,11 @@ manufactured exactly the diversification the simulator exists to measure. A
 second copy of "which seat does this account take" would be that again, with
 money attached.
 
-**Roles.** Every write is `admin`. Reads that only describe the fleet are
-`dashboard`, so the browser key that draws the page cannot change what it draws.
+**Auth.** Every route here is behind the one dashboard key -- this module is the
+browser's surface, and the only surface reachable from off the box. There used
+to be a role split (reads `dashboard`, writes `admin`) over a per-node key
+table; `auth.py` records why that went. `ACTOR` is the same guard plus a name
+for `audit_log`, which is worth nothing if half its rows say 'operator'.
 
 It lives in its own module rather than at the end of `api.py` because `api.py`
 is already the EA wire protocol and 1300 lines of it -- the two have different
@@ -28,16 +31,10 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from . import control, views
-from .auth import Principal, make_guard
+from .auth import ACTOR, DASHBOARD
 from .db import get_db
 
 router = APIRouter()
-require = make_guard(get_db)
-
-
-def _actor(principal: Principal) -> str:
-    """Who did it. `audit_log` is worth nothing if half its rows say 'operator'."""
-    return principal.node_id
 
 
 def _apply(result: dict, conn, *, redraw: bool = False):
@@ -59,20 +56,20 @@ def _apply(result: dict, conn, *, redraw: bool = False):
 # firms
 # ---------------------------------------------------------------------------
 
-@router.get("/control/firms", dependencies=[require("dashboard")])
+@router.get("/control/firms", dependencies=[DASHBOARD])
 def firms():
     with get_db() as conn:
         return {"firms": control.firm_list(conn)}
 
 
 @router.post("/control/firms/import")
-def firm_import(body: dict, principal: Principal = require("admin")):
+def firm_import(body: dict, actor: str = ACTOR):
     with get_db() as conn:
         return _apply(control.firm_import(conn, body.get("dir", "./wwa/config/firms")), conn)
 
 
 @router.post("/control/firms/{firm_id}")
-def firm_set(firm_id: str, body: dict, principal: Principal = require("admin")):
+def firm_set(firm_id: str, body: dict, actor: str = ACTOR):
     """The rules that actually fail evaluations -- none of which are in the YAML."""
     with get_db() as conn:
         return _apply(control.firm_set(conn, firm_id, body), conn)
@@ -82,14 +79,14 @@ def firm_set(firm_id: str, body: dict, principal: Principal = require("admin")):
 # accounts
 # ---------------------------------------------------------------------------
 
-@router.get("/control/accounts", dependencies=[require("dashboard")])
+@router.get("/control/accounts", dependencies=[DASHBOARD])
 def accounts(include_closed: bool = False):
     with get_db() as conn:
         return control.account_list(conn, include_closed=include_closed)
 
 
 @router.post("/control/accounts")
-def account_add(body: dict, principal: Principal = require("admin")):
+def account_add(body: dict, actor: str = ACTOR):
     """Add an evaluation you have bought. The form that starts everything."""
     with get_db() as conn:
         return _apply(control.account_add(
@@ -103,93 +100,93 @@ def account_add(body: dict, principal: Principal = require("admin")):
             purchased_at=body.get("purchased_at"), note=body.get("note"),
             reference=body.get("reference"),
             risk_pct=body.get("risk_pct") or control.DEFAULT_RISK_PCT,
-            charge_fee=bool(body.get("charge_fee")), actor=_actor(principal)), conn)
+            charge_fee=bool(body.get("charge_fee")), actor=actor), conn)
 
 
 @router.post("/control/accounts/{account_id}/risk")
-def account_risk(account_id: int, body: dict, principal: Principal = require("admin")):
+def account_risk(account_id: int, body: dict, actor: str = ACTOR):
     """Set what one trade on this account may lose, in percent of its balance."""
     with get_db() as conn:
         return _apply(control.account_risk(conn, account_id,
                                            body.get("risk_pct"),
-                                           _actor(principal)), conn)
+                                           actor), conn)
 
 
 @router.post("/control/accounts/{account_id}/close")
-def account_close(account_id: int, body: dict, principal: Principal = require("admin")):
+def account_close(account_id: int, body: dict, actor: str = ACTOR):
     with get_db() as conn:
         return _apply(control.account_close(conn, account_id,
                                             body.get("reason", "retired"),
-                                            _actor(principal)), conn, redraw=True)
+                                            actor), conn, redraw=True)
 
 
 @router.post("/control/accounts/{account_id}/credentials")
 def account_credentials(account_id: int, body: dict,
-                        principal: Principal = require("admin")):
+                        actor: str = ACTOR):
     """Re-point an account at new broker books -- what a pass actually issues."""
     with get_db() as conn:
         return _apply(control.account_credentials(conn, account_id,
                                                   body.get("login"),
                                                   body.get("server"),
-                                                  _actor(principal)), conn)
+                                                  actor), conn)
 
 
 @router.post("/control/accounts/{account_id}/promote")
-def promote(account_id: int, body: dict, principal: Principal = require("admin")):
+def promote(account_id: int, body: dict, actor: str = ACTOR):
     """Record a pass. A pass is a FIRM decision -- it arrives by email."""
     with get_db() as conn:
         return _apply(control.promote(conn, account_id, body.get("to_phase"),
                                       body.get("reason", "passed"),
-                                      body.get("evidence"), _actor(principal),
+                                      body.get("evidence"), actor,
                                       login=body.get("login"),
                                       server=body.get("server")),
                       conn, redraw=True)
 
 
 @router.post("/control/accounts/{account_id}/seat")
-def seat(account_id: int, body: dict, principal: Principal = require("admin")):
+def seat(account_id: int, body: dict, actor: str = ACTOR):
     with get_db() as conn:
         return _apply(control.seat(conn, account_id, body.get("phase", "eval1"),
-                                   _actor(principal)), conn, redraw=True)
+                                   actor), conn, redraw=True)
 
 
 @router.post("/control/accounts/{account_id}/unseat")
-def unseat(account_id: int, body: dict, principal: Principal = require("admin")):
+def unseat(account_id: int, body: dict, actor: str = ACTOR):
     with get_db() as conn:
         return _apply(control.unseat(conn, account_id, body.get("reason", "stood down"),
-                                     _actor(principal)), conn, redraw=True)
+                                     actor), conn, redraw=True)
 
 
 @router.post("/control/accounts/{account_id}/lock")
-def lock(account_id: int, body: dict, principal: Principal = require("admin")):
+def lock(account_id: int, body: dict, actor: str = ACTOR):
     """Stop routing to one account. It keeps its seat and its history."""
     with get_db() as conn:
         return _apply(control.lock(conn, account_id, body.get("reason", "operator"),
-                                   _actor(principal)), conn)
+                                   actor), conn)
 
 
 @router.post("/control/accounts/{account_id}/unlock")
-def unlock(account_id: int, principal: Principal = require("admin")):
+def unlock(account_id: int, actor: str = ACTOR):
     with get_db() as conn:
-        return _apply(control.unlock(conn, account_id, _actor(principal)), conn)
+        return _apply(control.unlock(conn, account_id, actor), conn)
 
 
 # ---------------------------------------------------------------------------
 # nodes
 # ---------------------------------------------------------------------------
 
-@router.get("/control/nodes", dependencies=[require("dashboard")])
+@router.get("/control/nodes", dependencies=[DASHBOARD])
 def nodes():
     with get_db() as conn:
         return {"nodes": control.node_list(conn)}
 
 
 @router.post("/control/nodes/{node_id}/bind")
-def node_bind(node_id: str, body: dict, principal: Principal = require("admin")):
+def node_bind(node_id: str, body: dict, actor: str = ACTOR):
     """Attach a terminal to an account, and backfill what it already reported."""
     with get_db() as conn:
         return _apply(control.node_bind(conn, node_id, int(body["account_id"]),
-                                        bool(body.get("force")), _actor(principal)),
+                                        bool(body.get("force")), actor),
                       conn, redraw=True)
 
 
@@ -197,52 +194,52 @@ def node_bind(node_id: str, body: dict, principal: Principal = require("admin"))
 # money
 # ---------------------------------------------------------------------------
 
-@router.get("/control/bankroll", dependencies=[require("dashboard")])
+@router.get("/control/bankroll", dependencies=[DASHBOARD])
 def bankroll():
     with get_db() as conn:
         return control.bankroll(conn)
 
 
 @router.post("/control/cash")
-def cash(body: dict, principal: Principal = require("admin")):
+def cash(body: dict, actor: str = ACTOR):
     with get_db() as conn:
         return _apply(control.cash_add(
             conn, kind=body.get("kind"), amount=body.get("amount"),
             account_id=body.get("account_id"), firm_id=body.get("firm_id"),
             currency=body.get("currency", "USD"), at_ts=body.get("at_ts"),
             reference=body.get("reference"), note=body.get("note"),
-            actor=_actor(principal)), conn)
+            actor=actor), conn)
 
 
-@router.get("/control/payouts", dependencies=[require("dashboard")])
+@router.get("/control/payouts", dependencies=[DASHBOARD])
 def payouts():
     with get_db() as conn:
         return {"payouts": control.payout_list(conn)}
 
 
 @router.post("/control/payouts")
-def payout_request(body: dict, principal: Principal = require("admin")):
+def payout_request(body: dict, actor: str = ACTOR):
     with get_db() as conn:
         return _apply(control.payout_request(conn, int(body["account_id"]),
                                              float(body["amount"]), body.get("note"),
-                                             _actor(principal)), conn)
+                                             actor), conn)
 
 
 @router.post("/control/payouts/{payout_id}/receive")
-def payout_receive(payout_id: int, body: dict, principal: Principal = require("admin")):
+def payout_receive(payout_id: int, body: dict, actor: str = ACTOR):
     """Book the money when it ARRIVES. The simulator locks profit the instant a
     balance clears the threshold; a real firm reviews it and sometimes says no."""
     with get_db() as conn:
         return _apply(control.payout_receive(conn, payout_id, body.get("amount"),
                                              body.get("fee"), body.get("reference"),
-                                             _actor(principal)), conn)
+                                             actor), conn)
 
 
 @router.post("/control/payouts/{payout_id}/deny")
-def payout_deny(payout_id: int, body: dict, principal: Principal = require("admin")):
+def payout_deny(payout_id: int, body: dict, actor: str = ACTOR):
     with get_db() as conn:
         return _apply(control.payout_deny(conn, payout_id, body.get("reason", "denied"),
-                                          _actor(principal)), conn)
+                                          actor), conn)
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +249,7 @@ def payout_deny(payout_id: int, body: dict, principal: Principal = require("admi
 # IS what the slaves receive, always.
 # ---------------------------------------------------------------------------
 
-@router.get("/control/policy", dependencies=[require("dashboard")])
+@router.get("/control/policy", dependencies=[DASHBOARD])
 def policy():
     with get_db() as conn:
         result = control.policy_show(conn)
@@ -264,15 +261,15 @@ def policy():
 
 
 @router.post("/control/policy/import")
-def policy_import(body: dict, principal: Principal = require("admin")):
+def policy_import(body: dict, actor: str = ACTOR):
     with get_db() as conn:
         return _apply(control.policy_import(
             conn, body.get("file", "./wwa/config/defaults.yaml"),
-            _actor(principal)), conn, redraw=True)
+            actor), conn, redraw=True)
 
 
 @router.post("/control/policy")
-def policy_set(body: dict, principal: Principal = require("admin")):
+def policy_set(body: dict, actor: str = ACTOR):
     """Seats, ladder rung and duty cycle, per level -- editable from the page.
 
     `reseat` re-applies the new rungs to the accounts already sitting, which is
@@ -280,19 +277,19 @@ def policy_set(body: dict, principal: Principal = require("admin")):
     a fleet whose seats were all dated under the old one.
     """
     with get_db() as conn:
-        result = control.policy_set(conn, body.get("settings", body), _actor(principal))
+        result = control.policy_set(conn, body.get("settings", body), actor)
         if not result.get("ok"):
             conn.rollback()
             return JSONResponse(status_code=400, content=result)
         if body.get("reseat"):
-            result["reseated"] = control.reseat_all(conn, _actor(principal))
+            result["reseated"] = control.reseat_all(conn, actor)
         conn.commit()
         views.invalidate()
         return result
 
 
 @router.post("/control/rehearse")
-def rehearse_fire(body: dict, principal: Principal = require("admin")):
+def rehearse_fire(body: dict, actor: str = ACTOR):
     """Fire made-up trades through the REAL router, to watch the system work.
 
     You supply only the outcome -- win or loss, and a percentage. Who copies
@@ -348,14 +345,45 @@ def rehearse_fire(body: dict, principal: Principal = require("admin")):
         return {"ok": True, **result}
 
 
-@router.get("/control/overlap", dependencies=[require("dashboard")])
+@router.get("/control/reset", dependencies=[DASHBOARD])
+def reset_preview(keep_cash: bool = False, wipe_accounts: bool = False):
+    """What a full reset would destroy, table by table, with row counts.
+
+    A GET, and readable with the browser's own key, because the page shows it
+    *before* the button does anything. "Reset the system" means different things
+    to the person pressing it and to the schema, and the gap between those two
+    is where a real trading record dies.
+    """
+    with get_db() as conn:
+        return control.system_reset_preview(conn, keep_cash=keep_cash,
+                                            wipe_accounts=wipe_accounts)
+
+
+@router.post("/control/reset")
+def reset_system(body: dict, actor: str = ACTOR):
+    """Empty the live record and put the fleet back on its opening seats.
+
+    Everything the system PRODUCED goes; everything it WAS TOLD stays -- keys,
+    firms, the fleet policy, the terminals and the audit log. `confirm` must
+    carry the literal word, because this is one request away from deleting the
+    record the ROI is measured against and a dialog is a thing people dismiss.
+    """
+    with get_db() as conn:
+        return _apply(control.system_reset(
+            conn, confirm=body.get("confirm"),
+            keep_cash=bool(body.get("keep_cash")),
+            wipe_accounts=bool(body.get("wipe_accounts")),
+            actor=actor), conn, redraw=True)
+
+
+@router.get("/control/overlap", dependencies=[DASHBOARD])
 def overlap():
     """The number the whole architecture exists to hold down."""
     with get_db() as conn:
         return control.overlap(conn)
 
 
-@router.get("/control/audit", dependencies=[require("dashboard")])
+@router.get("/control/audit", dependencies=[DASHBOARD])
 def audit(limit: int = 50):
     with get_db() as conn:
         return {"audit": control.audit_log(conn, limit)}
@@ -365,14 +393,14 @@ def audit(limit: int = 50):
 # the live chart
 # ---------------------------------------------------------------------------
 
-@router.get("/live/version", dependencies=[require("dashboard")])
+@router.get("/live/version", dependencies=[DASHBOARD])
 def live_version():
     """Two MAX()s and a COUNT. This is what the browser polls."""
     with get_db() as conn:
         return views.version(conn)
 
 
-@router.get("/live/calendar", dependencies=[require("dashboard")])
+@router.get("/live/calendar", dependencies=[DASHBOARD])
 def live_calendar(width: int = 1100, row_height: int = 22,
                   pipeline_first: bool = False):
     """The rotation calendar, as the Vega-Lite spec the simulator itself builds.

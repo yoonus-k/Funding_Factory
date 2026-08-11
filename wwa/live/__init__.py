@@ -18,8 +18,7 @@ unmodified, out of `wwa/engine/seating.py`.
     control.py         every fleet operation, as functions the API and the CLI share
     views.py           the live fleet as the simulator's own derivations
     fleetctl.py        the CLI over the same functions in control.py
-    keys.py            mint and revoke API keys
-    auth.py db.py schema.py        identity, connection, migrations
+    auth.py db.py schema.py        the dashboard key, connection, migrations
     executions.py fleet.py         the trade record and the fleet's state
     router.py safety.py notify.py  who copies, what is wrong, and telling you
     ea/                the MQL5 expert advisors

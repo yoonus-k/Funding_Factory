@@ -1,6 +1,6 @@
 """Manage firms, accounts, nodes and the cash ledger. Run it on the VPS.
 
-A CLI rather than HTTP endpoints, for the same reason as `keys.py`: these are
+A CLI rather than HTTP endpoints, because these are
 the operations that define what the system is allowed to trade, and SSH is
 already authenticated and already audited.
 
