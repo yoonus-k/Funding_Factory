@@ -48,7 +48,9 @@ import sqlite3
 # v7  `dispatch_mode` deleted. Routing is unconditional; there is no shadow.
 # v8  `prop_account.risk_pct` -- risk is a property of the account.
 # v9  `api_key` deleted. One dashboard key in the environment; see auth.py.
-SCHEMA_VERSION = 9
+# v10 The master is unbound from any prop account. It is the signal source, not
+#     a member of the fleet -- no seat, no rung, no phase, no drawdown limit.
+SCHEMA_VERSION = 10
 
 
 class SchemaVersionError(RuntimeError):
@@ -607,6 +609,20 @@ V8 = ["ALTER TABLE prop_account ADD COLUMN risk_pct REAL NOT NULL DEFAULT 1.0"]
 # reporting a "keys" list that means nothing.
 V9 = ["DROP TABLE IF EXISTS api_key"]
 
+# v10. The master is the SIGNAL SOURCE, not a member of the fleet. It is where
+# the trader places trades -- a demo, most likely, and now off this VPS -- so it
+# holds no seat, takes no ladder rung, has no phase to pass and no drawdown
+# limit to breach. Its lot sizes are not copied; the slaves size from their own
+# `prop_account.risk_pct` and the master's entry/SL/TP.
+#
+# `node.account_id` was nullable and bindable for any role, so a master could be
+# pointed at a prop account -- after which `/master/sync` wrote a demo balance
+# over that evaluation's cached state and the fleet page computed headroom
+# against it. `fleet.bind_node` now refuses; this unbinds whatever got through
+# before it did. The rows themselves stay: a master is still a node, still
+# pings, and the fleet page still has to say whether it is alive.
+V10 = ["UPDATE node SET account_id = NULL WHERE role = 'master'"]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -616,6 +632,7 @@ MIGRATIONS: dict[int, list[str]] = {
     7: V7,
     8: V8,
     9: V9,
+    10: V10,
 }
 
 

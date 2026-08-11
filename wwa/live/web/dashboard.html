@@ -126,6 +126,18 @@
             font-weight: 500;
         }
 
+        /* The qualifier on a headline number. Lower contrast than the label so
+           it reads as a footnote, but attached to it rather than parked in a
+           legend -- "slaves only" is what stops the master's demo balance being
+           read into these figures. */
+        .metric-note {
+            text-transform: none;
+            letter-spacing: 0;
+            font-size: 0.75rem;
+            opacity: 0.65;
+            font-weight: 400;
+        }
+
         .metric-value {
             font-size: 2.5rem;
             font-weight: 700;
@@ -591,15 +603,15 @@
 
     <div class="portfolio-grid">
         <div class="glass-panel metric-card">
-            <div class="metric-title">Total Portfolio Balance</div>
+            <div class="metric-title">Fleet Balance <span class="metric-note">slaves only</span></div>
             <div class="metric-value" id="global-balance">$0.00</div>
         </div>
         <div class="glass-panel metric-card">
-            <div class="metric-title">Total Equity</div>
+            <div class="metric-title">Fleet Equity <span class="metric-note">slaves only</span></div>
             <div class="metric-value" id="global-equity">$0.00</div>
         </div>
         <div class="glass-panel metric-card">
-            <div class="metric-title">Net Floating Profit</div>
+            <div class="metric-title">Fleet Floating P&amp;L <span class="metric-note">slaves only</span></div>
             <div class="metric-value" id="global-profit">$0.00</div>
         </div>
     </div>
@@ -756,28 +768,27 @@
             let totalEquity = 0;
             let totalProfit = 0;
 
-            const allAccounts = [...data.master_accounts, ...data.slave_accounts];
-
             // Sort all arrays for stable rendering
             data.master_accounts.sort((a, b) => a.master_id.localeCompare(b.master_id));
             data.slave_accounts.sort((a, b) => a.slave_id.localeCompare(b.slave_id));
             data.master_live_trades.sort((a, b) => a.ticket - b.ticket);
             data.slave_executions.sort((a, b) => a.slave_id.localeCompare(b.slave_id) || a.slave_ticket - b.slave_ticket);
 
-            allAccounts.forEach(acc => {
+            // THE MASTER IS NOT IN THESE TOTALS. It is where the trader places
+            // trades -- a demo, most likely -- so its balance is not money we
+            // have and its floating P&L is not money we stand to make. The
+            // lot sizes it posts are not even copied: each slave sizes from its
+            // own `risk_pct`. Summing it in put imaginary money in the headline
+            // figure and made the fleet look larger than the seats it holds.
+            data.slave_accounts.forEach(acc => {
                 totalBalance += acc.balance;
                 totalEquity += acc.equity;
             });
-            
-            // Calculate accurate Master Profit from live trades
-            let totalMasterFloating = 0;
-            data.master_live_trades.forEach(t => totalMasterFloating += t.profit);
-            
-            // Calculate accurate Slave Profit
+
             let totalSlaveFloating = 0;
             data.slave_executions.forEach(t => totalSlaveFloating += t.profit);
-            
-            totalProfit = totalMasterFloating + totalSlaveFloating;
+
+            totalProfit = totalSlaveFloating;
 
             document.getElementById('global-balance').textContent = formatMoney(totalBalance);
             document.getElementById('global-equity').textContent = formatMoney(totalEquity);

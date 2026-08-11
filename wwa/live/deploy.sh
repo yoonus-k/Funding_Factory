@@ -143,12 +143,20 @@ cd "$APP_DIR"
 # credentials live, and regenerating it from an environment that no longer has
 # them is how alerting gets switched off by accident. Edit it directly and
 # `systemctl restart tradesync`.
-# The dashboard key is the ONE credential in the system -- see auth.py. It is
-# minted here, once, and never regenerated: a redeploy that rotated it would log
-# the operator out of their own control centre with no warning, and the browser
-# would go on retrying a key that had silently stopped existing. Pass
-# WWA_DASHBOARD_KEY to set a specific one; otherwise 32 random bytes.
+# TWO credentials, one per thing reachable from off this box -- see auth.py.
+#
+#   WWA_DASHBOARD_KEY  the control centre. Entered once in the browser.
+#   WWA_MASTER_KEY     the master EA, which runs on the TRADER'S machine and
+#                      posts trades in over the public domain. Deliberately not
+#                      the dashboard key: that one halts the fleet and resets
+#                      the database, and it has no business in an MT5 input.
+#
+# Both are minted here once and never regenerated. A redeploy that rotated the
+# dashboard key would log the operator out of their own control centre with no
+# warning; one that rotated the master key would stop every trade being copied
+# and say nothing about it. Pass either variable to set a specific value.
 DASH_KEY="${WWA_DASHBOARD_KEY:-}"
+MSTR_KEY="${WWA_MASTER_KEY:-}"
 
 if [ -f "$ENV_FILE" ]; then
   echo "[4/8] Keeping existing $ENV_FILE (edit it by hand to change alerting)."
@@ -165,6 +173,17 @@ if [ -f "$ENV_FILE" ]; then
     DASH_KEY="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
     echo "WWA_DASHBOARD_KEY=$DASH_KEY" >> "$ENV_FILE"
   fi
+  if [ -n "$MSTR_KEY" ]; then
+    if grep -q '^WWA_MASTER_KEY=' "$ENV_FILE"; then
+      sed -i "s|^WWA_MASTER_KEY=.*|WWA_MASTER_KEY=$MSTR_KEY|" "$ENV_FILE"
+    else
+      echo "WWA_MASTER_KEY=$MSTR_KEY" >> "$ENV_FILE"
+    fi
+    echo "      master key REPLACED -- update the master EA's MASTER_KEY input."
+  elif ! grep -q '^WWA_MASTER_KEY=' "$ENV_FILE"; then
+    MSTR_KEY="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+    echo "WWA_MASTER_KEY=$MSTR_KEY" >> "$ENV_FILE"
+  fi
   # `WWA_AUTH_MODE` was the per-node key system's migration switch. It is dead
   # config now, and a stale row in an env file is how a setting comes back.
   sed -i '/^WWA_AUTH_MODE=/d' "$ENV_FILE"
@@ -172,10 +191,14 @@ else
   echo "[4/8] Writing environment file..."
   [ -n "$DASH_KEY" ] || \
     DASH_KEY="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+  [ -n "$MSTR_KEY" ] || MSTR_KEY="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
   cat > "$ENV_FILE" <<EOF
 # The dashboard key. Entered once in the browser, then kept in localStorage.
-# The MT5 terminals carry no credential -- they reach the API over loopback.
 WWA_DASHBOARD_KEY=$DASH_KEY
+# The master EA's key. The master is the signal source and runs on the trader's
+# own machine, so its posts cross the internet and are authenticated. The SLAVE
+# terminals carry no credential -- they reach the API over loopback.
+WWA_MASTER_KEY=$MSTR_KEY
 WWA_TRADESYNC_DB=$APP_DIR/tradesync.db
 # Alerts. Unset = alerts are still recorded in the \`alert\` table, just not
 # pushed. A dashboard showing a red dot only helps if someone is looking at it.
@@ -264,16 +287,27 @@ if [ -n "$DOMAIN" ]; then
       > /etc/apt/sources.list.d/caddy-stable.list
     apt update -y && apt install -y caddy
   fi
-  # The EA wire protocol is refused here, and this is load-bearing.
+  # THE SLAVE WIRE PROTOCOL IS REFUSED HERE, AND THE MASTER'S IS NOT.
   #
-  # Those endpoints take no credential (auth.py explains why: the terminals are
-  # on this box and call 127.0.0.1, so a key would authenticate a call to
-  # itself). That reasoning holds exactly as long as nothing off the box can
-  # reach them -- otherwise `POST /trades/open` would let anyone on the internet
-  # inject a signal the whole fleet copies. Caddy is where that boundary is
-  # drawn, because the service must stay reachable on loopback for the very
-  # callers being refused here. 403, not 404: a path that lies about existing is
-  # a path someone debugs for an hour.
+  # That asymmetry is the whole topology in one rule:
+  #
+  #   slaves   run on THIS box, in Wine, and call 127.0.0.1. They carry no
+  #            credential, because a key would authenticate a call to itself
+  #            (auth.py). That reasoning holds exactly as long as nothing off
+  #            the box can reach their endpoints -- so Caddy refuses them.
+  #
+  #   master   runs on the TRADER'S machine, wherever they are, and posts the
+  #            trades everything else is derived from. It has to answer the
+  #            public domain, so refusing it here is not an option; it presents
+  #            WWA_MASTER_KEY instead and the app checks it.
+  #
+  # `/trades/*` cannot be one rule, because the master POSTS to /trades/open
+  # and the slaves GET /trades/active. Each path is listed by which side owns
+  # it, not by its prefix -- and a new endpoint therefore has to be classified
+  # here deliberately rather than inheriting a prefix's answer by accident.
+  #
+  # 403, not 404: a path that lies about existing is a path someone debugs for
+  # an hour.
   #
   # Everything the browser needs -- the page, /dashboard/data, /control/*,
   # /live/*, /admin/* -- passes through and is guarded by the dashboard key.
@@ -281,10 +315,11 @@ if [ -n "$DOMAIN" ]; then
 $DOMAIN {
     encode gzip
 
-    @ea_only {
-        path /trades/* /orders/* /master/sync /slaves/* /executions/closed /telegram/*
+    # Slave-only, and Telegram, which is an on-box signal source.
+    @loopback_only {
+        path /trades/active /orders/pending /slaves/* /executions/closed /telegram/*
     }
-    respond @ea_only "this endpoint is reachable on loopback only" 403
+    respond @loopback_only "this endpoint is reachable on loopback only" 403
 
     reverse_proxy 127.0.0.1:8080
     log {
@@ -391,7 +426,7 @@ cat <<EOF
 
 === Deployment Complete ===
   API           : $BASE
-  Dashboard key : in $ENV_FILE (printed below)
+  Keys          : dashboard + master, in $ENV_FILE (printed below)
   Local health  : $HEALTH
   Health        : curl $BASE/health
   Logs          : journalctl -u tradesync -f
@@ -427,16 +462,35 @@ with a 503, so DO THIS BEFORE YOU POINT TERMINALS AT THE BOX:
   tradesync fleetctl seat --account 1 --phase eval1
   tradesync fleetctl overlap    # ~10% is the Revolving Door
 
-THE DASHBOARD KEY -- the only credential in the system. Open $BASE, paste it
-once, and this browser remembers it:
+THE DASHBOARD KEY. Open $BASE, paste it once, and this browser remembers it:
   $(grep '^WWA_DASHBOARD_KEY=' "$ENV_FILE" | cut -d= -f2-)
 
-The MT5 terminals need NO key. Each EA needs two settings and only two:
-  API_URL  = http://127.0.0.1:8080   (loopback -- NOT the domain)
-  SLAVE_ID / MASTER_ID = the node id you bound with \`fleetctl node bind\`
-The EA endpoints take no credential because they never leave this box; Caddy
-returns 403 on them from the outside, so pointing an EA at the domain fails
-loudly rather than trading unauthenticated over the internet.
+THE MASTER KEY -- for the master EA only, on the trader's own machine:
+  $(grep '^WWA_MASTER_KEY=' "$ENV_FILE" | cut -d= -f2-)
+Not the same value as the dashboard key, and not interchangeable: this one
+opens trades, that one can halt the fleet and reset the database.
+
+THE TWO EAs ARE CONFIGURED DIFFERENTLY, because they are in different places.
+
+  SLAVES -- on this box, one per prop account:
+    API_URL   = http://127.0.0.1:8080   (loopback -- NOT the domain)
+    SLAVE_ID  = the node id you bound with \`fleetctl node bind\`
+    (no key: those endpoints never leave this box, and Caddy 403s them from
+     outside, so pointing a slave at the domain fails loudly)
+
+  MASTER -- on the trader's machine, wherever that is. It is the SIGNAL SOURCE,
+  not a member of the fleet: no seat, no ladder rung, no phase, and its lot
+  size is not copied. Do not bind it to an account -- \`node bind\` refuses.
+    API_URL     = $BASE                 (the domain -- it is off this box)
+    MASTER_ID   = a name, e.g. Master_01
+    MASTER_KEY  = the master key above
+  Add $BASE to Tools > Options > Expert Advisors > Allow WebRequest.
+
+EACH SLAVE SIZES ITSELF. Lots come from the prop account's own risk percent
+applied to the master's stop distance, so set it per account:
+  tradesync fleetctl account risk --account 1 --pct 1.0
+A master trade with no stop loss cannot be sized and is SKIPPED, unless the
+slave's NO_STOP_LOTS input says otherwise.
 
 REHEARSE A RESTORE before trading this:
   sqlite3 /tmp/restore-test.db ".restore '/var/backups/tradesync/<file>.db'"

@@ -72,13 +72,30 @@ def register_node(conn: sqlite3.Connection, node_id: str, role: str,
 
 
 def bind_node(conn: sqlite3.Connection, node_id: str, account_id: int) -> dict:
-    """Point a node at an account, and backfill its history.
+    """Point a SLAVE node at an account, and backfill its history.
 
     Backfilling matters: a node that has been trading unbound already has
     executions and snapshots with a null `account_id`, and leaving them null
     would make the account's own record start on the day someone got round to
     the paperwork.
+
+    **A master cannot be bound, and the refusal is the point.** The master is
+    where the trader places trades — a demo, most likely, and off this VPS. It
+    holds no seat, takes no ladder rung, has no phase to pass and no drawdown
+    limit to breach; its lot sizes are not copied and its balance is not part of
+    the bankroll. Binding it to a prop account would put a signal source into
+    the fleet, and everything downstream believes what `node.account_id` says:
+    `/master/sync` would write a demo balance over the evaluation's cached
+    state, `fleet_view` would compute headroom against it, and the account would
+    appear to be trading on a terminal that never receives an instruction.
     """
+    role = conn.execute("SELECT role FROM node WHERE node_id=?", (node_id,)).fetchone()
+    if role and role["role"] == "master":
+        raise ValueError(
+            f"{node_id} is the master -- the signal source, not a prop account. "
+            "It is where trades are placed, not where they are copied, so it "
+            "holds no seat and no phase. Bind the slaves instead.")
+
     conn.execute("UPDATE node SET account_id=? WHERE node_id=?", (account_id, node_id))
     executions = conn.execute(
         "UPDATE execution SET account_id=? WHERE slave_id=? AND account_id IS NULL",
@@ -248,7 +265,10 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
                o.seat_index, o.phase AS seat_phase, o.start_seq
           FROM prop_account a
           JOIN firm f USING (firm_id)
-          LEFT JOIN node n ON n.account_id = a.account_id
+          -- `role<>'master'` belt-and-braces: binding one is refused and v10
+          -- unbinds any that survived, but an account whose terminal is the
+          -- signal source is a wrong answer worth making unreachable.
+          LEFT JOIN node n ON n.account_id = a.account_id AND n.role <> 'master'
           -- The seat it holds RIGHT NOW. `to_seq IS NULL` is what "still
           -- sitting there" means; an account that has left keeps its history
           -- rows, so without that clause a promoted account reports two seats.
@@ -302,13 +322,24 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
             "routing_lock_reason": row["routing_lock_reason"],
         })
 
+    # A master is never bound, so it would sit in `unbound_nodes` forever
+    # reading as an unfinished job -- and the obvious way to "finish" it is the
+    # one thing `bind_node` refuses. It gets its own key, because "is the signal
+    # source alive" is a question the fleet page should answer plainly: nothing
+    # is copied while the master is offline, however healthy the slaves look.
+    masters = [dict(r) | {"status": node_status(r["last_ping"])}
+               for r in conn.execute(
+                   "SELECT node_id, role, broker, first_seen, last_ping FROM node "
+                   "WHERE role='master' ORDER BY node_id")]
+
     unbound = [dict(r) | {"status": node_status(r["last_ping"])}
                for r in conn.execute(
                    "SELECT node_id, role, broker, first_seen, last_ping FROM node "
-                   "WHERE account_id IS NULL ORDER BY node_id")]
+                   "WHERE account_id IS NULL AND role<>'master' ORDER BY node_id")]
 
     return {
         "accounts": accounts,
+        "masters": masters,
         "unbound_nodes": unbound,
         "bankroll": bankroll(conn),
     }

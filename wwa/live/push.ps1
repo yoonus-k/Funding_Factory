@@ -48,6 +48,13 @@
     because rotating it on a redeploy logs the operator out of their own control
     centre with no warning. Pass it only when you mean to change the key.
 
+.PARAMETER MasterKey
+    Set WWA_MASTER_KEY on the server, replacing whatever is there. Same rule:
+    deploy.sh mints one on the first install, and rotating it silently stops
+    every trade being copied -- the master EA goes on posting into a 401 and
+    the fleet just looks quiet. Pass it only when you mean to change the key,
+    and re-paste it into the master EA when you do.
+
 .PARAMETER AllowPorts
     Ports to keep open when ufw is enabled, beyond SSH and the API's own.
     Comma-separated, ufw syntax: "3389/tcp,5900/tcp".
@@ -69,6 +76,7 @@ param(
     [string]$User = "root",
     [int]$Port = 22,
     [string]$DashboardKey = "",
+    [string]$MasterKey = "",
     [string]$AllowPorts = "",
     [switch]$SkipDnsCheck
 )
@@ -142,6 +150,7 @@ try {
     Write-Host "[3/4] Running deploy.sh on the server..."
     $env_prefix = ""
     if ($DashboardKey){ $env_prefix += " WWA_DASHBOARD_KEY=$DashboardKey" }
+    if ($MasterKey)   { $env_prefix += " WWA_MASTER_KEY=$MasterKey" }
     if ($Domain)      { $env_prefix += " DOMAIN=$Domain" }
     if ($AllowPorts)  { $env_prefix += " WWA_ALLOW_PORTS=$AllowPorts" }
     if ($SkipDnsCheck){ $env_prefix += " SKIP_DNS_CHECK=1" }

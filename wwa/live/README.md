@@ -247,10 +247,25 @@ answering**, printing the rollback command rather than "Deployment Complete".
 `LimitNOFILE=65535` is still set, which prevents the "Too many open files" failure seen
 under heavy polling load.
 
-### Step 3: The dashboard key
+### Step 3: The two keys
 
-**There is one credential in this system and it belongs to your browser.**
-`deploy.sh` mints it on the first install, writes it to
+**Two credentials, one per thing reachable from off the box.** `deploy.sh` mints
+both on the first install and never regenerates them on a redeploy.
+
+| key | guards | who holds it |
+|---|---|---|
+| `WWA_DASHBOARD_KEY` | the control centre, `/control/*`, `/admin/*` | your browser |
+| `WWA_MASTER_KEY` | `/trades/open`, `/trades/modify`, `/trades/close`, `/orders/*`, `/master/sync` | the master EA, on the trader's own machine |
+
+They are **not** interchangeable, and that is the point: the dashboard key halts
+the fleet, promotes accounts and resets the database, while the master key opens
+and closes trades. Only one of those belongs in an MT5 input on a laptop.
+
+The slave terminals hold neither — see below.
+
+#### The dashboard key
+
+`deploy.sh` writes it to
 `/opt/tradesync/tradesync.env` as `WWA_DASHBOARD_KEY`, and prints it at the end of the
 run. It never regenerates it on a redeploy — that would log you out of your own control
 centre with no warning.
@@ -267,48 +282,71 @@ To change it: `WWA_DASHBOARD_KEY=<new> bash wwa/live/deploy.sh`, or edit
 centre is **open** — `/health` then reports the service as `degraded`, which is
 the only warning you get.
 
-#### The terminals carry no key at all
+#### The master key
+
+```bash
+grep WWA_MASTER_KEY /opt/tradesync/tradesync.env
+```
+
+Paste it into the master EA's `MASTER_KEY` input. Rotating it stops every trade
+being copied and says nothing about it — the master goes on posting into a 401
+and the fleet just looks quiet — so change it only deliberately, and re-paste it
+when you do.
+
+#### The SLAVE terminals carry no key at all
 
 There used to be a per-node key table with four roles, minted with a `keys.py`
 CLI, one secret per MT5 terminal. It is gone, and `wwa/live/auth.py` records why:
-**the terminals and the API run on the same box**, so those keys authenticated a
+**the slaves and the API run on the same box**, so those keys authenticated a
 loopback call to itself. Their real cost was operational — six secrets to mint,
 distribute, paste into five terminals and re-issue on every rebuild.
 
-Each EA now needs exactly two settings:
+**The two EAs are configured differently, because they are in different places.**
 
-| input | value |
-|---|---|
-| `API_URL` | `http://127.0.0.1:8080` — the loopback address, **not** the domain |
-| `MASTER_ID` / `SLAVE_ID` | the node id you bound with `fleetctl node bind` |
+| | slave | master |
+|---|---|---|
+| runs on | this VPS, one per prop account | the trader's own machine |
+| `API_URL` | `http://127.0.0.1:8080` — loopback, **not** the domain | `https://sync.example.com` — the domain |
+| id input | `SLAVE_ID` = the node id you bound | `MASTER_ID` = any name |
+| key | none | `MASTER_KEY` |
+| in the fleet? | yes — holds a seat, a rung, a phase | **no.** Signal source only |
 
-The EA sends that id as `X-Node-Id`. **That is identity, not authentication** —
+Both send their id as `X-Node-Id`. **That is identity, not authentication** —
 `/trades/active` has to know which slave is asking or it cannot route, and a
 request that does not say gets served nothing.
 
-Because those endpoints take no credential, **Caddy refuses them from off the
-box**: `/trades/*`, `/orders/*`, `/master/sync`, `/slaves/*`,
+**Caddy refuses the slave endpoints from off the box**, which is what makes "no
+key" safe: `/trades/active`, `/orders/pending`, `/slaves/*`,
 `/executions/closed` and `/telegram/*` answer 403 through the public domain and
-work normally on loopback. Point an EA at the domain by mistake and it fails
+work normally on loopback. Point a slave at the domain by mistake and it fails
 loudly instead of trading unauthenticated over the internet.
 
-> If the terminals ever move off this VPS, that is the moment per-node keys have
-> to come back — the loopback argument is the entire basis for their absence.
+The master's paths are *not* refused — they cannot be, since the master is
+off-box — so `/trades/*` is deliberately not one rule. Each path is listed by
+which side owns it, and a new endpoint has to be classified rather than
+inheriting a prefix's answer.
+
+> If the SLAVES ever move off this VPS, that is the moment per-node keys have to
+> come back — the loopback argument is the entire basis for their absence.
 
 ### Step 5: Verify
 
 ```bash
 curl https://sync.example.com/health
-# {"status":"ok","database":"ok","dashboard_auth":"enforced"}
+# {"status":"ok","database":"ok","dashboard_auth":"enforced","master_auth":"enforced"}
 
 curl -H "X-API-Key: $KEY" https://sync.example.com/admin/status
 
-# and the boundary that replaces the per-node keys -- 403 from outside,
-# 200 from the box itself:
+# The boundary, in three questions.
+# 1. a SLAVE endpoint through the domain -> 403 (loopback only)
 curl -o /dev/null -w '%{http_code}
 ' https://sync.example.com/trades/active
+# 2. the same on the box itself -> 200
 curl -o /dev/null -w '%{http_code}
-' -H 'X-Node-Id: Slv_1' http://127.0.0.1:8080/trades/active
+' -H 'X-Node-Id: Slv_1'      http://127.0.0.1:8080/trades/active
+# 3. a MASTER endpoint through the domain -> 401 without the key, not 403
+curl -o /dev/null -w '%{http_code}
+' -X POST -d '{}'      -H 'Content-Type: application/json' https://sync.example.com/master/sync
 ```
 
 Then open `https://sync.example.com/` in a browser. The page prompts once for the
@@ -544,6 +582,17 @@ draws, pointed at real accounts.
 
 ## Master EA Setup
 
+**The master is the SIGNAL SOURCE, not a member of the fleet.** It is where the
+trader places trades — most likely a demo, and on their own machine rather than
+this VPS. It holds no seat, takes no ladder rung, has no phase to pass and no
+drawdown limit; its balance is not in the bankroll and it is excluded from the
+fleet totals on the page. `fleetctl node bind` **refuses** it.
+
+**Its lot size is not copied.** Each slave sizes from its own account's
+`risk_pct` applied to the master's entry and stop, so what you trade here can be
+0.01 lots or 10 and the fleet trades identically. What travels is the intent:
+symbol, direction, entry, SL, TP, and every later modification and close.
+
 ### Step 1: Allow WebRequest
 1. In MT5, go to **Tools → Options → Expert Advisors**.
 2. Check **"Allow WebRequest for listed URL"**.
@@ -552,12 +601,17 @@ draws, pointed at real accounts.
 ### Step 2: Attach to Chart
 1. Drag `Trade_Copier\Trade_M` onto **any chart**.
 2. Set the inputs:
-   - `MASTER_ID`: Unique name for the dashboard (e.g., `Master_FTMO`).
-   - `API_URL`: `http://127.0.0.1:8080` — the loopback address, **not** the public
-     domain. Caddy answers 403 on this EA's endpoints from outside.
-   - There is no key input. `MASTER_ID` rides out as `X-Node-Id`, so make it the same
-     node id you bound with `fleetctl node bind` or the logs will not line up.
+   - `API_URL`: `https://sync.example.com` — **the public domain.** This terminal
+     is off the VPS, so unlike the slaves it does not use loopback.
+   - `MASTER_ID`: Unique name for the dashboard (e.g., `Master_FTMO`). Rides out
+     as `X-Node-Id` and names the signal in the audit trail.
+   - `MASTER_KEY`: `WWA_MASTER_KEY` from the server's `tradesync.env`. Required —
+     these posts cross the internet. Leave it empty against a public `API_URL`
+     and the EA warns at startup, then every post 401s.
 3. Check **"Allow Algo Trading"** and click OK.
+
+> Running the master on the VPS instead? Set `API_URL` to `http://127.0.0.1:8080`.
+> The key is still checked — the guard is in the app, not only at Caddy.
 
 ---
 
@@ -569,11 +623,10 @@ Just like the Master, drag `Trade_S` onto any chart and allow WebRequests to the
 ### Slave EA Inputs
 | Input | Default | Description |
 |-------|---------|-------------|
-| `API_URL` | `http://127.0.0.1:8080` | **Loopback, not the domain.** The terminals share the box with the API; Caddy answers 403 on these paths from outside. |
+| `API_URL` | `http://127.0.0.1:8080` | **Loopback, not the domain.** The slaves share the box with the API; Caddy answers 403 on these paths from outside. |
 | `SLAVE_ID` | `Slave_01` | **CRITICAL:** this node's id, sent as `X-Node-Id`. It is what `/trades/active` routes on — a wrong one is served nothing, not everything. |
 | `POLL_INTERVAL_MS` | `500` | How often to check for signals |
-| `MASTER_ACCOUNT_SIZE`| `200000`| Used to calculate base lot scaling |
-| `SLAVE_ACCOUNT_SIZE` | `100000`| Used to calculate base lot scaling and sent as dashboard initial balance baseline |
+| `NO_STOP_LOTS` | `0.0` | What to do with a master trade that has **no stop loss**. Risk sizing needs a distance, so there is nothing to compute: `0` skips the trade, which is the safe answer on an account with a drawdown limit. Set a fixed volume only if the trader opens first and attaches the stop afterwards. |
 | `LOT_VARIANCE_PCT` | `3.0` | Random lot size variance (+/- %) |
 | `MIN_DELAY_MS` | `1000` | Minimum execution delay |
 | `MAX_DELAY_MS` | `4000` | Maximum execution delay |
@@ -609,7 +662,8 @@ If a Slave terminal crashes or the EA is removed, the moment you attach it again
 *(Heuristic matching is now strictly isolated strictly to micro-second delay queues to catch MT5 server timeout ghosts).*
 
 ### 2. Time & Parameter Variance
-- **Lot Scaling:** `(Slave Size / Master Size) * Master Lots * Random(1 ± LotVariance)`
+- **Lot Sizing:** `Balance × risk% ÷ (master stop distance × value per lot) × Random(1 ± LotVariance)`.
+  The master's lots are not an input — see "Risk is a property of the account".
 - **Delays:** Randomly queues entry between Min and Max ms inputs.
 - **Stop Levels:** SL and TP are randomly offset by up to `VARIANCE_PIPS`.
 
@@ -617,38 +671,45 @@ If a Slave terminal crashes or the EA is removed, the moment you attach it again
 
 ## API Reference
 
-**The `auth` column is the whole story: `key` or `open`.**
+**The `auth` column has three values, one per surface.**
 
-`key` means the `X-API-Key` header carrying `WWA_DASHBOARD_KEY` — the control centre and
-the `/admin` switches, the only surface reachable from off the box.
+`key` — the `X-API-Key` header carrying **`WWA_DASHBOARD_KEY`**: the control centre and
+the `/admin` switches.
 
-`open` means the EA wire protocol, which takes no credential because the terminals call
-it over loopback (see `auth.py`), and which **Caddy refuses from outside**. Those
-endpoints read `X-Node-Id` for identity, not for authentication.
+`master` — the same header carrying **`WWA_MASTER_KEY`**: what the master EA posts trades
+with. It is off the VPS, so these paths are published and guarded. (The dashboard key is
+accepted here too, so `checks/` and `curl` can exercise the wire.)
+
+`open` — the slave wire protocol, which takes no credential because the slaves call it
+over loopback (see `auth.py`), and which **Caddy refuses from outside**. These endpoints
+read `X-Node-Id` for identity, not for authentication.
 
 ### Telemetry Endpoints
 | endpoint | auth | purpose |
 |---|---|---|
-| `POST /master/sync` | open | Master account equity + physical master trades |
+| `POST /master/sync` | master | Master account equity + physical master trades |
 | `POST /slaves/sync` | open | Slave account equity + all terminal trades |
 | `GET /dashboard/data` | key | Hydrates the frontend UI (now also returns `risk`) |
 | `GET /slaves/recovery/{slave_id}` | open | Ticket mapping, to survive an MT5 crash |
 
 ### Signal Endpoints
+
+Note the split: the master **posts** and the slaves **read**, so `/trades/*` is two
+different surfaces and Caddy treats them differently.
+
 | endpoint | auth | purpose |
 |---|---|---|
-| `POST /trades/open` | open | Push new market execution |
-| `POST /trades/modify` | open | Update sl/tp |
-| `POST /trades/close` | open | Terminate active trades |
+| `POST /trades/open` | master | Push new market execution |
+| `POST /trades/modify` | master | Update sl/tp — replicated by every slave holding the position |
+| `POST /trades/close` | master | Terminate active trades |
 | `GET /trades/active` | open | Fetched by slaves to build processing queues |
-| `/orders/place` · `/modify` · `/delete` · `/triggered` | open | Pending orders |
+| `/orders/place` · `/modify` · `/delete` · `/triggered` | master | Pending orders |
 | `GET /orders/pending` | open | Pending orders for the slave queue |
 
 ### Telegram Endpoints
 `/telegram/signal` · `/pending` · `/trade_result` · `/close` · `/breakeven` ·
-`/force_entry` require **master**. `/telegram/status` accepts master or dashboard.
-**`/telegram/reset_risk` requires admin** — it is the one call that can un-stop a stopped
-system, and it used to be open to the internet.
+`/force_entry` · `/status` · `/reset_risk` are **open** and refused at Caddy — Telegram
+is an on-box signal source, so like the slaves it never crosses the network.
 
 ### The trade record (Phase 1)
 | endpoint | auth | purpose |
@@ -744,9 +805,11 @@ slave computes `balance × risk% ÷ (stop distance × value per lot)`.
 
 Three consequences:
 
-- **`MASTER_ACCOUNT_SIZE` / `SLAVE_ACCOUNT_SIZE` on the slave EA are now a fallback only.**
-  A trade with no stop loss cannot be sized from risk — there is no distance to divide by —
-  so those two still scale it. Every other trade ignores them.
+- **It is the ONLY sizing rule.** `MASTER_ACCOUNT_SIZE` / `SLAVE_ACCOUNT_SIZE` used to
+  scale a stopless trade by the ratio between them; both inputs are gone, because the
+  master is a demo whose lot size says nothing about what a $100K evaluation should risk,
+  and that fallback quietly turned an arbitrary demo volume into a real position. A trade
+  with no stop is now **skipped** unless `NO_STOP_LOTS` names a fixed volume.
 - **The risk is measured on the MASTER's entry and stop**, not on this account's jittered
   ones. Our fill is a few points away and the stop is nudged ±2 pips; sizing off those
   would make the position size depend on slippage.

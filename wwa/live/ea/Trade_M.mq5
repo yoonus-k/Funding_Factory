@@ -8,9 +8,27 @@
 #property strict
 
 //--- Input Parameters
-input string   API_URL        = "http://127.0.0.1:8899";  // API Base URL
+//
+//  THIS TERMINAL IS THE SIGNAL SOURCE, AND IT LIVES OUTSIDE THE VPS.
+//
+//  It is where the trader actually places trades -- most likely a demo. It
+//  holds no seat, takes no ladder rung, has no phase to pass and no drawdown
+//  limit; it is not part of the fleet and its balance is not part of the
+//  bankroll. **Its lot size is not copied.** Each slave sizes from its own
+//  prop account's risk percent applied to the master's entry and stop, so what
+//  is placed here can be 0.01 lots or 10 and the fleet trades the same.
+//
+//  Because it is off the VPS, API_URL is the public domain and the request is
+//  authenticated -- unlike the slaves, which reach the API over loopback. Put
+//  the same URL in Tools > Options > Expert Advisors > Allow WebRequest.
+//
+//  MASTER_KEY is WWA_MASTER_KEY from the server's tradesync.env. It is NOT the
+//  control-centre key: this one opens and closes trades, that one can halt the
+//  fleet and reset the database, and only one of them belongs in an EA input
+//  on a laptop.
+input string   API_URL        = "https://sync.trading2030.online";  // API Base URL (public)
 input string   MASTER_ID      = "Master_01";                  // Dashboard ID
-input double   MASTER_ACCOUNT_SIZE = 200000.0;                // Initial/Target Balance
+input string   MASTER_KEY     = "";                           // WWA_MASTER_KEY (required off-VPS)
 input int      RETRY_ATTEMPTS = 3;                            // Max retry attempts on failure
 input int      RETRY_DELAY_MS = 1000;                         // Delay between retries (ms)
 
@@ -31,6 +49,16 @@ int OnInit()
 {
    EventSetMillisecondTimer(500); // Poll every 500ms
    Print("[M] Ready. Endpoint: ", API_URL);
+
+   // The one misconfiguration that fails silently rather than loudly: an empty
+   // key against a loopback URL is correct and common (master on the VPS), and
+   // an empty key against the public domain gets a 401 on the FIRST TRADE and
+   // not before -- by which time the trade is placed here and copied nowhere.
+   if(StringLen(MASTER_KEY) == 0 && StringFind(API_URL, "127.0.0.1") < 0
+      && StringFind(API_URL, "localhost") < 0)
+      Print("[M] *** MASTER_KEY is empty and API_URL is not loopback. Every post ",
+            "will be refused with 401. Set it to WWA_MASTER_KEY from the server's ",
+            "tradesync.env.");
    
    // Sync existing open positions and pending orders on startup
    SyncExistingPositions();
@@ -514,17 +542,22 @@ void BroadcastOrderModify(int ticket, double price, double sl, double tp)
 // =====================================================================
 
 //+------------------------------------------------------------------+
-//| Request headers. No credential -- this EA and the API share a box    |
-//| and talk over 127.0.0.1, so a key here would authenticate a call to  |
-//| itself. Caddy refuses these paths from off the machine.              |
+//| Request headers.                                                     |
 //|                                                                      |
-//| X-Node-Id is IDENTITY, not authentication: it is what the signal is  |
-//| attributed to in the audit trail.                                    |
+//| X-API-Key IS authentication, and the master needs it where the        |
+//| slaves do not: this terminal is off the VPS, so these posts cross     |
+//| the public internet and an unauthenticated /trades/open would let     |
+//| anyone open positions on five funded accounts.                        |
+//|                                                                      |
+//| X-Node-Id is IDENTITY: what the signal is attributed to in the        |
+//| audit trail.                                                          |
 //+------------------------------------------------------------------+
 string AuthHeader()
 {
    string headers = "Content-Type: application/json\r\n";
    headers += "X-Node-Id: " + MASTER_ID + "\r\n";
+   if(StringLen(MASTER_KEY) > 0)
+      headers += "X-API-Key: " + MASTER_KEY + "\r\n";
    return headers;
 }
 
@@ -550,11 +583,14 @@ bool SendHTTPPost(string url, string json_body)
 
       if(res == 401 || res == 403)
       {
-         // These paths take no credential, so a refusal means the request never
-         // reached the loopback service -- it went out through the public domain
-         // and Caddy refused it. Retrying will not fix that.
-         Print("[M] REFUSED (HTTP ", res, "). API_URL must be the loopback address ",
-               "http://127.0.0.1:8080, not the public domain. Currently: ", API_URL);
+         // 401: the key is wrong or missing. 403: Caddy refused the path, which
+         // means this URL is one of the loopback-only slave endpoints. Neither
+         // is fixed by retrying, and retrying a rejected post three times only
+         // delays the next trade.
+         Print("[M] REFUSED (HTTP ", res, ") ", url, ". ",
+               (res == 401
+                  ? "MASTER_KEY must be WWA_MASTER_KEY from the server's tradesync.env."
+                  : "That path is loopback-only. The master posts to /trades/*, /orders/* and /master/sync."));
          return false;
       }
 
@@ -609,7 +645,10 @@ void SyncMasterStateToBackend()
    json += "\"master_id\":\"" + MASTER_ID + "\",";
    json += "\"account\":{";
    json += "\"broker\":\"" + broker + "\",";
-   json += "\"initial_balance\":" + DoubleToString(MASTER_ACCOUNT_SIZE, 2) + ",";
+   // 0 = "I do not know", and the server keeps whatever it already had. The
+   // master's starting balance is a demo's starting balance: it is telemetry,
+   // not a figure anything is measured against.
+   json += "\"initial_balance\":0,";
    json += "\"balance\":" + DoubleToString(balance, 2) + ",";
    json += "\"equity\":" + DoubleToString(equity, 2) + ",";
    json += "\"margin_level\":" + DoubleToString(margin, 2);

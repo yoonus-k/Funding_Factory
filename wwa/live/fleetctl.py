@@ -183,6 +183,16 @@ def cmd_account_list(args) -> int:
               f"{(a['node'] or '-'):<12}{a['node_status']}"
               + (f"  days {days}" if days else "")
               + (f"  LOCKED: {a['routing_lock_reason']}" if a.get("routing_locked") else ""))
+    # Printed even when empty, because "no master" is the loudest thing this
+    # table can say: no master, no signals, and every slave below sits idle
+    # looking perfectly healthy.
+    print("\nSIGNAL SOURCE (the master -- places the trades; holds no seat):")
+    if view.get("masters"):
+        for n in view["masters"]:
+            print(f"  {n['node_id']:<12}{(n['broker'] or '-')[:20]:<21}{n['status']}")
+    else:
+        print("  none registered -- nothing will be copied until a master syncs")
+
     if view["unbound_nodes"]:
         print("\nUNBOUND NODES (trading, but not attached to any account):")
         for n in view["unbound_nodes"]:

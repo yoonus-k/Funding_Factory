@@ -30,7 +30,8 @@ from . import notify
 from . import safety
 from . import schema
 from . import seating_bridge
-from .auth import ACTOR, DASHBOARD, NODE, key_configured
+from .auth import (ACTOR, DASHBOARD, MASTER, NODE, key_configured,
+                   master_key_configured)
 from .db import (current_risk_pct, enable_wal, get_db, init_risk, now, read_risk,
                 record_result, set_halt)
 
@@ -210,7 +211,7 @@ class ClosedDealBatch(BaseModel):
 # ======================== TRADE ENDPOINTS ========================
 
 @app.post("/trades/open")
-def open_trade(trade: TradeOpen, node: str = NODE):
+def open_trade(trade: TradeOpen, node: str = MASTER):
     with get_db() as conn:
         cursor = conn.cursor()
         stamp = now()
@@ -238,7 +239,7 @@ def open_trade(trade: TradeOpen, node: str = NODE):
     return {"message": "Trade opened/updated successfully", "routing": routed}
 
 @app.post("/trades/modify")
-def modify_trade(trade: TradeModify, node: str = NODE):
+def modify_trade(trade: TradeModify, node: str = MASTER):
     with get_db() as conn:
         cursor = conn.cursor()
         stamp = now()
@@ -332,7 +333,7 @@ def _close_trade(master_ticket: int, issued_by: str) -> dict:
 
 
 @app.post("/trades/close")
-def close_trade(trade: TradeClose, node: str = NODE):
+def close_trade(trade: TradeClose, node: str = MASTER):
     return _close_trade(trade.master_ticket, node)
 
 def _routed_or_503(conn, node_id: str) -> dict:
@@ -391,7 +392,7 @@ def get_active_trades(node: str = NODE):
 # ======================== PENDING ORDER ENDPOINTS ========================
 
 @app.post("/orders/place")
-def place_order(order: OrderPlace, node: str = NODE):
+def place_order(order: OrderPlace, node: str = MASTER):
     with get_db() as conn:
         cursor = conn.cursor()
         stamp = now()
@@ -417,7 +418,7 @@ def place_order(order: OrderPlace, node: str = NODE):
     return {"message": "Order placed/updated successfully", "routing": routed}
 
 @app.post("/orders/modify")
-def modify_order(order: OrderModify, node: str = NODE):
+def modify_order(order: OrderModify, node: str = MASTER):
     with get_db() as conn:
         cursor = conn.cursor()
         executions.log_signal_event(
@@ -430,7 +431,7 @@ def modify_order(order: OrderModify, node: str = NODE):
     return {"message": "Order modified successfully"}
 
 @app.post("/orders/delete")
-def delete_order(order: OrderDelete, node: str = NODE):
+def delete_order(order: OrderDelete, node: str = MASTER):
     with get_db() as conn:
         cursor = conn.cursor()
         executions.log_signal_event(conn, order.master_ticket, "cancel", node)
@@ -442,7 +443,7 @@ def delete_order(order: OrderDelete, node: str = NODE):
     return {"message": "Order deleted successfully"}
 
 @app.post("/orders/triggered")
-def trigger_order(order: OrderDelete, node: str = NODE):
+def trigger_order(order: OrderDelete, node: str = MASTER):
     with get_db() as conn:
         cursor = conn.cursor()
         executions.log_signal_event(conn, order.master_ticket, "trigger", node)
@@ -468,7 +469,7 @@ def get_pending_orders(node: str = NODE):
 # ======================== DASHBOARD & TELEMETRY ENDPOINTS ========================
 
 @app.post("/master/sync")
-def sync_master(sync: MasterSync):
+def sync_master(sync: MasterSync, node: str = MASTER):
     with get_db() as conn:
         cursor = conn.cursor()
         stamp = now()
@@ -511,14 +512,21 @@ def sync_master(sync: MasterSync):
                     VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
                 """, (t.ticket, t.symbol, t.type, t.volume, t.price, t.sl, t.tp, stamp))
 
-        # Identity. A node registers itself on its first sync rather than being
-        # refused for want of paperwork; `account_id` stays null until someone
-        # binds it, and `fleetctl.py node bind` backfills what came before.
-        account_id = fleet.register_node(conn, sync.master_id, "master",
-                                         sync.account.broker, stamp)
-        if account_id:
-            fleet.touch_account(conn, account_id, sync.account.balance,
-                                sync.account.equity, stamp)
+        # Identity, and nothing more. **The master is not a prop account.** It
+        # is where the trader places trades — most likely a demo, off this VPS
+        # — so it holds no seat, sits on no ladder rung, has no phase and no
+        # drawdown limit, and its balance is not part of the bankroll. It
+        # registers here only so the fleet page can say whether the signal
+        # source is alive.
+        #
+        # This used to resolve `account_id` and call `touch_account` with it,
+        # which meant a master bound by mistake wrote a demo balance over a real
+        # evaluation's cached state — and the headroom on the fleet page was
+        # then computed against it. `fleet.bind_node` now refuses a master
+        # outright; this passes None regardless, so the two agree even if a
+        # binding survives from an older database.
+        fleet.register_node(conn, sync.master_id, "master",
+                            sync.account.broker, stamp)
 
         # Append-only series alongside the "latest" row above. `master_accounts`
         # answers "where is it now"; this answers "where has it been", which is
@@ -526,7 +534,7 @@ def sync_master(sync: MasterSync):
         executions.snapshot(conn, sync.master_id, "master", sync.account,
                             open_positions=len(sync.trades),
                             floating_pnl=sum(t.profit for t in sync.trades),
-                            stamp=stamp, account_id=account_id)
+                            stamp=stamp, account_id=None)
 
         conn.commit()
     return {"message": "Master synced successfully"}
@@ -550,6 +558,20 @@ def sync_slave(sync: SlaveSync):
             initial_balance = configured_initial_balance
         else:
             initial_balance = row["initial_balance"] if row and row["initial_balance"] is not None else 0.0
+
+        # The EA no longer carries an account-size input -- it had one only to
+        # scale the master's lots, and that sizing rule is gone -- so the base
+        # this terminal's profit is measured against comes from the prop account
+        # it is bound to. That is the right source anyway: the firm sets it, it
+        # resets on every phase pass, and a number typed into a terminal input
+        # goes stale the first time the account is promoted.
+        if not initial_balance:
+            bound = conn.execute(
+                "SELECT a.starting_balance FROM node n "
+                "JOIN prop_account a USING (account_id) WHERE n.node_id=?",
+                (sync.slave_id,)).fetchone()
+            if bound and bound["starting_balance"]:
+                initial_balance = bound["starting_balance"]
 
         cursor.execute("""
             INSERT OR REPLACE INTO slave_accounts (slave_id, connected_at, last_ping, broker, initial_balance, balance, equity, margin_level)
@@ -942,12 +964,18 @@ def health():
     # the one credential that guards anything, so a missing key has to be
     # visible somewhere an uptime monitor already looks.
     dashboard_auth = "enforced" if key_configured() else "OPEN"
-    degraded = database != "ok" or not key_configured() or critical or halted
+    # The master posts from off the VPS, so its endpoints are published and its
+    # key guards the ability to open positions across the whole fleet. Unset is
+    # degraded for the same reason the dashboard's is.
+    master_auth = "enforced" if master_key_configured() else "OPEN"
+    degraded = (database != "ok" or not key_configured()
+                or not master_key_configured() or critical or halted)
     return JSONResponse(
         status_code=200 if database == "ok" else 503,
         content={"status": "degraded" if degraded else "ok",
                  "database": database,
                  "dashboard_auth": dashboard_auth,
+                 "master_auth": master_auth,
                  # Counts and a flag, never which account or why: this endpoint
                  # is public so an uptime monitor can reach it.
                  "critical_alerts": critical,
@@ -993,6 +1021,7 @@ def admin_status(node: str = ACTOR):
             "SELECT COUNT(*) FROM prop_account WHERE closed_at IS NULL").fetchone()[0]             - len(safety.reconciled_since_boot(conn))
     return {
         "dashboard_auth": "enforced" if key_configured() else "OPEN",
+        "master_auth": "enforced" if master_key_configured() else "OPEN",
         "schema_version": version,
         "open_executions": open_executions,
         "routing": routing,

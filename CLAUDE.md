@@ -252,27 +252,85 @@ calls `get_calendar`, `get_seating`, `get_duty`, `get_funnel`, `get_diagnostics`
 rest without asking what it is looking at. `checks/livecheck.py` asserts all eleven answer
 and that the frames come back with identical columns.
 
-**There is ONE credential: `WWA_DASHBOARD_KEY`, and it belongs to the browser.** The
-per-node key table (`api_key`, four roles, SHA-256 hashes, a lookup cache, a bootstrap key
-on disk, a `keys.py` CLI, an `API_KEY` input on every EA) is gone — live schema **v9**
-drops the table. The reason is topology: the five MT5 terminals run on the same VPS as the
-API and call `http://127.0.0.1:8080`, so **those keys authenticated a loopback call to
-itself** while costing six secrets to mint, paste into five terminals and re-issue on every
-rebuild — and one of them once landed in the fallback database while the service read
-another. The EA wire endpoints therefore take no credential, and `deploy.sh` **refuses them
-at Caddy** (`/trades/*`, `/orders/*`, `/master/sync`, `/slaves/*`, `/executions/closed`,
-`/telegram/*` → 403 through the domain, 200 on loopback), because "no key" is only safe
-while nothing off the box can reach them. If the terminals ever move off this VPS, that is
-the condition that brings node keys back.
+## The master is the signal source, not a member of the fleet
+
+**The master account is where the trader places trades — most likely a demo — and it is
+the one terminal that is NOT part of the architecture it feeds.** It holds no seat, takes
+no ladder rung, has no phase to pass and no drawdown limit to breach; its balance is not
+in the bankroll and its floating P&L is not in any headline figure. **Its lot size is not
+copied.** Each slave sizes from its own `prop_account.risk_pct` applied to *the master's*
+entry and stop distance, so the master can trade 0.01 lots or 10 and the fleet trades
+identically. What actually crosses the wire is intent: symbol, direction, entry, SL, TP,
+and every later modification and close.
+
+Four things enforce that, because "the master is not in the fleet" was previously true
+only by convention:
+
+- **`fleet.bind_node` refuses a master**, and live schema **v10** unbinds any that got
+  through before it did. `node.account_id` was bindable for any role, and a bound master
+  meant `/master/sync` wrote a demo balance over a real evaluation's cached state, with
+  `fleet_view` then computing headroom against it.
+- **`/master/sync` passes `account_id=None` unconditionally**, so the two agree even if a
+  binding survives in an older database.
+- **`fleet_view` returns `masters` separately from `unbound_nodes`.** A master sat in
+  "unbound" forever, reading as an unfinished job whose obvious completion is the one
+  thing now refused. `fleetctl fleet` prints the section even when empty, because *no
+  master* is the loudest thing that table can say: nothing is copied, and every slave
+  below looks perfectly healthy.
+- **The dashboard's Fleet Balance / Equity / Floating P&L exclude it** and say "slaves
+  only" on the label.
+
+**A trade with no stop loss cannot be sized and is skipped.** Risk sizing needs a
+distance; the master's own volume is not a substitute for one. The slave EA used to fall
+back to `SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE`, which quietly turned an arbitrary demo
+volume into a real position on a funded account — both inputs are gone. `NO_STOP_LOTS`
+(default `0` = skip) is the operator's explicit answer if the trader habitually opens
+first and attaches the stop after.
+
+## Two credentials, one per thing reachable from off the box
+
+**`WWA_DASHBOARD_KEY` guards the control centre; `WWA_MASTER_KEY` guards the master's
+posts.** The per-node key table (`api_key`, four roles, SHA-256 hashes, a lookup cache, a
+bootstrap key on disk, a `keys.py` CLI, an `API_KEY` input on every EA) is gone — live
+schema **v9** drops the table. The reason was topology: the five slave terminals run on
+the same VPS as the API and call `http://127.0.0.1:8080`, so **those keys authenticated a
+loopback call to itself** while costing six secrets to mint, paste into five terminals and
+re-issue on every rebuild.
+
+**The master then moved off the VPS, and that is why there are two keys rather than one.**
+The trader posts from wherever they are, so `/trades/open`, `/trades/modify`,
+`/trades/close`, `/orders/*` and `/master/sync` have to answer the public domain — the
+loopback argument does not cover them, and an unauthenticated `/trades/open` on the
+internet is a signal-injection endpoint for a five-account fleet. It is deliberately **not**
+the dashboard key: that one halts the fleet, promotes accounts and resets the database, and
+it has no business in an MT5 input on a laptop. The dashboard key is *accepted* on the
+master routes and only there, so `checks/`, the rehearsal and `curl` can exercise the wire
+without the master key spreading further than the terminal that needs it.
+
+**`deploy.sh` draws the boundary at Caddy, and the matcher is split by owner rather than by
+prefix** — `/trades/*` cannot be one rule, because the master POSTs `/trades/open` while
+the slaves GET `/trades/active`:
+
+| through the domain | |
+|---|---|
+| `/trades/active`, `/orders/pending`, `/slaves/*`, `/executions/closed`, `/telegram/*` | **403** — loopback only |
+| `/trades/open`, `/trades/modify`, `/trades/close`, `/orders/*`, `/master/sync` | published, **master key** |
+| the page, `/control/*`, `/admin/*`, `/live/*` | published, **dashboard key** |
+
+A new endpoint therefore has to be classified deliberately instead of inheriting a
+prefix's answer by accident.
 
 **An EA still says who it is, in `X-Node-Id`, and that is identity rather than
 authentication.** `/trades/active` routes per account, so the caller's id used to fall out
 of the key it presented — removing keys without replacing that would have silently turned
 the fleet back into `copy-all`, the arm `checks/doctrine.py` §5 measures as paying bleeder
 $0 in 19 of 25 runs. An unknown node id routes to *nothing*, which is the safe direction.
-`checks/controlcheck.py` asserts both halves: the control surface refuses a wrong key and a
-missing one, and an EA endpoint answers with no key at all. `/health` reports
-`dashboard_auth: "OPEN"` and `status: degraded` when the key is unset.
+`checks/controlcheck.py` asserts all three surfaces: the control surface refuses a wrong
+key and a missing one, the master routes refuse both and accept the master key, and a
+slave endpoint answers with no key at all. That last one matters as much as the others —
+a fleet "secured" into refusing its own slaves raises nothing and simply stops copying.
+`/health` reports `dashboard_auth` and `master_auth`, and `status: degraded` when either
+is unset.
 
 **Routing is unconditional, and there is no switch — that is a deliberate removal, not an
 omission.** `wwa/live/router.py` shipped behind a `dispatch_mode` meta key defaulting to
@@ -311,7 +369,9 @@ router computed `computed_risk_pct`, stored it on the decision, and the slave si
 account, clips by `max_risk_pct`, and the figure rides out on `/trades/active`; the terminal
 turns it into lots, because only it has the contract specs. Set it with
 `fleetctl.py account risk`, `POST /control/accounts/{id}/risk`, or the fleet table's **risk**
-button; every change is audited with its old value. Two follow-on rules in the EA, each of
+button; every change is audited with its old value. **It is now the only sizing rule there
+is** — the ratio fallback and both account-size inputs were removed with the master, so a
+stopless trade is skipped rather than sized off a demo's volume. Two follow-on rules in the EA, each of
 which was a bug the moment sizing stopped being a fixed ratio:
 
 - **A partial close is detected from the master's own reduction applied to what we opened**

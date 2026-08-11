@@ -40,9 +40,12 @@ sys.path.insert(0, str(ROOT))
 
 DB = Path(tempfile.mkdtemp()) / "tradesync.db"
 os.environ["WWA_TRADESYNC_DB"] = str(DB)
-# The one credential in the system. The server is a subprocess and inherits it.
+# The two credentials, one per thing reachable from off the box. The server is
+# a subprocess and inherits both.
 KEY = "controlcheck-dashboard-key-not-a-real-one"
+MASTER_KEY = "controlcheck-master-key-not-a-real-one"
 os.environ["WWA_DASHBOARD_KEY"] = KEY
+os.environ["WWA_MASTER_KEY"] = MASTER_KEY
 
 checks: list[bool] = []
 
@@ -155,10 +158,15 @@ try:
     SLAVE = "Slv_C1"
 
     print("== auth ==")
-    # The whole guard, in four lines. The control surface is the only thing
-    # reachable from off the box, so it is the only thing that takes a key --
-    # and the EA endpoints must keep working without one, or a fleet that has
-    # been "secured" quietly stops copying.
+    # THREE SURFACES, THREE ANSWERS, and the asymmetry is the topology:
+    #
+    #   control  the browser's, over the public domain -> dashboard key
+    #   master   the trader's own terminal, off the VPS -> master key
+    #   slave    on this box, over loopback             -> no key at all
+    #
+    # The last one matters as much as the first two. A fleet "secured" into
+    # refusing its own slaves raises nothing -- it quietly stops copying, which
+    # is the arm doctrine.py measures as paying a losing trader nothing.
     status, _ = call("/control/accounts", DASH)
     ok("the dashboard key reads the fleet", status == 200)
     status, _ = call("/control/accounts", ADMIN, {"firm_id": "wwa", "login": "1"})
@@ -168,7 +176,34 @@ try:
     status, _ = call("/control/accounts", DASH, key=None)
     ok("no key at all is refused", status == 401, f"got {status}")
     status, _ = call("/trades/active", SLAVE, key=None)
-    ok("an EA endpoint needs no key", status in (200, 503), f"got {status}")
+    ok("a slave endpoint needs no key", status in (200, 503), f"got {status}")
+
+    # The master posts from OFF the box, so its endpoints answer the public
+    # domain and have to be guarded. Unauthenticated, `/trades/open` would let
+    # anyone on the internet inject a signal the whole fleet copies.
+    probe = {"master_ticket": 999001, "symbol": "EURUSD", "order_type": 0,
+             "lot_size": 0.1, "open_price": 1.1, "sl": 1.09, "tp": 1.12}
+    status, _ = call("/trades/open", MASTER, probe, key=None)
+    ok("the master posting with NO key is refused", status == 401, f"got {status}")
+    status, _ = call("/trades/open", MASTER, probe, key="not-the-key")
+    ok("the master posting with a WRONG key is refused", status == 401, f"got {status}")
+    status, _ = call("/master/sync", MASTER,
+                     {"master_id": MASTER,
+                      "account": {"broker": "Demo", "balance": 1, "equity": 1,
+                                  "margin_level": 0},
+                      "trades": []}, key=None)
+    ok("master telemetry with no key is refused", status == 401, f"got {status}")
+    status, _ = call("/master/sync", MASTER,
+                     {"master_id": MASTER,
+                      "account": {"broker": "Demo", "balance": 50000, "equity": 50000,
+                                  "margin_level": 0},
+                      "trades": []}, key=MASTER_KEY)
+    ok("the master key is accepted", status == 200, f"got {status}")
+    status, health = call("/health", DASH, key=None)
+    ok("health reports both guards",
+       health.get("dashboard_auth") == "enforced"
+       and health.get("master_auth") == "enforced",
+       f"{health.get('dashboard_auth')}/{health.get('master_auth')}")
 
     print("\n== setup, the way an operator walks it ==")
     status, result = call("/control/firms/import", ADMIN,
@@ -205,6 +240,24 @@ try:
        any(n["node_id"] == "Slv_C1" for n in nodes["nodes"]))
     status, result = call("/control/nodes/Slv_C1/bind", ADMIN, {"account_id": account_ids[0]})
     ok("bind terminal to account", status == 200 and result["ok"])
+
+    # THE MASTER IS NOT A MEMBER OF THE FLEET. It is where the trader places
+    # trades -- a demo, off this VPS -- so it holds no seat, no ladder rung, no
+    # phase and no drawdown limit, and its lot size is not copied. Binding it
+    # would put a signal source into the fleet, after which `/master/sync`
+    # writes a demo balance over a real evaluation's cached state and the fleet
+    # page computes headroom against it.
+    status, result = call(f"/control/nodes/{MASTER}/bind", ADMIN,
+                          {"account_id": account_ids[1]})
+    ok("binding the MASTER to an account is refused",
+       status in (200, 400) and not result.get("ok"), f"got {status} {result}")
+    status, view = call("/control/accounts", DASH)
+    ok("the master is listed as the signal source, not as unbound work",
+       any(m["node_id"] == MASTER for m in view.get("masters", []))
+       and not any(n["node_id"] == MASTER for n in view.get("unbound_nodes", [])),
+       f"masters={[m['node_id'] for m in view.get('masters', [])]}")
+    ok("and it holds no seat on any account",
+       all(a.get("node") != MASTER for a in view["accounts"]))
 
     # Sync AGAIN, now that the terminal is attached to an account. Nothing is
     # routed to an account that has not reported since the process started, so

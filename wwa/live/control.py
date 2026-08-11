@@ -370,7 +370,15 @@ def node_bind(conn: sqlite3.Connection, node_id: str, account_id: int,
         return _fail(f"account {account_id} is already bound to {taken['node_id']!r}. "
                      "Two terminals on one account double every trade.",
                      needs_force=True, bound_to=taken["node_id"])
-    result = fleet.bind_node(conn, node_id, account_id)
+    # The master is refused in `fleet.bind_node` -- the rule belongs next to the
+    # write it protects, since the API and the rehearsal reach that function
+    # without coming through here. This turns the exception into the same
+    # `{ok: False, error: ...}` shape every other refusal on this surface has,
+    # so the CLI, the control API and the fleet table all report it identically.
+    try:
+        result = fleet.bind_node(conn, node_id, account_id)
+    except ValueError as error:
+        return _fail(str(error))
     safety.audit(conn, actor, "node_bind", "account", str(account_id),
                  after={"node": node_id})
     return _ok(node_id=node_id, account_id=account_id, **result)

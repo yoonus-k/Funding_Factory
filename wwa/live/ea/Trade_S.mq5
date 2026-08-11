@@ -8,17 +8,30 @@
 #property strict
 
 //--- Input Parameters - Connection
-input string   API_URL              = "https://sync.example.com";  // API Base URL
+//    This EA and the API share a VPS, so the address is the loopback one. It is
+//    not reachable from anywhere else and needs no credential -- see AuthHeader.
+input string   API_URL              = "http://127.0.0.1:8080";     // API Base URL
 input string   SLAVE_ID             = "Slave_01";                  // Dashboard ID
 input int      POLL_INTERVAL_MS     = 500;                         // Polling interval (ms)
 
-//--- Input Parameters - Account Scaling
-//    FALLBACK ONLY. Lots normally come from the risk percent the server sends
-//    with each trade -- set per prop account with `fleetctl.py account risk`,
-//    default 1%. These two are used when a trade arrives with no stop loss,
-//    which is the one case risk cannot be computed from.
-input double   MASTER_ACCOUNT_SIZE  = 200000;  // Master account size ($) - no-SL fallback
-input double   SLAVE_ACCOUNT_SIZE   = 100000;  // This slave account size ($) - no-SL fallback
+//--- Input Parameters - Sizing
+//    Lots come from the risk percent the server sends with each trade -- a
+//    property of the prop account, set with `fleetctl.py account risk`, default
+//    1% -- applied to THIS account's balance over the master's stop distance.
+//
+//    **The master's own lot size is not used and cannot be.** The master is a
+//    signal source, most likely a demo, and what it risks per trade says
+//    nothing about what a $100K evaluation should risk. The EA used to scale by
+//    SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE whenever risk sizing was
+//    unavailable, which quietly turned an arbitrary demo volume into a real
+//    position on a funded account.
+//
+//    A trade with no stop has no distance to size from, so there is nothing to
+//    compute. NO_STOP_LOTS is what to do about that: 0 skips the trade, which
+//    is the safe answer on an account with a drawdown limit. Set a small fixed
+//    volume only if the trader habitually opens first and attaches the stop
+//    afterwards -- and note the risk on it is unbounded until they do.
+input double   NO_STOP_LOTS         = 0.0;     // Lots when a trade has no SL (0 = skip it)
 
 //--- Input Parameters - Volume Variance
 input double   LOT_VARIANCE_PCT     = 3.0;     // Lot size variance (+/- %)
@@ -243,7 +256,10 @@ int OnInit()
    EventSetMillisecondTimer(POLL_INTERVAL_MS);
    
    Print("[S] Ready. Endpoint: ", API_URL);
-   Print("[S] Ratio: ", MASTER_ACCOUNT_SIZE, "/", SLAVE_ACCOUNT_SIZE,
+   Print("[S] Sizing: risk %/trade from the server",
+         (NO_STOP_LOTS > 0.0
+            ? " | no-SL: " + DoubleToString(NO_STOP_LOTS, 2) + " lots"
+            : " | no-SL: skip"),
          " | D: ", MIN_DELAY_MS, "-", MAX_DELAY_MS, "ms",
          " | LV: +/-", LOT_VARIANCE_PCT, "%",
          " | SV: +/-", SL_VARIANCE_PIPS, "p",
@@ -754,8 +770,17 @@ void ExecuteMarketTrade(PendingTrade &trade)
                                    trade.open_price, trade.sl);
    if(scaled_lots <= 0.0)
    {
-      Print("[S] ERR: cannot size ", trade.symbol, " (risk ", trade.risk_pct,
-            "%, entry ", trade.open_price, ", sl ", trade.sl, ")");
+      // Almost always "no stop loss on the master's trade". Risk sizing needs
+      // a distance, and the master's own volume is not a substitute -- see
+      // TargetLots. Named explicitly, because "cannot size" on its own sends
+      // the operator looking at the symbol's contract specs.
+      if(trade.sl <= 0.0)
+         Print("[S] SKIP ", trade.symbol, " #", trade.master_ticket,
+               ": no stop loss, so no risk to size from. Set NO_STOP_LOTS to "
+               "copy these at a fixed volume.");
+      else
+         Print("[S] ERR: cannot size ", trade.symbol, " (risk ", trade.risk_pct,
+               "%, entry ", trade.open_price, ", sl ", trade.sl, ")");
       AddFailedOrder(trade.master_ticket);
       return;
    }
@@ -1149,8 +1174,13 @@ void ExecutePendingOrder(PendingOrderQueue &order)
                                    order.price, order.sl);
    if(scaled_lots <= 0.0)
    {
-      Print("[S] ERR: cannot size pnd ", order.symbol, " (risk ", order.risk_pct,
-            "%, price ", order.price, ", sl ", order.sl, ")");
+      if(order.sl <= 0.0)
+         Print("[S] SKIP pnd ", order.symbol, " #", order.master_ticket,
+               ": no stop loss, so no risk to size from. Set NO_STOP_LOTS to "
+               "copy these at a fixed volume.");
+      else
+         Print("[S] ERR: cannot size pnd ", order.symbol, " (risk ", order.risk_pct,
+               "%, price ", order.price, ", sl ", order.sl, ")");
       AddFailedOrder(order.master_ticket);
       return;
    }
@@ -1429,26 +1459,21 @@ void DeleteSlaveOrder(int mapping_index)
 // =====================================================================
 
 //+------------------------------------------------------------------+
-//| Calculate scaled lot size with variance                              |
+//| The fixed volume for a trade that arrived with no stop loss         |
+//|                                                                     |
+//| Not a scaling function. There is nothing to scale FROM: the master's |
+//| lots are a demo's lots and its account size is not a ratio to        |
+//| anything. This is the operator's fixed answer to "copy a stopless    |
+//| trade at what size", jittered like every other volume so two slaves  |
+//| do not post identical tickets.                                       |
 //+------------------------------------------------------------------+
-double CalculateScaledLots(string symbol, double master_lots)
+double NoStopLots(string symbol)
 {
-   double scale_ratio = SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE;
-   double scaled_lots = master_lots * scale_ratio;
-   
+   if(NO_STOP_LOTS <= 0.0) return 0.0;
+
    double variance = LOT_VARIANCE_PCT / 100.0;
-   double random_factor = 1.0 + ((MathRand() % 2001 - 1000) / 1000.0) * variance;
-   scaled_lots = NormalizeDouble(scaled_lots * random_factor, 2);
-   
-   double min_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
-   double max_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
-   double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
-   
-   if(scaled_lots < min_lot) scaled_lots = min_lot;
-   if(scaled_lots > max_lot) scaled_lots = max_lot;
-   
-   scaled_lots = MathFloor(scaled_lots / lot_step) * lot_step;
-   return NormalizeDouble(scaled_lots, 2);
+   double lots = NO_STOP_LOTS * (1.0 + ((MathRand() % 2001 - 1000) / 1000.0) * variance);
+   return BrokerLots(symbol, lots);
 }
 
 //+------------------------------------------------------------------+
@@ -1536,16 +1561,17 @@ double RiskLots(string symbol, double risk_pct, double entry, double sl)
 //| What this account should trade for one master signal               |
 //|                                                                    |
 //| Risk sizing when the server sent a percent AND the trade has a      |
-//| stop; the account-size ratio otherwise. A trade with no stop cannot  |
-//| be sized from risk at all -- there is no distance to divide by --    |
-//| so the fallback is not a legacy path, it is the only answer.         |
+//| stop. There is no second sizing rule: `master_lots` is a demo's      |
+//| volume and carries no information about this account. A trade with   |
+//| no stop falls to NO_STOP_LOTS, which is 0 -- skip -- unless the      |
+//| operator set one.                                                    |
 //+------------------------------------------------------------------+
 double TargetLots(string symbol, double master_lots, double risk_pct,
                   double entry, double sl)
 {
    double lots = RiskLots(symbol, risk_pct, entry, sl);
    if(lots > 0.0) return lots;
-   return CalculateScaledLots(symbol, master_lots);
+   return NoStopLots(symbol);
 }
 
 //+------------------------------------------------------------------+
@@ -1562,7 +1588,7 @@ double ExpectedLots(string symbol, double master_lots, double risk_pct,
 {
    double lots = RawRiskLots(symbol, risk_pct, entry, sl);
    if(lots > 0.0) return lots;
-   return master_lots * (SLAVE_ACCOUNT_SIZE / MASTER_ACCOUNT_SIZE);
+   return NO_STOP_LOTS;   // the unjittered centre of NoStopLots()
 }
 
 //+------------------------------------------------------------------+
@@ -1767,7 +1793,9 @@ void SyncStateToBackend()
    json += "\"slave_id\":\"" + SLAVE_ID + "\",";
    json += "\"account\":{";
    json += "\"broker\":\"" + broker + "\",";
-   json += "\"initial_balance\":" + DoubleToString(SLAVE_ACCOUNT_SIZE, 2) + ",";
+   // 0 = "I do not know". The server fills it from the prop account this node
+   // is bound to, which survives a promotion; a number typed in here would not.
+   json += "\"initial_balance\":0,";
    json += "\"balance\":" + DoubleToString(balance, 2) + ",";
    json += "\"equity\":" + DoubleToString(equity, 2) + ",";
    json += "\"margin_level\":" + DoubleToString(margin, 2);

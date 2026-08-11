@@ -19,24 +19,39 @@ the single most important fact about this deployment:
 ```
                          31.97.125.105
   ┌──────────────────────────────────────────────────────────┐
-  │  MT5-1 … MT5-5 (Wine)  ──http://127.0.0.1:8080──▶ uvicorn │
+  │  SLAVES MT5-1…5 (Wine) ──http://127.0.0.1:8080──▶ uvicorn │
   │        ▲                                            │     │
   │        │ XRDP :3389                                 │     │
   │        │                              Caddy :443 ───┘     │
   └────────┼─────────────────────────────────┼───────────────┘
            │                                 │
-      your RDP client                 your browser (TLS)
+      your RDP client        your browser (TLS)   MASTER MT5 (TLS)
+                                                  on the trader's own
+                                                  machine, off this box
 ```
 
-**The EAs must use `http://127.0.0.1:8080`, not the public name.** Wine shares
+**The SLAVES must use `http://127.0.0.1:8080`, not the public name.** Wine shares
 the host network stack, so loopback inside the terminal is loopback on the box.
-The request never touches a network, and that is why **the EA endpoints carry
+The request never touches a network, and that is why **the slave endpoints carry
 no credential at all** — a key there would have authenticated a call from this
 box to itself. Caddy answers 403 on those paths from the outside, so the
-loopback assumption is enforced rather than assumed: point an EA at
+loopback assumption is enforced rather than assumed: point a slave at
 `https://sync…` and it fails loudly instead of trading over the internet.
 Going out and back in would also be slower and would depend on DNS and the
 certificate, for no gain.
+
+**The MASTER is the exception, and it is a different machine.** It is where the
+trader places trades — most likely a demo, in their own terminal, wherever they
+are — so it posts to `https://sync…` and carries `WWA_MASTER_KEY`. Its paths
+(`/trades/open`, `/trades/modify`, `/trades/close`, `/orders/*`, `/master/sync`)
+are therefore *not* refused at Caddy; they are published and guarded, because an
+unauthenticated `/trades/open` on the internet is a signal-injection endpoint for
+the whole fleet.
+
+**The master is not part of the fleet.** No seat, no ladder rung, no phase, no
+drawdown limit, and its balance is not in the bankroll. `fleetctl node bind`
+refuses it. **Its lot size is not copied either** — each slave sizes from its own
+account's `risk_pct` applied to the master's stop distance.
 
 **TLS is therefore for the browser only.** Caddy on 443 serves the control
 centre to you; uvicorn binds `127.0.0.1` and is not reachable from outside at
@@ -229,19 +244,33 @@ service does not answer afterwards.
 
 ### Pointing the terminals at it
 
-In each of MT5-1 … MT5-5, on the EA's inputs tab:
+**The five on this box are SLAVES.** In each of MT5-1 … MT5-5, on `Trade_S`'s
+inputs tab:
 
 | Input | Value |
 |---|---|
 | `API_URL` | `http://127.0.0.1:8080` — **not** the public name |
-| `MASTER_ID` / `SLAVE_ID` | the node id you bound in §4. It rides out as `X-Node-Id` and is what `/trades/active` routes on — a wrong one is served nothing. |
+| `SLAVE_ID` | the node id you bound in §4. It rides out as `X-Node-Id` and is what `/trades/active` routes on — a wrong one is served nothing. |
+| `NO_STOP_LOTS` | `0` — skip a master trade that has no stop loss. There is no distance to size from, and the master's own volume is not a substitute. |
 
-There is no key input. If you are looking for one, you have an old build.
+No key input: these endpoints never leave the box.
+
+**The MASTER runs on the trader's own machine**, on `Trade_M`:
+
+| Input | Value |
+|---|---|
+| `API_URL` | `https://sync.yourdomain.com` — **the public name.** It is off this box. |
+| `MASTER_ID` | any name, e.g. `Master_01`. Identity for the audit trail; do **not** bind it to an account — `node bind` refuses. |
+| `MASTER_KEY` | `WWA_MASTER_KEY` from `tradesync.env`. Required, or every post 401s. |
+
+Whatever lot size the master trades is irrelevant: each slave sizes from its own
+account's `risk_pct` against the master's entry and stop.
 
 Then **MT5's WebRequest allowlist**, per terminal: Tools → Options → Expert
-Advisors → *Allow WebRequest for listed URL* → add `http://127.0.0.1:8080`. It
-is matched against the URL string, so this entry has to match `API_URL`
-exactly — a mismatch fails every request with error 4014 and no other symptom.
+Advisors → *Allow WebRequest for listed URL* → add `http://127.0.0.1:8080` on the
+slaves and `https://sync.yourdomain.com` on the master. It is matched against the
+URL string, so the entry has to match `API_URL` exactly — a mismatch fails every
+request with error 4014 and no other symptom.
 
 `Trade_M.mq5` goes on the master terminal, `Trade_S.mq5` on each slave. They
 ship as source: compile them in MetaEditor on the box (F7) rather than copying a
@@ -282,17 +311,18 @@ tradesync fleetctl overlap
 #    here is what the EA sends as X-Node-Id; they must match exactly.
 tradesync fleetctl node bind --node Slv_1 --account 1
 
-# 5. The dashboard key -- the ONE credential in this system. deploy.sh minted it
-#    on the first install and never touches it again.
-grep WWA_DASHBOARD_KEY /opt/tradesync/tradesync.env
+# 5. The two keys. deploy.sh minted both on the first install and never touches
+#    them again.
+grep -E 'WWA_(DASHBOARD|MASTER)_KEY' /opt/tradesync/tradesync.env
 ```
 
-Paste that key into the control centre once; the browser remembers it in
-localStorage. **The terminals need no key** — see §1. There used to be six
-per-node keys here, minted with a `keys.py` CLI and pasted into five terminals;
-they authenticated a loopback call to itself and cost a re-issue on every
-rebuild. `wwa/live/auth.py` records the reasoning, including the one condition
-that would bring them back: terminals that are no longer on this box.
+Paste the dashboard key into the control centre once; the browser remembers it in
+localStorage. Paste the master key into the master EA. **The slaves need no key**
+— see §1. There used to be six per-node keys here, minted with a `keys.py` CLI
+and pasted into five terminals; they authenticated a loopback call to itself and
+cost a re-issue on every rebuild. `wwa/live/auth.py` records the reasoning, and
+the master key is the exact condition it named for a key coming back: a terminal
+that is no longer on this box.
 
 ---
 
@@ -305,19 +335,27 @@ tradesync fleetctl recon
 tradesync fleetctl alerts -v
 ```
 
-`/health` reports **degraded** when the dashboard key is unset (`dashboard_auth:
-"OPEN"`), when a critical alert is open, or when risk is halted. Point an uptime
-monitor at it.
+`/health` reports **degraded** when either key is unset (`dashboard_auth` /
+`master_auth`: `"OPEN"`), when a critical alert is open, or when risk is halted.
+Point an uptime monitor at it.
 
-Check the loopback boundary while you are here — it is what replaced the
-per-node keys, so it is worth seeing it hold rather than assuming it:
+Check the boundary while you are here — it is what replaced the per-node keys, so
+it is worth seeing it hold rather than assuming it. Three questions:
 
 ```bash
+# 1. a SLAVE path through the domain -> 403, loopback only
 curl -o /dev/null -w '%{http_code}
-' https://sync.yourdomain.com/trades/active   # 403
+' https://sync.yourdomain.com/trades/active
+# 2. the same path on the box -> 200
 curl -o /dev/null -w '%{http_code}
-' -H 'X-Node-Id: Slv_1'      http://127.0.0.1:8080/trades/active                                          # 200
+' -H 'X-Node-Id: Slv_1'      http://127.0.0.1:8080/trades/active
+# 3. a MASTER path through the domain -> 401 (published but guarded), NOT 403
+curl -o /dev/null -w '%{http_code}
+' -X POST -d '{}'      -H 'Content-Type: application/json' https://sync.yourdomain.com/master/sync
 ```
+
+If #3 comes back 403 the master will never post a trade: the Caddy matcher has
+the master's paths on the wrong side.
 
 **Then rehearse.** `wwa/live/rehearse.py` drives a synthetic fleet through the
 real router and the real seating rules. Run it, reset it, and run it again — the
