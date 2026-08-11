@@ -9,8 +9,10 @@ label: The Bleeder
 description: Overall downtrend with profitable windows. The Revolving Door captured those windows.
 source: "Revolving Door Strategy field guide, p4 (five equity archetypes)"
 
-win_prob: 0.4068
-rr_mean: 0.7594
+# win_prob: 0.4068
+# rr_mean: 0.7594
+win_prob: 0.3
+rr_mean: 4
 rr_std: 0.75
 trade_acceptance: 1.0    # the trader takes every valid setup; nothing is skipped
 

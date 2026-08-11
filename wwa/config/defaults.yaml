@@ -17,8 +17,8 @@
 # trades, and the duty cycle is measured in trades. `trades_per_day` survives
 # only for day-stamped accounting on the event log.
 cycles: 10                      # blocks of trades
-trades_per_cycle: 25            # trades per block -> 250 trades total
-trades_per_day: 5
+trades_per_cycle: 10            # trades per block -> 250 trades total
+trades_per_day: 2
 seed: 41
 
 # --- Capital --------------------------------------------------------------
@@ -80,17 +80,17 @@ max_risk_pct: 4.5              # hard cap; was 3.5, which clipped every eval tra
 phases:
   eval1:
     seats: 5
-    stagger_trades: 5
+    stagger_trades: 1
     rotation_on_trades: 4
     rotation_off_trades: 1
   eval2:
     seats: 5
-    stagger_trades: 5
+    stagger_trades: 1
     rotation_on_trades: 4
     rotation_off_trades: 1
   funded:
     seats: 5
-    stagger_trades: 5
+    stagger_trades: 1
     rotation_on_trades: 4
     rotation_off_trades: 1
 
