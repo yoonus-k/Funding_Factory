@@ -208,6 +208,62 @@
         .acc-label { color: var(--text-muted); }
         .acc-val { font-weight: 500; }
 
+        /* The signal source. A left border rather than a card in the grid,
+           because the master is not one terminal among the others: it is the
+           thing they all copy, and it is either there or the page below it is
+           describing a fleet that is trading nothing. */
+        .signal-source {
+            border-left: 3px solid var(--accent-purple);
+            margin-bottom: 2.5rem;
+        }
+        .signal-source.absent { border-left-color: var(--accent-red); }
+        .signal-source.stale  { border-left-color: #FFAB00; }
+
+        .ss-head {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            margin-bottom: 1rem;
+        }
+        .ss-title { font-weight: 600; font-size: 1.1rem; }
+        .ss-state { color: var(--text-muted); font-size: 0.85rem; }
+        .ss-dot {
+            width: 10px; height: 10px; border-radius: 50%;
+            flex: none;
+        }
+        /* Only the healthy dot pulses. An animated fault reads as activity. */
+        .ss-dot.ok   { background: var(--accent-green); box-shadow: 0 0 8px var(--accent-green);
+                       animation: pulse 1.5s infinite; }
+        .ss-dot.warn { background: #FFAB00; box-shadow: 0 0 8px #FFAB00; }
+        .ss-dot.bad  { background: var(--accent-red); box-shadow: 0 0 8px var(--accent-red); }
+
+        .ss-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 0.75rem 1.5rem;
+        }
+        .ss-field { display: flex; flex-direction: column; gap: 0.15rem; }
+        .ss-field .k {
+            color: var(--text-muted); font-size: 0.72rem;
+            text-transform: uppercase; letter-spacing: 1px;
+        }
+        .ss-field .v { font-weight: 500; font-variant-numeric: tabular-nums; }
+
+        .ss-msg { margin-top: 0.25rem; font-size: 0.9rem; }
+        .ss-note, .ss-hint {
+            margin-top: 1rem; font-size: 0.82rem; color: var(--text-muted);
+            border-top: 1px solid var(--panel-border); padding-top: 0.75rem;
+        }
+        .ss-hint code {
+            background: rgba(255,255,255,0.07); padding: 1px 5px;
+            border-radius: 4px; font-family: ui-monospace, monospace;
+        }
+        .ss-master + .ss-master {
+            margin-top: 1.25rem; border-top: 1px solid var(--panel-border);
+            padding-top: 1.25rem;
+        }
+
         /* Trades Linker */
         .trades-container {
             width: 100%;
@@ -601,6 +657,18 @@
     <!-- ==================== TERMINALS (the original page) ==================== -->
     <section class="tab-panel" id="panel-terminals">
 
+    <!-- FIRST on the page, above the money. Everything below this describes
+         terminals copying a master, and with no master they are copying
+         nothing while still reporting balances, equity and green pings -- the
+         one failure this page could previously show as perfect health. -->
+    <div class="glass-panel signal-source" id="signal-source">
+        <div class="ss-head">
+            <span class="ss-dot warn"></span>
+            <span class="ss-title">Signal source</span>
+            <span class="ss-state">checking…</span>
+        </div>
+    </div>
+
     <div class="portfolio-grid">
         <div class="glass-panel metric-card">
             <div class="metric-title">Fleet Balance <span class="metric-note">slaves only</span></div>
@@ -618,7 +686,7 @@
 
     <div class="section-title">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
-        Account Grid
+        Slave terminals
     </div>
     <div class="accounts-grid" id="accounts-container">
         <!-- Account cards injected here -->
@@ -680,6 +748,93 @@
 
         function formatPips(price) {
             return price.toFixed(5).replace(/\.?0+$/, '');
+        }
+
+        // Server timestamps are naive UTC (see `db.now`), so the zone has to be
+        // supplied here or a browser east of Greenwich reads every ping as
+        // hours in the future and reports the master as "in 3h".
+        function ago(stamp) {
+            if (!stamp) return null;
+            const then = new Date(stamp.replace(' ', 'T') + 'Z');
+            if (isNaN(then)) return null;
+            const seconds = Math.max(0, Math.round((Date.now() - then.getTime()) / 1000));
+            if (seconds < 60) return `${seconds}s ago`;
+            if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+            if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+            return `${Math.floor(seconds / 86400)}d ago`;
+        }
+
+        // Is the master there, and is anything coming from it?
+        //
+        // Two questions, and they fail separately. `status` comes from the
+        // server's own `fleet.node_status`, so "online" here means exactly what
+        // it means in the fleet table. The last signal is reported but never
+        // drives the colour: a master can be perfectly connected and quiet for
+        // a week, because that is a trader who has not traded.
+        function renderSignalSource(data) {
+            const panel = document.getElementById('signal-source');
+            const masters = data.master_accounts || [];
+            const last = data.last_signal;
+            const signalLine = last
+                ? `#${last.seq} · ${last.symbol} · ${ago(last.received_at) || last.received_at}`
+                : 'none yet';
+
+            if (masters.length === 0) {
+                panel.className = 'glass-panel signal-source absent';
+                panel.innerHTML = `
+                    <div class="ss-head">
+                        <span class="ss-dot bad"></span>
+                        <span class="ss-title">No master connected</span>
+                        <span class="acc-role role-master">Signal source</span>
+                    </div>
+                    <p class="ss-msg">No terminal has ever reported in as the master, so
+                       <strong>nothing is being copied</strong>. Every slave below can hold a
+                       balance, ping green and trade nothing at all — this panel is the only
+                       place that says so.</p>
+                    <p class="ss-hint">Attach <code>Trade_M.mq5</code> to a chart on the
+                       trader's own terminal with <code>API_URL = ${location.origin}</code> and
+                       <code>MASTER_KEY</code> set to <code>WWA_MASTER_KEY</code> from the
+                       server's <code>tradesync.env</code>, and add that URL to that terminal's
+                       WebRequest allowlist.</p>`;
+                return;
+            }
+
+            const openByMaster = {};
+            (data.master_live_trades || []).forEach(t => {
+                openByMaster[t.master_id] = (openByMaster[t.master_id] || 0) + 1;
+            });
+
+            // Worst status wins the panel's border: with two masters registered,
+            // one of them dark is the fact worth colouring for.
+            const anyStale = masters.some(m => m.status !== 'online');
+            panel.className = 'glass-panel signal-source' + (anyStale ? ' stale' : '');
+
+            panel.innerHTML = masters.map(m => {
+                const online = m.status === 'online';
+                const seen = ago(m.last_ping);
+                return `
+                <div class="ss-master">
+                    <div class="ss-head">
+                        <span class="ss-dot ${online ? 'ok' : 'warn'}"></span>
+                        <span class="ss-title">${m.master_id}</span>
+                        <span class="acc-role role-master">Signal source</span>
+                        <span class="ss-state">${online
+                            ? `connected · last seen ${seen}`
+                            : `<strong style="color:#FFAB00">${m.status}</strong> — last seen ${seen || 'never'}. Trades placed now may not reach the fleet.`}</span>
+                    </div>
+                    <div class="ss-grid">
+                        <div class="ss-field"><span class="k">Broker</span><span class="v">${m.broker}</span></div>
+                        <div class="ss-field"><span class="k">Balance</span><span class="v">${formatMoney(m.balance)}</span></div>
+                        <div class="ss-field"><span class="k">Equity</span><span class="v">${formatMoney(m.equity)}</span></div>
+                        <div class="ss-field"><span class="k">Margin level</span><span class="v">${m.margin_level.toFixed(2)}%</span></div>
+                        <div class="ss-field"><span class="k">Open positions</span><span class="v">${openByMaster[m.master_id] || 0}</span></div>
+                        <div class="ss-field"><span class="k">Last signal</span><span class="v">${signalLine}</span></div>
+                    </div>
+                </div>`;
+            }).join('') + `
+                <p class="ss-note">Not part of the fleet: no seat, no ladder rung, no phase and no
+                   drawdown limit. Its balance is not fleet money and its lot size is not copied —
+                   each slave sizes from its own risk %, applied to the master's entry and stop.</p>`;
         }
 
         function toggleRow(ticket) {
@@ -801,25 +956,11 @@
             const accGrid = document.getElementById('accounts-container');
             let accHtml = '';
 
-            data.master_accounts.forEach(m => {
-                const initialBalance = Number.isFinite(m.initial_balance) ? m.initial_balance : m.balance;
-                const profitPct = initialBalance > 0 ? ((m.equity - initialBalance) / initialBalance) * 100 : NaN;
-                const profitClass = Number.isFinite(profitPct) ? (profitPct >= 0 ? 'profit-pos' : 'profit-neg') : '';
-                accHtml += `
-                    <div class="glass-panel account-card master">
-                        <div class="acc-header">
-                            <span class="acc-name">${m.master_id}</span>
-                            <span class="acc-role role-master">Master</span>
-                        </div>
-                        <div class="acc-row"><span class="acc-label">Broker</span><span class="acc-val">${m.broker}</span></div>
-                        <div class="acc-row"><span class="acc-label">Initial Balance</span><span class="acc-val">${formatMoney(initialBalance)}</span></div>
-                        <div class="acc-row"><span class="acc-label">Balance</span><span class="acc-val">${formatMoney(m.balance)}</span></div>
-                        <div class="acc-row"><span class="acc-label">Equity</span><span class="acc-val">${formatMoney(m.equity)}</span></div>
-                        <div class="acc-row"><span class="acc-label">Profit %</span><span class="acc-val ${profitClass}">${formatPercent(profitPct)}</span></div>
-                        <div class="acc-row"><span class="acc-label">Margin Level</span><span class="acc-val">${m.margin_level.toFixed(2)}%</span></div>
-                    </div>
-                `;
-            });
+            // The master is drawn ONCE, in the signal-source panel above. It
+            // used to be a card in this grid, which said the opposite of what
+            // the architecture does: a demo terminal with no seat, no phase and
+            // no drawdown limit sat beside five prop accounts as their equal.
+            renderSignalSource(data);
 
             data.slave_accounts.forEach(s => {
                 const initialBalance = Number.isFinite(s.initial_balance) && s.initial_balance > 0 ? s.initial_balance : NaN;

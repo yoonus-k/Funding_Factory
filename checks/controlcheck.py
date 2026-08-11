@@ -259,6 +259,22 @@ try:
     ok("and it holds no seat on any account",
        all(a.get("node") != MASTER for a in view["accounts"]))
 
+    # "Is the signal source there?" is the one question the terminals page could
+    # previously answer wrongly by omission: with no master the panel simply did
+    # not draw, and five slaves reporting balances and green pings read as a
+    # healthy fleet that was copying nothing. The page needs the master's status
+    # by the SERVER's definition of online -- a second threshold in JavaScript
+    # drifts the day `STALE_AFTER_SECONDS` moves.
+    status, feed = call("/dashboard/data", DASH)
+    master_rows = feed.get("master_accounts", [])
+    ok("the terminals feed reports the master with a status",
+       any(m["master_id"] == MASTER and m.get("status") in ("online", "stale",
+                                                            "never seen", "unknown")
+           for m in master_rows),
+       f"masters={[(m['master_id'], m.get('status')) for m in master_rows]}")
+    ok("and carries the last signal, so a connected-but-silent master is visible",
+       "last_signal" in feed, str(sorted(feed))[:120])
+
     # Sync AGAIN, now that the terminal is attached to an account. Nothing is
     # routed to an account that has not reported since the process started, so
     # the first sync -- made while the node was still unbound -- reconciles

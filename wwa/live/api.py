@@ -892,8 +892,23 @@ def get_dashboard_data():
     with get_db() as conn:
         cursor = conn.cursor()
 
+        # `status` is computed here rather than in the browser so there is ONE
+        # definition of online -- `fleet.node_status`, the same one the fleet
+        # table and `fleetctl` answer with. A second threshold in JavaScript
+        # would drift the day `STALE_AFTER_SECONDS` moves.
         cursor.execute("SELECT * FROM master_accounts ORDER BY master_id")
-        masters = [dict(r) for r in cursor.fetchall()]
+        masters = [dict(r) | {"status": fleet.node_status(r["last_ping"])}
+                   for r in cursor.fetchall()]
+
+        # Telemetry says the master's TERMINAL is alive; this says whether its
+        # trades are reaching us. They fail separately -- an EA posting
+        # heartbeats through a 401 on every trade looks perfectly healthy -- so
+        # the page shows both and calls the second one informational: a quiet
+        # master is a trader not trading, which is not a fault.
+        cursor.execute("SELECT seq, symbol, kind, status, received_at "
+                       "FROM signal ORDER BY seq DESC LIMIT 1")
+        row = cursor.fetchone()
+        last_signal = dict(row) if row else None
 
         cursor.execute("SELECT * FROM slave_accounts ORDER BY slave_id")
         slaves = [dict(r) for r in cursor.fetchall()]
@@ -914,6 +929,7 @@ def get_dashboard_data():
 
         return {
             "master_accounts": masters,
+            "last_signal": last_signal,
             "slave_accounts": slaves,
             "master_live_trades": master_lived,
             "active_signals": active_signals,
