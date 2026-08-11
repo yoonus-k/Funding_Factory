@@ -485,7 +485,7 @@
         <div class="table-scroll">
             <table class="data-table">
                 <thead><tr>
-                    <th>id</th><th>label</th><th>firm</th><th>phase</th><th>seat</th>
+                    <th>id</th><th>label</th><th>login</th><th>firm</th><th>phase</th><th>seat</th>
                     <th class="num">risk</th>
                     <th class="num">balance</th><th class="num">to target</th>
                     <th class="num">to fail</th><th class="num">to daily</th>
@@ -1204,9 +1204,20 @@
                     ? ` <span class="hint">days ${a.trading_days}/${a.min_trading_days}</span>` : '';
                 const locked = a.routing_locked
                     ? ` <span style="color:var(--accent-red)">LOCKED</span>` : '';
+                // The login is the account. A pass issues a NEW one and only our
+                // `account_id` survives it, so this is the number that says which
+                // set of broker books row 1 is currently describing -- and the
+                // number you type into the terminal that trades it. It was
+                // captured on the add form, corrected by the `login` button, and
+                // then shown nowhere.
+                const login = a.broker_login
+                    ? `${a.broker_login}${a.broker_server
+                          ? `<div class="hint">${a.broker_server}</div>` : ''}`
+                    : '<span class="unset">not recorded</span>';
                 return `<tr>
                     <td>${a.account_id}</td>
                     <td>${a.label || a.broker_login}${locked}</td>
+                    <td>${login}</td>
                     <td>${a.firm_id}</td>
                     <td>${a.phase}</td>
                     <td>${seat}</td>
