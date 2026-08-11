@@ -372,6 +372,59 @@ sqlite3 /tmp/restore-test.db "SELECT COUNT(*) FROM signal;"
 
 ---
 
+## 5b. The five MT5 terminals, and why they go invisible
+
+The terminals are not part of the systemd service — they are Wine processes
+drawing into an X session — so they have their own two traps.
+
+**A terminal belongs to the desktop session that started it, forever.** An X
+client cannot be moved to another display, so a terminal launched inside one RDP
+session is unreachable from the next one. It keeps running, keeps copying and
+keeps reporting telemetry; it simply cannot be seen. That is not a crash and
+looks nothing like one.
+
+**xrdp shipped `Policy=UBDI`, which is one desktop per user *per IP address and
+per window size*.** Reconnect from a different IP, or with the RDP window a
+different shape, and you get a brand-new empty desktop while the terminals stay
+behind in the old one. Three sessions accumulated that way on this box before
+anyone noticed. It is now `Policy=Default` — one session per user — in
+`/etc/xrdp/sesman.ini`, with the original kept beside it as `.bak.<date>`.
+Changing it needs `systemctl restart xrdp-sesman`, which drops every existing
+session, so do it before you have terminals you care about.
+
+```bash
+mt5 status          # who is running, on which display, and whether you can see it
+mt5 start           # all five, staggered
+mt5 start 3         # just terminal 3
+mt5 stop 1
+mt5 restart
+```
+
+`mt5 status` names the display each terminal is on and compares it to the one
+you are sitting in, because "running" and "visible" are different questions and
+only the second one is what you are actually asking.
+
+Two things the script gets right that a hand-typed `wine terminal64.exe` does
+not:
+
+- **`/portable`.** Each terminal is a self-contained install at `C:\MT5-N` with
+  its own `Config`, `Profiles`, `logs` and `MQL5\Experts\WWA`. Without the flag
+  MT5 keeps its data in an AppData folder instead — a *different* MQL5 tree,
+  where the EA you distributed to `MT5-N` is not, and the terminal comes up with
+  no Expert to attach.
+- **It targets the session you are in**, taking `$DISPLAY` when there is one and
+  otherwise the newest live X socket. Launched with no display at all a terminal
+  dies silently.
+
+`~/.config/autostart/mt5-fleet.desktop` brings all five up when a desktop
+session opens, and `~/Desktop/MT5-1..5.desktop` starts them one at a time. Note
+what that means: **the terminals come up when you log in, not when the box
+boots.** After a reboot, connect once. Making them survive with nobody logged in
+means a dedicated X display per terminal under systemd, which is not what is
+deployed here.
+
+---
+
 ## 6. Redeploying, and getting back
 
 Re-run `push.ps1` with the same arguments. It is safe to repeat:
