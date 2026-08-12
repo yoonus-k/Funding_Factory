@@ -50,7 +50,9 @@ import sqlite3
 # v9  `api_key` deleted. One dashboard key in the environment; see auth.py.
 # v10 The master is unbound from any prop account. It is the signal source, not
 #     a member of the fleet -- no seat, no rung, no phase, no drawdown limit.
-SCHEMA_VERSION = 10
+# v11 `signal.seq` is nullable. A step is a TRADE, so a pending order takes its
+#     step when it fills; placing and cancelling one costs the fleet nothing.
+SCHEMA_VERSION = 11
 
 
 class SchemaVersionError(RuntimeError):
@@ -327,10 +329,17 @@ V3 = [FIRM_DDL, PROP_ACCOUNT_DDL, NODE_DDL, CASH_FLOW_DDL,
 # `start_step_for` are used LIVE AND UNMODIFIED, straight out of
 # `wwa/engine/seating.py`. Wall-clock still exists on every row for forensics --
 # it just is not what the duty cycle is denominated in.
+#
+# **AND A STEP IS A TRADE, so `seq` IS NULLABLE: a pending order takes its step
+# when it FILLS, not when it is placed.** It was NOT NULL, so placing a stop
+# order consumed a step and advanced every account's duty phase; cancelling it
+# without a single slave ever opening a position left that step consumed for
+# good. Observed live: two sell-stops placed and cancelled at seq 7 and 8 moved
+# the whole rotation two trades on, for two things that never happened.
 SIGNAL_DDL = """
 CREATE TABLE IF NOT EXISTS signal (
     signal_id     INTEGER PRIMARY KEY AUTOINCREMENT,
-    seq           INTEGER NOT NULL UNIQUE,
+    seq           INTEGER UNIQUE,
     origin        TEXT    NOT NULL,
     master_node   TEXT,
     master_ticket INTEGER,
@@ -623,6 +632,58 @@ V9 = ["DROP TABLE IF EXISTS api_key"]
 # pings, and the fleet page still has to say whether it is alive.
 V10 = ["UPDATE node SET account_id = NULL WHERE role = 'master'"]
 
+# v11. A STEP IS A TRADE. `signal.seq` was NOT NULL, so a pending order consumed
+# a step the moment it was PLACED -- and a step is what every account's duty
+# phase is counted in. Place a stop order and cancel it and the whole fleet
+# rotated one trade on for something that never happened; two of them cost two.
+# The step now belongs to the FILL: a pending signal is recorded with seq NULL
+# and `api._promote_pending` stamps it the first time we learn it traded.
+#
+# The table has to be rebuilt, because SQLite cannot drop a NOT NULL. Foreign
+# keys are OFF around it for the reason the SQLite docs give: `routing_decision`
+# references `signal(signal_id) ON DELETE CASCADE`, and with them on, DROP TABLE
+# runs an implicit DELETE that would take every routing decision ever made with
+# it. The restore at the end is belt and braces -- it lands inside the migration's
+# transaction and so does nothing -- but every request opens its own connection
+# and `db.get_db` sets the pragma there, which is what actually enforces it.
+V11 = [
+    "PRAGMA foreign_keys=off",
+    """CREATE TABLE signal_v11 (
+        signal_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+        seq           INTEGER UNIQUE,
+        origin        TEXT    NOT NULL,
+        master_node   TEXT,
+        master_ticket INTEGER,
+        kind          TEXT    NOT NULL CHECK (kind IN ('market','pending')),
+        symbol        TEXT    NOT NULL,
+        order_type    INTEGER NOT NULL,
+        master_volume REAL,
+        risk_pct      REAL,
+        price         REAL    NOT NULL,
+        sl            REAL,
+        tp            REAL,
+        received_at   TEXT,
+        expires_at    TEXT,
+        status        TEXT    NOT NULL CHECK (status IN ('open','closed','cancelled','expired'))
+    )""",
+    """INSERT INTO signal_v11 (signal_id, seq, origin, master_node, master_ticket,
+                               kind, symbol, order_type, master_volume, risk_pct,
+                               price, sl, tp, received_at, expires_at, status)
+       SELECT signal_id, seq, origin, master_node, master_ticket, kind, symbol,
+              order_type, master_volume, risk_pct, price, sl, tp, received_at,
+              expires_at, status FROM signal""",
+    # A pending order that was cancelled or expired without ever filling did not
+    # happen, so it gives its step back. Only those two -- a 'closed' pending
+    # signal DID fill, and its step is the trade it became.
+    """UPDATE signal_v11 SET seq = NULL
+        WHERE kind = 'pending' AND status IN ('cancelled','expired')""",
+    "DROP TABLE signal",
+    "ALTER TABLE signal_v11 RENAME TO signal",
+    "CREATE INDEX IF NOT EXISTS ix_signal_status ON signal(status, seq)",
+    "CREATE INDEX IF NOT EXISTS ix_signal_ticket ON signal(master_ticket)",
+    "PRAGMA foreign_keys=on",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -633,6 +694,7 @@ MIGRATIONS: dict[int, list[str]] = {
     8: V8,
     9: V9,
     10: V10,
+    11: V11,
 }
 
 

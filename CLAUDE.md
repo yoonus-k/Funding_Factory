@@ -401,7 +401,7 @@ matters:
 
 | copier | model |
 |---|---|
-| `signal.seq` | **`step`** — the keystone. The live system counts signals, so `on_duty`, `first_activation` and `start_step_for` run live and unmodified. |
+| `signal.seq` | **`step`** — the keystone. The live system counts signals, so `on_duty`, `first_activation` and `start_step_for` run live and unmodified. **Nullable** — see below. |
 | `routing_decision` + `execution_close` | `TradeEvent` — one cell per seat-trade, skips included |
 | `occupancy` | `Occupancy` — seats, the ladder, tenancies |
 | `fleet_policy` + `firm` | `SimulationConfig`, composed through `from_preset` and overridden |
@@ -418,6 +418,35 @@ Three places it is lossy, all deliberate:
   vocabulary in two places.
 - **`regime` is blank.** Live there is no hidden regime — the market is the market, not a
   state the model drew. Left empty rather than invented.
+
+**A STEP IS A TRADE, so a PENDING ORDER TAKES ITS STEP WHEN IT FILLS — live schema v11
+makes `signal.seq` nullable.** It was NOT NULL and assigned at `/orders/place`, so merely
+*placing* a stop order consumed a step — and a step is what every account's duty phase is
+counted in. Cancelling it left that step spent on something that never happened. Measured
+live: two sell-stops placed and cancelled at seq 7 and 8 rotated the whole fleet two trades
+on, and the calendar drew a full column of cells for each. A pending signal is now written
+with `seq = NULL`; `api._promote_pending` stamps it the first time we learn it traded —
+`/orders/triggered`, or `/trades/open` on the same ticket (in MT5 the position inherits the
+order's), with `/trades/modify` and `/trades/close` as backstops against a lost trigger
+post. `/orders/delete` therefore costs nothing: the row stays, with its price, its stops
+and its verdicts, but it is not a step, draws no cell, and counts toward no overlap.
+
+**Routing still happens at PLACEMENT, and that is a forecast, deliberately.** The slave has
+to be told whether to mirror the order at all, so a pending order's verdict is evaluated
+against the step it *would* take and re-stamped with the step it actually took. Who mirrors
+an order is decided when the trader places it; the only alternative — re-deciding at the
+fill — means cancelling an order already sitting on a terminal. **`signal.seq` is the
+truth and `routing_decision.seq` is a denormalised copy** for one index, moved with it on
+promotion; `store/live.py::_trades` reads `s.seq` and filters `s.seq IS NOT NULL`, or a
+cancelled order would draw the column that started all this.
+
+> **A run from before v11 keeps holes where its cancelled orders were, and that is
+> correct.** The migration nulls the seq of every `pending` signal that ended `cancelled` or
+> `expired`, which leaves the steps after it where they are — the calendar shows two grey
+> columns rather than closing the gap. Renumbering was tried and reverted: the surviving
+> decisions carry the `rotation_offset` they were made with, so shifting their step makes
+> a seat's rest fall outside its own off phase, and "why did A1 rest on trade 7" stops
+> being answerable. A visible scar beats a falsified record.
 
 **`execution.master_ticket` is the ONLY thing joining a decision to its outcome, and it is
 backfilled, never overwritten.** `store/live.py::_trades` joins `routing_decision` to

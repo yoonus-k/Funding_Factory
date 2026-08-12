@@ -257,6 +257,11 @@ def modify_trade(trade: TradeModify, node: str = MASTER):
         executions.log_signal_event(
             conn, trade.master_ticket, "modify", node,
             sl=trade.sl, tp=trade.tp, volume=trade.lot_size)
+        # Backstop. `/trades/modify` is about a POSITION, so a pending signal
+        # still waiting for its step has demonstrably filled and the trigger
+        # post was lost. Cheap when there is nothing to promote, which is
+        # every other call.
+        _promote_pending(conn, trade.master_ticket)
         if trade.lot_size is not None and trade.lot_size > 0:
             cursor.execute("""
                 UPDATE active_trades SET sl = ?, tp = ?, lot_size = ?, updated_at = ? WHERE master_ticket = ? AND status = 'Open'
@@ -281,6 +286,21 @@ def _record_signal(conn, master_ticket: int, kind: str, symbol: str, order_type:
     `first_activation` and `start_step_for` be used live and unmodified -- see
     seating_bridge.py.
 
+    **A STEP IS A TRADE, so a PENDING order does not take one until it fills.**
+    It used to: placing a stop order consumed a step and moved every account's
+    duty phase on, and cancelling it left that step spent on something that never
+    happened. Measured live -- two sell-stops placed and cancelled -- the whole
+    fleet rotated two trades for nothing. A pending signal is now written with
+    `seq = NULL` and `_promote_pending` stamps it the first time we learn it
+    traded.
+
+    Routing still happens HERE, at placement, because the slave has to be told
+    whether to mirror the order at all. So a pending order's verdict is evaluated
+    against the step it WOULD take, and re-stamped with the step it actually took
+    when it fills. That forecast is inherent: who mirrors an order is decided
+    when the trader places it, and the only alternative -- re-deciding at the
+    fill -- would mean cancelling an order already sitting on a terminal.
+
     Idempotent on `master_ticket`: an EA retrying a post must not consume a
     second sequence number, because a gap in the sequence is a gap in the duty
     cycle every account is phased against.
@@ -293,6 +313,12 @@ def _record_signal(conn, master_ticket: int, kind: str, symbol: str, order_type:
         "SELECT signal_id, seq FROM signal WHERE master_ticket=? AND status='open'",
         (master_ticket,)).fetchone()
     if existing:
+        # The master reporting a POSITION on a ticket we hold a pending signal
+        # for is the fill: in MT5 the position inherits the order's ticket. That
+        # is the trade, so this is where its step is stamped.
+        if kind == "market" and existing["seq"] is None:
+            return _promote_pending(conn, master_ticket) or {
+                "signal_id": existing["signal_id"], "seq": None, "reused": True}
         return {"signal_id": existing["signal_id"], "seq": existing["seq"], "reused": True}
 
     try:
@@ -300,6 +326,8 @@ def _record_signal(conn, master_ticket: int, kind: str, symbol: str, order_type:
     except router.NoPolicy:
         return None
 
+    # The step a pending order WOULD take. Stored on its decisions so the router
+    # has a phase to evaluate against; `signal.seq` stays NULL until it fills.
     seq = router.current_seq(conn)
     stamp = now()
     expires = (datetime.fromisoformat(stamp)
@@ -309,16 +337,49 @@ def _record_signal(conn, master_ticket: int, kind: str, symbol: str, order_type:
                             order_type, master_volume, risk_pct, price, sl, tp,
                             received_at, expires_at, status)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open')
-    """, (seq, origin, issued_by, master_ticket, kind, symbol, order_type, volume,
+    """, (None if kind == "pending" else seq, origin, issued_by, master_ticket,
+          kind, symbol, order_type, volume,
           risk_pct, price, sl, tp, stamp, expires))
     signal_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.commit()
 
     summary = router.route(conn, signal_id, seq)
-    print(f"[route] seq {seq} #{master_ticket} {symbol}: "
+    where = f"seq {seq}" if kind != "pending" else f"pending (would be seq {seq})"
+    print(f"[route] {where} #{master_ticket} {symbol}: "
           f"{summary['copy']} copy / {summary['skip']} skip {summary['reasons']}",
           flush=True)
-    return {"signal_id": signal_id, "seq": seq, **summary}
+    return {"signal_id": signal_id, "seq": None if kind == "pending" else seq,
+            **summary}
+
+
+def _promote_pending(conn, master_ticket: int) -> dict | None:
+    """A pending order has filled: give it the step it just became.
+
+    Returns None when there is nothing to promote -- the ticket is a market
+    signal, or a pending one that already has its step. Both are the ordinary
+    case, and both must be cheap, because this is called on every close and
+    every modify as a backstop against a missed `/orders/triggered`.
+
+    The step is taken NOW, not at placement, so it is the trade's own number
+    even if market trades landed while the order rested. `routing_decision.seq`
+    is a denormalised copy of `signal.seq` and is moved with it -- one index
+    reads it, and a decision stranded on the provisional number would draw the
+    fill on a trade that belongs to something else.
+    """
+    row = conn.execute(
+        "SELECT signal_id, seq, symbol FROM signal WHERE master_ticket=? "
+        "AND kind='pending' AND seq IS NULL ORDER BY signal_id DESC LIMIT 1",
+        (master_ticket,)).fetchone()
+    if row is None:
+        return None
+    seq = router.current_seq(conn)
+    conn.execute("UPDATE signal SET seq=? WHERE signal_id=?", (seq, row["signal_id"]))
+    conn.execute("UPDATE routing_decision SET seq=? WHERE signal_id=?",
+                 (seq, row["signal_id"]))
+    conn.commit()
+    print(f"[route] filled #{master_ticket} {row['symbol']}: takes seq {seq}",
+          flush=True)
+    return {"signal_id": row["signal_id"], "seq": seq, "promoted": True}
 
 
 def _close_signal(conn, master_ticket: int, status: str = "closed") -> None:
@@ -335,6 +396,10 @@ def _close_trade(master_ticket: int, issued_by: str) -> dict:
     with get_db() as conn:
         cursor = conn.cursor()
         executions.log_signal_event(conn, master_ticket, "close", issued_by)
+        # The same backstop as `/trades/modify`: closing a POSITION proves the
+        # order filled, so it takes its step now rather than being lost. Late is
+        # better than absent -- the trade happened and the slaves copied it.
+        _promote_pending(conn, master_ticket)
         _close_signal(conn, master_ticket)
         cursor.execute("""
             UPDATE active_trades SET status = 'Closed', updated_at = ? WHERE master_ticket = ? AND status = 'Open'
@@ -443,6 +508,15 @@ def modify_order(order: OrderModify, node: str = MASTER):
 
 @app.post("/orders/delete")
 def delete_order(order: OrderDelete, node: str = MASTER):
+    """The master cancelled a pending order.
+
+    **It costs the fleet nothing.** The signal keeps its row -- the price, the
+    stops and the routing verdicts are the record of what was intended, and
+    `signal_event` already holds the place and the cancel -- but with `seq` still
+    NULL it is not a step, draws no cell, and leaves every account's duty phase
+    exactly where it was. An order that already FILLED has its step and keeps it;
+    it cannot be cancelled anyway, only closed.
+    """
     with get_db() as conn:
         cursor = conn.cursor()
         executions.log_signal_event(conn, order.master_ticket, "cancel", node)
@@ -455,14 +529,19 @@ def delete_order(order: OrderDelete, node: str = MASTER):
 
 @app.post("/orders/triggered")
 def trigger_order(order: OrderDelete, node: str = MASTER):
+    """The master's pending order became a position. **This is where it becomes
+    a trade**, and therefore where it takes its step -- see `_promote_pending`.
+    Until now the step was spent at placement, so an order that was cancelled
+    instead moved the fleet's whole duty cycle on for nothing."""
     with get_db() as conn:
         cursor = conn.cursor()
         executions.log_signal_event(conn, order.master_ticket, "trigger", node)
+        promoted = _promote_pending(conn, order.master_ticket)
         cursor.execute("""
             UPDATE pending_orders SET status = 'Triggered', updated_at = ? WHERE master_ticket = ? AND status = 'Pending'
         """, (now(), order.master_ticket))
         conn.commit()
-    return {"message": "Order marked as triggered"}
+    return {"message": "Order marked as triggered", "routing": promoted}
 
 @app.get("/orders/pending", response_model=List[OrderResponse])
 def get_pending_orders(node: str = NODE):
@@ -722,11 +801,11 @@ def node_instructions(node_id: str):
     """
     with get_db() as conn:
         rows = conn.execute("""
-            SELECT d.seq, d.decision, d.reason, d.phase, d.seat_index,
+            SELECT s.seq, d.decision, d.reason, d.phase, d.seat_index,
                    d.rotation_offset, d.computed_risk_pct, d.delivered_at,
                    s.master_ticket, s.symbol, s.order_type, s.price, s.sl, s.tp, s.status
               FROM routing_decision d JOIN signal s USING (signal_id)
-             WHERE d.node_id = ? ORDER BY d.seq DESC LIMIT 100
+             WHERE d.node_id = ? ORDER BY d.decision_id DESC LIMIT 100
         """, (node_id,)).fetchall()
         return {"node_id": node_id, "decisions": [dict(r) for r in rows]}
 
@@ -916,8 +995,10 @@ def get_dashboard_data():
         # heartbeats through a 401 on every trade looks perfectly healthy -- so
         # the page shows both and calls the second one informational: a quiet
         # master is a trader not trading, which is not a fault.
+        # By arrival, not by step -- a pending order that has not filled has no
+        # step yet, and it is exactly the signal this panel exists to show.
         cursor.execute("SELECT seq, symbol, kind, status, received_at "
-                       "FROM signal ORDER BY seq DESC LIMIT 1")
+                       "FROM signal ORDER BY signal_id DESC LIMIT 1")
         row = cursor.fetchone()
         last_signal = dict(row) if row else None
 

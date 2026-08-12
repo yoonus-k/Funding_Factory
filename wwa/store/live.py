@@ -250,8 +250,17 @@ class LiveView(RunView):
         execution and its close turns a `copy` into a win or a loss; everything
         else becomes a rest or a skip.
         """
+        # `s.seq`, NOT `d.seq`: the signal owns the step. A pending order is
+        # routed at placement -- the slave has to be told whether to mirror it --
+        # but it is not a TRADE until it fills, so it has no step until then and
+        # must draw no cell. `d.seq` is a denormalised copy for one index, moved
+        # with the signal's when the order fills; reading it here would put the
+        # fill on the step the order was placed at, and an order that was
+        # cancelled instead would draw a whole column of cells for a trade that
+        # never happened. That is what moved the fleet's duty cycle two trades on
+        # for two cancelled sell-stops.
         rows = conn.execute("""
-            SELECT d.seq, d.account_id, d.decision, d.reason, d.phase,
+            SELECT s.seq, d.account_id, d.decision, d.reason, d.phase,
                    s.symbol, s.master_ticket,
                    e.execution_id, e.status AS exec_status, e.last_profit,
                    e.risk_amount, c.net_pnl, c.r_multiple, c.close_source
@@ -261,7 +270,8 @@ class LiveView(RunView):
                      ON e.account_id = d.account_id
                     AND e.master_ticket = s.master_ticket
               LEFT JOIN execution_close c USING (execution_id)
-             ORDER BY d.seq, d.account_id
+             WHERE s.seq IS NOT NULL
+             ORDER BY s.seq, d.account_id
         """).fetchall()
 
         # A promotion, a bin or a payout draws a marker over its cell. Live,
@@ -405,6 +415,7 @@ class LiveView(RunView):
             SELECT s.seq, SUM(a.balance) AS total
               FROM signal s
               JOIN prop_account a
+             WHERE s.seq IS NOT NULL
              GROUP BY s.seq ORDER BY s.seq
         """).fetchall()
         cash = conn.execute(

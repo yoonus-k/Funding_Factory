@@ -400,6 +400,53 @@ try:
        row and int(row[0]) == 7001, f"master_ticket={row and row[0]}")
     poke("DELETE FROM execution WHERE slave_ticket=88001")
 
+    # A STEP IS A TRADE. A pending order is routed the moment it is placed --
+    # the slave has to be told whether to mirror it -- but it must not consume
+    # a step until it FILLS, because a step is what every account's duty phase
+    # is counted in. Observed live: two sell-stops placed and cancelled moved
+    # the whole fleet two trades on for two things that never happened.
+    print("\n== a pending order is not a trade until it fills ==")
+    before = read("SELECT COALESCE(MAX(seq), -1) FROM signal")[0]
+    call("/orders/place", MASTER, {
+        "master_ticket": 7101, "symbol": "EURUSD", "order_type": 2, "lot_size": 1.0,
+        "price": 1.05, "sl": 1.04, "tp": 1.07})
+    row = read("SELECT seq FROM signal WHERE master_ticket=7101")
+    ok("placing one takes no step", row is not None and row[0] is None,
+       f"seq={row and row[0]}")
+    ok("but the fleet still has its verdicts",
+       read("SELECT COUNT(*) FROM routing_decision d JOIN signal s USING (signal_id) "
+            "WHERE s.master_ticket=7101")[0] > 0)
+    status, active = call("/orders/pending", SLAVE)
+    ok("and the slave is still told to place it",
+       status == 200 and any(o["master_ticket"] == 7101 for o in active),
+       f"HTTP {status}")
+
+    call("/orders/delete", MASTER, {"master_ticket": 7101})
+    after = read("SELECT COALESCE(MAX(seq), -1) FROM signal")[0]
+    ok("cancelling it costs the fleet nothing", after == before,
+       f"max seq {before} -> {after}")
+
+    # ...and the calendar must not draw a cell for it either, or the duty cycle
+    # reads as having moved whatever the sequence says.
+    from wwa.store.live import LiveView                          # noqa: E402
+    drawn = LiveView.open(DB).get_calendar()["cells"]
+    ok("a cancelled order draws no cell",
+       drawn.empty or int(drawn["step"].max()) <= before,
+       f"cells reach step {None if drawn.empty else int(drawn['step'].max())}")
+
+    # The other half: one that FILLS takes the step it became.
+    call("/orders/place", MASTER, {
+        "master_ticket": 7102, "symbol": "EURUSD", "order_type": 2, "lot_size": 1.0,
+        "price": 1.05, "sl": 1.04, "tp": 1.07})
+    call("/orders/triggered", MASTER, {"master_ticket": 7102})
+    row = read("SELECT seq FROM signal WHERE master_ticket=7102")
+    ok("filling one takes the next step", row is not None and row[0] == before + 1,
+       f"seq={row and row[0]}, expected {before + 1}")
+    ok("and its verdicts move with it",
+       read("SELECT COUNT(*) FROM routing_decision d JOIN signal s USING (signal_id) "
+            f"WHERE s.master_ticket=7102 AND d.seq={before + 1}")[0] > 0)
+    call("/trades/close", MASTER, {"master_ticket": 7102})
+
     print("\n== risk is per account ==")
     status, result = call(f"/control/accounts/{account_ids[1]}/risk", ADMIN,
                           {"risk_pct": 0.25})

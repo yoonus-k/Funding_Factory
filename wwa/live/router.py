@@ -488,8 +488,13 @@ def overlap(conn: sqlite3.Connection) -> dict:
     23% for copy-all and 10% for the Revolving Door; this is the live equivalent,
     and since routing is unconditional it is what the fleet actually did.
     """
+    # Only signals that became TRADES. A pending order is routed at placement
+    # and takes its step when it fills, so one still waiting -- or cancelled
+    # without ever filling -- has no step and no place in an overlap measured in
+    # trades. Counting it would credit an account with a trade it never took.
     rows = conn.execute(
-        "SELECT seq, account_id FROM routing_decision WHERE decision='copy'").fetchall()
+        "SELECT s.seq, d.account_id FROM routing_decision d JOIN signal s USING (signal_id) "
+        "WHERE d.decision='copy' AND s.seq IS NOT NULL").fetchall()
     by_account: dict[int, set[int]] = {}
     for r in rows:
         by_account.setdefault(r["account_id"], set()).add(r["seq"])
@@ -516,8 +521,11 @@ def overlap(conn: sqlite3.Connection) -> dict:
 
 def recent(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
     """The last N signals with their per-account verdicts. The calendar, in text."""
+    # By arrival, not by step. A pending order that has not filled has no step
+    # yet, and SQLite sorts NULL last on a DESC -- so "recent" would bury the
+    # one signal that is live right now at the bottom of the list.
     signals = conn.execute(
-        "SELECT * FROM signal ORDER BY seq DESC LIMIT ?", (limit,)).fetchall()
+        "SELECT * FROM signal ORDER BY signal_id DESC LIMIT ?", (limit,)).fetchall()
     out = []
     for s in signals:
         decisions = conn.execute("""
