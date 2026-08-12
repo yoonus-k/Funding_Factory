@@ -489,14 +489,33 @@ neither is "the real one".
 
 | tab | what it is for |
 |---|---|
-| 🏦 **Fleet** | every account with its distance to target, fail line and daily limit; the forms that **add an account you bought**, **bind a terminal** to it and **give it a seat**; promote and close |
-| 🪜 **Pipeline & Ladder** | the **live rotation calendar** — one row per seat, one cell per trade, three level bands — the seats/rung/duty editor, **Simulate trades**, and the overlap metrics |
+| 🏦 **Fleet** | every account with its distance to target, fail line and daily limit; **＋** on the table adds an account you bought, **🔗** in its *terminal* column binds the MT5 terminal that trades it; seat, promote, risk, login and close |
+| 🪜 **Pipeline & Ladder** | the **live rotation calendar** — one row per seat, one cell per trade, three level bands — with **⚙** seats/rung/duty, **🎲** Simulate trades and **↺** reset on its own toolbar, and the overlap metrics below |
 | 🛡 **Safety** | open alerts and reconciliation drift — broker balance against ours |
 | 💵 **Money** | bankroll, and payouts from request to received |
 | 🖥 **Terminals & Trades** | the original per-terminal view: balances, equity, and which slave copied which master ticket |
 
-Two things worth knowing about that page:
+Four things worth knowing about that page:
 
+- **A form that is used once does not live on the page.** Adding an account, binding a
+  terminal, setting seats/rung/duty, rehearsing and resetting are all dialogs behind an
+  icon. What stays on screen is the thing you came to read — the table, or the calendar —
+  with the settings it was drawn under shown as chips on its own toolbar. The forms were
+  permanently stacked below the chart before, which meant the one chart whose grain is
+  *one cell per trade* got whatever pixels were left.
+- **A poller never redraws an open dialog.** The page refetches every 4 seconds; a tick
+  that rebuilds a `<select>` or a grid of inputs is a tick that throws away what you were
+  half way through typing. Each render checks `dialog.open` first.
+- **↺ on the calendar is the full system reset**, and it is the one that empties the
+  record: signals, routing decisions, seats and tenancies, executions, telemetry, alerts —
+  every account back to eval1 at its firm's starting balance and re-seated in account
+  order, so the ladder opens on the same staircase it did the first time. The firms, the
+  fleet policy, the terminals and their bindings and the audit log all survive; the kill
+  switch is *not* cleared, and nothing routes until every terminal reconciles again. It
+  shows the row counts it is about to destroy and needs the word `RESET` typed, because a
+  dialog is a thing people dismiss. The rehearsal's own **Take back the rehearsal**, inside
+  🎲, is the other thing entirely: a surgical undo of exactly the rows tagged `rehearsal`,
+  which refuses on a database holding real signals.
 - **The rotation calendar is not a second chart.** The server builds the Vega-Lite spec
   with the same `wwa.viz.calendar.rotation_calendar` the simulator's own dashboard uses,
   over `LiveView`, and the browser only renders it. A change to the model's chart changes

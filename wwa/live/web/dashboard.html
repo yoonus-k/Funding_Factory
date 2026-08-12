@@ -447,6 +447,95 @@
         }
         .toast.bad { border-color:rgba(239,83,80,.6); }
         .toast.good { border-color:rgba(38,166,154,.6); }
+
+        /* ---- panels with a toolbar ---------------------------------------
+           A card whose first row is its own title, its current settings and
+           the buttons that change them. The settings a chart was drawn under
+           belong ON the chart -- the form that sets them does not, because a
+           form is six inputs of chrome permanently occupying the space the
+           chart is trying to use. */
+        .panel { padding:0; }
+        /* A card that IS the content does not lift on hover. The effect was
+           written for small metric tiles; on a table it moves the row you are
+           reading out from under the pointer. */
+        .glass-panel.panel:hover { transform:none; box-shadow:0 8px 32px rgba(0,0,0,.2); }
+        .panel-head {
+            display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;
+            padding:.85rem 1.1rem; border-bottom:1px solid var(--panel-border);
+        }
+        .panel-title { font-size:1.05rem; font-weight:600; }
+        .panel-head .spacer { margin-left:auto; }
+
+        .chips { display:flex; gap:.4rem; flex-wrap:wrap; }
+        .chip {
+            background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.10);
+            border-radius:999px; padding:.2rem .7rem; font-size:.75rem;
+            color:var(--text-muted); white-space:nowrap;
+        }
+        .chip strong { color:#fff; font-weight:600; }
+
+        .icon-btn {
+            background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.12);
+            color:var(--text-main); width:34px; height:34px; border-radius:10px;
+            cursor:pointer; display:inline-flex; align-items:center;
+            justify-content:center; font-size:1rem; line-height:1; flex:none;
+            transition:background .15s ease, border-color .15s ease;
+        }
+        .icon-btn:hover { background:rgba(94,129,244,.28); border-color:rgba(94,129,244,.55); }
+        .icon-btn.danger:hover { background:rgba(239,83,80,.25); border-color:rgba(239,83,80,.55); }
+        .icon-btn.plus { font-size:1.25rem; font-weight:500; }
+
+        /* The bind affordance, in the terminal column. A link that is not made
+           reads as a gap in the row, which is what it is. */
+        .linkbtn {
+            background:none; border:1px solid transparent; color:var(--text-main);
+            padding:.2rem .45rem; border-radius:7px; cursor:pointer; font-size:.82rem;
+        }
+        .linkbtn:hover { background:rgba(94,129,244,.2); border-color:rgba(94,129,244,.45); }
+        .linkbtn.unbound { color:#5b6373; }
+
+        /* ---- modals -------------------------------------------------------
+           A native <dialog>: it comes with a backdrop, ESC, focus trapping and
+           inertness for the page behind it, none of which is worth
+           reimplementing on a page that manages real money. */
+        dialog.modal {
+            border:none; padding:0; background:transparent; color:var(--text-main);
+            width:min(880px, 94vw); max-height:90vh;
+        }
+        dialog.modal::backdrop { background:rgba(4,6,12,.72); backdrop-filter:blur(3px); }
+        dialog.modal.wide { width:min(1080px, 96vw); }
+        .modal-card {
+            background:#101218; border:1px solid rgba(255,255,255,.13);
+            border-radius:16px; box-shadow:0 24px 70px rgba(0,0,0,.65);
+            display:flex; flex-direction:column; max-height:90vh;
+        }
+        .modal-head {
+            display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;
+            padding:1.05rem 1.3rem; border-bottom:1px solid var(--panel-border);
+        }
+        .modal-head .modal-title { font-size:1.05rem; font-weight:600; }
+        .modal-body { padding:1.2rem 1.3rem; overflow:auto; }
+        .modal-foot {
+            display:flex; gap:.6rem; align-items:center; flex-wrap:wrap;
+            padding:.9rem 1.3rem; border-top:1px solid var(--panel-border);
+        }
+        .modal-foot .spacer { margin-left:auto; }
+        .modal-x {
+            margin-left:auto; background:none; border:none; color:var(--text-muted);
+            font-size:1.3rem; line-height:1; cursor:pointer; padding:.1rem .3rem;
+        }
+        .modal-x:hover { color:#fff; }
+        /* Inside a modal the grid is the whole body, so it carries no padding
+           of its own and no panel background. */
+        .modal-body .form-grid { padding:0; background:none; border:none; box-shadow:none; }
+        .modal-body .form-grid:hover { transform:none; box-shadow:none; }
+
+        .reset-list { font-size:.82rem; }
+        .reset-list .keep { color:#5b6373; }
+        .danger-box {
+            border:1px solid rgba(239,83,80,.45); background:rgba(239,83,80,.08);
+            border-radius:10px; padding:.8rem 1rem; margin-top:1rem;
+        }
     </style>
 </head>
 <body>
@@ -479,134 +568,62 @@
 
     <!-- ==================== FLEET ==================== -->
     <section class="tab-panel active" id="panel-fleet">
-        <div class="section-title">🏦 Prop accounts
-            <span class="hint">distance to target, fail line and daily limit — from that firm's own numbers</span>
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">🏦 Prop accounts</span>
+                <span class="hint">distance to target, fail line and daily limit — from that firm's own numbers</span>
+                <span class="spacer"></span>
+                <button class="icon-btn plus" id="btn-add-account"
+                        title="Add an account you bought">＋</button>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>id</th><th>label</th><th>login</th><th>firm</th><th>phase</th><th>seat</th>
+                        <th class="num">risk</th>
+                        <th class="num">balance</th><th class="num">to target</th>
+                        <th class="num">to fail</th><th class="num">to daily</th>
+                        <th>terminal</th><th>status</th><th>actions</th>
+                    </tr></thead>
+                    <tbody id="fleet-tbody"></tbody>
+                </table>
+            </div>
+            <p class="hint" id="fleet-empty" style="display:none; padding:1rem 1.1rem;">
+                No accounts yet. Add the evaluations you have bought with
+                <strong>＋</strong> above — then bind each one to the MT5 terminal
+                that trades it with the 🔗 in its <em>terminal</em> column, and give
+                it a seat.
+            </p>
         </div>
-        <div class="table-scroll">
-            <table class="data-table">
-                <thead><tr>
-                    <th>id</th><th>label</th><th>login</th><th>firm</th><th>phase</th><th>seat</th>
-                    <th class="num">risk</th>
-                    <th class="num">balance</th><th class="num">to target</th>
-                    <th class="num">to fail</th><th class="num">to daily</th>
-                    <th>terminal</th><th>status</th><th>actions</th>
-                </tr></thead>
-                <tbody id="fleet-tbody"></tbody>
-            </table>
-        </div>
-        <p class="hint" id="fleet-empty" style="display:none">
-            No accounts yet. Add the evaluations you have bought below — then bind
-            each one to the MT5 terminal that trades it, and give it a seat.
-        </p>
-
-        <div class="section-title" style="margin-top:2rem;">➕ Add an account you bought</div>
-        <form class="glass-panel form-grid" id="form-account">
-            <label>Firm<select name="firm_id" id="firm-select" required></select></label>
-            <label>Broker login<input name="login" required placeholder="5100234"></label>
-            <label>Broker server<input name="server" required placeholder="FTMO-Server"></label>
-            <label>Label<input name="label" placeholder="FTMO 100k #1"></label>
-            <label>Phase<select name="phase">
-                <option value="eval1">eval1</option>
-                <option value="eval2">eval2</option>
-                <option value="funded">funded</option>
-            </select></label>
-            <label>Starting balance<input name="starting_balance" type="number" step="any"
-                   placeholder="from the firm"></label>
-            <label>Risk per trade %<input name="risk_pct" type="number" step="any"
-                   value="1" min="0.01" max="20">
-                <span class="hint">what ONE trade here may lose — the slave sizes from it</span>
-            </label>
-            <label class="check"><input type="checkbox" name="charge_fee" checked>
-                Book the evaluation fee now
-                <span class="hint">it left your card today; the bankroll is the ROI denominator</span>
-            </label>
-            <button type="submit">Add account</button>
-        </form>
-
-        <div class="section-title" style="margin-top:2rem;">🖇 Bind a terminal to an account</div>
-        <form class="glass-panel form-grid" id="form-bind">
-            <label>Terminal<select name="node_id" id="node-select" required></select></label>
-            <label>Account<select name="account_id" id="bind-account" required></select></label>
-            <button type="submit">Bind</button>
-            <p class="hint">A terminal appears here the first time its EA syncs. Binding
-               backfills everything it already reported and seeds the balance.</p>
-        </form>
     </section>
 
     <!-- ==================== PIPELINE ==================== -->
     <section class="tab-panel" id="panel-pipeline">
-        <div class="section-title">🪜 The rotation calendar
-            <span class="hint">one row per seat · one cell per trade · three level bands</span>
-        </div>
+        <!-- Only ever holds the "no policy yet" prompt. A fleet with a policy
+             reads its numbers off the chips in the toolbar below. -->
         <div class="glass-panel" id="policy-summary"></div>
 
-        <!-- The three settings that decide what the fleet actually does. Editing
-             them supersedes the policy rather than overwriting it, so every past
-             routing decision stays explainable by the policy_id it stamped. -->
-        <div class="section-title" style="margin-top:1.5rem;">⚙ Seats, ladder rung and duty cycle
-            <span class="hint">rung 1 = each seat opens one trade after the last ·
-                <span id="policy-seated"></span></span>
+        <div class="glass-panel panel">
+            <!-- The settings the chart was drawn under, ON the chart; the forms
+                 that change them are one click away rather than permanently
+                 occupying the space the chart is trying to use. -->
+            <div class="panel-head">
+                <span class="panel-title">🪜 The rotation calendar</span>
+                <span class="hint">one row per seat · one cell per trade · three level bands</span>
+                <span class="spacer"></span>
+                <div class="chips" id="policy-chips"></div>
+                <button class="icon-btn" id="btn-policy-open"
+                        title="Seats, ladder rung and duty cycle">⚙</button>
+                <button class="icon-btn" id="btn-rehearse-open"
+                        title="Simulate trades through the real router">🎲</button>
+                <button class="icon-btn danger" id="btn-reset-open"
+                        title="Reset the ladder to its initial state">↺</button>
+            </div>
+            <div class="chart-wrap">
+                <div id="calendar"></div>
+                <p class="hint" id="calendar-note"></p>
+            </div>
         </div>
-        <form class="glass-panel" id="form-policy">
-            <div class="table-scroll">
-                <table class="data-table">
-                    <thead><tr><th>level</th><th>seats</th><th>ladder rung</th>
-                        <th>trades ON</th><th>trades OFF</th><th>offsets</th></tr></thead>
-                    <tbody id="policy-tbody"></tbody>
-                </table>
-            </div>
-            <div style="display:flex; gap:.6rem; align-items:center; margin-top:1rem; flex-wrap:wrap;">
-                <button type="submit" class="btn">Apply policy</button>
-                <label class="hint" style="display:flex; align-items:center; gap:.4rem;">
-                    <input type="checkbox" id="policy-reseat" checked>
-                    re-seat everyone on the new rungs
-                </label>
-                <span class="hint" id="policy-note"></span>
-            </div>
-            <p class="hint" style="margin-top:.6rem;">
-                A seat's start is written when the account is seated, so changing the rung
-                does nothing on its own — leave <strong>re-seat</strong> ticked unless you
-                want the new numbers to apply only to accounts seated from now on.
-                Seat <em>k</em> opens at k × rung and rests k rungs late — that is why the
-                offsets count down.
-            </p>
-        </form>
-        <div class="glass-panel chart-wrap">
-            <div id="calendar"></div>
-            <p class="hint" id="calendar-note"></p>
-        </div>
-
-        <!-- Rehearsal. Made-up trades through the REAL router, so you can watch
-             accounts promote and seats turn over without waiting for the market.
-             It sits directly under the calendar because the calendar is what
-             moves when you press these: a fired trade is a new column of cells,
-             resting seats visibly skip it, and a pass redraws the bands. On the
-             Fleet tab it moved a table of balances, which is the least
-             interesting thing it does. -->
-        <div class="section-title" style="margin-top:1.5rem;">🎲 Simulate trades
-            <span class="hint">you give the outcome; the real router decides who took it</span>
-        </div>
-        <form class="glass-panel form-grid" id="form-rehearse">
-            <label>Win is worth<input name="win_pct" type="number" step="0.1" value="2.0"> %</label>
-            <label>Loss is worth<input name="loss_pct" type="number" step="0.1" value="1.5"> %</label>
-            <div style="display:flex; gap:.5rem; align-items:end;">
-                <button type="button" class="btn" id="btn-win">▲ Fire a WIN</button>
-                <button type="button" class="btn danger" id="btn-loss">▼ Fire a LOSS</button>
-            </div>
-            <label>Or run<input name="run" type="number" value="40"> trades</label>
-            <label>at win rate<input name="win_rate" type="number" value="55"> %</label>
-            <div style="display:flex; gap:.5rem; align-items:end;">
-                <button type="button" class="btn" id="btn-run">Run them</button>
-                <button type="button" class="btn danger" id="btn-clear">Reset fleet</button>
-            </div>
-            <p class="hint">Only the price action is invented. Who copies comes from the
-               real router — resting accounts rest, laddered ones wait — and passing,
-               blowing up and profit locking read the firm's own numbers. Every row is
-               tagged <code>rehearsal</code>; <strong>Clear</strong> removes exactly those.
-               It refuses on a database that holds real signals.</p>
-            <pre id="rehearse-out" class="hint" style="grid-column:1/-1; margin:0;
-                 white-space:pre-wrap; max-height:16rem; overflow:auto;"></pre>
-        </form>
 
         <div class="section-title" style="margin-top:1.5rem;">🔀 Is the fleet actually revolving?</div>
         <div class="portfolio-grid" id="overlap-metrics"></div>
@@ -715,6 +732,210 @@
     </table>
 
     </section><!-- /panel-terminals -->
+
+    <!-- ==================== MODALS ====================
+         Every form that used to sit under a table lives here instead. They are
+         native <dialog>s, so the page behind them is inert, ESC closes them and
+         the backdrop is the browser's own -- and because they are in the tree
+         the whole time, the pollers below can simply refuse to redraw an open
+         one rather than racing a person's typing. -->
+
+    <dialog class="modal" id="dlg-account">
+        <form class="modal-card" id="form-account" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">➕ Add an account you bought</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>Firm<select name="firm_id" id="firm-select" required></select></label>
+                    <label>Broker login<input name="login" required placeholder="5100234"></label>
+                    <label>Broker server<input name="server" required placeholder="FTMO-Server"></label>
+                    <label>Label<input name="label" placeholder="FTMO 100k #1"></label>
+                    <label>Phase<select name="phase">
+                        <option value="eval1">eval1</option>
+                        <option value="eval2">eval2</option>
+                        <option value="funded">funded</option>
+                    </select></label>
+                    <label>Starting balance<input name="starting_balance" type="number" step="any"
+                           placeholder="from the firm"></label>
+                    <label>Risk per trade %<input name="risk_pct" type="number" step="any"
+                           value="1" min="0.01" max="20">
+                        <span class="hint">what ONE trade here may lose — the slave sizes from it</span>
+                    </label>
+                    <label class="check"><input type="checkbox" name="charge_fee" checked>
+                        Book the evaluation fee now
+                        <span class="hint">it left your card today; the bankroll is the ROI denominator</span>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint">Bind it to a terminal afterwards with the 🔗 in its row.</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Add account</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal" id="dlg-bind">
+        <form class="modal-card" id="form-bind" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">🔗 Bind a terminal</span>
+                <span class="hint" id="bind-subject"></span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>Terminal<select name="node_id" id="node-select" required></select></label>
+                </div>
+                <p class="hint" style="margin-top:1rem;">
+                    A terminal appears here the first time its EA syncs. Binding backfills
+                    everything it already reported and seeds the balance. The
+                    <strong>master</strong> is not listed: it is the signal source, not a
+                    member of the fleet, and holds no account.
+                </p>
+            </div>
+            <div class="modal-foot">
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Bind</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- The three settings that decide what the fleet actually does. Editing
+         them supersedes the policy rather than overwriting it, so every past
+         routing decision stays explainable by the policy_id it stamped. -->
+    <dialog class="modal wide" id="dlg-policy">
+        <form class="modal-card" id="form-policy" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">⚙ Seats, ladder rung and duty cycle</span>
+                <span class="hint">rung 1 = each seat opens one trade after the last ·
+                    <span id="policy-seated"></span></span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead><tr><th>level</th><th>seats</th><th>ladder rung</th>
+                            <th>trades ON</th><th>trades OFF</th><th>offsets</th></tr></thead>
+                        <tbody id="policy-tbody"></tbody>
+                    </table>
+                </div>
+                <p class="hint" style="margin-top:.9rem;">
+                    A seat's start is written when the account is seated, so changing the rung
+                    does nothing on its own — leave <strong>re-seat</strong> ticked unless you
+                    want the new numbers to apply only to accounts seated from now on.
+                    Seat <em>k</em> opens at k × rung and rests k rungs late — that is why the
+                    offsets count down.
+                </p>
+            </div>
+            <div class="modal-foot">
+                <label class="hint" style="display:flex; align-items:center; gap:.4rem;">
+                    <input type="checkbox" id="policy-reseat" checked>
+                    re-seat everyone on the new rungs
+                </label>
+                <span class="hint" id="policy-note"></span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Apply policy</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- Rehearsal. Made-up trades through the REAL router, so you can watch
+         accounts promote and seats turn over without waiting for the market.
+         The dialog deliberately does NOT close when a trade fires: the calendar
+         behind it is what moves, and closing to look at it and reopening to
+         fire again is the whole interaction. -->
+    <dialog class="modal" id="dlg-rehearse">
+        <form class="modal-card" id="form-rehearse" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">🎲 Simulate trades</span>
+                <span class="hint">you give the outcome; the real router decides who took it</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>Win is worth<input name="win_pct" type="number" step="0.1" value="2.0"> %</label>
+                    <label>Loss is worth<input name="loss_pct" type="number" step="0.1" value="1.5"> %</label>
+                    <div style="display:flex; gap:.5rem; align-items:end;">
+                        <button type="button" class="btn" id="btn-win">▲ Fire a WIN</button>
+                        <button type="button" class="btn danger" id="btn-loss">▼ Fire a LOSS</button>
+                    </div>
+                    <label>Or run<input name="run" type="number" value="40"> trades</label>
+                    <label>at win rate<input name="win_rate" type="number" value="55"> %</label>
+                    <div style="display:flex; gap:.5rem; align-items:end;">
+                        <button type="button" class="btn" id="btn-run">Run them</button>
+                    </div>
+                </div>
+                <p class="hint" style="margin-top:1rem;">Only the price action is invented. Who
+                   copies comes from the real router — resting accounts rest, laddered ones
+                   wait — and passing, blowing up and profit locking read the firm's own
+                   numbers. Every row is tagged <code>rehearsal</code>.
+                   <strong>Take back the rehearsal</strong> removes exactly those and puts every
+                   account back at eval1; it refuses on a database that holds real signals.
+                   To empty the record itself, use ↺ on the calendar.</p>
+                <pre id="rehearse-out" class="hint" style="margin:.9rem 0 0;
+                     white-space:pre-wrap; max-height:16rem; overflow:auto;"></pre>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn danger" id="btn-clear">Take back the rehearsal</button>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Done</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- The full reset. It has a preview, an options pair and a word to type,
+         because "reset the system" means different things to the person
+         pressing it and to the schema, and the gap between those two is where a
+         real trading record dies. -->
+    <dialog class="modal wide" id="dlg-reset">
+        <form class="modal-card" id="form-reset" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">↺ Reset the ladder to its initial state</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="hint">Everything the system <strong>produced</strong> goes — signals,
+                   routing decisions, seats and tenancies, executions, telemetry, alerts. Every
+                   account goes back to eval1 at its firm's starting balance and is re-seated in
+                   account order, so the ladder opens on the same staircase it did the first time.
+                   Everything the system <strong>was told</strong> stays: the firms, the fleet
+                   policy, the terminals and their bindings, and the audit log — which this reset
+                   writes itself into.</p>
+                <div class="form-grid" style="margin-top:1rem;">
+                    <label class="check"><input type="checkbox" id="reset-keep-cash">
+                        Keep the cash ledger
+                        <span class="hint">fees and payouts happened outside this system</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="reset-wipe-accounts">
+                        Delete the accounts entirely
+                        <span class="hint">rather than putting them back at eval1</span>
+                    </label>
+                </div>
+                <div id="reset-preview" class="reset-list" style="margin-top:1rem;"></div>
+                <div class="danger-box">
+                    <label style="display:flex; flex-direction:column; gap:.4rem; font-size:.8rem;">
+                        Type <strong>RESET</strong> to confirm
+                        <input id="reset-confirm" placeholder="RESET" autocomplete="off"
+                               style="background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.12);
+                                      color:#fff; padding:.5rem .6rem; border-radius:8px; max-width:14rem;">
+                    </label>
+                    <p class="hint" style="margin-top:.5rem;">A halt is not cleared by this —
+                       the kill switch is a decision you made about the world. Nothing routes
+                       again until every terminal has reconciled against the broker.</p>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn danger">Reset the system</button>
+            </div>
+        </form>
+    </dialog>
 
     <!-- Vega, for the rotation calendar. The spec is built server-side by the
          SAME `wwa.viz.calendar.rotation_calendar` the simulator's dashboard
@@ -1161,6 +1382,28 @@
             setTimeout(() => el.remove(), 6000);
         }
 
+        /* ---- modals -------------------------------------------------------
+           `showModal` is what makes the page behind inert and gives ESC and the
+           backdrop for free. The only rule the rest of the file has to keep is
+           `isOpen`: a poller must never redraw the inside of an open dialog,
+           because a 4s tick that rewrites a <select> or a table of inputs is a
+           tick that throws away what the operator was in the middle of typing. */
+        const dlg = (id) => document.getElementById(id);
+        const isOpen = (id) => dlg(id).open;
+
+        function openModal(id) {
+            const el = dlg(id);
+            if (!el.open) el.showModal();
+        }
+        function closeModal(id) {
+            const el = dlg(id);
+            if (el.open) el.close();
+        }
+        document.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-close]');
+            if (button) closeModal(button.closest('dialog').id);
+        });
+
         const money = (v, digits = 0) => v === null || v === undefined
             ? '<span class="unset">—</span>'
             : (v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString(undefined,
@@ -1229,7 +1472,13 @@
                     <td class="num">${signed(room.target)}</td>
                     <td class="num">${signed(room.fail)}</td>
                     <td class="num">${signed(room.daily)}</td>
-                    <td>${a.node || '<span class="unset">—</span>'}</td>
+                    <td>${a.node
+                        ? `<button class="linkbtn" data-act="bind" data-id="${a.account_id}"
+                                   title="Traded by ${a.node} — click to bind a different terminal"
+                                   >🔗 ${a.node}</button>`
+                        : `<button class="linkbtn unbound" data-act="bind" data-id="${a.account_id}"
+                                   title="No terminal trades this account — click to bind one"
+                                   >🔗 bind</button>`}</td>
                     <td>${a.node_status}${days}</td>
                     <td>
                         <button class="btn small" data-act="seat" data-id="${a.account_id}">seat</button>
@@ -1246,7 +1495,7 @@
             // an account that does not exist.
             const options = accountsCache.map(a =>
                 `<option value="${a.account_id}">${a.account_id} — ${a.label || a.broker_login}</option>`).join('');
-            ['bind-account', 'payout-account'].forEach(id => {
+            ['payout-account'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el && el.innerHTML !== options) el.innerHTML = options;
             });
@@ -1256,6 +1505,14 @@
             const button = event.target.closest('button[data-act]');
             if (!button) return;
             const id = button.dataset.id;
+            if (button.dataset.act === 'bind') {
+                // The account is decided by the row that was clicked, so the
+                // dialog asks the one question left: which terminal. The picker
+                // that used to sit under the table had to ask both, and could
+                // therefore be answered with a pair nobody meant.
+                openBind(id);
+                return;
+            }
             if (button.dataset.act === 'seat') {
                 const phase = prompt('Seat at which level? eval1 / eval2 / funded', 'eval1');
                 if (!phase) return;
@@ -1312,8 +1569,14 @@
             refreshFleet(true);
         });
 
+        // The ＋ on the table, and the one in the empty-state line under it.
+        document.getElementById('btn-add-account').onclick = async () => {
+            await renderPickers();
+            openModal('dlg-account');
+        };
+
         document.getElementById('form-account').addEventListener('submit', async (event) => {
-            event.preventDefault();
+            event.preventDefault();          // ...which also holds the dialog open
             const form = new FormData(event.target);
             const body = Object.fromEntries(form.entries());
             body.charge_fee = form.get('charge_fee') === 'on';
@@ -1325,19 +1588,36 @@
                       + `, risk ${result.risk_pct.toFixed(2)}% per trade`
                       + (result.fee_booked ? `, fee ${money(result.fee_booked, 2)} booked` : ''), 'good');
                 event.target.reset();
+                closeModal('dlg-account');
                 refreshFleet(true);
             }
+            // On a refusal the dialog stays open with what was typed still in it.
         });
+
+        // ---- binding a terminal -------------------------------------------
+        // The account comes from the row, not from a second select.
+        let bindAccountId = null;
+
+        async function openBind(accountId) {
+            bindAccountId = accountId;
+            const account = accountsCache.find(a => String(a.account_id) === String(accountId));
+            document.getElementById('bind-subject').textContent = account
+                ? `account ${account.account_id} — ${account.label || account.broker_login}`
+                + (account.node ? ` · currently ${account.node}` : ' · no terminal yet')
+                : `account ${accountId}`;
+            await renderPickers();
+            openModal('dlg-bind');
+        }
 
         document.getElementById('form-bind').addEventListener('submit', async (event) => {
             event.preventDefault();
-            const form = new FormData(event.target);
-            const node = form.get('node_id');
+            const node = new FormData(event.target).get('node_id');
             const result = await post(`/control/nodes/${node}/bind`,
-                                      { account_id: Number(form.get('account_id')) });
+                                      { account_id: Number(bindAccountId) });
             if (result) {
                 toast(`${node} → account ${result.account_id}: backfilled `
                       + `${result.executions_backfilled} execution(s)`, 'good');
+                closeModal('dlg-bind');
                 refreshFleet(true);
             }
         });
@@ -1345,16 +1625,27 @@
         async function renderPickers() {
             const [firms, nodes] = await Promise.all([
                 getJSON('/control/firms'), getJSON('/control/nodes')]);
-            const firmSelect = document.getElementById('firm-select');
-            const firmOptions = (firms.firms || []).map(f =>
-                `<option value="${f.firm_id}">${f.label || f.firm_id}</option>`).join('');
-            if (firmSelect.innerHTML !== firmOptions) firmSelect.innerHTML = firmOptions;
 
-            const nodeSelect = document.getElementById('node-select');
-            const nodeOptions = (nodes.nodes || []).filter(n => n.role === 'slave' || n.role === 'master')
-                .map(n => `<option value="${n.node_id}">${n.node_id} (${n.role}, ${n.status})`
-                          + `${n.account_id ? ' → account ' + n.account_id : ' — unbound'}</option>`).join('');
-            if (nodeSelect.innerHTML !== nodeOptions) nodeSelect.innerHTML = nodeOptions;
+            // Rebuilding a <select> throws away the option under the cursor, so
+            // neither of these is touched while the dialog holding it is open.
+            if (!isOpen('dlg-account')) {
+                const firmSelect = document.getElementById('firm-select');
+                const firmOptions = (firms.firms || []).map(f =>
+                    `<option value="${f.firm_id}">${f.label || f.firm_id}</option>`).join('');
+                if (firmSelect.innerHTML !== firmOptions) firmSelect.innerHTML = firmOptions;
+            }
+
+            // Slaves only. `fleet.bind_node` refuses a master — it is the signal
+            // source and holds no seat — so listing one here offers a choice
+            // whose only outcome is a refusal.
+            if (!isOpen('dlg-bind')) {
+                const nodeSelect = document.getElementById('node-select');
+                const nodeOptions = (nodes.nodes || []).filter(n => n.role === 'slave')
+                    .map(n => `<option value="${n.node_id}">${n.node_id} (${n.status})`
+                              + `${n.account_id ? ' → account ' + n.account_id : ' — unbound'}</option>`).join('')
+                    || '<option value="" disabled>no slave terminal has synced yet</option>';
+                if (nodeSelect.innerHTML !== nodeOptions) nodeSelect.innerHTML = nodeOptions;
+            }
         }
 
         // ---- rehearsal ----------------------------------------------------
@@ -1421,7 +1712,8 @@ reset ${reset.accounts} account(s) to eval1 and `
         };
         document.getElementById('btn-clear').onclick = () => {
             if (confirm('Delete every rehearsal trade AND reset every account back to '
-                        + 'eval1 at its starting balance? Real history is untouched.')) {
+                        + 'eval1 at its starting balance? Real history is untouched — '
+                        + 'to empty the record itself, use ↺ on the calendar.')) {
                 rehearse({ clear: true });
             }
         };
@@ -1443,6 +1735,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                         toast('policy imported', 'good'); renderPipeline(true);
                     }
                 };
+                document.getElementById('policy-chips').innerHTML =
+                    '<span class="chip">no fleet policy</span>';
             } else {
                 // Nothing to say once a policy exists: the editable grid below
                 // carries the same seats, rungs, duty cycle and offsets, and a
@@ -1453,11 +1747,28 @@ reset ${reset.accounts} account(s) to eval1 and `
                 summary.style.display = 'none';
                 summary.innerHTML = '';
 
-                // The editable grid. Rebuilt only when the shape changes, so
-                // typing into a field is not wiped by the next 4s poll.
+                // What the chart in front of you was drawn under. Three levels
+                // that agree collapse to one chip, because three identical rows
+                // read as three different things.
+                const levels = policy.levels || [];
+                const shape = l => `<strong>${l.seats}</strong> seats · rung `
+                    + `<strong>${l.stagger_trades}</strong> · `
+                    + `<strong>${l.rotation_on_trades}</strong> on / `
+                    + `<strong>${l.rotation_off_trades}</strong> off`;
+                const uniform = levels.length > 1
+                    && levels.every(l => shape(l) === shape(levels[0]));
+                document.getElementById('policy-chips').innerHTML =
+                    (uniform
+                        ? `<span class="chip">every level · ${shape(levels[0])}</span>`
+                        : levels.map(l => `<span class="chip">${l.phase} · ${shape(l)}</span>`).join(''))
+                    + `<span class="chip"><strong>${policy.seated.length}</strong> seated</span>`;
+
+                // The editable grid. Rebuilt only when the shape changes, and
+                // never while the dialog holding it is open, so typing into a
+                // field is not wiped by the next 4s poll.
                 const tbody = document.getElementById('policy-tbody');
                 const stamp = JSON.stringify(policy.levels);
-                if (force || tbody.dataset.stamp !== stamp) {
+                if (!isOpen('dlg-policy') && (force || tbody.dataset.stamp !== stamp)) {
                     tbody.dataset.stamp = stamp;
                     tbody.innerHTML = (policy.levels || []).map(l => `<tr>
                         <td><strong>${l.phase}</strong></td>
@@ -1512,8 +1823,80 @@ reset ${reset.accounts} account(s) to eval1 and `
             toast(`policy ${result.policy_id} applied`
                   + (moved.length ? `; re-seated ${moved.length}` : ''), 'good');
             if (moved.length) console.log(moved.join('\n'));
+            closeModal('dlg-policy');
             invalidate();
             renderPipeline(true);
+        });
+
+        // ---- the calendar's toolbar ---------------------------------------
+        document.getElementById('btn-policy-open').onclick = () => {
+            // Force a rebuild first: the grid is not redrawn while the dialog is
+            // open, so it has to be current at the moment it opens.
+            renderPipeline(true).catch(() => {}).then(() => openModal('dlg-policy'));
+        };
+        document.getElementById('btn-rehearse-open').onclick = () => {
+            document.getElementById('rehearse-out').textContent = '';
+            openModal('dlg-rehearse');
+        };
+        document.getElementById('btn-reset-open').onclick = () => {
+            document.getElementById('reset-confirm').value = '';
+            renderResetPreview();
+            openModal('dlg-reset');
+        };
+
+        // ---- the full reset -------------------------------------------------
+        // Surfaced here because the calendar IS the ladder: this is the button
+        // that empties every column on it.
+        function resetOptions() {
+            return {
+                keep_cash: document.getElementById('reset-keep-cash').checked,
+                wipe_accounts: document.getElementById('reset-wipe-accounts').checked,
+            };
+        }
+
+        async function renderResetPreview() {
+            const options = resetOptions();
+            const preview = document.getElementById('reset-preview');
+            preview.innerHTML = '<span class="hint">reading the record…</span>';
+            const plan = await getJSON(`/control/reset?keep_cash=${options.keep_cash}`
+                                       + `&wipe_accounts=${options.wipe_accounts}`);
+            const row = (entry) => `<tr><td>${entry.table}</td>
+                <td class="num">${entry.rows.toLocaleString()}</td>
+                <td>${entry.action}</td><td class="hint">${entry.why}</td></tr>`;
+            const going = (plan.clears || []).filter(c => c.rows);
+            preview.innerHTML = `
+                <p class="hint" style="margin-bottom:.5rem;">
+                    <strong>${(plan.rows_affected || 0).toLocaleString()}</strong> row(s) go across
+                    ${going.length} table(s); ${(plan.keeps || []).length} table(s) are untouched.
+                </p>
+                <div class="table-scroll"><table class="data-table">
+                    <thead><tr><th>table</th><th class="num">rows</th><th>action</th><th>what it is</th></tr></thead>
+                    <tbody>${going.map(row).join('')
+                        || '<tr><td colspan="4" class="hint">nothing to clear — the record is already empty</td></tr>'}
+                    </tbody></table></div>
+                <p class="hint keep" style="margin-top:.5rem;">kept: ${
+                    (plan.keeps || []).map(k => k.table).join(', ')}</p>`;
+        }
+
+        document.getElementById('reset-keep-cash').onchange = renderResetPreview;
+        document.getElementById('reset-wipe-accounts').onchange = renderResetPreview;
+
+        document.getElementById('form-reset').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const result = await post('/control/reset', {
+                confirm: document.getElementById('reset-confirm').value,
+                ...resetOptions(),
+            });
+            if (!result) return;          // the refusal is already on screen
+            toast(`reset: ${result.rows_deleted.toLocaleString()} row(s) deleted, `
+                  + (result.accounts_wiped
+                      ? `${Object.keys(result.emptied).length} table(s) emptied, accounts deleted`
+                      : `${result.accounts_reset} account(s) back at eval1, `
+                        + `${result.reseated.length} re-seated`)
+                  + (result.still_halted ? ' — the fleet is still halted' : ''), 'good');
+            closeModal('dlg-reset');
+            invalidate();
+            refreshFleet(true);
         });
 
         async function renderOverlap() {
