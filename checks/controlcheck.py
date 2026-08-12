@@ -110,6 +110,17 @@ def poke(*statements: str) -> None:
         conn.close()
 
 
+def read(query: str):
+    """One row from behind the running server, or None. Closed for the same
+    reason `poke` is: a leaked handle holds a WAL lock and hangs the next
+    request, which reads as a deadlock in whatever endpoint came next."""
+    conn = sqlite3.connect(DB, timeout=10)
+    try:
+        return conn.execute(query).fetchone()
+    finally:
+        conn.close()
+
+
 print(f"db   : {DB}")
 print(f"port : {PORT}\n")
 
@@ -356,6 +367,38 @@ try:
        not any(t["master_ticket"] == 7002 for t in active),
        f"{[t['master_ticket'] for t in active]}")
     call("/trades/close", MASTER, {"master_ticket": 7002})
+
+    # A PENDING ORDER THAT FILLS IS STILL THE MASTER'S TRADE. The terminal
+    # resolves a position's master ticket from its own mappings, and for a few
+    # seconds after a pending order triggers it has not moved that mapping
+    # across yet -- so the position is reported unmapped. Observed live: the
+    # execution row was written with master_ticket 0, `store/live.py` joins
+    # decisions to executions ON the master ticket, and the account drew as
+    # SKIPPED on a trade it had actually taken and won. The row's identity must
+    # therefore be BACKFILLABLE.
+    sync_body = {
+        "slave_id": "Slv_C1",
+        "account": {"broker": "FTMO", "balance": 100000, "equity": 100000,
+                    "margin_level": 0},
+        "trades": [{"master_ticket": 0, "slave_ticket": 88001, "symbol": "EURUSD",
+                    "type": 0, "volume": 1.0, "price": 1.1, "sl": 1.09, "tp": 1.12,
+                    "profit": 12.0}]}
+    call("/slaves/sync", SLAVE, sync_body)
+    sync_body["trades"][0]["master_ticket"] = 7001
+    call("/slaves/sync", SLAVE, sync_body)
+    row = read("SELECT master_ticket FROM execution WHERE slave_ticket=88001")
+    ok("an unmapped position's master ticket is backfilled",
+       row and int(row[0]) == 7001, f"master_ticket={row and row[0]}")
+
+    # ...and only in that direction. A real ticket replaced by a DIFFERENT real
+    # one is the copier losing track of which trade this is; agreeing with it
+    # silently is worse than leaving the contradiction where it can be seen.
+    sync_body["trades"][0]["master_ticket"] = 7099
+    call("/slaves/sync", SLAVE, sync_body)
+    row = read("SELECT master_ticket FROM execution WHERE slave_ticket=88001")
+    ok("but a conflicting one never overwrites it",
+       row and int(row[0]) == 7001, f"master_ticket={row and row[0]}")
+    poke("DELETE FROM execution WHERE slave_ticket=88001")
 
     print("\n== risk is per account ==")
     status, result = call(f"/control/accounts/{account_ids[1]}/risk", ADMIN,

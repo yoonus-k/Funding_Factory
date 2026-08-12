@@ -26,9 +26,14 @@
 //  control-centre key: this one opens and closes trades, that one can halt the
 //  fleet and reset the database, and only one of them belongs in an EA input
 //  on a laptop.
+//
+//  IT SHIPS EMPTY, AND MUST STAY EMPTY IN THE REPOSITORY. Type the key into the
+//  EA's inputs in the terminal -- that is what an input is for, it survives a
+//  recompile, and it keeps a working credential out of a file that gets
+//  committed. A default pasted here was committed once already.
 input string   API_URL        = "https://sync.trading2030.online";  // API Base URL (public)
 input string   MASTER_ID      = "Master_01";                  // Dashboard ID
-input string   MASTER_KEY     = "5wJ6eLA1vfdoho488JJqtiosZ82VpGcITLlgXIVlckg";                           // WWA_MASTER_KEY (required off-VPS)
+input string   MASTER_KEY     = "";                           // WWA_MASTER_KEY (required off-VPS)
 input int      RETRY_ATTEMPTS = 3;                            // Max retry attempts on failure
 input int      RETRY_DELAY_MS = 1000;                         // Delay between retries (ms)
 

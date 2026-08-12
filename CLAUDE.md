@@ -419,6 +419,36 @@ Three places it is lossy, all deliberate:
 - **`regime` is blank.** Live there is no hidden regime — the market is the market, not a
   state the model drew. Left empty rather than invented.
 
+**`execution.master_ticket` is the ONLY thing joining a decision to its outcome, and it is
+backfilled, never overwritten.** `store/live.py::_trades` joins `routing_decision` to
+`execution` on `(account_id, master_ticket)`; miss that join and the account draws as a
+**skip on a trade it took and won** — a losing fleet and a working one look identical.
+The row is created by the first telemetry that mentions the slave ticket, and that report
+can predate the terminal knowing which master trade it belongs to: a pending order that
+fills within seconds is reported as an *unmapped position*, because the slave EA resolved a
+position's master from `g_mappings` alone and moved the mapping across only when the
+master's order left `/orders/pending`. Measured live: order placed 17:49:43, filled by
+17:49:48, promoted 17:49:57 — a nine-second hole, and `observe` wrote `master_ticket` on
+INSERT only, so the 0 was permanent. Three changes, because one alone only narrows it:
+`PromoteTriggeredOrders()` runs every timer tick instead of on the master's order
+disappearing; the telemetry payload falls back to the order mappings (the order ticket *is*
+the position ticket, so there is nothing to guess); and `executions.observe` backfills
+`0 → real`. **`real → different-real` is refused and printed** — that is the copier losing
+track of which trade this is, and silently agreeing with it is worse than leaving the
+contradiction visible. `checks/controlcheck.py` asserts both directions. The same UPDATE
+corrects `order_type` and `open_price` when a pending row becomes a position: the price a
+limit was *placed* at is not the price it *filled* at, and an R multiple is measured from
+the fill.
+
+**Every non-trade cell draws the same grey, so the calendar carries `reason` and the
+tooltip has a `Why` line.** Live, "skipped" covers nine router verdicts, one of which
+(`routed_not_executed` — "routed, but nothing opened") is a *fault*: a terminal that is
+down or an order the broker rejected. `Reason.WHY` labels the words the model knows;
+anything else — the router's vocabulary is its own — falls through to the raw word with its
+underscores opened out, so a new verdict appears in the tooltip without a second list to
+keep in step. `Reason.WAITING_RUNG` / `HOLDING_SEAT` cover the two cells that have no trade
+event at all.
+
 **A promotion recorded after the last signal stretches the horizon rather than falling off
 the edge.** The firm's email arrives when it arrives, so `phase_transition` rows past
 `max(seq)` become events of their own and `steps` grows to cover them. Without that

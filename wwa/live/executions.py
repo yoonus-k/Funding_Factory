@@ -84,7 +84,8 @@ def observe(conn: sqlite3.Connection, slave_id: str, trades, stamp: str,
         reported.add(slave_ticket)
 
         row = conn.execute(
-            "SELECT execution_id, status FROM execution WHERE slave_id=? AND slave_ticket=?",
+            "SELECT execution_id, status, master_ticket, order_type "
+            "FROM execution WHERE slave_id=? AND slave_ticket=?",
             (slave_id, slave_ticket)).fetchone()
 
         if row is None:
@@ -108,6 +109,35 @@ def observe(conn: sqlite3.Connection, slave_id: str, trades, stamp: str,
             print(f"[exec] RESURRECTED {slave_id}#{slave_ticket}: reported open again "
                   f"after being closed. Check WWA_CLOSE_GRACE_SECONDS "
                   f"(currently {CLOSE_GRACE_SECONDS}s).", flush=True)
+
+        # IDENTITY IS BACKFILLED, NEVER OVERWRITTEN. A row is created from the
+        # first telemetry that mentions the ticket, and that report can predate
+        # the terminal knowing which master trade it belongs to -- a pending
+        # order that fills within seconds is reported as an unmapped position
+        # until the EA promotes it. A master ticket written as 0 then stayed 0
+        # for good, and `store/live.py` joins decisions to executions ON the
+        # master ticket, so the account showed as SKIPPED on a trade it had
+        # taken. Only 0 -> real is allowed: real -> different-real would be the
+        # copier losing track of which trade this is, and silently agreeing
+        # with it is worse than leaving the contradiction visible.
+        master_ticket = int(t.master_ticket)
+        if master_ticket > 0 and not int(row["master_ticket"] or 0):
+            conn.execute("UPDATE execution SET master_ticket=? WHERE execution_id=?",
+                         (master_ticket, row["execution_id"]))
+        elif master_ticket > 0 and int(row["master_ticket"]) != master_ticket:
+            print(f"[exec] CONFLICT {slave_id}#{slave_ticket}: recorded against master "
+                  f"{row['master_ticket']}, now reported as {master_ticket}. Keeping "
+                  f"the original.", flush=True)
+
+        # A pending order that fills keeps its row -- the position inherits the
+        # order's ticket -- so the row's type and entry are the ORDER's until
+        # they are corrected here. `open_price` is what an R multiple is measured
+        # from, and the price a limit was placed at is not the price it filled at.
+        filled = int(t.type) in (0, 1) and int(row["order_type"] or 0) > 1
+        if filled:
+            conn.execute("UPDATE execution SET order_type=?, open_price=? "
+                         "WHERE execution_id=?",
+                         (int(t.type), float(t.price), row["execution_id"]))
 
         conn.execute("""
             UPDATE execution

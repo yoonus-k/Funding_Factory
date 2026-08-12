@@ -100,11 +100,42 @@ class Reason:
     # Not a trade-event tag: why an account vacated a seat (see models/slot.py).
     PROMOTED = "promoted"
 
+    # Not trade-event tags either: why a seat-step has no trade event at all.
+    # A cell with no record is drawn from the tenancy alone, and these are the
+    # only two ways that happens.
+    WAITING_RUNG = "waiting_for_rung"
+    HOLDING_SEAT = "holding_seat"
+
     # Reasons that move an account between stages -- what the funnel counts.
     TRANSITIONS = (P1_PASSED, P2_PASSED, PAID, BLOWN, DAILY_LOSS)
     # Both ways an account dies. `get_funnel` counts them together -- an account
     # is blown either way -- while the trade log keeps them apart.
     DEATHS = (BLOWN, DAILY_LOSS)
+
+    # Why a cell is what it is, in words a chart tooltip can show. Every skip
+    # draws the same grey, so this is the only place the difference between
+    # "resting by rotation", "not started yet" and "routed and nothing opened"
+    # is visible. Live, the router's own vocabulary arrives here too and is
+    # NOT enumerated: `viz.calendar` falls back to the raw word with its
+    # underscores opened out, which is how a new router verdict shows up in the
+    # tooltip without a second list to keep in step.
+    WHY = {
+        TRADE: "traded",
+        SKIPPED: "setup skipped",
+        REST: "resting (rotation)",
+        WAITING_RUNG: "waiting for its rung",
+        HOLDING_SEAT: "seat held, waiting for room above",
+        P1_PASSED: "passed to Phase 2",
+        P2_PASSED: "passed to Funded",
+        BLOWN: "blown (drawdown)",
+        DAILY_LOSS: "blown (daily loss limit)",
+        LOCK_RESET: "payout locked",
+        PAID: "paid out and closed",
+        # Live only, and the one value here that is a FAULT: the router cleared
+        # this account and no position opened. A terminal that is down, or an
+        # order the broker rejected.
+        "routed_not_executed": "routed, but nothing opened",
+    }
 
     # How a stint ended, in words a chart tooltip can show.
     OUTCOME = {

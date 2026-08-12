@@ -316,15 +316,20 @@ void OnTimer()
    // 4. Poll api for pending orders - MUST BE AFTER PollActiveTrades
    // for the Trigger/Active cross-reference logic to work correctly
    PollPendingOrders();
-   
-   // 5. Sync dashboard telemetry
+
+   // 5. Move any of our pending orders that has filled into the position
+   //    mappings, BEFORE telemetry -- a position reported without its master
+   //    ticket is recorded without one for good.
+   PromoteTriggeredOrders();
+
+   // 6. Sync dashboard telemetry
    if(tick_counter >= 10)
    {
       SyncStateToBackend();
       tick_counter = 0;
    }
 
-   // 6. Report closed deals -- every 60s, not every 5s. Scanning 48 hours of
+   // 7. Report closed deals -- every 60s, not every 5s. Scanning 48 hours of
    //    deal history is far more work than a telemetry post, and the record
    //    does not need to be current to the second. The backend's own inference
    //    covers the gap either way.
@@ -1384,6 +1389,81 @@ void CheckAndModifyOrder(long master_ticket, double new_price, double new_sl, do
 }
 
 //+------------------------------------------------------------------+
+//| Promote any of OUR pending orders that has become a position.       |
+//|                                                                     |
+//| This used to happen only inside DeleteSlaveOrder, i.e. only once the |
+//| MASTER's order had vanished from /orders/pending -- so a slave order |
+//| that filled in the seconds after it was placed sat in                |
+//| g_order_mappings with a live position behind it. Telemetry resolves  |
+//| a position's master ticket from g_mappings alone, so that position   |
+//| was reported with master_ticket 0, the backend wrote an execution    |
+//| row with 0, and the calendar -- which joins decisions to executions  |
+//| ON master_ticket -- drew the account as SKIPPED on a trade it had    |
+//| actually taken. Observed live: order placed 17:49:43, filled by      |
+//| 17:49:48, promoted 17:49:57. A nine-second hole.                     |
+//|                                                                     |
+//| Running it on its own timer closes the hole to one tick; the         |
+//| fallback in SyncStateToBackend closes what is left of it.            |
+//+------------------------------------------------------------------+
+void PromoteTriggeredOrders()
+{
+   for(int i = ArraySize(g_order_mappings) - 1; i >= 0; i--)
+   {
+      ulong slave_ticket = g_order_mappings[i].slave_ticket;
+
+      // Still pending? Then there is nothing to promote.
+      bool pending = false;
+      for(int j = 0; j < OrdersTotal(); j++)
+      {
+         if(OrderGetTicket(j) == slave_ticket) { pending = true; break; }
+      }
+      if(pending) continue;
+
+      if(PromoteOrderToPosition(i))
+         RemoveOrderMapping(i);
+      // Not a position either: leave it. DeleteSlaveOrder owns that case,
+      // because only the master's order list can say whether it was cancelled.
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Move one order mapping into the position mappings, if its order    |
+//| has filled. Returns false if no position answers to it.            |
+//+------------------------------------------------------------------+
+bool PromoteOrderToPosition(int mapping_index)
+{
+   long  master_ticket = g_order_mappings[mapping_index].master_ticket;
+   ulong slave_ticket  = g_order_mappings[mapping_index].slave_ticket;
+
+   for(int i = 0; i < PositionsTotal(); i++)
+   {
+      ulong pos_ticket = PositionGetTicket(i);
+      if(pos_ticket == 0) continue;
+
+      // MT5: a triggered pending order becomes a position whose ticket is the
+      // order's, and whose POSITION_IDENTIFIER is the same value. Both are
+      // checked because a broker that renumbers still keeps the identifier.
+      if(pos_ticket != slave_ticket &&
+         PositionGetInteger(POSITION_IDENTIFIER) != (long)slave_ticket)
+         continue;
+
+      int size = ArraySize(g_mappings);
+      ArrayResize(g_mappings, size + 1);
+      g_mappings[size].master_ticket = master_ticket;
+      g_mappings[size].slave_ticket  = pos_ticket;
+      g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
+      g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
+      g_mappings[size].master_lots   = g_order_mappings[mapping_index].master_lots;
+      g_mappings[size].intended_lots = g_order_mappings[mapping_index].intended_lots;
+      LinkPosition(master_ticket, pos_ticket);
+      GlobalVariableDel("TS_O_" + IntegerToString(master_ticket));
+      Print("[S] Pnd triggered -> promoted to pos ", PositionGetString(POSITION_SYMBOL));
+      return true;
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
 //| Check for deleted/triggered orders on master                        |
 //+------------------------------------------------------------------+
 void CheckForDeletedOrders(long &api_orders[], int count)
@@ -1429,40 +1509,12 @@ void DeleteSlaveOrder(int mapping_index)
    
    if(!exists)
    {
-      // Pending order is gone - check if it TRIGGERED (became a position)
-      // by searching for a position that originated from this order ticket
-      bool promoted = false;
-      for(int i = 0; i < PositionsTotal(); i++)
-      {
-         ulong pos_ticket = PositionGetTicket(i);
-         if(pos_ticket > 0)
-         {
-            // MT5: when a pending order triggers, the resulting position
-            // has a ticket equal to the order ticket OR the POSITION_IDENTIFIER matches the order ticket.
-            // On MetaQuotes servers, the Position Ticket identifies the trade.
-            if(pos_ticket == slave_ticket || PositionGetInteger(POSITION_IDENTIFIER) == (long)slave_ticket)
-            {
-               // PROMOTE: move from g_order_mappings -> g_mappings
-               int size = ArraySize(g_mappings);
-               ArrayResize(g_mappings, size + 1);
-               g_mappings[size].master_ticket = master_ticket;
-               g_mappings[size].slave_ticket  = pos_ticket;
-               g_mappings[size].master_sl     = PositionGetDouble(POSITION_SL);
-               g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
-               g_mappings[size].master_lots   = g_order_mappings[mapping_index].master_lots;
-               g_mappings[size].intended_lots = g_order_mappings[mapping_index].intended_lots;
-               LinkPosition(master_ticket, pos_ticket);
-               GlobalVariableDel("TS_O_" + IntegerToString(master_ticket));
-               Print("[S] Pnd triggered -> promoted to pos ", PositionGetString(POSITION_SYMBOL));
-               promoted = true;
-               break;
-            }
-         }
-      }
-      
-      if(!promoted)
+      // Pending order is gone - did it TRIGGER (become a position), or was it
+      // cancelled? PromoteTriggeredOrders normally gets there first; this is
+      // the same question asked from the other side.
+      if(!PromoteOrderToPosition(mapping_index))
          Print("[S] Pnd already gone (deleted).");
-      
+
       RemoveOrderMapping(mapping_index);
       return;
    }
@@ -1910,7 +1962,26 @@ void SyncStateToBackend()
                break;
             }
          }
-         
+         // A position born from one of OUR pending orders, in the tick before
+         // PromoteTriggeredOrders moves it across. Reporting 0 here is what put
+         // an executed trade on the calendar as SKIPPED: the backend keys an
+         // execution on the master ticket it is first told, and never revises
+         // it. There is no ambiguity to resolve -- the order ticket IS the
+         // position ticket -- so answer from the order mappings.
+         if(master_ticket == 0)
+         {
+            long identifier = PositionGetInteger(POSITION_IDENTIFIER);
+            for(int j = 0; j < ArraySize(g_order_mappings); j++)
+            {
+               ulong mapped = g_order_mappings[j].slave_ticket;
+               if(mapped == ticket || (long)mapped == identifier)
+               {
+                  master_ticket = g_order_mappings[j].master_ticket;
+                  break;
+               }
+            }
+         }
+
          if(!first) json += ",";
          json += "{";
          json += "\"master_ticket\":" + IntegerToString(master_ticket) + ",";

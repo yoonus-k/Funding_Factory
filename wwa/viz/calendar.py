@@ -49,7 +49,7 @@ from __future__ import annotations
 import altair as alt
 import pandas as pd
 
-from wwa.models.enums import Action, Marker, Phase
+from wwa.models.enums import Action, Marker, Phase, Reason
 from wwa.viz.palette import (
     ACTION_COLOR, ACTION_EMPHASIS, ACTION_LABEL, AXIS, CELL_BLOWN, CELL_LOCKED,
     GRID, INK, INK_MUTED, MARKER_COLOR, MARKER_GLYPH, MARKER_LABEL, PHASE_LABEL,
@@ -376,12 +376,19 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
         # depending on where the pointer landed. Both layers now show the same
         # fields, and the event is one of them.
         cells["event"] = cells["marker"].map(MARKER_LABEL)
+        # `Outcome` says WHAT the cell is and every skip says the same thing;
+        # `Why` says which kind of skip. Unknown words are shown rather than
+        # blanked -- live, the router's vocabulary is its own and a verdict this
+        # map has not heard of is exactly the one worth reading.
+        cells["why"] = [Reason.WHY.get(value, str(value or "").replace("_", " "))
+                        for value in cells["reason"]]
         tooltip = [
             alt.Tooltip("account:N", title="Account"),
             alt.Tooltip("band:N", title="Level"),
             alt.Tooltip("seat:Q", title="Seat"),
             alt.Tooltip("step:Q", title="Trade"),
             alt.Tooltip("outcome:N", title="Outcome"),
+            alt.Tooltip("why:N", title="Why"),
             alt.Tooltip("event:N", title="Event"),
             alt.Tooltip("rr:Q", title="R", format=".2f"),
             alt.Tooltip("pnl:Q", title="P&L", format="+$,.0f"),

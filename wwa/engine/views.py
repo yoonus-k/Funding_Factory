@@ -149,7 +149,7 @@ class DerivedViews:
         return pd.DataFrame(rows, columns=self.SEAT_COLUMNS)
 
     CALENDAR_COLUMNS = ["phase", "seat", "account_id", "step", "action", "marker",
-                        "rr", "pnl", "balance", "pct_of_target", "regime"]
+                        "reason", "rr", "pnl", "balance", "pct_of_target", "regime"]
 
     def get_calendar(self, window: tuple[int, int] | None = None) -> Dict[str, Any]:
         """Every occupied seat-step, ready to draw.
@@ -210,6 +210,11 @@ class DerivedViews:
         rr = pnl = 0.0
         balance = float("nan")
         regime = ""
+        # Every non-trade cell draws the same grey, so WHY is a question the
+        # chart could not answer -- and live, "skipped" covers nine different
+        # router verdicts including "we routed it and nothing opened", which is
+        # a fault. The word travels with the cell so the tooltip can say it.
+        reason = Reason.WAITING_RUNG if record is None else record.reason
 
         if record is None:
             # Seated with nothing logged: either waiting for its rung on this
@@ -217,6 +222,8 @@ class DerivedViews:
             # above has room -- the guide's "backup ready".
             if step < int(tenancy.start_step):
                 action = Action.PENDING
+            else:
+                reason = Reason.HOLDING_SEAT
         else:
             regime = record.regime
             balance = float(record.raw_balance_after)
@@ -233,7 +240,8 @@ class DerivedViews:
                if balance == balance else 0.0)  # NaN-safe
         return {"phase": tenancy.phase, "seat": int(tenancy.seat),
                 "account_id": int(tenancy.account_id), "step": int(step),
-                "action": action, "marker": marker, "rr": rr, "pnl": pnl,
+                "action": action, "marker": marker, "reason": reason,
+                "rr": rr, "pnl": pnl,
                 "balance": balance, "pct_of_target": pct, "regime": regime}
 
     def get_duty(self, step: int, phase: str = Phase.FUNDED) -> Dict[str, Any]:
