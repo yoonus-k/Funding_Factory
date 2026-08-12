@@ -28,7 +28,7 @@
 //  on a laptop.
 input string   API_URL        = "https://sync.trading2030.online";  // API Base URL (public)
 input string   MASTER_ID      = "Master_01";                  // Dashboard ID
-input string   MASTER_KEY     = "";                           // WWA_MASTER_KEY (required off-VPS)
+input string   MASTER_KEY     = "5wJ6eLA1vfdoho488JJqtiosZ82VpGcITLlgXIVlckg";                           // WWA_MASTER_KEY (required off-VPS)
 input int      RETRY_ATTEMPTS = 3;                            // Max retry attempts on failure
 input int      RETRY_DELAY_MS = 1000;                         // Delay between retries (ms)
 
@@ -37,7 +37,7 @@ struct SentPos { ulong ticket; long identifier; };
 SentPos  g_sent_positions[];    // Array of position tickets already broadcast
 
 //--- Global Variables - Pending Orders
-int      g_sent_orders[];     // Array of pending order tickets already broadcast
+long     g_sent_orders[];     // Array of pending order tickets already broadcast
 double   g_order_prices[];    // Saved prices for modification detection
 double   g_order_sl[];        // Saved SL for modification detection
 double   g_order_tp[];        // Saved TP for modification detection
@@ -256,6 +256,14 @@ void CheckForModifiedTrades()
 //+------------------------------------------------------------------+
 //| Broadcast a new trade open to the API                               |
 //+------------------------------------------------------------------+
+// A TICKET IS 64-BIT AND MQL5's %d IS NOT.
+//
+// StringFormat("%d", identifier) formats a 32-BIT int. A live MT5 position
+// identifier is a long -- 152472628953 on this account -- and %d wrapped it to
+// -2146193703, which the API stored and served to every slave. Trade_S then
+// dropped it on `master_ticket > 0` and copied nothing, silently, for six
+// trades in a row: the routing decisions all said `copy`, all said `delivered`,
+// and not one position was opened. Every ticket on the wire is %I64d.
 void BroadcastTradeOpen(ulong ticket)
 {
    if(!PositionSelectByTicket(ticket))
@@ -270,7 +278,7 @@ void BroadcastTradeOpen(ulong ticket)
    long   identifier= PositionGetInteger(POSITION_IDENTIFIER);
    
    string json = StringFormat(
-      "{\"master_ticket\":%d,\"symbol\":\"%s\",\"order_type\":%d,\"lot_size\":%.2f,\"open_price\":%.5f,\"sl\":%.5f,\"tp\":%.5f}",
+      "{\"master_ticket\":%I64d,\"symbol\":\"%s\",\"order_type\":%d,\"lot_size\":%.2f,\"open_price\":%.5f,\"sl\":%.5f,\"tp\":%.5f}",
       identifier, symbol, type, lots, price, sl, tp
    );
    
@@ -293,7 +301,7 @@ void BroadcastTradeOpen(ulong ticket)
 //+------------------------------------------------------------------+
 void BroadcastTradeClose(long identifier)
 {
-   string json = StringFormat("{\"master_ticket\":%d}", identifier);
+   string json = StringFormat("{\"master_ticket\":%I64d}", identifier);
    string url  = API_URL + "/trades/close";
    
    if(SendHTTPPost(url, json))
@@ -312,7 +320,7 @@ void BroadcastTradeClose(long identifier)
 void BroadcastTradeModify(long identifier, double sl, double tp, double volume)
 {
    string json = StringFormat(
-      "{\"master_ticket\":%d,\"sl\":%.5f,\"tp\":%.5f,\"lot_size\":%.2f}",
+      "{\"master_ticket\":%I64d,\"sl\":%.5f,\"tp\":%.5f,\"lot_size\":%.2f}",
       identifier, sl, tp, volume
    );
    string url = API_URL + "/trades/modify";
@@ -409,7 +417,7 @@ void CheckForDeletedOrders()
          
          if(triggered)
          {
-            string json = StringFormat("{\"master_ticket\":%d}", g_sent_orders[i]);
+            string json = StringFormat("{\"master_ticket\":%I64d}", g_sent_orders[i]);
             string url  = API_URL + "/orders/triggered";
             SendHTTPPost(url, json);
             Print("[M] >hit #", g_sent_orders[i]);
@@ -473,7 +481,7 @@ void BroadcastOrderPlace(ulong ticket)
    double tp     = OrderGetDouble(ORDER_TP);
    
    string json = StringFormat(
-      "{\"master_ticket\":%d,\"symbol\":\"%s\",\"order_type\":%d,\"lot_size\":%.2f,\"price\":%.5f,\"sl\":%.5f,\"tp\":%.5f}",
+      "{\"master_ticket\":%I64d,\"symbol\":\"%s\",\"order_type\":%d,\"lot_size\":%.2f,\"price\":%.5f,\"sl\":%.5f,\"tp\":%.5f}",
       ticket, symbol, type, lots, price, sl, tp
    );
    
@@ -501,9 +509,9 @@ void BroadcastOrderPlace(ulong ticket)
 //+------------------------------------------------------------------+
 //| Broadcast a pending order deletion to the API                       |
 //+------------------------------------------------------------------+
-void BroadcastOrderDelete(int ticket)
+void BroadcastOrderDelete(long ticket)
 {
-   string json = StringFormat("{\"master_ticket\":%d}", ticket);
+   string json = StringFormat("{\"master_ticket\":%I64d}", ticket);
    string url  = API_URL + "/orders/delete";
    
    if(SendHTTPPost(url, json))
@@ -519,10 +527,10 @@ void BroadcastOrderDelete(int ticket)
 //+------------------------------------------------------------------+
 //| Broadcast a pending order modification to the API                   |
 //+------------------------------------------------------------------+
-void BroadcastOrderModify(int ticket, double price, double sl, double tp)
+void BroadcastOrderModify(long ticket, double price, double sl, double tp)
 {
    string json = StringFormat(
-      "{\"master_ticket\":%d,\"price\":%.5f,\"sl\":%.5f,\"tp\":%.5f}",
+      "{\"master_ticket\":%I64d,\"price\":%.5f,\"sl\":%.5f,\"tp\":%.5f}",
       ticket, price, sl, tp
    );
    string url = API_URL + "/orders/modify";
@@ -762,7 +770,7 @@ bool IsOrderSent(ulong ticket)
 {
    for(int i = 0; i < ArraySize(g_sent_orders); i++)
    {
-      if(g_sent_orders[i] == (int)ticket)
+      if(g_sent_orders[i] == (long)ticket)
          return true;
    }
    return false;
@@ -775,7 +783,7 @@ void AddOrder(ulong ticket, double price, double sl, double tp)
    ArrayResize(g_order_prices, size + 1);
    ArrayResize(g_order_sl, size + 1);
    ArrayResize(g_order_tp, size + 1);
-   g_sent_orders[size]  = (int)ticket;
+   g_sent_orders[size]  = (long)ticket;
    g_order_prices[size] = price;
    g_order_sl[size]     = sl;
    g_order_tp[size]     = tp;

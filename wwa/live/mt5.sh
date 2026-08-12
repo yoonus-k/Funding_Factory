@@ -36,7 +36,10 @@ start_one() {
         echo "MT5-$n  NOT started: no X session. Connect over RDP first." >&2
         return 1
     fi
-    DISPLAY=$disp setsid wine "C:\MT5-$n\terminal64.exe" /portable         >> /root/.wine/drive_c/MT5-$n/launch.log 2>&1 &
+    # /config: attaches the EA. MT5 saves chart state only on a clean exit, so
+    # an EA attached by hand does not survive being killed -- and a terminal
+    # that comes back without it looks perfectly healthy while copying nothing.
+    DISPLAY=$disp setsid wine "C:\MT5-$n\terminal64.exe" /portable "/config:C:\MT5-$n\startup.ini"         >> /root/.wine/drive_c/MT5-$n/launch.log 2>&1 &
     echo "MT5-$n  starting on $disp"
 }
 

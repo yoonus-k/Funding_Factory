@@ -56,7 +56,7 @@ input int      MAX_SLIPPAGE         = 30;      // Max slippage (points)
 //--- Structures for position mapping
 struct TradeMapping
 {
-   int    master_ticket;
+   long   master_ticket;
    ulong  slave_ticket;
    double master_sl;
    double master_tp;
@@ -72,7 +72,7 @@ struct TradeMapping
 
 struct PendingTrade
 {
-   int      master_ticket;
+   long     master_ticket;
    string   symbol;
    int      order_type;
    double   lot_size;
@@ -86,7 +86,7 @@ struct PendingTrade
 //--- Structures for pending order mapping
 struct OrderMapping
 {
-   int    master_ticket;
+   long   master_ticket;
    ulong  slave_ticket;       // Slave's pending order ticket
    double master_price;
    double master_sl;
@@ -99,7 +99,7 @@ struct OrderMapping
 
 struct PendingOrderQueue
 {
-   int      master_ticket;
+   long     master_ticket;
    string   symbol;
    int      order_type;
    double   lot_size;
@@ -116,8 +116,8 @@ PendingTrade       g_pending[];            // Market trades waiting for delay
 OrderMapping       g_order_mappings[];     // Pending orders: Master -> Slave mapping
 PendingOrderQueue  g_pending_orders[];     // Pending orders waiting for delay
 bool               g_initialized = false;
-int                g_failed_orders[];  // Track failed order refs to avoid infinite retry
-int                g_api_active_tickets[]; // Current master tickets from API (Active)
+long               g_failed_orders[];  // Track failed order refs to avoid infinite retry
+long               g_api_active_tickets[]; // Current master tickets from API (Active)
 
 //+------------------------------------------------------------------+
 //| Recover mapped trades from Global Variables after a restart         |
@@ -130,7 +130,7 @@ void RecoverStateFromGlobals()
       string name = GlobalVariableName(i);
       if(StringFind(name, "TS_P_") == 0)
       {
-         int master_ticket = (int)StringToInteger(StringSubstr(name, 5));
+         long master_ticket = StringToInteger(StringSubstr(name, 5));
          ulong slave_ticket = (ulong)GlobalVariableGet(name);
          
          if(PositionSelectByTicket(slave_ticket))
@@ -155,7 +155,7 @@ void RecoverStateFromGlobals()
       }
       else if(StringFind(name, "TS_O_") == 0)
       {
-         int master_ticket = (int)StringToInteger(StringSubstr(name, 5));
+         long master_ticket = StringToInteger(StringSubstr(name, 5));
          ulong slave_ticket = (ulong)GlobalVariableGet(name);
          
          if(OrderSelect(slave_ticket))
@@ -201,7 +201,7 @@ void RecoverStateFromBackend()
       
       string obj = StringSubstr(response, obj_start, obj_end - obj_start + 1);
       
-      int   master_ticket = (int)ExtractJSONNumber(obj, "master_ticket");
+      long  master_ticket = (long)ExtractJSONNumber(obj, "master_ticket");
       ulong slave_ticket  = (ulong)ExtractJSONNumber(obj, "slave_ticket");
       
       if(master_ticket > 0 && slave_ticket > 0)
@@ -363,7 +363,7 @@ ulong g_reported_positions[];   // position ids already posted this session
 //| the mapping on purpose -- a position closes and RemoveMapping runs |
 //| long before the deal is reported.                                  |
 //+------------------------------------------------------------------+
-void LinkPosition(int master_ticket, ulong slave_ticket)
+void LinkPosition(long master_ticket, ulong slave_ticket)
 {
    GlobalVariableSet("TS_P_" + IntegerToString(master_ticket), (double)slave_ticket);
    GlobalVariableSet("TS_M_" + IntegerToString((long)slave_ticket), (double)master_ticket);
@@ -470,7 +470,7 @@ void ReportClosedDeals()
    for(int k = 0; k < found; k++)
    {
       ulong position_id = candidates[k];
-      int master_ticket = (int)GlobalVariableGet("TS_M_" + IntegerToString((long)position_id));
+      long master_ticket = (long)GlobalVariableGet("TS_M_" + IntegerToString((long)position_id));
       if(!HistorySelectByPosition((long)position_id)) continue;
 
       double open_price = 0.0, sl = 0.0, close_price = 0.0;
@@ -520,7 +520,7 @@ void ReportClosedDeals()
 
       if(count > 0) payload += ",";
       payload += StringFormat(
-         "{\"slave_ticket\":%I64u,\"master_ticket\":%d,\"symbol\":\"%s\",\"order_type\":%d,"
+         "{\"slave_ticket\":%I64u,\"master_ticket\":%I64d,\"symbol\":\"%s\",\"order_type\":%d,"
          "\"volume\":%.2f,\"open_price\":%.5f,\"close_price\":%.5f,\"gross_pnl\":%.2f,"
          "\"commission\":%.2f,\"swap\":%.2f,%s\"close_reason\":\"%s\","
          "\"opened_at\":\"%s\",\"closed_at\":\"%s\"}",
@@ -582,6 +582,12 @@ bool PostClosedDeals(string json_body)
 //+------------------------------------------------------------------+
 //| Poll the API for active master trades                               |
 //+------------------------------------------------------------------+
+// A TICKET IS 64-BIT. Reading it into an `int` wraps it, and this EA then
+// drops it on `master_ticket > 0` -- silently, because a negative ticket looks
+// exactly like an empty response. That is how six master trades in a row were
+// routed, delivered, and copied by nobody: the master formatted a 152-billion
+// identifier with %d, sent -2146193703, and every slave threw it away without
+// a word in the log. Tickets are `long` from the JSON to the mapping table.
 void PollActiveTrades()
 {
    string url = API_URL + "/trades/active";
@@ -590,7 +596,7 @@ void PollActiveTrades()
    if(response == "") return;
    
    int trade_count = 0;
-   int master_tickets_from_api[];
+   long master_tickets_from_api[];
    
    // Clear for current sync
    ArrayFree(g_api_active_tickets);
@@ -606,8 +612,8 @@ void PollActiveTrades()
       
       string obj = StringSubstr(response, obj_start, obj_end - obj_start + 1);
       
-      int    master_ticket = (int)ExtractJSONNumber(obj, "ticket");
-      if(master_ticket == 0) master_ticket = (int)ExtractJSONNumber(obj, "master_ticket");
+      long   master_ticket = (long)ExtractJSONNumber(obj, "ticket");
+      if(master_ticket == 0) master_ticket = (long)ExtractJSONNumber(obj, "master_ticket");
       
       string symbol        = ExtractJSONString(obj, "symbol");
       int    type          = (int)ExtractJSONNumber(obj, "type");
@@ -712,7 +718,7 @@ void PollActiveTrades()
 //+------------------------------------------------------------------+
 //| Add a market trade to the pending queue with random delay           |
 //+------------------------------------------------------------------+
-void AddToPending(int master_ticket, string symbol, int order_type,
+void AddToPending(long master_ticket, string symbol, int order_type,
                   double lot_size, double risk_pct,
                   double open_price, double sl, double tp)
 {
@@ -851,7 +857,7 @@ void ExecuteMarketTrade(PendingTrade &trade)
 //+------------------------------------------------------------------+
 //| Check and modify SL/TP if master has changed them                   |
 //+------------------------------------------------------------------+
-void CheckAndModifyTrade(int master_ticket, double master_lots, double new_sl, double new_tp)
+void CheckAndModifyTrade(long master_ticket, double master_lots, double new_sl, double new_tp)
 {
    for(int i = 0; i < ArraySize(g_mappings); i++)
    {
@@ -991,7 +997,7 @@ void CheckAndModifyTrade(int master_ticket, double master_lots, double new_sl, d
 //+------------------------------------------------------------------+
 //| Check for trades closed on master                                   |
 //+------------------------------------------------------------------+
-void CheckForClosedTrades(int &api_tickets[], int count)
+void CheckForClosedTrades(long &api_tickets[], int count)
 {
    for(int i = ArraySize(g_mappings) - 1; i >= 0; i--)
    {
@@ -1074,7 +1080,7 @@ void PollPendingOrders()
    if(response == "") return;
    
    int order_count = 0;
-   int master_orders_from_api[];
+   long master_orders_from_api[];
    
    int pos = 0;
    while(true)
@@ -1087,7 +1093,7 @@ void PollPendingOrders()
       
       string obj = StringSubstr(response, obj_start, obj_end - obj_start + 1);
       
-      int    master_ticket = (int)ExtractJSONNumber(obj, "master_ticket");
+      long   master_ticket = (long)ExtractJSONNumber(obj, "master_ticket");
       string symbol        = ExtractJSONString(obj, "symbol");
       int    order_type    = (int)ExtractJSONNumber(obj, "order_type");
       double lot_size      = ExtractJSONNumber(obj, "lot_size");
@@ -1124,7 +1130,7 @@ void PollPendingOrders()
 //+------------------------------------------------------------------+
 //| Add a pending order to the delay queue                               |
 //+------------------------------------------------------------------+
-void AddOrderToQueue(int master_ticket, string symbol, int order_type,
+void AddOrderToQueue(long master_ticket, string symbol, int order_type,
                      double lot_size, double risk_pct,
                      double price, double sl, double tp)
 {
@@ -1265,7 +1271,7 @@ void ExecutePendingOrder(PendingOrderQueue &order)
 //+------------------------------------------------------------------+
 //| Check and modify pending orders if master has changed them          |
 //+------------------------------------------------------------------+
-void CheckAndModifyOrder(int master_ticket, double new_price, double new_sl, double new_tp)
+void CheckAndModifyOrder(long master_ticket, double new_price, double new_sl, double new_tp)
 {
    for(int i = 0; i < ArraySize(g_order_mappings); i++)
    {
@@ -1336,7 +1342,7 @@ void CheckAndModifyOrder(int master_ticket, double new_price, double new_sl, dou
 //+------------------------------------------------------------------+
 //| Check for deleted/triggered orders on master                        |
 //+------------------------------------------------------------------+
-void CheckForDeletedOrders(int &api_orders[], int count)
+void CheckForDeletedOrders(long &api_orders[], int count)
 {
    for(int i = ArraySize(g_order_mappings) - 1; i >= 0; i--)
    {
@@ -1363,7 +1369,7 @@ void CheckForDeletedOrders(int &api_orders[], int count)
 //+------------------------------------------------------------------+
 void DeleteSlaveOrder(int mapping_index)
 {
-   int master_ticket = g_order_mappings[mapping_index].master_ticket;
+   long master_ticket = g_order_mappings[mapping_index].master_ticket;
    ulong slave_ticket = g_order_mappings[mapping_index].slave_ticket;
    
    // Check if slave order still exists as a pending order
@@ -1705,14 +1711,14 @@ string ExtractJSONString(string json, string key)
 // =====================================================================
 
 //--- Position mappings
-bool IsMasterTicketMapped(int master_ticket)
+bool IsMasterTicketMapped(long master_ticket)
 {
    for(int i = 0; i < ArraySize(g_mappings); i++)
       if(g_mappings[i].master_ticket == master_ticket) return true;
    return false;
 }
 
-bool IsMasterTicketPending(int master_ticket)
+bool IsMasterTicketPending(long master_ticket)
 {
    for(int i = 0; i < ArraySize(g_pending); i++)
       if(g_pending[i].master_ticket == master_ticket) return true;
@@ -1737,28 +1743,28 @@ void RemovePending(int index)
 }
 
 //--- Pending order mappings
-int GetOrderMappingIndex(int master_ticket)
+int GetOrderMappingIndex(long master_ticket)
 {
    for(int i = 0; i < ArraySize(g_order_mappings); i++)
       if(g_order_mappings[i].master_ticket == master_ticket) return i;
    return -1;
 }
 
-bool IsOrderMapped(int master_ticket)
+bool IsOrderMapped(long master_ticket)
 {
    for(int i = 0; i < ArraySize(g_order_mappings); i++)
       if(g_order_mappings[i].master_ticket == master_ticket) return true;
    return false;
 }
 
-bool IsOrderInQueue(int master_ticket)
+bool IsOrderInQueue(long master_ticket)
 {
    for(int i = 0; i < ArraySize(g_pending_orders); i++)
       if(g_pending_orders[i].master_ticket == master_ticket) return true;
    return false;
 }
 
-bool IsOrderFailed(int master_ticket)
+bool IsOrderFailed(long master_ticket)
 {
    for(int i = 0; i < ArraySize(g_failed_orders); i++)
       if(g_failed_orders[i] == master_ticket) return true;
@@ -1817,7 +1823,7 @@ void SyncStateToBackend()
          double tp     = PositionGetDouble(POSITION_TP);
          double profit = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
          
-         int master_ticket = 0;
+         long master_ticket = 0;
          for(int j = 0; j < ArraySize(g_mappings); j++)
          {
             if(g_mappings[j].slave_ticket == ticket)
@@ -1857,7 +1863,7 @@ void SyncStateToBackend()
             double sl     = OrderGetDouble(ORDER_SL);
             double tp     = OrderGetDouble(ORDER_TP);
             
-            int master_ticket = 0;
+            long master_ticket = 0;
             for(int j = 0; j < ArraySize(g_order_mappings); j++)
             {
                if(g_order_mappings[j].slave_ticket == ticket)
@@ -1893,7 +1899,7 @@ void SyncStateToBackend()
 //+------------------------------------------------------------------+
 //| Heuristic Mapping: Try to find an existing unmapped position        |
 //+------------------------------------------------------------------+
-bool TryHeuristicMatchPosition(int master_ticket, string symbol, int order_type,
+bool TryHeuristicMatchPosition(long master_ticket, string symbol, int order_type,
                                double master_lots, double risk_pct,
                                double entry, double sl)
 {
@@ -2025,7 +2031,7 @@ bool TryHeuristicMatchPending(int master_ticket, string symbol, int order_type,
    return false;
 }
 
-void AddFailedOrder(int master_ticket)
+void AddFailedOrder(long master_ticket)
 {
    if(!IsOrderFailed(master_ticket))
    {

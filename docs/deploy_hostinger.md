@@ -416,12 +416,27 @@ not:
   otherwise the newest live X socket. Launched with no display at all a terminal
   dies silently.
 
+- **`/config:C:\MT5-N\startup.ini`, which attaches the EA.** MT5 writes chart
+  state only on a **clean exit**, so an Expert dragged onto a chart in the GUI
+  is lost the moment the process is killed — and the terminal comes back
+  logged in, trading enabled, pinging nothing, looking entirely healthy. The
+  startup file names the Expert, the symbol and a per-terminal preset
+  (`MQL5/Presets/wwa_slave.set`, carrying `SLAVE_ID=Slave_0N` and the loopback
+  `API_URL`), so the attachment is a file rather than a gesture. The terminals
+  are `MT5-N ↔ Slave_0N`, which is also how their logins are arranged.
+
 `~/.config/autostart/mt5-fleet.desktop` brings all five up when a desktop
 session opens, and `~/Desktop/MT5-1..5.desktop` starts them one at a time. Note
 what that means: **the terminals come up when you log in, not when the box
 boots.** After a reboot, connect once. Making them survive with nobody logged in
 means a dedicated X display per terminal under systemd, which is not what is
 deployed here.
+
+**The WebRequest allowlist is the one thing still done by hand**, in each
+terminal's Tools → Options → Expert Advisors. It lives encrypted in
+`Config/common.ini` and survives restarts, but there is no supported way to
+write it from outside the GUI. A terminal missing it reports telemetry fine and
+copies nothing.
 
 ---
 

@@ -17,8 +17,9 @@ without knowing which slave is asking. That is identity, not authentication.
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import BaseModel
-from typing import List
+from pydantic import BaseModel, Field
+
+from typing import Annotated, List
 import sqlite3
 import os
 from datetime import datetime, timedelta
@@ -78,8 +79,18 @@ with get_db() as _conn:
 
 # ======================== MODELS ========================
 
+# A ticket is the master position's 64-bit identifier and there is no such thing
+# as a negative one. It is typed rather than merely documented because the one
+# way it goes wrong is silent at every layer below: an EA that formats a
+# 152-billion identifier with MQL5's 32-bit `%d` sends -2146193703, SQLite
+# stores it without complaint, `/trades/active` serves it, and the slave drops
+# it on `master_ticket > 0` -- six trades routed, delivered and copied by
+# nobody, with nothing in any log. A 422 on the way in is where that becomes
+# visible, and the master EA already prints the failure.
+Ticket = Annotated[int, Field(gt=0)]
+
 class TradeOpen(BaseModel):
-    master_ticket: int
+    master_ticket: Ticket
     symbol: str
     order_type: int
     lot_size: float
@@ -88,13 +99,13 @@ class TradeOpen(BaseModel):
     tp: float
 
 class TradeModify(BaseModel):
-    master_ticket: int
+    master_ticket: Ticket
     sl: float
     tp: float
     lot_size: float | None = None
 
 class TradeClose(BaseModel):
-    master_ticket: int
+    master_ticket: Ticket
 
 class TradeResponse(BaseModel):
     master_ticket: int
@@ -112,7 +123,7 @@ class TradeResponse(BaseModel):
     risk_pct: float = 0.0
 
 class OrderPlace(BaseModel):
-    master_ticket: int
+    master_ticket: Ticket
     symbol: str
     order_type: int      # 2=BuyLimit, 3=SellLimit, 4=BuyStop, 5=SellStop
     lot_size: float
@@ -121,13 +132,13 @@ class OrderPlace(BaseModel):
     tp: float
 
 class OrderModify(BaseModel):
-    master_ticket: int
+    master_ticket: Ticket
     price: float
     sl: float
     tp: float
 
 class OrderDelete(BaseModel):
-    master_ticket: int
+    master_ticket: Ticket
 
 class OrderResponse(BaseModel):
     master_ticket: int
