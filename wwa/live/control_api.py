@@ -376,6 +376,22 @@ def reset_system(body: dict, actor: str = ACTOR):
             actor=actor), conn, redraw=True)
 
 
+@router.get("/control/trades", dependencies=[DASHBOARD])
+def trades(limit: int = 50, offset: int = 0, account_id: int | None = None,
+           symbol: str | None = None, status: str | None = None):
+    """The master's trades, each with every account's verdict and outcome.
+
+    One request, because the question is one question. `/executions/history` is
+    per terminal and `/routing/recent` is per decision; joining them in the
+    browser would put the `(account_id, master_ticket)` join -- the one whose
+    absence makes a copied winner read as a skip -- in a second place.
+    """
+    with get_db() as conn:
+        return control.trade_history(conn, limit=limit, offset=offset,
+                                     account_id=account_id, symbol=symbol,
+                                     status=status)
+
+
 @router.get("/control/overlap", dependencies=[DASHBOARD])
 def overlap():
     """The number the whole architecture exists to hold down."""

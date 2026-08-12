@@ -565,6 +565,63 @@ def cmd_audit(args) -> int:
     return 0
 
 
+def cmd_trades(args) -> int:
+    """The master's trades with the fleet's answer under each one.
+
+    Indented under its trade rather than in a flat table, because the flat
+    version is what the operator was already assembling by eye out of
+    `/executions/history` and `routing recent`.
+    """
+    with get_db() as conn:
+        _ensure(conn)
+        view = control.trade_history(conn, limit=args.limit, account_id=args.account,
+                                     symbol=args.symbol, status=args.status)
+    if not view["trades"]:
+        print("  no trades recorded")
+        return 0
+
+    for trade in view["trades"]:
+        seq = "—" if trade["seq"] is None else trade["seq"]
+        totals = trade["totals"]
+        print(f"\nseq {seq}  #{trade['master_ticket']}  {trade['symbol']:<10}"
+              f"{trade['side']:<12}@ {trade['price']:<12}"
+              f"sl {trade['sl'] or '—'}  tp {trade['tp'] or '—'}  {trade['status']}"
+              f"  ({trade['received_at'] or ''})")
+        print(f"    {totals['copied']} copied / {totals['skipped']} skipped · "
+              f"{totals['executed']} opened · {totals['closed']} closed · "
+              f"net {totals['net_pnl']:,.2f}"
+              + (f" · floating {totals['floating']:,.2f}" if totals["open"] else ""))
+        for leg in trade["legs"]:
+            head = (f"    a{leg['account_id']:<3}{(leg['label'] or '')[:16]:<18}"
+                    f"{leg['phase'] or '-'}·{leg['seat_index']}  "
+                    f"{leg['decision']:<5}{leg['reason']:<22}")
+            if not leg["execution_id"]:
+                print(head)
+                continue
+            money = (f"{leg['net_pnl']:>10,.2f} net" if leg["closed_at"]
+                     else f"{leg['last_profit']:>10,.2f} floating")
+            print(head + f"{leg['exec_volume']} lots @ {leg['exec_price']}  "
+                         f"#{leg['slave_ticket']}  {leg['exec_status']:<8}{money}"
+                  + (f"  R {leg['r_multiple']:.2f}" if leg["r_multiple"] is not None else "")
+                  + (f"  ({leg['close_source']})" if leg["closed_at"] else ""))
+
+    stats = view["stats"]
+    print(f"\n{view['total']} signal(s) match; showing {len(view['trades'])}. "
+          f"{stats['copied'] or 0} copied, {stats['skipped'] or 0} skipped, "
+          f"{stats['winners'] or 0}W/{stats['losers'] or 0}L, "
+          f"net {stats['net_pnl'] or 0:,.2f}"
+          + (f", avg R {stats['avg_r']:.2f}" if stats["avg_r"] is not None else ""))
+    if view["orphans"]:
+        print(f"\n⚠ {len(view['orphans'])} execution(s) match no signal -- the copier "
+              f"opened a position it cannot attribute to a master trade, and the "
+              f"account draws a SKIP on a trade it took:")
+        for orphan in view["orphans"]:
+            print(f"    exec {orphan['execution_id']}  {orphan['slave_id']}  "
+                  f"master #{orphan['master_ticket']}  {orphan['symbol']}  "
+                  f"{orphan['opened_at']}")
+    return 0
+
+
 def cmd_bankroll(_args) -> int:
     with get_db() as conn:
         _ensure(conn)
@@ -762,6 +819,14 @@ def main() -> int:
 
     sub.add_parser("overlap", help="how much of the fleet is really one account")\
        .set_defaults(func=cmd_overlap)
+
+    trades = sub.add_parser("trades", help="the master's trades, with what each "
+                                           "account did about them")
+    trades.add_argument("--limit", type=int, default=20)
+    trades.add_argument("--account", type=int, help="only trades this account was part of")
+    trades.add_argument("--symbol")
+    trades.add_argument("--status", choices=["open", "closed", "cancelled", "expired"])
+    trades.set_defaults(func=cmd_trades)
 
     alerts = sub.add_parser("alerts", help="live conditions, most severe first")
     alerts.add_argument("--severity", choices=["info", "warn", "critical"])

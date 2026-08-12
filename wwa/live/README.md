@@ -491,6 +491,7 @@ neither is "the real one".
 |---|---|
 | 🏦 **Fleet** | every account with its distance to target, fail line and daily limit; **＋** on the table adds an account you bought, **🔗** in its *terminal* column binds the MT5 terminal that trades it; seat, promote, risk, login and close |
 | 🪜 **Pipeline & Ladder** | the **live rotation calendar** — one row per seat, one cell per trade, three level bands — with **⚙** seats/rung/duty, **🎲** Simulate trades and **↺** reset on its own toolbar, and the overlap metrics below |
+| 📜 **Trades History** | one row per **master trade**; open it for every account's verdict, the lots and fill each terminal actually opened, and how each one closed — gross, commission, swap, net, R, and whether the close was reported or inferred |
 | 🛡 **Safety** | open alerts and reconciliation drift — broker balance against ours |
 | 💵 **Money** | bankroll, and payouts from request to received |
 | 🖥 **Terminals & Trades** | the original per-terminal view: balances, equity, and which slave copied which master ticket |
@@ -736,6 +737,17 @@ is an on-box signal source, so like the slaves it never crosses the network.
 | `POST /executions/closed` | open | Exact close data from a terminal's deal history |
 | `GET /executions/history` | key | Closed trades, newest first. `?slave_id=` `?limit=` |
 | `GET /stats` | key | Live win rate, net P&L and R per trade, per account and fleet |
+| `GET /control/trades` | key | **One master trade per row, with every account's verdict, fill and close hanging off it.** `?limit=` `?offset=` `?account_id=` `?symbol=` `?status=` |
+
+**`/control/trades` is the operator's view of the record, and it exists because the tables
+are shaped the other way round.** `execution` is per terminal and `routing_decision` is per
+(signal × account), so "what happened to the trade I placed at 14:32" was three queries and
+a join done by eye — which is how a trade that was copied and *won* sat on the calendar as
+a skip for a day. It answers in one request, and it carries the accounts that **sat the
+trade out** as well: an account resting is part of the record of that trade, not an absence
+from it. It also returns `orphans` — executions matching no signal, which is exactly the
+fault that makes a losing fleet and a working one look identical. `fleetctl.py trades`
+prints the same structure.
 
 **`slave_trades` is a cache; `execution` is the record.** The cache holds what is open right
 now and is truncated and rewritten on every sync — correct for a cache, and what the

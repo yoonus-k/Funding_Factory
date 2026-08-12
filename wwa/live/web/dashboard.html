@@ -530,6 +530,57 @@
         .modal-body .form-grid { padding:0; background:none; border:none; box-shadow:none; }
         .modal-body .form-grid:hover { transform:none; box-shadow:none; }
 
+        /* ---- the trade record --------------------------------------------
+           A master trade is a row you can open, and what unfolds is the fleet's
+           answer to it. The detail row is a full-width cell rather than a
+           parallel table, so the two can never disagree about their columns. */
+        .panel-foot {
+            display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;
+            padding:.75rem 1.1rem; border-top:1px solid var(--panel-border);
+            font-size:.8rem; color:var(--text-muted);
+        }
+        .filter {
+            background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.12);
+            color:#fff; padding:.35rem .5rem; border-radius:8px; font-size:.8rem;
+        }
+        .trade-row { cursor:pointer; }
+        .trade-row.open td { background:rgba(94,129,244,.10); }
+        .trade-row .caret { display:inline-block; transition:transform .2s ease;
+                            color:var(--text-muted); }
+        .trade-row.open .caret { transform:rotate(90deg); color:#fff; }
+        /* `.data-table td` is nowrap so the master rows stay one line each; the
+           detail is prose and a grid, so it wraps. */
+        .detail-row > td { padding:0; white-space:normal;
+                           border-bottom:1px solid rgba(255,255,255,.05); }
+        .btn[disabled] { opacity:.35; cursor:default; }
+        .btn[disabled]:hover { background:rgba(94,129,244,.22); }
+        .detail-wrap { padding:1rem 1.1rem 1.3rem; background:rgba(0,0,0,.22); }
+        .detail-head {
+            font-size:.75rem; text-transform:uppercase; letter-spacing:1px;
+            color:var(--text-muted); margin:1.1rem 0 .5rem;
+        }
+        .detail-head:first-child { margin-top:0; }
+        .sub-table th, .sub-table td { white-space:nowrap; }
+        /* The group header: which system produced the columns under it. Without
+           it seventeen columns read as one undifferentiated wall. */
+        .sub-table tr.group th {
+            font-size:.7rem; text-transform:uppercase; letter-spacing:1px;
+            color:var(--text-muted); border-bottom:none; padding-bottom:.15rem;
+        }
+        .sub-table tr.group th + th { border-left:1px solid rgba(255,255,255,.10); }
+        .pos { color:var(--accent-green); }
+        .neg { color:var(--accent-red); }
+        .pill {
+            font-size:.7rem; padding:1px 7px; border-radius:999px;
+            border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.05);
+        }
+        .pill.copy { color:#82B1FF; border-color:rgba(41,121,255,.45); background:rgba(41,121,255,.14); }
+        .pill.skip { color:#8b8b96; }
+        .pill.open { color:#FFAB00; border-color:rgba(255,171,0,.45); background:rgba(255,171,0,.12); }
+        .events { list-style:none; font-size:.82rem; }
+        .events li { padding:.25rem 0; border-bottom:1px solid rgba(255,255,255,.04); }
+        .events .k { color:var(--text-muted); margin-right:.6rem; }
+
         .reset-list { font-size:.82rem; }
         .reset-list .keep { color:#5b6373; }
         .danger-box {
@@ -561,6 +612,7 @@
     <nav class="tabbar" id="tabbar">
         <button class="tab active" data-tab="fleet">🏦 Fleet</button>
         <button class="tab" data-tab="pipeline">🪜 Pipeline &amp; Ladder</button>
+        <button class="tab" data-tab="history">📜 Trades History</button>
         <button class="tab" data-tab="safety">🛡 Safety</button>
         <button class="tab" data-tab="money">💵 Money</button>
         <button class="tab" data-tab="terminals">🖥 Terminals &amp; Trades</button>
@@ -627,6 +679,52 @@
 
         <div class="section-title" style="margin-top:1.5rem;">🔀 Is the fleet actually revolving?</div>
         <div class="portfolio-grid" id="overlap-metrics"></div>
+    </section>
+
+    <!-- ==================== TRADES HISTORY ====================
+         One row per MASTER trade, with the fleet's answer to it folded
+         underneath. The copier's tables are shaped the other way round --
+         `execution` is per terminal, `routing_decision` is per (signal x
+         account) -- so "what happened to the trade I placed at 14:32" was three
+         queries and a join done by eye. It is one row here, and the accounts
+         that SAT IT OUT are in that row too: an account resting is part of the
+         record of a trade, not an absence from it. -->
+    <section class="tab-panel" id="panel-history">
+        <div class="portfolio-grid" id="history-stats" style="margin-bottom:1.5rem;"></div>
+        <div id="history-orphans"></div>
+
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">📜 Trades history</span>
+                <span class="hint">one row per master trade · click it for every account's
+                    verdict, fill and close</span>
+                <span class="spacer"></span>
+                <select id="history-account" class="filter" title="Only trades this account was part of"></select>
+                <select id="history-symbol" class="filter" title="Symbol"></select>
+                <select id="history-status" class="filter" title="The master trade's own state">
+                    <option value="">any state</option>
+                    <option value="open">open</option>
+                    <option value="closed">closed</option>
+                    <option value="cancelled">cancelled</option>
+                    <option value="expired">expired</option>
+                </select>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th style="width:1.5rem"></th>
+                        <th class="num">seq</th><th>ticket</th><th>when</th>
+                        <th>symbol</th><th>type</th>
+                        <th class="num">price</th><th class="num">SL</th><th class="num">TP</th>
+                        <th class="num">master lots</th><th>state</th>
+                        <th class="num">copied</th><th class="num">skipped</th>
+                        <th class="num">filled</th><th class="num">net P&amp;L</th>
+                    </tr></thead>
+                    <tbody id="history-tbody"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot" id="history-pager"></div>
+        </div>
     </section>
 
     <!-- ==================== SAFETY ==================== -->
@@ -1915,6 +2013,301 @@ reset ${reset.accounts} account(s) to eval1 and `
                        'each one routed per account — copy-all measures ~23%');
         }
 
+        // ---- trades history -------------------------------------------------
+        // The page's own state: which rows are unfolded, and where in the record
+        // we are. Kept outside the render so a 4s poll does not close a row the
+        // operator opened -- the same rule the dialogs follow.
+        const historyOpen = new Set();
+        let historyOffset = 0;
+        const HISTORY_PAGE = 25;
+
+        const when = (ts) => ts ? String(ts).slice(0, 19).replace('T', ' ')
+                               : '<span class="unset">—</span>';
+        const num = (v, digits = 2) => v === null || v === undefined
+            ? '<span class="unset">—</span>' : Number(v).toFixed(digits);
+        const pnl = (v) => v === null || v === undefined
+            ? '<span class="unset">—</span>'
+            : `<span class="${v >= 0 ? 'pos' : 'neg'}">${v >= 0 ? '+' : '-'}$`
+              + `${Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2,
+                                                          maximumFractionDigits: 2 })}</span>`;
+        // The router's vocabulary is its own and grows without asking this page.
+        // Opening the underscores out is a rendering, not a translation table
+        // that has to be kept in step.
+        const why = (reason) => String(reason || '').replace(/_/g, ' ');
+
+        /* Rebuilding a <select> throws away what is selected in it, so the
+           options are only written when the SET changed, and the selection is
+           put back. This runs on every poll. */
+        function fillFilter(id, options, keepValue) {
+            const el = document.getElementById(id);
+            const markup = options.join('');
+            if (el.innerHTML !== markup) {
+                const chosen = keepValue === undefined ? el.value : keepValue;
+                el.innerHTML = markup;
+                el.value = chosen;
+                if (el.selectedIndex < 0) el.selectedIndex = 0;
+            }
+        }
+
+        async function renderHistory() {
+            const account = document.getElementById('history-account').value;
+            const symbol = document.getElementById('history-symbol').value;
+            const status = document.getElementById('history-status').value;
+            const query = new URLSearchParams({ limit: HISTORY_PAGE, offset: historyOffset });
+            if (account) query.set('account_id', account);
+            if (symbol) query.set('symbol', symbol);
+            if (status) query.set('status', status);
+
+            const view = await getJSON('/control/trades?' + query.toString());
+            const stats = view.stats || {};
+
+            const card = (title, value, hint) => `<div class="glass-panel metric-card">
+                <div class="metric-title">${title}</div>
+                <div class="metric-value" style="font-size:2rem">${value}</div>
+                <div class="hint">${hint || ''}</div></div>`;
+            const decided = (stats.copied || 0) + (stats.skipped || 0);
+            const settled = (stats.winners || 0) + (stats.losers || 0);
+            document.getElementById('history-stats').innerHTML =
+                card('Master trades', view.total.toLocaleString(),
+                     `${decided.toLocaleString()} account-decisions on them`)
+                + card('Copied', (stats.copied || 0).toLocaleString(),
+                       `${(stats.skipped || 0).toLocaleString()} sat out — resting, `
+                       + 'laddered or refused')
+                + card('Filled', (stats.executed || 0).toLocaleString(),
+                       `${(stats.still_open || 0).toLocaleString()} still open`)
+                + card('Net P&L', pnl(stats.net_pnl),
+                       `gross ${money(stats.gross_pnl, 2)} · commission `
+                       + `${money(stats.commission, 2)} · swap ${money(stats.swap, 2)}`)
+                + card('Win rate', settled
+                        ? Math.round(100 * (stats.winners || 0) / settled) + '%'
+                        : '<span class="unset">—</span>',
+                       `${stats.winners || 0}W / ${stats.losers || 0}L closed`)
+                + card('Average R', stats.avg_r === null || stats.avg_r === undefined
+                        ? '<span class="unset">—</span>' : Number(stats.avg_r).toFixed(2),
+                       (stats.inferred
+                           ? `⚠ ${stats.inferred} close(s) inferred — no commission or swap`
+                           : 'every close reported by its terminal'));
+
+            // An execution matching no signal is the failure this view exists to
+            // make visible: on the calendar that account draws a SKIP on a trade
+            // it actually took.
+            document.getElementById('history-orphans').innerHTML = (view.orphans || []).length
+                ? `<div class="alert-row warn" style="margin-bottom:1.25rem; display:block">
+                     <div><span class="alert-kind">${view.orphans.length} execution(s) match no
+                       master trade</span> — the copier opened a position it cannot attribute,
+                       so that account draws a skip on a trade it took.</div>
+                     <div class="hint" style="margin-top:.4rem">${view.orphans.map(o =>
+                        `exec ${o.execution_id} · ${o.slave_id} · master #${o.master_ticket}`
+                        + ` · ${o.symbol} ${o.side} · ${when(o.opened_at)}`).join('<br>')}</div>
+                   </div>`
+                : '';
+
+            fillFilter('history-account',
+                ['<option value="">every account</option>'].concat((view.accounts || []).map(a =>
+                    `<option value="${a.account_id}">a${a.account_id} — `
+                    + `${a.label || a.broker_login}</option>`)));
+            fillFilter('history-symbol',
+                ['<option value="">every symbol</option>'].concat((view.symbols || []).map(s =>
+                    `<option value="${s}">${s}</option>`)));
+
+            document.getElementById('history-tbody').innerHTML = (view.trades || []).length
+                ? view.trades.map(tradeRow).join('')
+                : `<tr><td colspan="15" class="hint" style="padding:1.2rem">
+                     Nothing matches. The record starts at the master's first
+                     trade — fire one from 🎲 on the Pipeline tab to see the shape
+                     of this page.</td></tr>`;
+
+            const from = view.total ? historyOffset + 1 : 0;
+            const to = Math.min(historyOffset + view.limit, view.total);
+            document.getElementById('history-pager').innerHTML =
+                `<button class="btn small" data-page="-1"${historyOffset ? '' : ' disabled'}>‹ newer</button>
+                 <button class="btn small" data-page="1"${to >= view.total ? ' disabled' : ''}>older ›</button>
+                 <span>showing ${from}–${to} of ${view.total.toLocaleString()},
+                   newest first</span>`;
+        }
+
+        /* One master trade: the row, and the detail row that is always in the
+           DOM under it. Always -- rather than injected on click -- because the
+           poll rewrites this tbody, and a detail built on click would vanish on
+           the next tick. `historyOpen` is what survives. */
+        function tradeRow(trade) {
+            const totals = trade.totals;
+            const isOpen = historyOpen.has(trade.signal_id);
+            const state = trade.status === 'open'
+                ? '<span class="pill open">open</span>'
+                : `<span class="pill">${trade.status}</span>`;
+            // A cancelled pending order never became a step. Saying so here is
+            // what stops it reading as a trade the fleet somehow all skipped.
+            const seq = trade.seq === null || trade.seq === undefined
+                ? '<span class="unset" title="never filled, so it took no step and drew no cell">—</span>'
+                : trade.seq;
+            return `<tr class="trade-row${isOpen ? ' open' : ''}" data-signal="${trade.signal_id}">
+                    <td><span class="caret">›</span></td>
+                    <td class="num">${seq}</td>
+                    <td>${trade.master_ticket || '<span class="unset">—</span>'}</td>
+                    <td>${when(trade.received_at)}</td>
+                    <td><span class="symbol-badge">${trade.symbol}</span></td>
+                    <td class="${trade.order_type % 2 ? 'type-sell' : 'type-buy'}">${trade.side}</td>
+                    <td class="num">${num(trade.price, 5)}</td>
+                    <td class="num">${num(trade.sl, 5)}</td>
+                    <td class="num">${num(trade.tp, 5)}</td>
+                    <td class="num">${num(trade.master_volume, 2)}</td>
+                    <td>${state}</td>
+                    <td class="num">${totals.copied}</td>
+                    <td class="num">${totals.skipped}</td>
+                    <td class="num">${totals.executed}${totals.open
+                        ? ` <span class="hint">(${totals.open} open)</span>` : ''}</td>
+                    <td class="num">${totals.closed ? pnl(totals.net_pnl)
+                        : (totals.open ? `${pnl(totals.floating)} <span class="hint">float</span>`
+                                       : '<span class="unset">—</span>')}</td>
+                </tr>
+                <tr class="detail-row" data-detail="${trade.signal_id}"
+                    style="${isOpen ? '' : 'display:none'}">
+                    <td colspan="15">${tradeDetail(trade)}</td>
+                </tr>`;
+        }
+
+        function tradeDetail(trade) {
+            const field = (k, v) => `<div class="ss-field"><span class="k">${k}</span>
+                <span class="v">${v}</span></div>`;
+            const facts = `<div class="ss-grid">
+                ${field('signal id', trade.signal_id)}
+                ${field('origin', trade.origin)}
+                ${field('placed by', trade.master_node || '—')}
+                ${field('kind', trade.kind)}
+                ${field('received', when(trade.received_at))}
+                ${field('entry TTL', when(trade.expires_at))}
+                ${field('master lots', num(trade.master_volume, 2))}
+                ${field('risk on the signal', trade.risk_pct === null
+                    ? '<span class="unset">—</span>' : num(trade.risk_pct, 2) + '%')}
+            </div>`;
+
+            const events = (trade.events || []).length
+                ? `<div class="detail-head">what the master did to it afterwards</div>
+                   <ul class="events">${trade.events.map(e => `<li>
+                        <span class="k">${when(e.at_ts)}</span>
+                        <strong>${why(e.kind)}</strong>
+                        ${e.price ? `<span class="k"> price</span>${num(e.price, 5)}` : ''}
+                        ${e.sl ? `<span class="k"> sl</span>${num(e.sl, 5)}` : ''}
+                        ${e.tp ? `<span class="k"> tp</span>${num(e.tp, 5)}` : ''}
+                        ${e.volume ? `<span class="k"> lots</span>${num(e.volume, 2)}` : ''}
+                        <span class="k"> by</span>${e.issued_by}
+                     </li>`).join('')}</ul>`
+                : '';
+
+            return `<div class="detail-wrap">
+                <div class="detail-head">the signal</div>${facts}${events}
+                <div class="detail-head">the fleet's answer — every seated account,
+                    including the ones that sat it out</div>
+                <div class="table-scroll"><table class="data-table sub-table">
+                    <thead>
+                        <tr class="group">
+                            <th colspan="6">the router's decision</th>
+                            <th colspan="6">what the terminal opened</th>
+                            <th colspan="5">how it ended</th>
+                        </tr>
+                        <tr>
+                            <th>account</th><th>terminal</th><th>seat</th><th>verdict</th>
+                            <th>why</th><th class="num">risk</th>
+                            <th class="num">lots</th><th class="num">fill</th>
+                            <th class="num">SL</th><th class="num">TP</th>
+                            <th>opened</th><th>slave ticket</th>
+                            <th class="num">gross</th><th class="num">fees</th>
+                            <th class="num">net</th><th class="num">R</th><th>closed</th>
+                        </tr>
+                    </thead>
+                    <tbody>${(trade.legs || []).map(legRow).join('')
+                        || '<tr><td colspan="17" class="hint">No account was seated when this '
+                           + 'signal arrived, so the router had nobody to route it to.</td></tr>'}
+                    </tbody>
+                </table></div>
+            </div>`;
+        }
+
+        function legRow(leg) {
+            // A decision nobody collected did not happen, however confidently it
+            // was recorded -- so `copy` says whether the terminal picked it up.
+            // A fill proves collection on its own, which is why the warning is
+            // only raised when there is no execution to prove it: otherwise
+            // every leg of a rehearsal, which fabricates the fill directly,
+            // wears a fault it does not have.
+            const uncollected = !leg.delivered_at && !leg.execution_id;
+            const verdict = leg.decision === 'copy'
+                ? `<span class="pill copy" title="${leg.delivered_at
+                      ? 'collected by the terminal at ' + when(leg.delivered_at)
+                      : 'no terminal has collected this instruction'}"
+                   >copy${uncollected ? ' ⚠' : ''}</span>`
+                : '<span class="pill skip">skip</span>';
+            const head = `<td>a${leg.account_id} <span class="hint">${
+                    (leg.label || leg.broker_login || '')}</span></td>
+                <td>${leg.node_id || '<span class="unset">—</span>'}</td>
+                <td>${leg.phase || '—'} · ${leg.seat_index === null
+                    ? '—' : leg.seat_index}</td>
+                <td>${verdict}</td>
+                <td class="hint" title="${leg.reason}">${why(leg.reason)}</td>
+                <td class="num">${leg.computed_risk_pct === null
+                    ? '<span class="unset">—</span>' : num(leg.computed_risk_pct, 2) + '%'}</td>`;
+
+            if (!leg.execution_id) {
+                // Copied but never opened is a FAULT -- a terminal that was down,
+                // or an order the broker refused -- and it must not read like a
+                // resting account.
+                const note = leg.decision === 'copy'
+                    ? '<span class="neg">routed, but nothing opened</span>'
+                    : 'did not copy this trade';
+                return `<tr>${head}<td colspan="11" class="hint">${note}</td></tr>`;
+            }
+
+            const fees = (leg.commission || 0) + (leg.swap || 0);
+            const ending = leg.closed_at
+                ? `<td class="num">${pnl(leg.gross_pnl)}</td>
+                   <td class="num">${fees ? pnl(fees) : '<span class="unset">—</span>'}</td>
+                   <td class="num">${pnl(leg.net_pnl)}</td>
+                   <td class="num">${leg.r_multiple === null
+                       ? '<span class="unset">—</span>' : num(leg.r_multiple, 2)}</td>
+                   <td>${when(leg.closed_at)}
+                       <span class="hint">${why(leg.close_reason)}${
+                           leg.close_source === 'inferred'
+                               ? ' · <span class="neg" title="the position stopped appearing in '
+                                 + 'telemetry; commission and swap are unknown">inferred</span>'
+                               : ''}</span></td>`
+                : `<td colspan="5" class="hint">still open · floating ${pnl(leg.last_profit)}
+                     · last seen ${when(leg.last_seen_at)}${leg.missing_since
+                        ? ` · <span class="neg">missing since ${when(leg.missing_since)}</span>` : ''}</td>`;
+
+            return `<tr>${head}
+                <td class="num">${num(leg.exec_volume, 2)}</td>
+                <td class="num">${num(leg.exec_price, 5)}</td>
+                <td class="num">${num(leg.exec_sl, 5)}</td>
+                <td class="num">${num(leg.exec_tp, 5)}</td>
+                <td>${when(leg.opened_at)}</td>
+                <td>${leg.slave_ticket}${leg.risk_amount
+                    ? ` <span class="hint" title="what 1R was worth on this account">1R = ${
+                        money(leg.risk_amount, 2)}</span>` : ''}</td>
+                ${ending}</tr>`;
+        }
+
+        document.getElementById('history-tbody').addEventListener('click', (event) => {
+            const row = event.target.closest('.trade-row');
+            if (!row) return;
+            const id = Number(row.dataset.signal);
+            const detail = document.querySelector(`.detail-row[data-detail="${id}"]`);
+            if (historyOpen.has(id)) { historyOpen.delete(id); detail.style.display = 'none'; }
+            else { historyOpen.add(id); detail.style.display = ''; }
+            row.classList.toggle('open', historyOpen.has(id));
+        });
+
+        document.getElementById('history-pager').addEventListener('click', (event) => {
+            const step = event.target.dataset?.page;
+            if (!step) return;
+            historyOffset = Math.max(0, historyOffset + Number(step) * HISTORY_PAGE);
+            renderHistory();
+        });
+
+        ['history-account', 'history-symbol', 'history-status'].forEach(id => {
+            document.getElementById(id).onchange = () => { historyOffset = 0; renderHistory(); };
+        });
+
         // ---- safety -------------------------------------------------------
         async function renderSafety() {
             const [alerts, recon] = await Promise.all([
@@ -2003,6 +2396,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 // on the page, and three of them would be invisible.
                 if (activeTab === 'fleet') { await renderFleet(); await renderPickers(); }
                 else if (activeTab === 'pipeline') { await renderPipeline(force); await renderOverlap(); }
+                else if (activeTab === 'history') await renderHistory();
                 else if (activeTab === 'safety') await renderSafety();
                 else if (activeTab === 'money') await renderMoney();
             } catch (error) {

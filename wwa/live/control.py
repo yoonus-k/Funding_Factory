@@ -946,6 +946,200 @@ def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
                note="every terminal must reconcile again before anything is routed to it")
 
 
+# ---------------------------------------------------------------------------
+# the trade record
+# ---------------------------------------------------------------------------
+
+# MT5's order types, as the terminal reports them. Here rather than in the page
+# because the CLI prints them too, and two spellings of "SELL STOP" is how a
+# record stops being greppable.
+ORDER_TYPES = {0: "BUY", 1: "SELL", 2: "BUY LIMIT", 3: "SELL LIMIT",
+               4: "BUY STOP", 5: "SELL STOP", 6: "BUY STOP LIMIT",
+               7: "SELL STOP LIMIT"}
+
+# How many signals one page of the record may carry. A page is a screen, and a
+# screen of master trades pulls every account's decision and execution with it.
+TRADES_PAGE_MAX = 500
+
+
+def _rows(cursor) -> list[dict]:
+    return [dict(row) for row in cursor]
+
+
+def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
+                  account_id: int | None = None, symbol: str | None = None,
+                  status: str | None = None) -> dict:
+    """The master's trades, each with what every seated account did about it.
+
+    **One master trade is one row, and the fleet's answer to it hangs off that
+    row.** The copier's tables are shaped the other way round -- `execution` is
+    per terminal, `routing_decision` is per (signal x account) -- so reading
+    "what happened to the trade I placed at 14:32" meant three queries and a
+    join done by eye. That is the question an operator actually asks, and the
+    reason a trade that was copied and won could sit on the calendar as a skip
+    for a day without anyone noticing.
+
+    Three joins carry the whole thing, and each is load-bearing:
+
+    - `routing_decision` on `signal_id` -- every seated account's verdict,
+      skips included. An account that was resting is part of the record of that
+      trade, not an absence from it.
+    - `execution` on `(account_id, master_ticket)` -- **the only thing joining a
+      decision to its outcome.** Miss it and a copied winner reads as a skip.
+    - `execution_close` on `execution_id` -- the money, and whether it was
+      `reported` by the terminal or `inferred` from a position that stopped
+      appearing. An inferred close carries no commission and no swap, so the
+      page says which it is rather than presenting a guess as a measurement.
+
+    `signal_event` rides along as the trade's own timeline: every SL/TP move and
+    the close, in the order the master issued them.
+    """
+    limit = max(1, min(int(limit), TRADES_PAGE_MAX))
+    offset = max(0, int(offset))
+
+    where, params = [], []
+    if symbol:
+        where.append("s.symbol = ?")
+        params.append(symbol)
+    if status:
+        where.append("s.status = ?")
+        params.append(status)
+    if account_id is not None:
+        # "trades this account was part of" -- which includes the ones it sat
+        # out. Filtering to `decision='copy'` would hide exactly the rows that
+        # answer "why is this account not making money".
+        where.append("EXISTS (SELECT 1 FROM routing_decision d "
+                     "WHERE d.signal_id = s.signal_id AND d.account_id = ?)")
+        params.append(int(account_id))
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+
+    total = conn.execute(f"SELECT COUNT(*) FROM signal s{clause}", params).fetchone()[0]
+    signals = _rows(conn.execute(
+        f"SELECT * FROM signal s{clause} ORDER BY s.signal_id DESC LIMIT ? OFFSET ?",
+        [*params, limit, offset]))
+
+    by_id = {}
+    for signal in signals:
+        signal["side"] = ORDER_TYPES.get(signal["order_type"], str(signal["order_type"]))
+        signal["legs"] = []
+        signal["events"] = []
+        signal["totals"] = {"copied": 0, "skipped": 0, "executed": 0, "open": 0,
+                            "closed": 0, "net_pnl": 0.0, "floating": 0.0,
+                            "delivered": 0}
+        by_id[signal["signal_id"]] = signal
+
+    if by_id:
+        marks = ",".join("?" * len(by_id))
+        ids = list(by_id)
+        for leg in _rows(conn.execute(f"""
+            SELECT d.decision_id, d.signal_id, d.account_id, d.node_id, d.decision,
+                   d.reason, d.phase, d.seat_index, d.rotation_offset,
+                   d.computed_volume, d.computed_risk_pct, d.policy_id,
+                   d.decided_at, d.delivered_at,
+                   a.label, a.broker_login, a.phase AS account_phase,
+                   e.execution_id, e.slave_id, e.slave_ticket, e.order_type AS exec_type,
+                   e.volume AS exec_volume, e.open_price AS exec_price,
+                   e.sl AS exec_sl, e.tp AS exec_tp, e.risk_amount,
+                   e.opened_at, e.status AS exec_status, e.last_profit,
+                   e.last_seen_at, e.missing_since,
+                   c.closed_at, c.close_price, c.gross_pnl, c.commission, c.swap,
+                   c.net_pnl, c.r_multiple, c.close_reason, c.close_source
+              FROM routing_decision d
+              JOIN signal s USING (signal_id)
+              LEFT JOIN prop_account a ON a.account_id = d.account_id
+              LEFT JOIN execution e ON e.account_id = d.account_id
+                                   AND e.master_ticket = s.master_ticket
+              LEFT JOIN execution_close c USING (execution_id)
+             WHERE d.signal_id IN ({marks})
+             ORDER BY d.signal_id DESC, d.account_id
+        """, ids)):
+            signal = by_id[leg["signal_id"]]
+            leg["exec_side"] = (ORDER_TYPES.get(leg["exec_type"])
+                                if leg["exec_type"] is not None else None)
+            totals = signal["totals"]
+            totals["copied" if leg["decision"] == "copy" else "skipped"] += 1
+            if leg["delivered_at"]:
+                totals["delivered"] += 1
+            if leg["execution_id"]:
+                totals["executed"] += 1
+                if leg["closed_at"]:
+                    totals["closed"] += 1
+                    totals["net_pnl"] += leg["net_pnl"] or 0.0
+                elif leg["exec_status"] == "open":
+                    totals["open"] += 1
+                    # An open position's P&L floats. It is kept apart from the
+                    # realised total on purpose: adding them gives a number that
+                    # moves on every tick and cannot be reconciled against
+                    # anything the broker will ever pay.
+                    totals["floating"] += leg["last_profit"] or 0.0
+            signal["legs"].append(leg)
+
+        # The trade's own timeline. `signal_event` predates `signal_id` and older
+        # rows carry only the ticket, so both are looked up -- and a ticket can
+        # legitimately be reused after a close, so a ticket-only event goes to
+        # the newest signal that wore it rather than to all of them.
+        tickets = [s["master_ticket"] for s in signals if s["master_ticket"]]
+        by_ticket: dict[int, dict] = {}
+        for signal in signals:                       # newest first
+            by_ticket.setdefault(signal["master_ticket"], signal)
+        ticket_marks = ",".join("?" * len(tickets)) or "NULL"
+        for event in _rows(conn.execute(f"""
+            SELECT * FROM signal_event
+             WHERE signal_id IN ({marks}) OR master_ticket IN ({ticket_marks})
+             ORDER BY at_ts, event_id
+        """, [*ids, *tickets])):
+            target = by_id.get(event["signal_id"]) or by_ticket.get(event["master_ticket"])
+            if target is not None:
+                target["events"].append(event)
+
+    stats = dict(conn.execute(f"""
+        SELECT COUNT(*)                                             AS decisions,
+               SUM(d.decision = 'copy')                             AS copied,
+               SUM(d.decision = 'skip')                             AS skipped,
+               SUM(e.execution_id IS NOT NULL)                      AS executed,
+               SUM(e.status = 'open')                               AS still_open,
+               SUM(c.net_pnl)                                       AS net_pnl,
+               SUM(c.gross_pnl)                                     AS gross_pnl,
+               SUM(c.commission)                                    AS commission,
+               SUM(c.swap)                                          AS swap,
+               AVG(c.r_multiple)                                    AS avg_r,
+               SUM(CASE WHEN c.net_pnl > 0  THEN 1 ELSE 0 END)      AS winners,
+               SUM(CASE WHEN c.net_pnl <= 0 THEN 1 ELSE 0 END)      AS losers,
+               SUM(CASE WHEN c.close_source = 'inferred' THEN 1 ELSE 0 END) AS inferred
+          FROM signal s
+          JOIN routing_decision d ON d.signal_id = s.signal_id
+          LEFT JOIN execution e ON e.account_id = d.account_id
+                               AND e.master_ticket = s.master_ticket
+          LEFT JOIN execution_close c USING (execution_id)
+        {clause}
+    """, params).fetchone())
+
+    # **An execution that matches no signal is the failure this view exists to
+    # make visible.** It means the copier opened a position it cannot attribute
+    # to a master trade -- a lost mapping, or a `master_ticket` still sitting at
+    # 0 -- and on the calendar that account draws a skip on a trade it took.
+    orphans = _rows(conn.execute("""
+        SELECT e.execution_id, e.slave_id, e.account_id, e.master_ticket,
+               e.slave_ticket, e.symbol, e.order_type, e.volume, e.open_price,
+               e.opened_at, e.status
+          FROM execution e
+         WHERE NOT EXISTS (SELECT 1 FROM signal s
+                            WHERE s.master_ticket = e.master_ticket
+                              AND s.master_ticket IS NOT NULL)
+         ORDER BY e.execution_id DESC LIMIT 25
+    """))
+    for orphan in orphans:
+        orphan["side"] = ORDER_TYPES.get(orphan["order_type"], str(orphan["order_type"]))
+
+    return _ok(trades=signals, total=total, limit=limit, offset=offset,
+               stats=stats, orphans=orphans,
+               symbols=[r[0] for r in conn.execute(
+                   "SELECT DISTINCT symbol FROM signal ORDER BY symbol")],
+               accounts=_rows(conn.execute(
+                   "SELECT account_id, label, broker_login FROM prop_account "
+                   "ORDER BY account_id")))
+
+
 def overlap(conn: sqlite3.Connection) -> dict:
     """The number the whole architecture exists to hold down.
 
