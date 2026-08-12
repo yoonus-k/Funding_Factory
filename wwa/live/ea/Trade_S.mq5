@@ -401,15 +401,45 @@ string IsoUTC(datetime server_time)
 }
 
 //+------------------------------------------------------------------+
+//| What this stop actually costs, in the account's own currency       |
+//|                                                                    |
+//| ASK THE BROKER. `OrderCalcProfit` runs the same arithmetic that     |
+//| will book the loss -- contract size, and the currency conversion    |
+//| this account needs, since a EUR account trading XAUUSD does not     |
+//| lose dollars.                                                       |
+//|                                                                    |
+//| The tick_value formula that used to live here is only as right as   |
+//| SYMBOL_TRADE_TICK_VALUE, and on the live MetaQuotes demo that       |
+//| number is wrong for gold: it reports 0.10 against a 100oz contract  |
+//| priced in USD on a EUR account, where the true figure is 0.867 --   |
+//| a 2.58 stop measured as EUR 25.80 instead of EUR 223.81. The EA     |
+//| sized 1% of balance at 37.92 lots instead of 4.47, needed EUR 145k  |
+//| of margin against EUR 100k, and the broker refused it with          |
+//| [No money] on every trade. tick_value stays as the fallback for a   |
+//| symbol OrderCalcProfit will not price, and nothing else.            |
+//+------------------------------------------------------------------+
+double LossOnStop(string symbol, double volume, double entry, double sl)
+{
+   if(volume <= 0.0 || entry <= 0.0 || sl <= 0.0) return 0.0;
+
+   double loss = 0.0;
+   ENUM_ORDER_TYPE direction = (sl < entry ? ORDER_TYPE_BUY : ORDER_TYPE_SELL);
+   if(OrderCalcProfit(direction, symbol, volume, entry, sl, loss) && loss != 0.0)
+      return MathAbs(loss);
+
+   double tick_value = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
+   double tick_size  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick_size <= 0.0 || tick_value <= 0.0) return 0.0;
+   return MathAbs(entry - sl) / tick_size * tick_value * volume;
+}
+
+//+------------------------------------------------------------------+
 //| Value of the stop distance in account currency = 1R                |
 //+------------------------------------------------------------------+
 double RiskAmount(string symbol, double volume, double open_price, double sl)
 {
    if(sl <= 0.0 || volume <= 0.0) return 0.0;
-   double tick_value = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
-   double tick_size  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
-   if(tick_size <= 0.0 || tick_value <= 0.0) return 0.0;
-   return MathAbs(open_price - sl) / tick_size * tick_value * volume;
+   return LossOnStop(symbol, volume, open_price, sl);
 }
 
 string CloseReasonName(long reason)
@@ -787,6 +817,20 @@ void ExecuteMarketTrade(PendingTrade &trade)
       else
          Print("[S] ERR: cannot size ", trade.symbol, " (risk ", trade.risk_pct,
                "%, entry ", trade.open_price, ", sl ", trade.sl, ")");
+      AddFailedOrder(trade.master_ticket);
+      return;
+   }
+
+   // The account has to be able to CARRY the position, not merely want it.
+   // A size the broker refuses is not a smaller trade, it is no trade at all
+   // -- and the refusal reaches the operator as one line in a terminal log
+   // nobody is reading. Cap DOWN only: less than the intended risk is safe,
+   // more is the failure this whole system exists to avoid.
+   scaled_lots = AffordableLots(trade.symbol, trade.order_type, scaled_lots);
+   if(scaled_lots <= 0.0)
+   {
+      Print("[S] SKIP ", trade.symbol, " #", trade.master_ticket,
+            ": not enough free margin for even the minimum volume.");
       AddFailedOrder(trade.master_ticket);
       return;
    }
@@ -1499,6 +1543,42 @@ double BrokerLots(string symbol, double lots)
 }
 
 //+------------------------------------------------------------------+
+//| The most of that volume this account can actually afford to hold   |
+//|                                                                    |
+//| MARGIN_SAFETY leaves room for the spread and for the swing between |
+//| calculating and filling; a position that consumes the last euro of |
+//| free margin is one tick from a stop out.                            |
+//+------------------------------------------------------------------+
+#define MARGIN_SAFETY 0.90
+
+double AffordableLots(string symbol, int order_type, double lots)
+{
+   if(lots <= 0.0) return 0.0;
+
+   ENUM_ORDER_TYPE direction = (order_type == 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL);
+   double price = SymbolInfoDouble(symbol, direction == ORDER_TYPE_BUY
+                                           ? SYMBOL_ASK : SYMBOL_BID);
+   double margin = 0.0;
+   if(price <= 0.0 || !OrderCalcMargin(direction, symbol, lots, price, margin)
+      || margin <= 0.0)
+      return lots;   // cannot price it -- let the broker have the last word
+
+   double room = AccountInfoDouble(ACCOUNT_MARGIN_FREE) * MARGIN_SAFETY;
+   if(margin <= room) return lots;
+
+   double affordable = BrokerLots(symbol, lots * room / margin);
+   double min_lot    = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   if(affordable < min_lot) return 0.0;
+
+   Print("[S] WARN: ", symbol, " sized ", DoubleToString(lots, 2),
+         " lots needs ", DoubleToString(margin, 2),
+         " margin and only ", DoubleToString(room, 2),
+         " is free -- cut to ", DoubleToString(affordable, 2),
+         ". THE TRADE IS NOW SMALLER THAN ITS RISK SETTING.");
+   return affordable;
+}
+
+//+------------------------------------------------------------------+
 //| Lots that put RISK_PCT of THIS account's balance on the stop       |
 //|                                                                    |
 //| The server decides the percent -- it is a property of the prop     |
@@ -1519,11 +1599,9 @@ double RawRiskLots(string symbol, double risk_pct, double entry, double sl)
    double distance = MathAbs(entry - sl);
    if(distance <= 0.0) return 0.0;
 
-   double tick_value = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
-   double tick_size  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
-   if(tick_value <= 0.0 || tick_size <= 0.0) return 0.0;
-
-   double loss_per_lot = distance / tick_size * tick_value;
+   // Inverse of RiskAmount(), and it has to stay that way: that function is
+   // what reports realised R back, so the two must be one measure.
+   double loss_per_lot = LossOnStop(symbol, 1.0, entry, sl);
    if(loss_per_lot <= 0.0) return 0.0;
 
    // Balance, not equity: the firm measures its limits on the balance, and
