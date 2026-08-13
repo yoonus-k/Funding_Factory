@@ -18,6 +18,11 @@ tradesync.db-shm
 bootstrap_admin_key.txt
 *.env
 
+# Snapshots pulled off the VPS for inspection in a SQL client. Same live data as
+# the file above, under a different name -- the pattern above is matched on the
+# NAME, so a copy called anything else is not covered by it.
+/snapshots/
+
 # Compiled EAs. The source is the artefact; a binary in git goes stale in
 # silence the moment the .mq5 beside it changes.
 wwa/live/ea/build/
