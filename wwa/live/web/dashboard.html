@@ -474,6 +474,30 @@
         }
         .chip strong { color:#fff; font-weight:600; }
 
+        /* The ghost column's key. Sits above the chart, in the chart's own
+           gutter, so it reads as part of the calendar rather than as a caption
+           about it. Dashed border throughout, because that is what the ghost
+           cells themselves wear -- the key should look like the thing. */
+        .ghost-key {
+            display:flex; align-items:center; gap:.4rem; flex-wrap:wrap;
+            font-size:.72rem; color:var(--text-muted);
+            padding:.35rem .6rem; margin:0 0 .5rem 0;
+            border:1px dashed rgba(255,255,255,.13); border-radius:8px;
+            background:rgba(255,255,255,.02); width:fit-content;
+        }
+        .ghost-key-title {
+            color:var(--text-main); font-weight:600; letter-spacing:.02em;
+            margin-right:.15rem;
+        }
+        .ghost-key-title::after { content:'·'; margin-left:.45rem; opacity:.5; }
+        .ghost-swatch {
+            display:inline-block; width:16px; height:10px; border-radius:2px;
+            border:1px dashed; margin-left:.5rem; vertical-align:middle;
+        }
+        .ghost-swatch:first-of-type { margin-left:0; }
+        .ghost-key-note { margin-left:.3rem; opacity:.85; }
+        .ghost-key-note.warn { color:#fab219; opacity:1; }
+
         .icon-btn {
             background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.12);
             color:var(--text-main); width:34px; height:34px; border-radius:10px;
@@ -672,6 +696,23 @@
                         title="Reset the ladder to its initial state">↺</button>
             </div>
             <div class="chart-wrap">
+                <!-- The ghost column's key lives here rather than in the chart
+                     because the calendar may carry exactly ONE Vega legend --
+                     layered Vega-Lite resolves legends as shared and a second
+                     one merges into nonsense, which `checks/grid.py` asserts
+                     against. The swatches are the literal palette values, so a
+                     colour change in `wwa/viz/palette.py` has to be made here
+                     too; there is no third copy. -->
+                <div class="ghost-key" id="ghost-key" hidden>
+                    <span class="ghost-key-title">Next trade</span>
+                    <span class="ghost-swatch"
+                          style="background:#9aa4b2;border-color:#6b7484"></span>will copy
+                    <span class="ghost-swatch"
+                          style="background:#39404d;border-color:#6b7484"></span>resting / waiting
+                    <span class="ghost-swatch"
+                          style="background:#39404d;border-color:#fab219"></span>blocked
+                    <span class="ghost-key-note" id="ghost-key-note"></span>
+                </div>
                 <div id="calendar"></div>
                 <p class="hint" id="calendar-note"></p>
             </div>
@@ -1891,6 +1932,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const note = document.getElementById('calendar-note');
             if (chart.unavailable || !chart.spec) {
                 document.getElementById('calendar').innerHTML = '';
+                document.getElementById('ghost-key').hidden = true;
                 note.textContent = 'Nothing to draw yet: ' + (chart.unavailable
                     || 'no accounts have been seated, so there are no seats to show.');
                 return;
@@ -1905,6 +1947,31 @@ reset ${reset.accounts} account(s) to eval1 and `
             note.textContent = `${s.steps} signal(s) · ${s.cells} cell(s) · `
                 + `showing trades ${s.window ? s.window[0] + '–' + s.window[1] : '—'}`
                 + (s.conserved === false ? ' · ⚠ the funnel does not balance' : '');
+            renderGhostKey(s.forecast);
+        }
+
+        // The ghost column's caption. Two jobs: name the column (a grey box on
+        // a calendar of green and red needs saying), and put the ONE number
+        // worth reading next to it -- how many of the fleet the next signal
+        // actually reaches.
+        //
+        // The amber path is the point of the whole feature. "3 of 5 will copy"
+        // is healthy when one is resting and one has not reached its rung, and
+        // an emergency when two terminals are dead; both read identically as a
+        // count. `summary.forecast.faults` is the server's split of those two,
+        // already worded -- this only decides where to put it.
+        function renderGhostKey(f) {
+            const key = document.getElementById('ghost-key');
+            const out = document.getElementById('ghost-key-note');
+            if (!f) { key.hidden = true; return; }
+            key.hidden = false;
+
+            const faults = f.faults || [];
+            const words = faults.map(x => `${x.count}× ${x.label}`);
+            out.className = 'ghost-key-note' + (faults.length || f.halted ? ' warn' : '');
+            out.textContent = `signal ${f.seq}: ${f.copy} of ${f.seated} will copy`
+                + (f.halted ? ' · ⚠ the fleet is HALTED'
+                            : (words.length ? ' · ⚠ ' + words.join(', ') : ''));
         }
 
         document.getElementById('form-policy').addEventListener('submit', async (event) => {

@@ -130,5 +130,47 @@ MARKER_COLOR = {
     Marker.BIN: INK,
     Marker.PROMOTE: STAGE["paid"],
 }
+
+# --- The ghost column: the NEXT trade, before it has happened ---------------
+#
+# **Grey, and grey on purpose.** Every other fill on this calendar is a hue that
+# means something -- green won, red lost, orange rested, blue is waiting on a
+# rung. The ghost column has no outcome to report: it says who WOULD take the
+# next signal if it arrived now. Giving it any of those hues would put a fact
+# and a prediction in the same visual vocabulary, and the one thing this column
+# must never do is read as a trade that happened.
+#
+# So the split is by lightness rather than by hue, which is exactly what the
+# column has to say -- on, or not on:
+#
+#   GHOST_ON    light  -- routed: this seat takes the next trade
+#   GHOST_OFF   dark   -- resting: its duty cycle has it off
+#   GHOST_FAULT amber stroke over the dark fill
+#
+# The third one is not decoration. Resting is the mechanism working; a stale
+# terminal, an unbound node or an account near its fail line is the fleet being
+# BROKEN, and both draw as "not trading". Rendering them identically would hide
+# the difference between four-of-five by design and four-of-five because a VPS
+# terminal died -- which is the single most expensive thing this page could get
+# wrong. The fill stays dark so the column still reads on/off at a glance; the
+# stroke is what you notice when you look twice.
+# GHOST_ON is deliberately LIGHTER than any fill on the calendar, and that is
+# what keeps it separable from `Action.SKIP` (#898781). Those two are the pair
+# most at risk of being confused -- both grey, both "this seat is not showing
+# you a trade" -- and they mean opposite things in time: a skip already
+# happened, a ghost has not happened yet. Cool against the skip's warm grey, and
+# lighter than it, so the difference survives a glance at a fleet whose history
+# is mostly skips.
+GHOST_ON = "#b3bdcb"
+GHOST_OFF = "#39404d"
+GHOST_STROKE = "#7f8899"
+GHOST_FAULT = STATUS["warning"]
+
+# Which skip reasons are the machine working as designed, and which are a fault.
+# Anything not named here is treated as a fault: a verdict this map has not
+# heard of is exactly the one worth a second look, and failing safe means
+# drawing attention rather than swallowing it.
+GHOST_BY_DESIGN = frozenset({"resting", "pending_ladder", "not_seated",
+                             "account_closed", "fleet_risk_cap"})
 MARKER_GLYPH = dict(Marker.GLYPH)
 MARKER_LABEL = dict(Marker.LABEL)

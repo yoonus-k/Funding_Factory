@@ -60,6 +60,43 @@ SKIP_AWAITING_RECON = "awaiting_reconciliation"
 SKIP_FLEET_RISK_CAP = "fleet_risk_cap"
 COPY_ON_DUTY = "on_duty"
 
+# The same verdicts, in words for an operator.
+#
+# Beside the constants, because this is where the vocabulary is defined -- and
+# `Reason.WHY` deliberately does not know these. That map is the MODEL's words,
+# and CLAUDE.md is explicit that growing `models/enums.py` to carry live-only
+# states would put one vocabulary in two places. So the direction is the other
+# way: the live module supplies its own labels to the chart and the page, and
+# anything missing from both still falls through to the raw word with its
+# underscores opened out, which is how a NEW verdict shows up readably without
+# a third list to remember.
+#
+# They say what an operator should do about it, not which branch was taken:
+# "node_stale" is a fact about a row, "terminal not reporting" is a thing to go
+# and fix.
+REASON_LABEL = {
+    SKIP_HALTED: "fleet halted",
+    SKIP_NOT_SEATED: "not seated",
+    SKIP_PENDING_LADDER: "waiting for its rung",
+    SKIP_RESTING: "resting (rotation)",
+    SKIP_NODE_STALE: "terminal not reporting",
+    SKIP_NODE_UNBOUND: "no terminal bound",
+    SKIP_NEAR_FAIL: "too near the fail line",
+    SKIP_DAILY_LOCK: "too near the daily loss limit",
+    SKIP_ACCOUNT_CLOSED: "account closed",
+    SKIP_ACCOUNT_LOCKED: "routing locked by hand",
+    SKIP_AWAITING_RECON: "not reconciled since restart",
+    SKIP_FLEET_RISK_CAP: "fleet risk cap reached",
+    COPY_ON_DUTY: "on duty",
+}
+
+
+def reason_label(reason: str | None) -> str:
+    """An operator's words for a verdict, falling through to the raw one."""
+    if reason in REASON_LABEL:
+        return REASON_LABEL[reason]
+    return str(reason or "").replace("_", " ")
+
 
 class NoPolicy(RuntimeError):
     """No fleet policy has been configured. Routing cannot be guessed."""
@@ -402,6 +439,38 @@ def _tally(verdicts) -> dict:
     for v in verdicts:
         out[v["reason"]] = out.get(v["reason"], 0) + 1
     return out
+
+
+def forecast(conn: sqlite3.Connection) -> dict:
+    """What the fleet would do with the NEXT signal, decided now.
+
+    **`route` without the INSERT.** Same policy, same halt flag, same
+    `evaluate`, same fleet cap -- the only difference is that `seq` is the
+    sequence number nothing has claimed yet and nothing is written down. That
+    is deliberate to the point of being the whole design: a second function
+    that worked out who was due next would be a copy of the routing rules, and
+    this repository has already shipped one duplicated model and spent a
+    rebuild removing it. If the ghost column and the real decision ever
+    disagree, it is because the fleet changed between them, never because two
+    implementations drifted.
+
+    **It is a forecast in one respect only.** Seats, ladder rungs and duty
+    offsets are arithmetic on `seq` and cannot change on their own, so who is
+    ON is exact. The rest of `evaluate` reads state that moves without a signal
+    arriving -- a terminal goes quiet and its verdict becomes `node_stale`, a
+    floating loss eats into headroom and it becomes `near_fail_line`. Those are
+    true when asked and not promises. The page re-asks on every poll.
+
+    Writes nothing, so it is safe to call on a GET.
+    """
+    policy = current_policy(conn)
+    halted = bool(read_risk(conn)["is_halted"])
+    seq = current_seq(conn)
+    verdicts = evaluate(conn, seq, policy, halted)
+    copies = [v for v in verdicts if v["decision"] == "copy"]
+    return {"seq": seq, "verdicts": verdicts, "copy": len(copies),
+            "skip": len(verdicts) - len(copies), "reasons": _tally(verdicts),
+            "halted": halted}
 
 
 # ---------------------------------------------------------------------------

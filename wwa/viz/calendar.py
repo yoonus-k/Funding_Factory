@@ -52,6 +52,7 @@ import pandas as pd
 from wwa.models.enums import Action, Marker, Phase, Reason
 from wwa.viz.palette import (
     ACTION_COLOR, ACTION_EMPHASIS, ACTION_LABEL, AXIS, CELL_BLOWN, CELL_LOCKED,
+    GHOST_BY_DESIGN, GHOST_FAULT, GHOST_OFF, GHOST_ON, GHOST_STROKE,
     GRID, INK, INK_MUTED, MARKER_COLOR, MARKER_GLYPH, MARKER_LABEL, PHASE_LABEL,
     STATUS, SURFACE,
 )
@@ -79,6 +80,18 @@ MIN_CELL_PX = 4.0
 # ...and it needs company. Never draw fewer than this many columns, or a two-
 # trade run renders as two enormous slabs.
 MIN_SPAN = 40
+# The other end of the same rule. MIN_CELL_PX stops a long run squashing; this
+# stops a SHORT one bloating -- a fleet one signal old drew that signal as a
+# 550px slab spanning half the canvas. A cell is one trade, and a trade the
+# width of a hand says nothing a 60px cell does not.
+#
+# It is a cap on cell WIDTH rather than a second minimum column count, because
+# the two failure modes are not symmetric in columns: MIN_SPAN's 40 columns is
+# right when a 250-trade run has done 5 (there is a horizon to imply) and wrong
+# when the run is 2 long (95% of the chart is then empty canvas and the ladder
+# is a smudge at the left edge, which is the defect MIN_SPAN was added to fix,
+# reintroduced from the other side).
+MAX_CELL_PX = 64.0
 
 # The chart is pannable, so it has to carry more than it shows: this many
 # window-widths of run on each side of the view. Beyond that, `CELL_BUDGET` caps
@@ -112,6 +125,11 @@ LEGEND_EXPR = ("{" + ",".join(f"'{key}':'{ACTION_LABEL[key]}'" for key in LEGEND
 # are trade counts -- picked to give roughly `target` labels at any zoom.
 TICK_STEPS = (1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000)
 
+# The ghost column is inset harder than a real cell and drawn hollow-ish, so it
+# reads as a plan rather than a record even before you notice it is grey.
+GHOST_INSET = 0.26
+GHOST_DASH = [3, 2]
+
 
 def readable_window(total_steps: int, cursor: int | None = None,
                     width: int = 1100, drawn_to: int | None = None,
@@ -139,7 +157,11 @@ def readable_window(total_steps: int, cursor: int | None = None,
         last = min(last, max(int(drawn_to), MIN_SPAN - 1))
     if cursor is not None:
         last = max(last, int(cursor))
-    last = max(last, 0)
+    # Widen until a cell is no fatter than MAX_CELL_PX. Nothing above this line
+    # can do it: both branches clamp to `total_steps - 1`, so a run shorter than
+    # the floor kept its slabs -- and a run that short is the only case that has
+    # them. Applied last, so it can only ever ADD columns to the right.
+    last = max(last, int(width / MAX_CELL_PX) - 1, 0)
     if last + 1 <= span:
         return 0, last
     if cursor is None:
@@ -243,7 +265,8 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
                       window: tuple[int, int] | None = None,
                       pipeline_first: bool = False,
                       width: int = 1100, row_height: int = ROW_H,
-                      pan_zoom: bool = True) -> alt.LayerChart | alt.Chart:
+                      pan_zoom: bool = True,
+                      forecast: pd.DataFrame | None = None) -> alt.LayerChart | alt.Chart:
     """One row per seat, one column per trade, three level bands.
 
     `row_height` is the page's "row height" control -- taller rows, taller
@@ -254,6 +277,15 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
     where the view *starts*; `_draw_range` is what is materialised into the
     spec, and it is wider, because panning past the last drawn trade shows an
     empty chart -- the data is not there to reveal. Vega cannot fetch more.
+
+    `forecast` draws the GHOST COLUMN -- one grey cell per seat at the trade
+    that has not happened yet, saying who would take it. Columns:
+    `phase`, `seat`, `step`, `account_id`, `will_trade`, `reason`. It is
+    optional and defaults to off, so the simulator's own calendar is unchanged:
+    there, the next step is one `run_all()` away and the question does not
+    arise. Live, it is the whole question -- the fleet sits idle between the
+    trader's signals, and "who is up next" was previously answerable only by
+    reading five duty offsets against a signal counter by hand.
     """
     cells = calendar.get("cells")
     seating = calendar.get("seating")
@@ -261,10 +293,22 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
     order = tuple(reversed(BAND_ORDER)) if pipeline_first else BAND_ORDER
     total_steps = int(calendar.get("total_steps", 1))
 
+    has_forecast = forecast is not None and not forecast.empty
+    ghost_step = int(forecast["step"].iloc[0]) if has_forecast else None
+
     row_of, extent, total_rows = _geometry(seats, order)
     lo, hi = window if window else calendar.get("window", (0, max(total_steps - 1, 0)))
     lo, hi = int(lo), int(hi)
+    # The ghost sits one trade PAST the end of the run, so every bound computed
+    # from `total_steps` excludes it -- the window, the drawn range and the tick
+    # list all stop at the last trade that happened. Widening here rather than
+    # asking each caller to do it keeps "the forecast is visible" a property of
+    # the chart instead of something three call sites have to remember.
+    if ghost_step is not None:
+        hi = max(hi, ghost_step)
     dlo, dhi = _draw_range(lo, hi, total_steps, cells) if pan_zoom else (lo, hi)
+    if ghost_step is not None:
+        dhi = max(dhi, ghost_step)
 
     has_cells = cells is not None and not cells.empty
     if has_cells:
@@ -275,7 +319,12 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
     # numbers, which are a layout artefact and must never reach the axis --
     # hence explicit tick values.
     gutter = max((hi - lo + 1) * 0.035, 2.0)
-    x_scale = alt.Scale(domain=[lo - 0.5 - gutter, hi + 0.5], nice=False)
+    # A right margin only when there is a ghost. Without it the forecast column
+    # ends exactly on the domain edge and reads as clipped -- as though the
+    # chart were cut off mid-plan rather than showing the whole of it.
+    x_scale = alt.Scale(domain=[lo - 0.5 - gutter,
+                                hi + (1.0 if ghost_step is not None else 0.5)],
+                        nice=False)
     y_scale = alt.Scale(domain=[total_rows, 0], nice=False)
     height = int(total_rows * max(int(row_height), 8) + 26)
 
@@ -286,7 +335,8 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
         title="Trade  →", grid=True, gridColor=GRID, gridOpacity=0.5,
         gridDash=[2, 2], domainColor=AXIS, tickColor=AXIS,
         labelColor=INK_MUTED, titleColor=INK_MUTED, labelFontSize=10, titleFontSize=11,
-        values=_trade_ticks(lo, hi, until=int(calendar.get("total_steps", hi + 1)) - 1),
+        values=_trade_ticks(lo, hi, until=max(
+            int(calendar.get("total_steps", hi + 1)) - 1, ghost_step or 0)),
         format="d"))
     axis_y = alt.Y("y0:Q", scale=y_scale, axis=_band_axis(extent, order))
     plain_x = alt.X("x0:Q", scale=x_scale)
@@ -428,6 +478,64 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
                     tooltip=tooltip,
                 )
             )
+
+    # 5b. The ghost column -- the next trade, before it happens. -----------
+    # Drawn from the router's own verdicts, so this is not a prediction of what
+    # the fleet will decide: it IS the decision, taken against the next sequence
+    # number and simply not yet attached to a signal.
+    if has_forecast:
+        ghost = forecast[[(phase, seat) in row_of for phase, seat
+                          in zip(forecast["phase"], forecast["seat"])]].copy()
+    if has_forecast and not ghost.empty:
+        ghost["row"] = [row_of[(phase, seat)]
+                        for phase, seat in zip(ghost["phase"], ghost["seat"])]
+        ghost["x0"] = ghost["step"] - 0.5 + CELL_GAP
+        ghost["x1"] = ghost["step"] + 0.5 - CELL_GAP
+        ghost["y0"] = ghost["row"] + GHOST_INSET
+        ghost["y1"] = ghost["row"] + 1 - GHOST_INSET
+        ghost["fill"] = [GHOST_ON if will else GHOST_OFF for will in ghost["will_trade"]]
+        # Amber only where "not trading" is a FAULT rather than the duty cycle.
+        # See GHOST_BY_DESIGN: resting is the machine working, a stale terminal
+        # is not, and both otherwise draw as an identical dark box.
+        ghost["stroke"] = [
+            GHOST_STROKE if will or reason in GHOST_BY_DESIGN else GHOST_FAULT
+            for will, reason in zip(ghost["will_trade"], ghost["reason"])]
+        ghost["verdict"] = ["Will copy" if will else "Will sit out"
+                            for will in ghost["will_trade"]]
+        # The caller may supply its own wording, and live it does: `wwa/viz/`
+        # must not import `wwa/live/`, so the router's vocabulary reaches this
+        # chart as a column or not at all. Overwriting it here would give the
+        # cell's tooltip and the caption above the chart two different words for
+        # one verdict.
+        if "why" not in ghost.columns:
+            ghost["why"] = [Reason.WHY.get(value, str(value or "").replace("_", " "))
+                            for value in ghost["reason"]]
+        ghost["account"] = "A" + ghost["account_id"].astype(str)
+        ghost["band"] = ghost["phase"].map(PHASE_LABEL)
+
+        # No divider rule between the record and the plan. There was one, and it
+        # never appeared on a single render: the cursor sits on the last trade
+        # that happened and the ghost is the very next column, so the rule at
+        # `ghost_step - 0.5` lands exactly under the cursor's own outline, which
+        # is drawn later and on top. The green outline already says "history
+        # ends here"; a second separator would only have shown itself on a chart
+        # where it was not needed.
+        layers.append(
+            alt.Chart(ghost).mark_rect(
+                fillOpacity=0.55, strokeWidth=1, strokeDash=GHOST_DASH,
+            ).encode(
+                x=plain_x, x2="x1:Q", y=plain_y, y2="y1:Q",
+                color=alt.Color("fill:N", scale=None, legend=None),
+                stroke=alt.Stroke("stroke:N", scale=None, legend=None),
+                tooltip=[alt.Tooltip("account:N", title="Account"),
+                         alt.Tooltip("band:N", title="Level"),
+                         alt.Tooltip("seat:Q", title="Seat"),
+                         alt.Tooltip("step:Q", title="Next trade"),
+                         alt.Tooltip("verdict:N", title="Verdict"),
+                         alt.Tooltip("why:N", title="Why"),
+                         alt.Tooltip("risk_pct:Q", title="Risk %", format=".2f")],
+            )
+        )
 
     # 6. Occupant names, at the left edge of each tenancy. -----------------
     if seating is not None and not seating.empty:

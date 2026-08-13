@@ -526,6 +526,23 @@ Four things worth knowing about that page:
   executions and closes, open alerts — and the page refetches only when one moves. An
   open position's floating P&L updates on the fast 2-second poll; an SL or TP hit changes
   a close count, so the calendar and the balances redraw then.
+- **The last column is the NEXT trade, not the last one.** After the cursor there is a
+  grey **ghost column**: one cell per seat for the signal that has not arrived yet. Light
+  grey means the router would send that trade to that seat; dark grey means it would sit
+  out. The caption above the chart counts it — *"signal 31: 4 of 5 will copy"* — and hovering
+  a cell says why that seat is in or out.
+
+  **An amber border is the one thing to look for.** Sitting out is normal: a seat rests one
+  trade in five and a fresh account waits for its rung. Amber means it is sitting out
+  because something is *broken* — a terminal that has stopped reporting, an account not
+  reconciled since a restart, one too near its fail line — and the caption names it in
+  words. Without that split, a fleet with two dead terminals and a fleet working perfectly
+  both read as "3 of 5", which is the most expensive thing this page could get wrong.
+
+  The numbers come from `router.forecast()`, which is the real routing function with the
+  database write left out, so the ghost cannot say one thing and the fleet do another.
+  Seats and rest days are arithmetic and exact; the fault checks read state that moves on
+  its own, so the column answers *"as of now"* and is re-asked on every poll.
 
 Roles are enforced: a `dashboard` key draws everything and changes nothing; every write
 needs an `admin` key and lands in `audit_log` under **that key's node id**, not a generic
