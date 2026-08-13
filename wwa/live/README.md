@@ -725,6 +725,28 @@ different surfaces and Caddy treats them differently.
 | `GET /trades/active` | open | Fetched by slaves to build processing queues |
 | `/orders/place` · `/modify` · `/delete` · `/triggered` | master | Pending orders |
 | `GET /orders/pending` | open | Pending orders for the slave queue |
+| `GET /slaves/poll` | open | **Both of the above, in one request.** What the EA actually calls |
+
+**`/slaves/poll` exists because the poll rate, not the trade rate, was sizing the
+VPS.** The EA asked both questions on the same 500 ms timer, so five terminals
+made twenty requests a second, every second, for a fleet that takes a handful of
+trades a day. Each one opened a connection, ran the routing query and committed a
+delivery mark — and in MT5 each one is a blocking `WebRequest`, which under Wine
+is a wininet call round-tripping through `wineserver`. The box was spending more
+CPU on the syscalls than on the copying: 55,000 context switches a second, system
+time nearly equal to user time.
+
+One request answers both, so the routing lookup runs once instead of twice and
+the delivery mark is one commit over the union. **The timer is untouched** —
+nothing about *when* a slave learns of a trade changes, so this costs no latency
+at all, which is exactly why it was preferred to simply polling more slowly.
+
+The two originals stay, and the EA falls back to them on a 404 — a terminal
+running an older `Trade_S.ex5` must keep copying. The fallback is latched: a 404
+disables the combined poll for the session rather than making it three requests
+a tick instead of the two it set out to replace. A 503 or a timeout is the
+opposite case and skips the tick entirely, because asking the same question two
+more ways gets the same answer.
 
 ### Telegram Endpoints
 `/telegram/signal` · `/pending` · `/trade_result` · `/close` · `/breakeven` ·

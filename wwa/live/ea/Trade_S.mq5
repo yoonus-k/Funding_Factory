@@ -119,6 +119,19 @@ bool               g_initialized = false;
 long               g_failed_orders[];  // Track failed order refs to avoid infinite retry
 long               g_api_active_tickets[]; // Current master tickets from API (Active)
 
+//--- The combined poll. See FetchFleetPoll for why it exists; these live up
+//    here because OnTimer reads g_poll_state and MQL5 wants a global declared
+//    before the line that uses it.
+#define POLL_SEPARATE       0   // ask the two old endpoints, as before
+#define POLL_COMBINED       1   // one answer, already split, use it
+#define POLL_ANSWERED_EMPTY 2   // it answered and the answer was "no" -- do
+                                // NOT then ask the same thing twice more
+
+int                g_poll_state  = POLL_SEPARATE;
+string             g_poll_trades = "";
+string             g_poll_orders = "";
+bool               g_poll_absent = false;  // latched: no /slaves/poll here
+
 //+------------------------------------------------------------------+
 //| Recover mapped trades from Global Variables after a restart         |
 //+------------------------------------------------------------------+
@@ -310,26 +323,30 @@ void OnTimer()
    // 2. Process delayed pending orders
    ProcessPendingOrderQueue();
    
-   // 3. Poll api for active market trades
+   // 3. One request for both lists. Falls back to the two separate polls
+   //    against a backend that does not have /slaves/poll.
+   FetchFleetPoll();
+
+   // 4. Poll api for active market trades
    PollActiveTrades();
-   
-   // 4. Poll api for pending orders - MUST BE AFTER PollActiveTrades
+
+   // 5. Poll api for pending orders - MUST BE AFTER PollActiveTrades
    // for the Trigger/Active cross-reference logic to work correctly
    PollPendingOrders();
 
-   // 5. Move any of our pending orders that has filled into the position
+   // 6. Move any of our pending orders that has filled into the position
    //    mappings, BEFORE telemetry -- a position reported without its master
    //    ticket is recorded without one for good.
    PromoteTriggeredOrders();
 
-   // 6. Sync dashboard telemetry
+   // 7. Sync dashboard telemetry
    if(tick_counter >= 10)
    {
       SyncStateToBackend();
       tick_counter = 0;
    }
 
-   // 7. Report closed deals -- every 60s, not every 5s. Scanning 48 hours of
+   // 8. Report closed deals -- every 60s, not every 5s. Scanning 48 hours of
    //    deal history is far more work than a telemetry post, and the record
    //    does not need to be current to the second. The backend's own inference
    //    covers the gap either way.
@@ -615,6 +632,104 @@ bool PostClosedDeals(string json_body)
 // =====================================================================
 
 //+------------------------------------------------------------------+
+//| ONE request per tick instead of two                                 |
+//|                                                                     |
+//| `PollActiveTrades` and `PollPendingOrders` ran back to back on the   |
+//| same timer, so five terminals put twenty requests a second into the  |
+//| API for a fleet that takes a handful of trades a day. Every one of   |
+//| them is a blocking `WebRequest`, and under Wine that is a wininet    |
+//| call round-tripping through `wineserver` -- the VPS was spending     |
+//| more CPU on the syscalls than on the copying, at 55,000 context      |
+//| switches a second.                                                   |
+//|                                                                     |
+//| `/slaves/poll` answers both in one response. **The timer is          |
+//| unchanged**, so nothing about when a slave learns of a trade moves;  |
+//| this costs no latency at all. The two parsers below are untouched --  |
+//| they are handed the array they always parsed, sliced out of the      |
+//| combined body instead of arriving in a response of its own.          |
+//+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| Slice one array field out of a flat JSON object.                    |
+//|                                                                     |
+//| Bracket depth, not a parser. The response is `{"trades":[...],       |
+//| "orders":[...]}` and neither a symbol nor a status has ever          |
+//| contained a bracket, so this is exact for the one body it reads.     |
+//+------------------------------------------------------------------+
+string JsonArrayField(string json, string key)
+{
+   string search = "\"" + key + "\":";
+   int pos = StringFind(json, search);
+   if(pos == -1) return "";
+
+   int open = StringFind(json, "[", pos + StringLen(search));
+   if(open == -1) return "";
+
+   int depth = 0;
+   int len   = StringLen(json);
+   for(int i = open; i < len; i++)
+   {
+      ushort ch = StringGetCharacter(json, i);
+      if(ch == '[')
+         depth++;
+      else if(ch == ']')
+      {
+         depth--;
+         if(depth == 0) return StringSubstr(json, open, i - open + 1);
+      }
+   }
+   return "";
+}
+
+//+------------------------------------------------------------------+
+//| Fetch both lists, once, and decide what the two pollers do next     |
+//+------------------------------------------------------------------+
+void FetchFleetPoll()
+{
+   if(g_poll_absent)
+   {
+      g_poll_state = POLL_SEPARATE;
+      return;
+   }
+
+   int code = 0;
+   string response = SendHTTPGetEx(API_URL + "/slaves/poll", code);
+
+   if(code == 404)
+   {
+      // An older backend. Stop asking -- retrying every 500 ms would make this
+      // three requests a tick instead of the two it set out to replace.
+      g_poll_absent = true;
+      g_poll_state  = POLL_SEPARATE;
+      Print("[S] /slaves/poll not on this backend. Using the two separate polls.");
+      return;
+   }
+
+   if(response == "")
+   {
+      // A 503 (no fleet policy), a timeout, a refused connection. It ANSWERED,
+      // in the sense that asking again immediately would get the same answer,
+      // so the two pollers sit this tick out rather than repeating the failure.
+      g_poll_state = POLL_ANSWERED_EMPTY;
+      return;
+   }
+
+   g_poll_trades = JsonArrayField(response, "trades");
+   g_poll_orders = JsonArrayField(response, "orders");
+
+   if(g_poll_trades == "" || g_poll_orders == "")
+   {
+      // A 200 we could not read. Falling back is the safe direction: an empty
+      // trades list means "the master closed everything", and inferring that
+      // from a parse failure would flatten the fleet.
+      g_poll_state = POLL_ANSWERED_EMPTY;
+      Print("[S] /slaves/poll returned a body this EA could not read. Skipping the tick.");
+      return;
+   }
+
+   g_poll_state = POLL_COMBINED;
+}
+
+//+------------------------------------------------------------------+
 //| Poll the API for active master trades                               |
 //+------------------------------------------------------------------+
 // A TICKET IS 64-BIT. Reading it into an `int` wraps it, and this EA then
@@ -625,11 +740,13 @@ bool PostClosedDeals(string json_body)
 // a word in the log. Tickets are `long` from the JSON to the mapping table.
 void PollActiveTrades()
 {
-   string url = API_URL + "/trades/active";
-   string response = SendHTTPGet(url);
-   
+   if(g_poll_state == POLL_ANSWERED_EMPTY) return;
+   string response = (g_poll_state == POLL_COMBINED)
+                     ? g_poll_trades
+                     : SendHTTPGet(API_URL + "/trades/active");
+
    if(response == "") return;
-   
+
    int trade_count = 0;
    long master_tickets_from_api[];
    
@@ -1123,11 +1240,13 @@ void CloseSlavePosition(int mapping_index)
 //+------------------------------------------------------------------+
 void PollPendingOrders()
 {
-   string url = API_URL + "/orders/pending";
-   string response = SendHTTPGet(url);
-   
+   if(g_poll_state == POLL_ANSWERED_EMPTY) return;
+   string response = (g_poll_state == POLL_COMBINED)
+                     ? g_poll_orders
+                     : SendHTTPGet(API_URL + "/orders/pending");
+
    if(response == "") return;
-   
+
    int order_count = 0;
    long master_orders_from_api[];
    
@@ -1765,6 +1884,21 @@ string AuthHeader(bool with_json = false)
 //+------------------------------------------------------------------+
 string SendHTTPGet(string url)
 {
+   int ignored = 0;
+   return SendHTTPGetEx(url, ignored);
+}
+
+//+------------------------------------------------------------------+
+//| The same, but it tells you WHICH answer it got.                    |
+//|                                                                    |
+//| The combined poll needs to tell a 404 -- an older backend that does |
+//| not have the endpoint, and never will -- from a 503 or a timeout,   |
+//| which are this tick's problem and nobody's fault. One is a reason   |
+//| to stop asking forever; the other is a reason to ask again in half  |
+//| a second. Every other caller wants neither, hence the wrapper.      |
+//+------------------------------------------------------------------+
+string SendHTTPGetEx(string url, int &http_code)
+{
    char   post_data[];
    char   result_data[];
    string result_headers;
@@ -1773,6 +1907,7 @@ string SendHTTPGet(string url)
    ArrayResize(post_data, 0);
 
    int res = WebRequest("GET", url, headers, 5000, post_data, result_data, result_headers);
+   http_code = res;
 
    if(res == 200)
       return CharArrayToString(result_data);

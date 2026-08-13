@@ -556,6 +556,51 @@ def get_pending_orders(node: str = NODE):
                               [r["master_ticket"] for r in rows])
         return rows
 
+
+class FleetPoll(BaseModel):
+    trades: List[TradeResponse]
+    orders: List[OrderResponse]
+
+
+@app.get("/slaves/poll", response_model=FleetPoll)
+def poll_fleet(node: str = NODE):
+    """`/trades/active` and `/orders/pending` in one request.
+
+    **The saving is CPU, not latency, and it is larger than it looks.** The EA
+    asked both questions on the same 500 ms timer, so five terminals made twenty
+    requests a second all day. Each one opened a connection, ran the routing
+    query and committed a delivery mark -- and in MT5 each one is a blocking
+    `WebRequest`, which under Wine is a wininet call round-tripping through
+    `wineserver`. The box was spending more time on the syscalls than on the
+    work: 55,000 context switches a second, system time nearly equal to user
+    time, at a fleet that takes a handful of trades a day.
+
+    One request answers both, so the routing lookup runs once instead of twice
+    and the delivery mark is one commit over the union rather than two. Nothing
+    about WHEN a slave learns of a trade changes -- the timer is untouched.
+
+    The two originals stay. A terminal running an older `Trade_S.ex5` must keep
+    copying, and this endpoint is the fallback's fallback: if it ever 404s the
+    EA goes back to asking twice.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
+        allowed = _routed_or_503(conn, node)
+
+        cursor.execute("SELECT * FROM active_trades WHERE status = 'Open'")
+        trades = _for_node([dict(r) for r in cursor.fetchall()], allowed)
+
+        cursor.execute("SELECT * FROM pending_orders WHERE status = 'Pending'")
+        orders = _for_node([dict(r) for r in cursor.fetchall()], allowed)
+
+        # One commit over both. A ticket can only be in one of the two lists --
+        # it is a pending order or it is a position -- so the union is simply
+        # the concatenation, and de-duplicating it would hide a copier fault
+        # rather than fix one.
+        router.mark_delivered(conn, node,
+                              [r["master_ticket"] for r in trades + orders])
+        return {"trades": trades, "orders": orders}
+
 # ======================== DASHBOARD & TELEMETRY ENDPOINTS ========================
 
 @app.post("/master/sync")

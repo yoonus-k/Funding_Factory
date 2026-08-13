@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -66,21 +67,68 @@ def now() -> str:
     return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
 
-@contextmanager
-def get_db():
+# One connection per THREAD, opened once and kept.
+#
+# This used to open a fresh connection, run three PRAGMAs and close it again on
+# every single call. The fleet polls at 500 ms and every poll is two requests,
+# so that was twenty connections and sixty PRAGMA statements a second, all day,
+# to answer a question that is usually "nothing has changed".
+#
+# It has to be thread-local rather than one shared connection, because FastAPI
+# runs `def` endpoints in a threadpool and a SQLite connection carries the
+# TRANSACTION. Two requests sharing one connection would share one transaction:
+# a rollback in either discards the other's work, and `control.py`'s multi-
+# statement writes would interleave. Thread-local gives each worker its own.
+_local = threading.local()
+
+
+def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, check_same_thread=False,
                            timeout=BUSY_TIMEOUT_MS / 1000.0)
     conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS};")
+    # NORMAL is the WAL-safe setting: a crash can lose the last committed
+    # transaction but cannot corrupt the file. FULL costs an fsync per
+    # commit, which telemetry at 5s x N terminals does not justify.
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+@contextmanager
+def get_db():
+    """A connection for the calling thread, reused across calls.
+
+    **Exit rolls back anything uncommitted**, which is the one behaviour the
+    close() this replaced was quietly providing. A handler that raises half way
+    through a write used to have its partial transaction discarded by the close;
+    keeping the connection alive without this would carry those statements into
+    the NEXT request on that thread and commit them under it.
+
+    The depth counter is for a caller that opens a second `get_db()` while one
+    is already open on the same thread. It is the same connection, so the inner
+    exit must not roll back the outer's work.
+    """
+    conn = getattr(_local, "conn", None)
+    if conn is None:
+        conn = _local.conn = _connect()
+        _local.depth = 0
+    _local.depth += 1
     try:
-        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS};")
-        # NORMAL is the WAL-safe setting: a crash can lose the last committed
-        # transaction but cannot corrupt the file. FULL costs an fsync per
-        # commit, which telemetry at 5s x N terminals does not justify.
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
         yield conn
     finally:
+        _local.depth -= 1
+        if _local.depth == 0 and conn.in_transaction:
+            conn.rollback()
+
+
+def close_db() -> None:
+    """Drop this thread's connection. For tests and for the CLI, which points
+    `DB_PATH` at one file per invocation."""
+    conn = getattr(_local, "conn", None)
+    if conn is not None:
         conn.close()
+        _local.conn = None
 
 
 def enable_wal() -> None:

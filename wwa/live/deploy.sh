@@ -216,6 +216,13 @@ cat > /etc/systemd/system/tradesync.service <<EOF
 [Unit]
 Description=Trade Sync Engine API
 After=network.target
+# These two belong in [Unit], not [Service]. systemd logged
+# "Unknown key name 'StartLimitIntervalSec' in section 'Service', ignoring"
+# on every reload and applied no limit at all -- so the burst guard below was
+# decoration, and a service crash-looping on a bad config would have restarted
+# forever exactly as the comment says it must not.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -223,13 +230,19 @@ User=root
 WorkingDirectory=$APP_DIR
 EnvironmentFile=$ENV_FILE
 LimitNOFILE=65535
-ExecStart=$APP_DIR/venv/bin/uvicorn wwa.live.api:app --host $BIND --port 8080 --timeout-keep-alive 5
+# --no-access-log, because the fleet polls and the access log is not the
+# record. Five terminals produced ~20 lines a second of "GET /trades/active
+# 200 OK", and journald stored it, rsyslog copied it into /var/log/syslog and
+# Caddy logged its own: 1.3 GB in three days to say nothing happened. What DID
+# happen is in the database -- every routing decision, every execution, every
+# operator action in audit_log -- which is where the control centre reads it
+# from. Errors, tracebacks and startup messages are unaffected; they are not
+# access-log lines.
+ExecStart=$APP_DIR/venv/bin/uvicorn wwa.live.api:app --host $BIND --port 8080 --timeout-keep-alive 5 --no-access-log
 # on-failure + a burst limit: a service that cannot start should stay down
 # and be visible, not restart forever in the background.
 Restart=on-failure
 RestartSec=5
-StartLimitIntervalSec=300
-StartLimitBurst=5
 
 [Install]
 WantedBy=multi-user.target
