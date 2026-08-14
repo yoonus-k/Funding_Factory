@@ -1,8 +1,21 @@
 # Profiles — a second trader on the system
 
 > **Status: planned, not built.** Nothing in this document has shipped. It exists
-> so the reasoning survives until someone implements it, and so the plan that was
-> *rejected* is on record with the reason.
+> so the reasoning survives until someone implements it, and so the plans that
+> were *rejected* are on record with their reasons.
+>
+> It holds **three** designs, and only one of them should ever be built:
+>
+> | | when | state |
+> |---|---|---|
+> | `profile_id` on every table | never — the firm's device/IP rule forbids it | **rejected**, with the reasoning kept |
+> | one box per trader + **master fan-out** | N = 2 | the plan |
+> | one box per trader + **signal relay** | N >= 3 | the upgrade path |
+>
+> The two live designs share their first phase — a second deployment — and differ
+> only in how one master's trades reach several fleets. The fan-out's per-box FIFO
+> queue is the same code the relay needs in the master, so building the fan-out
+> first wastes nothing.
 
 ## The question
 
@@ -163,18 +176,191 @@ Considered and refused. It would put box A's IP on box B's signal path, which is
 precisely the separation the firm rule requires. The master posts to two
 addresses; the boxes never speak.
 
-## The rule that this does NOT address
+---
+
+# The signal relay — publish once, N subscribers
+
+> **The upgrade path, and the crossover is N = 3.** At two fleets the fan-out
+> above is less machinery and has no shared failure point. At three the maths
+> flips decisively, because the master stops changing *forever*. Designed now so
+> that the fan-out is built knowing where it leads — and the fan-out's per-box
+> FIFO queue is the same code the relay needs in the master anyway, so nothing is
+> wasted either way.
+
+## The idea: a durable HTTP tee, not a queue
+
+The relay stores the master's raw calls — `(path, body, timestamp)` — and hands
+them back in order. **It never parses them.**
+
+That is the whole design, and it buys the headline: **the master EA changes by
+zero lines.** `API_URL` points at the relay and it keeps posting `/trades/open`
+exactly as it does now. All eight master endpoints keep their paths, and a ninth
+added later needs no relay change at all.
+
+```
+  MASTER MT5 ──POST──▶  RELAY  (dumb append-only log)
+                          │  │
+                     GET  │  │  GET          <- an INGEST POLLER pulls
+                          v  v
+              +---------------+  +---------------+
+              |    VPS #1     |  |    VPS #2     |
+              |  tradesync API|  |  tradesync API|  <- full stack, unchanged:
+              |   ^ 127.0.0.1 |  |   ^ 127.0.0.1 |     router, seats, dashboard
+              |  5 slave EAs  |  |  5 slave EAs  |  <- still poll LOCALLY
+              +---------------+  +---------------+
+```
+
+**THE SLAVES NEVER TOUCH THE RELAY.** They keep hitting
+`127.0.0.1:8080/slaves/poll` and never learn it exists. If they polled the relay
+directly it would have to decide who copies — and that is `router.evaluate`
+reimplemented, the duplicated-model mistake this repository has removed twice.
+Each box keeps its entire existing stack; the only new thing on it is a poller
+that turns relay events into local API calls.
+
+## Storage: SQLite, not PostgreSQL and not Redis
+
+The fleet takes a handful of trades a day — call it 50 events on a busy one.
+Against that volume:
+
+- **Postgres** is a second daemon, a second backup regime and a second thing to
+  tune, for a table holding a few thousand rows a year.
+- **Redis** is the wrong shape. Durability is the *one* property a relay cannot
+  compromise, and it is an in-memory store with durability bolted on. Not a silly
+  instinct — Redis Streams have exactly the right consumer-group semantics — just
+  over-provisioned here.
+- **SQLite + WAL** is what the whole stack already runs, so `deploy.sh`'s
+  patterns, the backup timer and `pull_db.ps1` work on it unchanged.
+
+Revisit at many subscribers or multi-region. Not at N = 2 or 3.
+
+## Five rules, and the third is the one that bites
+
+**1. Cursor per subscriber, never a drain-queue.** If polling consumed events,
+whichever box polled first would eat the trade.
+
+**2. Subscribers hold the cursor, not the relay.** The relay then does not know or
+care who subscribes — no registration, no per-box state, nothing to lose.
+Retention is time-based (7 days), which dwarfs any realistic outage.
+
+**3. `relay_id` is NOT `seq`.** The relay's id is a shared ordering; each box
+assigns its **own** `seq` on ingest, because `seq` is *that fleet's* duty-cycle
+step. Box B joining later starts at 0 while box A is at 500. This is exactly the
+`fleet_step` problem that made the multi-tenant plan expensive, and separate
+databases solve it for free.
+
+**4. The relay must never route.** No seats, no phases, no accounts. See the
+diagram note above.
+
+**5. It must preserve the MASTER's timestamp.** Replay an hour-old event stamped
+`now` and the box opens an hour-stale trade. Stamped with the original time,
+`expires_at` has already passed so entry is refused — while closes and modifies
+for positions the box *already holds* still apply, because `delivered_at`
+survives expiry. **Catch-up is safe only because that TTL fix is already in.**
+
+## The four components
+
+### 1. The relay service — new, ~250 lines
+
+```sql
+CREATE TABLE event (
+    relay_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    path        TEXT NOT NULL,       -- "/trades/open"
+    body        TEXT NOT NULL,       -- raw JSON, never parsed here
+    master_id   TEXT,
+    received_at TEXT NOT NULL        -- the MASTER's clock, not the relay's
+)
+```
+
+- `POST /trades/*`, `/orders/*`, `/master/sync` — one handler, appends, returns 200
+- `GET /events?since=<relay_id>&limit=200` — the tail
+- prune past 7 days, reusing the `last_prune_at` meta pattern in `executions.py`
+
+Two keys, mirroring the existing doctrine of one credential per reachable thing:
+`WWA_MASTER_KEY` publishes, `WWA_SUBSCRIBER_KEY` consumes.
+
+### 2. The ingest poller — one per box
+
+A daemon **thread**, not an asyncio task: the endpoints are `def`, not
+`async def`, so an async task would block the event loop. Started at app startup,
+sleeping ~1s between polls.
+
+For each event in strict `relay_id` order, call the function `api.py` already
+exposes — in-process, no second HTTP hop:
+
+```python
+open_trade(TradeOpen(**body), node=master_id)
+```
+
+Stop on the first failure and retry next tick. A close must never overtake its
+own open.
+
+### 3. Exactly-once, and this is the part worth getting right
+
+The obvious design is "advance the cursor in the same transaction as the ingest".
+**It does not work here** — `open_trade` calls `conn.commit()` internally, so
+there is no outer transaction to hold.
+
+So do not make correctness depend on the cursor. Make the OPERATIONS idempotent
+and let the cursor be an optimisation for where to resume:
+
+| event | how replay is made safe |
+|---|---|
+| `/trades/open`, `/orders/place` | `signal.relay_id`, **UNIQUE** — a replayed insert conflicts and is skipped |
+| `/trades/close`, `/modify`, `/orders/*` | already keyed by `master_ticket`; re-applying is a no-op |
+| `/master/sync` | already an upsert |
+
+One nullable column plus a unique index (box schema **v12**). A crash anywhere
+then replays harmlessly, and a lost cursor costs a re-scan rather than a
+duplicate trade.
+
+### 4. The master EA — nearly nothing
+
+`API_URL` -> the relay's domain. **But keep the local FIFO queue** from the
+fan-out section: the relay is a single point of failure, and if it is down nobody
+trades. The relay does not remove that queue, it means it is written once instead
+of once per box.
+
+## Deploy and checks
+
+Third host, not box A or B. It holds no accounts and runs no terminal, so it is
+infrastructure rather than a trading connection and does not bear on the IP rule.
+Reuse `deploy.sh`'s shape: venv, systemd, Caddy, ufw, backup timer. `push.ps1`
+needs a `-Relay` mode or a sibling script.
+
+`checks/relaycheck.py` must assert the four things that would otherwise fail
+silently:
+
+1. two subscribers at different cursors both receive every event
+2. a replayed batch creates **no** duplicate signal
+3. ordering holds — a close never lands before its open
+4. an event older than the TTL is ingested but **not entered**
+
+## Phases
+
+| # | what | outcome |
+|---|---|---|
+| **R1** | relay service + deploy + `checks/relaycheck.py` | publishes and serves; nothing consumes it yet |
+| **R2** | box-side v12 (`signal.relay_id`) + ingest poller | box A runs off the relay instead of direct posts |
+| **R3** | master `API_URL` -> relay, plus the local queue | one publish, one subscriber, in production |
+| **R4** | box B | **N subscribers, and the EA never changes again** |
+
+R1–R3 migrate the EXISTING single fleet onto the relay, with box B added at R4 as
+a pure config step. That ordering is deliberate: prove the relay against a fleet
+that is already understood, rather than debugging it and a new trader's fleet at
+the same time.
+
+---
+
+## The rule that NONE of this addresses
 
 **The device/IP clause and the copy-trading clause are two different rules.**
-Separate boxes satisfy the first one completely and permanently.
-
-If both fleets follow **one** master, that is the copy-trading clause: whether one
-strategy may run across multiple accounts or traders at all, which is unaffected
-by where the orders originate. Separate infrastructure does not speak to it in
-either direction.
+Separate boxes satisfy the first one completely and permanently. Neither the
+fan-out nor the relay speaks to the second in either direction — they are signal
+distribution, and the question is whether one strategy may run across several
+traders' accounts at all.
 
 `firm.copy_trading_allowed` is **unset** in the live database. It should be filled
-in from the firm's actual terms before Phase 2 is built, because it is the thing
-that decides whether Phase 2 should exist. **If the second trader places their own
+in from the firm's actual terms before Phase 2 or R3 is built, because it is what
+decides whether either should exist. **If the second trader places their own
 trades, the question does not arise and the architecture is identical anyway** —
-Phase 1 alone, twice.
+Phase 1 alone, twice, and no distribution layer of any kind.

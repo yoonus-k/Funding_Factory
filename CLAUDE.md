@@ -400,7 +400,11 @@ separation the rule demands, and `push.ps1 -VpsHost -Domain` already takes both.
 master's fan-out to two boxes is a per-box FIFO queue rather than a second
 blocking call: `SendHTTPPost` retries 3× with a 5s timeout and a 1s sleep, so a
 box that is *down* blocks the EA for 17 seconds, and posting serially would let a
-dead second fleet stall a live first one. Planned, not built.
+dead second fleet stall a live first one. It also carries the **signal relay** —
+a durable HTTP tee that publishes once to N subscribers, which is the right
+answer from three fleets on, because the master EA then never changes again. Its
+one hard rule is that **the slaves never touch it**: a relay that decided who
+copies would be `router.evaluate` reimplemented. All planned, none built.
 
 The data comes from `wwa/live/tradesync.db` — the trade copier, whose build-out
 is [docs/production_plan.md](docs/production_plan.md). **Deploying it is
