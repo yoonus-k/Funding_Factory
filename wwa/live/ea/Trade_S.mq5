@@ -92,7 +92,11 @@ struct OrderMapping
 {
    long   master_ticket;
    ulong  slave_ticket;       // Slave's pending order ticket
-   double master_price;
+   double master_price;       // The stop that ARMS it (all pending types)
+   // A STOP LIMIT has a second price: the limit placed once the stop is
+   // touched. 0 for every other type. It is the ENTRY, so it is what risk is
+   // sized from -- see ExecutePendingOrder.
+   double master_stoplimit;
    double master_sl;
    double master_tp;
    // Carried so a triggered pending order hands a complete mapping to
@@ -109,6 +113,7 @@ struct PendingOrderQueue
    double   lot_size;
    double   risk_pct;
    double   price;
+   double   stoplimit;        // STOP LIMIT only; 0 otherwise. The entry price.
    double   sl;
    double   tp;
    datetime execute_at;
@@ -197,6 +202,10 @@ void RecoverStateFromGlobals()
             g_order_mappings[size].master_ticket = master_ticket;
             g_order_mappings[size].slave_ticket  = slave_ticket;
             g_order_mappings[size].master_price  = OrderGetDouble(ORDER_PRICE_OPEN);
+            // Recovered from OUR OWN order, so a stop limit that survived a
+            // restart is not seen as "the master moved the limit" on the next
+            // poll and needlessly modified.
+            g_order_mappings[size].master_stoplimit = OrderGetDouble(ORDER_PRICE_STOPLIMIT);
             g_order_mappings[size].master_sl     = OrderGetDouble(ORDER_SL);
             g_order_mappings[size].master_tp     = OrderGetDouble(ORDER_TP);
             // No baseline survived the restart -- see the position path above.
@@ -259,6 +268,10 @@ void RecoverStateFromBackend()
             g_order_mappings[size].master_ticket = master_ticket;
             g_order_mappings[size].slave_ticket  = slave_ticket;
             g_order_mappings[size].master_price  = OrderGetDouble(ORDER_PRICE_OPEN);
+            // Recovered from OUR OWN order, so a stop limit that survived a
+            // restart is not seen as "the master moved the limit" on the next
+            // poll and needlessly modified.
+            g_order_mappings[size].master_stoplimit = OrderGetDouble(ORDER_PRICE_STOPLIMIT);
             g_order_mappings[size].master_sl     = OrderGetDouble(ORDER_SL);
             g_order_mappings[size].master_tp     = OrderGetDouble(ORDER_TP);
             // No baseline survived the restart -- see the position path above.
@@ -1357,6 +1370,10 @@ void PollPendingOrders()
       int    order_type    = (int)ExtractJSONNumber(obj, "order_type");
       double lot_size      = ExtractJSONNumber(obj, "lot_size");
       double price         = ExtractJSONNumber(obj, "price");
+      // The second price of a STOP LIMIT. 0 for every other type, and 0 from a
+      // backend older than schema v15 -- which the placement path refuses
+      // rather than guessing at.
+      double stoplimit     = ExtractJSONNumber(obj, "stoplimit");
       double sl            = ExtractJSONNumber(obj, "sl");
       double tp            = ExtractJSONNumber(obj, "tp");
       string status        = ExtractJSONString(obj, "status");
@@ -1374,12 +1391,13 @@ void PollPendingOrders()
 
          if(!IsOrderMapped(master_ticket) && !IsOrderInQueue(master_ticket) && !IsOrderFailed(master_ticket))
          {
-            AddOrderToQueue(master_ticket, symbol, order_type, lot_size, risk_pct, price, sl, tp);
+            AddOrderToQueue(master_ticket, symbol, order_type, lot_size, risk_pct,
+                            price, stoplimit, sl, tp);
          }
          else if(IsOrderMapped(master_ticket))
          {
             // Check for modifications
-            CheckAndModifyOrder(master_ticket, price, sl, tp);
+            CheckAndModifyOrder(master_ticket, price, stoplimit, sl, tp);
          }
       }
       
@@ -1395,7 +1413,7 @@ void PollPendingOrders()
 //+------------------------------------------------------------------+
 void AddOrderToQueue(long master_ticket, string symbol, int order_type,
                      double lot_size, double risk_pct,
-                     double price, double sl, double tp)
+                     double price, double stoplimit, double sl, double tp)
 {
    int size = ArraySize(g_pending_orders);
    ArrayResize(g_pending_orders, size + 1);
@@ -1408,6 +1426,7 @@ void AddOrderToQueue(long master_ticket, string symbol, int order_type,
    g_pending_orders[size].lot_size      = lot_size;
    g_pending_orders[size].risk_pct      = risk_pct;
    g_pending_orders[size].price         = price;
+   g_pending_orders[size].stoplimit     = stoplimit;
    g_pending_orders[size].sl            = sl;
    g_pending_orders[size].tp            = tp;
    g_pending_orders[size].execute_at    = TimeCurrent() + (int)(delay_ms / 1000);
@@ -1437,10 +1456,15 @@ void ProcessPendingOrderQueue()
 //+------------------------------------------------------------------+
 void ExecutePendingOrder(PendingOrderQueue &order)
 {
-   // Sized off the ORDER's own price, not the market: a pending order's risk is
-   // the distance from where it will fill to its stop.
+   // SIZED OFF WHERE IT WILL FILL, not off the market and not off the trigger.
+   // A pending order's risk is the distance from its ENTRY to its stop, and for
+   // the two STOP LIMIT types the entry is `stoplimit` -- `price` is only the
+   // level that arms it. On the order that prompted this support (a stop at
+   // 5727.17 against a limit at 4375.82) sizing off the trigger would have been
+   // wrong by a factor of four, and wrong in the dangerous direction.
+   double entry = (order.stoplimit > 0.0) ? order.stoplimit : order.price;
    double scaled_lots = TargetLots(order.symbol, order.lot_size, order.risk_pct,
-                                   order.price, order.sl);
+                                   entry, order.sl);
    if(scaled_lots <= 0.0)
    {
       if(order.sl <= 0.0)
@@ -1449,7 +1473,7 @@ void ExecutePendingOrder(PendingOrderQueue &order)
                "copy these at a fixed volume.");
       else
          Print("[S] ERR: cannot size pnd ", order.symbol, " (risk ", order.risk_pct,
-               "%, price ", order.price, ", sl ", order.sl, ")");
+               "%, entry ", entry, ", sl ", order.sl, ")");
       AddFailedOrder(order.master_ticket);
       return;
    }
@@ -1458,9 +1482,15 @@ void ExecutePendingOrder(PendingOrderQueue &order)
    int    digits = (int)SymbolInfoInteger(order.symbol, SYMBOL_DIGITS);
    double pip_value = point * 10;
    
-   // Apply price variance
+   // Apply price variance. ONE offset moves BOTH prices of a stop limit, and
+   // that is deliberate: jittering them independently would change the DISTANCE
+   // between the trigger and the limit, and enough of that inverts their
+   // relationship and the broker rejects the order outright. Shifting the whole
+   // structure keeps it valid and still makes two slaves look different.
    double price_offset = ((MathRand() % 2001 - 1000) / 1000.0) * PRICE_VARIANCE_PIPS * pip_value;
    double adjusted_price = NormalizeDouble(order.price + price_offset, digits);
+   double adjusted_stoplimit = (order.stoplimit > 0)
+                             ? NormalizeDouble(order.stoplimit + price_offset, digits) : 0;
    
    // Apply SL/TP variance
    double sl_offset = ((MathRand() % 2001 - 1000) / 1000.0) * SL_VARIANCE_PIPS * pip_value;
@@ -1477,9 +1507,22 @@ void ExecutePendingOrder(PendingOrderQueue &order)
       case 3: mt5_type = ORDER_TYPE_SELL_LIMIT; break;
       case 4: mt5_type = ORDER_TYPE_BUY_STOP;   break;
       case 5: mt5_type = ORDER_TYPE_SELL_STOP;  break;
+      case 6: mt5_type = ORDER_TYPE_BUY_STOP_LIMIT;  break;
+      case 7: mt5_type = ORDER_TYPE_SELL_STOP_LIMIT; break;
       default: 
          Print("[S] ERR: unknown type: ", order.order_type);
          return;
+   }
+
+   // A stop limit without its second price is not placeable, and guessing one
+   // would put a real order on a real account at a price nobody chose.
+   if((order.order_type == 6 || order.order_type == 7) && adjusted_stoplimit <= 0)
+   {
+      Print("[S] SKIP pnd ", order.symbol, " #", order.master_ticket,
+            ": ", GetOrderTypeName(order.order_type), " with no limit price. "
+            "The master EA must send `stoplimit` -- update it.");
+      AddFailedOrder(order.master_ticket);
+      return;
    }
    
    MqlTradeRequest request = {};
@@ -1490,6 +1533,10 @@ void ExecutePendingOrder(PendingOrderQueue &order)
    request.volume       = scaled_lots;
    request.type         = mt5_type;
    request.price        = adjusted_price;
+   // Ignored by MT5 for every type that is not a stop limit, so it is set
+   // unconditionally rather than behind a branch that could fall out of step
+   // with the type mapping above.
+   request.stoplimit    = adjusted_stoplimit;
    request.sl           = adjusted_sl;
    request.tp           = adjusted_tp;
    request.magic        = MAGIC_NUMBER;
@@ -1506,6 +1553,7 @@ void ExecutePendingOrder(PendingOrderQueue &order)
          g_order_mappings[size].master_ticket = order.master_ticket;
          g_order_mappings[size].slave_ticket  = result.order;
          g_order_mappings[size].master_price  = order.price;
+         g_order_mappings[size].master_stoplimit = order.stoplimit;
          g_order_mappings[size].master_sl     = order.sl;
          g_order_mappings[size].master_tp     = order.tp;
          g_order_mappings[size].master_lots   = order.lot_size;
@@ -1515,6 +1563,7 @@ void ExecutePendingOrder(PendingOrderQueue &order)
          string type_name = GetOrderTypeName(order.order_type);
          Print("[S] +pnd ", order.symbol, " ", type_name,
                " ", scaled_lots, " @", adjusted_price,
+               (adjusted_stoplimit > 0 ? " -> limit " + DoubleToString(adjusted_stoplimit, digits) : ""),
                " sl:", adjusted_sl, " tp:", adjusted_tp);
       }
       else
@@ -1534,13 +1583,15 @@ void ExecutePendingOrder(PendingOrderQueue &order)
 //+------------------------------------------------------------------+
 //| Check and modify pending orders if master has changed them          |
 //+------------------------------------------------------------------+
-void CheckAndModifyOrder(long master_ticket, double new_price, double new_sl, double new_tp)
+void CheckAndModifyOrder(long master_ticket, double new_price, double new_stoplimit,
+                         double new_sl, double new_tp)
 {
    for(int i = 0; i < ArraySize(g_order_mappings); i++)
    {
       if(g_order_mappings[i].master_ticket == master_ticket)
       {
          if(MathAbs(new_price - g_order_mappings[i].master_price) > _Point ||
+            MathAbs(new_stoplimit - g_order_mappings[i].master_stoplimit) > _Point ||
             MathAbs(new_sl - g_order_mappings[i].master_sl) > _Point ||
             MathAbs(new_tp - g_order_mappings[i].master_tp) > _Point)
          {
@@ -1575,6 +1626,10 @@ void CheckAndModifyOrder(long master_ticket, double new_price, double new_sl, do
             double tp_offset = ((MathRand() % 2001 - 1000) / 1000.0) * TP_VARIANCE_PIPS * pip_value;
             
             double adjusted_price = NormalizeDouble(new_price + price_offset, digits);
+            // The same single offset, for the same reason as on placement: the
+            // gap between the trigger and the limit has to survive the jitter.
+            double adjusted_stoplimit = (new_stoplimit > 0)
+                                      ? NormalizeDouble(new_stoplimit + price_offset, digits) : 0;
             double adjusted_sl = (new_sl > 0) ? NormalizeDouble(new_sl + sl_offset, digits) : 0;
             double adjusted_tp = (new_tp > 0) ? NormalizeDouble(new_tp + tp_offset, digits) : 0;
             
@@ -1582,18 +1637,22 @@ void CheckAndModifyOrder(long master_ticket, double new_price, double new_sl, do
             MqlTradeResult  result  = {};
             
             request.action = TRADE_ACTION_MODIFY;
-            request.order  = g_order_mappings[i].slave_ticket;
-            request.price  = adjusted_price;
-            request.sl     = adjusted_sl;
-            request.tp     = adjusted_tp;
+            request.order     = g_order_mappings[i].slave_ticket;
+            request.price     = adjusted_price;
+            request.stoplimit = adjusted_stoplimit;
+            request.sl        = adjusted_sl;
+            request.tp        = adjusted_tp;
             
             if(OrderSend(request, result))
             {
                if(result.retcode == TRADE_RETCODE_DONE) {
-                  Print("[S] ~pnd p=", adjusted_price, " sl=", adjusted_sl, " tp=", adjusted_tp);
-                  g_order_mappings[i].master_price = new_price;
-                  g_order_mappings[i].master_sl    = new_sl;
-                  g_order_mappings[i].master_tp    = new_tp;
+                  Print("[S] ~pnd p=", adjusted_price,
+                        (adjusted_stoplimit > 0 ? " limit=" + DoubleToString(adjusted_stoplimit, digits) : ""),
+                        " sl=", adjusted_sl, " tp=", adjusted_tp);
+                  g_order_mappings[i].master_price     = new_price;
+                  g_order_mappings[i].master_stoplimit = new_stoplimit;
+                  g_order_mappings[i].master_sl        = new_sl;
+                  g_order_mappings[i].master_tp        = new_tp;
                }
             }
          }
@@ -1955,6 +2014,8 @@ string GetOrderTypeName(int type)
       case 3: return "SELL LIMIT";
       case 4: return "BUY STOP";
       case 5: return "SELL STOP";
+      case 6: return "BUY STOP LIMIT";
+      case 7: return "SELL STOP LIMIT";
       default: return "UNKNOWN";
    }
 }
@@ -2400,6 +2461,7 @@ bool TryHeuristicMatchPending(int master_ticket, string symbol, int order_type,
                g_order_mappings[size].master_ticket = master_ticket;
                g_order_mappings[size].slave_ticket  = order_ticket;
                g_order_mappings[size].master_price  = ord_price;
+               g_order_mappings[size].master_stoplimit = OrderGetDouble(ORDER_PRICE_STOPLIMIT);
                g_order_mappings[size].master_sl     = OrderGetDouble(ORDER_SL);
                g_order_mappings[size].master_tp     = OrderGetDouble(ORDER_TP);
                g_order_mappings[size].master_lots   = 0.0;

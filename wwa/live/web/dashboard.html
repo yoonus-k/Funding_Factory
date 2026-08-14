@@ -3319,7 +3319,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td>${when(trade.received_at)}</td>
                     <td><span class="symbol-badge">${trade.symbol}</span></td>
                     <td class="${trade.order_type % 2 ? 'type-sell' : 'type-buy'}">${trade.side}</td>
-                    <td class="num">${num(trade.price, 5)}</td>
+                    <td class="num">${num(trade.price, 5)}${trade.stoplimit
+                        ? `<span class="hint" title="The limit this stop places once it is touched — and the price the position actually opens at">→ ${num(trade.stoplimit, 5)}</span>`
+                        : ''}</td>
                     <td class="num">${num(trade.sl, 5)}</td>
                     <td class="num">${num(trade.tp, 5)}</td>
                     <td class="num">${num(trade.master_volume, 2)}</td>
@@ -3572,7 +3574,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('trade-modal-title').innerHTML =
                 `<span class="symbol-badge">${trade.symbol}</span> ${side}
                  <span style="color:var(--text-muted); font-weight:400">@</span>
-                 ${num(trade.price, 5)}`;
+                 ${num(trade.price, 5)}${trade.stoplimit
+                    ? ` <span style="color:var(--text-muted); font-weight:400">→ limit</span> ${num(trade.stoplimit, 5)}`
+                    : ''}`;
             document.getElementById('trade-modal-sub').innerHTML =
                 `${state}<span class="sep">·</span>trade <b>${trade.seq ?? '—'}</b>
                  <span class="sep">·</span>ticket <b>${trade.master_ticket || '—'}</b>

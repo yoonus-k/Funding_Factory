@@ -489,6 +489,35 @@ Three places it is lossy, all deliberate:
 - **`regime` is blank.** Live there is no hidden regime — the market is the market, not a
   state the model drew. Left empty rather than invented.
 
+**A STOP LIMIT CARRIES TWO PRICES AND EVERY TABLE HAD ONE — live schema v15 adds
+`stoplimit` to `signal` and `pending_orders`.** `BUY STOP LIMIT` (MQL5 type 6) and
+`SELL STOP LIMIT` (7) are armed at a **stop** price which, when touched, places a **limit**
+order at a second one. The master EA scanned
+`type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP` — **types 2..5** — in four
+places, so it never looked at one. Measured: master `#152486709903`, placed 2026-08-14
+22:56, reached the server as **nothing at all** — no signal row, no `signal_event`, no
+alert, and five slaves copying it perfectly by copying nothing. Plain `BUY STOP` / `SELL
+STOP` (4/5) were always fine, which is why this hid for so long.
+
+**The limit price is the ENTRY, and that is the half that decides real money.** Risk is
+sized from where the position opens to the stop loss, and for these two types that is
+`stoplimit`, not `price`. On the order above — a stop at 5727.17 against a limit at 4375.82
+— sizing off the trigger would have been wrong by a factor of four, in the dangerous
+direction. `ExecutePendingOrder` picks `entry = stoplimit > 0 ? stoplimit : price`.
+
+**One jitter offset moves both prices.** `PRICE_VARIANCE_PIPS` is applied to the pair as a
+unit, because jittering them independently changes the *distance* between trigger and limit,
+and enough of that inverts their relationship and the broker rejects the order. Shifting the
+whole structure keeps it valid and still makes two slaves look different. The same rule
+holds in `CheckAndModifyOrder`, or a repriced order drifts apart from itself.
+
+A slave asked to place one of these **with no limit price refuses and says so** rather than
+falling back to `price`: that would put a real order on a funded account at a level nobody
+chose. `/orders/modify` likewise keeps the stored `stoplimit` when the incoming one is 0, so
+a master EA that predates v15 cannot silently erase the limit off an order that has one.
+Every other order type carries 0 — which is what MT5 reports for them — so the column means
+"this is a stop limit" without being nullable.
+
 **A STEP IS A TRADE, so a PENDING ORDER TAKES ITS STEP WHEN IT FILLS — live schema v11
 makes `signal.seq` nullable.** It was NOT NULL and assigned at `/orders/place`, so merely
 *placing* a stop order consumed a step — and a step is what every account's duty phase is

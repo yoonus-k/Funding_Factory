@@ -57,7 +57,9 @@ import sqlite3
 # v13 `prop_account.recon_baseline` -- the drift alert can be told "known".
 # v14 `execution.status` gains 'cancelled'. An order that was pulled before it
 #     ever filled is not a trade, and recording it as one invented duplicates.
-SCHEMA_VERSION = 14
+# v15 `stoplimit` -- a STOP LIMIT order carries two prices, and the fleet could
+#     not copy one at all because there was nowhere to put the second.
+SCHEMA_VERSION = 15
 
 
 class SchemaVersionError(RuntimeError):
@@ -828,6 +830,32 @@ V14 = [
     "PRAGMA foreign_keys=on",
 ]
 
+# A STOP LIMIT ORDER HAS TWO PRICES AND EVERY TABLE HERE HAD ONE.
+#
+# `BUY STOP LIMIT` (MQL5 type 6) and `SELL STOP LIMIT` (7) are placed at a STOP
+# price which, when touched, places a LIMIT order at a second price. MT5 keeps
+# them in `ORDER_PRICE_OPEN` and `ORDER_PRICE_STOPLIMIT`; we had a column for the
+# first and none for the second, and the master EA's scan was written
+# `type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP` -- types 2..5 --
+# so a stop limit was never even looked at. Measured: master `#152486709903`,
+# placed 2026-08-14 22:56, reached the server as NOTHING. No signal row, no
+# event, no alert, and five slaves that copied it perfectly by copying nothing.
+#
+# `stoplimit` is 0 for every other order type, which is also what MT5 reports,
+# so the column is unambiguous without being nullable: a stop limit ALWAYS has
+# one and nothing else ever does.
+#
+# **The limit price is the entry, and that is the load-bearing half of this.**
+# Risk sizing measures from where the position actually opens to the stop loss,
+# and for these two types that is `stoplimit`, not `price`. Sizing off the
+# trigger would be sizing off a number the trade never touches -- on the order
+# that prompted this, a stop at 5727.17 against a limit at 4375.82, it would
+# have been wrong by a factor of four.
+V15 = [
+    "ALTER TABLE signal ADD COLUMN stoplimit REAL NOT NULL DEFAULT 0",
+    "ALTER TABLE pending_orders ADD COLUMN stoplimit REAL NOT NULL DEFAULT 0",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -842,6 +870,7 @@ MIGRATIONS: dict[int, list[str]] = {
     12: V12,
     13: V13,
     14: V14,
+    15: V15,
 }
 
 

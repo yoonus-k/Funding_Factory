@@ -487,6 +487,59 @@ try:
             f"WHERE s.master_ticket=7102 AND d.seq={before + 1}")[0] > 0)
     call("/trades/close", MASTER, {"master_ticket": 7102})
 
+    print("\n== a stop limit carries two prices ==")
+    # It could not be copied AT ALL, and silently: the master EA scanned
+    # `type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP` -- types
+    # 2..5 -- and BUY/SELL STOP LIMIT are 6 and 7. Measured: master
+    # `#152486709903`, placed 2026-08-14 22:56, arrived as nothing at all. No
+    # signal, no event, no alert, and five slaves copying it perfectly by
+    # copying nothing.
+    #
+    # `price` ARMS the order; `stoplimit` is the limit it then places, and that
+    # is where the position opens. Both have to survive the round trip or the
+    # slave has nothing to place.
+    call("/orders/place", MASTER, {
+        "master_ticket": 7103, "symbol": "XAUUSD", "order_type": 6, "lot_size": 1.0,
+        "price": 5727.17, "stoplimit": 4375.82, "sl": 4375.08, "tp": 4380.00})
+    row = read("SELECT order_type, price, stoplimit FROM signal WHERE master_ticket=7103")
+    ok("a BUY STOP LIMIT is recorded, with both prices",
+       row is not None and row[0] == 6 and row[1] == 5727.17 and row[2] == 4375.82,
+       str(row))
+
+    status, pending = call("/orders/pending", SLAVE)
+    served = next((o for o in pending if o["master_ticket"] == 7103), None)
+    # THE HALF THAT DECIDES REAL MONEY. Risk is sized from the entry to the
+    # stop, and for these two types the entry is `stoplimit`. On this order,
+    # sizing off the trigger instead of the limit is wrong by a factor of four.
+    ok("and the slave is served the limit price it must size from",
+       served is not None and served["stoplimit"] == 4375.82,
+       f"HTTP {status}, {served}")
+
+    call("/orders/modify", MASTER, {
+        "master_ticket": 7103, "price": 5727.50, "stoplimit": 4376.00,
+        "sl": 4375.08, "tp": 4380.00})
+    status, pending = call("/orders/pending", SLAVE)
+    served = next((o for o in pending if o["master_ticket"] == 7103), None)
+    ok("dragging it moves BOTH prices, not just the trigger",
+       served is not None and served["price"] == 5727.50
+       and served["stoplimit"] == 4376.00, str(served))
+
+    # An older master EA sends no `stoplimit` at all. It must not silently zero
+    # the limit on an order that has one -- that is an order the slave can no
+    # longer place, arriving as a modification rather than as an error.
+    call("/orders/modify", MASTER, {
+        "master_ticket": 7103, "price": 5727.50, "sl": 4375.00, "tp": 4380.00})
+    status, pending = call("/orders/pending", SLAVE)
+    served = next((o for o in pending if o["master_ticket"] == 7103), None)
+    ok("and a modify with no limit price does not erase the one on file",
+       served is not None and served["stoplimit"] == 4376.00, str(served))
+
+    # Every other type keeps 0, which is what MT5 reports for them, so the
+    # column means "this is a stop limit" without being nullable.
+    ok("an ordinary limit order carries no second price",
+       read("SELECT stoplimit FROM signal WHERE master_ticket=7102")[0] == 0)
+    call("/orders/delete", MASTER, {"master_ticket": 7103})
+
     print("\n== risk is per account ==")
     status, result = call(f"/control/accounts/{account_ids[1]}/risk", ADMIN,
                           {"risk_pct": 0.25})

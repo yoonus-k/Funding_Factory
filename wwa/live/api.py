@@ -125,17 +125,24 @@ class TradeResponse(BaseModel):
 class OrderPlace(BaseModel):
     master_ticket: Ticket
     symbol: str
-    order_type: int      # 2=BuyLimit, 3=SellLimit, 4=BuyStop, 5=SellStop
+    # 2=BuyLimit 3=SellLimit 4=BuyStop 5=SellStop 6=BuyStopLimit 7=SellStopLimit
+    order_type: int
     lot_size: float
     price: float
     sl: float
     tp: float
+    # The second price a STOP LIMIT carries: `price` is the stop that arms it,
+    # this is the limit it then places. 0 for every other type, which is what
+    # MT5 reports too. Defaulted so a master EA that predates schema v15 still
+    # posts successfully -- it simply cannot send one of these.
+    stoplimit: float = 0.0
 
 class OrderModify(BaseModel):
     master_ticket: Ticket
     price: float
     sl: float
     tp: float
+    stoplimit: float = 0.0
 
 class OrderDelete(BaseModel):
     master_ticket: Ticket
@@ -151,6 +158,9 @@ class OrderResponse(BaseModel):
     status: str
     updated_at: str
     risk_pct: float = 0.0
+    # The slave needs both prices or it cannot place a stop limit at all, and
+    # it must size from THIS one -- it is where the position opens.
+    stoplimit: float = 0.0
 
 # --- Telemetry Models ---
 class AccountMetrics(BaseModel):
@@ -279,7 +289,7 @@ def modify_trade(trade: TradeModify, node: str = MASTER):
 
 def _record_signal(conn, master_ticket: int, kind: str, symbol: str, order_type: int,
                    price: float, sl, tp, volume, origin: str, issued_by: str,
-                   risk_pct=None) -> dict | None:
+                   risk_pct=None, stoplimit: float = 0.0) -> dict | None:
     """Give the master's intent a sequence number and route it.
 
     **`seq` is the simulator's `step`.** That is what lets `on_duty`,
@@ -335,11 +345,11 @@ def _record_signal(conn, master_ticket: int, kind: str, symbol: str, order_type:
     conn.execute("""
         INSERT INTO signal (seq, origin, master_node, master_ticket, kind, symbol,
                             order_type, master_volume, risk_pct, price, sl, tp,
-                            received_at, expires_at, status)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open')
+                            stoplimit, received_at, expires_at, status)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open')
     """, (None if kind == "pending" else seq, origin, issued_by, master_ticket,
           kind, symbol, order_type, volume,
-          risk_pct, price, sl, tp, stamp, expires))
+          risk_pct, price, sl, tp, stoplimit, stamp, expires))
     signal_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.commit()
 
@@ -479,12 +489,12 @@ def place_order(order: OrderPlace, node: str = MASTER):
         routed = _record_signal(
             conn, order.master_ticket, "pending", order.symbol, order.order_type,
             order.price, order.sl, order.tp, order.lot_size,
-            origin="master_ea", issued_by=node)
+            origin="master_ea", issued_by=node, stoplimit=order.stoplimit)
         try:
             cursor.execute("""
-                INSERT INTO pending_orders (master_ticket, symbol, order_type, lot_size, price, sl, tp, status, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
-            """, (order.master_ticket, order.symbol, order.order_type, order.lot_size, order.price, order.sl, order.tp, stamp))
+                INSERT INTO pending_orders (master_ticket, symbol, order_type, lot_size, price, sl, tp, stoplimit, status, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
+            """, (order.master_ticket, order.symbol, order.order_type, order.lot_size, order.price, order.sl, order.tp, order.stoplimit, stamp))
             conn.commit()
         except sqlite3.IntegrityError:
             cursor.execute("""
@@ -500,9 +510,19 @@ def modify_order(order: OrderModify, node: str = MASTER):
         executions.log_signal_event(
             conn, order.master_ticket, "modify_order", node,
             price=order.price, sl=order.sl, tp=order.tp)
+        # `stoplimit` moves with the other two: dragging a stop-limit order on
+        # the chart changes both prices, and updating one without the other
+        # would leave the slave placing a limit at a price the master no longer
+        # holds. COALESCE-style guard: an older master EA sends 0, and 0 is a
+        # legitimate value for every non-stop-limit order, so the existing value
+        # is kept when the incoming one is 0 and the order is a stop limit.
         cursor.execute("""
-            UPDATE pending_orders SET price = ?, sl = ?, tp = ?, updated_at = ? WHERE master_ticket = ? AND status = 'Pending'
-        """, (order.price, order.sl, order.tp, now(), order.master_ticket))
+            UPDATE pending_orders
+               SET price = ?, sl = ?, tp = ?, updated_at = ?,
+                   stoplimit = CASE WHEN ? > 0 THEN ? ELSE stoplimit END
+             WHERE master_ticket = ? AND status = 'Pending'
+        """, (order.price, order.sl, order.tp, now(),
+              order.stoplimit, order.stoplimit, order.master_ticket))
         conn.commit()
     return {"message": "Order modified successfully"}
 

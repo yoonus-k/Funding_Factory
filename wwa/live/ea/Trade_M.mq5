@@ -46,6 +46,11 @@ long     g_sent_orders[];     // Array of pending order tickets already broadcas
 double   g_order_prices[];    // Saved prices for modification detection
 double   g_order_sl[];        // Saved SL for modification detection
 double   g_order_tp[];        // Saved TP for modification detection
+// A STOP LIMIT carries a SECOND price -- the limit it places once the stop
+// is touched -- and dragging the order on the chart moves it. Tracked like
+// the other three, or a modification that changed only the limit would
+// never be broadcast and the fleet would sit on a stale entry.
+double   g_order_stoplimit[]; // ORDER_PRICE_STOPLIMIT (0 for every other type)
 
 //+------------------------------------------------------------------+
 //| Expert initialization function                                     |
@@ -355,8 +360,11 @@ void SyncExistingOrders()
       if(ticket > 0)
       {
          int type = (int)OrderGetInteger(ORDER_TYPE);
-         // Only sync pending orders (types 2-5), not market orders
-         if(type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP)
+         // Only PENDING orders, not market ones. 2..7, because the two STOP
+         // LIMIT types are 6 and 7 -- stopping at 5 meant the master saw a
+         // stop-limit order, said nothing about it, and the fleet copied
+         // nothing while looking perfectly healthy.
+         if(type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP_LIMIT)
          {
             if(!IsOrderSent(ticket))
             {
@@ -379,7 +387,7 @@ void CheckForNewOrders()
       if(ticket > 0)
       {
          int type = (int)OrderGetInteger(ORDER_TYPE);
-         if(type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP)
+         if(type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP_LIMIT)
          {
             if(!IsOrderSent(ticket))
             {
@@ -454,15 +462,23 @@ void CheckForModifiedOrders()
             double current_price = OrderGetDouble(ORDER_PRICE_OPEN);
             double current_sl    = OrderGetDouble(ORDER_SL);
             double current_tp    = OrderGetDouble(ORDER_TP);
+            // Dragging a stop-limit order moves BOTH prices, and often only
+            // this one. Left out of the comparison, a master who repriced the
+            // entry would broadcast nothing and the fleet would keep an order
+            // resting at a price the master had abandoned.
+            double current_slim  = OrderGetDouble(ORDER_PRICE_STOPLIMIT);
             
             if(MathAbs(current_price - g_order_prices[i]) > _Point ||
                MathAbs(current_sl - g_order_sl[i]) > _Point ||
-               MathAbs(current_tp - g_order_tp[i]) > _Point)
+               MathAbs(current_tp - g_order_tp[i]) > _Point ||
+               MathAbs(current_slim - g_order_stoplimit[i]) > _Point)
             {
-               BroadcastOrderModify(g_sent_orders[i], current_price, current_sl, current_tp);
-               g_order_prices[i] = current_price;
-               g_order_sl[i]     = current_sl;
-               g_order_tp[i]     = current_tp;
+               BroadcastOrderModify(g_sent_orders[i], current_price, current_sl,
+                                    current_tp, current_slim);
+               g_order_prices[i]    = current_price;
+               g_order_sl[i]        = current_sl;
+               g_order_tp[i]        = current_tp;
+               g_order_stoplimit[i] = current_slim;
             }
             break;
          }
@@ -484,26 +500,34 @@ void BroadcastOrderPlace(ulong ticket)
    double price  = OrderGetDouble(ORDER_PRICE_OPEN);
    double sl     = OrderGetDouble(ORDER_SL);
    double tp     = OrderGetDouble(ORDER_TP);
+   // A STOP LIMIT is ARMED at `price` and ENTERS at this one. Zero for every
+   // other type, which is what MT5 reports, so it is always safe to send.
+   // Without it the slave has nothing to place the limit at -- which is why
+   // these orders could not be copied at all rather than copied badly.
+   double stoplimit = OrderGetDouble(ORDER_PRICE_STOPLIMIT);
    
    string json = StringFormat(
-      "{\"master_ticket\":%I64d,\"symbol\":\"%s\",\"order_type\":%d,\"lot_size\":%.2f,\"price\":%.5f,\"sl\":%.5f,\"tp\":%.5f}",
-      ticket, symbol, type, lots, price, sl, tp
+      "{\"master_ticket\":%I64d,\"symbol\":\"%s\",\"order_type\":%d,\"lot_size\":%.2f,\"price\":%.5f,\"sl\":%.5f,\"tp\":%.5f,\"stoplimit\":%.5f}",
+      ticket, symbol, type, lots, price, sl, tp, stoplimit
    );
    
    string url = API_URL + "/orders/place";
    
    if(SendHTTPPost(url, json))
    {
-      AddOrder(ticket, price, sl, tp);
+      AddOrder(ticket, price, sl, tp, stoplimit);
       
       string type_name = "";
-      if(type == ORDER_TYPE_BUY_LIMIT)       type_name = "BUY LIMIT";
-      else if(type == ORDER_TYPE_SELL_LIMIT)  type_name = "SELL LIMIT";
-      else if(type == ORDER_TYPE_BUY_STOP)    type_name = "BUY STOP";
-      else if(type == ORDER_TYPE_SELL_STOP)    type_name = "SELL STOP";
+      if(type == ORDER_TYPE_BUY_LIMIT)             type_name = "BUY LIMIT";
+      else if(type == ORDER_TYPE_SELL_LIMIT)       type_name = "SELL LIMIT";
+      else if(type == ORDER_TYPE_BUY_STOP)         type_name = "BUY STOP";
+      else if(type == ORDER_TYPE_SELL_STOP)        type_name = "SELL STOP";
+      else if(type == ORDER_TYPE_BUY_STOP_LIMIT)   type_name = "BUY STOP LIMIT";
+      else if(type == ORDER_TYPE_SELL_STOP_LIMIT)  type_name = "SELL STOP LIMIT";
+      else                                         type_name = "TYPE " + IntegerToString(type);
       
-      Print("[M] +pnd ", symbol, " ", type_name,
-            " ", lots, " @ ", price);
+      Print("[M] +pnd ", symbol, " ", type_name, " ", lots, " @ ", price,
+            (stoplimit > 0 ? " -> limit " + DoubleToString(stoplimit, _Digits) : ""));
    }
    else
    {
@@ -532,17 +556,19 @@ void BroadcastOrderDelete(long ticket)
 //+------------------------------------------------------------------+
 //| Broadcast a pending order modification to the API                   |
 //+------------------------------------------------------------------+
-void BroadcastOrderModify(long ticket, double price, double sl, double tp)
+void BroadcastOrderModify(long ticket, double price, double sl, double tp,
+                          double stoplimit)
 {
    string json = StringFormat(
-      "{\"master_ticket\":%I64d,\"price\":%.5f,\"sl\":%.5f,\"tp\":%.5f}",
-      ticket, price, sl, tp
+      "{\"master_ticket\":%I64d,\"price\":%.5f,\"sl\":%.5f,\"tp\":%.5f,\"stoplimit\":%.5f}",
+      ticket, price, sl, tp, stoplimit
    );
    string url = API_URL + "/orders/modify";
    
    if(SendHTTPPost(url, json))
    {
-      Print("[M] ~pnd p=", price, " sl=", sl, " tp=", tp);
+      Print("[M] ~pnd p=", price, " sl=", sl, " tp=", tp,
+            (stoplimit > 0 ? " limit=" + DoubleToString(stoplimit, _Digits) : ""));
    }
    else
    {
@@ -708,13 +734,14 @@ void SyncMasterStateToBackend()
       if(ticket > 0)
       {
          int type = (int)OrderGetInteger(ORDER_TYPE);
-         if(type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP)
+         if(type >= ORDER_TYPE_BUY_LIMIT && type <= ORDER_TYPE_SELL_STOP_LIMIT)
          {
             string symbol = OrderGetString(ORDER_SYMBOL);
             double vol    = OrderGetDouble(ORDER_VOLUME_CURRENT);
             double price  = OrderGetDouble(ORDER_PRICE_OPEN);
             double sl     = OrderGetDouble(ORDER_SL);
             double tp     = OrderGetDouble(ORDER_TP);
+            double slim   = OrderGetDouble(ORDER_PRICE_STOPLIMIT);
             
             if(!first) json += ",";
             
@@ -726,6 +753,7 @@ void SyncMasterStateToBackend()
             json += "\"price\":" + DoubleToString(price, 5) + ",";
             json += "\"sl\":" + DoubleToString(sl, 5) + ",";
             json += "\"tp\":" + DoubleToString(tp, 5) + ",";
+            json += "\"stoplimit\":" + DoubleToString(slim, 5) + ",";
             json += "\"profit\":0.0";
             json += "}";
             first = false;
@@ -781,17 +809,19 @@ bool IsOrderSent(ulong ticket)
    return false;
 }
 
-void AddOrder(ulong ticket, double price, double sl, double tp)
+void AddOrder(ulong ticket, double price, double sl, double tp, double stoplimit)
 {
    int size = ArraySize(g_sent_orders);
    ArrayResize(g_sent_orders, size + 1);
    ArrayResize(g_order_prices, size + 1);
    ArrayResize(g_order_sl, size + 1);
    ArrayResize(g_order_tp, size + 1);
-   g_sent_orders[size]  = (long)ticket;
-   g_order_prices[size] = price;
-   g_order_sl[size]     = sl;
-   g_order_tp[size]     = tp;
+   ArrayResize(g_order_stoplimit, size + 1);
+   g_sent_orders[size]     = (long)ticket;
+   g_order_prices[size]    = price;
+   g_order_sl[size]        = sl;
+   g_order_tp[size]        = tp;
+   g_order_stoplimit[size] = stoplimit;
 }
 
 void RemoveOrder(int index)
@@ -799,15 +829,17 @@ void RemoveOrder(int index)
    int size = ArraySize(g_sent_orders);
    for(int i = index; i < size - 1; i++)
    {
-      g_sent_orders[i]  = g_sent_orders[i + 1];
-      g_order_prices[i] = g_order_prices[i + 1];
-      g_order_sl[i]     = g_order_sl[i + 1];
-      g_order_tp[i]     = g_order_tp[i + 1];
+      g_sent_orders[i]     = g_sent_orders[i + 1];
+      g_order_prices[i]    = g_order_prices[i + 1];
+      g_order_sl[i]        = g_order_sl[i + 1];
+      g_order_tp[i]        = g_order_tp[i + 1];
+      g_order_stoplimit[i] = g_order_stoplimit[i + 1];
    }
    ArrayResize(g_sent_orders, size - 1);
    ArrayResize(g_order_prices, size - 1);
    ArrayResize(g_order_sl, size - 1);
    ArrayResize(g_order_tp, size - 1);
+   ArrayResize(g_order_stoplimit, size - 1);
 }
 
 //+------------------------------------------------------------------+
