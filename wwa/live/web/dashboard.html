@@ -647,6 +647,9 @@
             float:right; text-transform:none; letter-spacing:0;
             font-size:.74rem; color:var(--text-muted);
         }
+        /* What is left of the eight-field signal grid. */
+        .trade-meta { font-size:.8rem; color:var(--text-muted); margin-bottom:.9rem; }
+        .trade-meta .sep { opacity:.4; margin:0 .45rem; }
         .master-tl { list-style:none; font-size:.82rem; position:relative;
                      margin:.2rem 0 .2rem .3rem; padding-left:1rem;
                      border-left:1px solid rgba(255,255,255,.10); }
@@ -2239,6 +2242,20 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         const when = (ts) => ts ? String(ts).slice(0, 19).replace('T', ' ')
                                : '<span class="unset">—</span>';
+        // Just the time. Inside one trade every timestamp is the same day, and
+        // the date is in the modal header, so repeating it 20 times buys
+        // nothing and costs the width that the numbers beside it need.
+        const clock = (ts) => ts ? String(ts).slice(11, 19)
+                                 : '<span class="unset">—</span>';
+        // A price with its trailing zeros gone. `4376.46000` is five decimals
+        // of which two carry information; the rest are noise repeated in every
+        // cell of every card, and they are what makes the grid look like a
+        // wall. Two decimals minimum, more only where the instrument uses them.
+        const px = (v) => {
+            if (v === null || v === undefined) return '<span class="unset">—</span>';
+            const s = Number(v).toFixed(5).replace(/0+$/, '');
+            return s.split('.')[1].length < 2 ? Number(v).toFixed(2) : s;
+        };
         const num = (v, digits = 2) => v === null || v === undefined
             ? '<span class="unset">—</span>' : Number(v).toFixed(digits);
         const pnl = (v) => v === null || v === undefined
@@ -2390,31 +2407,50 @@ reset ${reset.accounts} account(s) to eval1 and `
         }
 
         function tradeDetail(trade) {
-            const field = (k, v) => `<div class="ss-field"><span class="k">${k}</span>
-                <span class="v">${v}</span></div>`;
-            const facts = `<div class="ss-grid">
-                ${field('signal id', trade.signal_id)}
-                ${field('origin', trade.origin)}
-                ${field('placed by', trade.master_node || '—')}
-                ${field('kind', trade.kind)}
-                ${field('received', when(trade.received_at))}
-                ${field('entry TTL', when(trade.expires_at))}
-                ${field('master lots', num(trade.master_volume, 2))}
-                ${field('risk on the signal', trade.risk_pct === null
-                    ? '<span class="unset">—</span>' : num(trade.risk_pct, 2) + '%')}
-            </div>`;
+            /* THE SIGNAL BLOCK IS ONE QUIET LINE, not an eight-cell grid of
+               large type. Of the eight fields it used to carry, two were
+               verbatim repeats of the modal header (received, master lots),
+               three never vary on a single-master fleet (signal id, origin,
+               placed by) and one is empty on every row shipped so far (risk on
+               the signal). That left two that earn their place -- what kind of
+               order it was, and when entry stops being allowed -- so the block
+               is now those two and the rest is gone. The header above already
+               says what this trade IS. */
+            const meta = [
+                trade.kind,
+                trade.expires_at ? `entry TTL ${clock(trade.expires_at)}` : '',
+                trade.master_node ? `via ${trade.master_node}` : '',
+                trade.risk_pct === null || trade.risk_pct === undefined
+                    ? '' : `signal risk ${num(trade.risk_pct, 2)}%`,
+            ].filter(Boolean).join('<span class="sep">·</span>');
 
+            /* THE TIMELINE SHOWS WHAT CHANGED, not the full state each time.
+               Every row repeated price/SL/TP/lots whether or not they had
+               moved, so `place` and `open` printed identical numbers and a
+               `modify` that touched only the stop hid that fact among three
+               unchanged values. Carrying the running state forward means a row
+               shows a number only when it is news -- which is what makes the
+               `modify` line legible at a glance. `by` is dropped unless it is
+               not the master this signal came from: on a one-master fleet it
+               was the same five words on every row. */
+            const LBL = { price: 'price', sl: 'SL', tp: 'TP', volume: 'lots' };
+            const seen = {};
             const events = (trade.events || []).length
-                ? `<div class="detail-head">what the master did to it afterwards</div>
-                   <ul class="master-tl">${trade.events.map(e => `<li>
-                        <span class="t">${when(e.at_ts)}</span>
-                        <span class="act">${why(e.kind)}</span>
-                        ${e.price ? `<span class="k">price</span><span class="v">${num(e.price, 5)}</span>` : ''}
-                        ${e.sl ? `<span class="k">sl</span><span class="v">${num(e.sl, 5)}</span>` : ''}
-                        ${e.tp ? `<span class="k">tp</span><span class="v">${num(e.tp, 5)}</span>` : ''}
-                        ${e.volume ? `<span class="k">lots</span><span class="v">${num(e.volume, 2)}</span>` : ''}
-                        <span class="k">by</span>${e.issued_by}
-                     </li>`).join('')}</ul>`
+                ? `<div class="detail-head">the master's own actions</div>
+                   <ul class="master-tl">${trade.events.map(e => {
+                        const moved = ['price', 'sl', 'tp', 'volume'].map(k => {
+                            const v = e[k];
+                            if (v === null || v === undefined || v === 0) return '';
+                            if (seen[k] !== undefined && Math.abs(seen[k] - v) < 1e-9) return '';
+                            seen[k] = v;
+                            return `<span class="k">${LBL[k]}</span><span class="v">${
+                                k === 'volume' ? num(v, 2) : px(v)}</span>`;
+                        }).join('');
+                        const by = e.issued_by && e.issued_by !== trade.master_node
+                            ? `<span class="k">by</span>${e.issued_by}` : '';
+                        return `<li><span class="t">${clock(e.at_ts)}</span>
+                            <span class="act">${why(e.kind)}</span>${moved}${by}</li>`;
+                     }).join('')}</ul>`
                 : '';
 
             const legs = trade.legs || [];
@@ -2431,11 +2467,10 @@ reset ${reset.accounts} account(s) to eval1 and `
             });
             const dupes = Object.keys(fills).filter(k => fills[k] > 1);
             const banner = dupes.length
-                ? `<div class="dupe-banner"><strong>⚠ Duplicate entry.</strong>
-                     ${dupes.length === 1 ? 'Account' : 'Accounts'}
-                     ${dupes.map(a => 'a' + a).join(', ')} opened this one signal more than
-                     once, so the position is larger than the risk model intended and the
-                     R on it is not comparable with any other trade.</div>`
+                ? `<div class="dupe-banner"><strong>⚠ Duplicate entry</strong>
+                     <span class="sep">·</span>${dupes.map(a => 'a' + a).join(', ')}
+                     opened this signal twice, so the size and the R are not
+                     comparable with any other trade.</div>`
                 : '';
 
             // Count ACCOUNTS, not legs. A leg is a decision joined to a fill, so
@@ -2451,7 +2486,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 : '';
 
             return `<div class="detail-wrap">
-                <div class="detail-head">the signal</div>${facts}${events}
+                <div class="trade-meta">${meta}</div>${events}
                 <div class="detail-head">the fleet's answer
                     <span class="head-note">${note}</span></div>
                 ${banner}
@@ -2480,10 +2515,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                    >copy${uncollected ? ' ⚠' : ''}</span>`
                 : '<span class="pill skip">skip</span>';
 
-            const seat = `${leg.phase || '—'} seat ${leg.seat_index === null
+            // The subline is identity, not measurement: terminal, seat, and why
+            // the router said what it said. `risk` moved out of it -- it is the
+            // same 1.00% on every card, so on a five-card grid it was five
+            // repetitions of a fleet-wide constant sitting where the
+            // account-specific facts are.
+            const seat = `${leg.phase || '—'}·${leg.seat_index === null
                 ? '—' : leg.seat_index}`;
-            const risk = leg.computed_risk_pct === null
-                ? '' : `<span class="sep">·</span>risk ${num(leg.computed_risk_pct, 2)}%`;
             const head = `<div class="leg-top">
                     <span class="leg-acct">a${leg.account_id}</span>
                     <span class="leg-label">${leg.label || leg.broker_login || ''}</span>
@@ -2493,7 +2531,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 </div>
                 <div class="leg-sub">${leg.node_id || 'no terminal'}<span class="sep">·</span>${
                     seat}<span class="sep">·</span><span title="${leg.reason}">${
-                    why(leg.reason)}</span>${risk}</div>`;
+                    why(leg.reason)}</span></div>`;
 
             if (!leg.execution_id) {
                 // Copied but never opened is a FAULT -- a terminal that was down,
@@ -2516,10 +2554,17 @@ reset ${reset.accounts} account(s) to eval1 and `
                         <span class="amt">${pnl(leg.net_pnl)}</span>
                         ${leg.r_multiple === null ? ''
                             : `<span class="r">${num(leg.r_multiple, 2)}R</span>`}
-                        <span class="when">${when(leg.closed_at)}</span>
+                        <span class="when">closed ${clock(leg.closed_at)}</span>
                     </div>
-                    <div class="leg-meta">${why(leg.close_reason)}<span class="sep">·</span>gross ${
-                        pnl(leg.gross_pnl)}${fees ? `<span class="sep">·</span>fees ${pnl(fees)}` : ''}${
+                    <div class="leg-meta">${why(leg.close_reason)}${
+                        // GROSS ONLY WHEN IT IS NOT THE NET. With no commission
+                        // and no swap the two are the same number, so printing
+                        // both put "+$2,175.73 · gross +$2,175.73" on the card
+                        // and invited the reader to look for a difference that
+                        // does not exist. Fees are what make them diverge, so
+                        // the pair appears exactly when there are fees.
+                        fees ? `<span class="sep">·</span>gross ${pnl(leg.gross_pnl)}`
+                             + `<span class="sep">·</span>fees ${pnl(fees)}` : ''}${
                         leg.close_source === 'inferred'
                             ? '<span class="sep">·</span><span class="neg" title="the position '
                               + 'stopped appearing in telemetry; commission and swap are unknown"'
@@ -2529,23 +2574,23 @@ reset ${reset.accounts} account(s) to eval1 and `
                 out = `<div class="leg-out">
                         <span class="amt">${pnl(leg.last_profit)}</span>
                         <span class="r">floating</span>
-                        <span class="when">last seen ${when(leg.last_seen_at)}</span>
+                        <span class="when">seen ${clock(leg.last_seen_at)}</span>
                     </div>${leg.missing_since
                         ? `<div class="leg-meta"><span class="neg">missing since ${
-                            when(leg.missing_since)}</span></div>` : ''}`;
+                            clock(leg.missing_since)}</span></div>` : ''}`;
             }
 
             return `<div class="leg ${cls}${isDupe ? ' is-dupe' : ''}">${head}
                 <div class="leg-nums">
                     <div><span class="k">lots</span><span class="v">${num(leg.exec_volume, 2)}</span></div>
-                    <div><span class="k">fill</span><span class="v">${num(leg.exec_price, 5)}</span></div>
-                    <div><span class="k">SL</span><span class="v">${num(leg.exec_sl, 5)}</span></div>
-                    <div><span class="k">TP</span><span class="v">${num(leg.exec_tp, 5)}</span></div>
+                    <div><span class="k">fill</span><span class="v">${px(leg.exec_price)}</span></div>
+                    <div><span class="k">SL</span><span class="v">${px(leg.exec_sl)}</span></div>
+                    <div><span class="k">TP</span><span class="v">${px(leg.exec_tp)}</span></div>
                 </div>
-                <div class="leg-meta">${when(leg.opened_at)}<span class="sep">·</span>#${
+                <div class="leg-meta">opened ${clock(leg.opened_at)}<span class="sep">·</span>#${
                     leg.slave_ticket}${leg.risk_amount
                     ? `<span class="sep">·</span><span title="what 1R was worth on this account"
-                        >1R = ${money(leg.risk_amount, 2)}</span>` : ''}</div>
+                        >1R ${money(leg.risk_amount, 0)}</span>` : ''}</div>
                 ${out}
             </div>`;
         }
