@@ -371,9 +371,14 @@ tradesync fleetctl firm set --firm wwa \
         --eval-fee-refundable 1 --copy-trading-allowed 0 --terms-reviewed-at 2026-08-07
 tradesync fleetctl firm list      # prints what is still unset
 
-# 3. Accounts. --charge-fee also books the eval fee into the cash ledger.
+# 3. Accounts. --fee is what you actually PAID, and it books into the cash
+#    ledger at purchase. The firm's eval_fee is a LIST price -- it knows
+#    nothing about your discount code, your reset, or the account that came
+#    free in a promotion -- so it is used only if you ask for it
+#    (--charge-fee). A bankroll that quietly disagrees with the card
+#    statement is worse than one with a gap in it.
 tradesync fleetctl account add --firm wwa --login 5100234 \
-        --server FTMO-Server --label "FTMO 100k #1" --phase eval1 --charge-fee
+        --server FTMO-Server --label "FTMO 100k #1" --phase eval1 --fee 89
 
 # 4. Bind terminal to account. Backfills that node's existing executions and
 #    snapshots, and seeds the account's balance from its latest telemetry.
@@ -382,21 +387,29 @@ tradesync fleetctl node bind --node Slv_1 --account 1
 
 # 5. The bankroll. It does NOT come from MT5 -- fees and payouts are card and
 #    bank movement, and they are the denominator of every ROI figure.
+#    Start with your own CAPITAL, or there is no budget for the fees to
+#    come out of and `available` reads 0 while you are plainly solvent.
+tradesync fleetctl cash add --kind deposit --amount 5000 --reference "card 4417"
 tradesync fleetctl cash add --kind payout --amount 3000 --account 1 --reference "wire 8812"
 tradesync fleetctl bankroll
 tradesync fleetctl account list
 ```
 
-`account list` shows, per account, the distance in dollars to its **target**, its **fail
-line** and its **daily loss limit**, computed from that firm's own numbers:
+`account list` shows, per account, the distance **in dollars** to its **target** and to
+its **fail line**, computed from that firm's own numbers. Seats are named `S1`…`Sn` —
+the same names the rotation calendar draws. `seat_index` is 0-based in the database
+because it indexes an array of seats; that is an implementation detail and is never
+shown.
 
 ```
-id  label            firm   phase     balance   to target    to fail   to daily  node    status
-1   FTMO 100k #1     wwa    eval1     100,120      +9,880    +10,120     +5,120  Slv_1   online  days 1/3
+id  label            phase   seat     balance   to target    to fail  node    status
+1   FTMO 100k #1     eval1   S1       100,120      $9,880    $10,120  Slv_1   online  days 1/3
 ```
 
 A `-` in those columns means the firm has not declared that rule — which is not the same
-as no room left, and is why it is not rendered as zero.
+as no room left, and is why it is not rendered as zero. There is no `to daily` column
+unless `firm.daily_loss_pct` is set, and no `firm` column: with one firm on file every
+cell read `wwa`, and a column that cannot vary carries no information.
 
 > **Binding refuses a second terminal on one account** unless you pass `--force`. Two
 > terminals on one account double every trade.
@@ -579,7 +592,9 @@ told to copy.
 | firm emails a pass | `fleetctl.py promote --account 2 --to eval2 --evidence "email 2026-08-09"` | Only the firm knows, and it re-seats on the ladder |
 | firm emails a fail | `fleetctl.py account close --account 2 --reason blown` | Same — and it frees the seat behind it |
 | a payout lands | `fleetctl.py payout receive --payout 4 --amount 3000 --reference "wire 8812"` | Bank movement; MT5 cannot see it |
-| you buy an evaluation | `fleetctl.py account add --firm wwa --login … --charge-fee` | `--charge-fee` books the fee, which is the ROI denominator |
+| you buy an evaluation | `fleetctl.py account add --firm wwa --login … --fee 89` | `--fee` is what you PAID. It is the ROI denominator and comes straight off your budget |
+| you fund the operation | `fleetctl.py cash add --kind deposit --amount 5000` | Your own capital. Without it `available` has nothing to spend from |
+| a row should never have existed | `fleetctl.py account delete --account 7` | Prints what it would destroy, then needs `--confirm 7`. Use `close` for one that really traded |
 | one account must stop | `fleetctl.py lock --account 3 --reason "firm review"` | Routing skips it; the rest of the fleet is untouched |
 | everything must stop | `POST /admin/halt` | Persisted — survives a restart, and only you clear it |
 

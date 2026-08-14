@@ -522,6 +522,85 @@ try:
     status, book = call("/control/bankroll", DASH)
     ok("receiving DOES move it", book["received"] == 2975.0, f"${book['received']}")
 
+    # --- the budget -----------------------------------------------------
+    # `net` and `available` answer two different questions and one number was
+    # answering neither: net is the STRATEGY (payouts less fees), available is
+    # the WALLET (your capital, less what you took back, plus what came home).
+    # Before v12 there were no deposits at all, so the second could not be asked.
+    before = book["available"]
+    status, _ = call("/control/cash", ADMIN,
+                     {"kind": "deposit", "amount": 5000, "reference": "card 4417"})
+    ok("capital can be paid in", status == 200)
+    status, _ = call("/control/cash", ADMIN, {"kind": "withdrawal", "amount": 1200})
+    ok("and taken back out", status == 200)
+    status, book = call("/control/bankroll", DASH)
+    ok("the budget moves by both", book["available"] == before + 5000 - 1200,
+       f"${before} -> ${book['available']}")
+    ok("a withdrawal is signed for you", book["withdrawn"] == 1200.0,
+       f"${book['withdrawn']}")
+    # Capital is not profit. A deposit that moved `net` would report the
+    # strategy as making money the moment you funded it.
+    ok("your own capital is NOT the strategy's result",
+       book["net"] == book["received"] - book["fees_paid"],
+       f"net ${book['net']} = received ${book['received']} - fees ${book['fees_paid']}")
+
+    status, ledger = call("/control/cash", DASH, method="GET")
+    flows = ledger["flows"]
+    ok("the ledger reads newest first", len(flows) >= 2 and flows[0]["kind"] == "withdrawal",
+       f"{len(flows)} movement(s)")
+    # The running balance is computed BACKWARDS from `available`, so the newest
+    # row must equal it -- and the oldest row shown still carries the true
+    # balance at that moment rather than a total of the rows that fit.
+    ok("its running balance starts at the budget",
+       flows[0]["running"] == book["available"], f"${flows[0]['running']}")
+    ok("and steps down by each amount",
+       flows[1]["running"] == round(flows[0]["running"] - flows[0]["amount"], 2),
+       f"${flows[1]['running']}")
+
+    # `refund` was in CASH_KINDS and `fee_refund` in the CHECK constraint, so
+    # booking one passed every validation and died on the INSERT.
+    status, result = call("/control/cash", ADMIN, {"kind": "refund", "amount": 10})
+    ok("a kind the schema does not have is refused, not 500'd",
+       status == 400 and result.get("ok") is False, f"HTTP {status}")
+    status, result = call("/control/cash", ADMIN, {"kind": "fee_refund", "amount": 10})
+    ok("and the one it does have is accepted", status == 200)
+
+    # --- deleting an account --------------------------------------------
+    # Not `close`, which keeps everything. This erases, so it shows the damage
+    # first and will not act without the id typed back.
+    status, added = call("/control/accounts", ADMIN,
+                         {"firm_id": "wwa", "login": "7000001", "server": "T",
+                          "label": "delete me", "fee": 137.5})
+    doomed = added["account_id"]
+    ok("an account books the fee it was GIVEN, not the firm's list price",
+       added["fee_booked"] == -137.5, f"${added['fee_booked']}")
+
+    status, preview = call(f"/control/accounts/{doomed}/delete", DASH, method="GET")
+    tables = {row["table"] for row in preview["destroys"]}
+    ok("the delete preview says what it would destroy",
+       status == 200 and "cash_flow" in tables, ", ".join(sorted(tables)) or "nothing")
+    ok("and changes nothing by itself",
+       read(f"SELECT COUNT(*) FROM prop_account WHERE account_id={doomed}")[0] == 1)
+
+    status, result = call(f"/control/accounts/{doomed}/delete", ADMIN,
+                          {"confirm": "yes"})
+    ok("a delete without the id typed back is refused",
+       status == 400 and result.get("ok") is False, result.get("error", ""))
+
+    status, result = call(f"/control/accounts/{doomed}/delete", ADMIN,
+                          {"confirm": str(doomed)})
+    ok("with it, the account goes", status == 200 and result["ok"],
+       f"{result.get('rows_deleted')} row(s)")
+    ok("and takes its fee with it",
+       read(f"SELECT COUNT(*) FROM cash_flow WHERE account_id={doomed}")[0] == 0)
+    ok("leaving no row pointing at an account that is gone",
+       read(f"SELECT COUNT(*) FROM prop_account WHERE account_id={doomed}")[0] == 0)
+    # The audit entry outlives the account -- that is the whole record that it
+    # ever existed, so `audit_log` is deliberately not in ACCOUNT_TABLES.
+    ok("the audit entry survives it",
+       read("SELECT COUNT(*) FROM audit_log WHERE action='account_delete' "
+            f"AND subject_id='{doomed}'")[0] == 1)
+
     # Routing is not a mode. There is no endpoint to turn it off, and nothing
     # downstream may report one -- a `mode` field is how a switch grows back.
     status, _ = call("/control/dispatch", ADMIN, {"mode": "shadow"})

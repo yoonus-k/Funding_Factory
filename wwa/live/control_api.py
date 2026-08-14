@@ -30,7 +30,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from . import control, views
+from . import control, fleet, views
 from .auth import ACTOR, DASHBOARD
 from .db import get_db
 
@@ -100,7 +100,28 @@ def account_add(body: dict, actor: str = ACTOR):
             purchased_at=body.get("purchased_at"), note=body.get("note"),
             reference=body.get("reference"),
             risk_pct=body.get("risk_pct") or control.DEFAULT_RISK_PCT,
+            fee=body.get("fee"),
             charge_fee=bool(body.get("charge_fee")), actor=actor), conn)
+
+
+@router.get("/control/accounts/{account_id}/delete", dependencies=[DASHBOARD])
+def account_delete_preview(account_id: int):
+    """What a delete would destroy. Read-only; the page shows it in the dialog."""
+    with get_db() as conn:
+        return control.account_delete_preview(conn, account_id)
+
+
+@router.post("/control/accounts/{account_id}/delete")
+def account_delete(account_id: int, body: dict, actor: str = ACTOR):
+    """Erase an account and every row that referenced it.
+
+    Separate from `close`, which keeps all of it. This is for the row that
+    should never have been here.
+    """
+    with get_db() as conn:
+        return _apply(control.account_delete(conn, account_id,
+                                             body.get("confirm"), actor),
+                      conn, redraw=True)
 
 
 @router.post("/control/accounts/{account_id}/risk")
@@ -198,6 +219,13 @@ def node_bind(node_id: str, body: dict, actor: str = ACTOR):
 def bankroll():
     with get_db() as conn:
         return control.bankroll(conn)
+
+
+@router.get("/control/cash", dependencies=[DASHBOARD])
+def cash_ledger(limit: int = 200):
+    """Every movement with a running balance. The bankroll's own working."""
+    with get_db() as conn:
+        return {"flows": fleet.cash_ledger(conn, limit=limit)}
 
 
 @router.post("/control/cash")

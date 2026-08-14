@@ -12,6 +12,10 @@
             --panel-border: rgba(255, 255, 255, 0.08);
             --text-main: #fcfcfc;
             --text-muted: #8b8b96;
+            /* Was never declared, only ever used as `var(--text-dim,#8a93a3)`,
+               so every one of those was resolving to its fallback. Declared once
+               here so a rule that forgets the fallback still gets the colour. */
+            --text-dim: #8a93a3;
             --accent-green: #00E676;
             --accent-green-glow: rgba(0, 230, 118, 0.2);
             --accent-red: #FF1744;
@@ -405,6 +409,13 @@
         }
         .data-table tr:hover td { background:rgba(255,255,255,.03); }
         .data-table .num { text-align:right; font-variant-numeric:tabular-nums; }
+        /* The two distances point opposite ways -- one is what you are climbing
+           to, the other what you are falling toward -- and they used to render
+           identically as `+8,295` / `+11,705`, two positive numbers meaning
+           opposite things. Muted rather than saturated: they are read together,
+           and a row of full-strength green and red is a warning light. */
+        .data-table .num.good { color:#5fd6a4; }
+        .data-table .num.bad  { color:#e08484; }
         /* A dash is not a zero. An unset firm rule means "no such rule", and
            rendering it as 0 would read as "no room left". */
         .data-table .unset { color:#5b6373; }
@@ -416,6 +427,7 @@
         .form-grid label { display:flex; flex-direction:column; gap:.35rem;
                            font-size:.8rem; color:var(--text-dim,#8a93a3); }
         .form-grid label.check { flex-direction:row; align-items:center; gap:.5rem; }
+        .form-grid label.wide { grid-column:1 / -1; }
         .form-grid input, .form-grid select {
             background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.12);
             color:#fff; padding:.5rem .6rem; border-radius:8px; font-size:.9rem;
@@ -508,6 +520,120 @@
         .icon-btn:hover { background:rgba(94,129,244,.28); border-color:rgba(94,129,244,.55); }
         .icon-btn.danger:hover { background:rgba(239,83,80,.25); border-color:rgba(239,83,80,.55); }
         .icon-btn.plus { font-size:1.25rem; font-weight:500; }
+
+        /* ---- row actions --------------------------------------------------
+           One square per action, tooltip-labelled. Colour is reserved for the
+           two that cannot be taken back: everything else is the same neutral
+           chip, so "close" and "delete" are the only things on the row that
+           look like a decision. */
+        .row-actions { white-space:nowrap; }
+        .act {
+            background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.1);
+            color:var(--text-main); width:30px; height:30px; border-radius:8px;
+            cursor:pointer; font-size:.9rem; line-height:1; padding:0;
+            display:inline-flex; align-items:center; justify-content:center;
+            vertical-align:middle; margin-right:.25rem;
+            transition:background .13s ease, border-color .13s ease, transform .13s ease;
+        }
+        .act:hover {
+            background:rgba(94,129,244,.26); border-color:rgba(94,129,244,.5);
+            transform:translateY(-1px);
+        }
+        .act:focus-visible { outline:2px solid var(--accent-blue); outline-offset:2px; }
+        .act.warn:hover  { background:rgba(250,178,25,.22); border-color:rgba(250,178,25,.5); }
+        .act.danger { color:#e88; }
+        .act.danger:hover { background:rgba(239,83,80,.25); border-color:rgba(239,83,80,.55); }
+        /* A hairline, not a gap: a gap at this size reads as a rendering
+           accident, and the point is that what follows it is different. */
+        .act-sep {
+            display:inline-block; width:1px; height:18px; margin:0 .45rem .1rem .2rem;
+            background:rgba(255,255,255,.14); vertical-align:middle;
+        }
+        .actions-col { width:1%; }
+
+        /* ---- money --------------------------------------------------------
+           Three cards, and the first is twice the others because it is the only
+           one that changes a decision. Four equal cards said all four numbers
+           mattered equally, which is how "Net $0.00" ended up the same size as
+           the budget you are about to spend. */
+        .money-head {
+            display:grid; gap:1rem; margin-bottom:1rem;
+            grid-template-columns:1.6fr 1fr 1fr;
+        }
+        .money-card {
+            background:rgba(255,255,255,.03); border:1px solid rgba(255,255,255,.08);
+            border-radius:14px; padding:1.1rem 1.25rem;
+            border-left:3px solid rgba(255,255,255,.14);
+        }
+        .money-card.lead { border-left-color:var(--accent-blue); }
+        .money-card.up   { border-left-color:var(--accent-green); }
+        .money-card.down { border-left-color:var(--accent-red); }
+        .money-label {
+            font-size:.72rem; letter-spacing:.09em; text-transform:uppercase;
+            color:var(--text-dim);
+        }
+        .money-value {
+            font-size:1.9rem; font-weight:600; margin:.35rem 0 .4rem;
+            font-variant-numeric:tabular-nums;
+        }
+        .money-card.lead .money-value { font-size:2.6rem; }
+        .money-note { font-size:.76rem; color:var(--text-dim); line-height:1.45; }
+
+        /* The components, in the order they happen to the money. A strip rather
+           than four more cards: these are the working, not the answer. */
+        .money-flow {
+            display:flex; flex-wrap:wrap; gap:.5rem;
+            background:rgba(255,255,255,.02); border:1px solid rgba(255,255,255,.07);
+            border-radius:14px; padding:.9rem 1.1rem;
+        }
+        .flow-leg { flex:1 1 150px; padding:0 .6rem; border-left:2px solid transparent; }
+        .flow-leg.in  { border-left-color:rgba(0,230,118,.45); }
+        .flow-leg.out { border-left-color:rgba(255,23,68,.4); }
+        .flow-value { font-size:1.1rem; font-weight:600; font-variant-numeric:tabular-nums; }
+        .flow-label { font-size:.78rem; color:var(--text-main); margin-top:.1rem; }
+        .flow-note  { font-size:.72rem; color:var(--text-dim); }
+
+        /* A word, not a raw column value. The kind is the class too, so an
+           unknown one renders plainly rather than disappearing. */
+        .pill {
+            display:inline-block; padding:.15rem .5rem; border-radius:999px;
+            font-size:.72rem; border:1px solid rgba(255,255,255,.14);
+            background:rgba(255,255,255,.05); white-space:nowrap;
+        }
+        .pill.kind-deposit, .pill.kind-payout, .pill.kind-fee_refund, .pill.received {
+            color:#5fd6a4; border-color:rgba(0,230,118,.3); background:rgba(0,230,118,.08);
+        }
+        .pill.kind-withdrawal, .pill.kind-eval_fee, .pill.kind-chargeback, .pill.denied {
+            color:#e08484; border-color:rgba(255,23,68,.28); background:rgba(255,23,68,.07);
+        }
+        .pill.requested { color:#f0c060; border-color:rgba(250,178,25,.3); }
+        .ledger-table td { font-size:.82rem; }
+
+        @media (max-width:900px) {
+            .money-head { grid-template-columns:1fr; }
+            .money-card.lead .money-value { font-size:2.1rem; }
+        }
+
+        /* ---- the delete dialog --------------------------------------------
+           It shows the damage before it asks, so most of it is a table. */
+        .modal.danger .modal-card { border-color:rgba(239,83,80,.35); }
+        .del-subject { margin:0 0 .9rem; display:flex; flex-direction:column; gap:.15rem; }
+        .del-table { width:100%; margin-bottom:.7rem; }
+        .del-total { color:#e08484; font-size:.85rem; margin:.2rem 0 .8rem; }
+        .del-alt {
+            font-size:.8rem; color:var(--text-dim); margin:.9rem 0 0;
+            padding-top:.8rem; border-top:1px solid rgba(255,255,255,.08);
+        }
+        .del-confirm { display:flex; align-items:center; gap:.5rem; font-size:.8rem; }
+        .del-confirm input {
+            width:90px; padding:.35rem .5rem; border-radius:8px;
+            border:1px solid rgba(255,255,255,.16); background:rgba(0,0,0,.25);
+            color:var(--text-main); font-family:inherit;
+        }
+        .del-confirm code {
+            background:rgba(255,255,255,.08); padding:.1rem .35rem; border-radius:5px;
+        }
+        .btn.danger[disabled] { opacity:.4; cursor:not-allowed; }
 
         /* The bind affordance, in the terminal column. A link that is not made
            reads as a gap in the row, which is what it is. */
@@ -770,19 +896,27 @@
         <div class="glass-panel panel">
             <div class="panel-head">
                 <span class="panel-title">🏦 Prop accounts</span>
-                <span class="hint">distance to target, fail line and daily limit — from that firm's own numbers</span>
+                <span class="hint">how far each account is from its target and from
+                    its fail line — in dollars, from that firm's own numbers</span>
                 <span class="spacer"></span>
                 <button class="icon-btn plus" id="btn-add-account"
                         title="Add an account you bought">＋</button>
             </div>
             <div class="table-scroll">
                 <table class="data-table">
+                    <!-- No `firm` column. It IS load-bearing -- target, fail line,
+                         daily limit and the list fee all come off the firm's row --
+                         but with one firm every cell said `wwa`, and a column that
+                         cannot vary carries no information. It reappears the moment
+                         a second firm exists. No `to daily` either: that needs
+                         `firm.daily_loss_pct`, which is unset, so the column was
+                         five em-dashes wide. -->
                     <thead><tr>
-                        <th>id</th><th>label</th><th>login</th><th>firm</th><th>phase</th><th>seat</th>
+                        <th>id</th><th>label</th><th>login</th><th>phase</th><th>seat</th>
                         <th class="num">risk</th>
                         <th class="num">balance</th><th class="num">to target</th>
-                        <th class="num">to fail</th><th class="num">to daily</th>
-                        <th>terminal</th><th>status</th><th>actions</th>
+                        <th class="num">to fail</th>
+                        <th>terminal</th><th>status</th><th class="actions-col">actions</th>
                     </tr></thead>
                     <tbody id="fleet-tbody"></tbody>
                 </table>
@@ -910,27 +1044,67 @@
            much of the record is approximate.</p>
     </section>
 
-    <!-- ==================== MONEY ==================== -->
+    <!-- ==================== MONEY ====================
+         Two headline figures, and they answer two different questions. AVAILABLE
+         is the budget: capital you put in, less what you took back, plus what the
+         strategy returned — the number that says whether you can buy the next
+         evaluation. NET is the strategy's own result and says nothing about
+         affordability. Before schema v12 there were no deposits at all, so the
+         first question could not be asked: the page could say $412 of fees paid
+         and never "and you have $1,588 left".
+
+         Account BALANCES are deliberately absent. That money is the firm's until
+         a payout clears; counting it would report a fortune on five evaluations
+         that could all fail tomorrow. -->
     <section class="tab-panel" id="panel-money">
         <div class="section-title">💵 Bankroll
-            <span class="hint">fees out, payouts in — this does not come from MT5</span>
+            <span class="hint">your capital, the fees it bought, and what came back
+                — none of this comes from MT5</span>
+            <span class="spacer"></span>
+            <button class="icon-btn plus" id="btn-add-cash"
+                    title="Record money in or out">＋</button>
         </div>
-        <div class="portfolio-grid" id="bankroll-metrics"></div>
-        <div class="section-title" style="margin-top:2rem;">🏷 Payouts</div>
+
+        <div class="money-head" id="bankroll-head"></div>
+        <div class="money-flow" id="bankroll-flow"></div>
+
+        <div class="section-title" style="margin-top:2rem;">🏷 Payouts
+            <span class="hint">requesting moves nothing — a firm reviews it and
+                sometimes says no</span>
+            <span class="spacer"></span>
+            <button class="icon-btn plus" id="btn-request-payout"
+                    title="Request a payout">＋</button>
+        </div>
         <div class="table-scroll">
             <table class="data-table">
                 <thead><tr><th>id</th><th>account</th><th class="num">requested</th>
-                    <th class="num">received</th><th>status</th><th>actions</th></tr></thead>
+                    <th class="num">received</th><th>status</th><th class="actions-col">actions</th></tr></thead>
                 <tbody id="payout-tbody"></tbody>
             </table>
         </div>
-        <form class="glass-panel form-grid" id="form-payout" style="margin-top:1rem;">
-            <label>Account<select name="account_id" id="payout-account" required></select></label>
-            <label>Amount<input name="amount" type="number" step="any" required></label>
-            <button type="submit">Request payout</button>
-            <p class="hint">Requesting does not move the bankroll. Record it as received
-               when the money actually arrives.</p>
-        </form>
+        <p class="hint" id="payout-empty" style="display:none; padding:.6rem 0;">
+            No payouts requested yet.
+        </p>
+
+        <!-- The ledger is what makes the four cards above auditable. Every
+             movement with a running balance, so the budget can be watched dipping
+             on each fee and recovering on each payout — the working, next to the
+             answer. -->
+        <div class="section-title" style="margin-top:2rem;">📜 Cash ledger
+            <span class="hint">every movement, newest first, with what was left after it</span>
+        </div>
+        <div class="table-scroll">
+            <table class="data-table ledger-table">
+                <thead><tr><th>when</th><th>what</th><th>account</th>
+                    <th class="num">amount</th><th class="num">available after</th>
+                    <th>reference</th></tr></thead>
+                <tbody id="ledger-tbody"></tbody>
+            </table>
+        </div>
+        <p class="hint" id="ledger-empty" style="display:none; padding:.6rem 0;">
+            Nothing recorded yet. Start with your capital: <strong>＋</strong> above,
+            <em>Money in</em>.
+        </p>
     </section>
 
     <!-- ==================== TERMINALS (the original page) ==================== -->
@@ -1010,7 +1184,12 @@
             </div>
             <div class="modal-body">
                 <div class="form-grid">
-                    <label>Firm<select name="firm_id" id="firm-select" required></select></label>
+                    <!-- The firm supplies the target, the fail line and the daily
+                         limit for every row in the fleet table, so it cannot go.
+                         With one firm on file there is nothing to choose, so the
+                         row hides itself and the single firm is submitted -- see
+                         `renderPickers`. -->
+                    <label id="firm-field">Firm<select name="firm_id" id="firm-select" required></select></label>
                     <label>Broker login<input name="login" required placeholder="5100234"></label>
                     <label>Broker server<input name="server" required placeholder="FTMO-Server"></label>
                     <label>Label<input name="label" placeholder="FTMO 100k #1"></label>
@@ -1025,9 +1204,15 @@
                            value="1" min="0.01" max="20">
                         <span class="hint">what ONE trade here may lose — the slave sizes from it</span>
                     </label>
-                    <label class="check"><input type="checkbox" name="charge_fee" checked>
-                        Book the evaluation fee now
-                        <span class="hint">it left your card today; the bankroll is the ROI denominator</span>
+                    <!-- What you PAID, typed, not a checkbox that books the
+                         firm's list price. The list price knows nothing about
+                         your discount code, your reset, or the account you got
+                         in a promotion, and a bankroll that silently disagrees
+                         with the card statement is worse than one with a gap. -->
+                    <label>Evaluation fee $<input name="fee" type="number" step="any"
+                           min="0" value="0" placeholder="0">
+                        <span class="hint">what it actually cost — comes straight off
+                            your available budget. 0 books nothing</span>
                     </label>
                 </div>
             </div>
@@ -1036,6 +1221,90 @@
                 <span class="spacer"></span>
                 <button type="button" class="btn" data-close>Cancel</button>
                 <button type="submit" class="btn">Add account</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal" id="dlg-cash">
+        <form class="modal-card" id="form-cash" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">💵 Record money</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>What happened<select name="kind" id="cash-kind">
+                        <option value="deposit">Money in — capital you are funding this with</option>
+                        <option value="withdrawal">Money out — capital taken back for yourself</option>
+                        <option value="eval_fee">Evaluation fee — an account you bought</option>
+                        <option value="fee_refund">Fee refunded — the firm gave it back</option>
+                        <option value="payout">Payout received — outside the payout table</option>
+                        <option value="chargeback">Chargeback — money taken back off you</option>
+                        <option value="adjustment">Adjustment — a correction, either direction</option>
+                    </select></label>
+                    <label>Amount $<input name="amount" type="number" step="any" required
+                           placeholder="2000">
+                        <span class="hint" id="cash-sign"></span>
+                    </label>
+                    <label>Against an account<select name="account_id" id="cash-account">
+                        <option value="">— none, this is not about one account —</option>
+                    </select></label>
+                    <label>Reference<input name="reference" placeholder="card ending 4417, wire id">
+                        <span class="hint">what you would look up to check this later</span>
+                    </label>
+                    <label class="wide">Note<input name="note" placeholder="optional"></label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint">Signs are enforced by the system: money in is
+                    positive, money out negative, whatever you type.</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Record it</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal" id="dlg-payout">
+        <form class="modal-card" id="form-payout" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">🏷 Request a payout</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>Account<select name="account_id" id="payout-account" required></select></label>
+                    <label>Amount $<input name="amount" type="number" step="any" required></label>
+                    <label class="wide">Note<input name="note" placeholder="optional"></label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint">This does not move the bankroll. Mark it received
+                    when the money actually arrives.</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Request</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- The only irreversible thing on this page, so it is the only dialog that
+         shows you the damage BEFORE it asks, and the only one whose confirm
+         button starts disabled. Typing the id is deliberate friction: a dialog
+         you can dismiss with the return key is not a confirmation. -->
+    <dialog class="modal danger" id="dlg-delete">
+        <form class="modal-card" id="form-delete" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">🗑 Delete this account</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body" id="delete-body"></div>
+            <div class="modal-foot">
+                <label class="del-confirm">Type <code id="delete-echo"></code> to confirm
+                    <input id="delete-confirm" autocomplete="off" inputmode="numeric"></label>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn danger" id="btn-delete-go" disabled>Delete for good</button>
             </div>
         </form>
     </dialog>
@@ -1691,6 +1960,14 @@
             ? '<span class="unset">—</span>'
             : (v >= 0 ? '+' : '') + v.toLocaleString(undefined, { maximumFractionDigits: 0 });
 
+        // ONE name for a seat, everywhere on this page and on the calendar.
+        // `seat_index` is 0-based in the database because it indexes an array of
+        // seats; that is an implementation detail and is never shown. It leaked
+        // into the fleet table, two toasts and the trade log, so the same seat
+        // read as `S1` on the calendar and `eval1 · 0` three inches below it.
+        const seatName = (index) => index === null || index === undefined
+            ? '<span class="unset">—</span>' : `S${Number(index) + 1}`;
+
         // ---- tabs ---------------------------------------------------------
         let activeTab = localStorage.getItem('wwa_tab') || 'fleet';
 
@@ -1719,9 +1996,14 @@
 
             tbody.innerHTML = accountsCache.map(a => {
                 const room = a.headroom || {};
+                // ONE seat, ONE name. The calendar has always drawn `S1`…`S5`
+                // (`viz/calendar.py` labels `seat + 1`); this table printed the raw
+                // 0-based index next to the phase, so the same seat was `S1` on one
+                // page and `eval1 · 0` on another, and the fleet appeared to be
+                // numbered from zero. The index in the database stays 0-based --
+                // it indexes an array -- and is never shown.
                 const seat = a.seat === null || a.seat === undefined
-                    ? '<span class="unset">unseated</span>'
-                    : `${a.phase} · ${a.seat}`;
+                    ? '<span class="unset">unseated</span>' : seatName(a.seat);
                 const days = a.min_trading_days
                     ? ` <span class="hint">days ${a.trading_days}/${a.min_trading_days}</span>` : '';
                 const locked = a.routing_locked
@@ -1740,7 +2022,6 @@
                     <td>${a.account_id}</td>
                     <td>${a.label || a.broker_login}${locked}</td>
                     <td>${login}</td>
-                    <td>${a.firm_id}</td>
                     <td>${a.phase}</td>
                     <td>${seat}</td>
                     <td class="num" title="What one trade here may lose. The slave sizes from it.">${
@@ -1748,9 +2029,10 @@
                             ? '<span class="unset">—</span>'
                             : Number(a.risk_pct).toFixed(2) + '%'}</td>
                     <td class="num">${money(a.balance)}</td>
-                    <td class="num">${signed(room.target)}</td>
-                    <td class="num">${signed(room.fail)}</td>
-                    <td class="num">${signed(room.daily)}</td>
+                    <td class="num good" title="Profit still needed to pass this phase."
+                        >${money(room.target)}</td>
+                    <td class="num bad" title="How far the balance can fall before this account is dead."
+                        >${money(room.fail)}</td>
                     <td>${a.node
                         ? `<button class="linkbtn" data-act="bind" data-id="${a.account_id}"
                                    title="Traded by ${a.node} — click to bind a different terminal"
@@ -1759,25 +2041,51 @@
                                    title="No terminal trades this account — click to bind one"
                                    >🔗 bind</button>`}</td>
                     <td>${a.node_status}${days}</td>
-                    <td>
-                        <button class="btn small" data-act="seat" data-id="${a.account_id}">seat</button>
-                        <button class="btn small" data-act="promote" data-id="${a.account_id}">promote</button>
-                        <button class="btn small" data-act="risk" data-id="${a.account_id}"
-                                title="Percent of balance one trade may lose. Takes effect on the next signal.">risk</button>
-                        <button class="btn small" data-act="login" data-id="${a.account_id}"
-                                title="A pass issues a NEW broker account. Record its login here.">login</button>
-                        <button class="btn small danger" data-act="close" data-id="${a.account_id}">close</button>
+                    <!-- Icons, and every one carries a title attribute. Five
+                         words at .75rem were the widest column on the page and
+                         pushed the numbers off screen; a row action is recognised
+                         by shape once you have used it twice, and read from the
+                         tooltip the first time. Order runs least to most
+                         destructive, with the two that cannot be taken back
+                         behind a divider. -->
+                    <td class="row-actions">
+                        <button class="act" data-act="seat" data-id="${a.account_id}"
+                                title="Seat it — give this account a place in the rotation">🪑</button>
+                        <button class="act" data-act="promote" data-id="${a.account_id}"
+                                title="Record a pass — the firm moved it to the next level">⬆</button>
+                        <button class="act" data-act="risk" data-id="${a.account_id}"
+                                title="Risk per trade — percent of balance one trade may lose. Takes effect on the next signal">◎</button>
+                        <button class="act" data-act="login" data-id="${a.account_id}"
+                                title="Broker credentials — a pass issues a NEW account; record its login here">🔑</button>
+                        <span class="act-sep"></span>
+                        <button class="act warn" data-act="close" data-id="${a.account_id}"
+                                title="Close it — blown, passed or retired. Keeps every trade, its seat history and its fee">🚫</button>
+                        <button class="act danger" data-act="delete" data-id="${a.account_id}"
+                                title="DELETE it — erase the account and everything referencing it. Not undoable; use close for one that really traded">🗑</button>
                     </td></tr>`;
             }).join('');
 
             // Fill the selects that reference accounts, so a form cannot name
             // an account that does not exist.
+            // Same rule as `renderPickers`: rebuilding a <select> throws away the
+            // option under the cursor, so neither is touched while the dialog
+            // holding it is open. Both of these now live in dialogs that a poll
+            // tick could otherwise redraw mid-choice.
             const options = accountsCache.map(a =>
                 `<option value="${a.account_id}">${a.account_id} — ${a.label || a.broker_login}</option>`).join('');
-            ['payout-account'].forEach(id => {
-                const el = document.getElementById(id);
+            if (!isOpen('dlg-payout')) {
+                const el = document.getElementById('payout-account');
                 if (el && el.innerHTML !== options) el.innerHTML = options;
-            });
+            }
+            // The cash form is the one place an account is OPTIONAL: a deposit
+            // of your own capital belongs to no evaluation, and forcing it onto
+            // one would make the per-account fee figures lie.
+            if (!isOpen('dlg-cash')) {
+                const cash = document.getElementById('cash-account');
+                const cashOptions =
+                    '<option value="">— none, this is not about one account —</option>' + options;
+                if (cash && cash.innerHTML !== cashOptions) cash.innerHTML = cashOptions;
+            }
         }
 
         document.getElementById('fleet-tbody').addEventListener('click', async (event) => {
@@ -1796,7 +2104,7 @@
                 const phase = prompt('Seat at which level? eval1 / eval2 / funded', 'eval1');
                 if (!phase) return;
                 const result = await post(`/control/accounts/${id}/seat`, { phase });
-                if (result) toast(`account ${id} → ${phase} seat ${result.seat_index}, `
+                if (result) toast(`account ${id} → ${phase} seat ${seatName(result.seat_index)}, `
                                   + `first trade at seq ${result.start_seq}`, 'good');
             } else if (button.dataset.act === 'promote') {
                 const to = prompt('Promote to? eval2 / funded', 'eval2');
@@ -1812,7 +2120,7 @@
                 const result = await post(`/control/accounts/${id}/promote`,
                                           { to_phase: to, evidence, login });
                 if (result) toast(`account ${id}: ${result.from_phase} → ${to}, `
-                                  + `seat ${result.seat_index}`
+                                  + `seat ${seatName(result.seat_index)}`
                                   + (login ? `, login ${login}`
                                            : ' — set its new login with the “login” button'),
                                   'good');
@@ -1843,9 +2151,73 @@
                 if (!reason) return;
                 const result = await post(`/control/accounts/${id}/close`, { reason });
                 if (result) toast(`account ${id} closed (${reason}); its seat is free`, 'good');
+            } else if (button.dataset.act === 'delete') {
+                // The one action on this page that destroys a record, so it is
+                // the one that does NOT run off a prompt(): the dialog shows the
+                // row counts first and will not enable its button until the
+                // account id has been typed back.
+                await openDelete(id);
+                return;
             }
             invalidate();
             refreshFleet(true);
+        });
+
+        // ---- deleting an account ------------------------------------------
+        let deleteAccountId = null;
+
+        async function openDelete(id) {
+            deleteAccountId = id;
+            const view = await getJSON(`/control/accounts/${id}/delete`);
+            const body = document.getElementById('delete-body');
+            if (!view || view.ok === false) {
+                body.innerHTML = `<p class="hint">${(view && view.error) || 'could not read that account'}</p>`;
+                openModal('dlg-delete');
+                return;
+            }
+            const rows = (view.destroys || []).map(d =>
+                `<tr><td>${d.table}</td><td class="num">${d.rows.toLocaleString()}</td>
+                     <td class="hint">${d.why}</td></tr>`).join('');
+            body.innerHTML = `
+                <p class="del-subject">
+                    <strong>${view.label}</strong>
+                    <span class="hint">account ${view.account_id} · ${view.phase}
+                        · balance ${money(view.balance)}</span>
+                </p>
+                ${rows ? `<table class="data-table del-table">
+                    <thead><tr><th>table</th><th class="num">rows</th><th>what goes</th></tr></thead>
+                    <tbody>${rows}</tbody></table>
+                    <p class="del-total">${view.rows_affected.toLocaleString()} row(s) destroyed.
+                       This cannot be undone.</p>`
+                  : `<p class="hint">Nothing else references it — this account has no
+                        trades, no seat history and no fee recorded against it.</p>`}
+                ${view.node ? `<p class="hint">🔗 <strong>${view.node}</strong> is bound to it
+                    and will be released. The terminal itself is untouched.</p>` : ''}
+                <p class="del-alt">Wanted to retire it, not erase it?
+                   <strong>🚫 Close</strong> keeps every row above.</p>`;
+            document.getElementById('delete-confirm').value = '';
+            document.getElementById('delete-echo').textContent = view.confirm_with;
+            document.getElementById('btn-delete-go').disabled = true;
+            openModal('dlg-delete');
+        }
+
+        document.getElementById('delete-confirm').addEventListener('input', (event) => {
+            document.getElementById('btn-delete-go').disabled =
+                event.target.value.trim() !== String(deleteAccountId);
+        });
+
+        document.getElementById('form-delete').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const confirm = document.getElementById('delete-confirm').value.trim();
+            const result = await post(`/control/accounts/${deleteAccountId}/delete`, { confirm });
+            if (result) {
+                toast(`account ${result.account_id} (${result.label}) deleted`
+                      + `, ${result.rows_deleted} row(s) gone`
+                      + (result.node_unbound ? `; ${result.node_unbound} released` : ''), 'good');
+                closeModal('dlg-delete');
+                invalidate();
+                refreshFleet(true);
+            }
         });
 
         // The ＋ on the table, and the one in the empty-state line under it.
@@ -1858,9 +2230,9 @@
             event.preventDefault();          // ...which also holds the dialog open
             const form = new FormData(event.target);
             const body = Object.fromEntries(form.entries());
-            body.charge_fee = form.get('charge_fee') === 'on';
             body.starting_balance = body.starting_balance ? Number(body.starting_balance) : null;
             body.risk_pct = body.risk_pct ? Number(body.risk_pct) : null;
+            body.fee = body.fee ? Number(body.fee) : 0;
             const result = await post('/control/accounts', body);
             if (result) {
                 toast(`account ${result.account_id} added`
@@ -1909,9 +2281,16 @@
             // neither of these is touched while the dialog holding it is open.
             if (!isOpen('dlg-account')) {
                 const firmSelect = document.getElementById('firm-select');
-                const firmOptions = (firms.firms || []).map(f =>
+                const list = firms.firms || [];
+                const firmOptions = list.map(f =>
                     `<option value="${f.firm_id}">${f.label || f.firm_id}</option>`).join('');
                 if (firmSelect.innerHTML !== firmOptions) firmSelect.innerHTML = firmOptions;
+                // One firm is no choice. The field stays in the form -- it is
+                // still submitted, and every headroom number on the fleet table
+                // comes off the row it names -- but it is not a question worth
+                // asking, and it comes back the moment there are two.
+                document.getElementById('firm-field').style.display =
+                    list.length > 1 ? '' : 'none';
             }
 
             // Slaves only. `fleet.bind_node` refuses a master — it is the signal
@@ -2124,7 +2503,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 settings, reseat: document.getElementById('policy-reseat').checked });
             if (!result) return;
             const moved = (result.reseated || []).map(r =>
-                `account ${r.account_id} → ${r.phase} seat ${r.seat} at signal ${r.start_seq}`);
+                `account ${r.account_id} → ${r.phase} seat ${seatName(r.seat)} at signal ${r.start_seq}`);
             toast(`policy ${result.policy_id} applied`
                   + (moved.length ? `; re-seated ${moved.length}` : ''), 'good');
             if (moved.length) console.log(moved.join('\n'));
@@ -2548,7 +2927,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                              + 'signal more than once">2×</span>' : ''}</td>
                 <td class="sub">${leg.node_id || '<span class="unset">—</span>'}</td>
                 <td class="sub">${leg.phase || '—'}·${
-                    leg.seat_index === null ? '—' : leg.seat_index}</td>
+                    leg.seat_index === null ? '—' : seatName(leg.seat_index)}</td>
                 <td>${verdict}</td>
                 <td class="sub" title="${leg.reason}">${why(leg.reason)}</td>`;
 
@@ -2703,48 +3082,171 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         // ---- money --------------------------------------------------------
         async function renderMoney() {
-            const [book, payouts] = await Promise.all([
-                getJSON('/control/bankroll'), getJSON('/control/payouts')]);
-            const card = (title, value, hint) => `<div class="glass-panel metric-card">
-                <div class="metric-title">${title}</div><div class="metric-value">${value}</div>
-                <div class="hint">${hint || ''}</div></div>`;
-            document.getElementById('bankroll-metrics').innerHTML =
-                card('Net', money(book.net, 2), 'payouts received less fees paid')
-                + card('Fees paid', money(book.fees_paid, 2), 'the ROI denominator')
-                + card('Received', money(book.received, 2), '')
-                + card('ROI', (book.roi_pct ?? 0).toFixed(1) + '%', '');
+            const [book, payouts, ledger] = await Promise.all([
+                getJSON('/control/bankroll'), getJSON('/control/payouts'),
+                getJSON('/control/cash')]);
 
-            document.getElementById('payout-tbody').innerHTML = (payouts.payouts || []).map(p => `<tr>
+            // AVAILABLE leads and is sized to lead: it is the only figure here
+            // that changes a decision, and the decision is whether to buy another
+            // evaluation. NET sits beside it because the two are constantly
+            // confused, and showing them apart is cheaper than explaining it.
+            const short = (v) => money(v, 0);
+            const roi = book.roi_pct === null || book.roi_pct === undefined
+                ? '<span class="unset">—</span>' : book.roi_pct.toFixed(1) + '%';
+            const tone = (v) => v > 0 ? 'up' : (v < 0 ? 'down' : '');
+            document.getElementById('bankroll-head').innerHTML = `
+                <div class="money-card lead ${book.available < 0 ? 'down' : ''}">
+                    <div class="money-label">Available</div>
+                    <div class="money-value">${money(book.available, 2)}</div>
+                    <div class="money-note">what is left to spend — capital in,
+                        less what you took back, plus what came home</div>
+                </div>
+                <div class="money-card ${tone(book.net)}">
+                    <div class="money-label">Net result</div>
+                    <div class="money-value">${money(book.net, 2)}</div>
+                    <div class="money-note">payouts received less fees paid.
+                        This is the strategy; the figure beside it is your wallet</div>
+                </div>
+                <div class="money-card">
+                    <div class="money-label">ROI</div>
+                    <div class="money-value">${roi}</div>
+                    <div class="money-note">the net, over ${short(book.fees_paid)}
+                        of fees — ${book.fee_count} evaluation${book.fee_count === 1 ? '' : 's'}</div>
+                </div>`;
+
+            // The four components of the number above, in the order they happen
+            // to the money: it arrives, it buys evaluations, some comes back,
+            // some leaves for good.
+            const leg = (label, value, note, cls) => `
+                <div class="flow-leg ${cls || ''}">
+                    <div class="flow-value">${money(value, 2)}</div>
+                    <div class="flow-label">${label}</div>
+                    <div class="flow-note">${note}</div>
+                </div>`;
+            document.getElementById('bankroll-flow').innerHTML =
+                leg('Capital in', book.deposited, 'money you funded this with', 'in')
+                + leg('Fees paid', -book.fees_paid, 'evaluations bought', 'out')
+                + leg('Received', book.received, 'payouts and refunds that landed', 'in')
+                + leg('Taken back', -book.withdrawn, 'capital withdrawn to yourself', 'out')
+                + (book.adjustments
+                    ? leg('Adjustments', book.adjustments, 'corrections', '') : '');
+
+            const rows = payouts.payouts || [];
+            document.getElementById('payout-empty').style.display = rows.length ? 'none' : 'block';
+            document.getElementById('payout-tbody').innerHTML = rows.map(p => `<tr>
                 <td>${p.payout_id}</td><td>${p.label || p.account_id}</td>
                 <td class="num">${money(p.requested_amount, 2)}</td>
                 <td class="num">${p.received_amount === null ? '<span class="unset">—</span>'
                                                              : money(p.received_amount, 2)}</td>
-                <td>${p.status}</td>
-                <td>${p.status === 'requested'
-                    ? `<button class="btn small" data-pay="${p.payout_id}">received</button>` : ''}</td>
+                <td><span class="pill ${p.status}">${p.status}</span></td>
+                <td class="row-actions">${p.status === 'requested'
+                    ? `<button class="act" data-pay="${p.payout_id}"
+                               title="The money arrived — book it into the bankroll">💰</button>
+                       <button class="act warn" data-deny="${p.payout_id}"
+                               title="The firm refused it">✕</button>` : ''}</td>
+                </tr>`).join('');
+
+            const flows = ledger.flows || [];
+            document.getElementById('ledger-empty').style.display = flows.length ? 'none' : 'block';
+            document.getElementById('ledger-tbody').innerHTML = flows.map(f => `<tr>
+                <td class="hint">${String(f.at_ts).slice(0, 16).replace('T', ' ')}</td>
+                <td><span class="pill kind-${f.kind}">${CASH_LABEL[f.kind] || f.kind}</span></td>
+                <td>${f.account_id
+                        ? `${f.account_label || ''} <span class="hint">#${f.account_id}</span>`
+                        : '<span class="unset">—</span>'}</td>
+                <td class="num ${f.amount < 0 ? 'bad' : 'good'}">${money(f.amount, 2)}</td>
+                <td class="num">${money(f.running, 2)}</td>
+                <td class="hint">${f.reference || f.note || ''}</td>
                 </tr>`).join('');
         }
 
+        // The ledger's own vocabulary, in words rather than column names. The
+        // kind is also the CSS class, so a new kind shows up unstyled and
+        // unlabelled rather than invisible.
+        const CASH_LABEL = {
+            deposit: 'money in', withdrawal: 'money out', eval_fee: 'evaluation fee',
+            fee_refund: 'fee refunded', payout: 'payout', chargeback: 'chargeback',
+            adjustment: 'adjustment',
+        };
+
         document.getElementById('payout-tbody').addEventListener('click', async (event) => {
-            const id = event.target.dataset?.pay;
-            if (!id) return;
-            const amount = prompt('Amount that actually arrived (blank = the full request)');
-            const fee = prompt('Firm/wire fee, if any') || null;
-            const reference = prompt('Reference (wire id)') || null;
-            const result = await post(`/control/payouts/${id}/receive`, {
-                amount: amount ? Number(amount) : null,
-                fee: fee ? Number(fee) : null, reference });
-            if (result) { toast(`payout ${id} ${result.status}`, 'good'); renderMoney(); }
+            const button = event.target.closest('button');
+            if (!button) return;
+            if (button.dataset.pay) {
+                const id = button.dataset.pay;
+                const amount = prompt('Amount that actually arrived (blank = the full request)');
+                if (amount === null) return;
+                const fee = prompt('Firm/wire fee, if any') || null;
+                const reference = prompt('Reference (wire id)') || null;
+                const result = await post(`/control/payouts/${id}/receive`, {
+                    amount: amount ? Number(amount) : null,
+                    fee: fee ? Number(fee) : null, reference });
+                if (result) { toast(`payout ${id} ${result.status} — it is in the bankroll now`, 'good'); renderMoney(); }
+            } else if (button.dataset.deny) {
+                const id = button.dataset.deny;
+                const reason = prompt('Why was it refused?', 'denied');
+                if (!reason) return;
+                const result = await post(`/control/payouts/${id}/deny`, { reason });
+                if (result) { toast(`payout ${id} denied`, 'good'); renderMoney(); }
+            }
         });
+
+        document.getElementById('btn-request-payout').onclick = async () => {
+            await renderFleet();
+            openModal('dlg-payout');
+        };
 
         document.getElementById('form-payout').addEventListener('submit', async (event) => {
             event.preventDefault();
             const form = new FormData(event.target);
             const result = await post('/control/payouts', {
-                account_id: Number(form.get('account_id')), amount: Number(form.get('amount')) });
+                account_id: Number(form.get('account_id')),
+                amount: Number(form.get('amount')),
+                note: form.get('note') || null });
             if (result) {
                 toast(`payout ${result.payout_id} requested — not in the bankroll until it arrives`, 'good');
-                event.target.reset(); renderMoney();
+                event.target.reset(); closeModal('dlg-payout'); renderMoney();
+            }
+        });
+
+        // ---- cash in and out ----------------------------------------------
+        // What the sign line says. Kept next to the amount because the system
+        // enforces the sign and the field does not: type 2000 for a withdrawal
+        // and -2000 is what gets booked, which is right and worth saying.
+        const CASH_SIGN = {
+            deposit: 'adds to your available budget',
+            withdrawal: 'comes out of your available budget',
+            eval_fee: 'comes out of your budget, and is the ROI denominator',
+            fee_refund: 'goes back into your budget, and does not count as profit',
+            payout: 'goes into your budget as strategy profit',
+            chargeback: 'comes out of your budget — money taken back off you',
+            adjustment: 'either direction — type a minus sign for a reduction',
+        };
+
+        function cashSign() {
+            const kind = document.getElementById('cash-kind').value;
+            document.getElementById('cash-sign').textContent = CASH_SIGN[kind] || '';
+        }
+        document.getElementById('cash-kind').addEventListener('change', cashSign);
+
+        document.getElementById('btn-add-cash').onclick = async () => {
+            await renderFleet();
+            cashSign();
+            openModal('dlg-cash');
+        };
+
+        document.getElementById('form-cash').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const form = new FormData(event.target);
+            const result = await post('/control/cash', {
+                kind: form.get('kind'), amount: Number(form.get('amount')),
+                account_id: form.get('account_id') ? Number(form.get('account_id')) : null,
+                reference: form.get('reference') || null,
+                note: form.get('note') || null });
+            if (result) {
+                toast(`${CASH_LABEL[result.kind] || result.kind} `
+                      + `${money(result.amount, 2)} recorded`, 'good');
+                event.target.reset(); closeModal('dlg-cash'); renderMoney();
             }
         });
 

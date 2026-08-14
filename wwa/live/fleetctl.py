@@ -142,7 +142,8 @@ def cmd_account_add(args) -> int:
             label=args.label, phase=args.phase, starting_balance=args.starting_balance,
             currency=args.currency, external_ref=args.external_ref,
             purchased_at=args.purchased_at, note=args.note, reference=args.reference,
-            charge_fee=args.charge_fee, risk_pct=args.risk, actor=ACTOR)
+            fee=args.fee, charge_fee=args.charge_fee,
+            risk_pct=args.risk, actor=ACTOR)
         if not result["ok"]:
             print(result["error"], file=sys.stderr)
             return 1
@@ -165,21 +166,28 @@ def cmd_account_list(args) -> int:
     if not view["accounts"]:
         print("no accounts. `fleetctl.py account add --firm <id> --login ... --server ...`")
         return 0
+    # Distances are DOLLARS, so they are printed as dollars. `+8,295` read as a
+    # count of something; nothing on this row is a count.
     def money(value) -> str:
-        return f"{value:+,.0f}" if value is not None else "-"
+        return f"${value:,.0f}" if value is not None else "-"
 
-    header = (f"{'id':<4}{'label':<22}{'firm':<10}{'phase':<8}{'risk':>7}{'balance':>12}"
-              f"{'to target':>12}{'to fail':>12}{'to daily':>12}  {'node':<12}status")
+    # Seats are 1-based here because they are 1-based on the calendar (`S1`),
+    # and one seat with two names is one seat too many.
+    def seat_of(a) -> str:
+        return "-" if a["seat"] is None else f"S{int(a['seat']) + 1}"
+
+    header = (f"{'id':<4}{'label':<22}{'phase':<8}{'seat':<6}{'risk':>7}{'balance':>12}"
+              f"{'to target':>12}{'to fail':>12}  {'node':<12}status")
     print(header)
     print("-" * len(header))
     for a in view["accounts"]:
         room = a["headroom"]
         days = f"{a['trading_days']}/{a['min_trading_days']}" if a["min_trading_days"] else ""
         print(f"{a['account_id']:<4}{(a['label'] or a['broker_login'])[:21]:<22}"
-              f"{a['firm_id'][:9]:<10}{a['phase']:<8}"
+              f"{a['phase']:<8}{seat_of(a):<6}"
               f"{(a['risk_pct'] or 0):>6.2f}%"
               f"{(a['balance'] or 0):>12,.0f}{money(room['target']):>12}"
-              f"{money(room['fail']):>12}{money(room['daily']):>12}  "
+              f"{money(room['fail']):>12}  "
               f"{(a['node'] or '-'):<12}{a['node_status']}"
               + (f"  days {days}" if days else "")
               + (f"  LOCKED: {a['routing_lock_reason']}" if a.get("routing_locked") else ""))
@@ -210,6 +218,37 @@ def cmd_account_close(args) -> int:
         conn.commit()
     print(f"  account {args.account} closed: {args.reason}")
     print("  Its seat is free; whatever is behind it in the buffer can take it.")
+    return 0
+
+
+def cmd_account_delete(args) -> int:
+    """Erase an account. Prints what it would destroy first, then asks again."""
+    with get_db() as conn:
+        _ensure(conn)
+        preview = control.account_delete_preview(conn, args.account)
+        if not preview["ok"]:
+            print(preview["error"], file=sys.stderr)
+            return 1
+        print(f"  account {preview['account_id']}: {preview['label']} "
+              f"({preview['phase']}, balance {preview['balance']:,.0f})")
+        for entry in preview["destroys"]:
+            print(f"    {entry['table']:<20}{entry['rows']:>7}  {entry['why']}")
+        if not preview["destroys"]:
+            print("    nothing else references it")
+        if preview["node"]:
+            print(f"    {preview['node']} is bound to it and will be unbound")
+        print("  This cannot be undone. `account close` keeps all of the above.")
+
+        if args.confirm is None:
+            print("\n  Re-run with --confirm <account id> to actually delete it.")
+            return 0
+        result = control.account_delete(conn, args.account, args.confirm, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  deleted account {result['account_id']} ({result['label']}) "
+          f"and {result['rows_deleted']} row(s)")
     return 0
 
 
@@ -626,10 +665,37 @@ def cmd_bankroll(_args) -> int:
     with get_db() as conn:
         _ensure(conn)
         book = control.bankroll(conn)
-    print(json.dumps(book, indent=2))
+        ledger = fleet.cash_ledger(conn, limit=15)
+
+    # Two figures answering two questions, printed apart so they are not read as
+    # one: `net` is whether the strategy made money, `available` is whether you
+    # can buy the next evaluation.
+    print(f"  AVAILABLE  {book['available']:>14,.2f}   what is left to spend")
+    print(f"  NET        {book['net']:>14,.2f}   payouts received less fees paid")
+    print()
+    print(f"    capital in    {book['deposited']:>12,.2f}")
+    print(f"    withdrawn     {book['withdrawn']:>12,.2f}")
+    print(f"    fees paid     {book['fees_paid']:>12,.2f}   "
+          f"({book['fee_count']} evaluation(s))")
+    print(f"    received      {book['received']:>12,.2f}")
+    if book["adjustments"]:
+        print(f"    adjustments   {book['adjustments']:>12,.2f}")
+    roi = "-" if book["roi_pct"] is None else f"{book['roi_pct']:.1f}%"
+    print(f"    ROI           {roi:>12}")
+
+    if ledger:
+        print("\n  RECENT MOVEMENTS")
+        for row in ledger:
+            who = f"acct {row['account_id']}" if row["account_id"] else ""
+            print(f"    {row['at_ts'][:19]}  {row['kind']:<12}"
+                  f"{row['amount']:>12,.2f}  →{row['running']:>12,.2f}  {who}")
+
+    if book["deposited"] == 0:
+        print("\nNo capital recorded, so there is no budget to spend against. "
+              "Put your starting money in with `cash add --kind deposit --amount N`.")
     if book["fees_paid"] == 0:
-        print("\nNo evaluation fees recorded. The bankroll is the denominator of "
-              "every ROI figure -- add them with `cash add --kind eval_fee`.")
+        print("\nNo evaluation fees recorded. Fees are the denominator of every "
+              "ROI figure -- give each account a --fee when you add it.")
     return 0
 
 
@@ -736,8 +802,12 @@ def main() -> int:
     add.add_argument("--purchased-at", dest="purchased_at")
     add.add_argument("--reference")
     add.add_argument("--note")
+    add.add_argument("--fee", type=float,
+                     help="what you actually PAID for it, in account currency. "
+                          "Booked as a cash_flow at purchase. The firm's eval_fee "
+                          "is a list price and knows nothing about your discount")
     add.add_argument("--charge-fee", dest="charge_fee", action="store_true",
-                     help="also record the firm's eval fee as a cash_flow")
+                     help="book the firm's list eval_fee instead of naming one")
     add.add_argument("--risk", type=float, default=control.DEFAULT_RISK_PCT,
                      help="percent of balance one trade may lose "
                           f"(default {control.DEFAULT_RISK_PCT})")
@@ -765,6 +835,14 @@ def main() -> int:
                         choices=["blown", "passed", "paid_out", "retired"])
     aclose.set_defaults(func=cmd_account_close)
 
+    adel = account.add_parser("delete",
+                              help="erase an account and everything referencing it "
+                                   "-- use `close` for one that really traded")
+    adel.add_argument("--account", type=int, required=True)
+    adel.add_argument("--confirm", help="the account id again. Without it this "
+                                        "only prints what would be destroyed")
+    adel.set_defaults(func=cmd_account_delete)
+
     node = sub.add_parser("node").add_subparsers(dest="action", required=True)
     node.add_parser("list").set_defaults(func=cmd_node_list)
     bind = node.add_parser("bind")
@@ -775,8 +853,9 @@ def main() -> int:
 
     cash = sub.add_parser("cash").add_subparsers(dest="action", required=True)
     cadd = cash.add_parser("add")
-    cadd.add_argument("--kind", required=True,
-                      choices=["eval_fee", "fee_refund", "payout", "chargeback", "adjustment"])
+    cadd.add_argument("--kind", required=True, choices=list(control.CASH_KINDS),
+                      help="deposit/withdrawal are YOUR capital moving; the rest "
+                           "are the strategy's own flows")
     cadd.add_argument("--amount", type=float, required=True)
     cadd.add_argument("--account", type=int)
     cadd.add_argument("--firm")

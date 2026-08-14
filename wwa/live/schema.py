@@ -52,7 +52,7 @@ import sqlite3
 #     a member of the fleet -- no seat, no rung, no phase, no drawdown limit.
 # v11 `signal.seq` is nullable. A step is a TRADE, so a pending order takes its
 #     step when it fills; placing and cancelling one costs the fleet nothing.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 class SchemaVersionError(RuntimeError):
@@ -290,8 +290,13 @@ CREATE TABLE IF NOT EXISTS cash_flow (
     flow_id    INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id INTEGER REFERENCES prop_account(account_id),
     firm_id    TEXT REFERENCES firm(firm_id),
+    -- `deposit`/`withdrawal` are YOUR capital moving in and out; the rest are the
+    -- strategy's own flows. Keeping them in one table and telling them apart by
+    -- kind is what lets `bankroll()` report the budget and the result separately
+    -- without a second ledger to keep in step. See V12.
     kind       TEXT NOT NULL CHECK (kind IN
-                 ('eval_fee','fee_refund','payout','chargeback','adjustment')),
+                 ('deposit','withdrawal','eval_fee','fee_refund','payout',
+                  'chargeback','adjustment')),
     amount     REAL NOT NULL,
     currency   TEXT NOT NULL DEFAULT 'USD',
     at_ts      TEXT NOT NULL,
@@ -684,6 +689,49 @@ V11 = [
     "PRAGMA foreign_keys=on",
 ]
 
+# v12. THE BANKROLL HAD NO MONEY GOING IN. `cash_flow` recorded fees leaving and
+# payouts arriving and nothing else, so the one number an operator actually
+# budgets against -- what is left to buy the next evaluation with -- could not be
+# computed at all: the page could say $412 of fees paid but never "and you have
+# $1,588 left". `deposit` and `withdrawal` are the trader's own capital moving in
+# and out, which is a different thing from the strategy's result and is why
+# `bankroll()` now reports both `net` (the strategy) and `available` (the budget)
+# rather than one figure doing two jobs.
+#
+# It also retires `refund`, which never existed. `control.CASH_KINDS` accepted the
+# word and the CHECK constraint spelled it `fee_refund`, so booking one passed
+# every validation this system has and died on the INSERT.
+#
+# The table is rebuilt because SQLite cannot alter a CHECK. Foreign keys go off
+# for the same reason V11 turns them off: `cash_flow.account_id` references
+# `prop_account`, and the DROP would otherwise run an implicit delete pass.
+V12 = [
+    "PRAGMA foreign_keys=off",
+    """CREATE TABLE cash_flow_v12 (
+        flow_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER REFERENCES prop_account(account_id),
+        firm_id    TEXT REFERENCES firm(firm_id),
+        kind       TEXT NOT NULL CHECK (kind IN
+                     ('deposit','withdrawal','eval_fee','fee_refund','payout',
+                      'chargeback','adjustment')),
+        amount     REAL NOT NULL,
+        currency   TEXT NOT NULL DEFAULT 'USD',
+        at_ts      TEXT NOT NULL,
+        reference  TEXT,
+        entered_by TEXT NOT NULL,
+        note       TEXT
+    )""",
+    """INSERT INTO cash_flow_v12 (flow_id, account_id, firm_id, kind, amount,
+                                  currency, at_ts, reference, entered_by, note)
+       SELECT flow_id, account_id, firm_id, kind, amount, currency, at_ts,
+              reference, entered_by, note FROM cash_flow""",
+    "DROP TABLE cash_flow",
+    "ALTER TABLE cash_flow_v12 RENAME TO cash_flow",
+    "CREATE INDEX IF NOT EXISTS ix_cash_account ON cash_flow(account_id, at_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_cash_kind ON cash_flow(kind, at_ts)",
+    "PRAGMA foreign_keys=on",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -695,6 +743,7 @@ MIGRATIONS: dict[int, list[str]] = {
     9: V9,
     10: V10,
     11: V11,
+    12: V12,
 }
 
 

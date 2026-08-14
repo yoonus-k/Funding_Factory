@@ -228,26 +228,78 @@ def trading_days(conn: sqlite3.Connection, account_id: int) -> int:
 # ---------------------------------------------------------------------------
 
 def bankroll(conn: sqlite3.Connection) -> dict:
-    """Fees out, payouts in, and the net. The strategy's actual scoreboard.
+    """Fees out, payouts in, capital in, and what is left to spend.
+
+    **`net` and `available` are two different questions and this used to answer
+    only half of one of them.** `net` is the STRATEGY's result -- payouts received
+    less fees paid -- and says nothing about whether you can afford the next
+    evaluation. `available` is the BUDGET: the capital you put in, less what you
+    took back out, plus what the strategy returned. An operator deciding whether
+    to buy another $100K account is asking the second question, and before v12
+    there was no deposit to ask it against.
 
     Deliberately not `net_equity`: the simulator's headline number double-counts
     each payout (it lands in the bankroll AND in the locked total) and is not a
-    cash figure. This one is.
+    cash figure. Both of these are.
+
+    Balances on the prop accounts themselves are NOT in here. That money is the
+    firm's until a payout clears -- counting it would report a fortune on five
+    evaluations that could all fail tomorrow.
     """
     rows = conn.execute(
         "SELECT kind, SUM(amount) AS total, COUNT(*) AS n FROM cash_flow GROUP BY kind"
     ).fetchall()
     by_kind = {r["kind"]: {"total": round(r["total"], 2), "count": r["n"]} for r in rows}
-    total = round(sum(r["total"] for r in rows), 2) if rows else 0.0
-    fees = -sum(v["total"] for k, v in by_kind.items() if k == "eval_fee")
-    payouts = sum(v["total"] for k, v in by_kind.items() if k in ("payout", "fee_refund"))
+
+    def total_of(*kinds: str) -> float:
+        return sum(v["total"] for k, v in by_kind.items() if k in kinds)
+
+    deposited = total_of("deposit")
+    withdrawn = -total_of("withdrawal")
+    # A chargeback is money taken back off you, so it spends like a fee.
+    fees = -total_of("eval_fee", "chargeback")
+    payouts = total_of("payout", "fee_refund")
+    adjustments = total_of("adjustment")
+    available = deposited - withdrawn + payouts - fees + adjustments
     return {
-        "net": total,
+        "net": round(payouts - fees, 2),
+        "available": round(available, 2),
+        "deposited": round(deposited, 2),
+        "withdrawn": round(withdrawn, 2),
         "fees_paid": round(fees, 2),
         "received": round(payouts, 2),
+        "adjustments": round(adjustments, 2),
+        "fee_count": by_kind.get("eval_fee", {}).get("count", 0),
         "roi_pct": round((payouts - fees) / fees * 100.0, 2) if fees else None,
         "by_kind": by_kind,
     }
+
+
+def cash_ledger(conn: sqlite3.Connection, limit: int = 200) -> list[dict]:
+    """Every movement, newest first, with a running balance read BACKWARDS.
+
+    The running figure is what makes a ledger a ledger rather than a list: it is
+    the answer to "what did I have after this happened", which is the only way to
+    see the budget dip and recover. It is computed here rather than in the page
+    because it has to survive the `limit` -- the oldest row shown must still carry
+    the true balance at that moment, not a total of the rows that fit on screen.
+    """
+    rows = conn.execute("""
+        SELECT c.flow_id, c.account_id, c.firm_id, c.kind, c.amount, c.currency,
+               c.at_ts, c.reference, c.entered_by, c.note, a.label AS account_label
+          FROM cash_flow c
+          LEFT JOIN prop_account a USING (account_id)
+         ORDER BY c.at_ts DESC, c.flow_id DESC
+         LIMIT ?
+    """, (limit,)).fetchall()
+    running = bankroll(conn)["available"]
+    out = []
+    for row in rows:
+        entry = dict(row)
+        entry["running"] = round(running, 2)
+        running -= row["amount"]
+        out.append(entry)
+    return out
 
 
 # ---------------------------------------------------------------------------

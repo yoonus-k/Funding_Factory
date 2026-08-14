@@ -488,6 +488,63 @@ cancelled order would draw the column that started all this.
 > a seat's rest fall outside its own off phase, and "why did A1 rest on trade 7" stops
 > being answerable. A visible scar beats a falsified record.
 
+**THE BANKROLL HAD NO MONEY GOING IN — live schema v12 adds `deposit` and
+`withdrawal`.** `cash_flow` recorded fees leaving and payouts arriving and nothing else, so
+the one number an operator actually budgets against could not be computed at all: the page
+could say $445 of fees paid and never *"and you have $6,530 left"*. `fleet.bankroll` now
+returns two headline figures because there are two questions, and one number was answering
+neither cleanly:
+
+- **`net`** — payouts received less fees paid. The STRATEGY's result. Says nothing about
+  whether you can afford the next evaluation.
+- **`available`** — capital in, less what you took back, plus what the strategy returned.
+  The BUDGET. This is the one the ＋ button on the Money tab feeds.
+
+Account **balances are deliberately not in either**. That money is the firm's until a payout
+clears, and counting it would report a fortune on five evaluations that could all fail
+tomorrow. `fleet.cash_ledger` carries a running balance computed **backwards from
+`available`**, so the oldest row shown still carries the true balance at that moment rather
+than a total of the rows that happened to fit under the `limit`.
+
+The migration also retires `refund`, **a word that never existed**: `control.CASH_KINDS`
+accepted it and the CHECK constraint spelled it `fee_refund`, so booking one passed every
+validation this system has and died on the INSERT.
+
+**The evaluation fee is TYPED, not looked up.** The add-account form had a checkbox that
+booked `firm.eval_fee`; it is now a dollar field defaulting to 0. The firm's number is a
+*list price* and knows nothing about the discount code, the reset, or the account that came
+free in a promotion — and a bankroll that silently disagrees with the card statement is
+worse than one with a gap. `charge_fee` survives as the older spelling for `fleetctl`
+("use the list price"), and an explicit `fee` beats it.
+
+**`account_delete` is not `account_close`, and the difference is the whole point.** Closing
+records that an evaluation *ended* and keeps its trades, its seat history and its fee,
+because a blown account is evidence and ROI is measured against fees actually paid. Deleting
+says it never belonged here — a row added by mistake, a duplicate, a test. `ACCOUNT_TABLES`
+names all eleven tables that carry rows for one account, written out rather than discovered
+from `PRAGMA foreign_key_list`, because two of them are not foreign keys at all
+(`execution_close` reaches its account through `execution`; `node.account_id` is a binding
+to *break*, not a row to destroy) and a skipped table leaves rows pointing at an id that no
+longer exists. `account_delete_preview` returns the row counts and the dialog shows them
+before it asks — on this fleet a real account is **61,118 rows**, almost all telemetry, and
+that number is the argument for closing instead. The confirmation is the account id typed
+back, because a dialog you can dismiss with the return key is not a confirmation. The audit
+entry outlives the account: `audit_log` is not in `ACCOUNT_TABLES`.
+
+**ONE SEAT, ONE NAME.** `seat_index` is 0-based in the database because it indexes an array
+of seats; that is an implementation detail and is never shown. It leaked into the fleet
+table, two toasts and the trade log, so the same seat read `S1` on the calendar
+(`viz/calendar.py` has always labelled `seat + 1`) and `eval1 · 0` three inches below it,
+and the fleet appeared to be numbered from zero. One `seatName()` helper on the page and one
+`seat_of()` in `fleetctl` now own the conversion.
+
+**The `firm` column is gone from the fleet table and the machinery is not.** The firm
+supplies the target, the fail line, the daily limit and the list fee for every row — but
+with one firm on file every cell read `wwa`, and a column that cannot vary carries no
+information. The add form's Firm select hides itself on the same rule and both come back the
+moment a second firm exists. `to daily` went for a different reason: it needs
+`firm.daily_loss_pct`, which is unset, so the column was five em-dashes wide.
+
 **`execution.master_ticket` is the ONLY thing joining a decision to its outcome, and it is
 backfilled, never overwritten.** `store/live.py::_trades` joins `routing_decision` to
 `execution` on `(account_id, master_ticket)`; miss that join and the account draws as a

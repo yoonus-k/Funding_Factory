@@ -63,7 +63,15 @@ POLICY_COLUMNS = [
     "loss_risk_multiplier", "max_risk_pct",
 ]
 
-CASH_KINDS = ("eval_fee", "payout", "refund", "chargeback", "adjustment")
+# These MUST match the CHECK constraint on `cash_flow.kind` -- and for one word
+# they did not: this tuple said `refund` while the schema said `fee_refund`, so
+# booking one passed every validation here and died on the INSERT. Schema v12
+# added `deposit`/`withdrawal` and retired the phantom.
+CASH_KINDS = ("deposit", "withdrawal", "eval_fee", "fee_refund", "payout",
+              "chargeback", "adjustment")
+# Money the operator puts in and takes back out -- their own capital, not the
+# strategy's result. `fleet.bankroll` keeps the two apart.
+CAPITAL_KINDS = ("deposit", "withdrawal")
 CLOSE_REASONS = ("blown", "passed", "paid_out", "retired")
 
 # What one trade on an account may lose, in percent of its balance. 1% is the
@@ -187,13 +195,22 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
                 starting_balance: float | None = None, currency: str = "USD",
                 external_ref: str | None = None, purchased_at: str | None = None,
                 note: str | None = None, reference: str | None = None,
-                charge_fee: bool = False, risk_pct: float = DEFAULT_RISK_PCT,
+                charge_fee: bool = False, fee: float | None = None,
+                risk_pct: float = DEFAULT_RISK_PCT,
                 actor: str = "operator") -> dict:
     """Record an evaluation you have bought.
 
-    `charge_fee` books the fee at PURCHASE, because that is when the money left.
-    A fee entered a week later is a bankroll that was wrong for a week, and the
-    bankroll is the denominator of every ROI figure this system reports.
+    **`fee` is what you actually paid, and it is asked for rather than looked
+    up.** It books at PURCHASE, because that is when the money left -- a fee
+    entered a week later is a bankroll that was wrong for a week, and the
+    bankroll is what every ROI figure here is measured against. The firm's
+    `eval_fee` is a list price: it does not know about the discount code, the
+    reset you bought, or the account you got in a promotion, and charging the
+    list price silently is how a budget drifts from the card statement.
+
+    `charge_fee` is the older spelling and means "use the firm's list price". It
+    survives for `fleetctl`, and an explicit `fee` beats it. A fee of 0 books
+    nothing, which is the honest record of an account that cost nothing.
 
     `risk_pct` is what one trade on it may lose. It defaults to 1% rather than
     to anything derived, because the number that sizes real orders should be one
@@ -207,6 +224,13 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
     valid, error = _valid_risk(risk_pct)
     if not valid:
         return _fail(error)
+    if fee is None and charge_fee:
+        fee = firm["eval_fee"]
+    if fee is not None:
+        try:
+            fee = abs(float(fee))
+        except (TypeError, ValueError):
+            return _fail(f"fee {fee!r} is not a number")
 
     start = starting_balance
     if start is None:
@@ -227,18 +251,19 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
         return _fail(f"could not add: {error}")
     account_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 
-    fee = None
-    if charge_fee:
-        fee = -abs(firm["eval_fee"])
+    booked = None
+    if fee:
+        booked = -fee
         conn.execute("""
             INSERT INTO cash_flow (account_id, firm_id, kind, amount, currency,
                                    at_ts, reference, entered_by)
             VALUES (?,?,'eval_fee',?,?,?,?,?)
-        """, (account_id, firm_id, fee, currency, purchased_at or stamp, reference, actor))
+        """, (account_id, firm_id, booked, currency, purchased_at or stamp,
+              reference, actor))
     safety.audit(conn, actor, "account_add", "account", str(account_id),
                  after={"firm": firm_id, "login": login, "phase": phase,
-                        "risk_pct": float(risk_pct)})
-    return _ok(account_id=account_id, starting_balance=start, fee_booked=fee,
+                        "risk_pct": float(risk_pct), "fee": fee})
+    return _ok(account_id=account_id, starting_balance=start, fee_booked=booked,
                risk_pct=float(risk_pct))
 
 
@@ -338,6 +363,116 @@ def account_close(conn: sqlite3.Connection, account_id: int, reason: str,
     return _ok(account_id=account_id, reason=reason)
 
 
+# Every table that carries rows belonging to ONE account, with the column that
+# says so and what a person loses when they go. Written out rather than
+# discovered from `PRAGMA foreign_key_list`, because two of these are not
+# foreign keys at all -- `execution_close` reaches its account through
+# `execution`, and `node.account_id` is a binding to break rather than a row to
+# destroy -- and a delete that silently skipped a table would leave rows
+# pointing at an account id that no longer exists, which is exactly the state
+# the calendar renders as a blank seat nobody can explain.
+ACCOUNT_TABLES: tuple[tuple[str, str, str], ...] = (
+    ("execution_close", "execution_id IN (SELECT execution_id FROM execution "
+                        "WHERE account_id=?)", "how its copied trades ended"),
+    ("execution", "account_id=?", "every order placed on it"),
+    ("routing_decision", "account_id=?", "which signals it took, and why not"),
+    ("occupancy", "account_id=?", "its seat tenancies — the calendar's rows"),
+    ("seat", "occupant_id=?", "the seat it currently sits in"),
+    ("phase_transition", "account_id=?", "its recorded passes"),
+    ("payout_request", "account_id=?", "payouts asked for on it"),
+    ("cash_flow", "account_id=?", "its fee, and any payout booked against it"),
+    ("reconciliation", "account_id=?", "broker-versus-us comparisons"),
+    ("alert", "account_id=?", "conditions raised about it"),
+    ("account_snapshot", "account_id=?", "its balance/equity telemetry"),
+)
+
+
+def account_delete_preview(conn: sqlite3.Connection, account_id: int) -> dict:
+    """Exactly what deleting this account destroys, with row counts.
+
+    Shown before the button does anything, for the same reason the system reset
+    has a preview: "delete the account" means one thing to the person clicking
+    and another to eleven tables, and the gap between them is where a real
+    trading record dies.
+    """
+    row = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (account_id,)).fetchone()
+    if row is None:
+        return _fail(f"no account {account_id}")
+    rows = []
+    for table, where, why in ACCOUNT_TABLES:
+        try:
+            count = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}",
+                                 (account_id,)).fetchone()[0]
+        except sqlite3.OperationalError:
+            continue                  # a table this build has not created yet
+        if count:
+            rows.append({"table": table, "rows": count, "why": why})
+    node = conn.execute("SELECT node_id FROM node WHERE account_id=?",
+                        (account_id,)).fetchone()
+    return _ok(account_id=account_id,
+               label=row["label"] or row["broker_login"],
+               phase=row["phase"], balance=row["balance"],
+               closed=row["closed_at"] is not None,
+               node=node["node_id"] if node else None,
+               destroys=rows,
+               rows_affected=sum(r["rows"] for r in rows),
+               confirm_with=str(account_id))
+
+
+def account_delete(conn: sqlite3.Connection, account_id: int,
+                   confirm: str | None = None, actor: str = "operator") -> dict:
+    """Erase an account and everything that ever referenced it.
+
+    **This is not `account_close`, and the difference is the whole point.**
+    Closing records that an evaluation ended -- it keeps its trades, its seat
+    history and its fee, because a blown account is evidence and the bankroll is
+    measured against the fee you actually paid. Deleting says it never belonged
+    here: an account added by mistake, a duplicate, a test row. Anything you
+    would still want to look at later should be CLOSED.
+
+    `confirm` must be the account id typed back. Not a modal that can be
+    dismissed by pressing return -- the one destructive action on this page that
+    cannot be undone should cost a keystroke that names its target.
+
+    The audit entry survives it: `audit_log` is not in `ACCOUNT_TABLES`, so the
+    record that the account existed and was deleted outlives the account.
+    """
+    row = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (account_id,)).fetchone()
+    if row is None:
+        return _fail(f"no account {account_id}")
+    if str(confirm or "").strip() != str(account_id):
+        return _fail(f"type the account id ({account_id}) to confirm the delete")
+
+    deleted: dict[str, int] = {}
+    for table, where, _ in ACCOUNT_TABLES:
+        try:
+            count = conn.execute(f"DELETE FROM {table} WHERE {where}",
+                                 (account_id,)).rowcount
+        except sqlite3.OperationalError:
+            continue
+        if count:
+            deleted[table] = count
+    # The terminal is not deleted -- it is a machine that exists whatever we do
+    # with our records of it. It is unbound, so it shows as free to bind rather
+    # than as trading an account that is gone.
+    node = conn.execute("SELECT node_id FROM node WHERE account_id=?",
+                        (account_id,)).fetchone()
+    if node:
+        conn.execute("UPDATE node SET account_id=NULL WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM prop_account WHERE account_id=?", (account_id,))
+    safety.audit(conn, actor, "account_delete", "account", str(account_id),
+                 before={"label": row["label"], "login": row["broker_login"],
+                         "phase": row["phase"], "balance": row["balance"]},
+                 after={"deleted": deleted,
+                        "node_unbound": node["node_id"] if node else None})
+    return _ok(account_id=account_id,
+               label=row["label"] or row["broker_login"],
+               deleted=deleted, rows_deleted=sum(deleted.values()),
+               node_unbound=node["node_id"] if node else None)
+
+
 # ---------------------------------------------------------------------------
 # nodes
 # ---------------------------------------------------------------------------
@@ -404,7 +539,7 @@ def cash_add(conn: sqlite3.Connection, *, kind: str, amount: float,
         return _fail(f"amount {amount!r} is not a number")
     if kind == "adjustment":
         signed = amount                       # the one kind that may go either way
-    elif kind in ("eval_fee", "chargeback"):
+    elif kind in ("eval_fee", "chargeback", "withdrawal"):
         signed = -abs(amount)
     else:
         signed = abs(amount)
