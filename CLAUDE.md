@@ -541,8 +541,11 @@ and the fleet appeared to be numbered from zero. One `seatName()` helper on the 
 **The `firm` column is gone from the fleet table and the machinery is not.** The firm
 supplies the target, the fail line, the daily limit and the list fee for every row — but
 with one firm on file every cell read `wwa`, and a column that cannot vary carries no
-information. The add form's Firm select hides itself on the same rule and both come back the
-moment a second firm exists. `to daily` went for a different reason: it needs
+information. It comes back the moment a second firm exists. **The add form's Firm select
+does NOT hide itself, and briefly did** — which was the same reasoning applied to the wrong
+thing. A column reports a fact and can be inferred; a form field is a *decision*, and hiding
+the decision that determines an account's target, fail line and fee teaches the operator
+that accounts have no firm. `to daily` went for a different reason: it needs
 `firm.daily_loss_pct`, which is unset, so the column was five em-dashes wide.
 
 **`execution.master_ticket` is the ONLY thing joining a decision to its outcome, and it is
@@ -618,8 +621,17 @@ rule set, and `fleet.headroom` turns them into the fleet table's `to target` and
 distances from `starting_balance`. So the add-account form has no target field, and putting
 one there would be three chances for an account to disagree with the rules its own headroom
 is computed from. **A challenge with different numbers is a different firm row** — FTMO's
-10% and a 8% firm are two rows, not one row with an override — and `control.firm_set` /
-`POST /control/firms/{id}` edit them. The add-account modal now *shows* the chosen firm's
+10% and an 8% firm are two rows, not one row with an override. Firms are a full CRUD surface
+now (`control.firm_add` / `firm_set` / `firm_delete`, `POST /control/firms[/{id}[/delete]]`,
+`fleetctl.py firm add|set|delete|list`, and the **🏛 Firms** panel under the fleet table);
+`firm_import` remains the way to seed one from `wwa/config/firms/*.yaml` when the YAML is
+the source of truth. Two rules on the way in and out: the eight numbers in
+`REQUIRED_FIRM_FIELDS` have **no defaults**, because a fail line guessed on your behalf
+reads healthy right up until the firm closes the account; and a firm is **not deletable
+while any account or cash movement still reads it**, since a blown evaluation is evidence
+whose fee is in the ROI denominator and whose headroom is computed from that row.
+**`firm_id` cannot be edited** — it is what every account points at. The add-account modal
+now *shows* the chosen firm's
 target, fail line, daily limit, minimum days and list fee for the phase and balance you have
 typed, because the place people look for a missing field is the place to answer why it is
 missing.

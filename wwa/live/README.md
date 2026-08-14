@@ -371,6 +371,19 @@ tradesync fleetctl firm set --firm wwa \
         --eval-fee-refundable 1 --copy-trading-allowed 0 --terms-reviewed-at 2026-08-07
 tradesync fleetctl firm list      # prints what is still unset
 
+# 2b. A SECOND CHALLENGE IS A SECOND FIRM. A profit target belongs to the firm,
+#     not to the account -- every `to target` and `to fail` on the fleet table is
+#     computed from this row -- so a challenge whose stage 1 is 8% where this one
+#     says 10% is a new row rather than a per-account override. The eight numbers
+#     below are required: a fail line guessed on your behalf reads healthy right
+#     up until the firm closes the account.
+tradesync fleetctl firm add --firm ftmo-100k --label "FTMO 100K 2-step" \
+        --eval-fee 540 --eval-start-balance 100000 \
+        --eval-p1-target-pct 8 --eval-p2-target-pct 5 --eval-fail-pct 10 \
+        --funded-start-balance 100000 --funded-lock-pct 5 --funded-fail-pct 10 \
+        --daily-loss-pct 5
+tradesync fleetctl firm delete --firm ftmo-100k   # refused once anything reads it
+
 # 3. Accounts. --fee is what you actually PAID, and it books into the cash
 #    ledger at purchase. The firm's eval_fee is a LIST price -- it knows
 #    nothing about your discount code, your reset, or the account that came
@@ -592,6 +605,8 @@ told to copy.
 | firm emails a pass | `fleetctl.py promote --account 2 --to eval2 --evidence "email 2026-08-09"` | Only the firm knows, and it re-seats on the ladder |
 | firm emails a fail | `fleetctl.py account close --account 2 --reason blown` | Same — and it frees the seat behind it |
 | a payout lands | `fleetctl.py payout receive --payout 4 --amount 3000 --reference "wire 8812"` | Bank movement; MT5 cannot see it |
+| you start with a new firm, or a different challenge | `fleetctl.py firm add --firm ftmo-100k …` | A target is the FIRM's rule. Different numbers = a different row, not an override |
+| an account hits its target | *nothing to run* — `target_reached` alerts | Ask the firm for the pass, then record it with `account promote` |
 | you buy an evaluation | `fleetctl.py account add --firm wwa --login … --fee 89` | `--fee` is what you PAID. It is the ROI denominator and comes straight off your budget |
 | you fund the operation | `fleetctl.py cash add --kind deposit --amount 5000` | Your own capital. Without it `available` has nothing to spend from |
 | a row should never have existed | `fleetctl.py account delete --account 7` | Prints what it would destroy, then needs `--confirm 7`. Use `close` for one that really traded |

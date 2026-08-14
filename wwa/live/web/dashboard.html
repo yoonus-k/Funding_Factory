@@ -972,6 +972,42 @@
                 it a seat.
             </p>
         </div>
+
+        <!-- A FIRM IS A RULE SET, and it is the only place a profit target
+             exists. `fleet.headroom` computes every `to target` and `to fail`
+             above from the row you edit here, which is why an account has no
+             target field of its own: a second copy of a rule is a rule free to
+             disagree with itself. A challenge with different numbers -- 8%
+             where this one says 10% -- is a new row, not an override. -->
+        <div class="glass-panel panel" style="margin-top:1.1rem;">
+            <div class="panel-head">
+                <span class="panel-title">🏛 Firms</span>
+                <span class="hint">the rules your accounts are measured against —
+                    a challenge with different numbers is a different firm</span>
+                <span class="spacer"></span>
+                <button class="icon-btn plus" id="btn-add-firm"
+                        title="Add a firm — a new set of rules to buy against">＋</button>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>id</th><th>label</th>
+                        <th class="num">eval start</th><th class="num">P1</th>
+                        <th class="num">P2</th><th class="num">fail</th>
+                        <th class="num">funded start</th><th class="num">lock</th>
+                        <th class="num">split</th><th class="num">daily</th>
+                        <th class="num">min days</th><th class="num">list fee</th>
+                        <th class="num">accounts</th><th class="actions-col">actions</th>
+                    </tr></thead>
+                    <tbody id="firm-tbody"></tbody>
+                </table>
+            </div>
+            <p class="hint" id="firm-empty" style="display:none; padding:1rem 1.1rem;">
+                No firms yet, so there is nothing to buy an account against. Add one
+                with <strong>＋</strong>, or seed the simulator's own with
+                <code>fleetctl.py firm import</code>.
+            </p>
+        </div>
     </section>
 
     <!-- ==================== PIPELINE ==================== -->
@@ -1219,6 +1255,92 @@
          the backdrop is the browser's own -- and because they are in the tree
          the whole time, the pollers below can simply refuse to redraw an open
          one rather than racing a person's typing. -->
+
+    <!-- One dialog for both jobs. Adding and editing a firm ask for the identical
+         numbers, and two dialogs would be two chances for one of them to fall
+         behind a schema change. `firm_id` is the only field that differs: it is
+         what every account points at, so it cannot be edited -- rename the label
+         instead, or add a firm and move nothing. -->
+    <dialog class="modal form-modal" id="dlg-firm">
+        <form class="modal-card" id="form-firm" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title" id="firm-title">🏛 Add a firm</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid grouped">
+                    <p class="form-section">Which firm</p>
+                    <label>Firm id<input name="firm_id" id="firm-id" required
+                           placeholder="ftmo-100k">
+                        <span class="hint">short, no spaces. Every account points at
+                            it, so it cannot be changed later</span>
+                    </label>
+                    <label>Label<input name="label" placeholder="FTMO 100K 2-step">
+                        <span class="hint">what it is called on screen</span>
+                    </label>
+
+                    <p class="form-section">The evaluation</p>
+                    <label>Starting balance<input name="eval_start_balance" type="number"
+                           step="any" required placeholder="100000"></label>
+                    <label>List price $<input name="eval_fee" type="number" step="any"
+                           required placeholder="500">
+                        <span class="hint">what they advertise. What you PAY is typed
+                            per account</span>
+                    </label>
+                    <label>Phase 1 target %<input name="eval_p1_target_pct" type="number"
+                           step="any" required placeholder="10">
+                        <span class="hint">the 8-vs-10% difference between firms</span>
+                    </label>
+                    <label>Phase 2 target %<input name="eval_p2_target_pct" type="number"
+                           step="any" required placeholder="5"></label>
+                    <label class="wide">Fail line %<input name="eval_fail_pct" type="number"
+                           step="any" required placeholder="10">
+                        <span class="hint">total drawdown from the starting balance
+                            that ends the evaluation</span>
+                    </label>
+
+                    <p class="form-section">Funded</p>
+                    <label>Starting balance<input name="funded_start_balance" type="number"
+                           step="any" required placeholder="100000"></label>
+                    <label>Fail line %<input name="funded_fail_pct" type="number"
+                           step="any" required placeholder="9"></label>
+                    <label>Profit lock %<input name="funded_lock_pct" type="number"
+                           step="any" required placeholder="5">
+                        <span class="hint">where profit is taken — not a level cleared,
+                            which is why it is claimed again and again</span>
+                    </label>
+                    <label>Your split %<input name="funded_profit_split_pct" type="number"
+                           step="any" placeholder="100">
+                        <span class="hint">what you keep of a payout. 100 reproduces the
+                            field guide's gross figures; real firms pay 80–90</span>
+                    </label>
+
+                    <p class="form-section">Rules that fail accounts (optional)</p>
+                    <label>Daily loss %<input name="daily_loss_pct" type="number" step="any"
+                           placeholder="none">
+                        <span class="hint">of the DAY's opening balance. Leave empty if
+                            the firm has none</span>
+                    </label>
+                    <label>Min trading days<input name="min_trading_days" type="number"
+                           step="1" placeholder="none"></label>
+                    <label>Trailing drawdown<select name="drawdown_is_trailing">
+                        <option value="0">no — measured from the starting balance</option>
+                        <option value="1">yes — measured from the peak</option>
+                    </select></label>
+                    <label>Fee refunded on first payout<select name="eval_fee_refundable">
+                        <option value="0">no</option>
+                        <option value="1">yes</option>
+                    </select></label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint" id="firm-foot-hint"></span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn" id="firm-submit">Add firm</button>
+            </div>
+        </form>
+    </dialog>
 
     <dialog class="modal form-modal" id="dlg-account">
         <form class="modal-card" id="form-account" method="dialog">
@@ -2393,26 +2515,124 @@
             if (el) el.addEventListener('input', describeFirmRules);
         }
 
+        // ---- firms: the rules, and the only place a target exists ----------
+        const pct = (v) => v === null || v === undefined
+            ? '<span class="unset">—</span>' : `${Number(v)}%`;
+
+        function renderFirms() {
+            const body = document.getElementById('firm-tbody');
+            const empty = document.getElementById('firm-empty');
+            if (!body) return;
+            empty.style.display = firmsCache.length ? 'none' : '';
+            body.innerHTML = firmsCache.map(f => `<tr>
+                <td><code>${f.firm_id}</code></td>
+                <td>${f.label || ''}</td>
+                <td class="num">${money(f.eval_start_balance)}</td>
+                <td class="num good">+${f.eval_p1_target_pct}%</td>
+                <td class="num good">+${f.eval_p2_target_pct}%</td>
+                <td class="num bad">-${f.eval_fail_pct}%</td>
+                <td class="num">${money(f.funded_start_balance)}</td>
+                <td class="num good">+${f.funded_lock_pct}%</td>
+                <td class="num">${pct(f.funded_profit_split_pct)}</td>
+                <td class="num">${f.daily_loss_pct == null
+                    ? '<span class="unset">—</span>' : `-${f.daily_loss_pct}%`}</td>
+                <td class="num">${f.min_trading_days == null
+                    ? '<span class="unset">—</span>' : f.min_trading_days}</td>
+                <td class="num">${money(f.eval_fee)}</td>
+                <td class="num">${f.accounts || 0}</td>
+                <td class="row-actions">
+                    <button class="act" data-firm-act="edit" data-id="${f.firm_id}"
+                            title="Edit its rules — every account held to it recomputes against the new numbers">✎</button>
+                    <span class="act-sep"></span>
+                    <button class="act danger" data-firm-act="delete" data-id="${f.firm_id}"
+                            title="Delete it — refused while any account or cash movement still reads its numbers">🗑</button>
+                </td></tr>`).join('');
+        }
+
+        // Add and edit are one dialog because they ask for the identical
+        // numbers. `firm_id` is the exception: it is what every account points
+        // at, so on an edit it is shown and locked rather than offered.
+        function openFirm(firmId) {
+            const form = document.getElementById('form-firm');
+            const existing = firmId ? firmsCache.find(f => f.firm_id === firmId) : null;
+            form.reset();
+            for (const [name, value] of Object.entries(existing || {})) {
+                const field = form.elements[name];
+                if (field && value !== null && value !== undefined) field.value = value;
+            }
+            const idField = document.getElementById('firm-id');
+            idField.readOnly = !!existing;
+            idField.style.opacity = existing ? '.6' : '';
+            document.getElementById('firm-title').textContent =
+                existing ? `🏛 ${existing.label || existing.firm_id}` : '🏛 Add a firm';
+            document.getElementById('firm-submit').textContent =
+                existing ? 'Save rules' : 'Add firm';
+            document.getElementById('firm-foot-hint').textContent = existing
+                ? `${existing.accounts || 0} account(s) are measured against this.`
+                : 'You buy accounts against a firm — this is where its target lives.';
+            form.dataset.editing = existing ? existing.firm_id : '';
+            openModal('dlg-firm');
+        }
+
+        document.getElementById('btn-add-firm').onclick = () => openFirm(null);
+
+        document.getElementById('firm-tbody').addEventListener('click', async (event) => {
+            const button = event.target.closest('button[data-firm-act]');
+            if (!button) return;
+            const id = button.dataset.id;
+            if (button.dataset.firmAct === 'edit') { openFirm(id); return; }
+
+            const firm = firmsCache.find(f => f.firm_id === id) || {};
+            // The refusal that matters is the server's, not this one -- it counts
+            // cash movements too. This only stops the obvious case reaching it.
+            if (firm.accounts) {
+                toast(`${id} still has ${firm.accounts} account(s) reading its target `
+                      + 'and fail line. Close or delete them first.', 'bad');
+                return;
+            }
+            if (!confirm(`Delete the firm "${id}"? Nothing has been bought against `
+                         + 'it, so nothing loses its rules.')) return;
+            const result = await post(`/control/firms/${id}/delete`, {});
+            if (result) { toast(`firm ${id} deleted`, 'good'); refreshFleet(true); }
+        });
+
+        document.getElementById('form-firm').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const form = event.target;
+            const body = {};
+            for (const [name, value] of new FormData(form).entries()) {
+                if (value === '') continue;          // "the firm has no such rule"
+                body[name] = name === 'firm_id' || name === 'label' ? value : Number(value);
+            }
+            const editing = form.dataset.editing;
+            const result = editing
+                ? await post(`/control/firms/${editing}`, body)
+                : await post('/control/firms', body);
+            if (result) {
+                toast(editing ? `${editing} updated` : `firm ${result.firm_id} added`, 'good');
+                closeModal('dlg-firm');
+                refreshFleet(true);
+            }
+        });
+
         async function renderPickers() {
             const [firms, nodes] = await Promise.all([
                 getJSON('/control/firms'), getJSON('/control/nodes')]);
+
+            // The cache is refreshed unconditionally -- the firms TABLE has no
+            // cursor in it to lose, and the dialog above it works off this list.
+            firmsCache = firms.firms || [];
+            if (!isOpen('dlg-firm')) renderFirms();
 
             // Rebuilding a <select> throws away the option under the cursor, so
             // neither of these is touched while the dialog holding it is open.
             if (!isOpen('dlg-account')) {
                 const firmSelect = document.getElementById('firm-select');
-                const list = firms.firms || [];
-                firmsCache = list;
+                const list = firmsCache;
                 const firmOptions = list.map(f =>
                     `<option value="${f.firm_id}">${f.label || f.firm_id}</option>`).join('');
                 if (firmSelect.innerHTML !== firmOptions) firmSelect.innerHTML = firmOptions;
                 describeFirmRules();
-                // One firm is no choice. The field stays in the form -- it is
-                // still submitted, and every headroom number on the fleet table
-                // comes off the row it names -- but it is not a question worth
-                // asking, and it comes back the moment there are two.
-                document.getElementById('firm-field').style.display =
-                    list.length > 1 ? '' : 'none';
             }
 
             // Slaves only. `fleet.bind_node` refuses a master — it is the signal

@@ -104,6 +104,37 @@ def cmd_firm_set(args) -> int:
     return 0
 
 
+def cmd_firm_add(args) -> int:
+    """A firm is a rule set, and a challenge with different numbers is a new one."""
+    fields = {name: getattr(args, name, None)
+              for name in (*control.REQUIRED_FIRM_FIELDS, *FIRM_SETTABLE)
+              if getattr(args, name, None) is not None}
+    fields.pop("label", None)
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.firm_add(conn, firm_id=args.firm, label=args.label,
+                                  actor=ACTOR, **fields)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  {result['firm_id']} added ({result['label']})")
+    print(f"  buy against it: fleetctl.py account add --firm {result['firm_id']} ...")
+    return 0
+
+
+def cmd_firm_delete(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.firm_delete(conn, args.firm, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  {result['firm_id']} deleted ({result['label']})")
+    return 0
+
+
 def cmd_firm_list(_args) -> int:
     with get_db() as conn:
         _ensure(conn)
@@ -786,6 +817,26 @@ def main() -> int:
     for name, kind in FIRM_SETTABLE.items():
         fset.add_argument(f"--{name.replace('_', '-')}", dest=name, type=kind, default=None)
     fset.set_defaults(func=cmd_firm_set)
+
+    # The eight required numbers have no sane default: a fail line guessed on
+    # your behalf reads healthy right up until the firm closes the account.
+    fadd = firm.add_parser("add", help="a firm is a RULE SET -- a different "
+                                       "challenge is a different firm")
+    fadd.add_argument("--firm", required=True, help="the id every account points at")
+    fadd.add_argument("--label")
+    for name in control.REQUIRED_FIRM_FIELDS:
+        fadd.add_argument(f"--{name.replace('_', '-')}", dest=name, type=float,
+                          required=True)
+    for name, kind in FIRM_SETTABLE.items():
+        if name in control.REQUIRED_FIRM_FIELDS or name == "label":
+            continue
+        fadd.add_argument(f"--{name.replace('_', '-')}", dest=name, type=kind,
+                          default=None)
+    fadd.set_defaults(func=cmd_firm_add)
+
+    fdel = firm.add_parser("delete", help="only one nothing was bought from")
+    fdel.add_argument("--firm", required=True)
+    fdel.set_defaults(func=cmd_firm_delete)
 
     firm.add_parser("list").set_defaults(func=cmd_firm_list)
 

@@ -225,6 +225,39 @@ try:
                           {"daily_loss_pct": 5, "min_trading_days": 3})
     ok("live-only firm rules set", status == 200 and result["changed"]["daily_loss_pct"] == 5.0)
 
+    # A FIRM IS A RULE SET, and a challenge with different numbers is a new row
+    # rather than a per-account override -- `fleet.headroom` computes every
+    # distance on the fleet table from this record, so a second copy of a target
+    # would be a rule free to disagree with the one the numbers come from.
+    status, result = call("/control/firms", ADMIN, {
+        "firm_id": "ftmo-8", "label": "FTMO 100K (8% stage 1)",
+        "eval_fee": 540, "eval_start_balance": 100000, "eval_p1_target_pct": 8,
+        "eval_p2_target_pct": 5, "eval_fail_pct": 10, "funded_start_balance": 100000,
+        "funded_lock_pct": 5, "funded_fail_pct": 10, "daily_loss_pct": 5})
+    ok("a second firm can be added, with its own targets", status == 200,
+       result.get("firm_id", result.get("error", "")))
+    status, listed = call("/control/firms", DASH)
+    added = next((f for f in listed["firms"] if f["firm_id"] == "ftmo-8"), None)
+    ok("and it keeps the numbers it was given",
+       added and added["eval_p1_target_pct"] == 8.0 and added["daily_loss_pct"] == 5.0,
+       f"P1 +{added['eval_p1_target_pct']}%" if added else "not listed")
+    ok("while the firm beside it keeps its own",
+       next(f for f in listed["firms"] if f["firm_id"] == "wwa")["eval_p1_target_pct"] == 10.0)
+
+    status, result = call("/control/firms", ADMIN, {
+        "firm_id": "half-a-firm", "label": "no fail line", "eval_fee": 100,
+        "eval_start_balance": 100000, "eval_p1_target_pct": 8})
+    ok("a firm missing a line an account lives between is refused", status == 400,
+       result.get("error", ""))
+
+    status, result = call("/control/firms/ftmo-8", ADMIN, {"eval_p1_target_pct": 9})
+    status, listed = call("/control/firms", DASH)
+    ok("its rules can be edited afterwards",
+       next(f for f in listed["firms"] if f["firm_id"] == "ftmo-8")["eval_p1_target_pct"] == 9.0)
+
+    status, result = call("/control/firms/ftmo-8/delete", ADMIN, {})
+    ok("and deleted while nothing has been bought against it", status == 200)
+
     status, result = call("/control/policy/import", ADMIN,
                           {"file": str(ROOT / "wwa" / "config" / "defaults.yaml")})
     ok("policy import", status == 200, f"policy {result.get('policy_id')}")
@@ -240,6 +273,13 @@ try:
 
     status, book = call("/control/bankroll", DASH)
     ok("fees hit the bankroll", book["fees_paid"] == 1500.0, f"${book['fees_paid']}")
+
+    # Now that something has been bought against it, the firm cannot go. Those
+    # accounts read their target, their fail line and their fee off this row,
+    # and a blown evaluation is evidence long after it stops trading.
+    status, result = call("/control/firms/wwa/delete", ADMIN, {})
+    ok("a firm whose accounts read their target off it cannot be deleted",
+       status == 400 and result.get("accounts") == 3, result.get("error", ""))
 
     # A terminal registers itself on its first sync -- so sync, then bind.
     call("/slaves/sync", SLAVE, {

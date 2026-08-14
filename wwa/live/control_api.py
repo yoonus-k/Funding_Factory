@@ -68,11 +68,28 @@ def firm_import(body: dict, actor: str = ACTOR):
         return _apply(control.firm_import(conn, body.get("dir", "./wwa/config/firms")), conn)
 
 
+@router.post("/control/firms")
+def firm_add(body: dict, actor: str = ACTOR):
+    """A firm is a RULE SET. A challenge with different numbers is a new one."""
+    with get_db() as conn:
+        fields = {k: v for k, v in body.items() if k not in ("firm_id", "label")}
+        return _apply(control.firm_add(conn, firm_id=body.get("firm_id", ""),
+                                       label=body.get("label"), actor=actor,
+                                       **fields), conn, redraw=True)
+
+
+@router.post("/control/firms/{firm_id}/delete")
+def firm_delete(firm_id: str, actor: str = ACTOR):
+    """Refused while anything still reads its numbers -- see `control.firm_delete`."""
+    with get_db() as conn:
+        return _apply(control.firm_delete(conn, firm_id, actor), conn, redraw=True)
+
+
 @router.post("/control/firms/{firm_id}")
 def firm_set(firm_id: str, body: dict, actor: str = ACTOR):
     """The rules that actually fail evaluations -- none of which are in the YAML."""
     with get_db() as conn:
-        return _apply(control.firm_set(conn, firm_id, body), conn)
+        return _apply(control.firm_set(conn, firm_id, body), conn, redraw=True)
 
 
 # ---------------------------------------------------------------------------

@@ -54,6 +54,14 @@ FIRM_SETTABLE: dict[str, type] = {
     "funded_fail_pct": float, "funded_profit_split_pct": float,
 }
 
+# NOT NULL in the schema, and rightly: these are the lines an evaluation lives
+# between. A default here would be a fail line guessed on your behalf, and an
+# account reads perfectly healthy right up until the firm closes it.
+REQUIRED_FIRM_FIELDS = (
+    "eval_fee", "eval_start_balance", "eval_p1_target_pct", "eval_p2_target_pct",
+    "eval_fail_pct", "funded_start_balance", "funded_lock_pct", "funded_fail_pct",
+)
+
 POLICY_COLUMNS = [
     "eval1_seats", "eval1_stagger_trades", "eval1_rotation_on_trades",
     "eval1_rotation_off_trades", "eval2_seats", "eval2_stagger_trades",
@@ -182,8 +190,95 @@ def firm_list(conn: sqlite3.Connection) -> list[dict]:
     for row in rows:
         record = dict(row)
         record["unset"] = [f for f in fleet.LIVE_ONLY_FIRM_FIELDS if record.get(f) is None]
+        record["accounts"] = conn.execute(
+            "SELECT COUNT(*) FROM prop_account WHERE firm_id=?",
+            (record["firm_id"],)).fetchone()[0]
         out.append(record)
     return out
+
+
+def firm_add(conn: sqlite3.Connection, *, firm_id: str, label: str | None = None,
+             actor: str = "operator", **rules) -> dict:
+    """Add a firm — a rule set, which is what an evaluation is bought against.
+
+    **A CHALLENGE WITH DIFFERENT NUMBERS IS A DIFFERENT FIRM ROW.** FTMO's 10%
+    first stage and an 8% one are two rows here, not one row with a per-account
+    override, because `fleet.headroom` computes every `to target` and `to fail`
+    on the fleet table from this record. A target typed onto the account would be
+    a second copy of a rule, free to disagree with the one the numbers come from.
+    That is also why a firm cannot be renamed in place: `firm_id` is what every
+    account points at.
+
+    The nine numbers below have no defaults worth guessing -- a fail line assumed
+    wrong is an account that reads healthy right up until the firm closes it --
+    so they are required, and `firm_import` remains the way to seed them from
+    `wwa/config/firms/*.yaml` when the YAML is the source of truth.
+    """
+    firm_id = str(firm_id or "").strip()
+    if not firm_id:
+        return _fail("a firm needs an id")
+    if conn.execute("SELECT 1 FROM firm WHERE firm_id=?", (firm_id,)).fetchone():
+        return _fail(f"firm {firm_id!r} already exists -- edit it instead")
+
+    values: dict = {}
+    for field in REQUIRED_FIRM_FIELDS:
+        raw = rules.get(field)
+        if raw is None or raw == "":
+            return _fail(f"{field} is required -- it is what an account is measured against")
+        try:
+            values[field] = float(raw)
+        except (TypeError, ValueError):
+            return _fail(f"{field}: {raw!r} is not a number")
+
+    stamp = now()
+    columns = ["firm_id", "label", *values, "updated_at"]
+    conn.execute(
+        f"INSERT INTO firm ({', '.join(columns)}) "
+        f"VALUES ({', '.join('?' * len(columns))})",
+        [firm_id, label or firm_id, *values.values(), stamp])
+
+    # Anything else the form sent -- the live-only terms -- goes through the
+    # same coercion the editor uses, so there is one place that knows the type
+    # of each column.
+    extra = {k: v for k, v in rules.items()
+             if k in FIRM_SETTABLE and k not in values and v not in (None, "")}
+    if extra:
+        firm_set(conn, firm_id, extra)
+    safety.audit(conn, actor, "firm_add", "firm", firm_id,
+                 after={"label": label, **values, **extra})
+    return _ok(firm_id=firm_id, label=label or firm_id)
+
+
+def firm_delete(conn: sqlite3.Connection, firm_id: str,
+                actor: str = "operator") -> dict:
+    """Remove a firm nothing has been bought from.
+
+    **Refused while any account still points at it, closed ones included.** A
+    blown evaluation is evidence -- its fee is in the ROI denominator and its
+    trades are in the calendar -- and its headroom, its target and its fail line
+    are all read from this row. Deleting it would leave those accounts computing
+    against nothing, which is worse than a firm you no longer use sitting in a
+    list. Delete the accounts first if they genuinely never belonged here.
+    """
+    row = conn.execute("SELECT label FROM firm WHERE firm_id=?", (firm_id,)).fetchone()
+    if row is None:
+        return _fail(f"no firm {firm_id!r}")
+    accounts = conn.execute("SELECT COUNT(*) FROM prop_account WHERE firm_id=?",
+                            (firm_id,)).fetchone()[0]
+    if accounts:
+        return _fail(f"{accounts} account(s) are still held to {firm_id!r}'s rules. "
+                     f"Their target, fail line and fee all read off this row -- "
+                     f"close or delete them first.", accounts=accounts)
+    flows = conn.execute("SELECT COUNT(*) FROM cash_flow WHERE firm_id=?",
+                         (firm_id,)).fetchone()[0]
+    if flows:
+        return _fail(f"{flows} cash movement(s) are booked against {firm_id!r}. "
+                     f"Money that moved is a fact -- it is not deleted to tidy a list.",
+                     flows=flows)
+    conn.execute("DELETE FROM firm WHERE firm_id=?", (firm_id,))
+    safety.audit(conn, actor, "firm_delete", "firm", firm_id,
+                 before={"label": row["label"]})
+    return _ok(firm_id=firm_id, label=row["label"])
 
 
 # ---------------------------------------------------------------------------
