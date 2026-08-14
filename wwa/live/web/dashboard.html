@@ -926,7 +926,10 @@
             <h1>Trade Sync Command Center</h1>
         </div>
         <div class="status-wrapper">
-            <span id="clock">00:00:00</span>
+            <!-- The zone is NAMED, because every other time on this page is now
+                 converted into it and a converted timestamp you cannot audit is
+                 worse than a raw one you can. -->
+            <span id="clock" title="All times on this page are shown in this zone. The record itself is stored in UTC.">00:00:00</span>
             <div class="live-indicator" id="sync-status"
                  title="Click to forget the stored API key and re-enter it"
                  style="cursor:pointer" onclick="forgetKey()">
@@ -1699,10 +1702,12 @@
     <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
 
     <script>
-        // Start Clock
+        // Start Clock. In DISPLAY_TZ, not the browser's zone -- the header clock
+        // is what every timestamp below it gets compared against, so the two
+        // have to be the same clock or the comparison is nonsense.
         setInterval(() => {
-            const now = new Date();
-            document.getElementById('clock').textContent = now.toLocaleTimeString();
+            document.getElementById('clock').textContent =
+                `${fmtClock(new Date())} ${DISPLAY_TZ_LABEL}`;
         }, 1000);
 
         function formatMoney(amount) {
@@ -1723,13 +1728,78 @@
             return price.toFixed(5).replace(/\.?0+$/, '');
         }
 
-        // Server timestamps are naive UTC (see `db.now`), so the zone has to be
-        // supplied here or a browser east of Greenwich reads every ping as
-        // hours in the future and reports the master as "in 3h".
+        // ============================ TIME =================================
+        // EVERY TIMESTAMP THE SERVER STORES IS NAIVE UTC (`db.now`), and it was
+        // being printed to the page as-is. The VPS runs UTC, the broker's
+        // server runs its own zone, and the operator is in Riyadh — so a trade
+        // placed at 22:34 read `19:34:40`, three hours in the past, on the one
+        // screen used to decide whether something just happened or happened an
+        // hour ago.
+        //
+        // STORAGE STAYS UTC. That is what makes the record comparable across a
+        // broker, a VPS and a laptop, and what `ago()` below already depended
+        // on. Only the rendering is local, and it goes through here so there is
+        // one place that knows the zone — the previous two helpers each did
+        // their own `String(ts).slice(...)`, which is how three more call sites
+        // grew that did neither.
+        //
+        // Fixed to the OPERATOR's zone rather than the browser's, deliberately:
+        // the same dashboard is opened over RDP on the VPS, where the browser
+        // would report UTC and quietly disagree with the laptop beside it.
+        // One line to change if the desk moves.
+        const DISPLAY_TZ = 'Asia/Riyadh';
+        const DISPLAY_TZ_LABEL = 'Riyadh';
+
+        const _tzFmt = new Intl.DateTimeFormat('en-GB', {
+            timeZone: DISPLAY_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+
+        // The server writes microseconds and the date grammar specifies three
+        // fractional digits, so the parse that has been working was leniency
+        // rather than agreement. Trimmed, and the zone stated outright.
+        function utcDate(ts) {
+            if (!ts) return null;
+            if (ts instanceof Date) return isNaN(ts) ? null : ts;
+            const s = String(ts).trim().replace(' ', 'T')
+                                .replace(/\.\d+/, '').replace(/Z$/, '');
+            const d = new Date(s + 'Z');
+            return isNaN(d) ? null : d;
+        }
+
+        function _tzParts(ts) {
+            const d = utcDate(ts);
+            if (!d) return null;
+            const p = {};
+            for (const part of _tzFmt.formatToParts(d)) p[part.type] = part.value;
+            return p;
+        }
+
+        // Full stamp, local. Returns null on anything unparseable so each caller
+        // keeps its own em-dash rather than printing "Invalid Date".
+        function fmtWhen(ts) {
+            const p = _tzParts(ts);
+            return p && `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+        }
+
+        // Just the time, local. Inside one trade every timestamp is the same day.
+        function fmtClock(ts) {
+            const p = _tzParts(ts);
+            return p && `${p.hour}:${p.minute}:${p.second}`;
+        }
+
+        // Date and time to the minute — for a ledger, where seconds are noise.
+        function fmtMinute(ts) {
+            const p = _tzParts(ts);
+            return p && `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+        }
+
+        // `ago` is unaffected by the zone — an elapsed time is the same number
+        // everywhere — but it parses the same naive-UTC string, so it uses the
+        // same reader. Getting this wrong reported the master as "in 3h".
         function ago(stamp) {
             if (!stamp) return null;
-            const then = new Date(stamp.replace(' ', 'T') + 'Z');
-            if (isNaN(then)) return null;
+            const then = utcDate(stamp);
+            if (!then) return null;
             const seconds = Math.max(0, Math.round((Date.now() - then.getTime()) / 1000));
             if (seconds < 60) return `${seconds}s ago`;
             if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
@@ -3002,13 +3072,12 @@ reset ${reset.accounts} account(s) to eval1 and `
         // table, so the two can never show different numbers for one trade.
         const historyById = new Map();
 
-        const when = (ts) => ts ? String(ts).slice(0, 19).replace('T', ' ')
-                               : '<span class="unset">—</span>';
+        // Local time — see DISPLAY_TZ. These used to slice the raw UTC string.
+        const when = (ts) => fmtWhen(ts) || '<span class="unset">—</span>';
         // Just the time. Inside one trade every timestamp is the same day, and
         // the date is in the modal header, so repeating it 20 times buys
         // nothing and costs the width that the numbers beside it need.
-        const clock = (ts) => ts ? String(ts).slice(11, 19)
-                                 : '<span class="unset">—</span>';
+        const clock = (ts) => fmtClock(ts) || '<span class="unset">—</span>';
         // A price with its trailing zeros gone. `4376.46000` is five decimals
         // of which two carry information; the rest are noise repeated in every
         // cell of every card, and they are what makes the grid look like a
@@ -3474,7 +3543,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 ? rows.map(a => `<div class="alert-row ${a.severity}">
                         <span class="alert-kind">${a.kind}</span>
                         <span>account ${a.account_id ?? '—'}</span>
-                        <span class="hint">since ${a.raised_at}${a.seen_count > 1 ? ` ×${a.seen_count}` : ''}</span>
+                        <span class="hint">since ${fmtWhen(a.raised_at) || a.raised_at}${a.seen_count > 1 ? ` ×${a.seen_count}` : ''}</span>
                         <span class="hint">${(a.detail || '').slice(0, 160)}</span>
                         ${a.kind === 'recon_drift' && a.account_id
                             ? `<button class="act" data-act="rebaseline" data-id="${a.account_id}"
@@ -3500,7 +3569,7 @@ reset ${reset.accounts} account(s) to eval1 and `
 
             const list = recon.reconciliation || recon || [];
             document.getElementById('recon-tbody').innerHTML = list.map(r => `<tr>
-                <td>${r.account_id}</td><td>${(r.at_ts || '').slice(0, 19)}</td>
+                <td>${r.account_id}</td><td>${when(r.at_ts)}</td>
                 <td class="num">${money(r.our_balance, 2)}</td>
                 <td class="num">${money(r.broker_balance, 2)}</td>
                 <td class="num">${signed(r.balance_delta)}</td>
@@ -3578,7 +3647,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const flows = ledger.flows || [];
             document.getElementById('ledger-empty').style.display = flows.length ? 'none' : 'block';
             document.getElementById('ledger-tbody').innerHTML = flows.map(f => `<tr>
-                <td class="hint">${String(f.at_ts).slice(0, 16).replace('T', ' ')}</td>
+                <td class="hint">${fmtMinute(f.at_ts) || '—'}</td>
                 <td><span class="pill kind-${f.kind}">${CASH_LABEL[f.kind] || f.kind}</span></td>
                 <td>${f.account_id
                         ? `${f.account_label || ''} <span class="hint">#${f.account_id}</span>`
