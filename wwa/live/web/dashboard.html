@@ -288,7 +288,12 @@
 
         .slave-table-wrapper {
             padding: 0;
-            overflow: hidden;
+            /* The accordion needs the vertical clip; the inner table needs the
+               horizontal scroll. Spelling both axes out gives each what it
+               wants — a single `overflow:hidden` cut the slave columns off on a
+               phone with no way to reach them. */
+            overflow-x: auto;
+            overflow-y: hidden;
             transition: max-height 0.3s ease-out;
             max-height: 0;
         }
@@ -646,6 +651,46 @@
             .money-head { grid-template-columns:1fr; }
             .money-card.lead .money-value { font-size:2.1rem; }
         }
+
+        /* ---- PHONES ------------------------------------------------------
+           The page was built at desk width and the one thing that made it
+           unusable on a phone was structural rather than cosmetic: an unwrapped
+           eight-column table pushed the BODY wide, and once the body scrolls
+           horizontally every panel above it slides off the left edge together.
+           That is fixed where it happened (the Trades Linker now scrolls inside
+           its own box, like every other table here). What is left is spacing.
+
+           2rem of body padding is 64px of a 390px screen — a sixth of the
+           screen spent on margin — and the numbers are the content. */
+        @media (max-width:720px) {
+            body { padding:1rem .75rem; }
+            header {
+                flex-wrap:wrap; gap:.5rem .75rem; padding:.75rem .25rem;
+                margin-bottom:1.25rem;
+            }
+            .title-wrapper h1 { font-size:1.15rem; }
+            /* 300px minimums do not fit, so auto-fit never folds them and they
+               overflow instead of stacking — the exact failure the grid is
+               there to prevent. */
+            .portfolio-grid { grid-template-columns:1fr; gap:.9rem; margin-bottom:1.5rem; }
+            .metric-value { font-size:1.9rem; }
+            .tabbar { gap:.4rem; margin:1rem 0; }
+            .tab { padding:.45rem .7rem; font-size:.82rem; }
+            .section-title { font-size:1.05rem; }
+            .panel-head, .panel-foot { padding:.7rem .75rem; }
+            .data-table th, .data-table td { padding:.45rem .5rem; }
+            .form-grid { grid-template-columns:1fr; }
+            /* A dialog at 94vw still has 1.3rem of padding each side inside it. */
+            .modal-head, .modal-body, .modal-foot { padding-left:.85rem; padding-right:.85rem; }
+            .detail-wrap { padding:.8rem .75rem 1rem; }
+            .toast { left:.75rem; right:.75rem; max-width:none; }
+        }
+
+        /* A table is allowed to be wider than the phone; the PAGE is not. This
+           is the invariant, stated once — every wide thing on this page lives
+           inside a `.table-scroll`, and anything new that does not will show up
+           here as a body that scrolls sideways. */
+        html, body { max-width:100%; }
 
         /* ---- the delete dialog --------------------------------------------
            It shows the damage before it asks, so most of it is a table. */
@@ -1042,7 +1087,11 @@
                           style="background:#39404d;border-color:#fab219"></span>blocked
                     <span class="ghost-key-note" id="ghost-key-note"></span>
                 </div>
-                <div id="calendar"></div>
+                <!-- The chart is rendered at a pixel width the server is told,
+                     so on a phone it is drawn narrow rather than drawn wide and
+                     clipped. It still scrolls, because the floor is 4px a cell
+                     and a long run cannot honour both. -->
+                <div class="table-scroll"><div id="calendar"></div></div>
                 <p class="hint" id="calendar-note"></p>
             </div>
         </div>
@@ -1247,23 +1296,29 @@
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
         The Trades Linker
     </div>
-    <table class="trades-container">
-        <thead>
-            <tr class="trades-header">
-                <th>Master Ticket</th>
-                <th>Symbol</th>
-                <th>Type</th>
-                <th>Volume</th>
-                <th>Open Price</th>
-                <th>Slaves Linked</th>
-                <th>Master Profit</th>
-                <th></th>
-            </tr>
-        </thead>
-        <tbody id="trades-tbody">
-            <!-- Trades injected here -->
-        </tbody>
-    </table>
+    <!-- THE ONE TABLE ON THE PAGE THAT WAS NOT WRAPPED, and eight columns of
+         `nowrap` is well past a phone's width — so instead of scrolling inside
+         its own box it pushed the BODY wide, and every panel above it went off
+         the left edge together. A wide table is fine; a wide page is not. -->
+    <div class="table-scroll">
+        <table class="trades-container">
+            <thead>
+                <tr class="trades-header">
+                    <th>Master Ticket</th>
+                    <th>Symbol</th>
+                    <th>Type</th>
+                    <th>Volume</th>
+                    <th>Open Price</th>
+                    <th>Slaves Linked</th>
+                    <th>Master Profit</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody id="trades-tbody">
+                <!-- Trades injected here -->
+            </tbody>
+        </table>
+    </div>
 
     </section><!-- /panel-terminals -->
 
@@ -2526,9 +2581,9 @@
                     <span class="hint">account ${view.account_id} · ${view.phase}
                         · balance ${money(view.balance)}</span>
                 </p>
-                ${rows ? `<table class="data-table del-table">
+                ${rows ? `<div class="table-scroll"><table class="data-table del-table">
                     <thead><tr><th>table</th><th class="num">rows</th><th>what goes</th></tr></thead>
-                    <tbody>${rows}</tbody></table>
+                    <tbody>${rows}</tbody></table></div>
                     <p class="del-total">${view.rows_affected.toLocaleString()} row(s) destroyed.
                        This cannot be undone.</p>`
                   : `<p class="hint">Nothing else references it — this account has no
@@ -2943,7 +2998,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                     `${policy.seated.length} account(s) seated`;
             }
 
-            const chart = await getJSON('/live/calendar?width=1100');
+            // Ask for the width we actually have. 1100 was hard-coded, so a
+            // phone got a 1100px chart inside a 360px screen: `readable_window`
+            // chose a window for a canvas that was never going to be that wide.
+            const calWidth = Math.max(360, Math.min(1100,
+                (document.getElementById('calendar').clientWidth || 1100)));
+            const chart = await getJSON('/live/calendar?width=' + Math.round(calWidth));
             const note = document.getElementById('calendar-note');
             if (chart.unavailable || !chart.spec) {
                 document.getElementById('calendar').innerHTML = '';
