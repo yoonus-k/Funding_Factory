@@ -1942,16 +1942,28 @@
             slaveRow.classList.toggle('expanded');
         }
 
+        // MQL5's order types. THE FOURTH COPY OF THIS VOCABULARY -- the others
+        // are `control.ORDER_TYPES`, `Trade_M.mq5` and `Trade_S.mq5` -- and when
+        // stop-limit support went in, three of the four were updated. A real
+        // BUY STOP LIMIT then drew as "UNKNOWN" on this panel while the trade
+        // history two tabs away, which reads the Python map, named it correctly.
+        //
+        // Kept as ONE function with the colour derived from the number rather
+        // than written out per case: MQL5 numbers buys even and sells odd, so a
+        // type added later cannot end up with the wrong colour even if nobody
+        // adds its name here.
+        const ORDER_TYPE_NAMES = {
+            0: 'BUY',        1: 'SELL',
+            2: 'BUY LIMIT',  3: 'SELL LIMIT',
+            4: 'BUY STOP',   5: 'SELL STOP',
+            6: 'BUY STOP LIMIT', 7: 'SELL STOP LIMIT',
+        };
         function getOrderTypeStr(type) {
-            switch(type) {
-                case 0: return '<span class="type-buy">BUY</span>';
-                case 1: return '<span class="type-sell">SELL</span>';
-                case 2: return '<span class="type-buy">BUY LIMIT</span>';
-                case 3: return '<span class="type-sell">SELL LIMIT</span>';
-                case 4: return '<span class="type-buy">BUY STOP</span>';
-                case 5: return '<span class="type-sell">SELL STOP</span>';
-                default: return 'UNKNOWN';
-            }
+            const cls = (Number(type) % 2) ? 'type-sell' : 'type-buy';
+            // A bare "UNKNOWN" hides WHICH type it was, so the next one costs a
+            // database query to identify. The number is the whole diagnosis.
+            const name = ORDER_TYPE_NAMES[type] ?? `TYPE ${type}`;
+            return `<span class="${cls}">${name}</span>`;
         }
 
         // --- The dashboard key -------------------------------------------
