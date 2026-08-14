@@ -390,6 +390,18 @@ only one that now affects a live order. **The simulator itself is unchanged**: t
 a property of the strategy under test and every account at a level is identical by
 construction, so a per-account field would be the inert parameter this repo has paid off once.
 
+**A SECOND TRADER GETS A SECOND BOX, and that is a firm rule rather than a
+preference** — two traders may not operate from one device or IP. So there is no
+tenant column and no `profile_id`: the fleets cannot share a machine, therefore
+not a process or a database either, and the multi-tenant design that would have
+scoped ~230 queries is retired unbuilt. Two deployments already have the
+separation the rule demands, and `push.ps1 -VpsHost -Domain` already takes both.
+[docs/profiles_plan.md](docs/profiles_plan.md) records it, including why the
+master's fan-out to two boxes is a per-box FIFO queue rather than a second
+blocking call: `SendHTTPPost` retries 3× with a 5s timeout and a 1s sleep, so a
+box that is *down* blocks the EA for 17 seconds, and posting serially would let a
+dead second fleet stall a live first one. Planned, not built.
+
 The data comes from `wwa/live/tradesync.db` — the trade copier, whose build-out
 is [docs/production_plan.md](docs/production_plan.md). **Deploying it is
 `wwa/live/push.ps1` (Windows side: pack, upload, verify) driving
