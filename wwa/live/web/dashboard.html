@@ -162,34 +162,11 @@
             gap: 0.75rem;
         }
 
-        .accounts-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-            gap: 1.5rem;
-            margin-bottom: 2.5rem;
-        }
-
-        .account-card {
-            border-top: 3px solid transparent;
-        }
-
-        .account-card.master { border-top-color: var(--accent-purple); }
-        .account-card.slave { border-top-color: var(--accent-blue); }
-
-        .acc-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 1rem;
-            padding-bottom: 0.75rem;
-            border-bottom: 1px solid var(--panel-border);
-        }
-
-        .acc-name {
-            font-weight: 600;
-            font-size: 1.1rem;
-        }
-
+        /* `.accounts-grid`, `.account-card`, `.acc-header`, `.acc-name`,
+           `.acc-row`, `.acc-label`, `.acc-val` and `.role-slave` were the slave
+           CARDS and are deleted with them, not left behind for a selector that
+           no longer matches anything. `.acc-role` / `.role-master` stay --
+           `renderSignalSource` still draws the master's badge. Git has them. */
         .acc-role {
             font-size: 0.7rem;
             text-transform: uppercase;
@@ -200,17 +177,6 @@
         }
         
         .role-master { background: rgba(124, 77, 255, 0.2); color: #B388FF;}
-        .role-slave { background: rgba(41, 121, 255, 0.2); color: #82B1FF;}
-
-        .acc-row {
-            display: flex;
-            justify-content: space-between;
-            margin-bottom: 0.5rem;
-            font-size: 0.9rem;
-        }
-
-        .acc-label { color: var(--text-muted); }
-        .acc-val { font-weight: 500; }
 
         /* The signal source. A left border rather than a card in the grid,
            because the master is not one terminal among the others: it is the
@@ -419,6 +385,16 @@
         /* A dash is not a zero. An unset firm rule means "no such rule", and
            rendering it as 0 would read as "no room left". */
         .data-table .unset { color:#5b6373; }
+        .data-table .lead { font-weight:600; }
+        /* The `hint` inside a numeric cell is the percent riding along with the
+           dollar figure, so it sits on the same line rather than under it. */
+        .data-table .num .hint { margin-left:.35rem; font-size:.75rem; }
+
+        /* SLAVE TERMINALS. A terminal that has stopped reporting copies nothing
+           and raises no error of its own -- silence is the failure you do not
+           notice -- so it is the one thing in this table that shouts. */
+        .slaves-table .seen-bad { color:#e08484; font-weight:600; }
+        .slaves-table.hide-broker .broker-col { display:none; }
 
         .form-grid {
             display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
@@ -1240,9 +1216,32 @@
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
         Slave terminals
     </div>
-    <div class="accounts-grid" id="accounts-container">
-        <!-- Account cards injected here -->
+    <!-- A TABLE, because the question this panel answers is a COMPARISON.
+         Five cards put every terminal's balance at a different height on the
+         page, so "which one is down?" meant reading five stacks of label/value
+         pairs and holding the numbers in your head. One column of figures
+         answers it at a glance, and the space the cards spent repeating six
+         labels five times each pays for the three facts they had no room for:
+         whether the terminal is still reporting, how many positions it is
+         holding, and what they are worth right now. -->
+    <div class="table-scroll">
+        <table class="data-table slaves-table" id="slaves-table">
+            <thead><tr>
+                <th class="lead">terminal</th>
+                <th>last seen</th>
+                <th class="broker-col">broker</th>
+                <th class="num">initial</th>
+                <th class="num">balance</th>
+                <th class="num">equity</th>
+                <th class="num">open</th>
+                <th class="num">floating</th>
+                <th class="num">P&amp;L</th>
+                <th class="num">margin</th>
+            </tr></thead>
+            <tbody id="accounts-container"></tbody>
+        </table>
     </div>
+    <p class="hint" id="slaves-note"></p>
 
     <div class="section-title" style="margin-top:2rem;">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
@@ -2005,26 +2004,64 @@
             // no drawdown limit sat beside five prop accounts as their equal.
             renderSignalSource(data);
 
-            data.slave_accounts.forEach(s => {
-                const initialBalance = Number.isFinite(s.initial_balance) && s.initial_balance > 0 ? s.initial_balance : NaN;
-                const profitPct = initialBalance > 0 ? ((s.equity - initialBalance) / initialBalance) * 100 : NaN;
-                const profitClass = Number.isFinite(profitPct) ? (profitPct >= 0 ? 'profit-pos' : 'profit-neg') : '';
+            const slaves = data.slave_accounts || [];
+
+            // What each terminal is actually holding. The cards showed equity
+            // and balance, which are equal whenever nothing is open — so the
+            // one state worth watching was the one they could not show.
+            const openCount = {}, floatSum = {};
+            (data.slave_executions || []).forEach(t => {
+                openCount[t.slave_id] = (openCount[t.slave_id] || 0) + 1;
+                floatSum[t.slave_id] = (floatSum[t.slave_id] || 0) + t.profit;
+            });
+
+            // Same rule the fleet table applies to its `firm` column: with one
+            // broker on the fleet every cell reads "MetaQuotes Ltd.", and a
+            // column that cannot vary carries no information. It comes back the
+            // moment a terminal reports a different one.
+            const brokers = new Set(slaves.map(s => s.broker).filter(Boolean));
+            document.getElementById('slaves-table')
+                    .classList.toggle('hide-broker', brokers.size < 2);
+            document.getElementById('slaves-note').innerHTML = slaves.length
+                ? (brokers.size === 1 ? `All ${slaves.length} terminals are on
+                     <strong>${[...brokers][0]}</strong>. ` : '')
+                  + `Floating P&amp;L moves with the market; balance only changes when a
+                     position closes.`
+                : '';
+
+            slaves.forEach(s => {
+                const initial = Number.isFinite(s.initial_balance) && s.initial_balance > 0
+                    ? s.initial_balance : NaN;
+                const pnl = initial > 0 ? s.equity - initial : NaN;
+                const pct = initial > 0 ? (pnl / initial) * 100 : NaN;
+                const pnlCls = Number.isFinite(pnl) ? (pnl >= 0 ? 'good' : 'bad') : '';
+                const open = openCount[s.slave_id] || 0;
+                const floating = open ? (floatSum[s.slave_id] || 0) : 0;
+                // `status` is the SERVER's verdict (fleet.node_status), so this
+                // column and the fleet table's cannot drift apart.
+                const live = s.status === 'online';
+                const seen = ago(s.last_ping);
                 accHtml += `
-                    <div class="glass-panel account-card slave">
-                        <div class="acc-header">
-                            <span class="acc-name">${s.slave_id}</span>
-                            <span class="acc-role role-slave">Slave</span>
-                        </div>
-                        <div class="acc-row"><span class="acc-label">Broker</span><span class="acc-val">${s.broker}</span></div>
-                        <div class="acc-row"><span class="acc-label">Initial Balance</span><span class="acc-val">${formatMoneyOrNA(initialBalance)}</span></div>
-                        <div class="acc-row"><span class="acc-label">Balance</span><span class="acc-val">${formatMoney(s.balance)}</span></div>
-                        <div class="acc-row"><span class="acc-label">Equity</span><span class="acc-val">${formatMoney(s.equity)}</span></div>
-                        <div class="acc-row"><span class="acc-label">Profit %</span><span class="acc-val ${profitClass}">${formatPercent(profitPct)}</span></div>
-                        <div class="acc-row"><span class="acc-label">Margin Level</span><span class="acc-val">${s.margin_level.toFixed(2)}%</span></div>
-                    </div>
+                    <tr>
+                        <td class="lead">${s.slave_id}</td>
+                        <td class="${live ? 'hint' : 'seen-bad'}"
+                            title="${fmtWhen(s.last_ping) || 'never reported'}">
+                            ${live ? '' : '⚠ '}${seen || 'never'}</td>
+                        <td class="broker-col hint">${s.broker || '—'}</td>
+                        <td class="num hint">${formatMoneyOrNA(initial)}</td>
+                        <td class="num">${formatMoney(s.balance)}</td>
+                        <td class="num">${formatMoney(s.equity)}</td>
+                        <td class="num ${open ? '' : 'unset'}">${open || '—'}</td>
+                        <td class="num ${open ? (floating >= 0 ? 'good' : 'bad') : 'unset'}">${
+                            open ? formatMoney(floating) : '—'}</td>
+                        <td class="num ${pnlCls}">${Number.isFinite(pnl) ? formatMoney(pnl) : '—'}
+                            <span class="hint">${formatPercent(pct)}</span></td>
+                        <td class="num hint">${Number(s.margin_level || 0).toFixed(2)}%</td>
+                    </tr>
                 `;
             });
-            accGrid.innerHTML = accHtml;
+            accGrid.innerHTML = accHtml
+                || '<tr><td colspan="10" class="hint">No slave terminal has reported yet.</td></tr>';
 
             // 3. Render Trades Linker
             const tbody = document.getElementById('trades-tbody');

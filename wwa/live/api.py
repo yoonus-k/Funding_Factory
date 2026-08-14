@@ -1049,6 +1049,11 @@ def get_dashboard_data():
 
         cursor.execute("SELECT * FROM slave_accounts ORDER BY slave_id")
         slaves = [dict(r) for r in cursor.fetchall()]
+        # Served rather than derived in the browser, so the terminals table and
+        # the fleet table cannot disagree about which terminal is alive. The
+        # threshold is `fleet.STALE_AFTER_SECONDS` and there is one of it.
+        for slave in slaves:
+            slave["status"] = fleet.node_status(slave.get("last_ping"))
 
         cursor.execute("SELECT * FROM master_live_trades ORDER BY master_id, ticket")
         master_lived = [dict(r) for r in cursor.fetchall()]
