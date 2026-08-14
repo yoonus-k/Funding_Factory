@@ -42,6 +42,7 @@ ORPHAN_UNMAPPED = "orphan_unmapped"
 ORPHAN_UNROUTED = "orphan_unrouted"
 FAIL_BREACH = "fail_line_breach"
 DAILY_BREACH = "daily_loss_breach"
+TARGET_REACHED = "target_reached"
 NODE_STALE = "node_stale"
 POSITION_MISMATCH = "position_mismatch"
 
@@ -364,6 +365,32 @@ def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
             detail={"balance": account["balance"], "headroom": headroom})
     else:
         clear_alert(conn, f"{DAILY_BREACH}:{account_id}")
+
+    # THE ONLY LINE THAT WAS WATCHED IN ONE DIRECTION. Two of this account's
+    # three lines killed it and alerted; the third one PASSES it and said
+    # nothing, so an evaluation could clear its target on a Friday and keep
+    # trading against a limit it no longer needed to respect -- risking a pass
+    # that was already earned -- until someone happened to read the "to target"
+    # column. It is a `warn` rather than an `info` because the action is
+    # time-sensitive: request the pass, and stop trading it meanwhile.
+    #
+    # It does NOT promote and it does NOT lock. A pass is the firm's decision,
+    # arriving by email, and `control.promote` is where you record that it
+    # arrived. Funded accounts are exempt: their "target" is the payout lock,
+    # which is a thing you claim repeatedly and not a level you clear.
+    if account["phase"] != "funded" and headroom.get("target") is not None \
+            and headroom["target"] <= 0:
+        raise_alert(
+            conn, TARGET_REACHED, "warn",
+            f"balance {account['balance']:,.2f} has reached the {account['phase']} "
+            f"profit target. Ask the firm for the pass, then record it with "
+            f"`fleetctl.py account promote` (or the promote button in its row) "
+            f"-- including the NEW login, because the firm issues fresh books.",
+            dedupe_key=f"{TARGET_REACHED}:{account_id}", account_id=account_id,
+            detail={"balance": account["balance"], "headroom": headroom,
+                    "phase": account["phase"]})
+    else:
+        clear_alert(conn, f"{TARGET_REACHED}:{account_id}")
 
     return breached
 

@@ -490,6 +490,67 @@ try:
     status, cached = call("/live/calendar?width=900", DASH)
     ok("the spec is cached between polls", cached.get("cached") is True)
 
+    print("\n== the three lines an account lives between ==")
+    # Two of them kill it and both alerted. The third one PASSES it and said
+    # nothing at all, so an evaluation could clear its target and keep trading
+    # against a limit it had already beaten until somebody read a column.
+    #
+    # Driven against the function that owns the rule rather than through a sync,
+    # because the point is the DIRECTION each line is watched in, and a sync
+    # would need a bound node, a balance and a reconciliation to say it.
+    from wwa.live import fleet as _fleet, safety as _safety
+
+    def limits_for(balance: float, phase: str = "eval1"):
+        """Run check_limits at a balance, and report which alerts are live."""
+        conn = sqlite3.connect(DB, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            aid = account_ids[1]
+            conn.execute("UPDATE prop_account SET balance=?, phase=? WHERE account_id=?",
+                         (balance, phase, aid))
+            account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                                   (aid,)).fetchone()
+            firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                                (account["firm_id"],)).fetchone()
+            room = _fleet.headroom(account, firm)
+            _safety.check_limits(conn, aid, account, firm, room)
+            live = {r["kind"] for r in conn.execute(
+                "SELECT kind FROM alert WHERE account_id=? AND cleared_at IS NULL",
+                (aid,)).fetchall()}
+            conn.commit()
+            return room, live
+        finally:
+            conn.close()
+
+    start = read(f"SELECT starting_balance FROM prop_account "
+                 f"WHERE account_id={account_ids[1]}")[0]
+    target_pct = read("SELECT eval_p1_target_pct FROM firm")[0]
+
+    room, live = limits_for(start)
+    ok("an untouched account is on none of the three lines",
+       not ({_safety.TARGET_REACHED, _safety.FAIL_BREACH} & live),
+       f"to target ${room['target']:,.0f}")
+
+    room, live = limits_for(start * (1 + target_pct / 100.0) + 1)
+    ok("reaching the profit target RAISES an alert", _safety.TARGET_REACHED in live,
+       f"at +{target_pct}%, ${room['target']:,.0f} to go")
+    ok("and does not lock the account -- a pass is earned, not a breach",
+       read(f"SELECT routing_locked FROM prop_account "
+            f"WHERE account_id={account_ids[1]}")[0] in (0, None))
+    ok("nor does it promote it: the FIRM decides, and you record it",
+       read(f"SELECT phase FROM prop_account WHERE account_id={account_ids[1]}")[0] == "eval1")
+
+    room, live = limits_for(start)
+    ok("falling back under the target clears it", _safety.TARGET_REACHED not in live)
+
+    # Funded accounts are exempt: their "target" is the payout LOCK, a thing
+    # claimed repeatedly rather than a level cleared once, and alerting on it
+    # would fire on every profitable funded account forever.
+    room, live = limits_for(start * 3, phase="funded")
+    ok("a funded account is not 'passed' for reaching its lock level",
+       _safety.TARGET_REACHED not in live, f"phase funded, to lock ${room['target']:,.0f}")
+    limits_for(start, phase="eval1")
+
     print("\n== promotion, payout, routing ==")
     # A pass issues a NEW broker account. Ours keeps its id -- that is what
     # carries the seat, the history and the balance curve across three sets of

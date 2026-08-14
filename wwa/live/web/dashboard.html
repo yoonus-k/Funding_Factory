@@ -442,6 +442,50 @@
         .btn.danger { background:rgba(239,83,80,.18); border-color:rgba(239,83,80,.5); }
         .form-grid .hint { grid-column:1 / -1; }
 
+        /* A modal form is READ before it is filled, so it is laid out in
+           labelled groups on a fixed grid rather than by auto-fit.
+
+           `align-items:end` above is right for a filter bar of bare inputs and
+           wrong here: one field carrying a hint makes its whole row tall, and
+           the fields beside it then sink to the bottom of that row. That is
+           exactly what the add-account form looked like -- "Risk per trade"
+           floating half a row above "Phase" and "Starting balance", with the
+           eye unable to find which line it was on. */
+        .form-grid.grouped {
+            grid-template-columns:repeat(2,minmax(0,1fr));
+            align-items:start; gap:.9rem 1.1rem;
+        }
+        .form-grid.grouped .form-section {
+            grid-column:1 / -1; margin:.75rem 0 -.2rem;
+            display:flex; align-items:center; gap:.6rem;
+            font-size:.72rem; text-transform:uppercase; letter-spacing:1px;
+            color:var(--text-muted); white-space:nowrap;
+        }
+        .form-grid.grouped .form-section:first-child { margin-top:0; }
+        .form-grid.grouped .form-section::after {
+            content:''; flex:1; height:1px; background:rgba(255,255,255,.08);
+        }
+        .form-grid.grouped label { gap:.3rem; }
+        .form-grid.grouped label .hint { line-height:1.3; }
+        @media (max-width:620px) { .form-grid.grouped { grid-template-columns:1fr; } }
+
+        /* THERE IS NO TARGET FIELD BECAUSE A TARGET IS NOT A PROPERTY OF THE
+           ACCOUNT -- it is the firm's rule, and every account at that firm
+           shares it. Saying that in prose would be an apology; saying it with
+           the actual numbers, at the moment you are looking for the field,
+           answers the question instead. */
+        .firm-rules {
+            grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:.3rem .9rem;
+            padding:.6rem .75rem; border-radius:10px; font-size:.78rem;
+            color:var(--text-muted);
+            background:rgba(94,129,244,.08); border:1px solid rgba(94,129,244,.22);
+        }
+        .firm-rules b { color:var(--text-main); font-weight:600;
+                        font-variant-numeric:tabular-nums; }
+        .firm-rules .rule-note { flex-basis:100%; color:var(--text-dim);
+                                 font-size:.74rem; line-height:1.4; }
+        dialog.modal.form-modal { width:min(700px, 94vw); }
+
         .chart-wrap { padding:1rem; overflow-x:auto; }
         .alert-row {
             display:flex; gap:1rem; align-items:baseline; padding:.7rem 1rem;
@@ -1176,34 +1220,52 @@
          the whole time, the pollers below can simply refuse to redraw an open
          one rather than racing a person's typing. -->
 
-    <dialog class="modal" id="dlg-account">
+    <dialog class="modal form-modal" id="dlg-account">
         <form class="modal-card" id="form-account" method="dialog">
             <div class="modal-head">
                 <span class="modal-title">➕ Add an account you bought</span>
                 <button type="button" class="modal-x" data-close>✕</button>
             </div>
             <div class="modal-body">
-                <div class="form-grid">
+                <div class="form-grid grouped">
+                    <p class="form-section">Which books it is</p>
                     <!-- The firm supplies the target, the fail line and the daily
                          limit for every row in the fleet table, so it cannot go.
                          With one firm on file there is nothing to choose, so the
                          row hides itself and the single firm is submitted -- see
                          `renderPickers`. -->
-                    <label id="firm-field">Firm<select name="firm_id" id="firm-select" required></select></label>
-                    <label>Broker login<input name="login" required placeholder="5100234"></label>
-                    <label>Broker server<input name="server" required placeholder="FTMO-Server"></label>
-                    <label>Label<input name="label" placeholder="FTMO 100k #1"></label>
-                    <label>Phase<select name="phase">
-                        <option value="eval1">eval1</option>
-                        <option value="eval2">eval2</option>
-                        <option value="funded">funded</option>
-                    </select></label>
-                    <label>Starting balance<input name="starting_balance" type="number" step="any"
-                           placeholder="from the firm"></label>
-                    <label>Risk per trade %<input name="risk_pct" type="number" step="any"
-                           value="1" min="0.01" max="20">
-                        <span class="hint">what ONE trade here may lose — the slave sizes from it</span>
+                    <label id="firm-field">Firm<select name="firm_id" id="firm-select" required></select>
+                        <span class="hint">whose rules this account is held to</span>
                     </label>
+                    <label>Label<input name="label" placeholder="FTMO 100k #1">
+                        <span class="hint">what it is called on every screen here</span>
+                    </label>
+                    <label>Broker login<input name="login" required placeholder="5100234">
+                        <span class="hint">the MT5 account number the firm issued</span>
+                    </label>
+                    <label>Broker server<input name="server" required placeholder="FTMO-Server">
+                        <span class="hint">exactly as the terminal spells it</span>
+                    </label>
+
+                    <p class="form-section">Where it starts</p>
+                    <label>Phase<select name="phase" id="account-phase">
+                        <option value="eval1">eval1 — first evaluation</option>
+                        <option value="eval2">eval2 — second evaluation</option>
+                        <option value="funded">funded</option>
+                    </select>
+                        <span class="hint">the level it is on TODAY, not where it began</span>
+                    </label>
+                    <label>Starting balance<input name="starting_balance" type="number" step="any"
+                           id="account-start" placeholder="from the firm">
+                        <span class="hint">leave empty to take the firm's own figure</span>
+                    </label>
+                    <!-- Filled by `describeFirmRules`. There is no target input
+                         because a target is not a property of an account; this
+                         is where people look for one, so this is where the
+                         firm's numbers are shown. -->
+                    <div class="firm-rules" id="account-rules"></div>
+
+                    <p class="form-section">What it cost, what it risks</p>
                     <!-- What you PAID, typed, not a checkbox that books the
                          firm's list price. The list price knows nothing about
                          your discount code, your reset, or the account you got
@@ -1213,6 +1275,10 @@
                            min="0" value="0" placeholder="0">
                         <span class="hint">what it actually cost — comes straight off
                             your available budget. 0 books nothing</span>
+                    </label>
+                    <label>Risk per trade %<input name="risk_pct" type="number" step="any"
+                           value="1" min="0.01" max="20">
+                        <span class="hint">what ONE trade here may lose — the slave sizes from it</span>
                     </label>
                 </div>
             </div>
@@ -2273,6 +2339,60 @@
             }
         });
 
+        // The firm rows, kept so the add-account modal can say what this account
+        // will be held to. They change about once a year; re-fetching them to
+        // redraw a caption would be a round trip per keystroke.
+        let firmsCache = [];
+
+        // WHERE IS THE TARGET FIELD? There isn't one, and this is the answer.
+        // A profit target is the FIRM's rule -- `firm.eval_p1_target_pct` and
+        // its two siblings -- so every account bought from one firm shares it,
+        // and typing it per account would be three chances to disagree with the
+        // rules the fleet table's "to target" column is computed from. A firm
+        // whose challenge has different numbers is a different firm row.
+        function describeFirmRules() {
+            const box = document.getElementById('account-rules');
+            if (!box) return;
+            const chosen = document.getElementById('firm-select').value;
+            const firm = firmsCache.find(f => f.firm_id === chosen) || firmsCache[0];
+            if (!firm) { box.innerHTML = '<span class="rule-note">No firm on file yet.</span>'; return; }
+
+            const phase = document.getElementById('account-phase').value;
+            const typed = Number(document.getElementById('account-start').value);
+            const base = typed > 0 ? typed
+                : (phase === 'funded' ? firm.funded_start_balance : firm.eval_start_balance);
+            // Funded accounts do not have a target -- they have a LOCK level,
+            // which is where profit is taken rather than where the level is
+            // cleared. Calling both "target" is how a payout starts reading as
+            // a promotion.
+            const gainPct = phase === 'eval1' ? firm.eval_p1_target_pct
+                : phase === 'eval2' ? firm.eval_p2_target_pct : firm.funded_lock_pct;
+            const failPct = phase === 'funded' ? firm.funded_fail_pct : firm.eval_fail_pct;
+            const gainWord = phase === 'funded' ? 'Locks profit at' : 'Target';
+
+            const parts = [
+                `${gainWord} <b>+${gainPct}%</b> → <b>${money(base * (1 + gainPct / 100))}</b>`,
+                `Fails at <b>-${failPct}%</b> → <b>${money(base * (1 - failPct / 100))}</b>`,
+            ];
+            if (firm.daily_loss_pct !== null && firm.daily_loss_pct !== undefined)
+                parts.push(`Daily loss limit <b>-${firm.daily_loss_pct}%</b>`);
+            if (firm.min_trading_days)
+                parts.push(`Needs <b>${firm.min_trading_days}</b> trading days`);
+            parts.push(`List price <b>${money(firm.eval_fee)}</b>`);
+            parts.push('<span class="rule-note">These are ' +
+                `<b>${firm.label || firm.firm_id}</b>'s rules, not this form's — every account ` +
+                'you buy there shares them, and the fleet table\'s <b>to target</b> and ' +
+                '<b>to fail</b> are computed from them. A challenge with different numbers ' +
+                'is a different firm. Nothing here promotes the account: when the firm ' +
+                'emails you the pass, record it with <b>⬆</b> in its row.</span>');
+            box.innerHTML = parts.join('<span style="opacity:.35">·</span> ');
+        }
+
+        for (const id of ['firm-select', 'account-phase', 'account-start']) {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('input', describeFirmRules);
+        }
+
         async function renderPickers() {
             const [firms, nodes] = await Promise.all([
                 getJSON('/control/firms'), getJSON('/control/nodes')]);
@@ -2282,9 +2402,11 @@
             if (!isOpen('dlg-account')) {
                 const firmSelect = document.getElementById('firm-select');
                 const list = firms.firms || [];
+                firmsCache = list;
                 const firmOptions = list.map(f =>
                     `<option value="${f.firm_id}">${f.label || f.firm_id}</option>`).join('');
                 if (firmSelect.innerHTML !== firmOptions) firmSelect.innerHTML = firmOptions;
+                describeFirmRules();
                 // One firm is no choice. The field stays in the form -- it is
                 // still submitted, and every headroom number on the fleet table
                 // comes off the row it names -- but it is not a question worth

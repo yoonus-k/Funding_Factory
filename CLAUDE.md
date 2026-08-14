@@ -612,6 +612,29 @@ v6** — is what puts the ◆ on a trade and the reset after it. It is nullable:
 entered by hand months later has no signal number, and the calendar draws nothing rather
 than inventing one.
 
+**A PROFIT TARGET IS A PROPERTY OF THE FIRM, NOT OF THE ACCOUNT.** `firm.eval_p1_target_pct`
+/ `eval_p2_target_pct` / `eval_fail_pct` / `funded_lock_pct` / `funded_fail_pct` are the whole
+rule set, and `fleet.headroom` turns them into the fleet table's `to target` and `to fail`
+distances from `starting_balance`. So the add-account form has no target field, and putting
+one there would be three chances for an account to disagree with the rules its own headroom
+is computed from. **A challenge with different numbers is a different firm row** — FTMO's
+10% and a 8% firm are two rows, not one row with an override — and `control.firm_set` /
+`POST /control/firms/{id}` edit them. The add-account modal now *shows* the chosen firm's
+target, fail line, daily limit, minimum days and list fee for the phase and balance you have
+typed, because the place people look for a missing field is the place to answer why it is
+missing.
+
+**Passing was the one line watched in only one direction, and `safety.TARGET_REACHED` fixes
+that.** `check_limits` runs on every `/slaves/sync`; two of an account's three lines killed
+it and alerted, and the third one — the one that *pays* — said nothing, so an evaluation
+could clear its target and go on trading against a limit it had already beaten until someone
+happened to read a column. It is a `warn`, because the action is time-sensitive: ask for the
+pass, and stop trading it meanwhile. **It does not promote and it does not lock.** A pass is
+the firm's decision arriving by email, and `control.promote` is where you record that it
+arrived — this only stops you missing the moment. **Funded accounts are exempt**: their
+"target" is `funded_lock_pct`, a thing claimed repeatedly rather than a level cleared once,
+so alerting on it would fire on every profitable funded account forever.
+
 **A pass issues a NEW broker account; only `account_id` survives it.** That id is ours and
 is what carries a seat, a tenancy history and a balance curve across three sets of broker
 books — so the login has to move with the promotion or the terminal on that seat is
