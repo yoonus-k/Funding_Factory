@@ -555,9 +555,17 @@
         .modal-body .form-grid:hover { transform:none; box-shadow:none; }
 
         /* ---- the trade record --------------------------------------------
-           A master trade is a row you can open, and what unfolds is the fleet's
-           answer to it. The detail row is a full-width cell rather than a
-           parallel table, so the two can never disagree about their columns. */
+           A master trade is a row you OPEN, and what it opens into is a modal
+           rather than a detail row underneath it.
+
+           Inline expansion was wrong for this content twice over. It pushed
+           every row below it down the page, so opening the second trade in a
+           list moved the rest of the list out from under the pointer; and the
+           detail is a wide grid of cards living inside one <td> of a
+           fifteen-column table, so it was always fighting a container sized
+           for something else. A modal gets the whole viewport, keeps the
+           table still behind it, and comes with ESC, a backdrop and focus
+           trapping already written. */
         .panel-foot {
             display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;
             padding:.75rem 1.1rem; border-top:1px solid var(--panel-border);
@@ -568,17 +576,31 @@
             color:#fff; padding:.35rem .5rem; border-radius:8px; font-size:.8rem;
         }
         .trade-row { cursor:pointer; }
-        .trade-row.open td { background:rgba(94,129,244,.10); }
-        .trade-row .caret { display:inline-block; transition:transform .2s ease;
-                            color:var(--text-muted); }
-        .trade-row.open .caret { transform:rotate(90deg); color:#fff; }
-        /* `.data-table td` is nowrap so the master rows stay one line each; the
-           detail is prose and a grid, so it wraps. */
-        .detail-row > td { padding:0; white-space:normal;
-                           border-bottom:1px solid rgba(255,255,255,.05); }
+        .trade-row:hover td { background:rgba(94,129,244,.09); }
+        /* The row that is open in the modal stays marked, so closing it puts
+           you back where you were in a long list. */
+        .trade-row.open td { background:rgba(94,129,244,.14); }
+        .trade-row .caret { display:inline-block; color:var(--text-muted);
+                            transition:color .15s ease; }
+        .trade-row:hover .caret, .trade-row.open .caret { color:#fff; }
         .btn[disabled] { opacity:.35; cursor:default; }
         .btn[disabled]:hover { background:rgba(94,129,244,.22); }
         .detail-wrap { padding:1rem 1.1rem 1.3rem; background:rgba(0,0,0,.22); }
+        /* In the modal the detail IS the body, so it drops the inset panel
+           look it needs when it sits inside a table row. */
+        .modal-body .detail-wrap { padding:0; background:none; }
+
+        /* The trade modal is the widest thing on the page: the card grid wants
+           room, and the whole point of moving it out of the table was to stop
+           rationing width to it. */
+        dialog.modal.trade { width:min(1500px, 96vw); }
+        .modal-head .modal-sub {
+            display:flex; align-items:center; gap:.55rem; flex-wrap:wrap;
+            font-size:.82rem; color:var(--text-muted);
+        }
+        .modal-head .modal-sub .sep { opacity:.4; }
+        .modal-head .modal-sub b { color:var(--text-main); font-weight:600;
+                                   font-variant-numeric:tabular-nums; }
         .detail-head {
             font-size:.75rem; text-transform:uppercase; letter-spacing:1px;
             color:var(--text-muted); margin:1.1rem 0 .5rem;
@@ -1171,6 +1193,23 @@
                 <button type="submit" class="btn danger">Reset the system</button>
             </div>
         </form>
+    </dialog>
+
+    <!-- One master trade, in full. Its body is rewritten by the poll while it
+         is open, so an open position's floating P&L moves here exactly as it
+         does in the table behind it -- a modal showing a frozen number would
+         be worse than no modal, because nothing on it says it is stale. -->
+    <dialog class="modal trade" id="dlg-trade">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title" id="trade-modal-title">Trade</div>
+                    <div class="modal-sub" id="trade-modal-sub"></div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body" id="trade-modal-body"></div>
+        </div>
     </dialog>
 
     <!-- Vega, for the rotation calendar. The spec is built server-side by the
@@ -2178,12 +2217,18 @@ reset ${reset.accounts} account(s) to eval1 and `
         }
 
         // ---- trades history -------------------------------------------------
-        // The page's own state: which rows are unfolded, and where in the record
-        // we are. Kept outside the render so a 4s poll does not close a row the
-        // operator opened -- the same rule the dialogs follow.
-        const historyOpen = new Set();
+        // The page's own state: which trade is open in the modal, and where in
+        // the record we are. Kept outside the render so a 4s poll does not shut
+        // a modal the operator opened -- the same rule the dialogs follow.
+        let historyOpenId = null;
         let historyOffset = 0;
         const HISTORY_PAGE = 25;
+
+        // The last rendered page, by signal id. The modal needs the whole trade
+        // object and the click only carries an id; caching it here also means
+        // the poll can refresh an OPEN modal from the same data that redraws the
+        // table, so the two can never show different numbers for one trade.
+        const historyById = new Map();
 
         const when = (ts) => ts ? String(ts).slice(0, 19).replace('T', ' ')
                                : '<span class="unset">—</span>';
@@ -2274,12 +2319,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                 ['<option value="">every symbol</option>'].concat((view.symbols || []).map(s =>
                     `<option value="${s}">${s}</option>`)));
 
+            historyById.clear();
+            (view.trades || []).forEach(t => historyById.set(t.signal_id, t));
+
             document.getElementById('history-tbody').innerHTML = (view.trades || []).length
                 ? view.trades.map(tradeRow).join('')
                 : `<tr><td colspan="15" class="hint" style="padding:1.2rem">
                      Nothing matches. The record starts at the master's first
                      trade — fire one from 🎲 on the Pipeline tab to see the shape
                      of this page.</td></tr>`;
+
+            // A modal left open across a poll gets the fresh trade. If the row
+            // has fallen off this page -- a filter changed, or it aged past the
+            // page boundary -- the modal keeps what it last had rather than
+            // blanking: the operator is reading it, and it is still true.
+            if (historyOpenId !== null && historyById.has(historyOpenId))
+                fillTradeModal(historyById.get(historyOpenId));
 
             const from = view.total ? historyOffset + 1 : 0;
             const to = Math.min(historyOffset + view.limit, view.total);
@@ -2290,13 +2345,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                    newest first</span>`;
         }
 
-        /* One master trade: the row, and the detail row that is always in the
-           DOM under it. Always -- rather than injected on click -- because the
-           poll rewrites this tbody, and a detail built on click would vanish on
-           the next tick. `historyOpen` is what survives. */
+        /* One master trade, one row. The detail no longer lives under it -- it
+           opens into #dlg-trade -- so this tbody can be rewritten by the poll
+           without any thought for what is unfolded inside it. */
         function tradeRow(trade) {
             const totals = trade.totals;
-            const isOpen = historyOpen.has(trade.signal_id);
+            const isOpen = historyOpenId === trade.signal_id;
             const state = trade.status === 'open'
                 ? '<span class="pill open">open</span>'
                 : `<span class="pill">${trade.status}</span>`;
@@ -2305,8 +2359,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             const seq = trade.seq === null || trade.seq === undefined
                 ? '<span class="unset" title="never filled, so it took no step and drew no cell">—</span>'
                 : trade.seq;
-            return `<tr class="trade-row${isOpen ? ' open' : ''}" data-signal="${trade.signal_id}">
-                    <td><span class="caret">›</span></td>
+            return `<tr class="trade-row${isOpen ? ' open' : ''}" data-signal="${trade.signal_id}"
+                        title="Open this trade">
+                    <td><span class="caret">⤢</span></td>
                     <td class="num">${seq}</td>
                     <td>${trade.master_ticket || '<span class="unset">—</span>'}</td>
                     <td>${when(trade.received_at)}</td>
@@ -2324,10 +2379,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td class="num">${totals.closed ? pnl(totals.net_pnl)
                         : (totals.open ? `${pnl(totals.floating)} <span class="hint">float</span>`
                                        : '<span class="unset">—</span>')}</td>
-                </tr>
-                <tr class="detail-row" data-detail="${trade.signal_id}"
-                    style="${isOpen ? '' : 'display:none'}">
-                    <td colspan="15">${tradeDetail(trade)}</td>
                 </tr>`;
         }
 
@@ -2492,14 +2543,66 @@ reset ${reset.accounts} account(s) to eval1 and `
             </div>`;
         }
 
+        // Title and subtitle carry the identity of the trade, so the body below
+        // is purely the fleet's answer to it and never has to repeat itself.
+        function fillTradeModal(trade) {
+            const side = `<span class="${trade.order_type % 2 ? 'type-sell' : 'type-buy'}"
+                          >${trade.side}</span>`;
+            const state = trade.status === 'open'
+                ? '<span class="pill open">open</span>'
+                : `<span class="pill">${trade.status}</span>`;
+            // BOTH numbers, when there are both. The table's P&L column shows
+            // realised the moment anything has closed, which is the right call
+            // for one narrow cell but hides the larger fact here: this trade
+            // read as -$111 realised while four positions floated +$2,280.
+            const t = trade.totals || {};
+            const result = [
+                t.closed ? `${pnl(t.net_pnl)} <span class="hint">realised</span>` : '',
+                t.open ? `${pnl(t.floating)} <span class="hint">floating</span>` : '',
+            ].filter(Boolean).join('<span class="sep">·</span>');
+
+            document.getElementById('trade-modal-title').innerHTML =
+                `<span class="symbol-badge">${trade.symbol}</span> ${side}
+                 <span style="color:var(--text-muted); font-weight:400">@</span>
+                 ${num(trade.price, 5)}`;
+            document.getElementById('trade-modal-sub').innerHTML =
+                `${state}<span class="sep">·</span>trade <b>${trade.seq ?? '—'}</b>
+                 <span class="sep">·</span>ticket <b>${trade.master_ticket || '—'}</b>
+                 <span class="sep">·</span><b>${num(trade.master_volume, 2)}</b> master lots
+                 <span class="sep">·</span>${when(trade.received_at)}
+                 ${result ? `<span class="sep">·</span>${result}` : ''}`;
+            document.getElementById('trade-modal-body').innerHTML = tradeDetail(trade);
+        }
+
+        function openTradeModal(id) {
+            const trade = historyById.get(id);
+            if (!trade) return;
+            historyOpenId = id;
+            fillTradeModal(trade);
+            openModal('dlg-trade');
+            document.querySelectorAll('.trade-row').forEach(r =>
+                r.classList.toggle('open', Number(r.dataset.signal) === id));
+        }
+
         document.getElementById('history-tbody').addEventListener('click', (event) => {
             const row = event.target.closest('.trade-row');
-            if (!row) return;
-            const id = Number(row.dataset.signal);
-            const detail = document.querySelector(`.detail-row[data-detail="${id}"]`);
-            if (historyOpen.has(id)) { historyOpen.delete(id); detail.style.display = 'none'; }
-            else { historyOpen.add(id); detail.style.display = ''; }
-            row.classList.toggle('open', historyOpen.has(id));
+            if (row) openTradeModal(Number(row.dataset.signal));
+        });
+
+        // Closing is the dialog's own business -- ESC, the ✕ and the backdrop
+        // all end up here -- so the row highlight is cleared on `close` rather
+        // than by each of the three paths separately.
+        dlg('dlg-trade').addEventListener('close', () => {
+            historyOpenId = null;
+            document.querySelectorAll('.trade-row.open')
+                    .forEach(r => r.classList.remove('open'));
+        });
+
+        // A native <dialog> does not close on a backdrop click, and the backdrop
+        // is not an element to listen on. Clicks on the dialog itself that land
+        // outside the card are the backdrop, so that is what is tested.
+        dlg('dlg-trade').addEventListener('click', (event) => {
+            if (event.target === event.currentTarget) closeModal('dlg-trade');
         });
 
         document.getElementById('history-pager').addEventListener('click', (event) => {
