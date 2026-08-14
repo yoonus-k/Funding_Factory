@@ -605,6 +605,103 @@
         .events li { padding:.25rem 0; border-bottom:1px solid rgba(255,255,255,.04); }
         .events .k { color:var(--text-muted); margin-right:.6rem; }
 
+        /* ===================================================================
+           THE EXPANDED TRADE: one CARD per seated account, not a 17-column
+           table. The table put the router's decision, the fill and the result
+           side by side in seventeen columns, so reading one account's story
+           meant tracking a single row across a horizontal scroll, and an
+           account that skipped still rendered eleven empty cells. A card is
+           one account's whole story in one visual unit, which is also what
+           makes a DUPLICATE obvious: the same account twice is two cards.
+           =================================================================== */
+        .detail-head .head-note {
+            float:right; text-transform:none; letter-spacing:0;
+            font-size:.74rem; color:var(--text-muted);
+        }
+        .master-tl { list-style:none; font-size:.82rem; position:relative;
+                     margin:.2rem 0 .2rem .3rem; padding-left:1rem;
+                     border-left:1px solid rgba(255,255,255,.10); }
+        .master-tl li { padding:.3rem 0; position:relative; }
+        .master-tl li::before {
+            content:''; position:absolute; left:-1.31rem; top:.65rem;
+            width:7px; height:7px; border-radius:50%;
+            background:var(--accent-blue); box-shadow:0 0 0 3px rgba(41,121,255,.16);
+        }
+        .master-tl .t { color:var(--text-muted); margin-right:.55rem;
+                        font-variant-numeric:tabular-nums; }
+        .master-tl .act { font-weight:600; margin-right:.5rem; }
+        .master-tl .k { color:var(--text-muted); margin:0 .2rem 0 .5rem;
+                        font-size:.75rem; text-transform:uppercase; letter-spacing:.5px; }
+        .master-tl .v { font-variant-numeric:tabular-nums; }
+
+        .leg-grid {
+            display:grid; gap:.75rem; margin-top:.1rem;
+            grid-template-columns:repeat(auto-fill, minmax(310px, 1fr));
+        }
+        .leg {
+            --leg-accent:rgba(255,255,255,.14);
+            border:1px solid var(--panel-border); border-left:3px solid var(--leg-accent);
+            border-radius:12px; background:rgba(255,255,255,.022);
+            padding:.65rem .8rem .7rem; display:flex; flex-direction:column; gap:.5rem;
+        }
+        .leg.is-open   { --leg-accent:#FFAB00; }
+        .leg.is-win    { --leg-accent:var(--accent-green); }
+        .leg.is-loss   { --leg-accent:var(--accent-red); }
+        .leg.is-skip   { --leg-accent:rgba(255,255,255,.10); opacity:.72; }
+        .leg.is-fault  { --leg-accent:var(--accent-red);
+                         background:rgba(255,23,68,.05); }
+        /* A duplicate is RED, not amber. Amber is already the open-position
+           accent on the card beside it, and a fault that shares a colour with
+           an ordinary state is a fault nobody sees. */
+        .leg.is-dupe   { box-shadow:0 0 0 1px rgba(255,23,68,.55); }
+
+        .leg-top { display:flex; align-items:baseline; gap:.5rem; }
+        .leg-acct { font-weight:600; }
+        .leg-label { color:var(--text-muted); font-size:.78rem; }
+        .leg-top .pill { margin-left:auto; flex:none; }
+        .leg-sub { font-size:.75rem; color:var(--text-muted); }
+        .leg-sub .sep { opacity:.45; margin:0 .35rem; }
+
+        /* The numbers. A 4-up grid keeps lots/fill/SL/TP in fixed places, so
+           two cards can be compared by eye without reading the labels. */
+        .leg-nums {
+            display:grid; grid-template-columns:repeat(4, 1fr); gap:.35rem .5rem;
+            padding:.45rem 0; border-top:1px solid rgba(255,255,255,.06);
+            border-bottom:1px solid rgba(255,255,255,.06);
+        }
+        .leg-nums div { display:flex; flex-direction:column; gap:.1rem; min-width:0; }
+        .leg-nums .k {
+            font-size:.63rem; text-transform:uppercase; letter-spacing:.8px;
+            color:var(--text-muted);
+        }
+        .leg-nums .v { font-size:.86rem; font-variant-numeric:tabular-nums; }
+
+        .leg-meta { font-size:.73rem; color:var(--text-muted);
+                    font-variant-numeric:tabular-nums; }
+        .leg-meta .sep { opacity:.45; margin:0 .35rem; }
+
+        /* The result is the thing you opened the row to see, so it is the
+           biggest type on the card rather than two more cells in a row. */
+        .leg-out { display:flex; align-items:baseline; gap:.55rem; flex-wrap:wrap; }
+        .leg-out .amt { font-size:1.05rem; font-weight:600;
+                        font-variant-numeric:tabular-nums; }
+        .leg-out .r {
+            font-size:.72rem; padding:1px 7px; border-radius:999px;
+            border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.05);
+            font-variant-numeric:tabular-nums;
+        }
+        .leg-out .when { margin-left:auto; font-size:.73rem; color:var(--text-muted); }
+        .leg-note { font-size:.8rem; color:var(--text-muted); }
+        .leg-flag {
+            font-size:.7rem; padding:1px 7px; border-radius:999px; color:#FF8A80;
+            border:1px solid rgba(255,23,68,.5); background:rgba(255,23,68,.12);
+        }
+        .dupe-banner {
+            margin:.1rem 0 .6rem; padding:.5rem .7rem; border-radius:10px;
+            font-size:.8rem; color:#FF8A80;
+            border:1px solid rgba(255,23,68,.45); background:rgba(255,23,68,.08);
+        }
+
         .reset-list { font-size:.82rem; }
         .reset-list .keep { color:#5b6373; }
         .danger-box {
@@ -2251,47 +2348,66 @@ reset ${reset.accounts} account(s) to eval1 and `
 
             const events = (trade.events || []).length
                 ? `<div class="detail-head">what the master did to it afterwards</div>
-                   <ul class="events">${trade.events.map(e => `<li>
-                        <span class="k">${when(e.at_ts)}</span>
-                        <strong>${why(e.kind)}</strong>
-                        ${e.price ? `<span class="k"> price</span>${num(e.price, 5)}` : ''}
-                        ${e.sl ? `<span class="k"> sl</span>${num(e.sl, 5)}` : ''}
-                        ${e.tp ? `<span class="k"> tp</span>${num(e.tp, 5)}` : ''}
-                        ${e.volume ? `<span class="k"> lots</span>${num(e.volume, 2)}` : ''}
-                        <span class="k"> by</span>${e.issued_by}
+                   <ul class="master-tl">${trade.events.map(e => `<li>
+                        <span class="t">${when(e.at_ts)}</span>
+                        <span class="act">${why(e.kind)}</span>
+                        ${e.price ? `<span class="k">price</span><span class="v">${num(e.price, 5)}</span>` : ''}
+                        ${e.sl ? `<span class="k">sl</span><span class="v">${num(e.sl, 5)}</span>` : ''}
+                        ${e.tp ? `<span class="k">tp</span><span class="v">${num(e.tp, 5)}</span>` : ''}
+                        ${e.volume ? `<span class="k">lots</span><span class="v">${num(e.volume, 2)}</span>` : ''}
+                        <span class="k">by</span>${e.issued_by}
                      </li>`).join('')}</ul>`
+                : '';
+
+            const legs = trade.legs || [];
+
+            // ONE ACCOUNT WITH TWO FILLS ON ONE SIGNAL IS A DUPLICATE ENTRY,
+            // and it is worth shouting about: it means the account took the
+            // trader's single trade twice, at two prices, which corrupts both
+            // the position size and the R the account is measured on. It went
+            // unnoticed once already because the only place it showed was the
+            // `copied` count quietly exceeding the number of seated accounts.
+            const fills = {};
+            legs.forEach(l => {
+                if (l.execution_id) fills[l.account_id] = (fills[l.account_id] || 0) + 1;
+            });
+            const dupes = Object.keys(fills).filter(k => fills[k] > 1);
+            const banner = dupes.length
+                ? `<div class="dupe-banner"><strong>⚠ Duplicate entry.</strong>
+                     ${dupes.length === 1 ? 'Account' : 'Accounts'}
+                     ${dupes.map(a => 'a' + a).join(', ')} opened this one signal more than
+                     once, so the position is larger than the risk model intended and the
+                     R on it is not comparable with any other trade.</div>`
+                : '';
+
+            // Count ACCOUNTS, not legs. A leg is a decision joined to a fill, so
+            // a duplicate entry adds a leg without adding an account -- and
+            // "7 seated" on a five-account fleet is exactly the kind of quietly
+            // wrong number that let the duplicate go unnoticed in the first place.
+            const seated = new Set(legs.map(l => l.account_id)).size;
+            const copied = legs.filter(l => l.decision === 'copy').length;
+            const sat = legs.length - copied;
+            const note = legs.length
+                ? `${seated} account${seated === 1 ? '' : 's'} seated · ${copied} copied`
+                  + `${sat ? ` · ${sat} sat out` : ''}`
                 : '';
 
             return `<div class="detail-wrap">
                 <div class="detail-head">the signal</div>${facts}${events}
-                <div class="detail-head">the fleet's answer — every seated account,
-                    including the ones that sat it out</div>
-                <div class="table-scroll"><table class="data-table sub-table">
-                    <thead>
-                        <tr class="group">
-                            <th colspan="6">the router's decision</th>
-                            <th colspan="6">what the terminal opened</th>
-                            <th colspan="5">how it ended</th>
-                        </tr>
-                        <tr>
-                            <th>account</th><th>terminal</th><th>seat</th><th>verdict</th>
-                            <th>why</th><th class="num">risk</th>
-                            <th class="num">lots</th><th class="num">fill</th>
-                            <th class="num">SL</th><th class="num">TP</th>
-                            <th>opened</th><th>slave ticket</th>
-                            <th class="num">gross</th><th class="num">fees</th>
-                            <th class="num">net</th><th class="num">R</th><th>closed</th>
-                        </tr>
-                    </thead>
-                    <tbody>${(trade.legs || []).map(legRow).join('')
-                        || '<tr><td colspan="17" class="hint">No account was seated when this '
-                           + 'signal arrived, so the router had nobody to route it to.</td></tr>'}
-                    </tbody>
-                </table></div>
+                <div class="detail-head">the fleet's answer
+                    <span class="head-note">${note}</span></div>
+                ${banner}
+                ${legs.length
+                    ? `<div class="leg-grid">${legs.map(l =>
+                          legCard(l, fills[l.account_id] > 1)).join('')}</div>`
+                    : `<div class="leg-note">No account was seated when this signal
+                         arrived, so the router had nobody to route it to.</div>`}
             </div>`;
         }
 
-        function legRow(leg) {
+        // One account's whole story: what the router decided, what the terminal
+        // opened, and how it ended -- in that reading order, top to bottom.
+        function legCard(leg, isDupe) {
             // A decision nobody collected did not happen, however confidently it
             // was recorded -- so `copy` says whether the terminal picked it up.
             // A fill proves collection on its own, which is why the warning is
@@ -2305,53 +2421,75 @@ reset ${reset.accounts} account(s) to eval1 and `
                       : 'no terminal has collected this instruction'}"
                    >copy${uncollected ? ' ⚠' : ''}</span>`
                 : '<span class="pill skip">skip</span>';
-            const head = `<td>a${leg.account_id} <span class="hint">${
-                    (leg.label || leg.broker_login || '')}</span></td>
-                <td>${leg.node_id || '<span class="unset">—</span>'}</td>
-                <td>${leg.phase || '—'} · ${leg.seat_index === null
-                    ? '—' : leg.seat_index}</td>
-                <td>${verdict}</td>
-                <td class="hint" title="${leg.reason}">${why(leg.reason)}</td>
-                <td class="num">${leg.computed_risk_pct === null
-                    ? '<span class="unset">—</span>' : num(leg.computed_risk_pct, 2) + '%'}</td>`;
+
+            const seat = `${leg.phase || '—'} seat ${leg.seat_index === null
+                ? '—' : leg.seat_index}`;
+            const risk = leg.computed_risk_pct === null
+                ? '' : `<span class="sep">·</span>risk ${num(leg.computed_risk_pct, 2)}%`;
+            const head = `<div class="leg-top">
+                    <span class="leg-acct">a${leg.account_id}</span>
+                    <span class="leg-label">${leg.label || leg.broker_login || ''}</span>
+                    ${isDupe ? '<span class="leg-flag" title="this account opened the same '
+                             + 'signal more than once">2× entry</span>' : ''}
+                    ${verdict}
+                </div>
+                <div class="leg-sub">${leg.node_id || 'no terminal'}<span class="sep">·</span>${
+                    seat}<span class="sep">·</span><span title="${leg.reason}">${
+                    why(leg.reason)}</span>${risk}</div>`;
 
             if (!leg.execution_id) {
                 // Copied but never opened is a FAULT -- a terminal that was down,
                 // or an order the broker refused -- and it must not read like a
                 // resting account.
-                const note = leg.decision === 'copy'
-                    ? '<span class="neg">routed, but nothing opened</span>'
-                    : 'did not copy this trade';
-                return `<tr>${head}<td colspan="11" class="hint">${note}</td></tr>`;
+                const fault = leg.decision === 'copy';
+                return `<div class="leg ${fault ? 'is-fault' : 'is-skip'}">${head}
+                    <div class="leg-note">${fault
+                        ? '<span class="neg">Routed, but nothing opened.</span> The terminal '
+                          + 'was down, or the broker refused the order.'
+                        : 'Did not copy this trade.'}</div>
+                </div>`;
             }
 
             const fees = (leg.commission || 0) + (leg.swap || 0);
-            const ending = leg.closed_at
-                ? `<td class="num">${pnl(leg.gross_pnl)}</td>
-                   <td class="num">${fees ? pnl(fees) : '<span class="unset">—</span>'}</td>
-                   <td class="num">${pnl(leg.net_pnl)}</td>
-                   <td class="num">${leg.r_multiple === null
-                       ? '<span class="unset">—</span>' : num(leg.r_multiple, 2)}</td>
-                   <td>${when(leg.closed_at)}
-                       <span class="hint">${why(leg.close_reason)}${
-                           leg.close_source === 'inferred'
-                               ? ' · <span class="neg" title="the position stopped appearing in '
-                                 + 'telemetry; commission and swap are unknown">inferred</span>'
-                               : ''}</span></td>`
-                : `<td colspan="5" class="hint">still open · floating ${pnl(leg.last_profit)}
-                     · last seen ${when(leg.last_seen_at)}${leg.missing_since
-                        ? ` · <span class="neg">missing since ${when(leg.missing_since)}</span>` : ''}</td>`;
+            let cls, out;
+            if (leg.closed_at) {
+                cls = (leg.net_pnl || 0) >= 0 ? 'is-win' : 'is-loss';
+                out = `<div class="leg-out">
+                        <span class="amt">${pnl(leg.net_pnl)}</span>
+                        ${leg.r_multiple === null ? ''
+                            : `<span class="r">${num(leg.r_multiple, 2)}R</span>`}
+                        <span class="when">${when(leg.closed_at)}</span>
+                    </div>
+                    <div class="leg-meta">${why(leg.close_reason)}<span class="sep">·</span>gross ${
+                        pnl(leg.gross_pnl)}${fees ? `<span class="sep">·</span>fees ${pnl(fees)}` : ''}${
+                        leg.close_source === 'inferred'
+                            ? '<span class="sep">·</span><span class="neg" title="the position '
+                              + 'stopped appearing in telemetry; commission and swap are unknown"'
+                              + '>inferred</span>' : ''}</div>`;
+            } else {
+                cls = 'is-open';
+                out = `<div class="leg-out">
+                        <span class="amt">${pnl(leg.last_profit)}</span>
+                        <span class="r">floating</span>
+                        <span class="when">last seen ${when(leg.last_seen_at)}</span>
+                    </div>${leg.missing_since
+                        ? `<div class="leg-meta"><span class="neg">missing since ${
+                            when(leg.missing_since)}</span></div>` : ''}`;
+            }
 
-            return `<tr>${head}
-                <td class="num">${num(leg.exec_volume, 2)}</td>
-                <td class="num">${num(leg.exec_price, 5)}</td>
-                <td class="num">${num(leg.exec_sl, 5)}</td>
-                <td class="num">${num(leg.exec_tp, 5)}</td>
-                <td>${when(leg.opened_at)}</td>
-                <td>${leg.slave_ticket}${leg.risk_amount
-                    ? ` <span class="hint" title="what 1R was worth on this account">1R = ${
-                        money(leg.risk_amount, 2)}</span>` : ''}</td>
-                ${ending}</tr>`;
+            return `<div class="leg ${cls}${isDupe ? ' is-dupe' : ''}">${head}
+                <div class="leg-nums">
+                    <div><span class="k">lots</span><span class="v">${num(leg.exec_volume, 2)}</span></div>
+                    <div><span class="k">fill</span><span class="v">${num(leg.exec_price, 5)}</span></div>
+                    <div><span class="k">SL</span><span class="v">${num(leg.exec_sl, 5)}</span></div>
+                    <div><span class="k">TP</span><span class="v">${num(leg.exec_tp, 5)}</span></div>
+                </div>
+                <div class="leg-meta">${when(leg.opened_at)}<span class="sep">·</span>#${
+                    leg.slave_ticket}${leg.risk_amount
+                    ? `<span class="sep">·</span><span title="what 1R was worth on this account"
+                        >1R = ${money(leg.risk_amount, 2)}</span>` : ''}</div>
+                ${out}
+            </div>`;
         }
 
         document.getElementById('history-tbody').addEventListener('click', (event) => {
