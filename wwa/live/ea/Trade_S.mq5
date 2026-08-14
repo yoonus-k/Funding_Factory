@@ -68,6 +68,10 @@ struct TradeMapping
    // between polls, so every poll would compute a different target.
    double master_lots;
    double intended_lots;
+   // Consecutive polls in which the master ticket was in NEITHER the active
+   // list nor the pending list. One miss is not a close -- see
+   // CheckForClosedTrades.
+   int    missing_polls;
 };
 
 struct PendingTrade
@@ -119,6 +123,20 @@ bool               g_initialized = false;
 long               g_failed_orders[];  // Track failed order refs to avoid infinite retry
 long               g_api_active_tickets[]; // Current master tickets from API (Active)
 
+//--- THE MASTER'S PENDING ORDERS, and they are why this array exists.
+//    A master ticket that is still a pending ORDER is absent from
+//    /trades/active for a reason that has nothing to do with closing, and
+//    CheckForClosedTrades used to read that absence as "the master closed it".
+//    See the comment on CheckForClosedTrades for what that cost.
+long               g_api_pending_tickets[];
+
+//--- Did each list actually answer THIS tick? A failed poll must never be
+//    mistaken for an empty one: "no active trades" is the instruction to
+//    flatten the fleet, so inferring it from a timeout would close every
+//    position the fleet holds.
+bool               g_active_answered  = false;
+bool               g_pending_answered = false;
+
 //--- The combined poll. See FetchFleetPoll for why it exists; these live up
 //    here because OnTimer reads g_poll_state and MQL5 wants a global declared
 //    before the line that uses it.
@@ -159,6 +177,7 @@ void RecoverStateFromGlobals()
             // position -- correct: a guess here trims a live trade.
             g_mappings[size].master_lots   = 0.0;
             g_mappings[size].intended_lots = PositionGetDouble(POSITION_VOLUME);
+            g_mappings[size].missing_polls = 0;
             Print("[S] recovered pos linked ", PositionGetString(POSITION_SYMBOL));
          }
          else
@@ -229,6 +248,7 @@ void RecoverStateFromBackend()
             g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
             g_mappings[size].master_lots   = 0.0;
             g_mappings[size].intended_lots = PositionGetDouble(POSITION_VOLUME);
+            g_mappings[size].missing_polls = 0;
             LinkPosition(master_ticket, slave_ticket);
             Print("[S] DB rec pos: ", PositionGetString(POSITION_SYMBOL));
          }
@@ -317,6 +337,9 @@ void OnTimer()
    tick_counter++;
    close_report_counter++;
 
+   g_active_answered  = false;
+   g_pending_answered = false;
+
    // 1. Process delayed market trades
    ProcessPendingTrades();
    
@@ -339,14 +362,21 @@ void OnTimer()
    //    ticket is recorded without one for good.
    PromoteTriggeredOrders();
 
-   // 7. Sync dashboard telemetry
+   // 7. Only NOW ask which positions the master has closed. This used to run
+   //    inside PollActiveTrades, i.e. off the active list alone and before the
+   //    pending list for the same tick had even been fetched -- so a slave
+   //    position whose master was still a pending order was closed on sight.
+   //    It needs both lists, so it has to come after both polls.
+   CheckForClosedTrades();
+
+   // 8. Sync dashboard telemetry
    if(tick_counter >= 10)
    {
       SyncStateToBackend();
       tick_counter = 0;
    }
 
-   // 8. Report closed deals -- every 60s, not every 5s. Scanning 48 hours of
+   // 9. Report closed deals -- every 60s, not every 5s. Scanning 48 hours of
    //    deal history is far more work than a telemetry post, and the record
    //    does not need to be current to the second. The backend's own inference
    //    covers the gap either way.
@@ -747,12 +777,13 @@ void PollActiveTrades()
 
    if(response == "") return;
 
-   int trade_count = 0;
-   long master_tickets_from_api[];
-   
+   // It answered. An empty list is a real answer and means the master holds
+   // nothing; a failure never reaches this line.
+   g_active_answered = true;
+
    // Clear for current sync
    ArrayFree(g_api_active_tickets);
-   
+
    int pos = 0;
    while(true)
    {
@@ -787,12 +818,9 @@ void PollActiveTrades()
 
       if(master_ticket > 0 && status == "Open")
       {
-         // 1. Maintain local list for CheckForClosedTrades
-         ArrayResize(master_tickets_from_api, trade_count + 1);
-         master_tickets_from_api[trade_count] = master_ticket;
-         trade_count++;
-
-         // 2. Populate global active list for Smart Handoff (pending sync)
+         // The one active list. It was kept twice -- a local copy for the close
+         // check and this global for the pending hand-off -- which is two
+         // answers to one question waiting to disagree.
          int t_size = ArraySize(g_api_active_tickets);
          ArrayResize(g_api_active_tickets, t_size + 1);
          g_api_active_tickets[t_size] = master_ticket;
@@ -863,8 +891,6 @@ void PollActiveTrades()
       
       pos = obj_end + 1;
    }
-   
-   CheckForClosedTrades(master_tickets_from_api, trade_count);
 }
 
 //+------------------------------------------------------------------+
@@ -999,6 +1025,7 @@ void ExecuteMarketTrade(PendingTrade &trade)
          g_mappings[size].master_tp     = trade.tp;
          g_mappings[size].master_lots   = trade.lot_size;
          g_mappings[size].intended_lots = scaled_lots;
+         g_mappings[size].missing_polls = 0;
          LinkPosition(trade.master_ticket, result.order);
 
          Print("[S] +", trade.symbol, " ", (trade.order_type == 0 ? "B" : "S"),
@@ -1162,23 +1189,81 @@ void CheckAndModifyTrade(long master_ticket, double master_lots, double new_sl, 
 
 //+------------------------------------------------------------------+
 //| Check for trades closed on master                                   |
+//|                                                                     |
+//| A POSITION IS CLOSED ONLY WHEN THE MASTER TICKET IS IN NEITHER LIST, |
+//| AND ONLY WHEN IT HAS BEEN IN NEITHER LIST TWICE RUNNING.             |
+//|                                                                     |
+//| This used to read absence from /trades/active alone as "the master   |
+//| closed it", and that is false in the ordinary course of a pending    |
+//| order. The slave's entry price carries anti-detection jitter, so     |
+//| roughly half the fleet gets a limit price BETTER than the master's   |
+//| and therefore fills BEFORE the master does. In that window the       |
+//| master ticket is still a pending order: present in /orders/pending,  |
+//| absent from /trades/active. The old check promoted the filled order  |
+//| into g_mappings and killed it on the next tick.                      |
+//|                                                                     |
+//| Measured live on master #57988693421, a XAUUSD buy limit:            |
+//|   13:04:02.466  slave places its limit at 4376.69 (master: 4376.54)  |
+//|   13:04:15.626  the slave's limit FILLS -- 1.7s before the master's  |
+//|   13:04:16.060  promoted into g_mappings                             |
+//|   13:04:16.617  CLOSED here, for -$39.12                             |
+//|   13:04:17.335  the master's own trigger finally lands               |
+//|   13:04:22.730  reopened, because the mapping was gone -- so the     |
+//|                 account took the same signal twice                   |
+//| Two of five slaves did this on one order. The two that escaped had   |
+//| jitter the other way and filled 0.4s before the trigger, i.e. inside |
+//| one poll interval -- luck, not design.                               |
+//|                                                                      |
+//| The second miss covers the ~130ms in which the master's ticket has    |
+//| left /orders/pending (POST /orders/triggered) and not yet reached     |
+//| /trades/active (POST /trades/open). It costs one extra tick on a      |
+//| genuine close and buys immunity to every transient of that shape.     |
 //+------------------------------------------------------------------+
-void CheckForClosedTrades(long &api_tickets[], int count)
+#define CLOSE_CONFIRM_POLLS 2
+
+void CheckForClosedTrades()
 {
+   // Never infer a close from a poll that did not answer. An empty list is
+   // "the master holds nothing"; a timeout is not, and flattening the fleet on
+   // a network blip is the worst thing this function can do.
+   if(!g_active_answered || !g_pending_answered) return;
+
    for(int i = ArraySize(g_mappings) - 1; i >= 0; i--)
    {
+      long master_ticket = g_mappings[i].master_ticket;
       bool found = false;
-      for(int j = 0; j < count; j++)
+
+      for(int j = 0; j < ArraySize(g_api_active_tickets); j++)
       {
-         if(api_tickets[j] == g_mappings[i].master_ticket)
+         if(g_api_active_tickets[j] == master_ticket) { found = true; break; }
+      }
+
+      // Still a pending order on the master. It has not entered, so there is
+      // nothing for it to have closed -- we are simply ahead of it.
+      if(!found)
+      {
+         for(int j = 0; j < ArraySize(g_api_pending_tickets); j++)
          {
-            found = true;
-            break;
+            if(g_api_pending_tickets[j] == master_ticket) { found = true; break; }
          }
       }
-      
-      if(!found)
-         CloseSlavePosition(i);
+
+      if(found)
+      {
+         g_mappings[i].missing_polls = 0;
+         continue;
+      }
+
+      g_mappings[i].missing_polls++;
+      if(g_mappings[i].missing_polls < CLOSE_CONFIRM_POLLS)
+      {
+         Print("[S] #", master_ticket, " absent from both lists (",
+               g_mappings[i].missing_polls, "/", CLOSE_CONFIRM_POLLS,
+               ") -- waiting before closing.");
+         continue;
+      }
+
+      CloseSlavePosition(i);
    }
 }
 
@@ -1247,9 +1332,15 @@ void PollPendingOrders()
 
    if(response == "") return;
 
+   g_pending_answered = true;
+
    int order_count = 0;
    long master_orders_from_api[];
-   
+
+   // Republished every tick for CheckForClosedTrades. A ticket in here has not
+   // entered the market on the master yet, so it cannot have been closed.
+   ArrayFree(g_api_pending_tickets);
+
    int pos = 0;
    while(true)
    {
@@ -1276,6 +1367,10 @@ void PollPendingOrders()
          ArrayResize(master_orders_from_api, order_count + 1);
          master_orders_from_api[order_count] = master_ticket;
          order_count++;
+
+         int p_size = ArraySize(g_api_pending_tickets);
+         ArrayResize(g_api_pending_tickets, p_size + 1);
+         g_api_pending_tickets[p_size] = master_ticket;
 
          if(!IsOrderMapped(master_ticket) && !IsOrderInQueue(master_ticket) && !IsOrderFailed(master_ticket))
          {
@@ -1574,6 +1669,9 @@ bool PromoteOrderToPosition(int mapping_index)
       g_mappings[size].master_tp     = PositionGetDouble(POSITION_TP);
       g_mappings[size].master_lots   = g_order_mappings[mapping_index].master_lots;
       g_mappings[size].intended_lots = g_order_mappings[mapping_index].intended_lots;
+      // A freshly promoted order starts clean. It is exactly the case this
+      // counter exists for: the master's own order may not have triggered yet.
+      g_mappings[size].missing_polls = 0;
       LinkPosition(master_ticket, pos_ticket);
       GlobalVariableDel("TS_O_" + IntegerToString(master_ticket));
       Print("[S] Pnd triggered -> promoted to pos ", PositionGetString(POSITION_SYMBOL));
@@ -2233,6 +2331,7 @@ bool TryHeuristicMatchPosition(long master_ticket, string symbol, int order_type
                // close rather than inferring one from a guess.
                g_mappings[size].master_lots   = 0.0;
                g_mappings[size].intended_lots = pos_volume;
+               g_mappings[size].missing_polls = 0;
                LinkPosition(master_ticket, pos_ticket);
                Print("[S] heuristic linked pos ", symbol);
                return true;

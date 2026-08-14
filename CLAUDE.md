@@ -361,6 +361,29 @@ the same reason: the distinction has to hold in both places or wiring the sweep 
 re-introduces it. `checks/controlcheck.py` asserts both halves — a delivered instruction
 survives expiry, an uncollected one still expires.
 
+**A CLOSE IS ABSENCE FROM BOTH LISTS, TWICE RUNNING — and this is the same mistake as the
+TTL one, found again.** `CheckForClosedTrades` read a master ticket's absence from
+`/trades/active` as "the master closed it", but a ticket is also absent for a reason that
+has nothing to do with closing: it is still a pending ORDER, sitting in `/orders/pending`.
+**The slave's entry price carries anti-detection jitter, so roughly half the fleet gets a
+limit price better than the master's and therefore fills BEFORE the master does** — and in
+that window the EA promoted its filled order into `g_mappings`, found the ticket missing
+from the active list, and killed a position the master was still waiting to enter. It then
+reopened, because the mapping was gone: **one signal, two entries, on the same account.**
+Measured on master `#57988693421` (XAUUSD buy limit, 2026-08-14): slave limit placed at
+4376.69 against the master's 4376.54, filled 13:04:15.626, promoted :16.060, closed :16.617
+for −$39.12, master's own trigger landed :17.335, reopened :22.730. Two of five slaves did
+it on one order; the two that escaped had jitter the other way and filled 0.4s before the
+trigger, i.e. inside one poll interval — luck, not design. The fix is three rules in the EA:
+the pending list is published as `g_api_pending_tickets` and a ticket in it is never closed;
+the check moved out of `PollActiveTrades` into `OnTimer` *after* both polls, because it
+needs both lists and used to run off one of them before the other had been fetched; and a
+close needs the ticket missing twice running (`CLOSE_CONFIRM_POLLS`), which covers the
+~130 ms in which a triggered order has left `/orders/pending` and not yet reached
+`/trades/active`. `g_active_answered` / `g_pending_answered` keep a *failed* poll from ever
+reading as an empty one — "no active trades" is the instruction to flatten the fleet, and
+inferring it from a timeout is the worst thing this function can do.
+
 **Risk is a property of the ACCOUNT — `prop_account.risk_pct`, defaulting to 1%, live schema
 v8.** It was read off `fleet_policy` by phase, so every account at a level risked the same
 and no single one could be turned down; worse, **the number was never sent anywhere**. The
