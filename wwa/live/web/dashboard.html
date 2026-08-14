@@ -525,6 +525,13 @@
         dialog.modal {
             border:none; padding:0; background:transparent; color:var(--text-main);
             width:min(880px, 94vw); max-height:90vh;
+            /* A MODAL <dialog> IS CENTRED BY `margin:auto` AGAINST THE UA'S
+               `inset:0`, and the `* { margin:0 }` reset at the top of this
+               sheet is an author rule, so it beats the UA one and every dialog
+               on this page opened pinned to the top-left corner. Restoring it
+               here rather than exempting dialogs from the reset keeps the fix
+               next to the thing it fixes. */
+            margin:auto;
         }
         dialog.modal::backdrop { background:rgba(4,6,12,.72); backdrop-filter:blur(3px); }
         dialog.modal.wide { width:min(1080px, 96vw); }
