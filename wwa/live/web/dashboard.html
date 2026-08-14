@@ -486,6 +486,19 @@
                                  font-size:.74rem; line-height:1.4; }
         dialog.modal.form-modal { width:min(700px, 94vw); }
 
+        /* An account's own state, which is not its terminal's. Two locks mean
+           opposite things and must not share a colour: `stop` is a corpse,
+           `pass` is a win being protected. */
+        .state {
+            display:inline-block; padding:.12rem .45rem; border-radius:6px;
+            font-size:.68rem; font-weight:600; letter-spacing:.4px;
+            white-space:nowrap;
+        }
+        .state.pass { color:#5fd6a4; background:rgba(95,214,164,.13);
+                      border:1px solid rgba(95,214,164,.35); }
+        .state.stop { color:#e08484; background:rgba(224,132,132,.13);
+                      border:1px solid rgba(224,132,132,.35); }
+
         .chart-wrap { padding:1rem; overflow-x:auto; }
         .alert-row {
             display:flex; gap:1rem; align-items:baseline; padding:.7rem 1rem;
@@ -2194,8 +2207,17 @@
                     ? '<span class="unset">unseated</span>' : seatName(a.seat);
                 const days = a.min_trading_days
                     ? ` <span class="hint">days ${a.trading_days}/${a.min_trading_days}</span>` : '';
-                const locked = a.routing_locked
-                    ? ` <span style="color:var(--accent-red)">LOCKED</span>` : '';
+                // TWO LOCKS THAT MEAN OPPOSITE THINGS, and one red "LOCKED"
+                // was drawing both. A fail-line breach is a corpse; a target
+                // lock is a WIN being protected -- routing stopped so the pass
+                // cannot be traded away. Rendering them alike is how you learn
+                // to ignore the badge that matters. `awaiting_pass` is derived
+                // server-side off `safety.TARGET_LOCK_REASON`, so the browser
+                // never matches on prose.
+                const state = !a.routing_locked ? ''
+                    : a.awaiting_pass
+                        ? `<span class="state pass" title="Target met. Not trading — ask the firm for the pass, then record it with the ⬆ button and the new login it issues.">✔ TARGET MET · not trading</span>`
+                        : `<span class="state stop" title="${a.routing_lock_reason || 'routing stopped'}">🔒 LOCKED</span>`;
                 // The login is the account. A pass issues a NEW one and only our
                 // `account_id` survives it, so this is the number that says which
                 // set of broker books row 1 is currently describing -- and the
@@ -2208,7 +2230,7 @@
                     : '<span class="unset">not recorded</span>';
                 return `<tr>
                     <td>${a.account_id}</td>
-                    <td>${a.label || a.broker_login}${locked}</td>
+                    <td>${a.label || a.broker_login}</td>
                     <td>${login}</td>
                     <td>${a.phase}</td>
                     <td>${seat}</td>
@@ -2228,7 +2250,10 @@
                         : `<button class="linkbtn unbound" data-act="bind" data-id="${a.account_id}"
                                    title="No terminal trades this account — click to bind one"
                                    >🔗 bind</button>`}</td>
-                    <td>${a.node_status}${days}</td>
+                    <!-- The ACCOUNT's state first, the terminal's under it. A
+                         terminal reading online while the account it trades is
+                         locked was the most misleading cell on this page. -->
+                    <td>${state}${state ? '<div class="hint">' : ''}${a.node_status}${days}${state ? '</div>' : ''}</td>
                     <!-- Icons, and every one carries a title attribute. Five
                          words at .75rem were the widest column on the page and
                          pushed the numbers off screen; a row action is recognised
@@ -2243,6 +2268,8 @@
                                 title="Record a pass — the firm moved it to the next level">⬆</button>
                         <button class="act" data-act="risk" data-id="${a.account_id}"
                                 title="Risk per trade — percent of balance one trade may lose. Takes effect on the next signal">◎</button>
+                        ${a.routing_locked ? `<button class="act" data-act="unlock" data-id="${a.account_id}"
+                                title="Resume routing. A pass records with ⬆ and unlocks by itself — this is for a lock the firm has since resolved another way">🔓</button>` : ''}
                         <button class="act" data-act="login" data-id="${a.account_id}"
                                 title="Broker credentials — a pass issues a NEW account; record its login here">🔑</button>
                         <span class="act-sep"></span>
@@ -2309,9 +2336,26 @@
                                           { to_phase: to, evidence, login });
                 if (result) toast(`account ${id}: ${result.from_phase} → ${to}, `
                                   + `seat ${seatName(result.seat_index)}`
+                                  + (result.unlocked ? ', trading resumed' : '')
                                   + (login ? `, login ${login}`
                                            : ' — set its new login with the “login” button'),
                                   'good');
+            } else if (button.dataset.act === 'unlock') {
+                const account = accountsCache.find(a => String(a.account_id) === String(id));
+                // Spelling out what the lock was FOR, because the two reasons
+                // want opposite answers: a target lock is normally lifted by
+                // recording the pass, not by resuming trading on books you are
+                // about to stop using.
+                const why = account && account.awaiting_pass
+                    ? 'This account is holding a PASS it already earned. Resuming '
+                      + 'trading risks it. If the firm has confirmed the pass, use '
+                      + '⬆ instead — that unlocks by itself.\n\nResume anyway?'
+                    : `Resume routing to account ${id}?\n\n`
+                      + (account && account.routing_lock_reason
+                         ? `It was locked: ${account.routing_lock_reason}` : '');
+                if (!confirm(why)) return;
+                const result = await post(`/control/accounts/${id}/unlock`, {});
+                if (result) toast(`account ${id} unlocked — it takes the next signal`, 'good');
             } else if (button.dataset.act === 'risk') {
                 const account = accountsCache.find(a => String(a.account_id) === String(id));
                 const current = account && account.risk_pct != null ? account.risk_pct : 1;

@@ -640,12 +640,31 @@ missing.
 that.** `check_limits` runs on every `/slaves/sync`; two of an account's three lines killed
 it and alerted, and the third one — the one that *pays* — said nothing, so an evaluation
 could clear its target and go on trading against a limit it had already beaten until someone
-happened to read a column. It is a `warn`, because the action is time-sensitive: ask for the
-pass, and stop trading it meanwhile. **It does not promote and it does not lock.** A pass is
-the firm's decision arriving by email, and `control.promote` is where you record that it
-arrived — this only stops you missing the moment. **Funded accounts are exempt**: their
-"target" is `funded_lock_pct`, a thing claimed repeatedly rather than a level cleared once,
-so alerting on it would fire on every profitable funded account forever.
+happened to read a column.
+
+**So it LOCKS.** Once the target is met every further trade on that account is pure downside:
+the firm pays on the line being crossed, not on how far past it you got. This is the one lock
+in `safety.py` that is not a fault — `FAIL_BREACH` locks a corpse, this one protects a win —
+but the mechanism suits both, since a lock stops routing while keeping the seat, the tenancy
+and the history. `TARGET_LOCK_REASON` is the exact string written to
+`prop_account.routing_lock_reason`, and it is **matched, not just displayed**:
+`fleet.fleet_view` derives `awaiting_pass` from it, the fleet table draws a green
+`✔ TARGET MET · not trading` badge off *that* rather than by substring-matching prose in the
+browser, and `control.promote` clears it. A red `🔒 LOCKED` and a green badge for the two
+opposite meanings, because one red word for both is how you learn to ignore the one that
+matters. **The alert is not cleared while the lock holds** — an open position can drag the
+balance back under the line after routing has stopped, and withdrawing the alert there leaves
+an account that is not trading with nothing on the page saying why.
+
+**It still does not promote**, and `promote` is what lifts the lock. A pass is the firm's
+decision arriving by email; recording it is exactly what the lock was waiting for, and what
+comes back is a new set of broker books at a new level. **Any other lock survives a
+promotion** — a fail-line breach is about something else entirely, and clearing it silently
+would be `promote` answering a question it was not asked. A 🔓 action appears on locked rows
+for the case where the firm resolved it some other way; on a target lock it warns first, since
+resuming trading there risks a pass already earned. **Funded accounts are exempt**: their
+"target" is `funded_lock_pct`, a thing claimed repeatedly rather than a level cleared once, so
+locking on it would stop every profitable funded account permanently.
 
 **A pass issues a NEW broker account; only `account_id` survives it.** That id is ours and
 is what carries a seat, a tenancy history and a balance curve across three sets of broker

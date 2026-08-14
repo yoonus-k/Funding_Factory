@@ -606,7 +606,8 @@ told to copy.
 | firm emails a fail | `fleetctl.py account close --account 2 --reason blown` | Same — and it frees the seat behind it |
 | a payout lands | `fleetctl.py payout receive --payout 4 --amount 3000 --reference "wire 8812"` | Bank movement; MT5 cannot see it |
 | you start with a new firm, or a different challenge | `fleetctl.py firm add --firm ftmo-100k …` | A target is the FIRM's rule. Different numbers = a different row, not an override |
-| an account hits its target | *nothing to run* — `target_reached` alerts | Ask the firm for the pass, then record it with `account promote` |
+| an account hits its target | *nothing to run* — it LOCKS itself and alerts | Routing stops so the pass cannot be traded away. Ask the firm, then `account promote` |
+| the firm sends the new login | `fleetctl.py account promote --account 3 --to eval2 --login 9900001` | Lifts the target lock, re-seats one level up, resets the balance curve |
 | you buy an evaluation | `fleetctl.py account add --firm wwa --login … --fee 89` | `--fee` is what you PAID. It is the ROI denominator and comes straight off your budget |
 | you fund the operation | `fleetctl.py cash add --kind deposit --amount 5000` | Your own capital. Without it `available` has nothing to spend from |
 | a row should never have existed | `fleetctl.py account delete --account 7` | Prints what it would destroy, then needs `--confirm 7`. Use `close` for one that really traded |

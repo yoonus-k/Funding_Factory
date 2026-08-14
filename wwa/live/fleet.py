@@ -23,6 +23,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from . import safety
 from .db import now
 
 # Shared with `wwa/config/firms/*.yaml` -- these are the columns `firm import`
@@ -372,6 +373,11 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
             # stops being offered trades. Not the same as closed.
             "routing_locked": bool(row["routing_locked"]),
             "routing_lock_reason": row["routing_lock_reason"],
+            # A lock that is GOOD NEWS, and the page must not draw it in the
+            # same red as a fail-line breach. Derived here rather than by
+            # matching the reason string in the browser, so the one place that
+            # knows what a target lock looks like is `safety`.
+            "awaiting_pass": row["routing_lock_reason"] == safety.TARGET_LOCK_REASON,
         })
 
     # A master is never bound, so it would sit in `unbound_nodes` forever

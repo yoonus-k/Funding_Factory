@@ -46,6 +46,13 @@ TARGET_REACHED = "target_reached"
 NODE_STALE = "node_stale"
 POSITION_MISMATCH = "position_mismatch"
 
+# The exact reason string written onto `prop_account.routing_lock_reason` when
+# an evaluation reaches its target. It is matched, not just displayed --
+# `fleet.fleet_view` turns it into `awaiting_pass`, which is what the page draws
+# a green badge from and what `control.promote` clears. Substring-matching prose
+# in three places would be three places to disagree, so it is one constant.
+TARGET_LOCK_REASON = "profit target reached -- waiting on the firm's pass"
+
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -369,27 +376,42 @@ def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
     # THE ONLY LINE THAT WAS WATCHED IN ONE DIRECTION. Two of this account's
     # three lines killed it and alerted; the third one PASSES it and said
     # nothing, so an evaluation could clear its target on a Friday and keep
-    # trading against a limit it no longer needed to respect -- risking a pass
-    # that was already earned -- until someone happened to read the "to target"
-    # column. It is a `warn` rather than an `info` because the action is
-    # time-sensitive: request the pass, and stop trading it meanwhile.
+    # trading against a limit it had already beaten -- risking a pass that was
+    # already earned -- until someone happened to read the "to target" column.
     #
-    # It does NOT promote and it does NOT lock. A pass is the firm's decision,
-    # arriving by email, and `control.promote` is where you record that it
-    # arrived. Funded accounts are exempt: their "target" is the payout lock,
-    # which is a thing you claim repeatedly and not a level you clear.
-    if account["phase"] != "funded" and headroom.get("target") is not None \
-            and headroom["target"] <= 0:
+    # SO IT LOCKS. A pass is worth more than the next trade: once the target is
+    # met, every further trade on this account is pure downside, because the
+    # firm pays on the target being reached and not on how far past it you got.
+    # This is the one lock in the file that is not a fault -- `FAIL_BREACH`
+    # locks a corpse, this one protects a win -- but the mechanism is right for
+    # both: routing stops, the seat and the history stay, and a human decides
+    # what happens next.
+    #
+    # It still does NOT promote. A pass is the firm's decision, arriving by
+    # email, and `control.promote` is where you record that it arrived -- which
+    # also unlocks, because what comes back is a new account at a new level.
+    # Funded accounts are exempt: their "target" is the payout lock, a thing you
+    # claim repeatedly rather than a level you clear, and locking on it would
+    # stop every profitable funded account permanently.
+    at_target = (account["phase"] != "funded"
+                 and headroom.get("target") is not None and headroom["target"] <= 0)
+    if at_target:
+        lock_account(conn, account_id, TARGET_LOCK_REASON)
         raise_alert(
             conn, TARGET_REACHED, "warn",
             f"balance {account['balance']:,.2f} has reached the {account['phase']} "
-            f"profit target. Ask the firm for the pass, then record it with "
-            f"`fleetctl.py account promote` (or the promote button in its row) "
-            f"-- including the NEW login, because the firm issues fresh books.",
+            f"profit target. ROUTING IS STOPPED so the pass cannot be traded away. "
+            f"Ask the firm for it, then record it with `fleetctl.py account promote` "
+            f"(or the promote button in its row) -- including the NEW login, because "
+            f"the firm issues fresh books.",
             dedupe_key=f"{TARGET_REACHED}:{account_id}", account_id=account_id,
             detail={"balance": account["balance"], "headroom": headroom,
                     "phase": account["phase"]})
-    else:
+    elif account["routing_lock_reason"] != TARGET_LOCK_REASON:
+        # Cleared only while the account is not *held* at target. An open
+        # position can still drag the balance back under the line after routing
+        # has stopped, and withdrawing the alert there would leave an account
+        # that is not trading with nothing on the page saying why.
         clear_alert(conn, f"{TARGET_REACHED}:{account_id}")
 
     return breached

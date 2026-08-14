@@ -574,14 +574,54 @@ try:
     room, live = limits_for(start * (1 + target_pct / 100.0) + 1)
     ok("reaching the profit target RAISES an alert", _safety.TARGET_REACHED in live,
        f"at +{target_pct}%, ${room['target']:,.0f} to go")
-    ok("and does not lock the account -- a pass is earned, not a breach",
+    # Every further trade past the target is pure downside -- the firm pays on
+    # the line being crossed, not on how far past it you got -- so routing stops.
+    ok("and LOCKS the account, so the pass cannot be traded away",
        read(f"SELECT routing_locked FROM prop_account "
-            f"WHERE account_id={account_ids[1]}")[0] in (0, None))
-    ok("nor does it promote it: the FIRM decides, and you record it",
+            f"WHERE account_id={account_ids[1]}")[0] == 1)
+    ok("with the reason the page draws its green badge from",
+       read(f"SELECT routing_lock_reason FROM prop_account "
+            f"WHERE account_id={account_ids[1]}")[0] == _safety.TARGET_LOCK_REASON)
+    status, listed = call("/control/accounts", DASH)
+    flagged = next(a for a in listed["accounts"] if a["account_id"] == account_ids[1])
+    ok("a target lock is told apart from a fail-line lock, server-side",
+       flagged["awaiting_pass"] is True and flagged["routing_locked"] is True)
+    ok("but it does NOT promote: the FIRM decides, and you record it",
        read(f"SELECT phase FROM prop_account WHERE account_id={account_ids[1]}")[0] == "eval1")
 
+    # A position still open can drag the balance back under the line after
+    # routing has stopped. Withdrawing the alert there would leave an account
+    # that is not trading with nothing on the page saying why.
     room, live = limits_for(start)
-    ok("falling back under the target clears it", _safety.TARGET_REACHED not in live)
+    ok("the alert survives the balance falling back while it is held at target",
+       _safety.TARGET_REACHED in live)
+
+    status, result = call(f"/control/accounts/{account_ids[1]}/promote", ADMIN,
+                          {"to_phase": "eval2", "evidence": "email", "login": "9911001"})
+    ok("recording the pass lifts the lock it was waiting for",
+       status == 200 and result.get("unlocked") is True)
+    ok("and the account trades again, at the new level",
+       read(f"SELECT routing_locked, phase FROM prop_account "
+            f"WHERE account_id={account_ids[1]}") == (0, "eval2"))
+    ok("with the alert taken down",
+       read(f"SELECT COUNT(*) FROM alert WHERE account_id={account_ids[1]} "
+            f"AND kind='{_safety.TARGET_REACHED}' AND cleared_at IS NULL")[0] == 0)
+
+    # A fail-line lock is about something else entirely, and promote must not
+    # clear it as a side effect of a question it was not asked.
+    poke(f"UPDATE prop_account SET routing_locked=1, "
+         f"routing_lock_reason='fail line breached' WHERE account_id={account_ids[1]}")
+    status, result = call(f"/control/accounts/{account_ids[1]}/promote", ADMIN,
+                          {"to_phase": "funded"})
+    ok("a lock that is NOT about the pass survives being promoted",
+       result.get("unlocked") is False
+       and read(f"SELECT routing_locked FROM prop_account "
+                f"WHERE account_id={account_ids[1]}")[0] == 1)
+    # Left where the promotions put it -- the rehearsal below resets the fleet.
+    # Only the lock is lifted, because a locked account takes no signals and the
+    # sections after this one count who copied.
+    poke(f"UPDATE prop_account SET routing_locked=0, routing_lock_reason=NULL "
+         f"WHERE account_id={account_ids[1]}")
 
     # Funded accounts are exempt: their "target" is the payout LOCK, a thing
     # claimed repeatedly rather than a level cleared once, and alerting on it
@@ -718,9 +758,17 @@ try:
     ok("every write is audited",
        {"account_add", "seat", "promote", "account_risk"} <= set(actions),
        f"{len(actions)} entries")
+    # `system` is allowed for exactly one thing: a lock the machine applied
+    # without being asked -- a fail-line breach, or a target reached. Nothing a
+    # CALLER did may wear it, because an audit log half of whose rows say
+    # 'operator' answers no question worth asking.
+    MACHINE = {"lock_account", "unlock_account"}
     ok("audited to the CALLER, not to a generic name",
-       all(row["actor"] == "ctl_admin" for row in audit["audit"]),
-       ", ".join(sorted({row["actor"] for row in audit["audit"]})))
+       all(row["actor"] == "ctl_admin" or
+           (row["actor"] == "system" and row["action"] in MACHINE)
+           for row in audit["audit"]),
+       ", ".join(sorted({f"{r['actor']}:{r['action']}" for r in audit["audit"]
+                         if r["actor"] != "ctl_admin"})) or "ctl_admin only")
 
     # -----------------------------------------------------------------------
     # The rehearsal CYCLE, not one rehearsal. Both bugs this section exists for
@@ -735,6 +783,8 @@ try:
     # hand-recorded promotion in this database, and rehearsing into a record
     # that holds real rows is exactly what the guard is there to refuse.
     print("\n== rehearse, reset, rehearse again ==")
+    hand_recorded_passes = read("SELECT COUNT(*) FROM phase_transition "
+                                "WHERE confirmed_by<>'rehearsal'")[0]
     # A rehearsal fires every trade with the same timestamp, so a fleet under a
     # `min_trading_days` gate can never clear one -- and this database was set
     # to 3 above. Lift it, or the promotions this section is here to inspect
@@ -750,6 +800,9 @@ try:
     # is a real firm decision about a real account.
     MADE_UP = "SELECT account_id, from_phase, to_phase, at_seq FROM phase_transition " \
               "WHERE confirmed_by='rehearsal'"
+    # Counted rather than hard-coded: every section above that records a pass by
+    # hand adds one, and a check that has to be re-numbered whenever an
+    # unrelated test is added is a check people learn to edit rather than read.
     with sqlite3.connect(DB) as probe:
         probe.row_factory = sqlite3.Row
         left = len(probe.execute(MADE_UP).fetchall())
@@ -757,7 +810,8 @@ try:
                              "WHERE confirmed_by<>'rehearsal'").fetchone()[0]
         ok("a reset takes the rehearsal's phase transitions with it", left == 0,
            f"{left} row(s) survived — they would re-draw on unrelated trades")
-        ok("and leaves the ones an operator recorded", real == 1, f"{real} kept")
+        ok("and leaves the ones an operator recorded", real == hand_recorded_passes,
+           f"{real} kept, {hand_recorded_passes} recorded by hand")
 
     status, second = call("/control/rehearse", ADMIN, {**RUN, "run": 25, "seed": 7})
     ok("the second rehearsal runs", status == 200 and second["ok"],

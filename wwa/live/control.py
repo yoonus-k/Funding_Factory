@@ -907,11 +907,25 @@ def promote(conn: sqlite3.Connection, account_id: int, to_phase: str,
           row["balance"], actor, evidence))
     if login or server:
         account_credentials(conn, account_id, login, server, actor)
+    # An account that reached its target was LOCKED so the pass could not be
+    # traded away (`safety.TARGET_LOCK_REASON`). Recording the pass is what that
+    # lock was waiting for, and what comes back is a new set of broker books at
+    # a new level -- so the lock is lifted here rather than left for the
+    # operator to notice after a day of the fleet quietly running one seat down.
+    # Any OTHER lock survives: a fail-line breach or a manual lock is about
+    # something else entirely, and clearing it silently would be this function
+    # deciding a question it was not asked.
+    unlocked = False
+    if conn.execute("SELECT routing_lock_reason FROM prop_account WHERE account_id=?",
+                    (account_id,)).fetchone()["routing_lock_reason"] \
+            == safety.TARGET_LOCK_REASON:
+        unlocked = safety.unlock_account(conn, account_id, actor)
+    safety.clear_alert(conn, f"{safety.TARGET_REACHED}:{account_id}")
     safety.audit(conn, actor, "promote", "account", str(account_id),
                  after={"from": row["phase"], "to": to_phase, "evidence": evidence,
-                        "login": login})
+                        "login": login, "unlocked": unlocked})
     return _ok(account_id=account_id, from_phase=row["phase"], to_phase=to_phase,
-               login=login, **result)
+               login=login, unlocked=unlocked, **result)
 
 
 def reset_fleet(conn: sqlite3.Connection) -> dict:
