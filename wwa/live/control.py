@@ -1359,12 +1359,25 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
         signal["events"] = []
         signal["totals"] = {"copied": 0, "skipped": 0, "executed": 0, "open": 0,
                             "closed": 0, "net_pnl": 0.0, "floating": 0.0,
-                            "delivered": 0}
+                            "delivered": 0, "pulled": 0}
         by_id[signal["signal_id"]] = signal
 
     if by_id:
         marks = ",".join("?" * len(by_id))
         ids = list(by_id)
+
+        # Orders placed for this signal and pulled before they ever filled.
+        # Excluded from the legs above -- they are not entries and must not be
+        # counted, drawn or measured as trades -- but counted HERE, because
+        # placing an order the market never came back to is a real thing that
+        # happened and the operator should not have to read a log to learn it.
+        for row in conn.execute(f"""
+            SELECT s.signal_id, COUNT(*) AS n
+              FROM signal s JOIN execution e ON e.master_ticket = s.master_ticket
+             WHERE s.signal_id IN ({marks}) AND e.status = 'cancelled'
+             GROUP BY s.signal_id
+        """, ids):
+            by_id[row["signal_id"]]["totals"]["pulled"] = int(row["n"])
         for leg in _rows(conn.execute(f"""
             SELECT d.decision_id, d.signal_id, d.account_id, d.node_id, d.decision,
                    d.reason, d.phase, d.seat_index, d.rotation_offset,
@@ -1383,6 +1396,10 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
               LEFT JOIN prop_account a ON a.account_id = d.account_id
               LEFT JOIN execution e ON e.account_id = d.account_id
                                    AND e.master_ticket = s.master_ticket
+                                   -- Not a trade: see the note on `cancelled`
+                                   -- in schema V14. It shares the master ticket
+                                   -- with the entry that really happened.
+                                   AND e.status <> 'cancelled'
               LEFT JOIN execution_close c USING (execution_id)
              WHERE d.signal_id IN ({marks})
              ORDER BY d.signal_id DESC, d.account_id
@@ -1444,6 +1461,7 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
           JOIN routing_decision d ON d.signal_id = s.signal_id
           LEFT JOIN execution e ON e.account_id = d.account_id
                                AND e.master_ticket = s.master_ticket
+                               AND e.status <> 'cancelled'
           LEFT JOIN execution_close c USING (execution_id)
         {clause}
     """, params).fetchone())
@@ -1457,7 +1475,8 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
                e.slave_ticket, e.symbol, e.order_type, e.volume, e.open_price,
                e.opened_at, e.status
           FROM execution e
-         WHERE NOT EXISTS (SELECT 1 FROM signal s
+         WHERE e.status <> 'cancelled'
+           AND NOT EXISTS (SELECT 1 FROM signal s
                             WHERE s.master_ticket = e.master_ticket
                               AND s.master_ticket IS NOT NULL)
          ORDER BY e.execution_id DESC LIMIT 25

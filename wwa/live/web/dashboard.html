@@ -3236,6 +3236,13 @@ reset ${reset.accounts} account(s) to eval1 and `
             // the position size and the R the account is measured on. It went
             // unnoticed once already because the only place it showed was the
             // `copied` count quietly exceeding the number of seated accounts.
+            //
+            // It then cried wolf, which is the worse failure of the two. A
+            // pending order pulled before it filled shares the master ticket
+            // with the entry that really happened, so the record carried two
+            // executions for one entry and this banner called it a duplicate.
+            // Cancelled executions no longer join as legs (schema V14), so the
+            // count below is fills again — and the banner means what it says.
             const fills = {};
             legs.forEach(l => {
                 if (l.execution_id) fills[l.account_id] = (fills[l.account_id] || 0) + 1;
@@ -3255,9 +3262,17 @@ reset ${reset.accounts} account(s) to eval1 and `
             const seated = new Set(legs.map(l => l.account_id)).size;
             const copied = legs.filter(l => l.decision === 'copy').length;
             const sat = legs.length - copied;
+            // An order placed for this signal and pulled before it ever filled.
+            // It is NOT a leg — it never entered the market, and counting it as
+            // one is what drew a duplicate entry out of the EA correctly
+            // chasing a limit the market walked away from. Said out loud all
+            // the same, because the alternative to a wrong number is not no
+            // number.
+            const pulled = (trade.totals && trade.totals.pulled) || 0;
             const note = legs.length
                 ? `${seated} account${seated === 1 ? '' : 's'} seated · ${copied} copied`
                   + `${sat ? ` · ${sat} sat out` : ''}`
+                  + `${pulled ? ` · ${pulled} order${pulled === 1 ? '' : 's'} pulled unfilled` : ''}`
                 : '';
 
             return `<div class="detail-wrap">

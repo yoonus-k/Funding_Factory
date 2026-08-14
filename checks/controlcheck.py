@@ -631,6 +631,63 @@ try:
        _safety.TARGET_REACHED not in live, f"phase funded, to lock ${room['target']:,.0f}")
     limits_for(start, phase="eval1")
 
+    print("\n== an order pulled before it filled is not a trade ==")
+    # THE EXACT SHAPE OF THE FALSE DUPLICATE, replayed. Master places a limit;
+    # the slave's own limit carries anti-detection jitter and sits two cents
+    # away, so when the master's order triggers ours has not filled. The EA
+    # pulls it and enters at market -- correct, and the only way to copy the
+    # trade at all. Two `execution` rows then share one (account, master_ticket),
+    # and before V14 the pulled order was swept up as a $0 inferred close, which
+    # the trade record drew as one account entering one signal TWICE.
+    #
+    # The false alarm is the damage: a real double entry had already happened on
+    # this fleet, and on the page the two were indistinguishable.
+    from wwa.live import executions as _executions
+
+    dupe_acct = account_ids[0]
+    pulled_ticket, filled_ticket, dupe_master = 77000001, 77000002, 152486532185
+    stamp_old = "2020-01-01T00:00:00"
+    for ticket, otype, price, status in ((pulled_ticket, 2, 4374.67, "open"),
+                                         (filled_ticket, 0, 4374.96, "open")):
+        poke("INSERT INTO execution (slave_id, account_id, master_ticket, slave_ticket,"
+             " symbol, order_type, volume, open_price, sl, tp, opened_at, last_seen_at,"
+             " last_profit, missing_since, status)"
+             f" VALUES ('Slave_03', {dupe_acct}, {dupe_master}, {ticket}, 'XAUUSD',"
+             f" {otype}, 9.7, {price}, 4373.7, 4376.3, '{stamp_old}', '{stamp_old}',"
+             f" 0, '{stamp_old}', '{status}')")
+
+    with sqlite3.connect(DB, timeout=10) as _c:
+        _c.row_factory = sqlite3.Row
+        swept = _executions.sweep_closes(_c, "Slave_03")
+        _c.commit()
+
+    ok("the position that vanished is closed", swept == 1, f"{swept} inferred close(s)")
+    ok("but the unfilled ORDER is cancelled, not closed",
+       read(f"SELECT status FROM execution WHERE slave_ticket={pulled_ticket}")[0]
+       == "cancelled")
+    # A $0 trade in the record is not a harmless one: it is a leg, a cell on the
+    # calendar, and a sample in the R statistics the trader profile is solved on.
+    ok("and it writes NO close, so it is in no P&L and no R",
+       read(f"SELECT COUNT(*) FROM execution_close WHERE execution_id IN "
+            f"(SELECT execution_id FROM execution WHERE slave_ticket={pulled_ticket})")[0]
+       == 0)
+    ok("the one that did fill keeps its close",
+       read(f"SELECT COUNT(*) FROM execution_close WHERE execution_id IN "
+            f"(SELECT execution_id FROM execution WHERE slave_ticket={filled_ticket})")[0]
+       == 1)
+
+    # The narrow case the sweep can get wrong: the order filled, but went quiet
+    # before any telemetry described it as a position. It must come back on its
+    # own, or a live position would sit outside the record entirely.
+    poke(f"UPDATE execution SET status='open', order_type=0, missing_since=NULL "
+         f"WHERE slave_ticket={pulled_ticket}")
+    ok("a cancelled order that reports again is live once more",
+       read(f"SELECT status FROM execution WHERE slave_ticket={pulled_ticket}")[0] == "open")
+
+    poke(f"DELETE FROM execution_close WHERE execution_id IN (SELECT execution_id "
+         f"FROM execution WHERE slave_ticket IN ({pulled_ticket},{filled_ticket}))",
+         f"DELETE FROM execution WHERE slave_ticket IN ({pulled_ticket},{filled_ticket})")
+
     print("\n== a drift the record can never explain ==")
     # `expected_balance` is built from the trade record, so emptying that record
     # leaves our number short by exactly the profit whose rows went with it --

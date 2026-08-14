@@ -109,6 +109,15 @@ def observe(conn: sqlite3.Connection, slave_id: str, trades, stamp: str,
             print(f"[exec] RESURRECTED {slave_id}#{slave_ticket}: reported open again "
                   f"after being closed. Check WWA_CLOSE_GRACE_SECONDS "
                   f"(currently {CLOSE_GRACE_SECONDS}s).", flush=True)
+        elif row["status"] == "cancelled":
+            # We called this order pulled and the terminal is still reporting it.
+            # The narrow case `sweep_closes` can get wrong: the order filled but
+            # went quiet before any telemetry described it as a position. The
+            # UPDATE below puts it back to 'open'; this says so, because an
+            # execution that silently changed its mind about existing is exactly
+            # what the record is meant to make impossible to miss.
+            print(f"[exec] UNCANCELLED {slave_id}#{slave_ticket}: reported again after "
+                  f"being recorded as a pulled order. It is live.", flush=True)
 
         # IDENTITY IS BACKFILLED, NEVER OVERWRITTEN. A row is created from the
         # first telemetry that mentions the ticket, and that report can predate
@@ -159,18 +168,46 @@ def observe(conn: sqlite3.Connection, slave_id: str, trades, stamp: str,
 
 
 def sweep_closes(conn: sqlite3.Connection, slave_id: str) -> int:
-    """Close anything absent for longer than the grace period. Returns the count."""
+    """Retire anything absent for longer than the grace period.
+
+    **Two different things vanish from telemetry, and calling them both a close
+    invented a duplicate entry out of correct behaviour.** A POSITION that goes
+    quiet has closed, and is recorded at its last floating profit. A PENDING
+    ORDER that goes quiet was *pulled* -- by the EA chasing a master fill its own
+    limit missed, by the master cancelling, or by expiry -- and never entered the
+    market at all. Writing it as a $0 close gave the account a second execution
+    against the same master ticket, and the trade record drew one account
+    entering one signal twice. Measured on master `#152486532185`: Slave_03's
+    limit at 4374.67 never filled, the EA correctly pulled it and entered at
+    market, and twenty seconds later the pulled order was booked as a trade.
+
+    `order_type` is the discriminator and it is reliable: `observe` rewrites it
+    to 0/1 the moment a position answers to the ticket, which can only happen on
+    a fill. Anything still carrying a pending type never filled.
+
+    Both directions self-heal if this is wrong: telemetry reporting the ticket
+    again resurrects it in `observe`, and an exact close from the terminal's deal
+    history supersedes it in `record_close`.
+    """
     cutoff = _utcnow() - timedelta(seconds=CLOSE_GRACE_SECONDS)
     rows = conn.execute(
-        "SELECT execution_id, slave_ticket, missing_since, last_profit, risk_amount "
-        "FROM execution WHERE slave_id=? AND status='open' AND missing_since IS NOT NULL",
+        "SELECT execution_id, slave_ticket, order_type, missing_since, last_profit, "
+        "risk_amount FROM execution "
+        "WHERE slave_id=? AND status='open' AND missing_since IS NOT NULL",
         (slave_id,)).fetchall()
 
-    closed = 0
+    closed = cancelled = 0
     for row in rows:
         missing_at = _parse(row["missing_since"])
         if missing_at is None or missing_at > cutoff:
             continue
+
+        if int(row["order_type"] or 0) > 1:
+            conn.execute("UPDATE execution SET status='cancelled', missing_since=NULL "
+                         "WHERE execution_id=?", (row["execution_id"],))
+            cancelled += 1
+            continue
+
         _write_close(
             conn, row["execution_id"],
             closed_at=now(), close_price=None,
@@ -184,6 +221,9 @@ def sweep_closes(conn: sqlite3.Connection, slave_id: str) -> int:
     if closed:
         print(f"[exec] {slave_id}: inferred {closed} close(s) after "
               f"{CLOSE_GRACE_SECONDS}s absent", flush=True)
+    if cancelled:
+        print(f"[exec] {slave_id}: {cancelled} pending order(s) pulled before filling "
+              f"-- recorded as cancelled, NOT as trades", flush=True)
     return closed
 
 

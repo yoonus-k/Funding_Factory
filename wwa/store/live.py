@@ -269,6 +269,11 @@ class LiveView(RunView):
               LEFT JOIN execution e
                      ON e.account_id = d.account_id
                     AND e.master_ticket = s.master_ticket
+                    -- An order pulled before it ever filled is not a trade. It
+                    -- shares the master ticket with the entry that DID happen,
+                    -- so joining it here gave one account two cells on one step
+                    -- and drew a duplicate entry that never occurred.
+                    AND e.status <> 'cancelled'
               LEFT JOIN execution_close c USING (execution_id)
              WHERE s.seq IS NOT NULL
              ORDER BY s.seq, d.account_id

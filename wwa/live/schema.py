@@ -55,7 +55,9 @@ import sqlite3
 # v12 `cash_flow` carries deposits and withdrawals; `refund` -- a kind that never
 #     existed -- is retired. The bankroll finally has money going in.
 # v13 `prop_account.recon_baseline` -- the drift alert can be told "known".
-SCHEMA_VERSION = 13
+# v14 `execution.status` gains 'cancelled'. An order that was pulled before it
+#     ever filled is not a trade, and recording it as one invented duplicates.
+SCHEMA_VERSION = 14
 
 
 class SchemaVersionError(RuntimeError):
@@ -752,6 +754,80 @@ V13 = [
     "ALTER TABLE prop_account ADD COLUMN recon_baseline REAL NOT NULL DEFAULT 0",
 ]
 
+# AN ORDER THAT NEVER FILLED IS NOT A TRADE, and calling it one manufactured a
+# duplicate entry out of correct behaviour. `execution` had two statuses, so a
+# pending order that vanished from telemetry could only be recorded as CLOSED --
+# a $0 trade, joined to the same (account, master_ticket) as the position that
+# actually opened, which the trade record then drew as one account entering one
+# signal twice.
+#
+# Measured: master `#152486532185`, XAUUSD BUY LIMIT @ 4374.69 on 2026-08-14.
+# Slave_03 placed its own limit at 4374.67 -- two cents lower, which is the
+# anti-detection jitter -- so when the master's order triggered, ours had not
+# filled. The EA did the right thing: pulled the unfilled limit and entered at
+# market (4374.96, ticket 57995247977). Twenty seconds later -- exactly
+# CLOSE_GRACE_SECONDS -- the pulled order was swept up as an inferred close at
+# $0, and a1 was flagged for entering twice. IT NEVER HELD TWO POSITIONS.
+#
+# The false alarm is the damage. A duplicate-entry banner that cries wolf is
+# worse than none, because a REAL double entry had already happened on this
+# fleet, and the two are indistinguishable on the page.
+#
+# Rebuilt rather than ALTERed: the status vocabulary is a CHECK constraint, and
+# SQLite cannot widen one in place.
+V14 = [
+    "PRAGMA foreign_keys=off",
+    """CREATE TABLE execution_v14 (
+        execution_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+        slave_id      TEXT    NOT NULL,
+        account_id    INTEGER REFERENCES prop_account(account_id),
+        master_ticket INTEGER NOT NULL,
+        slave_ticket  INTEGER NOT NULL,
+        symbol        TEXT    NOT NULL,
+        order_type    INTEGER NOT NULL,
+        volume        REAL    NOT NULL,
+        open_price    REAL    NOT NULL,
+        sl            REAL,
+        tp            REAL,
+        risk_amount   REAL,
+        opened_at     TEXT    NOT NULL,
+        last_seen_at  TEXT    NOT NULL,
+        last_profit   REAL    NOT NULL DEFAULT 0,
+        missing_since TEXT,
+        -- 'cancelled' is an order that was pulled or expired without ever
+        -- entering the market. It is kept, because placing it was a real act
+        -- the operator may need to account for, but it is not an entry: it has
+        -- no close row, no P&L, no R, and no leg in the trade record.
+        status        TEXT    NOT NULL CHECK (status IN ('open','closed','cancelled')),
+        UNIQUE (slave_id, slave_ticket)
+    )""",
+    """INSERT INTO execution_v14 (execution_id, slave_id, account_id, master_ticket,
+                                  slave_ticket, symbol, order_type, volume, open_price,
+                                  sl, tp, risk_amount, opened_at, last_seen_at,
+                                  last_profit, missing_since, status)
+       SELECT execution_id, slave_id, account_id, master_ticket, slave_ticket, symbol,
+              order_type, volume, open_price, sl, tp, risk_amount, opened_at,
+              last_seen_at, last_profit, missing_since, status FROM execution""",
+    # The rows this bug already wrote. An execution whose `order_type` is still a
+    # PENDING type never had `observe` correct it to 0/1, which is the one thing
+    # that only happens on a fill -- so it never entered the market. Scoped to
+    # inferred closes: a REPORTED close carries a real deal from the terminal's
+    # own history, so that one filled whatever its recorded type says.
+    """UPDATE execution_v14 SET status='cancelled'
+        WHERE order_type > 1 AND execution_id IN (
+            SELECT execution_id FROM execution_close
+             WHERE close_source='inferred' AND close_reason='vanished_from_telemetry')""",
+    """DELETE FROM execution_close WHERE execution_id IN (
+           SELECT execution_id FROM execution_v14 WHERE status='cancelled')""",
+    "DROP TABLE execution",
+    "ALTER TABLE execution_v14 RENAME TO execution",
+    "CREATE INDEX IF NOT EXISTS ix_execution_slave_status ON execution(slave_id, status)",
+    "CREATE INDEX IF NOT EXISTS ix_execution_master ON execution(master_ticket)",
+    "CREATE INDEX IF NOT EXISTS ix_execution_opened ON execution(opened_at)",
+    "CREATE INDEX IF NOT EXISTS ix_execution_account ON execution(account_id, status)",
+    "PRAGMA foreign_keys=on",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -765,6 +841,7 @@ MIGRATIONS: dict[int, list[str]] = {
     11: V11,
     12: V12,
     13: V13,
+    14: V14,
 }
 
 

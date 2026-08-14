@@ -384,6 +384,36 @@ close needs the ticket missing twice running (`CLOSE_CONFIRM_POLLS`), which cove
 reading as an empty one — "no active trades" is the instruction to flatten the fleet, and
 inferring it from a timeout is the worst thing this function can do.
 
+**AN ORDER PULLED BEFORE IT FILLED IS NOT A TRADE — live schema v14 adds
+`execution.status = 'cancelled'`, and the bug it fixes is a FALSE duplicate.** `execution` had
+two statuses, so `sweep_closes` could only record a vanished row as *closed*. A pending order
+that went quiet was therefore booked as a $0 inferred close — against the same
+`(account, master_ticket)` as the entry that actually happened, because both share the master's
+ticket — and `control.trade_record` joined both as legs. The page drew **⚠ Duplicate entry**.
+
+Measured: master `#152486532185`, XAUUSD BUY LIMIT @ 4374.69, 2026-08-14 18:53:06. Slave_03's
+own limit went in at **4374.67** — two cents lower, which is the anti-detection jitter — so when
+the master's order triggered, ours had not filled. The EA did exactly the right thing: pulled
+the unfilled limit and entered at market (4374.96, ticket `57995247977`), which is the only way
+to copy the trade at all. Twenty seconds later — *precisely* `CLOSE_GRACE_SECONDS` — the pulled
+order was swept up as a trade. **a1 never held two positions**, and the risk on the chased entry
+was re-sized for the wider stop: it closed at exactly **−1.00R**.
+
+**The false alarm is the damage, and it is worse than the silence it replaced.** A real double
+entry had happened on this fleet nine hours earlier (the pending-order/close race above), and on
+the page the two were indistinguishable — which is the whole value of the banner gone.
+
+`order_type` is the discriminator and it is reliable: `observe` rewrites it to 0/1 the instant a
+position answers to the ticket, which can only happen on a fill, so anything still carrying a
+pending type never entered the market. A cancelled row keeps its place in the record — placing
+the order was a real act — but writes **no `execution_close`**, so it is absent from P&L, from R,
+from the balance curve and from every `JOIN execution_close` in the repo for free. The two joins
+that pair a decision to a fill (`store/live.py::_trades`, `control.trade_record`) exclude it
+explicitly, and `totals.pulled` counts it so the page still says *"1 order pulled unfilled"* —
+the alternative to a wrong number is not no number. Both directions self-heal if the sweep
+guesses wrong: telemetry reporting the ticket again resurrects it in `observe` (loudly), and an
+exact close from the terminal's deal history supersedes it in `record_close`.
+
 **Risk is a property of the ACCOUNT — `prop_account.risk_pct`, defaulting to 1%, live schema
 v8.** It was read off `fleet_policy` by phase, so every account at a level risked the same
 and no single one could be turned down; worse, **the number was never sent anywhere**. The
