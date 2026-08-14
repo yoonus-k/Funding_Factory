@@ -212,9 +212,20 @@ def expected_balance(conn: sqlite3.Connection, account_id: int) -> float | None:
     the record rather than read from the cache, because comparing the cache to
     the broker would compare the broker to itself -- `touch_account` sets it
     from telemetry.
+
+    Plus `recon_baseline`, which is how a KNOWN gap is expressed. An emptied
+    record -- a reset, an import that only went back so far -- leaves our number
+    provably too low by the profit whose rows went with it, and no future sync
+    can ever close that. Without somewhere to put it the alert is unclearable,
+    and an alert that cannot be cleared is one you learn to scroll past,
+    including on the day it is the orphan one. It is NOT folded into
+    `starting_balance`: that number is what the profit target and the fail line
+    are measured from, and silencing an alert must not move the two lines the
+    firm judges the account on.
     """
-    row = conn.execute("SELECT starting_balance FROM prop_account WHERE account_id=?",
-                       (account_id,)).fetchone()
+    row = conn.execute(
+        "SELECT starting_balance, recon_baseline FROM prop_account WHERE account_id=?",
+        (account_id,)).fetchone()
     if row is None or row["starting_balance"] is None:
         return None
     realised = conn.execute("""
@@ -222,7 +233,8 @@ def expected_balance(conn: sqlite3.Connection, account_id: int) -> float | None:
           FROM execution e JOIN execution_close c USING (execution_id)
          WHERE e.account_id = ?
     """, (account_id,)).fetchone()[0]
-    return float(row["starting_balance"]) + float(realised or 0.0)
+    return (float(row["starting_balance"]) + float(realised or 0.0)
+            + float(row["recon_baseline"] or 0.0))
 
 
 def reconcile(conn: sqlite3.Connection, account_id: int, node_id: str,
@@ -256,6 +268,13 @@ def reconcile(conn: sqlite3.Connection, account_id: int, node_id: str,
              WHERE e.account_id=? AND c.close_source='inferred'
         """, (account_id,)).fetchone()[0]
         detail["inferred_closes"] = inferred
+        # Whatever gap has already been acknowledged, so the alert says what it
+        # is measured ON TOP OF rather than looking like the whole story.
+        baseline = conn.execute(
+            "SELECT recon_baseline FROM prop_account WHERE account_id=?",
+            (account_id,)).fetchone()["recon_baseline"]
+        if baseline:
+            detail["balance"]["baseline"] = round(float(baseline), 2)
         raise_alert(
             conn, RECON_DRIFT, "warn",
             f"balance differs from the record by {delta:+,.2f} "

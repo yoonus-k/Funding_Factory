@@ -430,6 +430,66 @@ def account_risk(conn: sqlite3.Connection, account_id: int, risk_pct: float,
                label=row["label"] or row["broker_login"])
 
 
+def account_rebaseline(conn: sqlite3.Connection, account_id: int,
+                       actor: str = "operator") -> dict:
+    """Accept the current gap between our record and the broker as known.
+
+    **This is the answer to an unclearable drift alert, and it is a confession
+    rather than a repair.** `safety.expected_balance` builds our number from the
+    trade record, so once that record has been emptied -- a reset, an import
+    that only went back so far -- our number is short by exactly the profit whose
+    rows went with it, and no future sync can ever close the gap. The alert
+    would stand forever, and a warning that cannot be acted on is one the
+    operator learns to scroll past, taking the orphan alerts next to it along.
+
+    So the gap is measured once, written to `recon_baseline`, and drift is
+    measured from there. What that buys is the ability to see the NEXT
+    divergence: a close that was never recorded, a hand-placed trade, an EA
+    sizing wrong. Those are the things this alert exists for, and they are
+    invisible underneath a permanent one.
+
+    Deliberately NOT folded into `starting_balance`. That number is what
+    `fleet.headroom` measures the profit target and the fail line from; moving
+    it to quiet an alert would move the two lines the firm judges the account
+    on, and an evaluation would be marked passed or dead at the wrong balance.
+
+    The broker's figure comes from the LAST RECONCILIATION rather than from
+    `prop_account.balance`, because the cache is written by telemetry and
+    baselining against it would be baselining the broker against itself. An
+    account that has never reconciled is refused: there is nothing to accept.
+    """
+    row = conn.execute("SELECT label, broker_login, recon_baseline "
+                       "FROM prop_account WHERE account_id=?", (account_id,)).fetchone()
+    if row is None:
+        return _fail(f"no account {account_id}")
+
+    latest = conn.execute(
+        "SELECT broker_balance, at_ts FROM reconciliation "
+        "WHERE account_id=? ORDER BY at_ts DESC LIMIT 1", (account_id,)).fetchone()
+    if latest is None or latest["broker_balance"] is None:
+        return _fail(f"account {account_id} has never reconciled -- there is no "
+                     "broker balance to accept. Wait for its terminal to sync.")
+
+    before = float(row["recon_baseline"] or 0.0)
+    # Recompute at the current baseline, then shift by whatever is left over, so
+    # this is idempotent: running it twice does not double the offset.
+    ours = safety.expected_balance(conn, account_id)
+    gap = round(float(latest["broker_balance"]) - float(ours), 2)
+    after = round(before + gap, 2)
+
+    conn.execute("UPDATE prop_account SET recon_baseline=?, updated_at=? "
+                 "WHERE account_id=?", (after, now(), account_id))
+    safety.clear_alert(conn, f"{safety.RECON_DRIFT}:{account_id}")
+    safety.audit(conn, actor, "account_rebaseline", "account", str(account_id),
+                 before={"recon_baseline": before},
+                 after={"recon_baseline": after, "accepted": gap,
+                        "broker_balance": float(latest["broker_balance"]),
+                        "as_of": latest["at_ts"]})
+    return _ok(account_id=account_id, recon_baseline=after, previous=before,
+               accepted=gap, broker_balance=float(latest["broker_balance"]),
+               as_of=latest["at_ts"], label=row["label"] or row["broker_login"])
+
+
 def account_close(conn: sqlite3.Connection, account_id: int, reason: str,
                   actor: str = "operator", at_seq: int | None = None) -> dict:
     """Close an account and free its seat.
@@ -1140,6 +1200,21 @@ def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
     before = system_reset_preview(conn, keep_cash=keep_cash, wipe_accounts=wipe_accounts)
     plan = _reset_disposition(keep_cash, wipe_accounts)
 
+    # THE BROKER IS NOT RESET BY THIS BUTTON, and pretending otherwise is what
+    # produced four permanent drift alerts on the live fleet. Emptying the trade
+    # record puts our expected balance back to the starting figure while the
+    # terminals go on holding the profit those trades actually made -- a gap no
+    # later sync can close, on an alert with no way to say "known". So the last
+    # thing the brokers told us is read HERE, before `reconciliation` is
+    # deleted, and becomes each account's baseline once the wipe is done.
+    last_seen = {}
+    if not wipe_accounts:
+        last_seen = {r["account_id"]: r["broker_balance"] for r in conn.execute("""
+            SELECT account_id, broker_balance FROM reconciliation
+             WHERE broker_balance IS NOT NULL
+             GROUP BY account_id HAVING at_ts = MAX(at_ts)
+        """)}
+
     emptied: dict[str, int] = {}
     for table, bucket, _ in RESET_TABLES:
         if plan[table] != "clear":
@@ -1157,6 +1232,19 @@ def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
         reset = {"accounts": 0, "reseated": []}
     else:
         reset = reset_fleet(conn)
+
+    # Now that `starting_balance` is back at the firm's figure, the gap to what
+    # the broker last reported IS the record we just destroyed. Recorded rather
+    # than left to alert forever. Zeroed where we have no broker figure at all,
+    # since a stale baseline against an empty record is worse than none.
+    rebaselined = {}
+    for row in conn.execute("SELECT account_id, starting_balance FROM prop_account"):
+        gap = round(float(last_seen.get(row["account_id"], row["starting_balance"]))
+                    - float(row["starting_balance"]), 2)
+        conn.execute("UPDATE prop_account SET recon_baseline=? WHERE account_id=?",
+                     (gap, row["account_id"]))
+        if gap:
+            rebaselined[row["account_id"]] = gap
 
     # The loss ladder counted trades that no longer exist. The halt does not.
     conn.execute("UPDATE risk_state SET consecutive_losses=0, updated_at=? WHERE id=1",
@@ -1177,10 +1265,12 @@ def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
                          "received": before["money"]["received"]},
                  after={"kept_cash": keep_cash, "wiped_accounts": wipe_accounts,
                         "accounts_reset": reset["accounts"],
-                        "reseated": len(reset["reseated"])})
+                        "reseated": len(reset["reseated"]),
+                        "rebaselined": rebaselined})
     return _ok(emptied={k: v for k, v in emptied.items() if v},
                rows_deleted=sum(emptied.values()),
                accounts_reset=reset["accounts"],
+               rebaselined=rebaselined,
                accounts_wiped=wipe_accounts,
                reseated=[{"account_id": a, "seat": s, "start_seq": q}
                          for a, s, q in reset["reseated"]],

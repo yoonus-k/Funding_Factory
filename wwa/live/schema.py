@@ -52,7 +52,10 @@ import sqlite3
 #     a member of the fleet -- no seat, no rung, no phase, no drawdown limit.
 # v11 `signal.seq` is nullable. A step is a TRADE, so a pending order takes its
 #     step when it fills; placing and cancelling one costs the fleet nothing.
-SCHEMA_VERSION = 12
+# v12 `cash_flow` carries deposits and withdrawals; `refund` -- a kind that never
+#     existed -- is retired. The bankroll finally has money going in.
+# v13 `prop_account.recon_baseline` -- the drift alert can be told "known".
+SCHEMA_VERSION = 13
 
 
 class SchemaVersionError(RuntimeError):
@@ -732,6 +735,23 @@ V12 = [
     "PRAGMA foreign_keys=on",
 ]
 
+# A KNOWN drift has to be expressible, or the alert is unclearable and therefore
+# ignored. `expected_balance` is `starting_balance + every close we recorded`, so
+# the moment the record is emptied -- a reset, a migration, an import that only
+# went back so far -- our number is provably too low by exactly the profit whose
+# rows went with it, and nothing in the system can ever bring the two back
+# together. Measured on the live fleet: four accounts drifting $1.5k-$3.4k, one
+# alert seen 2,033 times, all of it a reset from three hours earlier.
+#
+# So the offset is stored and named. It is deliberately NOT `starting_balance`:
+# that number is what `fleet.headroom` measures the profit target and the fail
+# line from, and moving it to silence an alert would move the two lines the firm
+# actually judges the account on. This one is read by `safety.expected_balance`
+# and by nothing else.
+V13 = [
+    "ALTER TABLE prop_account ADD COLUMN recon_baseline REAL NOT NULL DEFAULT 0",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -744,6 +764,7 @@ MIGRATIONS: dict[int, list[str]] = {
     10: V10,
     11: V11,
     12: V12,
+    13: V13,
 }
 
 

@@ -611,6 +611,7 @@ told to copy.
 | you buy an evaluation | `fleetctl.py account add --firm wwa --login … --fee 89` | `--fee` is what you PAID. It is the ROI denominator and comes straight off your budget |
 | you fund the operation | `fleetctl.py cash add --kind deposit --amount 5000` | Your own capital. Without it `available` has nothing to spend from |
 | a row should never have existed | `fleetctl.py account delete --account 7` | Prints what it would destroy, then needs `--confirm 7`. Use `close` for one that really traded |
+| `recon_drift` that will never clear | `fleetctl.py account rebaseline --account 3` | Only after a **reset or an import** — our record is short by trades that really happened. Measures drift from here so the NEXT divergence is visible. Does **not** move the target or the fail line |
 | one account must stop | `fleetctl.py lock --account 3 --reason "firm review"` | Routing skips it; the rest of the fleet is untouched |
 | everything must stop | `POST /admin/halt` | Persisted — survives a restart, and only you clear it |
 

@@ -666,6 +666,35 @@ resuming trading there risks a pass already earned. **Funded accounts are exempt
 "target" is `funded_lock_pct`, a thing claimed repeatedly rather than a level cleared once, so
 locking on it would stop every profitable funded account permanently.
 
+**AN ALERT THAT CANNOT BE CLEARED IS AN ALERT YOU LEARN TO SCROLL PAST — live schema v13
+adds `prop_account.recon_baseline`.** `safety.expected_balance` is built from the trade
+record (`starting_balance` + every close we logged) precisely so that comparing it to the
+broker is not comparing the broker to itself. The consequence nobody had answered: **empty
+the record and our number is short by exactly the profit whose rows went with it, forever.**
+Measured on the live fleet — a `system_reset` at 15:43 left four accounts drifting
+$1,574 / $1,705 / $2,438 / $3,418, one alert seen **2,033 times**, and no future sync could
+ever have closed it. The brokers keep their balances through our reset; we do not.
+
+So the gap is *expressible*. `control.account_rebaseline` measures it once, writes it to
+`recon_baseline`, clears the alert and audits what it accepted; `✔ known` on the alert row,
+`POST /control/accounts/{id}/rebaseline` and `fleetctl.py account rebaseline` are the three
+doors. It is **idempotent** — recomputed at the current baseline and shifted by the
+remainder, so running it twice does not double the offset. `system_reset` now does it
+automatically, reading each account's last `reconciliation` row **before** the table is
+deleted, so the condition cannot recur.
+
+**It is deliberately not folded into `starting_balance`, and that is the whole reason it is
+a separate column.** That number is what `fleet.headroom` measures the profit target and the
+fail line from, so quieting an alert through it would move the two lines the firm actually
+judges the account on — an evaluation marked passed or dead at a balance invented to stop a
+warning. `checks/controlcheck.py` asserts `starting_balance` is untouched, that the offset
+does not double, and that an account which has never reconciled is *refused*: there is no
+broker figure to accept, and inventing one is the failure this whole file exists to prevent.
+
+What it buys is the **next** divergence — a close never recorded, a hand-placed trade, an EA
+sizing wrong. Those are what `recon_drift` is for, and they are invisible underneath a
+permanent one.
+
 **A pass issues a NEW broker account; only `account_id` survives it.** That id is ours and
 is what carries a seat, a tenancy history and a balance curve across three sets of broker
 books — so the login has to move with the promotion or the terminal on that seat is

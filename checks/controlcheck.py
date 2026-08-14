@@ -631,6 +631,63 @@ try:
        _safety.TARGET_REACHED not in live, f"phase funded, to lock ${room['target']:,.0f}")
     limits_for(start, phase="eval1")
 
+    print("\n== a drift the record can never explain ==")
+    # `expected_balance` is built from the trade record, so emptying that record
+    # leaves our number short by exactly the profit whose rows went with it --
+    # and no later sync can close the gap. Without somewhere to put it the alert
+    # stands forever, and a warning that cannot be acted on is one the operator
+    # learns to scroll past, taking the orphan alerts beside it along. Measured
+    # on the live fleet before this existed: four accounts, one of them seen
+    # 2,033 times, all of it a reset from three hours earlier.
+    drift_id = account_ids[2]
+    status, refused = call(f"/control/accounts/{drift_id}/rebaseline", ADMIN, {})
+    ok("an account that has never reconciled has no gap to accept",
+       status == 400 and "never reconciled" in str(refused.get("error", "")),
+       f"{status} {str(refused)[:90]}")
+
+    base = read(f"SELECT starting_balance FROM prop_account "
+                f"WHERE account_id={drift_id}")[0]
+    gap = 3418.68
+    poke("INSERT INTO reconciliation (account_id, at_ts, our_balance, broker_balance,"
+         " balance_delta, our_open_count, broker_open_count, orphan_count, verdict)"
+         f" VALUES ({drift_id}, '2020-01-01T00:00:00', {base}, {base + gap},"
+         f" {gap}, 0, 0, 0, 'drift')",
+         "INSERT INTO alert (kind, severity, account_id, dedupe_key, raised_at,"
+         " last_seen, seen_count)"
+         f" VALUES ('{_safety.RECON_DRIFT}', 'warn', {drift_id},"
+         f" '{_safety.RECON_DRIFT}:{drift_id}', '2020-01-01T00:00:00',"
+         " '2020-01-01T00:00:00', 2033)")
+
+    status, accepted = call(f"/control/accounts/{drift_id}/rebaseline", ADMIN, {})
+    ok("the unexplainable gap is accepted, and named rather than swallowed",
+       status == 200 and round(accepted["accepted"], 2) == gap, str(accepted)[:120])
+    ok("which takes the alert down", read(
+        f"SELECT COUNT(*) FROM alert WHERE account_id={drift_id} "
+        f"AND kind='{_safety.RECON_DRIFT}' AND cleared_at IS NULL")[0] == 0)
+
+    # THE WHOLE POINT OF A SEPARATE COLUMN. Folding the gap into
+    # `starting_balance` would silence the same alert -- and move the profit
+    # target and the fail line with it, so the firm's two verdicts would be
+    # measured from a number invented to quiet a warning.
+    ok("and does NOT move the lines the firm judges the account on",
+       read(f"SELECT starting_balance FROM prop_account "
+            f"WHERE account_id={drift_id}")[0] == base,
+       f"starting_balance {base}")
+
+    status, again = call(f"/control/accounts/{drift_id}/rebaseline", ADMIN, {})
+    ok("accepting twice does not double the offset",
+       round(again["accepted"], 2) == 0.0
+       and round(again["recon_baseline"], 2) == round(gap, 2), str(again)[:120])
+
+    with sqlite3.connect(DB, timeout=10) as _c:
+        _c.row_factory = sqlite3.Row
+        expected = _safety.expected_balance(_c, drift_id)
+    ok("so our expected balance now agrees with the broker's",
+       round(expected, 2) == round(base + gap, 2), f"{expected} vs {base + gap}")
+
+    poke(f"UPDATE prop_account SET recon_baseline=0 WHERE account_id={drift_id}",
+         f"DELETE FROM reconciliation WHERE account_id={drift_id}")
+
     print("\n== promotion, payout, routing ==")
     # A pass issues a NEW broker account. Ours keeps its id -- that is what
     # carries the seat, the history and the balance curve across three sets of

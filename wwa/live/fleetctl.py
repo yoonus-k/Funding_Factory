@@ -480,6 +480,24 @@ def cmd_account_credentials(args) -> int:
     return 0
 
 
+def cmd_account_rebaseline(args) -> int:
+    """Say "yes, I know" to a drift the record can never explain."""
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.account_rebaseline(conn, args.account, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  account {args.account} ({result['label']}): accepted a gap of "
+          f"{result['accepted']:+,.2f}")
+    print(f"  baseline {result['previous']:+,.2f} -> {result['recon_baseline']:+,.2f}, "
+          f"against the broker's {result['broker_balance']:,.2f} at {result['as_of']}")
+    print("  The target and the fail line are UNCHANGED -- they are measured from "
+          "starting_balance, which this does not touch.")
+    return 0
+
+
 def cmd_account_risk(args) -> int:
     """The one number that turns the master's trade into money at stake."""
     with get_db() as conn:
@@ -872,6 +890,12 @@ def main() -> int:
     arisk.add_argument("--account", type=int, required=True)
     arisk.add_argument("--risk", type=float, required=True)
     arisk.set_defaults(func=cmd_account_risk)
+
+    abase = account.add_parser(
+        "rebaseline",
+        help="accept the current record-versus-broker gap as known, and clear the alert")
+    abase.add_argument("--account", type=int, required=True)
+    abase.set_defaults(func=cmd_account_rebaseline)
 
     acred = account.add_parser("credentials",
                                help="re-point an account at the broker account a pass issued")

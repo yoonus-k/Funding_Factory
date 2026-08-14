@@ -150,6 +150,14 @@ def account_risk(account_id: int, body: dict, actor: str = ACTOR):
                                            actor), conn)
 
 
+@router.post("/control/accounts/{account_id}/rebaseline")
+def account_rebaseline(account_id: int, actor: str = ACTOR):
+    """Accept the current record-versus-broker gap as known, and clear the alert."""
+    with get_db() as conn:
+        return _apply(control.account_rebaseline(conn, account_id, actor), conn,
+                      redraw=True)
+
+
 @router.post("/control/accounts/{account_id}/close")
 def account_close(account_id: int, body: dict, actor: str = ACTOR):
     with get_db() as conn:

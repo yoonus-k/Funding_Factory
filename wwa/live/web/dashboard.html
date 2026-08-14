@@ -1134,7 +1134,10 @@
         </div>
         <p class="hint">Drift is a quality metric before it is a fault: an inferred close
            carries no commission and no swap, so a small persistent delta measures how
-           much of the record is approximate.</p>
+           much of the record is approximate. A gap the record can never explain —
+           the brokers keep their balances through a reset, ours do not — is answered
+           with <strong>✔ known</strong> on the alert, which measures drift from here
+           on without touching the profit target or the fail line.</p>
     </section>
 
     <!-- ==================== MONEY ====================
@@ -3446,14 +3449,39 @@ reset ${reset.accounts} account(s) to eval1 and `
                 getJSON('/alerts'), getJSON('/reconciliation?limit=15')]);
 
             const rows = alerts.alerts || alerts || [];
+            // A drift alert is the one kind here with an operator answer that is
+            // not "go and look at the terminal". Once the trade record has been
+            // emptied our expected balance is short by exactly the profit whose
+            // rows went with it, and no later sync can close that -- so without
+            // a way to say KNOWN it stands forever and teaches you to scroll
+            // past the orphan alerts sitting next to it.
             document.getElementById('alerts-list').innerHTML = rows.length
                 ? rows.map(a => `<div class="alert-row ${a.severity}">
                         <span class="alert-kind">${a.kind}</span>
                         <span>account ${a.account_id ?? '—'}</span>
                         <span class="hint">since ${a.raised_at}${a.seen_count > 1 ? ` ×${a.seen_count}` : ''}</span>
                         <span class="hint">${(a.detail || '').slice(0, 160)}</span>
+                        ${a.kind === 'recon_drift' && a.account_id
+                            ? `<button class="act" data-act="rebaseline" data-id="${a.account_id}"
+                                       title="Accept this gap as known and measure drift from here. Does NOT move the profit target or the fail line">✔ known</button>`
+                            : ''}
                     </div>`).join('')
                 : '<p class="hint">No open alerts.</p>';
+
+            document.getElementById('alerts-list').onclick = async (event) => {
+                const button = event.target.closest('button[data-act="rebaseline"]');
+                if (!button) return;
+                const id = button.dataset.id;
+                if (!confirm(`Accept the current gap on account ${id} as known?\n\n`
+                    + 'Use this when the record was emptied — a reset, or an import '
+                    + 'that only went back so far — and our number is short by trades '
+                    + 'that really happened. Drift is then measured from here, so the '
+                    + 'NEXT divergence is visible instead of being buried under this one.'
+                    + '\n\nThe profit target and the fail line are NOT affected.')) return;
+                const result = await post(`/control/accounts/${id}/rebaseline`, {});
+                if (result) toast(`account ${id}: accepted ${signed(result.accepted)} — `
+                                  + 'drift is now measured from here', 'good');
+            };
 
             const list = recon.reconciliation || recon || [];
             document.getElementById('recon-tbody').innerHTML = list.map(r => `<tr>
