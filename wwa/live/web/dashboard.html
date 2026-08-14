@@ -635,13 +635,18 @@
         .events .k { color:var(--text-muted); margin-right:.6rem; }
 
         /* ===================================================================
-           THE EXPANDED TRADE: one CARD per seated account, not a 17-column
-           table. The table put the router's decision, the fill and the result
-           side by side in seventeen columns, so reading one account's story
-           meant tracking a single row across a horizontal scroll, and an
-           account that skipped still rendered eleven empty cells. A card is
-           one account's whole story in one visual unit, which is also what
-           makes a DUPLICATE obvious: the same account twice is two cards.
+           THE EXPANDED TRADE: the master's log collapses, the fleet is rows.
+
+           Rows beat cards here for the reason tables exist at all -- the seven
+           legs differ in a handful of numbers and are identical in shape, so
+           putting lots under lots and fill under fill lets the eye compare a
+           column instead of hopping between seven separate boxes. Cards spent
+           a label on every value on every leg; the header spends it once.
+
+           This is NOT the seventeen-column table that was here before. That
+           one carried three column groups and eleven empty cells for a leg
+           that skipped. This is twelve columns, the ticket has moved into a
+           tooltip, and a skip collapses to one spanning cell.
            =================================================================== */
         .detail-head .head-note {
             float:right; text-transform:none; letter-spacing:0;
@@ -666,66 +671,55 @@
                         font-size:.75rem; text-transform:uppercase; letter-spacing:.5px; }
         .master-tl .v { font-variant-numeric:tabular-nums; }
 
-        .leg-grid {
-            display:grid; gap:.75rem; margin-top:.1rem;
-            grid-template-columns:repeat(auto-fill, minmax(310px, 1fr));
-        }
-        .leg {
-            --leg-accent:rgba(255,255,255,.14);
-            border:1px solid var(--panel-border); border-left:3px solid var(--leg-accent);
-            border-radius:12px; background:rgba(255,255,255,.022);
-            padding:.65rem .8rem .7rem; display:flex; flex-direction:column; gap:.5rem;
-        }
-        .leg.is-open   { --leg-accent:#FFAB00; }
-        .leg.is-win    { --leg-accent:var(--accent-green); }
-        .leg.is-loss   { --leg-accent:var(--accent-red); }
-        .leg.is-skip   { --leg-accent:rgba(255,255,255,.10); opacity:.72; }
-        .leg.is-fault  { --leg-accent:var(--accent-red);
-                         background:rgba(255,23,68,.05); }
-        /* A duplicate is RED, not amber. Amber is already the open-position
-           accent on the card beside it, and a fault that shares a colour with
-           an ordinary state is a fault nobody sees. */
-        .leg.is-dupe   { box-shadow:0 0 0 1px rgba(255,23,68,.55); }
-
-        .leg-top { display:flex; align-items:baseline; gap:.5rem; }
-        .leg-acct { font-weight:600; }
-        .leg-label { color:var(--text-muted); font-size:.78rem; }
-        .leg-top .pill { margin-left:auto; flex:none; }
-        .leg-sub { font-size:.75rem; color:var(--text-muted); }
-        .leg-sub .sep { opacity:.45; margin:0 .35rem; }
-
-        /* The numbers. A 4-up grid keeps lots/fill/SL/TP in fixed places, so
-           two cards can be compared by eye without reading the labels. */
-        .leg-nums {
-            display:grid; grid-template-columns:repeat(4, 1fr); gap:.35rem .5rem;
-            padding:.45rem 0; border-top:1px solid rgba(255,255,255,.06);
-            border-bottom:1px solid rgba(255,255,255,.06);
-        }
-        .leg-nums div { display:flex; flex-direction:column; gap:.1rem; min-width:0; }
-        .leg-nums .k {
-            font-size:.63rem; text-transform:uppercase; letter-spacing:.8px;
+        /* The master's log folds away. It is the same five lines on almost
+           every trade and it sat above the thing you opened the row to read,
+           so it is a <details> -- native, keyboard-operable, no JS -- with a
+           digest on the summary so the collapsed state still answers "when did
+           this run, and did the master touch it". */
+        details.master-log { margin-bottom:1rem; }
+        details.master-log > summary {
+            cursor:pointer; list-style:none; display:flex; align-items:center;
+            gap:.5rem; padding:.4rem 0;
+            font-size:.75rem; text-transform:uppercase; letter-spacing:1px;
             color:var(--text-muted);
         }
-        .leg-nums .v { font-size:.86rem; font-variant-numeric:tabular-nums; }
-
-        .leg-meta { font-size:.73rem; color:var(--text-muted);
-                    font-variant-numeric:tabular-nums; }
-        .leg-meta .sep { opacity:.45; margin:0 .35rem; }
-
-        /* The result is the thing you opened the row to see, so it is the
-           biggest type on the card rather than two more cells in a row. */
-        .leg-out { display:flex; align-items:baseline; gap:.55rem; flex-wrap:wrap; }
-        .leg-out .amt { font-size:1.05rem; font-weight:600;
-                        font-variant-numeric:tabular-nums; }
-        .leg-out .r {
-            font-size:.72rem; padding:1px 7px; border-radius:999px;
-            border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.05);
+        details.master-log > summary::-webkit-details-marker { display:none; }
+        details.master-log > summary::before {
+            content:'›'; display:inline-block; transition:transform .15s ease;
+            font-size:1rem; line-height:1;
+        }
+        details.master-log[open] > summary::before { transform:rotate(90deg); }
+        details.master-log > summary:hover { color:var(--text-main); }
+        details.master-log .digest {
+            margin-left:auto; text-transform:none; letter-spacing:0;
             font-variant-numeric:tabular-nums;
         }
-        .leg-out .when { margin-left:auto; font-size:.73rem; color:var(--text-muted); }
+
+        /* One row per leg. The left edge carries the outcome, which is the one
+           thing worth seeing before you have read anything. */
+        .fleet-table td { border-bottom:1px solid rgba(255,255,255,.04); }
+        .fleet-table .lead { border-left:3px solid transparent; }
+        .fleet-table tr.is-win  .lead { border-left-color:var(--accent-green); }
+        .fleet-table tr.is-loss .lead { border-left-color:var(--accent-red); }
+        .fleet-table tr.is-open .lead { border-left-color:#FFAB00; }
+        .fleet-table tr.is-fault .lead { border-left-color:var(--accent-red); }
+        .fleet-table tr.is-fault td { background:rgba(255,23,68,.05); }
+        .fleet-table tr.is-skip td { color:var(--text-muted); }
+        /* A duplicate is RED, not amber: amber already means "open" two columns
+           away, and a fault that shares a colour with an ordinary state is a
+           fault nobody sees. */
+        .fleet-table tr.is-dupe td { background:rgba(255,23,68,.07); }
+        .fleet-table tr.is-dupe:hover td { background:rgba(255,23,68,.11); }
+        .fleet-table .acct { font-weight:600; }
+        .fleet-table .sub { color:var(--text-muted); font-size:.78rem; }
+        .fleet-table .amt { font-weight:600; }
+        .fleet-table .rmul {
+            font-size:.72rem; padding:1px 6px; border-radius:999px;
+            border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.05);
+        }
         .leg-note { font-size:.8rem; color:var(--text-muted); }
         .leg-flag {
-            font-size:.7rem; padding:1px 7px; border-radius:999px; color:#FF8A80;
+            font-size:.68rem; padding:0 6px; border-radius:999px; color:#FF8A80;
             border:1px solid rgba(255,23,68,.5); background:rgba(255,23,68,.12);
         }
         .dupe-banner {
@@ -2435,9 +2429,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                was the same five words on every row. */
             const LBL = { price: 'price', sl: 'SL', tp: 'TP', volume: 'lots' };
             const seen = {};
-            const events = (trade.events || []).length
-                ? `<div class="detail-head">the master's own actions</div>
-                   <ul class="master-tl">${trade.events.map(e => {
+            const evs = trade.events || [];
+            // The digest has to earn the fold: collapsed, it still says when
+            // the trade ran and whether the master moved anything after
+            // placing it, which is the question the log is usually opened for.
+            const mods = evs.filter(e => String(e.kind).startsWith('modify')).length;
+            const digest = evs.length
+                ? `${clock(evs[0].at_ts)} → ${clock(evs[evs.length - 1].at_ts)}`
+                  + `<span class="sep"> · </span>${evs.length} actions`
+                  + (mods ? `<span class="sep"> · </span>${mods} modification`
+                            + `${mods === 1 ? '' : 's'}` : '')
+                : '';
+            const events = evs.length
+                ? `<details class="master-log">
+                     <summary>the master's own actions
+                       <span class="digest">${digest}</span></summary>
+                   <ul class="master-tl">${evs.map(e => {
                         const moved = ['price', 'sl', 'tp', 'volume'].map(k => {
                             const v = e[k];
                             if (v === null || v === undefined || v === 0) return '';
@@ -2450,7 +2457,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                             ? `<span class="k">by</span>${e.issued_by}` : '';
                         return `<li><span class="t">${clock(e.at_ts)}</span>
                             <span class="act">${why(e.kind)}</span>${moved}${by}</li>`;
-                     }).join('')}</ul>`
+                     }).join('')}</ul></details>`
                 : '';
 
             const legs = trade.legs || [];
@@ -2491,16 +2498,27 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <span class="head-note">${note}</span></div>
                 ${banner}
                 ${legs.length
-                    ? `<div class="leg-grid">${legs.map(l =>
-                          legCard(l, fills[l.account_id] > 1)).join('')}</div>`
+                    ? `<div class="table-scroll"><table class="data-table fleet-table">
+                        <thead><tr>
+                          <th class="lead">account</th><th>terminal</th><th>seat</th>
+                          <th>verdict</th><th>why</th>
+                          <th class="num">lots</th><th class="num">fill</th>
+                          <th class="num">SL</th><th class="num">TP</th>
+                          <th>opened</th><th>closed</th>
+                          <th class="num">result</th><th class="num">R</th>
+                        </tr></thead>
+                        <tbody>${legs.map(l =>
+                          legRow(l, fills[l.account_id] > 1)).join('')}</tbody>
+                       </table></div>`
                     : `<div class="leg-note">No account was seated when this signal
                          arrived, so the router had nobody to route it to.</div>`}
             </div>`;
         }
 
-        // One account's whole story: what the router decided, what the terminal
-        // opened, and how it ended -- in that reading order, top to bottom.
-        function legCard(leg, isDupe) {
+        // One leg, one row. Thirteen columns, and a leg that never opened
+        // collapses to a single spanning cell rather than eight empty ones --
+        // which is what made the old seventeen-column version unreadable.
+        function legRow(leg, isDupe) {
             // A decision nobody collected did not happen, however confidently it
             // was recorded -- so `copy` says whether the terminal picked it up.
             // A fill proves collection on its own, which is why the warning is
@@ -2515,84 +2533,73 @@ reset ${reset.accounts} account(s) to eval1 and `
                    >copy${uncollected ? ' ⚠' : ''}</span>`
                 : '<span class="pill skip">skip</span>';
 
-            // The subline is identity, not measurement: terminal, seat, and why
-            // the router said what it said. `risk` moved out of it -- it is the
-            // same 1.00% on every card, so on a five-card grid it was five
-            // repetitions of a fleet-wide constant sitting where the
-            // account-specific facts are.
-            const seat = `${leg.phase || '—'}·${leg.seat_index === null
-                ? '—' : leg.seat_index}`;
-            const head = `<div class="leg-top">
-                    <span class="leg-acct">a${leg.account_id}</span>
-                    <span class="leg-label">${leg.label || leg.broker_login || ''}</span>
-                    ${isDupe ? '<span class="leg-flag" title="this account opened the same '
-                             + 'signal more than once">2× entry</span>' : ''}
-                    ${verdict}
-                </div>
-                <div class="leg-sub">${leg.node_id || 'no terminal'}<span class="sep">·</span>${
-                    seat}<span class="sep">·</span><span title="${leg.reason}">${
-                    why(leg.reason)}</span></div>`;
+            // The ticket and what 1R was worth live in the title. They are
+            // reference numbers you look up once, not values you scan a column
+            // of, and two more columns is what turns a table into a wall.
+            const ticket = leg.slave_ticket
+                ? `slave ticket #${leg.slave_ticket}` : 'not opened';
+            const worth = leg.risk_amount
+                ? ` — 1R was ${String(money(leg.risk_amount, 0)).replace(/<[^>]*>/g, '')}` : '';
+
+            const head = `<td class="lead" title="${ticket}${worth}">
+                    <span class="acct">a${leg.account_id}</span>
+                    <span class="sub">${leg.label || leg.broker_login || ''}</span>
+                    ${isDupe ? ' <span class="leg-flag" title="this account opened the same '
+                             + 'signal more than once">2×</span>' : ''}</td>
+                <td class="sub">${leg.node_id || '<span class="unset">—</span>'}</td>
+                <td class="sub">${leg.phase || '—'}·${
+                    leg.seat_index === null ? '—' : leg.seat_index}</td>
+                <td>${verdict}</td>
+                <td class="sub" title="${leg.reason}">${why(leg.reason)}</td>`;
 
             if (!leg.execution_id) {
                 // Copied but never opened is a FAULT -- a terminal that was down,
                 // or an order the broker refused -- and it must not read like a
                 // resting account.
                 const fault = leg.decision === 'copy';
-                return `<div class="leg ${fault ? 'is-fault' : 'is-skip'}">${head}
-                    <div class="leg-note">${fault
-                        ? '<span class="neg">Routed, but nothing opened.</span> The terminal '
+                return `<tr class="${fault ? 'is-fault' : 'is-skip'}">${head}
+                    <td colspan="8" class="sub">${fault
+                        ? '<span class="neg">Routed, but nothing opened</span> — the terminal '
                           + 'was down, or the broker refused the order.'
-                        : 'Did not copy this trade.'}</div>
-                </div>`;
+                        : 'Did not copy this trade.'}</td></tr>`;
             }
 
             const fees = (leg.commission || 0) + (leg.swap || 0);
-            let cls, out;
+            let cls, closed, result, rmul;
             if (leg.closed_at) {
                 cls = (leg.net_pnl || 0) >= 0 ? 'is-win' : 'is-loss';
-                out = `<div class="leg-out">
-                        <span class="amt">${pnl(leg.net_pnl)}</span>
-                        ${leg.r_multiple === null ? ''
-                            : `<span class="r">${num(leg.r_multiple, 2)}R</span>`}
-                        <span class="when">closed ${clock(leg.closed_at)}</span>
-                    </div>
-                    <div class="leg-meta">${why(leg.close_reason)}${
-                        // GROSS ONLY WHEN IT IS NOT THE NET. With no commission
-                        // and no swap the two are the same number, so printing
-                        // both put "+$2,175.73 · gross +$2,175.73" on the card
-                        // and invited the reader to look for a difference that
-                        // does not exist. Fees are what make them diverge, so
-                        // the pair appears exactly when there are fees.
-                        fees ? `<span class="sep">·</span>gross ${pnl(leg.gross_pnl)}`
-                             + `<span class="sep">·</span>fees ${pnl(fees)}` : ''}${
-                        leg.close_source === 'inferred'
-                            ? '<span class="sep">·</span><span class="neg" title="the position '
-                              + 'stopped appearing in telemetry; commission and swap are unknown"'
-                              + '>inferred</span>' : ''}</div>`;
+                // GROSS AND FEES GO IN THE TITLE, and only when there are fees.
+                // With no commission and no swap gross IS net, so a column for
+                // it would repeat the number beside it on every row of every
+                // trade shipped so far.
+                const detail = why(leg.close_reason)
+                    + (fees ? ` — gross ${String(pnl(leg.gross_pnl)).replace(/<[^>]*>/g, '')}`
+                              + `, fees ${String(pnl(fees)).replace(/<[^>]*>/g, '')}` : '')
+                    + (leg.close_source === 'inferred'
+                        ? ' — inferred from telemetry; commission and swap unknown' : '');
+                closed = `<td class="sub" title="${detail}">${clock(leg.closed_at)}${
+                    leg.close_source === 'inferred' ? ' <span class="neg">~</span>' : ''}</td>`;
+                result = `<td class="num amt">${pnl(leg.net_pnl)}</td>`;
+                rmul = `<td class="num">${leg.r_multiple === null
+                    ? '<span class="unset">—</span>'
+                    : `<span class="rmul">${num(leg.r_multiple, 2)}</span>`}</td>`;
             } else {
                 cls = 'is-open';
-                out = `<div class="leg-out">
-                        <span class="amt">${pnl(leg.last_profit)}</span>
-                        <span class="r">floating</span>
-                        <span class="when">seen ${clock(leg.last_seen_at)}</span>
-                    </div>${leg.missing_since
-                        ? `<div class="leg-meta"><span class="neg">missing since ${
-                            clock(leg.missing_since)}</span></div>` : ''}`;
+                closed = `<td class="sub">${leg.missing_since
+                    ? `<span class="neg" title="last seen ${when(leg.last_seen_at)}">missing</span>`
+                    : `<span class="pill open">open</span>`}</td>`;
+                result = `<td class="num amt" title="floating, last seen ${
+                    when(leg.last_seen_at)}">${pnl(leg.last_profit)}</td>`;
+                rmul = '<td class="num"><span class="unset">—</span></td>';
             }
 
-            return `<div class="leg ${cls}${isDupe ? ' is-dupe' : ''}">${head}
-                <div class="leg-nums">
-                    <div><span class="k">lots</span><span class="v">${num(leg.exec_volume, 2)}</span></div>
-                    <div><span class="k">fill</span><span class="v">${px(leg.exec_price)}</span></div>
-                    <div><span class="k">SL</span><span class="v">${px(leg.exec_sl)}</span></div>
-                    <div><span class="k">TP</span><span class="v">${px(leg.exec_tp)}</span></div>
-                </div>
-                <div class="leg-meta">opened ${clock(leg.opened_at)}<span class="sep">·</span>#${
-                    leg.slave_ticket}${leg.risk_amount
-                    ? `<span class="sep">·</span><span title="what 1R was worth on this account"
-                        >1R ${money(leg.risk_amount, 0)}</span>` : ''}</div>
-                ${out}
-            </div>`;
+            return `<tr class="${cls}${isDupe ? ' is-dupe' : ''}">${head}
+                <td class="num">${num(leg.exec_volume, 2)}</td>
+                <td class="num">${px(leg.exec_price)}</td>
+                <td class="num">${px(leg.exec_sl)}</td>
+                <td class="num">${px(leg.exec_tp)}</td>
+                <td class="sub">${clock(leg.opened_at)}</td>
+                ${closed}${result}${rmul}</tr>`;
         }
 
         // Title and subtitle carry the identity of the trade, so the body below
