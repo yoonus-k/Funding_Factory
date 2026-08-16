@@ -166,6 +166,23 @@ def account_close(account_id: int, body: dict, actor: str = ACTOR):
                                             actor), conn, redraw=True)
 
 
+@router.post("/control/accounts/renumber")
+def accounts_renumber(body: dict, actor: str = ACTOR):
+    """Compact the ids to 1..N. Refuses once the fleet has a trade record."""
+    with get_db() as conn:
+        return _apply(control.accounts_renumber(conn, body.get("order"),
+                                                bool(body.get("force")), actor),
+                      conn, redraw=True)
+
+
+@router.post("/control/accounts/{account_id}")
+def account_set(account_id: int, body: dict, actor: str = ACTOR):
+    """Correct an account's details. The id never changes; everything else can."""
+    with get_db() as conn:
+        return _apply(control.account_set(conn, account_id, body, actor),
+                      conn, redraw=True)
+
+
 @router.post("/control/accounts/{account_id}/credentials")
 def account_credentials(account_id: int, body: dict,
                         actor: str = ACTOR):

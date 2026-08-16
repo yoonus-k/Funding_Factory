@@ -32,6 +32,7 @@ This is the operator's surface, not the machine's.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -399,6 +400,91 @@ def account_credentials(conn: sqlite3.Connection, account_id: int,
     return _ok(account_id=account_id, **after)
 
 
+# What `account_set` will change, and how to read each one on the way in. Named
+# explicitly rather than "every column of prop_account": `balance`, `peak_balance`
+# and the reconciliation baseline are things the fleet MEASURES, and a form that
+# can type over a measurement is a form that can make the page agree with itself
+# and disagree with the broker.
+EDITABLE_ACCOUNT_FIELDS: dict[str, type] = {
+    "firm_id": str, "label": str, "broker_login": str, "broker_server": str,
+    "currency": str, "external_ref": str, "note": str,
+    "phase": str, "starting_balance": float,
+}
+
+
+def account_set(conn: sqlite3.Connection, account_id: int, changes: dict,
+                actor: str = "operator") -> dict:
+    """Correct an account's details -- the edit that was missing.
+
+    Everything typed at purchase can be typed wrong at purchase, and until this
+    existed the only remedy for the wrong firm was to delete the account and add
+    it again, which throws away its seat, its fee and its history to fix a
+    spelling. The `account_id` never changes: it is what carries all of that.
+
+    Two of these fields are not cosmetic and the caller should know it:
+
+    - **`firm_id` moves the lines the account is judged on.** Target, fail,
+      daily limit and list fee all come from the firm, so `to target` and
+      `to fail` in the fleet table are recomputed the moment this changes. That
+      is the point -- an account filed under the wrong firm is being measured
+      against rules it is not held to -- but it is not a label edit.
+    - **`phase` is a correction, not a promotion.** It moves the account without
+      writing a `phase_transition`, so nothing appears on the calendar and no
+      seat changes hands. Use `promote` for a pass the firm actually granted;
+      use this for the level typed wrong on the way in.
+
+    `risk_pct` and the broker credentials are deliberately NOT here. They have
+    their own operations -- `account_risk` clips against the policy ceiling,
+    `account_credentials` records the old login -- and a second path that skipped
+    either would be the one people used.
+    """
+    row = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (account_id,)).fetchone()
+    if row is None:
+        return _fail(f"no account {account_id}")
+
+    updates: dict = {}
+    for name, cast in EDITABLE_ACCOUNT_FIELDS.items():
+        if name not in changes or changes[name] is None:
+            continue
+        value = changes[name]
+        if cast is str:
+            value = str(value).strip()
+            # An empty string clears the optional fields and is refused on the
+            # ones an account cannot be without.
+            if not value:
+                if name in ("firm_id", "broker_login", "broker_server", "phase"):
+                    return _fail(f"{name} cannot be blank")
+                value = None
+        else:
+            try:
+                value = cast(value)
+            except (TypeError, ValueError):
+                return _fail(f"{name} must be a number")
+        if value != row[name]:
+            updates[name] = value
+
+    if not updates:
+        return _ok(account_id=account_id, changed={}, unchanged=True)
+
+    if "firm_id" in updates:
+        if conn.execute("SELECT 1 FROM firm WHERE firm_id=?",
+                        (updates["firm_id"],)).fetchone() is None:
+            return _fail(f"no firm '{updates['firm_id']}' — add it first")
+    if "phase" in updates and updates["phase"] not in ("eval1", "eval2", "funded"):
+        return _fail("phase must be eval1, eval2 or funded")
+    if "starting_balance" in updates and updates["starting_balance"] <= 0:
+        return _fail("starting balance must be above zero")
+
+    sets = ", ".join(f"{name}=?" for name in updates)
+    conn.execute(f"UPDATE prop_account SET {sets}, updated_at=? WHERE account_id=?",
+                 (*updates.values(), now(), account_id))
+    before = {name: row[name] for name in updates}
+    safety.audit(conn, actor, "account_set", "account", str(account_id),
+                 before=before, after=updates)
+    return _ok(account_id=account_id, changed=updates, previous=before)
+
+
 def account_risk(conn: sqlite3.Connection, account_id: int, risk_pct: float,
                  actor: str = "operator") -> dict:
     """Set what one trade on this account may lose, in percent of its balance.
@@ -626,6 +712,118 @@ def account_delete(conn: sqlite3.Connection, account_id: int,
                label=row["label"] or row["broker_login"],
                deleted=deleted, rows_deleted=sum(deleted.values()),
                node_unbound=node["node_id"] if node else None)
+
+
+def _natural_key(text: str | None) -> tuple:
+    """Sort `#2` before `#10`. Plain string order puts it after."""
+    parts = re.split(r"(\d+)", (text or "").lower())
+    return tuple((1, int(p)) if p.isdigit() else (0, p) for p in parts)
+
+
+def accounts_renumber(conn: sqlite3.Connection, order: list[int] | None = None,
+                      force: bool = False, actor: str = "operator") -> dict:
+    """Compact the account ids to 1..N, in label order.
+
+    **This is the one operation that changes an `account_id`, and everywhere else
+    in this system that id is treated as permanent** -- it is what carries a
+    seat, a tenancy history and a balance curve across the three sets of broker
+    books a passing account is issued. So this exists for exactly one situation:
+    a fleet whose numbering has gaps because rows were added and deleted while it
+    was being set up, and which has not traded yet.
+
+    **It refuses once there is a trade record**, and `force` is the only way
+    past. The id is not just a key by then -- it is in the audit log, in every
+    screenshot taken of the calendar, and in whatever the operator wrote down.
+    Renumbering there does not lose data, it silently changes what the existing
+    record MEANS, which is worse.
+
+    Everything that points at an account moves with it, in one transaction:
+    every table in `ACCOUNT_TABLES`, the seat it occupies, its terminal binding,
+    and `audit_log.target_id` -- that last one so the account's own history keeps
+    naming it. The mapping is written to the audit log as one entry.
+    """
+    accounts = conn.execute(
+        "SELECT account_id, label, broker_login FROM prop_account").fetchall()
+    if not accounts:
+        return _fail("no accounts to renumber")
+
+    if not force:
+        # A TRADE record, specifically. `cash_flow` is deliberately not in this
+        # list: every account bought has a fee against it, so blocking on one
+        # would refuse the exact situation this exists for -- a fleet still
+        # being set up. Its rows move with the renumber like everything else.
+        blockers = {}
+        for table in ("execution", "routing_decision", "phase_transition",
+                      "payout_request"):
+            try:
+                count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            except sqlite3.OperationalError:
+                continue
+            if count:
+                blockers[table] = count
+        if blockers:
+            detail = ", ".join(f"{n} {t} row(s)" for t, n in blockers.items())
+            return _fail(
+                f"this fleet has a record already ({detail}). Renumbering would "
+                "change what every existing reference to an account means — "
+                "including the audit log. Pass force to do it anyway.")
+
+    if order:
+        wanted = [int(a) for a in order]
+        known = {int(r["account_id"]) for r in accounts}
+        if set(wanted) != known:
+            return _fail("the order must list every account exactly once")
+        sequence = wanted
+    else:
+        sequence = [int(r["account_id"]) for r in sorted(
+            accounts, key=lambda r: (_natural_key(r["label"] or r["broker_login"]),
+                                     int(r["account_id"])))]
+
+    mapping = {old: new for new, old in enumerate(sequence, start=1)}
+    if all(old == new for old, new in mapping.items()):
+        return _ok(renumbered=0, mapping={}, unchanged=True)
+
+    # Two passes through a scratch range, because a direct 8->6 collides with the
+    # 6 that is still there. Offsetting past the highest id in play makes every
+    # intermediate value free.
+    #
+    # And the passes are only legal with the foreign keys DEFERRED: the parent
+    # row moves before its children do, so between the two statements every
+    # `occupancy`, `execution` and `routing_decision` row points at an id that
+    # does not exist yet. `defer_foreign_keys` holds the check to COMMIT, which
+    # is the only moment the fleet is required to be consistent. It resets by
+    # itself at the end of the transaction -- including on the rollback that
+    # `_apply` does when a refusal comes back.
+    conn.execute("PRAGMA defer_foreign_keys=ON")
+    offset = max(max(mapping), max(mapping.values())) + 1000
+    targets = [("prop_account", "account_id"), ("node", "account_id"),
+               ("seat", "occupant_id"), ("audit_log", "target_id")]
+    targets += [(table, "account_id") for table, where, _ in ACCOUNT_TABLES
+                if where.startswith("account_id")]
+
+    def shift(pairs: list[tuple[int, int]]) -> None:
+        for table, column in targets:
+            for old, new in pairs:
+                where = (f"{column}=? AND target_type='account'"
+                         if table == "audit_log" else f"{column}=?")
+                params = (str(new), str(old)) if table == "audit_log" else (new, old)
+                try:
+                    conn.execute(f"UPDATE {table} SET {column}=? WHERE {where}", params)
+                except sqlite3.OperationalError:
+                    continue
+
+    # `execution_close` reaches its account through `execution`, so it carries no
+    # account column and needs no pass -- the same reason it is spelled out in
+    # `ACCOUNT_TABLES` rather than discovered from the foreign keys.
+    shift([(old, old + offset) for old in mapping])
+    shift([(old + offset, new) for old, new in mapping.items()])
+
+    safety.audit(conn, actor, "accounts_renumber", "fleet", None,
+                 before={"ids": sorted(mapping)},
+                 after={"mapping": {str(k): v for k, v in mapping.items()}})
+    moved = {old: new for old, new in mapping.items() if old != new}
+    return _ok(renumbered=len(moved), mapping=mapping, moved=moved,
+               order=[mapping[a] for a in sequence])
 
 
 # ---------------------------------------------------------------------------

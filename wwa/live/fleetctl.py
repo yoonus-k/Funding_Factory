@@ -465,6 +465,45 @@ def cmd_promote(args) -> int:
     return 0
 
 
+def cmd_account_set(args) -> int:
+    """Correct anything typed wrong at purchase. The account id never changes."""
+    changes = {name: getattr(args, name) for name in
+               ("firm_id", "label", "broker_login", "broker_server",
+                "currency", "external_ref", "note", "phase", "starting_balance")
+               if getattr(args, name, None) is not None}
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.account_set(conn, args.account, changes, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    if result.get("unchanged"):
+        print(f"  account {args.account}: nothing to change")
+        return 0
+    for name, value in result["changed"].items():
+        print(f"  account {args.account}  {name}: {result['previous'][name]} -> {value}")
+    return 0
+
+
+def cmd_accounts_renumber(args) -> int:
+    """Compact the ids to 1..N in label order, for a fleet that has not traded."""
+    with get_db() as conn:
+        _ensure(conn)
+        result = control.accounts_renumber(conn, args.order, args.force, ACTOR)
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+    if result.get("unchanged"):
+        print("  already 1..N in order")
+        return 0
+    for old, new in sorted(result["moved"].items()):
+        print(f"  account {old} -> {new}")
+    print(f"  {result['renumbered']} renumbered")
+    return 0
+
+
 def cmd_account_credentials(args) -> int:
     """A pass issues a new broker account. The id stays ours; the login moves."""
     with get_db() as conn:
@@ -896,6 +935,28 @@ def main() -> int:
         help="accept the current record-versus-broker gap as known, and clear the alert")
     abase.add_argument("--account", type=int, required=True)
     abase.set_defaults(func=cmd_account_rebaseline)
+
+    aset = account.add_parser("set", help="correct anything typed wrong at purchase")
+    aset.add_argument("--account", type=int, required=True)
+    aset.add_argument("--firm", dest="firm_id", help="move it to a different firm")
+    aset.add_argument("--label")
+    aset.add_argument("--login", dest="broker_login")
+    aset.add_argument("--server", dest="broker_server")
+    aset.add_argument("--currency")
+    aset.add_argument("--external-ref", dest="external_ref")
+    aset.add_argument("--note")
+    aset.add_argument("--phase", choices=["eval1", "eval2", "funded"],
+                      help="a CORRECTION — use `promote` for a pass the firm granted")
+    aset.add_argument("--starting-balance", dest="starting_balance", type=float)
+    aset.set_defaults(func=cmd_account_set)
+
+    arenum = account.add_parser("renumber",
+                                help="compact the ids to 1..N, in label order")
+    arenum.add_argument("--order", type=int, nargs="+",
+                        help="account ids in the order you want them numbered")
+    arenum.add_argument("--force", action="store_true",
+                        help="renumber even though the fleet has traded")
+    arenum.set_defaults(func=cmd_accounts_renumber)
 
     acred = account.add_parser("credentials",
                                help="re-point an account at the broker account a pass issued")

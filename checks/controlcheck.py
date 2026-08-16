@@ -1029,9 +1029,24 @@ try:
     from wwa.store.live import LiveView                          # noqa: E402
     cells = LiveView.open(DB).get_calendar()["cells"]
     view = LiveView.open(DB)
-    marked = cells[cells["marker"].notna()]
+    # Scoped to the rehearsal's own passes and locks. A promotion an OPERATOR
+    # recorded by hand lands on whatever trade was last -- the firm's email
+    # arrives when it arrives -- so it says nothing about whether a computed
+    # pass is placed correctly, which is what this section is here to check.
+    conn = sqlite3.connect(DB, timeout=10)
+    try:
+        earned = {(int(a), int(q)) for a, q in conn.execute(
+            "SELECT account_id, at_seq FROM phase_transition "
+            "WHERE confirmed_by='rehearsal' AND at_seq IS NOT NULL")}
+        earned |= {(int(a), int(q)) for a, q in conn.execute(
+            "SELECT account_id, at_seq FROM payout_request "
+            "WHERE note LIKE 'rehearsal%' AND at_seq IS NOT NULL")}
+    finally:
+        conn.close()
+    marked = cells[cells.apply(
+        lambda c: (int(c["account_id"]), int(c["step"])) in earned, axis=1)]
     ok("passes and locks are marked on the calendar", len(marked) >= 1,
-       f"{len(marked)} marker(s)")
+       f"{len(marked)} marker(s) of {len(earned)} earned")
     ok("the cell that earned it still shows the balance that earned it",
        bool((marked["pct_of_target"] >= 100).all()),
        f"lowest {marked['pct_of_target'].min():.0f}% of target")
@@ -1053,6 +1068,102 @@ try:
     ok("the balance restarts from the new level's base", not strays,
        "; ".join(strays[:3]) or f"{len(marked)} reset(s) checked")
 
+    # -----------------------------------------------------------------------
+    # Editing, and renumbering. Everything typed at purchase can be typed wrong
+    # at purchase; before `account_set` the only remedy for the wrong firm was
+    # to delete the account and add it again, throwing away its seat, its fee
+    # and its history to fix a spelling.
+    #
+    # LAST, because it introduces a SECOND FIRM. `views._pct_of_target` measures
+    # against the composed config, which takes whichever firm the most accounts
+    # are on -- so from here every "% of target" for an account on the other
+    # firm is quoted against rules it is not held to, and the rehearsal section
+    # above reads its own markers through exactly that number.
+    # -----------------------------------------------------------------------
+    print("\n== editing an account ==")
+    status, result = call("/control/firms", ADMIN, {
+        "firm_id": "other", "label": "Other Firm", "eval_fee": 250,
+        "eval_start_balance": 50000,
+        "eval_p1_target_pct": 8, "eval_p2_target_pct": 5, "eval_fail_pct": 10,
+        "funded_start_balance": 50000, "funded_lock_pct": 3, "funded_fail_pct": 10})
+    ok("a second firm exists to move an account to", status == 200)
+
+    subject = account_ids[-1]
+    status, result = call(f"/control/accounts/{subject}", ADMIN,
+                          {"firm_id": "other", "label": "renamed by the edit"})
+    ok("the firm can be corrected", status == 200 and result["ok"],
+       ", ".join(result.get("changed", {})))
+
+    status, accounts = call("/control/accounts", DASH)
+    edited = next(a for a in accounts["accounts"] if a["account_id"] == subject)
+    ok("and the headroom follows the new firm's numbers",
+       edited["firm_id"] == "other" and edited["label"] == "renamed by the edit",
+       f"{edited['firm_id']}, to target {edited['headroom']['target']}")
+
+    status, result = call(f"/control/accounts/{subject}", ADMIN, {"firm_id": "nope"})
+    ok("a firm that does not exist is refused", status == 400,
+       str(result.get("error"))[:60])
+    status, result = call(f"/control/accounts/{subject}", ADMIN, {"phase": "eval9"})
+    ok("so is a phase that is not a level", status == 400)
+    status, result = call(f"/control/accounts/{subject}", ADMIN,
+                          {"label": "renamed by the edit"})
+    ok("re-submitting the same values changes nothing",
+       status == 200 and result.get("unchanged") is True)
+
+    # Renumbering: the one operation that moves an `account_id`. It has to
+    # survive a straight swap, which is where a naive UPDATE collides with the
+    # row it is about to become.
+    status, result = call("/control/accounts/renumber", ADMIN, {})
+    ok("renumber is refused once the fleet has a record", status == 400,
+       str(result.get("error"))[:80])
+    # REVERSED, so ids actually swap. A direct `UPDATE ... SET account_id=1`
+    # collides with the 1 that is still sitting there, which is why the renumber
+    # goes through a scratch range first -- and an already-ordered fleet moves
+    # nothing and would test none of it.
+    # Straight from the database, because `/control/accounts` hides CLOSED
+    # accounts and the renumber has to account for every row that exists -- a
+    # closed evaluation is evidence, and it keeps an id like any other.
+    conn = sqlite3.connect(DB, timeout=10)
+    try:
+        before = {int(r[0]): r[1] for r in conn.execute(
+            "SELECT account_id, broker_login FROM prop_account")}
+    finally:
+        conn.close()
+    status, result = call("/control/accounts/renumber", ADMIN,
+                          {"force": True, "order": sorted(before, reverse=True)})
+    ok("...and goes through with force", status == 200 and result.get("ok"),
+       f"{result.get('renumbered', result.get('error'))} moved")
+
+    conn = sqlite3.connect(DB, timeout=10)
+    try:
+        now_at = {int(r[0]): r[1] for r in conn.execute(
+            "SELECT account_id, broker_login FROM prop_account")}
+    finally:
+        conn.close()
+    ids = sorted(now_at)
+    ok("the ids are 1..N with no gaps", ids == list(range(1, len(ids) + 1)), str(ids))
+    # JSON has no integer keys, so the mapping comes back as strings.
+    ok("a straight swap does not collide",
+       all(now_at[int(new)] == before[int(old)]
+           for old, new in (result.get("mapping") or {}).items()),
+       f"{len(result.get('moved') or {})} account(s) actually moved")
+    with sqlite3.connect(DB) as probe:
+        probe.row_factory = sqlite3.Row
+        orphans = probe.execute("""
+            SELECT (SELECT COUNT(*) FROM occupancy WHERE account_id NOT IN
+                        (SELECT account_id FROM prop_account))
+                 + (SELECT COUNT(*) FROM execution WHERE account_id IS NOT NULL
+                        AND account_id NOT IN (SELECT account_id FROM prop_account))
+                 + (SELECT COUNT(*) FROM routing_decision WHERE account_id NOT IN
+                        (SELECT account_id FROM prop_account))
+                 + (SELECT COUNT(*) FROM node WHERE account_id IS NOT NULL
+                        AND account_id NOT IN (SELECT account_id FROM prop_account))
+        """).fetchone()[0]
+        ok("nothing is left pointing at an id that no longer exists", orphans == 0,
+           f"{orphans} orphaned row(s)")
+    account_ids = [a["account_id"] for a in
+                   call("/control/accounts", DASH)[1]["accounts"]]
+
 except BaseException:
     # A call that times out or 500s is unreadable without the server's own
     # output. Print it before the teardown below.
@@ -1060,6 +1171,7 @@ except BaseException:
     traceback.print_exc()
     print("\n---- server log ----\n" + server_log())
     raise SystemExit(1)
+
 finally:
     server.terminate()
     try:

@@ -597,15 +597,51 @@ table, two toasts and the trade log, so the same seat read `S1` on the calendar
 and the fleet appeared to be numbered from zero. One `seatName()` helper on the page and one
 `seat_of()` in `fleetctl` now own the conversion.
 
-**The `firm` column is gone from the fleet table and the machinery is not.** The firm
+**The `firm` column shows itself only when a second firm exists**, and `renderFleet`
+decides that per render off `new Set(accounts.map(a => a.firm_id)).size > 1`. The firm
 supplies the target, the fail line, the daily limit and the list fee for every row — but
 with one firm on file every cell read `wwa`, and a column that cannot vary carries no
-information. It comes back the moment a second firm exists. **The add form's Firm select
+information. It was removed outright for that reason, and that was half an answer: the
+moment a second firm exists, an account filed under the wrong one is measured against
+rules it is not held to, its `to target` and `to fail` are quietly wrong, and **with no
+column there is nothing on the page that says so** — the only visible symptom was the row
+order, since `fleet_view` sorts by `firm_id` first. **The add form's Firm select
 does NOT hide itself, and briefly did** — which was the same reasoning applied to the wrong
 thing. A column reports a fact and can be inferred; a form field is a *decision*, and hiding
 the decision that determines an account's target, fail line and fee teaches the operator
 that accounts have no firm. `to daily` went for a different reason: it needs
 `firm.daily_loss_pct`, which is unset, so the column was five em-dashes wide.
+
+**Everything typed at purchase can be typed wrong at purchase — `control.account_set` is
+the edit, and the ✎ on every row opens it.** Add and edit are one dialog for the same
+reason the firm's are: they ask for the identical details, and two would be two chances for
+one to fall behind. Before it existed the only remedy for the wrong firm was to delete the
+account and add it again, throwing away its seat, its fee and its history to fix a
+spelling. `EDITABLE_ACCOUNT_FIELDS` is named explicitly rather than "every column of
+`prop_account`", because `balance`, `peak_balance` and `recon_baseline` are things the
+fleet *measures*, and a form that can type over a measurement can make the page agree with
+itself and disagree with the broker. Two of the editable ones are not cosmetic: **`firm_id`
+moves the lines the account is judged on**, and **`phase` is a correction, not a
+promotion** — it writes no `phase_transition`, so nothing appears on the calendar and no
+seat changes hands. `risk_pct` and the credentials stay out: `account_risk` clips against
+the policy ceiling and `account_credentials` records the old login, and a second path that
+skipped either would be the one people used. The fee is add-only, because it is a cash
+movement that already happened and re-submitting it would book it twice.
+
+**`control.accounts_renumber` is the one operation that changes an `account_id`, and
+everywhere else that id is permanent.** It exists for one situation: a fleet whose
+numbering has gaps because rows were added and deleted while it was being set up, and which
+has not traded. **It refuses once there is a trade record** — by then the id is in the audit
+log, in every screenshot of the calendar and in whatever the operator wrote down, and
+renumbering does not lose data, it silently changes what the existing record *means*.
+`force` is the way past. Two implementation notes, each of which was a failure first:
+the ids move through a **scratch range offset past the highest in play**, because a direct
+8→6 collides with the 6 still sitting there; and the whole thing runs under
+**`PRAGMA defer_foreign_keys=ON`**, because the parent row moves before its children and
+between the two statements every `occupancy`, `execution` and `routing_decision` row points
+at an id that does not exist yet. `audit_log.target_id` is remapped with everything else, so
+the account's own history keeps naming it, and the mapping is written to the log as one
+entry.
 
 **`execution.master_ticket` is the ONLY thing joining a decision to its outcome, and it is
 backfilled, never overwritten.** `store/live.py::_trades` joins `routing_decision` to

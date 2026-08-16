@@ -980,20 +980,28 @@
                 <span class="hint">how far each account is from its target and from
                     its fail line — in dollars, from that firm's own numbers</span>
                 <span class="spacer"></span>
+                <!-- Renumbering an account is the one thing everywhere else in
+                     this system treats as impossible, so the button says what it
+                     is for and the server refuses it once the fleet has traded. -->
+                <button class="icon-btn" id="btn-renumber-accounts"
+                        title="Renumber the ids 1…N in label order. For a fleet still being set up — refused once it has a trade record">#</button>
                 <button class="icon-btn plus" id="btn-add-account"
                         title="Add an account you bought">＋</button>
             </div>
             <div class="table-scroll">
                 <table class="data-table">
-                    <!-- No `firm` column. It IS load-bearing -- target, fail line,
-                         daily limit and the list fee all come off the firm's row --
-                         but with one firm every cell said `wwa`, and a column that
-                         cannot vary carries no information. It reappears the moment
-                         a second firm exists. No `to daily` either: that needs
-                         `firm.daily_loss_pct`, which is unset, so the column was
-                         five em-dashes wide. -->
+                    <!-- The `firm` column hides itself when every row reads the
+                         same word, and comes back the moment a second firm
+                         exists -- see `renderFleet`. It IS load-bearing: target,
+                         fail line, daily limit and the list fee all come off the
+                         firm's row, so an account filed under the wrong one is
+                         measured against rules it is not held to, and without
+                         the column that is invisible. No `to daily` here: that
+                         needs `firm.daily_loss_pct`, which is unset, so the
+                         column was five em-dashes wide. -->
                     <thead><tr>
-                        <th>id</th><th>label</th><th>login</th><th>phase</th><th>seat</th>
+                        <th>id</th><th>label</th><th class="firm-col">firm</th>
+                        <th>login</th><th>phase</th><th>seat</th>
                         <th class="num">risk</th>
                         <th class="num">balance</th><th class="num">to target</th>
                         <th class="num">to fail</th>
@@ -1418,7 +1426,7 @@
     <dialog class="modal form-modal" id="dlg-account">
         <form class="modal-card" id="form-account" method="dialog">
             <div class="modal-head">
-                <span class="modal-title">➕ Add an account you bought</span>
+                <span class="modal-title" id="account-title">➕ Add an account you bought</span>
                 <button type="button" class="modal-x" data-close>✕</button>
             </div>
             <div class="modal-body">
@@ -1460,28 +1468,35 @@
                          firm's numbers are shown. -->
                     <div class="firm-rules" id="account-rules"></div>
 
-                    <p class="form-section">What it cost, what it risks</p>
+                    <p class="form-section" id="account-cost-section">What it cost, what it risks</p>
                     <!-- What you PAID, typed, not a checkbox that books the
                          firm's list price. The list price knows nothing about
                          your discount code, your reset, or the account you got
                          in a promotion, and a bankroll that silently disagrees
                          with the card statement is worse than one with a gap. -->
-                    <label>Evaluation fee $<input name="fee" type="number" step="any"
+                    <label id="account-fee-field">Evaluation fee $<input name="fee" type="number" step="any"
                            min="0" value="0" placeholder="0">
                         <span class="hint">what it actually cost — comes straight off
                             your available budget. 0 books nothing</span>
                     </label>
-                    <label>Risk per trade %<input name="risk_pct" type="number" step="any"
+                    <!-- BOTH OF THESE ARE ADD-ONLY, and hide on an edit. A fee is
+                         a cash movement that already happened: re-submitting it
+                         here would book it twice, and correcting one belongs in
+                         the Money tab where the ledger is. Risk has its own
+                         button (◎) because it clips against the policy ceiling
+                         and audits the old value — a second path that skipped
+                         either would be the one people used. -->
+                    <label id="account-risk-field">Risk per trade %<input name="risk_pct" type="number" step="any"
                            value="1" min="0.01" max="20">
                         <span class="hint">what ONE trade here may lose — the slave sizes from it</span>
                     </label>
                 </div>
             </div>
             <div class="modal-foot">
-                <span class="hint">Bind it to a terminal afterwards with the 🔗 in its row.</span>
+                <span class="hint" id="account-foot-hint">Bind it to a terminal afterwards with the 🔗 in its row.</span>
                 <span class="spacer"></span>
                 <button type="button" class="btn" data-close>Cancel</button>
-                <button type="submit" class="btn">Add account</button>
+                <button type="submit" class="btn" id="account-submit">Add account</button>
             </div>
         </form>
     </dialog>
@@ -2408,6 +2423,15 @@
                 return `<tr>
                     <td>${a.account_id}</td>
                     <td>${a.label || a.broker_login}</td>
+                    <!-- The firm decides this account's target, its fail line,
+                         its daily limit and its list fee, so filing one under
+                         the wrong firm measures it against rules it is not held
+                         to. That is invisible without this column, and it is
+                         also what makes the row order legible: the table sorts
+                         by firm first. -->
+                    <td class="firm-col">${a.firm_label || a.firm_id}${
+                        a.firm_label && a.firm_label !== a.firm_id
+                            ? `<div class="hint">${a.firm_id}</div>` : ''}</td>
                     <td>${login}</td>
                     <td>${a.phase}</td>
                     <td>${seat}</td>
@@ -2439,6 +2463,8 @@
                          destructive, with the two that cannot be taken back
                          behind a divider. -->
                     <td class="row-actions">
+                        <button class="act" data-act="edit" data-id="${a.account_id}"
+                                title="Edit it — firm, label, login, phase, starting balance. Everything typed at purchase can be typed wrong at purchase">✎</button>
                         <button class="act" data-act="seat" data-id="${a.account_id}"
                                 title="Seat it — give this account a place in the rotation">🪑</button>
                         <button class="act" data-act="promote" data-id="${a.account_id}"
@@ -2456,6 +2482,16 @@
                                 title="DELETE it — erase the account and everything referencing it. Not undoable; use close for one that really traded">🗑</button>
                     </td></tr>`;
             }).join('');
+
+            // A COLUMN THAT CANNOT VARY CARRIES NO INFORMATION. With one firm on
+            // file every cell reads the same word, so the firm column hides
+            // itself; it appears the moment a second firm does, which is also
+            // the moment `to target` and `to fail` start meaning different
+            // things row to row.
+            const manyFirms = new Set(accountsCache.map(a => a.firm_id)).size > 1;
+            tbody.closest('table').querySelectorAll('.firm-col').forEach(cell => {
+                cell.style.display = manyFirms ? '' : 'none';
+            });
 
             // Fill the selects that reference accounts, so a form cannot name
             // an account that does not exist.
@@ -2490,6 +2526,10 @@
                 // that used to sit under the table had to ask both, and could
                 // therefore be answered with a pair nobody meant.
                 openBind(id);
+                return;
+            }
+            if (button.dataset.act === 'edit') {
+                await openAccount(id);
                 return;
             }
             if (button.dataset.act === 'seat') {
@@ -2629,10 +2669,70 @@
             }
         });
 
-        // The ＋ on the table, and the one in the empty-state line under it.
-        document.getElementById('btn-add-account').onclick = async () => {
+        // ADD AND EDIT ARE ONE DIALOG, for the same reason the firm's are: they
+        // ask for the identical details, and two dialogs would be two chances
+        // for one of them to fall behind the other. Everything typed at purchase
+        // can be typed wrong at purchase, and until the edit existed the only
+        // remedy for the wrong firm was to delete the account and add it again
+        // — throwing away its seat, its fee and its history to fix a spelling.
+        async function openAccount(accountId) {
+            const editing = accountId
+                ? accountsCache.find(a => String(a.account_id) === String(accountId))
+                : null;
+            const form = document.getElementById('form-account');
+            form.reset();
+            // Pickers first: the firm <select> has to hold the account's own firm
+            // as an option before we can select it.
             await renderPickers();
+            if (editing) {
+                const fields = {firm_id: editing.firm_id, label: editing.label,
+                                login: editing.broker_login, server: editing.broker_server,
+                                phase: editing.phase,
+                                starting_balance: editing.starting_balance};
+                for (const [name, value] of Object.entries(fields)) {
+                    const field = form.elements[name];
+                    if (field && value !== null && value !== undefined) field.value = value;
+                }
+            }
+            // The firm row hides itself when there is only one firm to pick, so
+            // an edit that needs to CHANGE the firm must force it back.
+            const firmField = document.getElementById('firm-field');
+            if (firmField && editing) firmField.style.display = '';
+            for (const id of ['account-fee-field', 'account-risk-field', 'account-cost-section']) {
+                const el = document.getElementById(id);
+                if (el) el.style.display = editing ? 'none' : '';
+            }
+            document.getElementById('account-title').textContent = editing
+                ? `✎ ${editing.label || editing.broker_login}`
+                : '➕ Add an account you bought';
+            document.getElementById('account-submit').textContent =
+                editing ? 'Save changes' : 'Add account';
+            document.getElementById('account-foot-hint').textContent = editing
+                ? 'The account id never changes — it is what carries its seat, its '
+                  + 'history and its balance curve. Risk is the ◎ button.'
+                : 'Bind it to a terminal afterwards with the 🔗 in its row.';
+            form.dataset.editing = editing ? editing.account_id : '';
+            describeFirmRules();
             openModal('dlg-account');
+        }
+
+        // The ＋ on the table, and the one in the empty-state line under it.
+        document.getElementById('btn-add-account').onclick = () => openAccount(null);
+
+        document.getElementById('btn-renumber-accounts').onclick = async () => {
+            if (!confirm('Renumber the accounts 1…N in label order?\n\n'
+                         + 'The account id is what carries a seat, a tenancy history '
+                         + 'and a balance curve across every set of broker books, so '
+                         + 'this is refused once the fleet has traded. Everything '
+                         + 'pointing at an account moves with it, including the audit log.'))
+                return;
+            const result = await post('/control/accounts/renumber', {});
+            if (result) {
+                toast(result.unchanged ? 'already 1…N in order'
+                      : `${result.renumbered} account(s) renumbered`, 'good');
+                invalidate();
+                refreshFleet(true);
+            }
         };
 
         document.getElementById('form-account').addEventListener('submit', async (event) => {
@@ -2640,6 +2740,27 @@
             const form = new FormData(event.target);
             const body = Object.fromEntries(form.entries());
             body.starting_balance = body.starting_balance ? Number(body.starting_balance) : null;
+            const editing = event.target.dataset.editing;
+
+            if (editing) {
+                // `account_set` names its columns, so the form's `login`/`server`
+                // are spelled as the database spells them.
+                const result = await post(`/control/accounts/${editing}`, {
+                    firm_id: body.firm_id, label: body.label,
+                    broker_login: body.login, broker_server: body.server,
+                    phase: body.phase, starting_balance: body.starting_balance});
+                if (result) {
+                    const changed = Object.keys(result.changed || {});
+                    toast(changed.length
+                          ? `account ${editing}: ${changed.join(', ')} updated`
+                          : `account ${editing}: nothing changed`, 'good');
+                    closeModal('dlg-account');
+                    invalidate();
+                    refreshFleet(true);
+                }
+                return;
+            }
+
             body.risk_pct = body.risk_pct ? Number(body.risk_pct) : null;
             body.fee = body.fee ? Number(body.fee) : 0;
             const result = await post('/control/accounts', body);
