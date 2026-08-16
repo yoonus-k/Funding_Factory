@@ -394,11 +394,31 @@ session, so do it before you have terminals you care about.
 
 ```bash
 mt5 status          # who is running, on which display, and whether you can see it
-mt5 start           # all five, staggered
+mt5 start           # all five, in order, each waited for
 mt5 start 3         # just terminal 3
 mt5 stop 1
-mt5 restart
+mt5 restart         # the way to fix a scrambled taskbar
+mt5 label           # re-title the running ones MT5-N, without restarting
 ```
+
+**The taskbar reads `5054313107 · 5054312140 · …` — five account numbers in no
+order, none of which says which terminal it is.** Both halves of that are fixed
+here, and they are separate problems:
+
+- **Order is when the WINDOW APPEARED**, not when the process started, and Wine
+  plus MT5's splash plus a broker login takes ten to twenty seconds and varies
+  per terminal. A fixed `sleep 4` between launches did not order anything — the
+  five raced. `mt5 start` now waits for each window to map before starting the
+  next, so they come up left to right. Only a restart re-orders them; nothing
+  can reorder a taskbar after the fact except dragging the buttons.
+- **The title is the LOGIN**, which is the one thing that does not identify the
+  terminal. `mt5 start` and `mt5 label` prefix it: `MT5-3 · 5054313063 —
+  MetaQuotes`. Run `label` again if a terminal rewrites its own title.
+
+Both need **`apt install -y wmctrl`** — without it the script says so, falls back
+to a 20-second wait per terminal and skips the labelling. If your XFCE panel has
+*Window Buttons → Sorting order* set to anything but **Timestamp**, set it back,
+or it will re-sort them regardless of launch order.
 
 `mt5 status` names the display each terminal is on and compares it to the one
 you are sitting in, because "running" and "visible" are different questions and
