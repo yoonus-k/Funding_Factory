@@ -416,7 +416,7 @@ def rehearse_fire(body: dict, actor: str = ACTOR):
 
 
 @router.get("/control/reset", dependencies=[DASHBOARD])
-def reset_preview(keep_cash: bool = False, wipe_accounts: bool = False):
+def reset_preview(keep_cash: bool = True, wipe_accounts: bool = False):
     """What a full reset would destroy, table by table, with row counts.
 
     A GET, and readable with the browser's own key, because the page shows it
@@ -441,7 +441,11 @@ def reset_system(body: dict, actor: str = ACTOR):
     with get_db() as conn:
         return _apply(control.system_reset(
             conn, confirm=body.get("confirm"),
-            keep_cash=bool(body.get("keep_cash")),
+            # Defaulted TRUE, and read with an explicit default rather than
+            # `bool(body.get(...))`: a caller that says nothing about the money
+            # must not be taken to mean "destroy it". Clearing the ledger is a
+            # thing you ask for.
+            keep_cash=bool(body.get("keep_cash", True)),
             wipe_accounts=bool(body.get("wipe_accounts")),
             actor=actor), conn, redraw=True)
 

@@ -436,21 +436,32 @@ def _routed_or_503(conn, node_id: str) -> dict:
         raise HTTPException(status_code=503, detail=str(error))
 
 
-def _for_node(rows: list[dict], allowed: dict[int, float]) -> list[dict]:
-    """Keep what this node was routed, and stamp each row with its own risk.
+def _for_node(rows: list[dict], allowed: dict[int, dict]) -> list[dict]:
+    """Keep what this node was routed, and stamp each row with its own terms.
 
     `risk_pct` belongs to the ACCOUNT, so the same master trade goes out to two
     slaves carrying two different numbers -- which is the whole point of it
     being per account. The row is a copy of the master's trade with one field
     added; the master's `lot_size` still travels, because a trade with no stop
     cannot be sized from risk and the slave falls back to scaling it.
+
+    **`tp` is overwritten the same way, and that needs no EA change**: the
+    terminal already applies whatever take profit this row carries. An
+    evaluation within reach of its profit target is sent a TP on the line
+    instead of the master's, because everything it wins past the line is erased
+    when it promotes -- see `router.trimmed_tp`. A funded account, and an
+    evaluation not yet in reach, get the master's own number untouched.
     """
     out = []
     for row in rows:
         ticket = int(row["master_ticket"])
-        if ticket not in allowed:
+        terms = allowed.get(ticket)
+        if terms is None:
             continue
-        out.append({**row, "risk_pct": allowed[ticket]})
+        row = {**row, "risk_pct": terms["risk_pct"]}
+        if terms.get("tp") is not None:
+            row["tp"] = terms["tp"]
+        out.append(row)
     return out
 
 

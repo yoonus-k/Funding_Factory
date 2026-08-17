@@ -569,6 +569,24 @@ The migration also retires `refund`, **a word that never existed**: `control.CAS
 accepted it and the CHECK constraint spelled it `fee_refund`, so booking one passed every
 validation this system has and died on the INSERT.
 
+**`system_reset` KEEPS the cash ledger by default, and it used to destroy it.** The dialog
+always said the right thing — *"fees and payouts happened outside this system"* — while the
+checkbox under that sentence started unticked, so the ordinary press of the button took the
+money with the trade record. Measured: one press erased **$3,500 of deposits and $2,836.24
+of fees** against five live evaluations, recoverable only because the reset's own audit entry
+records the row counts and a file copy happened to be four minutes old. A deposit is capital
+the operator typed in; an eval fee is a charge on a card that no button here can un-charge.
+Neither is something the system *produced*, so under `system_reset`'s own stated rule — what
+it was told stays, what it made goes — neither was ever in scope. `keep_cash` now defaults
+**True** in `control`, in `control_api` (read as `body.get("keep_cash", True)`, never
+`bool(body.get(...))`, or a caller that says nothing is taken to mean *destroy it*) and on
+the checkbox. Clearing it is still available and `wipe_accounts` still requires it — the
+dialog disables and unticks the box in that case rather than letting the server's refusal be
+the first thing you see. **And the preview now states the money in dollars.** It was only
+ever a row count, six rows down a list whose line above it said 25,687, so the one entry that
+was real money read as the smallest thing on screen. `checks/controlcheck.py` runs a real
+reset with nothing but `confirm` and asserts every cash row survives it.
+
 **The evaluation fee is TYPED, not looked up.** The add-account form had a checkbox that
 booked `firm.eval_fee`; it is now a dollar field defaulting to 0. The firm's number is a
 *list price* and knows nothing about the discount code, the reset, or the account that came
@@ -634,14 +652,29 @@ numbering has gaps because rows were added and deleted while it was being set up
 has not traded. **It refuses once there is a trade record** — by then the id is in the audit
 log, in every screenshot of the calendar and in whatever the operator wrote down, and
 renumbering does not lose data, it silently changes what the existing record *means*.
-`force` is the way past. Two implementation notes, each of which was a failure first:
+`force` is the way past. Three implementation notes, each of which was a failure first:
 the ids move through a **scratch range offset past the highest in play**, because a direct
-8→6 collides with the 6 still sitting there; and the whole thing runs under
+8→6 collides with the 6 still sitting there; the whole thing runs under
 **`PRAGMA defer_foreign_keys=ON`**, because the parent row moves before its children and
 between the two statements every `occupancy`, `execution` and `routing_decision` row points
-at an id that does not exist yet. `audit_log.target_id` is remapped with everything else, so
-the account's own history keeps naming it, and the mapping is written to the log as one
-entry.
+at an id that does not exist yet; and it **parks the AUTOINCREMENT counter on the last id**.
+`audit_log.target_id` is remapped with everything else, so the account's own history keeps
+naming it, and the mapping is written to the log as one entry.
+
+**The counter is the half nobody sees until an account is bought.** `account_id` is
+`INTEGER PRIMARY KEY AUTOINCREMENT`, so SQLite holds a high-water mark in `sqlite_sequence`
+and **never lowers it by itself** — that is the guarantee AUTOINCREMENT exists to give.
+Compacting a live fleet's ids from 10, 11, 1, 2, 3 to 1..5 therefore left the counter on 11
+and the next account bought came back as **12**: the gap the renumber was run to close,
+reopened one row further down. `_reset_account_sequence` is called on both paths, including
+the one that moves nothing — ids reading 1..N with the counter far above them is the same
+defect and is exactly what a delete leaves behind — and `next_id` comes back in the result
+so the toast and the CLI can say it. **It is reset here and nowhere else.** Everywhere else
+that guarantee is worth having: an id freed by `account_delete` must not be handed to a
+different account while the old one is still named in the audit log. This one operation has
+already decided the opposite, out loud. **The default order is `(firm_id, natural label)`,
+which is the order `fleet_view` draws in**, so the id column reads 1..N straight down the
+page. Ordering by label alone numbered the fleet in an order nothing on screen was in.
 
 **`execution.master_ticket` is the ONLY thing joining a decision to its outcome, and it is
 backfilled, never overwritten.** `store/live.py::_trades` joins `routing_decision` to
@@ -730,6 +763,129 @@ now *shows* the chosen firm's
 target, fail line, daily limit, minimum days and list fee for the phase and balance you have
 typed, because the place people look for a missing field is the place to answer why it is
 missing.
+
+**THE DAILY GATE KNEW THE LIMIT AND NOT THE TRADE — live schema v17 adds
+`fleet_policy.daily_buffer_pct`.** A firm's daily loss limit kills more evaluations than its
+total drawdown does, and it is the one line a single normally-sized trade can breach.
+`router.daily_floor` is the whole rule, and it is the **stricter of two**, both kept:
+
+- **`daily_proximity_pct`** — the floor, as a fraction of the day's allowance. 20% of a 5%
+  limit is *"stop routing once the account is 4% down"*, which is what stops the last of the
+  allowance being nibbled away by trades each individually small enough to fit.
+- **`risk_amount + daily_buffer_pct`** — one full loss of the order about to go out, plus a
+  cushion in percent of the account base (0.2 = $200 on $100k) for the commission, swap and
+  slippage that make a "1R" loss cost slightly more than 1R. Same unit and same reason as
+  `target_buffer_pct`.
+
+**The floor alone was the entire gate, and it is blind to size.** At 0.95% risk against a
+$1,000 floor it held by **$50**, a margin between two settings that had never heard of each
+other; at the policy's own 4.5% ceiling it would have waved a trade risking $4,500 through
+with $1,000 of room. `computed_volume` therefore moves **above** the daily check in
+`evaluate` — the gate needs to know how big the next loss can be before it decides whether to
+send it — and the comparison is `<=`, so a room of exactly one trade's risk stops rather than
+squeaking through.
+
+**The daily leg is measured on the WORSE of balance and equity**, and was measured on balance
+alone. Every firm that publishes a daily rule counts floating P&L against it: an open position
+3% down has already spent 3% of the day whatever the balance still says. On balance alone our
+figure read healthier than the firm's for exactly as long as a position stayed open — which is
+the entire window in which the decision to send another one gets made. **A non-positive equity
+is treated as a missing reading**, not a wipeout: the column is nullable and only telemetry
+fills it, so a zero from a half-built payload would otherwise lock a healthy account through
+`safety.check_limits`. The other two lines stay on balance — a target is claimed on a close,
+and the fail line is the firm's own static/trailing rule.
+
+**`firm.daily_reset_hour_utc` was a column nothing read.** The roll happened at midnight UTC,
+so near the boundary the day was wrong in both directions: a loss at 23:00 counted against
+yesterday's allowance for a firm whose day had already started, and the fresh allowance arrived
+hours late. `fleet.trading_day(stamp, hour)` labels a timestamp `(t − hour).date()`; at hour 0
+that is the identity, which is why it needed no migration and no existing row changed meaning.
+`headroom` reports it as `daily_basis` (`utc_midnight` / `utc_2200`) rather than leaving an
+unlabelled approximation, and the fleet table's `to daily` tooltip says it.
+
+**The safe operating limit is the policy's job, not the firm's.** `firm.daily_loss_pct` is the
+firm's published rule and must stay true — it is what `to daily` measures and what
+`safety.DAILY_BREACH` locks on. Wanting to stop at 4% under a 5% rule is a *proximity* setting,
+not a smaller firm: the shipped 20% delivers exactly that, and writing 4 into the firm row
+instead would have the system reporting a fail line the firm does not hold you to. Same
+argument as `recon_baseline` not being folded into `starting_balance`.
+
+**`to daily` hides itself when no firm declares a limit, and the test is ANY, not ALL.** An
+em-dash beside a real distance is the useful reading — *that* account's guard is not running —
+so hiding the column whenever one firm is missing the number would hide exactly the fleet you
+most need to look at. (The `firm` column's rule is the opposite one, and deliberately: it
+carries no information when every row reads the same word.)
+
+**THE PAGE IS ONE FILE AND ONE SYNTAX ERROR EMPTIES ALL OF IT, so `checks/controlcheck.py`
+parses it before it starts the server.** `dashboard.html` is served as a static file, so all
+181 checks passed against a page whose script never ran — every one of them talks to the API,
+and the API was healthy. The symptom is the worst shape a failure can take: the static
+headers render, the layout is intact, and every `tbody` is empty, so the page reads as *a
+fleet with nothing in it* rather than as broken. The check extracts each `<script>` block and
+runs **`node --check`** on it — a parse, not a run, so it costs nothing — and reports a *skip*
+rather than a pass when node is absent, because a check that silently does nothing is worse
+than one that is not there.
+
+The defect it was written for: **an HTML comment inside a JS template literal is still inside
+the string, so a backtick in the prose closes it.** `renderFleet` builds its rows with
+`` `...` ``, and a comment added above the `to daily` cell quoted the field name as
+`` `daily_basis` `` — the way every other comment in the file quotes an identifier, and
+correct in all of them, because those sit in ordinary HTML or on a `//` line. Here it ended
+the template, and the browser said `Uncaught SyntaxError: Unexpected identifier
+'daily_basis'`. This was the second time a pure-JS error blanked the page, which is what made
+it worth a permanent guard rather than another fix.
+
+**AN EVALUATION PAST ITS TARGET KEEPS NOTHING IT WINS, so its take profit is trimmed to
+the line — live schema v16 adds `routing_decision.tp_override` and
+`fleet_policy.target_buffer_pct`.** Passing resets the balance to the next level's base, so
+an account that needed 3% and took 8% promotes to *exactly* the same Phase 2 account as one
+that took 3%. Everything above the target is deleted — while the trade can still reverse and
+cost the pass already earned. That is the one case where cutting a winner short is not a
+mistake: the upside is zero and the downside is the thing you came for. `safety.check_limits`
+already says this in words and acts on it **between** trades ("routing stops so the pass
+cannot be traded away"); it simply cannot reach inside a position that is already open, and
+`router.trimmed_tp` is the same rule applied at the only other moment there is — entry.
+
+**The arithmetic needs no contract specs, which is why it can live on the server at all.**
+The slave sizes so the stop distance costs `risk_amount`, so a move of *n* stop distances is
+worth *n* × `risk_amount` whatever the symbol: `tp = entry + (needed / risk_amount) ×
+|entry − sl|`, in the trade's own direction, where `needed` is the remaining headroom plus
+the buffer. **`target_buffer_pct` defaults to 0.2 — $200 on a $100k account** — because
+commission and swap come off the profit and the fill is not the price this was computed
+from, and landing *on* the line is landing under it. 0 disables the trim entirely.
+
+Five rules, each of which is a way to get it wrong:
+
+- **Funded accounts are exempt and must stay that way.** `funded_lock_pct` is claimed
+  repeatedly rather than cleared once, so every dollar past it is real money at the split.
+  Trimming there caps the only account that pays.
+- **It shortens trades and never lengthens them.** A master TP nearer than the line is left
+  alone; the trader's own target still wins when it is the tighter one.
+- **A stop limit is measured from its LIMIT price**, because that is where the position
+  opens and R is measured from the fill. Measuring from the trigger on the live example in
+  the v15 section would have been wrong by a factor of four.
+- **No stop, no trim.** R is undefined without a distance, and a stopless trade is skipped
+  anyway.
+- **`forecast()` passes no signal**, so the ghost column computes nothing. It answers *who*
+  would copy, not at what price.
+
+It reaches the terminal with **no EA change**: `routed_instructions` now returns
+`{ticket: {"risk_pct", "tp"}}` and `api._for_node` overwrites the row's `tp`, which the
+slave already applies. The trade log marks the leg `TP✂`, and the trimmed price is on the
+routing decision, so "why did a1 exit at 1.1204 when the master ran to 1.13" is answerable.
+
+**`LIVE_POLICY_COLUMNS` exists because a policy change silently reset seven settings.** Both
+`policy_import` and `policy_set` listed only `POLICY_COLUMNS` on the INSERT, so every
+supersede took the schema DEFAULT for `signal_ttl_seconds`, `node_stale_seconds`,
+`max_fleet_risk_pct`, the two proximity percentages and the two reconciliation tolerances —
+changing a seat count from the browser reverted the TTL, and nothing said so. They are not in
+`defaults.yaml` on purpose: the simulator has no terminals to go stale and no take profit to
+trim, and a config field the engine never reads is the inert-parameter debt this repo has
+already paid off once. `_carry_live_columns` takes what was asked, else what is in force,
+else the documented default — which is also what lets a policy row written before a column
+existed still answer for it, so `daily_buffer_pct` falls back to 0.2 rather than to zero on
+a pre-v17 row. `router._policy_get` and `fleet._column` do the same job for a `sqlite3.Row`,
+which raises on a name its SELECT did not carry rather than returning None.
 
 **Passing was the one line watched in only one direction, and `safety.TARGET_REACHED` fixes
 that.** `check_limits` runs on every `/slaves/sync`; two of an account's three lines killed

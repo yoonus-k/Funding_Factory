@@ -934,6 +934,12 @@
 
         .reset-list { font-size:.82rem; }
         .reset-list .keep { color:#5b6373; }
+        /* The money line. Loud, because a row count in a table called
+           `cash_flow` is the quietest way to say "$2,836.24 is about to go". */
+        .reset-list .bad {
+            color:#FF8A80; padding:.5rem .7rem; border-radius:10px;
+            border:1px solid rgba(255,23,68,.45); background:rgba(255,23,68,.08);
+        }
         .danger-box {
             border:1px solid rgba(239,83,80,.45); background:rgba(239,83,80,.08);
             border-radius:10px; padding:.8rem 1rem; margin-top:1rem;
@@ -996,15 +1002,23 @@
                          fail line, daily limit and the list fee all come off the
                          firm's row, so an account filed under the wrong one is
                          measured against rules it is not held to, and without
-                         the column that is invisible. No `to daily` here: that
-                         needs `firm.daily_loss_pct`, which is unset, so the
-                         column was five em-dashes wide. -->
+                         the column that is invisible.
+
+                         `to daily` hides itself the same way and for the same
+                         reason: it needs `firm.daily_loss_pct`, and with that
+                         unset the column is em-dashes all the way down. The
+                         difference from `firm` is which way the silence cuts --
+                         no daily column means the guard is not running, so
+                         `renderFleet` shows it the moment ANY firm declares a
+                         limit, and the accounts under a firm that has not read
+                         `—` against the ones that have. -->
                     <thead><tr>
                         <th>id</th><th>label</th><th class="firm-col">firm</th>
                         <th>login</th><th>phase</th><th>seat</th>
                         <th class="num">risk</th>
                         <th class="num">balance</th><th class="num">to target</th>
                         <th class="num">to fail</th>
+                        <th class="num daily-col">to daily</th>
                         <th>terminal</th><th>status</th><th class="actions-col">actions</th>
                     </tr></thead>
                     <tbody id="fleet-tbody"></tbody>
@@ -1399,8 +1413,15 @@
                     <p class="form-section">Rules that fail accounts (optional)</p>
                     <label>Daily loss %<input name="daily_loss_pct" type="number" step="any"
                            placeholder="none">
-                        <span class="hint">of the DAY's opening balance. Leave empty if
-                            the firm has none</span>
+                        <span class="hint">of the DAY's opening balance, measured on the worse
+                            of balance and equity. Leave empty if the firm has none — the
+                            guard cannot run without it</span>
+                    </label>
+                    <label>Day starts at (UTC hour)<input name="daily_reset_hour_utc"
+                           type="number" step="1" min="0" max="23" placeholder="0">
+                        <span class="hint">when the daily allowance rolls over. 0 is midnight
+                            UTC; most firms use their server's midnight, which is 21 or 22
+                            here. Getting it wrong charges a loss to the wrong day</span>
                     </label>
                     <label>Min trading days<input name="min_trading_days" type="number"
                            step="1" placeholder="none"></label>
@@ -1637,6 +1658,46 @@
                     Seat <em>k</em> opens at k × rung and rests k rungs late — that is why the
                     offsets count down.
                 </p>
+
+                <!-- An evaluation past its target keeps nothing it wins: the
+                     balance resets when it promotes. So the router aims that
+                     account's TP just past the line instead of at the master's,
+                     and this is how far past. Funded accounts are never
+                     trimmed — there the surplus is real money. -->
+                <p class="form-section" style="margin-top:1.2rem;">Take profit near the target</p>
+                <div class="form-grid">
+                    <label>Buffer past the target %<input name="target_buffer_pct"
+                           id="policy-buffer" type="number" step="0.05" min="0" max="5"
+                           style="width:7rem">
+                        <span class="hint" id="policy-buffer-note">percent of the account's
+                            starting balance to aim BEYOND the profit target, so commission,
+                            swap and slippage cannot land the trade on the wrong side of the
+                            line. 0 turns the trim off and sends the master's own TP.</span>
+                    </label>
+                </div>
+
+                <!-- The daily gate. `daily_proximity_pct` is a floor on the
+                     day's allowance and knows nothing about the size of the
+                     trade being sent; the buffer is the half that does. The
+                     router takes whichever is stricter. -->
+                <p class="form-section" style="margin-top:1.2rem;">Daily loss guard</p>
+                <div class="form-grid">
+                    <label>Stop at % of the day's allowance<input name="daily_proximity_pct"
+                           id="policy-daily-proximity" type="number" step="1" min="0" max="100"
+                           style="width:7rem">
+                        <span class="hint" id="policy-daily-proximity-note">the floor. 20 against
+                            a firm's 5% daily limit means routing stops once the account is
+                            4% down on the day.</span>
+                    </label>
+                    <label>…and one full loss + %<input name="daily_buffer_pct"
+                           id="policy-daily-buffer" type="number" step="0.05" min="0" max="5"
+                           style="width:7rem">
+                        <span class="hint">percent of the account's starting balance kept back
+                            ON TOP of what the next trade can lose, so a trade is never sent
+                            that would breach the limit if it lost. This is what makes the
+                            guard aware of the trade rather than only of the line.</span>
+                    </label>
+                </div>
             </div>
             <div class="modal-foot">
                 <label class="hint" style="display:flex; align-items:center; gap:.4rem;">
@@ -1714,13 +1775,15 @@
                    policy, the terminals and their bindings, and the audit log — which this reset
                    writes itself into.</p>
                 <div class="form-grid" style="margin-top:1rem;">
-                    <label class="check"><input type="checkbox" id="reset-keep-cash">
+                    <label class="check"><input type="checkbox" id="reset-keep-cash" checked>
                         Keep the cash ledger
-                        <span class="hint">fees and payouts happened outside this system</span>
+                        <span class="hint" id="reset-keep-cash-why">deposits and fees are money that
+                            moved in the real world — a reset here cannot un-charge a card</span>
                     </label>
                     <label class="check"><input type="checkbox" id="reset-wipe-accounts">
                         Delete the accounts entirely
-                        <span class="hint">rather than putting them back at eval1</span>
+                        <span class="hint">rather than putting them back at eval1 — this takes
+                            their fees and payouts with them</span>
                     </label>
                 </div>
                 <div id="reset-preview" class="reset-list" style="margin-top:1rem;"></div>
@@ -2444,6 +2507,24 @@
                         >${money(room.target)}</td>
                     <td class="num bad" title="How far the balance can fall before this account is dead."
                         >${money(room.fail)}</td>
+                    <!-- Measured on the WORSE of balance and equity, because an
+                         open position 3% down has already spent 3% of the day
+                         whatever the balance still reads. The daily_basis field
+                         says when the day rolls, which is the firm's hour and
+                         not necessarily midnight UTC.
+
+                         NO BACKTICKS IN HERE. This comment is inside a JS
+                         template literal, so a backtick in the prose CLOSES the
+                         string -- which is exactly what happened: quoting the
+                         field name the way every other comment in this file
+                         does emptied every table on the page with
+                         "Uncaught SyntaxError: Unexpected identifier". -->
+                    <td class="num daily-col ${room.daily !== null && room.daily !== undefined
+                            && room.daily <= 0 ? 'bad' : ''}"
+                        title="${room.daily === null || room.daily === undefined
+                            ? 'This firm has no daily loss limit on file — the guard is not running for this account.'
+                            : `How much more today can lose before the daily limit breaches, on the worse of balance and equity. Rolls at ${room.daily_basis}.`}"
+                        >${money(room.daily)}</td>
                     <td>${a.node
                         ? `<button class="linkbtn" data-act="bind" data-id="${a.account_id}"
                                    title="Traded by ${a.node} — click to bind a different terminal"
@@ -2491,6 +2572,18 @@
             const manyFirms = new Set(accountsCache.map(a => a.firm_id)).size > 1;
             tbody.closest('table').querySelectorAll('.firm-col').forEach(cell => {
                 cell.style.display = manyFirms ? '' : 'none';
+            });
+
+            // `to daily` on the same rule, with ANY as the test rather than
+            // ALL. A firm with no `daily_loss_pct` on file leaves an em-dash,
+            // and an em-dash next to a real distance is the useful reading:
+            // that account's daily guard is not running. Hiding the column
+            // whenever one firm is missing the number would hide exactly the
+            // fleet you most need to look at.
+            const anyDaily = accountsCache.some(a =>
+                (a.headroom || {}).daily !== null && (a.headroom || {}).daily !== undefined);
+            tbody.closest('table').querySelectorAll('.daily-col').forEach(cell => {
+                cell.style.display = anyDaily ? '' : 'none';
             });
 
             // Fill the selects that reference accounts, so a form cannot name
@@ -2720,16 +2813,18 @@
         document.getElementById('btn-add-account').onclick = () => openAccount(null);
 
         document.getElementById('btn-renumber-accounts').onclick = async () => {
-            if (!confirm('Renumber the accounts 1…N in label order?\n\n'
+            if (!confirm('Renumber the accounts 1…N, in the order this table shows them?\n\n'
                          + 'The account id is what carries a seat, a tenancy history '
                          + 'and a balance curve across every set of broker books, so '
                          + 'this is refused once the fleet has traded. Everything '
-                         + 'pointing at an account moves with it, including the audit log.'))
+                         + 'pointing at an account moves with it, including the audit log. '
+                         + 'The next account you add continues the run.'))
                 return;
             const result = await post('/control/accounts/renumber', {});
             if (result) {
-                toast(result.unchanged ? 'already 1…N in order'
-                      : `${result.renumbered} account(s) renumbered`, 'good');
+                toast((result.unchanged ? 'already 1…N in order'
+                       : `${result.renumbered} account(s) renumbered`)
+                      + ` — next id ${result.next_id}`, 'good');
                 invalidate();
                 refreshFleet(true);
             }
@@ -2876,8 +2971,14 @@
                 <td class="num">${money(f.funded_start_balance)}</td>
                 <td class="num good">+${f.funded_lock_pct}%</td>
                 <td class="num">${pct(f.funded_profit_split_pct)}</td>
-                <td class="num">${f.daily_loss_pct == null
-                    ? '<span class="unset">—</span>' : `-${f.daily_loss_pct}%`}</td>
+                <td class="num" title="${f.daily_loss_pct == null
+                        ? 'No daily loss limit on file — the routing guard cannot run for accounts under this firm.'
+                        : 'The day rolls at ' + (f.daily_reset_hour_utc
+                            ? String(f.daily_reset_hour_utc).padStart(2, '0') + ':00 UTC'
+                            : 'midnight UTC') + '.'}">${f.daily_loss_pct == null
+                    ? '<span class="unset">—</span>'
+                    : `-${f.daily_loss_pct}%<div class="hint">@ ${f.daily_reset_hour_utc
+                          ? String(f.daily_reset_hour_utc).padStart(2, '0') + ':00Z' : '00:00Z'}</div>`}</td>
                 <td class="num">${f.min_trading_days == null
                     ? '<span class="unset">—</span>' : f.min_trading_days}</td>
                 <td class="num">${money(f.eval_fee)}</td>
@@ -3124,6 +3225,17 @@ reset ${reset.accounts} account(s) to eval1 and `
                                    min="0" value="${l.rotation_off_trades}" style="width:5rem"></td>
                         <td class="hint">[${l.offsets.join(', ')}]</td></tr>`).join('');
                 }
+                if (!isOpen('dlg-policy')) {
+                    // Only while it is closed: re-seeding a field under the
+                    // cursor throws away what is being typed into it.
+                    const seed = (id, value) => {
+                        const field = document.getElementById(id);
+                        if (field) field.value = value;
+                    };
+                    seed('policy-buffer', policy.target_buffer_pct ?? 0.2);
+                    seed('policy-daily-buffer', policy.daily_buffer_pct ?? 0.2);
+                    seed('policy-daily-proximity', (policy.risk || {}).daily_proximity_pct ?? 20);
+                }
                 document.getElementById('policy-note').textContent =
                     `policy ${policy.policy_id} · from ${policy.imported_from || 'hand-set'}`;
 
@@ -3188,6 +3300,16 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.querySelectorAll('#policy-tbody input.pol').forEach(input => {
                 settings[input.dataset.k] = Number(input.value);
             });
+            // Not in the grid: it is one number for the whole fleet, not one
+            // per level. Sent only when it has a value, so a blank field means
+            // "leave it as it is" rather than "set it to zero" -- and zero is a
+            // real setting here that turns the trim off.
+            [['policy-buffer', 'target_buffer_pct'],
+             ['policy-daily-buffer', 'daily_buffer_pct'],
+             ['policy-daily-proximity', 'daily_proximity_pct']].forEach(([id, key]) => {
+                const value = document.getElementById(id).value;
+                if (value !== '') settings[key] = Number(value);
+            });
             const result = await post('/control/policy', {
                 settings, reseat: document.getElementById('policy-reseat').checked });
             if (!result) return;
@@ -3237,7 +3359,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <td class="num">${entry.rows.toLocaleString()}</td>
                 <td>${entry.action}</td><td class="hint">${entry.why}</td></tr>`;
             const going = (plan.clears || []).filter(c => c.rows);
+            // The money gets its own line, in dollars. It was only ever a row
+            // count in a table called `cash_flow`, six rows down a list where
+            // the line above it said 25,687 -- so the one entry that is real
+            // money read as the smallest thing on screen, and went.
+            const cash = plan.money || {};
+            const spent = (cash.fees_paid || 0) + (cash.received || 0);
+            const moneyLine = !spent ? '' : (cash.kept
+                ? `<p class="hint keep" style="margin-bottom:.5rem;">The cash ledger is
+                       <strong>kept</strong> — $${num(cash.fees_paid, 2)} of fees and
+                       $${num(cash.received, 2)} received stay on the books.</p>`
+                : `<p class="hint bad" style="margin-bottom:.5rem;">⚠ This also erases
+                       <strong>$${num(cash.fees_paid, 2)}</strong> of fees paid and
+                       <strong>$${num(cash.received, 2)}</strong> received. That money moved
+                       in the real world and this button cannot move it back.</p>`);
             preview.innerHTML = `
+                ${moneyLine}
                 <p class="hint" style="margin-bottom:.5rem;">
                     <strong>${(plan.rows_affected || 0).toLocaleString()}</strong> row(s) go across
                     ${going.length} table(s); ${(plan.keeps || []).length} table(s) are untouched.
@@ -3251,8 +3388,29 @@ reset ${reset.accounts} account(s) to eval1 and `
                     (plan.keeps || []).map(k => k.table).join(', ')}</p>`;
         }
 
+        // The two options can contradict each other -- `cash_flow` and
+        // `payout_request` both point at `prop_account`, so keeping the ledger
+        // while deleting what it refers to is refused server-side. Say so here
+        // rather than letting the submit come back with an error: keeping the
+        // cash is now the default, so that refusal would otherwise be the first
+        // thing anyone ticking "delete the accounts" sees.
+        function syncResetOptions() {
+            const wipe = document.getElementById('reset-wipe-accounts').checked;
+            const cash = document.getElementById('reset-keep-cash');
+            cash.disabled = wipe;
+            // Back to the safe default when the wipe is un-ticked, never left
+            // silently cleared by an option that is no longer set.
+            cash.checked = !wipe;
+            document.getElementById('reset-keep-cash-why').textContent = wipe
+                ? 'not available while the accounts are being deleted — their fees '
+                  + 'and payouts point at rows that would no longer exist'
+                : 'deposits and fees are money that moved in the real world — '
+                  + 'a reset here cannot un-charge a card';
+            renderResetPreview();
+        }
+
         document.getElementById('reset-keep-cash').onchange = renderResetPreview;
-        document.getElementById('reset-wipe-accounts').onchange = renderResetPreview;
+        document.getElementById('reset-wipe-accounts').onchange = syncResetOptions;
 
         document.getElementById('form-reset').addEventListener('submit', async (event) => {
             event.preventDefault();
@@ -3625,6 +3783,19 @@ reset ${reset.accounts} account(s) to eval1 and `
             const worth = leg.risk_amount
                 ? ` — 1R was ${String(money(leg.risk_amount, 0)).replace(/<[^>]*>/g, '')}` : '';
 
+            // THIS account was sent a different take profit from the master's,
+            // because it is close enough to its profit target that the rest of
+            // the trade is worth nothing to it -- the balance resets when it
+            // promotes, so every dollar past the line is deleted while the
+            // trade can still turn and cost the pass. Worth one mark: it is the
+            // one place the fleet deliberately stops copying the trader.
+            const trim = leg.tp_override
+                ? ` <span class="leg-flag" title="Take profit trimmed to ${
+                      num(leg.tp_override, 5)} — this account is within reach of its `
+                  + `profit target, and everything it wins past the line is erased when `
+                  + `it promotes. The master's own TP still stands on every funded `
+                  + `account.">TP✂</span>` : '';
+
             const head = `<td class="lead" title="${ticket}${worth}">
                     <span class="acct">a${leg.account_id}</span>
                     <span class="sub">${leg.label || leg.broker_login || ''}</span>
@@ -3634,7 +3805,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <td class="sub">${leg.phase || '—'}·${
                     leg.seat_index === null ? '—' : seatName(leg.seat_index)}</td>
                 <td>${verdict}</td>
-                <td class="sub" title="${leg.reason}">${why(leg.reason)}</td>`;
+                <td class="sub" title="${leg.reason}">${why(leg.reason)}${trim}</td>`;
 
             if (!leg.execution_id) {
                 // Copied but never opened is a FAULT -- a terminal that was down,

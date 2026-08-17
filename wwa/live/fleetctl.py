@@ -388,6 +388,17 @@ def _print_policy(policy) -> None:
           f"funded {policy['funded_risk_pct']}% (cap {policy['max_risk_pct']}%)")
     print(f"    stop routing at {policy['fail_proximity_pct']}% of the fail allowance, "
           f"{policy['daily_proximity_pct']}% of the daily")
+    print(f"    daily gate also needs one full loss + {_live(policy, 'daily_buffer_pct')}% "
+          "of the base left, whichever is stricter")
+
+
+def _live(policy, name: str, default: float = 0.2) -> float:
+    """A policy row written before a live-only column existed still prints."""
+    try:
+        value = policy[name]
+    except (IndexError, KeyError):
+        return default
+    return default if value is None else value
 
 
 def cmd_policy_show(_args) -> int:
@@ -497,10 +508,11 @@ def cmd_accounts_renumber(args) -> int:
         conn.commit()
     if result.get("unchanged"):
         print("  already 1..N in order")
-        return 0
-    for old, new in sorted(result["moved"].items()):
-        print(f"  account {old} -> {new}")
-    print(f"  {result['renumbered']} renumbered")
+    else:
+        for old, new in sorted(result["moved"].items()):
+            print(f"  account {old} -> {new}")
+        print(f"  {result['renumbered']} renumbered")
+    print(f"  the next account added will be {result['next_id']}")
     return 0
 
 

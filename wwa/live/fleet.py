@@ -134,24 +134,49 @@ def node_status(last_ping: str | None) -> str:
 # Accounts
 # ---------------------------------------------------------------------------
 
+def trading_day(stamp: str, reset_hour_utc: int | None = 0) -> str:
+    """Which trading day a timestamp falls in, given the firm's rollover hour.
+
+    A day that starts at hour *H* UTC contains the timestamps from *H* on its
+    own date through *H* on the next, so the label is `(t - H hours).date()`.
+    At `H = 0` that is the identity and every existing row keeps its meaning,
+    which is why this could be switched on without a migration.
+
+    A stamp this cannot parse falls back to its date part rather than raising:
+    the daily limit is a guard, and a guard that throws on a malformed clock
+    reading stops the fleet for the wrong reason.
+    """
+    hour = int(reset_hour_utc or 0)
+    if not hour:
+        return stamp[:10]
+    try:
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return stamp[:10]
+    return (moment - timedelta(hours=hour)).date().isoformat()
+
+
 def touch_account(conn: sqlite3.Connection, account_id: int, balance: float,
                   equity: float, stamp: str) -> None:
     """Fold a telemetry tick into the account's cached state.
 
-    Also rolls `daily_start_balance` when the UTC date changes, which is what
-    the firm's daily loss limit is measured against. The firm's real rollover is
-    its own server hour, not midnight UTC -- Phase 4 reads it off the firm row;
-    this is close enough to make the number visible in the meantime and is
-    labelled as such in `headroom`.
+    Also rolls `daily_start_balance` at the firm's own rollover hour, which is
+    what its daily loss limit is measured against. `firm.daily_reset_hour_utc`
+    was a column nothing read -- the roll happened at midnight UTC, and around
+    the boundary the day was wrong in both directions: a loss taken at 23:00 UTC
+    counted against yesterday's allowance for a firm whose day had already
+    started, and the fresh allowance arrived hours late.
     """
     row = conn.execute(
-        "SELECT starting_balance, peak_balance, trough_balance, daily_start_balance, "
-        "day_rollover_date, max_drawdown_pct FROM prop_account WHERE account_id=?",
+        "SELECT a.starting_balance, a.peak_balance, a.trough_balance, "
+        "       a.daily_start_balance, a.day_rollover_date, a.max_drawdown_pct, "
+        "       f.daily_reset_hour_utc "
+        "  FROM prop_account a JOIN firm f USING (firm_id) WHERE a.account_id=?",
         (account_id,)).fetchone()
     if row is None:
         return
 
-    today = stamp[:10]
+    today = trading_day(stamp, row["daily_reset_hour_utc"])
     daily_start = row["daily_start_balance"]
     if row["day_rollover_date"] != today or daily_start is None:
         daily_start = balance
@@ -195,19 +220,58 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     # account, which is the one place you least want to be wrong.
     fail_from = (account["peak_balance"] or base) if firm["drawdown_is_trailing"] else base
 
+    # THE DAILY LEG IS MEASURED ON THE WORSE OF BALANCE AND EQUITY, and used to
+    # be measured on balance alone. Every firm that publishes a daily loss rule
+    # counts floating P&L against it -- an open position 3% down has already
+    # spent 3% of the day's allowance, whatever the balance still says. On
+    # balance alone our figure read healthier than the firm's for exactly as
+    # long as a position stayed open, which is the whole window in which the
+    # decision to send another one gets made. The other two lines stay on
+    # balance: a target is claimed on a close, and the fail line is the firm's
+    # own static/trailing rule off `starting_balance` or the peak.
     daily = None
     if firm["daily_loss_pct"] is not None and account["daily_start_balance"]:
         daily_floor = account["daily_start_balance"] * (1 - firm["daily_loss_pct"] / 100.0)
-        daily = balance - daily_floor
+        # A non-positive equity is a MISSING reading, not a real state. The
+        # column is nullable and only telemetry fills it, so an account that has
+        # never synced carries None -- and a zero arriving from a half-built
+        # payload would otherwise read as a total wipeout and lock a healthy
+        # account through `safety.check_limits`. Falling back to balance is the
+        # safe direction: the fail line still catches a genuinely dead account.
+        equity = _column(account, "equity")
+        mark = balance if not equity or equity <= 0 else min(balance, equity)
+        daily = mark - daily_floor
 
     return {
         "target": base * (1 + target_pct / 100.0) - balance,
         "fail": balance - fail_from * (1 - fail_pct / 100.0),
         "daily": daily,
-        # Named so a reader knows the daily figure rolls at midnight UTC and not
-        # at the firm's own hour. An unlabelled approximation is a lie.
-        "daily_basis": "utc_midnight" if daily is not None else None,
+        # When the day rolls, spelled out, because the firm's hour and midnight
+        # UTC are different windows and an unlabelled approximation is a lie.
+        "daily_basis": None if daily is None else _daily_basis(firm),
     }
+
+
+def _column(row, name: str, default=None):
+    """Read a column that a given query may or may not have selected.
+
+    `headroom` is called with rows from four different SELECTs -- `fleet_view`,
+    the router's join, `safety.check_limits` and the account list -- and a
+    `sqlite3.Row` raises IndexError on a name it does not carry rather than
+    returning None. A missing column means "this caller did not ask for it",
+    which is not the same as "it is null", but for every optional field here the
+    safe reading is the same: fall back to the rule that ignores it.
+    """
+    try:
+        value = row[name]
+    except (IndexError, KeyError):
+        return default
+    return default if value is None else value
+
+
+def _daily_basis(firm) -> str:
+    hour = int(_column(firm, "daily_reset_hour_utc", 0) or 0)
+    return "utc_midnight" if hour == 0 else f"utc_{hour:02d}00"
 
 
 def trading_days(conn: sqlite3.Connection, account_id: int) -> int:
@@ -314,6 +378,7 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
         SELECT a.*, f.label AS firm_label, f.daily_loss_pct, f.drawdown_is_trailing,
                f.eval_p1_target_pct, f.eval_p2_target_pct, f.eval_fail_pct,
                f.funded_lock_pct, f.funded_fail_pct, f.min_trading_days, f.eval_fee,
+               f.daily_reset_hour_utc,
                n.node_id, n.role AS node_role, n.last_ping,
                o.seat_index, o.phase AS seat_phase, o.start_seq
           FROM prop_account a

@@ -255,8 +255,120 @@ def risk_pct_for(account: sqlite3.Row, policy: sqlite3.Row) -> float:
                float(policy["max_risk_pct"] or 100.0))
 
 
+def daily_floor(account: sqlite3.Row, policy: sqlite3.Row, base: float,
+                risk_amount: float) -> float:
+    """How much of the day's allowance must be left for one more trade.
+
+    **The gate knew the limit and not the trade.** `daily_proximity_pct` stops
+    routing at a fixed fraction of the day's allowance -- 20% of a 5% limit is
+    "stop once the account is 4% down" -- which is a sound floor and says
+    nothing whatever about whether the order about to go out can fit in what
+    remains. At 0.95% risk against a $1,000 floor it held by $50, a margin
+    between two settings that have never heard of each other; at the policy's
+    own 4.5% ceiling it would have waved through a trade risking $4,500 with
+    $1,000 of room. A guard against breaching the account has to know how big
+    the next loss can be.
+
+    So it is the STRICTER of the two, and both are kept:
+
+      * `daily_proximity_pct` -- the floor. Stops the last of the allowance
+        being nibbled away by trades each individually small enough to fit.
+      * `risk_amount + daily_buffer_pct` -- one full loss, plus a cushion for
+        the commission, swap and slippage that make a "1R" loss cost slightly
+        more than 1R. Same unit and same reason as `target_buffer_pct`: percent
+        of the account base, so 0.2 is $200 on $100k.
+
+    Returned as a distance the caller compares with `<=`, so a firm limit of
+    exactly one trade's risk stops rather than squeaking through.
+    """
+    allowance = float(account["daily_start_balance"] or 0.0) * (
+        float(account["daily_loss_pct"] or 0.0) / 100.0)
+    proximity = allowance * (float(policy["daily_proximity_pct"] or 0.0) / 100.0)
+    cushion = base * (float(_policy_get(policy, "daily_buffer_pct", 0.2) or 0.0) / 100.0)
+    return max(proximity, risk_amount + cushion)
+
+
+def _policy_get(policy, name: str, default: float) -> float:
+    """A policy row from before the column existed still has to answer."""
+    try:
+        value = policy[name]
+    except (IndexError, KeyError):
+        return default
+    return default if value is None else value
+
+
+def trimmed_tp(signal, room: dict, phase: str, risk_amount: float,
+               buffer_pct: float, base: float) -> float | None:
+    """Where to put THIS account's take profit, or None to send the master's.
+
+    **An evaluation that clears its target keeps nothing it wins past the line.**
+    Passing resets the balance to the next level's base, so an account that
+    needed 3% and took 8% promotes to exactly the same Phase 2 account as one
+    that took 3%. Everything above the target is deleted -- while the trade can
+    still reverse and cost the pass that was already earned. Holding there is a
+    trade whose upside is zero and whose downside is the thing you came for,
+    which is the one case where cutting a winner short is not a mistake.
+
+    `safety.check_limits` already says this in words and acts on it BETWEEN
+    trades: once the target is met it stops routing so "the pass cannot be
+    traded away". It simply cannot reach inside a position that is already open.
+    This is the same rule, applied at the only other moment available -- entry.
+
+    **Funded accounts are exempt and must stay that way.** Their threshold is
+    `funded_lock_pct`, a thing claimed repeatedly rather than a level cleared
+    once, so every dollar past it is real money at the profit split. Trimming
+    there would cap the only account that actually pays.
+
+    The arithmetic needs no contract specs, because it is all in R. The slave
+    sizes so that the stop distance costs `risk_amount`, so a move of `n` stop
+    distances is worth `n x risk_amount` whatever the symbol -- and the profit
+    still wanted is `room["target"] + buffer`. Hence
+    `tp = entry + (needed / risk_amount) x stop_distance`, in the trade's own
+    direction. That is why this can live on the server at all.
+
+    Returns None -- meaning "send the master's TP untouched" -- when the account
+    is funded, when the buffer is off, when there is no stop to measure from,
+    when the headroom is unknown, or when the master's own TP is already at or
+    inside the line. **Never extends a target the trader set closer than ours.**
+    """
+    if phase not in Phase.EVALUATIONS:
+        return None
+    if buffer_pct <= 0 or not risk_amount or risk_amount <= 0:
+        return None
+    entry = float(signal["price"] or 0.0)
+    stop = float(signal["sl"] or 0.0)
+    if entry <= 0 or stop <= 0:
+        return None
+    # A stop limit ENTERS at its limit price, not at the price it is armed at,
+    # and the R multiple is measured from where the position opens.
+    limit = float(signal["stoplimit"] or 0.0)
+    if limit > 0:
+        entry = limit
+    distance = abs(entry - stop)
+    if distance <= 0:
+        return None
+    needed = room.get("target")
+    if needed is None or needed <= 0:
+        return None
+
+    # The buffer is what stands between "we aimed at the line" and "we landed
+    # on the wrong side of it": commission and swap come off the profit, and
+    # the fill is not the price this was computed from.
+    needed += base * (buffer_pct / 100.0)
+    direction = 1.0 if entry > stop else -1.0
+    tp = entry + direction * (needed / risk_amount) * distance
+
+    master_tp = float(signal["tp"] or 0.0)
+    if master_tp > 0:
+        # The trader's own target is nearer than the line we need. Leave it --
+        # this shortens trades, it never lengthens them.
+        if (direction > 0 and master_tp <= tp) or (direction < 0 and master_tp >= tp):
+            return None
+    return round(tp, 5)
+
+
 def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
-             halted: bool) -> list[dict]:
+             halted: bool, signal: sqlite3.Row | None = None) -> list[dict]:
     """One verdict per seated account for the signal at `seq`.
 
     The order is the one in the plan, and it stops at the first `skip`, so the
@@ -265,7 +377,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
 
         halted -> node unbound -> node stale -> account closed
                -> not seated -> ladder -> duty cycle
-               -> daily loss proximity -> fail-line proximity
+               -> daily loss room (see `daily_floor`) -> fail-line proximity
 
     Alerting, reconciliation and orphan detection stay in Phase 4; the two
     proximity checks are here because Phase 2 already computes the headroom and
@@ -275,7 +387,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
     rows = conn.execute("""
         SELECT a.*, f.daily_loss_pct, f.drawdown_is_trailing,
                f.eval_p1_target_pct, f.eval_p2_target_pct, f.eval_fail_pct,
-               f.funded_lock_pct, f.funded_fail_pct,
+               f.funded_lock_pct, f.funded_fail_pct, f.daily_reset_hour_utc,
                o.seat_index, o.start_seq, o.phase AS seat_phase,
                n.node_id, n.last_ping
           FROM prop_account a
@@ -303,7 +415,8 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
         verdict = {"account_id": row["account_id"], "node_id": row["node_id"],
                    "phase": phase, "seat_index": seat_index,
                    "rotation_offset": offset, "decision": "skip",
-                   "computed_volume": None, "computed_risk_pct": None}
+                   "computed_volume": None, "computed_risk_pct": None,
+                   "tp_override": None}
 
         def skip(reason: str) -> dict:
             verdict["reason"] = reason
@@ -346,10 +459,10 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
 
         room = fleet.headroom(row, row)
         base = float(row["starting_balance"] or 0.0)
+        risk_pct = risk_pct_for(row, policy)
+        risk_amount = round((row["balance"] or base) * risk_pct / 100.0, 2)
         if room["daily"] is not None and row["daily_start_balance"]:
-            allowance = row["daily_start_balance"] * (row["daily_loss_pct"] / 100.0)
-            if allowance > 0 and room["daily"] < allowance * (
-                    float(policy["daily_proximity_pct"]) / 100.0):
+            if room["daily"] <= daily_floor(row, policy, base, risk_amount):
                 verdicts.append(skip(SKIP_DAILY_LOCK))
                 continue
         if room["fail"] is not None and base:
@@ -361,7 +474,6 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
                 verdicts.append(skip(SKIP_NEAR_FAIL))
                 continue
 
-        risk_pct = risk_pct_for(row, policy)
         verdict["decision"] = "copy"
         verdict["reason"] = COPY_ON_DUTY
         verdict["computed_risk_pct"] = risk_pct
@@ -370,7 +482,17 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
         # the order, from a risk figure the server decided. `computed_risk_pct`
         # is the half that travels: it rides out on `/trades/active`, and the
         # slave multiplies it by its own balance and the stop distance.
-        verdict["computed_volume"] = round((row["balance"] or base) * risk_pct / 100.0, 2)
+        #
+        # Computed ABOVE the daily gate now, because that gate needs to know how
+        # much this trade can lose before it decides whether to send it.
+        verdict["computed_volume"] = risk_amount
+        # `signal` is None from `forecast`, which asks who WOULD copy the next
+        # trade and has no trade to ask about. The ghost column shows who, not
+        # at what price, so there is nothing to compute and nothing to show.
+        if signal is not None:
+            verdict["tp_override"] = trimmed_tp(
+                signal, room, phase, verdict["computed_volume"],
+                float(policy["target_buffer_pct"] or 0.0), base)
         verdicts.append(verdict)
 
     return _apply_fleet_cap(verdicts, policy)
@@ -401,6 +523,7 @@ def _apply_fleet_cap(verdicts: list[dict], policy) -> list[dict]:
         v["decision"] = "skip"
         v["reason"] = SKIP_FLEET_RISK_CAP
         v["computed_volume"] = None
+        v["tp_override"] = None
     return verdicts
 
 
@@ -413,7 +536,11 @@ def route(conn: sqlite3.Connection, signal_id: int, seq: int) -> dict:
     """
     policy = current_policy(conn)
     halted = bool(read_risk(conn)["is_halted"])
-    verdicts = evaluate(conn, seq, policy, halted)
+    # The signal itself, because an evaluation's take profit is trimmed to its
+    # own remaining headroom and that needs the entry and the stop.
+    signal = conn.execute("SELECT * FROM signal WHERE signal_id=?",
+                          (signal_id,)).fetchone()
+    verdicts = evaluate(conn, seq, policy, halted, signal)
 
     stamp = now()
     for v in verdicts:
@@ -421,12 +548,13 @@ def route(conn: sqlite3.Connection, signal_id: int, seq: int) -> dict:
             INSERT INTO routing_decision
                 (signal_id, seq, account_id, node_id, decision, reason, phase,
                  seat_index, rotation_offset, computed_volume, computed_risk_pct,
-                 policy_id, decided_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 tp_override, policy_id, decided_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(signal_id, account_id) DO NOTHING
         """, (signal_id, seq, v["account_id"], v["node_id"], v["decision"], v["reason"],
               v["phase"], v["seat_index"], v["rotation_offset"], v["computed_volume"],
-              v["computed_risk_pct"], policy["policy_id"], stamp))
+              v["computed_risk_pct"], v.get("tp_override"),
+              policy["policy_id"], stamp))
     conn.commit()
 
     copies = [v for v in verdicts if v["decision"] == "copy"]
@@ -477,8 +605,14 @@ def forecast(conn: sqlite3.Connection) -> dict:
 # Dispatch
 # ---------------------------------------------------------------------------
 
-def routed_instructions(conn: sqlite3.Connection, node_id: str) -> dict[int, float]:
-    """Master tickets this node is cleared to copy, each with its risk percent.
+def routed_instructions(conn: sqlite3.Connection, node_id: str) -> dict[int, dict]:
+    """Master tickets this node is cleared to copy, and how to copy each one.
+
+    `{ticket: {"risk_pct": float, "tp": float | None}}`. Two numbers rather than
+    one because both are decided per ACCOUNT: the risk off `prop_account`, and
+    the take profit off how much this evaluation still needs to pass. `tp` is
+    None for "send the master's own", which is every funded account and every
+    evaluation not yet in reach of its target.
 
     An empty mapping is a real answer -- a resting account, an account still on
     its ladder rung, an account near a fail line. `NoPolicy` is the other thing
@@ -497,12 +631,15 @@ def routed_instructions(conn: sqlite3.Connection, node_id: str) -> dict[int, flo
     """
     current_policy(conn)        # raises NoPolicy; an unrouted fleet does not trade
     rows = conn.execute("""
-        SELECT s.master_ticket, d.computed_risk_pct FROM routing_decision d
+        SELECT s.master_ticket, d.computed_risk_pct, d.tp_override
+          FROM routing_decision d
           JOIN signal s USING (signal_id)
          WHERE d.node_id = ? AND d.decision = 'copy' AND s.status = 'open'
            AND (d.delivered_at IS NOT NULL OR s.expires_at > ?)
     """, (node_id, now())).fetchall()
-    return {int(r["master_ticket"]): float(r["computed_risk_pct"] or 0.0)
+    return {int(r["master_ticket"]): {
+                "risk_pct": float(r["computed_risk_pct"] or 0.0),
+                "tp": None if r["tp_override"] is None else float(r["tp_override"])}
             for r in rows if r["master_ticket"] is not None}
 
 

@@ -59,7 +59,13 @@ import sqlite3
 #     ever filled is not a trade, and recording it as one invented duplicates.
 # v15 `stoplimit` -- a STOP LIMIT order carries two prices, and the fleet could
 #     not copy one at all because there was nowhere to put the second.
-SCHEMA_VERSION = 15
+# v16 `routing_decision.tp_override` and `fleet_policy.target_buffer_pct`. An
+#     evaluation past its target keeps nothing it wins, so its take profit is
+#     trimmed to land just past the line rather than at the master's.
+# v17 `fleet_policy.daily_buffer_pct`. The daily gate stopped at a fixed
+#     fraction of the day's allowance and never asked whether the trade it was
+#     about to send could fit in what was left.
+SCHEMA_VERSION = 17
 
 
 class SchemaVersionError(RuntimeError):
@@ -390,6 +396,16 @@ CREATE TABLE IF NOT EXISTS fleet_policy (
     -- its limit. The seat is spent; bin it deliberately rather than by accident.
     fail_proximity_pct  REAL NOT NULL DEFAULT 20.0,
     daily_proximity_pct REAL NOT NULL DEFAULT 20.0,
+    -- How far PAST the profit target to aim an evaluation's trimmed take
+    -- profit, as a percent of its starting balance. 0.2 is $200 on a $100k
+    -- account: enough to cover commission, swap and the slippage between the
+    -- price we compute from and the fill. 0 disables the trim entirely.
+    target_buffer_pct   REAL NOT NULL DEFAULT 0.2,
+    -- How much MORE than one full loss must be left in the day's allowance
+    -- before a trade is routed, as a percent of the account base. The gate
+    -- above it, `daily_proximity_pct`, is a floor that knows nothing about the
+    -- size of the trade being sent; this is the half that does.
+    daily_buffer_pct    REAL NOT NULL DEFAULT 0.2,
     signal_ttl_seconds  INTEGER NOT NULL DEFAULT 120,
     node_stale_seconds  INTEGER NOT NULL DEFAULT 30,
     created_by TEXT NOT NULL, note TEXT, imported_from TEXT
@@ -447,6 +463,13 @@ CREATE TABLE IF NOT EXISTS routing_decision (
     rotation_offset   INTEGER,
     computed_volume   REAL,
     computed_risk_pct REAL,
+    -- The take profit THIS account was sent, when it differs from the master's.
+    -- An evaluation that needs 3% more to pass gains nothing from a 5R winner:
+    -- the balance resets on promotion, so everything past the line is deleted,
+    -- while the trade can still reverse and cost the pass already earned. NULL
+    -- means the master's own TP travelled unchanged, which is the funded case
+    -- and the ordinary evaluation case.
+    tp_override       REAL,
     policy_id         INTEGER REFERENCES fleet_policy(policy_id),
     decided_at        TEXT    NOT NULL,
     -- Set when a node has actually collected the instruction. A decision that
@@ -856,6 +879,32 @@ V15 = [
     "ALTER TABLE pending_orders ADD COLUMN stoplimit REAL NOT NULL DEFAULT 0",
 ]
 
+# An evaluation that has already cleared its target gains NOTHING from the rest
+# of a winning trade -- the balance resets on promotion, so every dollar past
+# the line is deleted -- while the trade can still reverse and cost the pass it
+# had already earned. So the router trims that account's take profit to land
+# just past the line. `tp_override` is what it sent; `target_buffer_pct` is how
+# far past. Funded accounts are exempt: their threshold is claimed repeatedly
+# and the surplus there is real money.
+V16 = [
+    "ALTER TABLE routing_decision ADD COLUMN tp_override REAL",
+    "ALTER TABLE fleet_policy ADD COLUMN target_buffer_pct REAL NOT NULL DEFAULT 0.2",
+]
+
+# THE DAILY GATE DID NOT KNOW HOW BIG THE TRADE WAS. `daily_proximity_pct`
+# stops routing at a fixed fraction of the day's allowance -- 20% of a 5% limit
+# is "stop at 4% down" -- which is a sound floor and says nothing at all about
+# whether the trade being sent RIGHT NOW can fit in what is left. At 0.95% risk
+# and a $1,000 floor it held by $50, a margin between two unrelated settings;
+# at the policy's own 4.5% ceiling the gate would have waved through a trade
+# risking $4,500 against $1,000 of room. `daily_buffer_pct` is the cushion on
+# top of one full loss, in percent of the account base -- the same unit and the
+# same reason as `target_buffer_pct`, since commission and slippage make a "1R"
+# loss cost slightly more than 1R.
+V17 = [
+    "ALTER TABLE fleet_policy ADD COLUMN daily_buffer_pct REAL NOT NULL DEFAULT 0.2",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -871,6 +920,8 @@ MIGRATIONS: dict[int, list[str]] = {
     13: V13,
     14: V14,
     15: V15,
+    16: V16,
+    17: V17,
 }
 
 

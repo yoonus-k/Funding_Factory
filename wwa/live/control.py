@@ -43,6 +43,9 @@ from .db import now
 # form posts strings; argparse gives typed values; the database wants one shape.
 FIRM_SETTABLE: dict[str, type] = {
     "daily_loss_pct": float, "drawdown_is_trailing": int, "min_trading_days": int,
+    # The hour the firm's trading day starts, UTC. `fleet.trading_day` reads it;
+    # 0 is midnight UTC and is what every row had while nothing read the column.
+    "daily_reset_hour_utc": int,
     "consistency_max_day_pct": float, "news_blackout_minutes": int,
     "weekend_holding_allowed": int, "payout_cycle_days": int,
     "eval_fee_refundable": int, "copy_trading_allowed": int,
@@ -63,6 +66,9 @@ REQUIRED_FIRM_FIELDS = (
     "eval_fail_pct", "funded_start_balance", "funded_lock_pct", "funded_fail_pct",
 )
 
+# The columns that come from the SIMULATOR's `defaults.yaml`. `policy_import`
+# requires every one of them, because a policy half-read from a file is worse
+# than one that refused to load.
 POLICY_COLUMNS = [
     "eval1_seats", "eval1_stagger_trades", "eval1_rotation_on_trades",
     "eval1_rotation_off_trades", "eval2_seats", "eval2_stagger_trades",
@@ -71,6 +77,37 @@ POLICY_COLUMNS = [
     "eval_p1_risk_pct", "eval_p2_risk_pct", "funded_risk_pct",
     "loss_risk_multiplier", "max_risk_pct",
 ]
+
+# The columns the LIVE system owns, with the value to use when there is no
+# policy to inherit from. They are deliberately NOT in `defaults.yaml`: the
+# simulator has no terminals to go stale, no signal to expire and no take
+# profit to trim, and a config field the engine never reads is the
+# inert-parameter debt this repo has already paid off once.
+#
+# **They are carried forward on every supersede, and were not.** Both writers
+# listed only `POLICY_COLUMNS` on the INSERT, so the new row took the schema
+# DEFAULT for each of these -- changing a seat count from the browser silently
+# reset the signal TTL, the fleet risk cap and the reconciliation tolerances,
+# and nothing said so. `target_buffer_pct` would have been the eighth.
+LIVE_POLICY_COLUMNS: dict[str, float] = {
+    "fail_proximity_pct": 20.0,
+    "daily_proximity_pct": 20.0,
+    "signal_ttl_seconds": 120,
+    "node_stale_seconds": 30,
+    "max_fleet_risk_pct": 100.0,
+    "recon_tolerance_abs": 5.0,
+    "recon_tolerance_pct": 0.5,
+    # How far past the profit target to aim an evaluation's trimmed take
+    # profit, as a percent of its starting balance. 0.2 is $200 on a $100k
+    # account. 0 sends the master's own TP to everyone.
+    "target_buffer_pct": 0.2,
+    # How much MORE than one full loss must be left in the day's allowance
+    # before a trade is routed, as a percent of the account base. Same unit and
+    # same reason as the one above: commission, swap and slippage make a "1R"
+    # loss cost slightly more than 1R. `router.daily_floor` takes the stricter
+    # of this and `daily_proximity_pct`.
+    "daily_buffer_pct": 0.2,
+}
 
 # These MUST match the CHECK constraint on `cash_flow.kind` -- and for one word
 # they did not: this tuple said `refund` while the schema said `fee_refund`, so
@@ -720,9 +757,37 @@ def _natural_key(text: str | None) -> tuple:
     return tuple((1, int(p)) if p.isdigit() else (0, p) for p in parts)
 
 
+def _reset_account_sequence(conn: sqlite3.Connection) -> int:
+    """Park the AUTOINCREMENT counter on the highest id in the fleet.
+
+    `prop_account.account_id` is `INTEGER PRIMARY KEY AUTOINCREMENT`, so SQLite
+    keeps a high-water mark in `sqlite_sequence` and **never lowers it by
+    itself** -- that is the guarantee AUTOINCREMENT exists to give. Compacting
+    the ids to 1..5 therefore left the counter on 11, and the next account
+    bought came back as **12**: a fleet renumbered specifically to read 1..N
+    with a 12 at the bottom of it.
+
+    So the counter is reset here and nowhere else. Everywhere else that
+    guarantee is worth having -- an id freed by `account_delete` must not be
+    handed to a different account while the old one is still named in the audit
+    log. This one operation has already decided the opposite, out loud.
+    """
+    top = int(conn.execute(
+        "SELECT COALESCE(MAX(account_id), 0) FROM prop_account").fetchone()[0])
+    # sqlite_sequence has no unique index on `name`, so INSERT OR REPLACE would
+    # append a second row rather than replace the first. Update, then insert
+    # only if there was nothing to update (no account has ever been inserted).
+    cur = conn.execute("UPDATE sqlite_sequence SET seq=? WHERE name='prop_account'",
+                       (top,))
+    if not cur.rowcount:
+        conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('prop_account', ?)",
+                     (top,))
+    return top
+
+
 def accounts_renumber(conn: sqlite3.Connection, order: list[int] | None = None,
                       force: bool = False, actor: str = "operator") -> dict:
-    """Compact the account ids to 1..N, in label order.
+    """Compact the account ids to 1..N, in the order the fleet table shows them.
 
     **This is the one operation that changes an `account_id`, and everywhere else
     in this system that id is treated as permanent** -- it is what carries a
@@ -740,10 +805,12 @@ def accounts_renumber(conn: sqlite3.Connection, order: list[int] | None = None,
     Everything that points at an account moves with it, in one transaction:
     every table in `ACCOUNT_TABLES`, the seat it occupies, its terminal binding,
     and `audit_log.target_id` -- that last one so the account's own history keeps
-    naming it. The mapping is written to the audit log as one entry.
+    naming it. The mapping is written to the audit log as one entry. The
+    AUTOINCREMENT counter is parked on the last id, so the next account bought
+    continues the run rather than resuming the old high-water mark.
     """
     accounts = conn.execute(
-        "SELECT account_id, label, broker_login FROM prop_account").fetchall()
+        "SELECT account_id, label, broker_login, firm_id FROM prop_account").fetchall()
     if not accounts:
         return _fail("no accounts to renumber")
 
@@ -775,13 +842,23 @@ def accounts_renumber(conn: sqlite3.Connection, order: list[int] | None = None,
             return _fail("the order must list every account exactly once")
         sequence = wanted
     else:
+        # The default order is the order the fleet table draws in --
+        # `fleet_view` sorts by `(firm_id, account_id)` -- so afterwards the id
+        # column reads 1..N straight down the page. Sorting by label alone put
+        # the numbering in an order nothing on screen was in, which is the
+        # complaint this operation exists to answer.
         sequence = [int(r["account_id"]) for r in sorted(
-            accounts, key=lambda r: (_natural_key(r["label"] or r["broker_login"]),
+            accounts, key=lambda r: (r["firm_id"] or "",
+                                     _natural_key(r["label"] or r["broker_login"]),
                                      int(r["account_id"])))]
 
     mapping = {old: new for new, old in enumerate(sequence, start=1)}
     if all(old == new for old, new in mapping.items()):
-        return _ok(renumbered=0, mapping={}, unchanged=True)
+        # Still reset the counter. Ids of 1..N with the next insert landing on
+        # 12 is the same defect, and it is the half of it that is invisible
+        # until an account is bought.
+        return _ok(renumbered=0, mapping={}, unchanged=True,
+                   next_id=_reset_account_sequence(conn) + 1)
 
     # Two passes through a scratch range, because a direct 8->6 collides with the
     # 6 that is still there. Offsetting past the highest id in play makes every
@@ -817,13 +894,15 @@ def accounts_renumber(conn: sqlite3.Connection, order: list[int] | None = None,
     # `ACCOUNT_TABLES` rather than discovered from the foreign keys.
     shift([(old, old + offset) for old in mapping])
     shift([(old + offset, new) for old, new in mapping.items()])
+    top = _reset_account_sequence(conn)
 
     safety.audit(conn, actor, "accounts_renumber", "fleet", None,
                  before={"ids": sorted(mapping)},
-                 after={"mapping": {str(k): v for k, v in mapping.items()}})
+                 after={"mapping": {str(k): v for k, v in mapping.items()},
+                        "next_id": top + 1})
     moved = {old: new for old, new in mapping.items() if old != new}
     return _ok(renumbered=len(moved), mapping=mapping, moved=moved,
-               order=[mapping[a] for a in sequence])
+               next_id=top + 1, order=[mapping[a] for a in sequence])
 
 
 # ---------------------------------------------------------------------------
@@ -948,18 +1027,42 @@ def policy_import(conn: sqlite3.Connection, file: str | Path,
     # Supersede rather than overwrite. Every routing decision stamps its
     # policy_id, so "why did A3 rest on trade 412" stays answerable after the
     # policy has moved on.
+    try:
+        current = dict(router.current_policy(conn))
+    except router.NoPolicy:
+        current = {}
     stamp = now()
     conn.execute("UPDATE fleet_policy SET effective_to=? WHERE effective_to IS NULL",
                  (stamp,))
-    columns = ", ".join(POLICY_COLUMNS)
+    # The YAML has nothing to say about the live-only columns, so they come
+    # from the policy being superseded rather than from the schema default --
+    # importing a ladder must not reset the signal TTL or the TP buffer.
+    live = _carry_live_columns(current)
+    columns = ", ".join([*POLICY_COLUMNS, *live])
+    values = [*[flat[c] for c in POLICY_COLUMNS], *live.values()]
     conn.execute(f"""
         INSERT INTO fleet_policy (effective_from, {columns}, created_by, imported_from)
-        VALUES (?,{','.join('?' * len(POLICY_COLUMNS))},?,?)
-    """, [stamp, *[flat[c] for c in POLICY_COLUMNS], actor, str(path)])
+        VALUES (?,{','.join('?' * len(values))},?,?)
+    """, [stamp, *values, actor, str(path)])
     policy_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     safety.audit(conn, actor, "policy_import", "policy", str(policy_id),
                  after={"file": str(path)})
     return _ok(policy_id=policy_id, settings={c: flat[c] for c in POLICY_COLUMNS})
+
+
+def _carry_live_columns(current: dict, settings: dict | None = None) -> dict:
+    """The live-only policy values for a new row: what was asked, else what is
+    in force, else the documented default. Never the schema default by accident.
+    """
+    out = {}
+    for column, fallback in LIVE_POLICY_COLUMNS.items():
+        raw = (settings or {}).get(column)
+        if raw is None:
+            raw = current.get(column)
+        if raw is None:
+            raw = fallback
+        out[column] = int(raw) if column.endswith("_seconds") else float(raw)
+    return out
 
 
 def policy_set(conn: sqlite3.Connection, settings: dict, actor: str = "operator") -> dict:
@@ -1002,14 +1105,16 @@ def policy_set(conn: sqlite3.Connection, settings: dict, actor: str = "operator"
             return _fail(f"{phase} rotation_on_trades must be at least 1 -- "
                          "a level that never trades is not a level")
 
+    values.update(_carry_live_columns(current, settings))
+
     stamp = now()
     conn.execute("UPDATE fleet_policy SET effective_to=? WHERE effective_to IS NULL",
                  (stamp,))
-    columns = ", ".join(POLICY_COLUMNS)
+    columns = list(values)
     conn.execute(f"""
-        INSERT INTO fleet_policy (effective_from, {columns}, created_by, imported_from)
-        VALUES (?,{','.join('?' * len(POLICY_COLUMNS))},?,?)
-    """, [stamp, *[values[c] for c in POLICY_COLUMNS], actor, "control centre"])
+        INSERT INTO fleet_policy (effective_from, {", ".join(columns)}, created_by, imported_from)
+        VALUES (?,{','.join('?' * len(columns))},?,?)
+    """, [stamp, *[values[c] for c in columns], actor, "control centre"])
     policy_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     changed = {k: v for k, v in values.items() if current.get(k) != v}
     safety.audit(conn, actor, "policy_set", "policy", str(policy_id),
@@ -1083,6 +1188,8 @@ def policy_show(conn: sqlite3.Connection) -> dict:
                      "cap": policy["max_risk_pct"],
                      "fail_proximity_pct": policy["fail_proximity_pct"],
                      "daily_proximity_pct": policy["daily_proximity_pct"]},
+               target_buffer_pct=policy["target_buffer_pct"],
+               daily_buffer_pct=_carry_live_columns(dict(policy))["daily_buffer_pct"],
                seated=[dict(r) for r in seated])
 
 
@@ -1327,7 +1434,7 @@ def _table_count(conn: sqlite3.Connection, table: str) -> int:
         return 0                      # a table this build has not created yet
 
 
-def system_reset_preview(conn: sqlite3.Connection, *, keep_cash: bool = False,
+def system_reset_preview(conn: sqlite3.Connection, *, keep_cash: bool = True,
                          wipe_accounts: bool = False) -> dict:
     """Exactly what a reset would destroy, with row counts. Changes nothing.
 
@@ -1358,7 +1465,7 @@ def system_reset_preview(conn: sqlite3.Connection, *, keep_cash: bool = False,
 
 
 def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
-                 keep_cash: bool = False, wipe_accounts: bool = False,
+                 keep_cash: bool = True, wipe_accounts: bool = False,
                  actor: str = "operator") -> dict:
     """Put the whole live system back to the state it was in before it ran.
 
@@ -1369,6 +1476,22 @@ def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
     Keys, firms, the fleet policy, the terminals and their bindings, and the
     audit log all survive, so the fleet comes back up on the same seats and the
     same rules with nothing behind it.
+
+    **`keep_cash` defaults to TRUE, and it used to default to false.** The
+    dialog around it always said the right thing -- *"fees and payouts happened
+    outside this system"* -- while the checkbox under that sentence started
+    unticked, so the ordinary press of the button destroyed the ledger. A
+    deposit is capital the operator typed in; an eval fee is a charge on a card
+    that a reset here cannot un-charge. Neither is something this system
+    *produced*, so under this function's own stated rule -- what it was told
+    stays, what it made goes -- neither was ever in scope. Measured: one press
+    took $3,500 of deposits and $2,836.24 of fees against five live
+    evaluations, recoverable only because the audit entry below records the
+    counts and a file copy happened to be four minutes old.
+
+    Clearing the ledger is still available, and `wipe_accounts` still requires
+    it -- deleting the accounts takes their fees with them either way. It is
+    now a thing you ask for rather than a thing you forget to prevent.
 
     Three deliberate refusals to be tidy:
 
@@ -1579,8 +1702,8 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
         for leg in _rows(conn.execute(f"""
             SELECT d.decision_id, d.signal_id, d.account_id, d.node_id, d.decision,
                    d.reason, d.phase, d.seat_index, d.rotation_offset,
-                   d.computed_volume, d.computed_risk_pct, d.policy_id,
-                   d.decided_at, d.delivered_at,
+                   d.computed_volume, d.computed_risk_pct, d.tp_override,
+                   d.policy_id, d.decided_at, d.delivered_at,
                    a.label, a.broker_login, a.phase AS account_phase,
                    e.execution_id, e.slave_id, e.slave_ticket, e.order_type AS exec_type,
                    e.volume AS exec_volume, e.open_price AS exec_price,

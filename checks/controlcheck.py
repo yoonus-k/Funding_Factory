@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -123,6 +124,45 @@ def read(query: str):
 
 print(f"db   : {DB}")
 print(f"port : {PORT}\n")
+
+
+# ---------------------------------------------------------------------------
+# THE PAGE IS ONE SYNTAX ERROR AWAY FROM BLANK, AND NOTHING HERE COULD SEE IT.
+# `dashboard.html` is served as a static file, so every check below can pass
+# against a page whose script never ran: the tables render their headers and
+# every tbody stays empty. It has happened twice. The most recent one was a
+# BACKTICK inside an HTML comment that was itself inside a JS template literal
+# -- quoting a field name the way every other comment in the file does closed
+# the string, and the browser said "Unexpected identifier".
+#
+# `node --check` is a parse, not a run: it costs nothing and catches exactly the
+# class of defect that empties the page. Missing node is reported as a skip
+# rather than a pass, because a check that silently does nothing is worse than
+# one that is not there.
+# ---------------------------------------------------------------------------
+def check_dashboard_syntax() -> None:
+    page = ROOT / "wwa" / "live" / "web" / "dashboard.html"
+    blocks = re.findall(r"<script[^>]*>(.*?)</script>",
+                        page.read_text(encoding="utf-8"), re.S)
+    ok("the dashboard has script to check", bool(blocks), f"{len(blocks)} block(s)")
+    for index, source in enumerate(blocks):
+        scratch = DB.parent / f"dashboard_block_{index}.js"
+        scratch.write_text(source, encoding="utf-8")
+        try:
+            done = subprocess.run(["node", "--check", str(scratch)],
+                                  capture_output=True, text=True)
+        except (FileNotFoundError, OSError):
+            print(f"  skip node not installed -- dashboard.html block {index} unparsed")
+            continue
+        finally:
+            scratch.unlink(missing_ok=True)
+        detail = "" if done.returncode == 0 else \
+            next((line for line in done.stderr.splitlines() if "Error" in line), "")
+        ok(f"dashboard.html script block {index} parses", done.returncode == 0, detail)
+
+
+print("== the page itself parses ==")
+check_dashboard_syntax()
 
 # The server's output goes to a FILE, not a pipe. Nothing reads a pipe during
 # the run, so once the OS buffer fills (64KB on Windows) uvicorn blocks on its
@@ -558,6 +598,140 @@ try:
     status, result = call(f"/control/accounts/{account_ids[1]}/risk", ADMIN,
                           {"risk_pct": 1.0})
     ok("and it can be put back", status == 200 and result["ok"])
+
+    # -----------------------------------------------------------------------
+    # An evaluation that clears its target keeps NOTHING it wins past the line
+    # -- the balance resets when it promotes -- while the trade can still turn
+    # and cost the pass already earned. So the router trims that account's take
+    # profit to land just past the target. Funded accounts are exempt: their
+    # threshold is claimed repeatedly and the surplus there is real money.
+    #
+    # The fixture is arithmetic, not a magic number: 100k start, 10% target,
+    # balance parked at 108,000 leaves $2,000 to go. 1% risk on 108,000 makes
+    # 1R = $1,080, so the account needs 2,200/1,080 = 2.037R once the 0.2%
+    # ($200) buffer is added -- comfortably inside the 3R the master is aiming
+    # for, which is what makes the trim visible at all.
+    # -----------------------------------------------------------------------
+    print("\n== an evaluation's take profit is trimmed to its own target ==")
+    subject = account_ids[0]
+    poke(f"UPDATE prop_account SET balance=108000, equity=108000 WHERE account_id={subject}",
+         f"UPDATE prop_account SET risk_pct=1.0 WHERE account_id={subject}")
+    call("/trades/open", MASTER, {
+        "master_ticket": 7301, "symbol": "EURUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 1.1000, "sl": 1.0900, "tp": 1.1300})
+
+    row = read("SELECT d.tp_override, d.decision FROM routing_decision d "
+               "JOIN signal s USING (signal_id) "
+               f"WHERE s.master_ticket=7301 AND d.account_id={subject}")
+    trimmed = None if row is None or row[0] is None else float(row[0])
+    ok("the evaluation gets its own take profit", trimmed is not None,
+       f"decision {row[1] if row else '-'}, tp {trimmed}")
+
+    expected = 1.1000 + (2200.0 / 1080.0) * 0.0100
+    ok("and it lands just past the target, not at the master's",
+       trimmed is not None and abs(trimmed - expected) < 0.0002 and trimmed < 1.1300,
+       f"{trimmed} vs master 1.13 (wanted {expected:.5f})")
+    ok("the buffer is what puts it PAST the line",
+       trimmed is not None and trimmed > 1.1000 + (2000.0 / 1080.0) * 0.0100,
+       "without it the trade lands on the line and commission takes it back under")
+
+    told = call("/trades/active", SLAVE, key=None)[1] or []
+    served = [t for t in told if t["master_ticket"] == 7301]
+    ok("and that is the number the terminal is served",
+       bool(served) and trimmed is not None and abs(served[0]["tp"] - trimmed) < 1e-9,
+       f"served {served[0]['tp'] if served else '-'}")
+
+    # This shortens trades; it never lengthens them.
+    call("/trades/open", MASTER, {
+        "master_ticket": 7302, "symbol": "EURUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 1.1000, "sl": 1.0900, "tp": 1.1050})
+    row = read("SELECT d.tp_override FROM routing_decision d JOIN signal s USING (signal_id) "
+               f"WHERE s.master_ticket=7302 AND d.account_id={subject}")
+    ok("a master target nearer than the line is left alone",
+       row is not None and row[0] is None, f"tp_override {row[0] if row else '-'}")
+
+    # Far from its target there is nothing to trim: the account cannot reach the
+    # line on this trade at all, so the master's own TP is already the shorter.
+    poke(f"UPDATE prop_account SET balance=100000, equity=100000 WHERE account_id={subject}")
+    call("/trades/open", MASTER, {
+        "master_ticket": 7303, "symbol": "EURUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 1.1000, "sl": 1.0900, "tp": 1.1300})
+    row = read("SELECT d.tp_override FROM routing_decision d JOIN signal s USING (signal_id) "
+               f"WHERE s.master_ticket=7303 AND d.account_id={subject}")
+    ok("an account far from its target is not trimmed short",
+       row is not None and row[0] is None, f"tp_override {row[0] if row else '-'}")
+
+    status, result = call("/control/policy", ADMIN,
+                          {"settings": {"target_buffer_pct": 0}, "reseat": False})
+    ok("the buffer is a policy setting", status == 200 and result.get("ok"),
+       str(result.get("error", ""))[:60])
+    poke(f"UPDATE prop_account SET balance=108000, equity=108000 WHERE account_id={subject}")
+    call("/trades/open", MASTER, {
+        "master_ticket": 7304, "symbol": "EURUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 1.1000, "sl": 1.0900, "tp": 1.1300})
+    row = read("SELECT d.tp_override FROM routing_decision d JOIN signal s USING (signal_id) "
+               f"WHERE s.master_ticket=7304 AND d.account_id={subject}")
+    ok("and 0 sends the master's own TP to everyone",
+       row is not None and row[0] is None, f"tp_override {row[0] if row else '-'}")
+
+    call("/control/policy", ADMIN, {"settings": {"target_buffer_pct": 0.2}, "reseat": False})
+    shown = call("/control/policy", DASH)[1]
+    ok("the policy reports it, so the dialog can show it",
+       shown.get("target_buffer_pct") == 0.2, str(shown.get("target_buffer_pct")))
+
+    # A policy change must not quietly reset the live-only columns. Both writers
+    # listed only POLICY_COLUMNS on the INSERT, so every supersede took the
+    # schema DEFAULT for the TTL, the fleet cap and the tolerances -- and the
+    # buffer would have been the eighth thing silently reverting.
+    poke("UPDATE fleet_policy SET signal_ttl_seconds=600 WHERE effective_to IS NULL")
+    call("/control/policy", ADMIN, {"settings": {"eval1_seats": 5}, "reseat": False})
+    row = read("SELECT signal_ttl_seconds, target_buffer_pct FROM fleet_policy "
+               "WHERE effective_to IS NULL")
+    ok("a policy change carries the live-only settings forward",
+       row is not None and row[0] == 600 and row[1] == 0.2,
+       f"ttl {row[0] if row else '-'}, buffer {row[1] if row else '-'}")
+
+    poke(f"UPDATE prop_account SET balance=100000, equity=100000 WHERE account_id={subject}")
+
+    # `trimmed_tp` is a pure function, so the cases that need no fleet are
+    # asserted straight against it. The funded one is the reason: a funded
+    # account trimmed at its lock threshold would have its only paying trades
+    # capped, and building that state over HTTP costs a promotion and a seat
+    # for one boolean.
+    from wwa.live import router as _router                       # noqa: E402
+
+    def _signal(price=1.10, sl=1.09, tp=1.13, stoplimit=0.0):
+        return {"price": price, "sl": sl, "tp": tp, "stoplimit": stoplimit}
+
+    room = {"target": 2000.0}
+    ok("a FUNDED account is never trimmed",
+       _router.trimmed_tp(_signal(), room, "funded", 1080.0, 0.2, 100000.0) is None,
+       "its threshold is claimed repeatedly -- the surplus there is real money")
+    ok("both evaluation levels are",
+       all(_router.trimmed_tp(_signal(), room, p, 1080.0, 0.2, 100000.0) is not None
+           for p in ("eval1", "eval2")))
+    ok("a trade with no stop cannot be measured in R, so it is left alone",
+       _router.trimmed_tp(_signal(sl=0), room, "eval1", 1080.0, 0.2, 100000.0) is None)
+    ok("an account already past its target is left alone",
+       _router.trimmed_tp(_signal(), {"target": 0.0}, "eval1", 1080.0, 0.2, 100000.0) is None,
+       "safety.check_limits has already locked it")
+    # A SELL: the target is BELOW the entry, and getting the sign wrong puts the
+    # take profit on the losing side of the trade.
+    sell = _router.trimmed_tp(_signal(price=1.10, sl=1.11, tp=1.07), room,
+                              "eval1", 1080.0, 0.2, 100000.0)
+    ok("a sell is trimmed downwards", sell is not None and 1.07 < sell < 1.10,
+       f"{sell}")
+    # A STOP LIMIT enters at its limit price, and R is measured from the fill.
+    # `tp=0` -- no master target -- because with one, the trigger-priced version
+    # is short-circuited by the "never lengthen a trade" rule and returns None,
+    # which would pass this check for the wrong reason.
+    plain = _router.trimmed_tp(_signal(price=1.20, sl=1.09, tp=0), room,
+                               "eval1", 1080.0, 0.2, 100000.0)
+    limit = _router.trimmed_tp(_signal(price=1.20, sl=1.09, tp=0, stoplimit=1.10), room,
+                               "eval1", 1080.0, 0.2, 100000.0)
+    ok("a stop limit is measured from the price it FILLS at, not its trigger",
+       limit is not None and plain is not None and abs(limit - 1.12037) < 0.0002
+       and abs(plain - limit) > 0.01, f"trigger {plain}, limit {limit}")
 
     print("\n== the calendar is the simulator's own chart ==")
     status, chart = call("/live/calendar?width=900", DASH)
@@ -1161,8 +1335,199 @@ try:
         """).fetchone()[0]
         ok("nothing is left pointing at an id that no longer exists", orphans == 0,
            f"{orphans} orphaned row(s)")
+
+    # The half of this that is invisible until an account is bought.
+    # `account_id` is AUTOINCREMENT, so SQLite keeps a high-water mark that it
+    # never lowers by itself -- which is the whole point of AUTOINCREMENT and
+    # exactly wrong here. A fleet compacted to 1..5 handed the next purchase a
+    # **12**, i.e. the gap the renumber was run to close, reopened one row
+    # further down.
+    ok("the renumber says what the next account will be",
+       result.get("next_id") == len(ids) + 1, str(result.get("next_id")))
+    status, added = call("/control/accounts", ADMIN, {
+        "firm_id": "wwa", "login": "579000", "server": "FTMO-Server",
+        "label": "FTMO 100k #9", "phase": "eval1"})
+    ok("...and the next account bought actually gets it",
+       status == 200 and added.get("account_id") == len(ids) + 1,
+       f"got {added.get('account_id')}, wanted {len(ids) + 1}")
+    call(f"/control/accounts/{added['account_id']}/delete", ADMIN,
+         {"confirm": added["account_id"]})
+
+    # Running it on a fleet already in order still has work to do: the ids can
+    # read 1..N while the counter sits far above them, which is the state a
+    # delete leaves behind.
+    call("/control/accounts/renumber", ADMIN, {"force": True})
+    status, result = call("/control/accounts/renumber", ADMIN, {"force": True})
+    ok("an already-ordered fleet still gets its counter parked",
+       status == 200 and result.get("unchanged") and result.get("next_id") == len(ids) + 1,
+       f"unchanged={result.get('unchanged')} next={result.get('next_id')}")
+
     account_ids = [a["account_id"] for a in
                    call("/control/accounts", DASH)[1]["accounts"]]
+
+    # -----------------------------------------------------------------------
+    # THE DAILY LOSS GUARD. A prop firm's daily limit kills more evaluations
+    # than its total drawdown does, and it is the one line that can be breached
+    # by a single trade sized normally. Three things have to hold, and only the
+    # first of them used to:
+    #
+    #   1. stop near the line       -- `daily_proximity_pct`, a floor on the
+    #                                  day's allowance. 20% of a 5% limit is
+    #                                  "stop once the account is 4% down".
+    #   2. stop before the TRADE    -- `daily_buffer_pct`. The floor knows the
+    #                                  limit and not the order about to go out;
+    #                                  at the policy's 4.5% ceiling it would
+    #                                  have sent a trade risking $4,500 against
+    #                                  $1,000 of room.
+    #   3. count what is OPEN       -- the daily leg is measured on the worse of
+    #                                  balance and equity, because a position
+    #                                  3% down has already spent 3% of the day.
+    # -----------------------------------------------------------------------
+    print("\n== the daily loss guard ==")
+    from wwa.live import fleet as fleet_mod, router as router_mod
+
+    # The day rolls at the FIRM's hour, and `daily_reset_hour_utc` was a column
+    # nothing read. At hour 0 this is the identity, which is why switching it on
+    # needed no migration and no existing row changed meaning.
+    ok("at midnight UTC the trading day is just the date",
+       fleet_mod.trading_day("2026-08-17T23:30:00", 0) == "2026-08-17",
+       fleet_mod.trading_day("2026-08-17T23:30:00", 0))
+    ok("a 22:00 rollover puts 21:59 in the old day and 22:01 in the new",
+       fleet_mod.trading_day("2026-08-17T21:59:00", 22) == "2026-08-16"
+       and fleet_mod.trading_day("2026-08-17T22:01:00", 22) == "2026-08-17",
+       f'{fleet_mod.trading_day("2026-08-17T21:59:00", 22)} then '
+       f'{fleet_mod.trading_day("2026-08-17T22:01:00", 22)}')
+    ok("an unparseable stamp falls back rather than stopping the fleet",
+       fleet_mod.trading_day("not-a-timestamp", 22) == "not-a-time",
+       "a guard that throws on a bad clock reading stops the fleet for the wrong reason")
+
+    # A firm with no daily rule declares nothing, and `None` is not zero: the
+    # guard must not read "no room left" off a limit that does not exist.
+    firm_rules = {"eval_p1_target_pct": 10.0, "eval_p2_target_pct": 5.0,
+                  "eval_fail_pct": 10.0, "funded_lock_pct": 3.0,
+                  "funded_fail_pct": 10.0, "drawdown_is_trailing": 0,
+                  "daily_loss_pct": None, "daily_reset_hour_utc": 0}
+    account = {"balance": 100000.0, "equity": 100000.0, "phase": "eval1",
+               "starting_balance": 100000.0, "peak_balance": 100000.0,
+               "daily_start_balance": 100000.0}
+    ok("a firm with no daily rule reports no daily room, not zero room",
+       fleet_mod.headroom(account, firm_rules)["daily"] is None)
+
+    firm_rules = {**firm_rules, "daily_loss_pct": 5.0}
+    ok("with a 5% limit the room is 5% of the day's opening balance",
+       fleet_mod.headroom(account, firm_rules)["daily"] == 5000.0,
+       str(fleet_mod.headroom(account, firm_rules)["daily"]))
+
+    # THE EQUITY LEG. Balance untouched, one position 3,000 down: the firm has
+    # already spent 3% of this account's day and our number said 5,000 for as
+    # long as the position stayed open -- which is the entire window in which
+    # the decision to send another trade gets made.
+    floating = {**account, "equity": 97000.0}
+    ok("an open loss spends the day's allowance before it closes",
+       fleet_mod.headroom(floating, firm_rules)["daily"] == 2000.0,
+       str(fleet_mod.headroom(floating, firm_rules)["daily"]))
+    ok("...and an open PROFIT does not inflate it",
+       fleet_mod.headroom({**account, "equity": 108000.0}, firm_rules)["daily"] == 5000.0,
+       "the worse of the two, never the better")
+    ok("the basis says when the day rolls, so the number can be checked",
+       fleet_mod.headroom(account, firm_rules)["daily_basis"] == "utc_midnight"
+       and fleet_mod.headroom(
+           account, {**firm_rules, "daily_reset_hour_utc": 22})["daily_basis"] == "utc_2200")
+
+    # THE GATE ITSELF. `daily_floor` returns how much room one more trade needs.
+    policy_row = {"daily_proximity_pct": 20.0, "daily_buffer_pct": 0.2}
+    limited = {"daily_start_balance": 100000.0, "daily_loss_pct": 5.0}
+    ok("with a tiny trade the proximity floor is what binds",
+       router_mod.daily_floor(limited, policy_row, 100000.0, 100.0) == 1000.0,
+       "20% of a $5,000 allowance — stop at 4% down")
+    ok("with a big trade the trade itself is what binds",
+       router_mod.daily_floor(limited, policy_row, 100000.0, 4500.0) == 4700.0,
+       "one full loss plus the $200 buffer, not the $1,000 floor")
+    ok("the buffer is on top of the loss, not instead of it",
+       router_mod.daily_floor(limited, {**policy_row, "daily_buffer_pct": 0},
+                              100000.0, 4500.0) == 4500.0)
+    ok("a policy row written before the column existed still answers",
+       router_mod.daily_floor(limited, {"daily_proximity_pct": 20.0},
+                              100000.0, 4500.0) == 4700.0,
+       "falls back to the documented default, not to zero")
+
+    # And the wiring: the firm's number reaches the router, and the router
+    # refuses. Every account is pushed under its own daily floor, so whatever
+    # the duty cycle is doing this signal, nobody may be copied.
+    firms_now = {a["firm_id"] for a in call("/control/accounts", DASH)[1]["accounts"]}
+    for firm_id in firms_now:
+        call(f"/control/firms/{firm_id}", ADMIN, {"daily_loss_pct": 5.0})
+    room_now = {a["account_id"]: (a["headroom"] or {}).get("daily")
+                for a in call("/control/accounts", DASH)[1]["accounts"]}
+    ok("the firm's limit reaches every account's headroom",
+       all(v is not None for v in room_now.values()),
+       f"{sum(v is not None for v in room_now.values())} of {len(room_now)} accounts")
+
+    poke("UPDATE prop_account SET daily_start_balance=balance*1.049, "
+         "day_rollover_date=NULL")
+    call("/trades/open", MASTER, {
+        "master_ticket": 7401, "symbol": "EURUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 1.1000, "sl": 1.0900, "tp": 1.1300})
+    probe = sqlite3.connect(DB, timeout=10)
+    try:
+        verdicts = [{"account_id": r[0], "decision": r[1], "reason": r[2]}
+                    for r in probe.execute(
+                        "SELECT d.account_id, d.decision, d.reason FROM routing_decision d "
+                        "JOIN signal s USING (signal_id) WHERE s.master_ticket=7401")]
+    finally:
+        probe.close()
+    ok("an account with no daily room left is not sent the trade",
+       verdicts and not [v for v in verdicts if v["decision"] == "copy"],
+       f"{len([v for v in verdicts if v['decision'] == 'copy'])} copied of {len(verdicts)}")
+    ok("...and it says so — 'too near the daily loss limit'",
+       any(v["reason"] == router_mod.SKIP_DAILY_LOCK for v in verdicts),
+       ", ".join(sorted({v["reason"] for v in verdicts})))
+
+    # Put it back, or every check after this one is measuring a locked fleet.
+    poke("UPDATE prop_account SET daily_start_balance=balance, day_rollover_date=NULL")
+    poke("UPDATE firm SET daily_loss_pct=NULL")
+
+    # -----------------------------------------------------------------------
+    # THE RESET DOES NOT EAT THE MONEY. This is last because it empties the
+    # record, and it exists because it did not always: `keep_cash` defaulted to
+    # false while the checkbox above it read "fees and payouts happened outside
+    # this system", so the ordinary press of the button destroyed the ledger.
+    # On the live fleet that was $3,500 of deposits and $2,836.24 of fees
+    # against five evaluations -- recoverable only because the audit entry
+    # records the counts and a file copy happened to be four minutes old.
+    #
+    # A deposit is capital the operator typed in and an eval fee is a charge on
+    # a card. Neither is something this system PRODUCED, which is the rule the
+    # reset states about itself.
+    # -----------------------------------------------------------------------
+    print("\n== a reset empties the record, not the bankroll ==")
+    status, plan = call("/control/reset", DASH)
+    money = plan.get("money") or {}
+    kept = {e["table"] for e in plan.get("keeps", [])}
+    ok("by default the cash ledger is on the KEEP side of the preview",
+       status == 200 and "cash_flow" in kept and money.get("kept") is True,
+       f"cash_flow is {'kept' if 'cash_flow' in kept else 'cleared'}")
+    ok("...and the preview says so in dollars, not in row counts",
+       money.get("fees_paid", 0) > 0, f"${money.get('fees_paid')} of fees at stake")
+
+    status, plan = call("/control/reset?keep_cash=false", DASH)
+    ok("asking for it explicitly still clears it",
+       status == 200 and "cash_flow" not in {e["table"] for e in plan.get("keeps", [])},
+       "clearing the ledger is available, it is just not the default")
+
+    before_cash = read("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM cash_flow")
+    status, result = call("/control/reset", ADMIN, {"confirm": "RESET"})
+    ok("the reset runs", status == 200 and result.get("ok"),
+       f"{result.get('rows_deleted', result.get('error'))} row(s) deleted")
+    after_cash = read("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM cash_flow")
+    ok("a reset that says nothing about the money leaves every row of it",
+       before_cash[0] > 0 and after_cash == before_cash,
+       f"{before_cash[0]} row(s) / ${before_cash[1]:.2f} before, "
+       f"{after_cash[0]} / ${after_cash[1]:.2f} after")
+    ok("while the trade record it was pressed for is gone",
+       read("SELECT COUNT(*) FROM signal")[0] == 0
+       and read("SELECT COUNT(*) FROM routing_decision")[0] == 0,
+       "signals and routing decisions cleared")
 
 except BaseException:
     # A call that times out or 500s is unreadable without the server's own
