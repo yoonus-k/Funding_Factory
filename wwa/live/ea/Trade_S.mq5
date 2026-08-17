@@ -570,6 +570,7 @@ void ReportClosedDeals()
 
       double open_price = 0.0, sl = 0.0, close_price = 0.0;
       double volume = 0.0, profit = 0.0, commission = 0.0, swap = 0.0;
+      double in_volume = 0.0, out_volume = 0.0;
       datetime opened_at = 0, closed_at = 0;
       string symbol = "";
       int order_type = 0;
@@ -593,7 +594,11 @@ void ReportClosedDeals()
             // the opening one and there is nothing to invert.
             order_type = (HistoryDealGetInteger(d, DEAL_TYPE) == DEAL_TYPE_BUY) ? 0 : 1;
             if(symbol == "") symbol = HistoryDealGetString(d, DEAL_SYMBOL);
+            // The FIRST entry's size, because that is what the risk was sized
+            // on and therefore what an R multiple is measured against. The
+            // running total below is a different question -- see the balance.
             if(volume == 0.0) volume = HistoryDealGetDouble(d, DEAL_VOLUME);
+            in_volume += HistoryDealGetDouble(d, DEAL_VOLUME);
          }
          else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
          {
@@ -606,10 +611,36 @@ void ReportClosedDeals()
             closed_at    = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
             close_reason = HistoryDealGetInteger(d, DEAL_REASON);
             if(symbol == "") symbol = HistoryDealGetString(d, DEAL_SYMBOL);
+            out_volume  += HistoryDealGetDouble(d, DEAL_VOLUME);
             has_close = true;
          }
       }
       if(!has_close) continue;
+
+      // A PARTIAL CLOSE IS NOT A CLOSE, and pass 1 cannot tell them apart: it
+      // selects on a DEAL_ENTRY_OUT existing, and a position that has given
+      // back 55% has one of those while still holding the other 45%.
+      //
+      // Reporting it there costs the trade twice. The server writes an
+      // `execution_close` and marks the execution closed while the position is
+      // live, so the record books a runner that has not finished at the P&L of
+      // the leg that has -- and `MarkPositionReported` plus the `TS_M_` delete
+      // below then retire the position for the rest of the session, so the
+      // remaining 45% is never reported at all. The final result would be lost
+      // for good, and `sweep_closes` would eventually infer something else in
+      // its place.
+      //
+      // The volume balance is the test, not `PositionSelectByTicket`: a broker
+      // can hand a partially closed position a NEW ticket (`CheckAndModifyTrade`
+      // heals exactly that), so the deal history is the only thing that answers
+      // reliably. It also covers a scale-in, where more went in than has come
+      // back out. Half a lot step of slack absorbs the rounding.
+      if(out_volume < in_volume - 0.001)
+      {
+         Print("[S] #", position_id, " partially closed (", out_volume, " of ",
+               in_volume, " lots out) -- holding the report until the last leg");
+         continue;
+      }
 
       double risk = RiskAmount(symbol, volume, open_price, sl);
 
@@ -1112,6 +1143,17 @@ void CheckAndModifyTrade(long master_ticket, double master_lots, double new_sl, 
                target_vol = BrokerLots(symbol, g_mappings[i].intended_lots
                                                * (master_lots / opened_at_master));
 
+            // A SCALE-IN IS NOT MIRRORED, and that is deliberate rather than
+            // missing. Adding volume to a funded account is a new risk, so it
+            // has to answer the same gates an entry does -- the daily floor,
+            // the fleet cap, the fail-line proximity -- and none of them are
+            // reachable from here. Copying it blind would put size on an
+            // account the router had already decided to stop sending to. Said
+            // out loud so it is a decision on the record and not a silence.
+            if(target_vol > pos_vol + 0.001)
+               Print("[S] master increased #", master_ticket, " to ", master_lots,
+                     " lots -- NOT mirrored (we hold ", pos_vol, ")");
+
             // --- Check Partial Close ---
             if(target_vol < pos_vol - 0.001)
             {
@@ -1119,11 +1161,11 @@ void CheckAndModifyTrade(long master_ticket, double master_lots, double new_sl, 
                double min_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
                double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
                double max_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
-               
+
                diff = MathFloor(diff / lot_step) * lot_step;
                diff = NormalizeDouble(diff, 2);
-               
-               if(diff >= min_lot) 
+
+               if(diff >= min_lot)
                {
                   if(diff > max_lot) diff = max_lot;
                   
@@ -1145,6 +1187,21 @@ void CheckAndModifyTrade(long master_ticket, double master_lots, double new_sl, 
                   } else {
                      Print("[S] ERR partial close e:", GetLastError());
                   }
+               }
+               else
+               {
+                  // A SLICE SMALLER THAN THE MINIMUM LOT CANNOT BE TAKEN, and
+                  // the whole point of risk sizing is that our position is a
+                  // fraction of the master's -- so the master closing 55% of
+                  // 1.00 lots is us closing 55% of 0.02, which the broker will
+                  // not do below its own step. We hold the lot rather than
+                  // rounding it to a full exit: the master is still in the
+                  // trade, and closing all of it would turn "took some profit"
+                  // into "left". It is printed because otherwise the fleet
+                  // silently stops copying an instruction it did receive.
+                  Print("[S] #", master_ticket, " partial close of ", pos_vol,
+                        " -> ", target_vol, " is under the ", min_lot,
+                        " minimum -- holding the position whole");
                }
             }
 

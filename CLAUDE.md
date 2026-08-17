@@ -437,6 +437,38 @@ which was a bug the moment sizing stopped being a fixed ratio:
   (`ExpectedLots`, the unjittered centre). It identifies a position this EA already opened
   but lost the mapping to; if it stops recognising them, the trade is opened a *second* time.
 
+**A PARTIAL CLOSE IS NOT A CLOSE, and `ReportClosedDeals` could not tell them apart.** Its
+first pass selects a position on a `DEAL_ENTRY_OUT` deal existing — and a runner that has
+given back 55% has one of those while still holding the other 45%. It then reported the
+position as finished at the P&L of the leg that had closed, and `MarkPositionReported` plus
+the `TS_M_` delete retired it for the rest of the session, so **the remaining 45% was never
+reported at all**: `record_close` marked the execution closed under a live position, and the
+trade's real result was lost for good, with `sweep_closes` eventually inferring something
+else in its place. The gate is the **volume balance from the deal history** —
+`sum(IN) > sum(OUT)` means a leg is still open — and not `PositionSelectByTicket`, because a
+broker can hand a partially closed position a *new* ticket (`CheckAndModifyTrade` heals
+exactly that) and because the same sum covers a scale-in for free. `record_close` also
+restores `execution.volume` to the size the trade was **opened** at: telemetry leaves the
+remnant there, and 0.45 lots sitting beside a full-lot `risk_amount` reads as a sizing fault.
+
+**One position is one execution, one R and one cell**, so a runner appears on the calendar
+when its last leg closes and its R is the whole trade's net against the risk it was *opened*
+with. The consequence to expect: between the first partial and the final exit the broker's
+balance carries realised profit that our record has no `execution_close` for, so
+`safety.expected_balance` runs short and `recon_drift` warns. It is transient and clears
+itself on the final report — and it is a warning, not a breach, so **routing is unaffected**.
+`recon_baseline` is emphatically not the answer to it: that column is for a gap that can
+never close, and this one closes on its own.
+
+**A SCALE-IN IS NOT MIRRORED, and that is a decision rather than a gap.** Adding volume to a
+funded account is new risk, so it has to answer the gates an entry does — the daily floor,
+the fleet cap, the fail-line proximity — and none of them are reachable from inside
+`CheckAndModifyTrade`. Copying it blind would put size on an account the router had already
+stopped sending to. The EA prints it instead of ignoring it silently. Likewise **a slice
+under the broker's minimum lot leaves the position whole**: our position is a *fraction* of
+the master's, so the master closing 55% of 1.00 lots is us closing 55% of 0.02, and rounding
+that to a full exit would turn "took some profit" into "left".
+
 The three policy `*_risk_pct` columns stay imported and printed by `policy show` — they are a
 faithful copy of the simulator policy the fleet was built from — but `max_risk_pct` is the
 only one that now affects a live order. **The simulator itself is unchanged**: there, risk is

@@ -290,6 +290,16 @@ def record_close(conn: sqlite3.Connection, slave_id: str, deal,
         if deal.risk_amount:
             conn.execute("UPDATE execution SET risk_amount=? WHERE execution_id=?",
                          (float(deal.risk_amount), execution_id))
+        # `volume` is the size the trade was OPENED at, and telemetry leaves the
+        # remnant there after a partial close -- `observe` writes whatever the
+        # terminal currently holds, which for a runner that gave back 55% is the
+        # 45%. The close report reads the opening deal, so it is the one source
+        # that still knows. It matters because `risk_amount` beside it is the
+        # full-size figure an R multiple is measured against, and a row saying
+        # 0.45 lots risked a full lot's worth reads as a sizing fault.
+        if deal.volume:
+            conn.execute("UPDATE execution SET volume=? WHERE execution_id=?",
+                         (float(deal.volume), execution_id))
 
     _write_close(conn, execution_id,
                  closed_at=deal.closed_at or now(),
