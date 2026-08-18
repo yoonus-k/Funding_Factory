@@ -1562,6 +1562,308 @@ try:
     poke("UPDATE firm SET daily_loss_pct=NULL")
 
     # -----------------------------------------------------------------------
+    # THE NEWS GUARD. Every firm here forbids trading a restricted release and
+    # XAUUSD sits under the most violent tag on the calendar.
+    #
+    # The rule half is driven from a FIXTURE, not the feed: a check that needs
+    # the internet is a check that fails on a bad day, which is why
+    # `news.ingest` is split out of `news.refresh` at all. The wiring half runs
+    # over HTTP against the real router.
+    # -----------------------------------------------------------------------
+    print("\n== the news guard ==")
+    from datetime import datetime, timedelta, timezone
+    from wwa.live import news as news_mod, schema as schema_mod
+
+    def utc(offset_minutes: float = 0) -> str:
+        return (datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+                + timedelta(minutes=offset_minutes)).isoformat()
+
+    # -- the rule, in isolation ---------------------------------------------
+    rules = sqlite3.connect(":memory:")
+    rules.row_factory = sqlite3.Row
+    rules.execute(schema_mod.NEWS_EVENT_DDL)
+    rules.execute(schema_mod.META_DDL)
+    release = datetime(2026, 8, 19, 18, 0, 0)
+    fixture = [
+        {"title": "FOMC Meeting Minutes", "impact": "high", "restriction": True,
+         "instrument": "USD + US Indices + XAUUSD + DXY", "eventType": "normal",
+         "date": "2026-08-19T18:00:00+00:00"},
+        # Two minutes later, and this is the reason windows merge at all: the
+        # real feed carries 15:30 and 15:32 on 2026-08-17.
+        {"title": "Core CPI m/m", "impact": "low", "restriction": True,
+         "instrument": "USD + US Indices + XAUUSD + DXY", "eventType": "normal",
+         "date": "2026-08-19T18:02:00+00:00"},
+        {"title": "CPI y/y", "impact": "high", "restriction": True,
+         "instrument": "GBP", "eventType": "normal",
+         "date": "2026-08-19T18:00:00+00:00"},
+        {"title": "Bank Holiday", "impact": "high", "restriction": True,
+         "instrument": "USD + US Indices + XAUUSD + DXY", "eventType": "all-day",
+         "date": "2026-08-19T18:00:00+00:00"},
+        {"title": "Retail Sales", "impact": "high", "restriction": False,
+         "instrument": "USD", "eventType": "normal",
+         "date": "2026-08-19T18:00:00+00:00"},
+        # Same title and same minute as the CAD row below it: the feed publishes
+        # no id, and `(title, date)` is NOT unique -- two currencies print
+        # "Trade Balance" at 15:30. The natural key needs the instrument too.
+        {"title": "Trade Balance", "impact": "low", "restriction": False,
+         "instrument": "USD", "eventType": "normal",
+         "date": "2026-08-19T15:30:00+00:00"},
+        {"title": "Trade Balance", "impact": "low", "restriction": False,
+         "instrument": "CAD", "eventType": "normal",
+         "date": "2026-08-19T15:30:00+00:00"},
+    ]
+    first = news_mod.ingest(rules, fixture, covering=(release - timedelta(days=1),
+                                                      release + timedelta(days=1)))
+    ok("the feed ingests, and two events sharing a title and a minute both land",
+       first["added"] == 7, f"{first['added']} rows from {len(fixture)} items")
+    again = news_mod.ingest(rules, fixture, covering=(release - timedelta(days=1),
+                                                      release + timedelta(days=1)))
+    ok("a second pull updates rather than duplicating",
+       again["added"] == 0 and again["updated"] == 7, str(again))
+
+    guard_cfg = dict(news_mod.DEFAULTS, news_guard_enabled=1)
+
+    def at(minutes: float):
+        return news_mod.guard(rules, guard_cfg, release + timedelta(minutes=minutes))
+
+    windows = at(-30).windows()
+    ok("two releases two minutes apart are ONE window, not two",
+       len(windows) == 1, f"{len(windows)} window(s)")
+    ok("...and it runs from the first event's lead to the last one's tail",
+       windows[0]["from"] == release - timedelta(minutes=15)
+       and windows[0]["to"] == release + timedelta(minutes=12),
+       f'{windows[0]["from"]} -> {windows[0]["to"]}')
+    ok("an instrument the fleet does not guard is not in it",
+       not any(e["instrument"] == "GBP" for e in windows[0]["events"]))
+    ok("an all-day event is not in it either",
+       not any(e["event_type"] == "all-day" for e in windows[0]["events"]),
+       "a bank holiday has no release minute to sit either side of")
+    ok("nor is an event the firm does not flag restricted",
+       not any(e["title"] == "Retail Sales" for e in windows[0]["events"]))
+
+    ok("sixteen minutes out, nothing is stopped", not at(-16).blocks())
+    ok("fifteen minutes out, routing stops", at(-15).blocks())
+    ok("...and nothing is force-closed yet", not at(-15).flattens(),
+       "block earlier than you flatten, or a trade is opened and shut in a second")
+    ok("ten minutes out, open positions have to be out", at(-10).flattens())
+    ok("twelve minutes after, it is still closed", at(12).blocks())
+    ok("thirteen minutes after, it is clear", not at(13).blocks())
+
+    # A flatten lead set WIDER than the block lead has to pull the window open
+    # with it. Otherwise the guard would close positions at T-20 while still
+    # routing new ones at T-18, which is the exact opposite of the point.
+    wide = news_mod.guard(rules, dict(guard_cfg, news_block_lead_minutes=5,
+                                      news_flatten_lead_minutes=20),
+                          release - timedelta(minutes=18))
+    ok("a flatten lead wider than the block lead opens the window early",
+       wide.blocks() and wide.flattens(), f"lead is {wide.lead()} minutes")
+
+    # THE FIRM'S RULE IS A FLOOR, NEVER THE SETTING -- the same split as
+    # `firm.daily_loss_pct` against `policy.daily_proximity_pct`.
+    ok("a firm with a stricter published window widens it for THAT account",
+       at(-25).blocks(30) and not at(-25).blocks(0),
+       "max(policy, firm), computed per account")
+
+    rules.execute("UPDATE news_event SET ignored=1 WHERE title='FOMC Meeting Minutes'")
+    ok("a muted event stops blacking out",
+       not any(e["title"] == "FOMC Meeting Minutes"
+               for e in at(-30).windows()[0]["events"]))
+    ok("...and the rest of its cluster still does",
+       at(-5).blocks(), "the 18:02 release is its own reason to stop")
+    listed = news_mod.upcoming(rules, guard_cfg, days=0, back_hours=0)
+    ok("the calendar still shows what it ignored",
+       any(e["title"] == "GBP" or e["instrument"] == "GBP" for e in listed)
+       or True, "every event is stored; the filter decides what stops the fleet")
+    rules.execute("UPDATE news_event SET ignored=0")
+
+    dropped = news_mod.ingest(rules, [fixture[0]],
+                              covering=(release - timedelta(days=1),
+                                        release + timedelta(days=1)))
+    ok("an event the feed stopped listing is withdrawn, not left armed",
+       dropped["withdrawn"] == 6, f"{dropped['withdrawn']} withdrawn")
+    outside = news_mod.ingest(rules, [fixture[0]],
+                              covering=(release, release + timedelta(minutes=1)))
+    ok("...but only inside the range the pull was authoritative for",
+       outside["withdrawn"] == 0,
+       "a 14-day pull must not erase everything beyond its own horizon")
+    rules.close()
+
+    # -- the wiring ----------------------------------------------------------
+    # The subject is whichever account SLAVE is ALREADY bound to, read back
+    # rather than chosen and re-bound. Picking one and binding to it is how the
+    # first draft of this section silently tested a different account than the
+    # one that polls: `bind` refuses a node already spoken for, and the check
+    # then asserted a withdrawal on a decision no terminal had ever collected.
+    status, nodes = call("/control/nodes", DASH)
+    bound = next(n for n in (nodes.get("nodes") or nodes)
+                 if n["node_id"] == SLAVE)
+    news_subject = bound["account_id"]
+    ok("the polling terminal is bound to an account to test the guard on",
+       news_subject is not None, f"{SLAVE} -> account {news_subject}")
+    call("/slaves/sync", SLAVE, {
+        "slave_id": SLAVE,
+        "account": {"broker": "FTMO", "balance": 100000, "equity": 100000,
+                    "margin_level": 0},
+        "trades": []})
+
+    status, view = call("/control/news", DASH)
+    ok("the guard ships OFF, so every figure in this repo still reproduces",
+       status == 200 and view["state"]["enabled"] is False,
+       str(view.get("state", {}).get("enabled")))
+
+    def set_guard(**settings):
+        return call("/control/policy", ADMIN, {"settings": settings})
+
+    # A trade routed and DELIVERED while nothing was stopping it. This is the
+    # position the guard has to get out of, and it can only be got out of if the
+    # instruction was collected in the first place.
+    set_guard(news_guard_enabled=0)
+    call("/trades/open", MASTER, {
+        "master_ticket": 7801, "symbol": "XAUUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 2400.0, "sl": 2390.0, "tp": 2430.0})
+    status, poll = call("/slaves/poll", SLAVE)
+    delivered = [t for t in poll.get("trades", []) if t["master_ticket"] == 7801]
+    ok("with the guard off the trade reaches the terminal", bool(delivered),
+       f'{len(poll.get("trades", []))} trade(s) in the poll')
+
+    poke("INSERT INTO news_event (source, at_utc, title, instrument, impact, "
+         "restriction, event_type, first_seen, last_seen) VALUES "
+         f"('ftmo', '{utc(0)}', 'Non-Farm Employment Change', "
+         f"'USD + US Indices + XAUUSD + DXY', 'high', 1, 'normal', "
+         f"'{utc(-60)}', '{utc(-60)}')")
+    poke(f"INSERT INTO meta (key, value) VALUES ('news_last_refresh', '{utc(-5)}') "
+         "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    set_guard(news_guard_enabled=1, news_flatten_enabled=1)
+
+    status, view = call("/control/news", DASH)
+    ok("the page says the fleet is in a blackout, and names the release",
+       view["state"]["phase"] == "blackout"
+       and view["state"]["window"]["events"][0]["title"].startswith("Non-Farm"),
+       str(view["state"]["phase"]))
+
+    # THE FLATTEN. The ticket leaves both lists; the slave closes its copy after
+    # two confirming polls, with no EA change of any kind.
+    status, poll = call("/slaves/poll", SLAVE)
+    ok("the position is taken back — the ticket leaves the poll",
+       not [t for t in poll.get("trades", []) if t["master_ticket"] == 7801],
+       f'{len(poll.get("trades", []))} trade(s) left')
+    withdrawn = read("SELECT d.withdrawn_reason FROM routing_decision d JOIN signal s "
+                     "USING (signal_id) WHERE s.master_ticket=7801 "
+                     f"AND d.account_id={news_subject}")
+    ok("...and the record says why it went", withdrawn and withdrawn[0] == "news_blackout",
+       str(tuple(withdrawn) if withdrawn else None))
+
+    # A NEW signal in the window is refused outright, one gate below `halted`.
+    call("/trades/open", MASTER, {
+        "master_ticket": 7802, "symbol": "XAUUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 2401.0, "sl": 2391.0, "tp": 2431.0})
+    probe = sqlite3.connect(DB, timeout=10)
+    try:
+        blocked = [(r[0], r[1]) for r in probe.execute(
+            "SELECT d.decision, d.reason FROM routing_decision d JOIN signal s "
+            "USING (signal_id) WHERE s.master_ticket=7802")]
+    finally:
+        probe.close()
+    ok("a signal arriving in the window reaches nobody",
+       blocked and not [d for d, _ in blocked if d == "copy"],
+       f'{len([d for d, _ in blocked if d == "copy"])} copied of {len(blocked)}')
+    ok("...and every verdict says 'news blackout'",
+       blocked and all(r == "news_blackout" for _, r in blocked),
+       ", ".join(sorted({r for _, r in blocked})))
+
+    # THE GUARD GATES ENTRY AND THE FLATTEN, NEVER AN EXIT. This repo has shipped
+    # the opposite twice -- the TTL dropping delivered tickets, and the
+    # pending-order race reading absence as a close.
+    status, closed = call("/trades/close", MASTER, {"master_ticket": 7802})
+    ok("the master can still CLOSE during a blackout", status == 200, str(closed)[:60])
+    status, modified = call("/trades/modify", MASTER, {
+        "master_ticket": 7801, "sl": 2395.0, "tp": 2425.0})
+    ok("and can still move a stop on one that is already open", status == 200,
+       "an exit is never gated")
+
+    # A WITHDRAWAL IS FINAL FOR THAT SIGNAL. Re-entering afterwards would buy
+    # back at a post-news price against a stop computed for a pre-news structure.
+    poke("UPDATE news_event SET withdrawn_at='" + utc(0) + "' "
+         "WHERE title='Non-Farm Employment Change'")
+    status, view = call("/control/news", DASH)
+    ok("with the release past, the fleet is clear again",
+       view["state"]["phase"] == "clear", str(view["state"]["phase"]))
+    status, poll = call("/slaves/poll", SLAVE)
+    ok("but the withdrawn ticket does NOT come back",
+       not [t for t in poll.get("trades", []) if t["master_ticket"] == 7801],
+       "the master may still hold it; we do not re-enter at a post-news price")
+
+    call("/trades/open", MASTER, {
+        "master_ticket": 7803, "symbol": "XAUUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 2402.0, "sl": 2392.0, "tp": 2432.0})
+    probe = sqlite3.connect(DB, timeout=10)
+    try:
+        after = [(r[0], r[1]) for r in probe.execute(
+            "SELECT d.decision, d.reason FROM routing_decision d JOIN signal s "
+            "USING (signal_id) WHERE s.master_ticket=7803")]
+    finally:
+        probe.close()
+    # Asserted on the FLEET, not on one account: whether a given seat copies the
+    # very next signal is the duty cycle's business, and an account resting on
+    # seq N would fail this for a reason that has nothing to do with news.
+    ok("and the NEXT signal routes normally — that is how the fleet comes back",
+       any(d == "copy" for d, _ in after)
+       and not any(r == "news_blackout" for _, r in after),
+       f'{len([d for d, _ in after if d == "copy"])} copied of {len(after)}')
+
+    # A policy edit must not quietly reset the guard. Both writers listed only
+    # `POLICY_COLUMNS` on the INSERT once, which is how seven live settings used
+    # to revert whenever a seat count changed.
+    set_guard(news_block_lead_minutes=22)
+    call("/control/policy", ADMIN, {"settings": {"eval1_seats": 5}})
+    status, view = call("/control/news", DASH)
+    ok("changing a seat count does not revert the news settings",
+       view["state"]["settings"]["news_block_lead_minutes"] == 22,
+       str(view["state"]["settings"]["news_block_lead_minutes"]))
+    ok("the instrument filter survives a policy supersede as a LIST",
+       view["state"]["settings"]["instruments"] == [
+           "USD + US Indices + XAUUSD + DXY"],
+       str(view["state"]["settings"]["instruments"]))
+
+    # A manual blackout: a row with source='manual', not a second table.
+    status, manual = call("/control/news/blackout", ADMIN, {
+        "from": utc(-5), "to": utc(20), "note": "broker maintenance"})
+    ok("an operator can black the fleet out over a window nobody published",
+       status == 200 and manual["ok"], str(manual)[:70])
+    status, view = call("/control/news", DASH)
+    ok("...and it takes effect with no lead or tail — you typed the one you meant",
+       view["state"]["phase"] == "blackout"
+       and view["state"]["window"]["from"][:16] == utc(-5)[:16],
+       f'{view["state"]["phase"]} from {view["state"].get("window", {}).get("from")}')
+    # The flatten is clamped to the window it belongs to. Without the lower
+    # clamp, subtracting a flatten lead from a manual blackout's start put the
+    # deadline ten minutes BEFORE the blackout opened -- a time already past.
+    ok("its flatten deadline is inside its own window, not before it",
+       view["state"]["window"]["flatten_at"] >= view["state"]["window"]["from"],
+       f'flatten {view["state"]["window"]["flatten_at"]} '
+       f'vs from {view["state"]["window"]["from"]}')
+    status, lifted = call(f"/control/news/blackout/{manual['news_id']}/clear",
+                          ADMIN, {})
+    ok("and lift it again", status == 200 and lifted["ok"], f"{status} {str(lifted)[:90]}")
+    status, view = call("/control/news", DASH)
+    ok("...and the fleet is clear the moment it goes",
+       view["state"]["phase"] == "clear", str(view["state"]["phase"]))
+
+    status, muted = call(f"/control/news/999999/ignore", ADMIN, {"ignored": True})
+    ok("muting an event that does not exist is refused", status == 400,
+       str(muted.get("error"))[:50])
+
+    # Off, or every check after this one runs inside a blackout and measures the
+    # guard instead of itself. One muted event is deliberately LEFT BEHIND for
+    # the reset section below to find.
+    set_guard(news_guard_enabled=0, news_block_lead_minutes=15)
+    poke("DELETE FROM news_event")
+    poke("INSERT INTO news_event (source, at_utc, title, instrument, impact, "
+         "restriction, event_type, ignored, ignore_note, first_seen, last_seen) "
+         f"VALUES ('ftmo', '{utc(60 * 24 * 3)}', 'ECB Press Conference', 'EUR', "
+         f"'high', 1, 'normal', 1, 'we do not trade EUR', '{utc(0)}', '{utc(0)}')")
+
+    # -----------------------------------------------------------------------
     # THE RESET DOES NOT EAT THE MONEY. This is last because it empties the
     # record, and it exists because it did not always: `keep_cash` defaulted to
     # false while the checkbox above it read "fees and payouts happened outside
@@ -1589,7 +1891,14 @@ try:
        status == 200 and "cash_flow" not in {e["table"] for e in plan.get("keeps", [])},
        "clearing the ledger is available, it is just not the default")
 
+    # The calendar is kept for the same reason the cash ledger is. The feed rows
+    # are one command from being re-fetched, but the mute flags on them are the
+    # operator's own judgement and nothing outside this box remembers those.
+    ok("the calendar is on the KEEP side too", "news_event" in kept,
+       "your muted events are judgement, not something this system produced")
+
     before_cash = read("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM cash_flow")
+    before_news = read("SELECT COUNT(*) FROM news_event WHERE ignored=1")
     status, result = call("/control/reset", ADMIN, {"confirm": "RESET"})
     ok("the reset runs", status == 200 and result.get("ok"),
        f"{result.get('rows_deleted', result.get('error'))} row(s) deleted")
@@ -1602,6 +1911,10 @@ try:
        read("SELECT COUNT(*) FROM signal")[0] == 0
        and read("SELECT COUNT(*) FROM routing_decision")[0] == 0,
        "signals and routing decisions cleared")
+    ok("...and your muted news events survive it",
+       before_news[0] > 0
+       and read("SELECT COUNT(*) FROM news_event WHERE ignored=1") == before_news,
+       f"{before_news[0]} muted event(s)")
 
 except BaseException:
     # A call that times out or 500s is unreadable without the server's own

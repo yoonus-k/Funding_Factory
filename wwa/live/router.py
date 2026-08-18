@@ -37,6 +37,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from . import fleet
+from . import news
 from . import safety
 from .db import now, read_risk
 from .seating_bridge import (Occupancy, Phase, PolicyShim, SeatingChart,
@@ -46,6 +47,10 @@ from .seating_bridge import (Occupancy, Phase, PolicyShim, SeatingChart,
 # render and the operator will read, so they say what happened rather than which
 # branch was taken.
 SKIP_HALTED = "halted"
+# Second in the order, and deliberately so: a restricted release is fleet-wide
+# and is nobody's account's fault, which puts it in the same tier as the kill
+# switch rather than down among the per-account gates.
+SKIP_NEWS_BLACKOUT = news.NEWS_REASON
 SKIP_NOT_SEATED = "not_seated"
 SKIP_PENDING_LADDER = "pending_ladder"
 SKIP_RESTING = "resting"
@@ -76,6 +81,7 @@ COPY_ON_DUTY = "on_duty"
 # and fix.
 REASON_LABEL = {
     SKIP_HALTED: "fleet halted",
+    SKIP_NEWS_BLACKOUT: "news blackout",
     SKIP_NOT_SEATED: "not seated",
     SKIP_PENDING_LADDER: "waiting for its rung",
     SKIP_RESTING: "resting (rotation)",
@@ -386,26 +392,34 @@ def trimmed_tp(signal, room: dict, phase: str, risk_amount: float,
 
 
 def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
-             halted: bool, signal: sqlite3.Row | None = None) -> list[dict]:
+             halted: bool, signal: sqlite3.Row | None = None,
+             guard: "news.Guard | None" = None) -> list[dict]:
     """One verdict per seated account for the signal at `seq`.
 
     The order is the one in the plan, and it stops at the first `skip`, so the
     reason recorded is the FIRST thing that disqualified the account rather than
     whichever check happened to run last:
 
-        halted -> node unbound -> node stale -> account closed
-               -> not seated -> ladder -> duty cycle
+        halted -> NEWS BLACKOUT -> node unbound -> node stale -> account closed
+               -> routing locked -> awaiting recon -> not seated -> ladder
+               -> duty cycle
                -> daily loss room (see `daily_floor`) -> fail-line proximity
 
     Alerting, reconciliation and orphan detection stay in Phase 4; the two
     proximity checks are here because Phase 2 already computes the headroom and
     leaving a known-unsafe route open when the number is sitting right there
     would be a choice, not an omission.
+
+    `guard` arrives resolved from the caller for the same reason `halted` does --
+    one answer for the whole signal, so two accounts cannot be decided against
+    two different instants. It is built here when a caller does not supply one,
+    which keeps every existing call site working.
     """
     rows = conn.execute("""
         SELECT a.*, f.daily_loss_pct, f.drawdown_is_trailing,
                f.eval_p1_target_pct, f.eval_p2_target_pct, f.eval_fail_pct,
                f.funded_lock_pct, f.funded_fail_pct, f.daily_reset_hour_utc,
+               f.news_blackout_minutes,
                o.seat_index, o.start_seq, o.phase AS seat_phase,
                n.node_id, n.last_ping
           FROM prop_account a
@@ -415,6 +429,8 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
           LEFT JOIN node n ON n.account_id = a.account_id AND n.role = 'slave'
          ORDER BY a.account_id
     """).fetchall()
+    if guard is None:
+        guard = news.guard(conn, policy)
 
     # A restart never re-opens: nothing is routed to an account until it has
     # reported to us since the process started, so a backend returning from an
@@ -442,6 +458,18 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
 
         if halted:
             verdicts.append(skip(SKIP_HALTED))
+            continue
+        # THE NEWS BLACKOUT. Second, because it is fleet-wide and is not this
+        # account's fault -- the same tier as the kill switch, and above every
+        # gate that says something about the terminal or the evaluation.
+        #
+        # The firm's own published window is a FLOOR here, never the setting:
+        # `firm.news_blackout_minutes` is what the firm holds this account to and
+        # `policy.news_block_lead_minutes` is what we choose to operate at, so
+        # the effective window is the wider of the two and it is computed PER
+        # ACCOUNT. Two firms on one fleet can print different numbers.
+        if guard.blocks(row["news_blackout_minutes"]):
+            verdicts.append(skip(SKIP_NEWS_BLACKOUT))
             continue
         if row["node_id"] is None:
             verdicts.append(skip(SKIP_NODE_UNBOUND))
@@ -558,7 +586,8 @@ def route(conn: sqlite3.Connection, signal_id: int, seq: int) -> dict:
     # own remaining headroom and that needs the entry and the stop.
     signal = conn.execute("SELECT * FROM signal WHERE signal_id=?",
                           (signal_id,)).fetchone()
-    verdicts = evaluate(conn, seq, policy, halted, signal)
+    verdicts = evaluate(conn, seq, policy, halted, signal,
+                        news.guard(conn, policy))
 
     stamp = now()
     for v in verdicts:
@@ -612,11 +641,16 @@ def forecast(conn: sqlite3.Connection) -> dict:
     policy = current_policy(conn)
     halted = bool(read_risk(conn)["is_halted"])
     seq = current_seq(conn)
-    verdicts = evaluate(conn, seq, policy, halted)
+    # The guard is exact in the ghost column in a way most of `evaluate` is not:
+    # a release is at a published minute, so "these four would sit the next one
+    # out for news" is arithmetic on the clock rather than a reading that could
+    # have moved by the time the trade arrives.
+    guard = news.guard(conn, policy)
+    verdicts = evaluate(conn, seq, policy, halted, None, guard)
     copies = [v for v in verdicts if v["decision"] == "copy"]
     return {"seq": seq, "verdicts": verdicts, "copy": len(copies),
             "skip": len(verdicts) - len(copies), "reasons": _tally(verdicts),
-            "halted": halted}
+            "halted": halted, "news": guard.describe()}
 
 
 # ---------------------------------------------------------------------------
@@ -646,6 +680,15 @@ def routed_instructions(conn: sqlite3.Connection, node_id: str) -> dict[int, dic
     entry. Once a decision has been DELIVERED the instruction stands until the
     master's trade actually closes, which `active_trades.status` decides and
     `/trades/active` already filters on.
+
+    **`withdrawn_at` is the ONE exception, and it is deliberate rather than a
+    filter that happens to hide a row.** The news guard takes an instruction back
+    before a restricted release, which is what gets a position out of the market
+    in time: the ticket leaves both lists, the slave closes at its own price
+    after two confirming polls, and it never comes back for that signal. That the
+    withdrawal is an explicit column set by a named actor -- rather than a
+    ticket quietly failing a predicate the way the TTL used to -- is the whole
+    difference between this and the bug above.
     """
     current_policy(conn)        # raises NoPolicy; an unrouted fleet does not trade
     rows = conn.execute("""
@@ -653,6 +696,7 @@ def routed_instructions(conn: sqlite3.Connection, node_id: str) -> dict[int, dic
           FROM routing_decision d
           JOIN signal s USING (signal_id)
          WHERE d.node_id = ? AND d.decision = 'copy' AND s.status = 'open'
+           AND d.withdrawn_at IS NULL
            AND (d.delivered_at IS NOT NULL OR s.expires_at > ?)
     """, (node_id, now())).fetchall()
     return {int(r["master_ticket"]): {

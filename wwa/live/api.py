@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 
 from . import executions
 from . import fleet
+from . import news
 from . import router
 from . import notify
 from . import safety
@@ -429,8 +430,18 @@ def _routed_or_503(conn, node_id: str) -> dict:
     copy-all -- that is the arm the whole architecture exists to avoid -- and it
     must not quietly degrade to silence either. The slave gets a 503 it will log
     and retry, and the fleet trades nothing until a policy is imported.
+
+    **THE FLEET'S OWN POLL IS THE NEWS CLOCK, and this is where it ticks.** There
+    is no scheduler in this process and this deliberately does not add one: five
+    terminals asking every 500 ms is ten calls a second, so a blackout that began
+    a second ago is already acted on, and `news.observe` is one indexed range
+    query returning nothing on the ordinary tick. It runs BEFORE the instructions
+    are read, so a withdrawal lands in the very response that carries it -- the
+    ticket simply is not in the list, and the slave closes its copy after two
+    confirming polls with no EA change of any kind.
     """
     try:
+        news.observe(conn, router.current_policy(conn))
         return router.routed_instructions(conn, node_id)
     except router.NoPolicy as error:
         raise HTTPException(status_code=503, detail=str(error))
@@ -1099,10 +1110,18 @@ def get_dashboard_data():
         slave_execs = [dict(r) for r in cursor.fetchall()]
 
         risk = read_risk(conn)
+        # The header badge, on the poll the page already makes. The News tab's
+        # own list is a separate call because it is fourteen days of rows and
+        # nobody watching the fleet table needs them every two seconds.
+        try:
+            news_state = news.guard(conn, router.current_policy(conn)).describe()
+        except router.NoPolicy:
+            news_state = None
 
         return {
             "master_accounts": masters,
             "last_signal": last_signal,
+            "news": news_state,
             "slave_accounts": slaves,
             "master_live_trades": master_lived,
             "active_signals": active_signals,
@@ -1142,12 +1161,22 @@ def health():
         database = "unreachable"
 
     critical, halted = 0, False
+    # **Reported separately from `halted`, and that is not tidiness.** A halt is
+    # an operator's decision about the world and `db.py` is explicit that one
+    # which clears itself is worse than none at all. A news window clears itself
+    # by design. Folding the two into one flag would make the kill switch look
+    # like it had let go on its own.
+    news_state = "off"
     if database == "ok":
         with get_db() as conn:
             critical = conn.execute(
                 "SELECT COUNT(*) FROM alert WHERE cleared_at IS NULL AND severity='critical'"
             ).fetchone()[0]
             halted = bool(read_risk(conn)["is_halted"])
+            try:
+                news_state = news.guard(conn, router.current_policy(conn)).phase()
+            except router.NoPolicy:
+                news_state = "off"
 
     # An unguarded control centre is degraded, not ok: on a public host it is
     # the one credential that guards anything, so a missing key has to be
@@ -1168,7 +1197,8 @@ def health():
                  # Counts and a flag, never which account or why: this endpoint
                  # is public so an uptime monitor can reach it.
                  "critical_alerts": critical,
-                 "halted": halted},
+                 "halted": halted,
+                 "news": news_state},
     )
 
 
@@ -1191,10 +1221,12 @@ def admin_status(node: str = ACTOR):
         try:
             policy = dict(router.current_policy(conn))
             routing = "enforced"
+            news_status = news.guard(conn, policy).describe()
         except router.NoPolicy:
             # Not a mode -- a fault. Every slave is being refused with a 503
             # until a policy exists, and health is where that must be visible.
             policy, routing = None, "no policy -- slaves are being refused"
+            news_status = None
         open_executions = conn.execute(
             "SELECT COUNT(*) FROM execution WHERE status='open'").fetchone()[0]
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -1215,6 +1247,7 @@ def admin_status(node: str = ACTOR):
         "open_executions": open_executions,
         "routing": routing,
         "policy": policy,
+        "news": news_status,
         # Which seating code this box is running is a question with an answer,
         # not an assumption -- see seating_bridge.py.
         "seating_source": seating_bridge.source_fingerprint(),

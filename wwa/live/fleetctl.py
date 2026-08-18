@@ -610,6 +610,151 @@ def cmd_alerts(args) -> int:
     return 0
 
 
+def _mins(seconds: int) -> str:
+    """A countdown a person can read at a glance, which "4271 seconds" is not."""
+    seconds = int(seconds)
+    sign = "-" if seconds < 0 else ""
+    seconds = abs(seconds)
+    if seconds >= 86400:
+        return f"{sign}{seconds // 86400}d {seconds % 86400 // 3600}h"
+    return f"{sign}{seconds // 3600:d}h {seconds % 3600 // 60:02d}m" \
+        if seconds >= 3600 else f"{sign}{seconds // 60:d}m {seconds % 60:02d}s"
+
+
+def cmd_news(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        if args.action == "refresh":
+            result = control.news_refresh(conn, args.days)
+            if not result.get("ok"):
+                print(f"  {result['error']}")
+                return 1
+            print(f"  calendar refreshed: {result['added']} new, "
+                  f"{result['updated']} updated, {result['withdrawn']} withdrawn "
+                  f"({result['seen']} events on the feed)")
+            return 0
+
+        if args.action == "settings":
+            changes = {}
+            for flag, column in (("enabled", "news_guard_enabled"),
+                                 ("flatten", "news_flatten_enabled"),
+                                 ("restricted", "news_restricted_only")):
+                value = getattr(args, flag)
+                if value is not None:
+                    changes[column] = 1 if value else 0
+            for flag, column in (("block_lead", "news_block_lead_minutes"),
+                                 ("block_tail", "news_block_tail_minutes"),
+                                 ("flatten_lead", "news_flatten_lead_minutes")):
+                value = getattr(args, flag)
+                if value is not None:
+                    if value < 0:
+                        print(f"  --{flag.replace('_', '-')} cannot be negative")
+                        return 1
+                    changes[column] = value
+            if args.instruments is not None:
+                changes["news_instruments"] = list(args.instruments)
+            if not changes:
+                print("  nothing to change. `news list` shows what is in force.")
+                return 1
+            result = control.policy_set(conn, changes)
+            if not result.get("ok"):
+                print(f"  {result['error']}")
+                return 1
+            conn.commit()
+            print(f"  policy {result['policy_id']} is now in force")
+            for key in sorted(changes):
+                print(f"    {key} = {result['settings'][key]}")
+            print("\n  Superseded rather than edited, so every decision already made "
+                  "keeps\n  the policy_id that says what the guard was doing at the time.")
+            return 0
+
+        if args.action == "ignore":
+            result = control.news_ignore(conn, args.event, not args.unmute, args.note)
+            if not result.get("ok"):
+                print(f"  {result['error']}")
+                return 1
+            verb = "muted" if result["ignored"] else "un-muted"
+            print(f"  {verb}: {result['title']}")
+            print("  It is the operator's flag and a refresh never overwrites it.")
+            return 0
+
+        if args.action == "blackout":
+            if args.clear:
+                result = control.news_blackout_clear(conn, args.event)
+                if not result.get("ok"):
+                    print(f"  {result['error']}")
+                    return 1
+                print(f"  manual blackout {args.event} lifted")
+                return 0
+            result = control.news_blackout(conn, args.start, args.end,
+                                           args.note or "manual blackout")
+            if not result.get("ok"):
+                print(f"  {result['error']}")
+                return 1
+            print(f"  blackout {result['from']} -> {result['to']} (event "
+                  f"{result['news_id']})")
+            print("  Manual windows take no lead or tail -- you typed the one you meant.")
+            return 0
+
+        try:
+            result = control.news_list(conn, args.days)
+        except control.router.NoPolicy as error:
+            # A setup state, not a fault. `refresh` above deliberately works
+            # without one -- pulling the calendar before the fleet exists is the
+            # sensible order -- so this is the only action that needs a policy.
+            print(f"  {error}")
+            return 1
+
+    state = result["state"]
+    if not state["enabled"]:
+        print("  THE NEWS GUARD IS OFF. Nothing below stops a trade.")
+        print("  Turn it on from the News tab, or:")
+        print("    fleetctl.py news settings --on\n")
+    else:
+        phase = {"clear": "CLEAR", "blocking": "BLOCKING",
+                 "blackout": "BLACKOUT"}.get(state["phase"], state["phase"].upper())
+        print(f"  {phase}", end="")
+        window = state["window"]
+        if window:
+            titles = ", ".join(e["title"] for e in window["events"])
+            print(f" -- {titles}")
+            print(f"    window {window['from']}Z -> {window['to']}Z"
+                  f"   ({_mins(window['seconds_left'])} left)")
+            print(f"    positions had to be out by {window['flatten_at']}Z")
+        else:
+            print(" -- nothing is stopping a trade right now")
+    nxt = state["next"]
+    if nxt:
+        print(f"\n  NEXT: {nxt['title']}  [{nxt['impact']}]  {nxt['instrument']}")
+        print(f"    at {nxt['at_utc']}Z, in {_mins(nxt['in_seconds'])}")
+        print(f"    routing stops {nxt['block_at']}Z  |  positions out "
+              f"{nxt['flatten_at']}Z  |  clear {nxt['clear_at']}Z")
+    else:
+        print("\n  NEXT: nothing on the calendar. Run `news refresh`.")
+    if state["stale"]:
+        print(f"\n  ! last refreshed {state['last_refresh']} -- an event added or "
+              "moved since\n    then is not known here.")
+
+    # ASCII markers, not the page's emoji. A terminal on Windows is cp1252 and
+    # printing one raises UnicodeEncodeError there -- so the one command an
+    # operator would reach for while a release approached would die on its own
+    # legend. The page keeps the glyphs; it is UTF-8 by declaration.
+    print(f"\n{'when (UTC)':<21}{'impact':<9}{'instrument':<34}{'':<5}title")
+    for e in result["events"]:
+        mark = "STOP" if e["blacks_out"] else ("mute" if e["ignored"] else "")
+        print(f"{e['at_utc'][:19]:<21}{e['impact']:<9}{e['instrument'][:32]:<34}"
+              f"{mark:<5}{e['title']}  [{e['news_id']}]")
+    print("\n  STOP: blacks the fleet out   mute: muted by you   blank: on the "
+          "calendar, not matched")
+
+    if result["recent"]:
+        print("\n  WITHDRAWN BEFORE A RELEASE (what the guard actually did):")
+        for w in result["recent"][:10]:
+            print(f"    {w['withdrawn_at'][:19]}  {w['label']}  "
+                  f"#{w['master_ticket']} {w['symbol']}")
+    return 0
+
+
 def cmd_recon(args) -> int:
     with get_db() as conn:
         _ensure(conn)
@@ -1027,6 +1172,40 @@ def main() -> int:
                                             / "wwa" / "config" / "defaults.yaml"))
     pimp.set_defaults(func=cmd_policy_import)
     policy.add_parser("show").set_defaults(func=cmd_policy_show)
+
+    news_p = sub.add_parser(
+        "news", help="the news guard: what is coming, and what it will stop")
+    news_p.add_argument("action", nargs="?", default="list",
+                        choices=["list", "refresh", "settings", "ignore", "blackout"])
+    news_p.add_argument("--days", type=int, default=14,
+                        help="how far ahead to list or pull (the feed caps at 14)")
+    news_p.add_argument("--event", type=int, help="a news_id, from the list")
+    news_p.add_argument("--unmute", action="store_true",
+                        help="with `ignore`: put a muted event back in force")
+    news_p.add_argument("--note")
+    news_p.add_argument("--start", help="with `blackout`: ISO UTC start")
+    news_p.add_argument("--end", help="with `blackout`: ISO UTC end")
+    news_p.add_argument("--clear", action="store_true",
+                        help="with `blackout`: lift the one named by --event")
+    # The settings live on `fleet_policy`, so changing one supersedes the policy
+    # exactly as a seat count does -- which is what keeps every routing decision
+    # able to say whether the guard was on when it was made.
+    news_p.add_argument("--on", dest="enabled", action="store_true", default=None)
+    news_p.add_argument("--off", dest="enabled", action="store_false")
+    news_p.add_argument("--flatten", dest="flatten", action="store_true", default=None,
+                        help="close open positions before a release (default on)")
+    news_p.add_argument("--no-flatten", dest="flatten", action="store_false")
+    news_p.add_argument("--block-lead", type=int, metavar="MIN",
+                        help="stop routing this long before a release")
+    news_p.add_argument("--block-tail", type=int, metavar="MIN",
+                        help="resume this long after it")
+    news_p.add_argument("--flatten-lead", type=int, metavar="MIN",
+                        help="be out of the market this long before it")
+    news_p.add_argument("--instruments", nargs="*", metavar="TAG",
+                        help="the feed's instrument tags to guard; none = all of them")
+    news_p.add_argument("--all-events", dest="restricted", action="store_false",
+                        default=None, help="guard every event, not only restricted ones")
+    news_p.set_defaults(func=cmd_news)
 
     seat = sub.add_parser("seat", help="give an account a seat, on the ladder")
     seat.add_argument("--account", type=int, required=True)

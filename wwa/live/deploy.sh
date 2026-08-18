@@ -417,9 +417,54 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
+# 8b. The news calendar -- pulled on a timer, never on a request.
+#
+# THE FLEET'S OWN POLL IS THE BLACKOUT CLOCK; this is only the CALENDAR clock.
+# Five terminals asking every 500 ms means the guard is evaluated ten times a
+# second, so a window that opened a second ago is already acted on with nothing
+# scheduled at all. What does need scheduling is the fetch -- and it must never
+# happen inside a request, because an outbound HTTPS call with a twenty-second
+# timeout in the path the slaves hit ten times a second is how the copier gets
+# wedged.
+#
+# Half-hourly. Stored events do not go bad: what a refresh catches is an event
+# ADDED or MOVED upstream.
+echo "[8/8] Installing news calendar timer..."
+cat > /usr/local/bin/tradesync-news <<EOF
+#!/bin/bash
+set -euo pipefail
+set -a; . $ENV_FILE; set +a
+cd $APP_DIR
+exec $APP_DIR/venv/bin/python -m wwa.live.fleetctl news refresh
+EOF
+chmod +x /usr/local/bin/tradesync-news
+cat > /etc/systemd/system/tradesync-news.service <<'EOF'
+[Unit]
+Description=Trade Sync economic calendar refresh
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tradesync-news
+EOF
+cat > /etc/systemd/system/tradesync-news.timer <<'EOF'
+[Unit]
+Description=Refresh the economic calendar every 30 minutes
+[Timer]
+OnCalendar=*:0/30
+# A box that was off must pull immediately rather than wait for the next half
+# hour: the guard is only as good as the calendar behind it.
+Persistent=true
+OnBootSec=2min
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
 systemctl enable tradesync-backup.timer >/dev/null
 systemctl start tradesync-backup.timer
+systemctl enable tradesync-news.timer >/dev/null
+systemctl start tradesync-news.timer
 
 # Verify, rather than assert. "Deployment Complete" printed by a script that
 # only ran `systemctl start` says nothing about whether the process survived

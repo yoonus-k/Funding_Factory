@@ -96,6 +96,16 @@ week_named = sorted(name for name in SimulationConfig.field_names()
 check("no week-denominated config field", week_named,
       ["min_trading_days", "trades_per_day"])
 
+# THE NEWS GUARD IS LIVE-ONLY, and this is the line that keeps it that way. The
+# simulator has no clock and no economic calendar -- its horizon is a count of
+# trades, not a span of time, so there is no minute for a release to land on. A
+# config field the engine never reads is the inert-parameter debt this repo has
+# already paid off once, and `wwa/live/news.py` holds its own defaults precisely
+# so `defaults.yaml` does not have to carry eight settings nothing in `engine/`
+# would ever consult.
+check("no news setting leaks into the simulator's config",
+      sorted(n for n in SimulationConfig.field_names() if "news" in n), [])
+
 # The three levels are one structure, so every level declares every setting --
 # a level missing one would be a level that behaves differently by accident.
 raw = presets.load_defaults()

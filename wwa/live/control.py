@@ -32,11 +32,12 @@ This is the operator's surface, not the machine's.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from pathlib import Path
 
-from . import fleet, router, safety
+from . import fleet, news, router, safety
 from .db import now
 
 # The live-only firm rules, and the type each is coerced to on the way in. A
@@ -107,7 +108,32 @@ LIVE_POLICY_COLUMNS: dict[str, float] = {
     # loss cost slightly more than 1R. `router.daily_floor` takes the stricter
     # of this and `daily_proximity_pct`.
     "daily_buffer_pct": 0.2,
+    # The news guard. `wwa/live/news.py` owns what they mean and holds the same
+    # eight defaults, because a policy row written before v18 has to answer for
+    # them there too -- this dict is the way IN, that one is the way out.
+    **news.DEFAULTS,
 }
+
+# **The default's TYPE is the column's type.** These were cast by a suffix
+# heuristic -- `int` for anything ending `_seconds`, `float` otherwise -- which
+# was fine while every live column was a number and wrong the moment
+# `news_instruments` arrived carrying a JSON array. Reading the type off the
+# documented default cannot fall out of step with the documented default.
+def _cast_live(raw, fallback):
+    if isinstance(fallback, str):
+        # The instrument filter arrives from the browser as a real list and
+        # from the database as the JSON text of one. `str()` on a Python list
+        # produces single quotes, which is not JSON and which `news.settings`
+        # would then fall back out of -- silently restoring the shipped filter
+        # over the one just chosen.
+        if isinstance(raw, (list, tuple, dict)):
+            return json.dumps(list(raw) if isinstance(raw, tuple) else raw)
+        return str(raw)
+    if isinstance(fallback, bool):
+        return 1 if raw in (True, 1, "1", "true", "on", "yes") else 0
+    if isinstance(fallback, int):
+        return int(float(raw))
+    return float(raw)
 
 # These MUST match the CHECK constraint on `cash_flow.kind` -- and for one word
 # they did not: this tuple said `refund` while the schema said `fee_refund`, so
@@ -1061,7 +1087,10 @@ def _carry_live_columns(current: dict, settings: dict | None = None) -> dict:
             raw = current.get(column)
         if raw is None:
             raw = fallback
-        out[column] = int(raw) if column.endswith("_seconds") else float(raw)
+        try:
+            out[column] = _cast_live(raw, fallback)
+        except (TypeError, ValueError):
+            out[column] = fallback
     return out
 
 
@@ -1190,7 +1219,125 @@ def policy_show(conn: sqlite3.Connection) -> dict:
                      "daily_proximity_pct": policy["daily_proximity_pct"]},
                target_buffer_pct=policy["target_buffer_pct"],
                daily_buffer_pct=_carry_live_columns(dict(policy))["daily_buffer_pct"],
+               news=news.settings(policy),
                seated=[dict(r) for r in seated])
+
+
+# ---------------------------------------------------------------------------
+# the news guard
+# ---------------------------------------------------------------------------
+
+def news_refresh(conn: sqlite3.Connection, days: int = news.FEED_MAX_DAYS,
+                 actor: str = "operator") -> dict:
+    """Pull the economic calendar. **The only operation here that leaves the box.**
+
+    A failure leaves the calendar exactly as it was and says why -- an empty
+    calendar would be a guard that quietly stopped guarding, which is the one
+    outcome a refresh must never produce.
+    """
+    result = news.refresh(conn, days, actor)
+    if not result.get("ok"):
+        return _fail(f"calendar refresh failed: {result.get('error')}")
+    safety.audit(conn, actor, "news_refresh", "news", after=result)
+    conn.commit()
+    return _ok(**result)
+
+
+def news_list(conn: sqlite3.Connection, days: int = news.FEED_MAX_DAYS) -> dict:
+    """The calendar the tab draws, plus where the fleet stands against it."""
+    policy = router.current_policy(conn)
+    guard = news.guard(conn, policy)
+    return _ok(state=guard.describe(),
+               events=news.upcoming(conn, policy, days),
+               recent=_news_withdrawals(conn))
+
+
+def _news_withdrawals(conn: sqlite3.Connection, limit: int = 25) -> list[dict]:
+    """What the guard actually DID -- which tickets it took back, and when.
+
+    A guard with no record of its own actions is one you have to take on faith
+    the morning after a release.
+    """
+    rows = conn.execute("""
+        SELECT d.withdrawn_at, d.account_id, a.label, d.node_id,
+               s.master_ticket, s.symbol, s.seq
+          FROM routing_decision d
+          JOIN signal s USING (signal_id)
+          LEFT JOIN prop_account a USING (account_id)
+         WHERE d.withdrawn_reason = ?
+         ORDER BY d.withdrawn_at DESC LIMIT ?
+    """, (news.NEWS_REASON, limit)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def news_ignore(conn: sqlite3.Connection, news_id: int, ignored: bool = True,
+                note: str | None = None, actor: str = "operator") -> dict:
+    """Mute one event, or un-mute it. **The operator's hand, and a refresh never
+    overwrites it** -- every other column on the row belongs to the feed and is
+    rewritten every half hour."""
+    row = conn.execute("SELECT * FROM news_event WHERE news_id=?",
+                       (news_id,)).fetchone()
+    if row is None:
+        return _fail(f"no news event {news_id}")
+    conn.execute("UPDATE news_event SET ignored=?, ignore_note=? WHERE news_id=?",
+                 (1 if ignored else 0, note, news_id))
+    safety.audit(conn, actor, "news_ignore", "news", str(news_id),
+                 before={"ignored": bool(row["ignored"])},
+                 after={"ignored": bool(ignored), "note": note,
+                        "title": row["title"], "at_utc": row["at_utc"]})
+    conn.commit()
+    return _ok(news_id=news_id, ignored=bool(ignored), title=row["title"])
+
+
+def news_blackout(conn: sqlite3.Connection, from_utc: str, to_utc: str,
+                  note: str = "manual blackout", actor: str = "operator") -> dict:
+    """Black the fleet out over a window nobody published.
+
+    **A row with `source='manual'`, not a second table.** It then reuses the
+    filter, the window merge, the display, the audit trail and the flatten for
+    nothing -- and, unlike a feed event, it takes no lead or tail: the operator
+    typed the window they meant, so it is honoured exactly.
+    """
+    start, end = news._parse(from_utc), news._parse(to_utc)
+    if start is None or end is None:
+        return _fail("from and to must be ISO timestamps")
+    if end <= start:
+        return _fail("the window ends before it starts")
+    stamp = now()
+    conn.execute("""
+        INSERT INTO news_event (source, at_utc, title, instrument, impact,
+            restriction, event_type, until_utc, first_seen, last_seen)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(source, at_utc, title, instrument) DO UPDATE
+           SET until_utc=excluded.until_utc, last_seen=excluded.last_seen,
+               withdrawn_at=NULL, ignored=0
+    """, (news.SOURCE_MANUAL, news._iso(start), note, "All", "high", 1,
+          "normal", news._iso(end), stamp, stamp))
+    news_id = conn.execute(
+        "SELECT news_id FROM news_event WHERE source=? AND at_utc=? AND title=? "
+        "AND instrument='All'",
+        (news.SOURCE_MANUAL, news._iso(start), note)).fetchone()["news_id"]
+    safety.audit(conn, actor, "news_blackout", "news", str(news_id),
+                 after={"from": news._iso(start), "to": news._iso(end),
+                        "note": note})
+    conn.commit()
+    return _ok(news_id=news_id, **{"from": news._iso(start), "to": news._iso(end)})
+
+
+def news_blackout_clear(conn: sqlite3.Connection, news_id: int,
+                        actor: str = "operator") -> dict:
+    """Lift a manual blackout. Feed events are muted with `news_ignore` instead
+    -- deleting one would only have the next refresh put it straight back."""
+    row = conn.execute("SELECT * FROM news_event WHERE news_id=? AND source=?",
+                       (news_id, news.SOURCE_MANUAL)).fetchone()
+    if row is None:
+        return _fail(f"no manual blackout {news_id}")
+    conn.execute("DELETE FROM news_event WHERE news_id=?", (news_id,))
+    safety.audit(conn, actor, "news_blackout_clear", "news", str(news_id),
+                 before={"from": row["at_utc"], "to": row["until_utc"],
+                         "note": row["title"]})
+    conn.commit()
+    return _ok(news_id=news_id)
 
 
 def seat(conn: sqlite3.Connection, account_id: int, phase: str,
@@ -1422,6 +1569,12 @@ RESET_TABLES: tuple[tuple[str, str, str], ...] = (
     ("node", "keep", "the terminals and which account each one trades"),
     ("firm", "keep", "the firms' rules"),
     ("fleet_policy", "keep", "seats, ladder rungs and duty cycles"),
+    # Kept for the same reason `cash_flow` is. The feed rows are one command away
+    # from being re-fetched, but the 🔕 flags on them are the operator's own
+    # judgement about which releases do not matter here, and nothing outside this
+    # box remembers those. Under this reset's own rule -- what it was TOLD stays,
+    # what it MADE goes -- a calendar it was told is not in scope.
+    ("news_event", "keep", "the economic calendar and your muted events"),
     ("audit_log", "keep", "who did what, including this reset"),
     ("meta", "keep", "schema bookkeeping"),
 )
@@ -1967,6 +2120,8 @@ __all__ = [
     "node_list", "node_bind",
     "cash_add", "bankroll",
     "policy_import", "policy_show", "seat", "unseat", "promote",
+    "news_refresh", "news_list", "news_ignore",
+    "news_blackout", "news_blackout_clear",
     "overlap",
     "alerts", "reconciliations", "lock", "unlock", "audit_log",
     "payout_request", "payout_receive", "payout_deny", "payout_list",

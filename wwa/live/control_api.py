@@ -358,6 +358,61 @@ def policy_set(body: dict, actor: str = ACTOR):
         return result
 
 
+# ---------------------------------------------------------------------------
+# the news guard
+#
+# There is no "enable" endpoint of its own: the switch is a policy column, so it
+# supersedes with everything else and every routing decision keeps the
+# `policy_id` that says whether the guard was on when it was made.
+# ---------------------------------------------------------------------------
+
+@router.get("/control/news", dependencies=[DASHBOARD])
+def news_list(days: int = 14):
+    with get_db() as conn:
+        try:
+            return control.news_list(conn, days)
+        except control.router.NoPolicy as error:
+            return JSONResponse(status_code=409,
+                                content={"ok": False, "error": str(error)})
+
+
+@router.post("/control/news/refresh")
+def news_refresh(body: dict | None = None, actor: str = ACTOR):
+    """Pull the calendar now. **The one route here that reaches the internet.**
+
+    Deliberately never called on the poll path: an outbound HTTPS request with a
+    twenty-second timeout, in the path five terminals hit ten times a second, is
+    how the copier gets wedged. A systemd timer drives it every half hour and
+    this is the button beside it.
+    """
+    with get_db() as conn:
+        return _apply(control.news_refresh(
+            conn, int((body or {}).get("days", 14)), actor), conn)
+
+
+@router.post("/control/news/{news_id}/ignore")
+def news_ignore(news_id: int, body: dict | None = None, actor: str = ACTOR):
+    body = body or {}
+    with get_db() as conn:
+        return _apply(control.news_ignore(
+            conn, news_id, bool(body.get("ignored", True)),
+            body.get("note"), actor), conn)
+
+
+@router.post("/control/news/blackout")
+def news_blackout(body: dict, actor: str = ACTOR):
+    with get_db() as conn:
+        return _apply(control.news_blackout(
+            conn, body.get("from", ""), body.get("to", ""),
+            body.get("note") or "manual blackout", actor), conn)
+
+
+@router.post("/control/news/blackout/{news_id}/clear")
+def news_blackout_clear(news_id: int, actor: str = ACTOR):
+    with get_db() as conn:
+        return _apply(control.news_blackout_clear(conn, news_id, actor), conn)
+
+
 @router.post("/control/rehearse")
 def rehearse_fire(body: dict, actor: str = ACTOR):
     """Fire made-up trades through the REAL router, to watch the system work.

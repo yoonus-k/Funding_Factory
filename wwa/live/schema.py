@@ -65,7 +65,9 @@ import sqlite3
 # v17 `fleet_policy.daily_buffer_pct`. The daily gate stopped at a fixed
 #     fraction of the day's allowance and never asked whether the trade it was
 #     about to send could fit in what was left.
-SCHEMA_VERSION = 17
+# v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
+#     restricted news releases because nothing on the box knew when one was.
+SCHEMA_VERSION = 18
 
 
 class SchemaVersionError(RuntimeError):
@@ -905,6 +907,80 @@ V17 = [
     "ALTER TABLE fleet_policy ADD COLUMN daily_buffer_pct REAL NOT NULL DEFAULT 0.2",
 ]
 
+# THE FLEET COPIED INTO NEWS RELEASES BECAUSE NOTHING ON THE BOX KNEW WHEN ONE
+# WAS. Every firm here forbids trading a restricted release, and the one symbol
+# this fleet actually trades -- XAUUSD -- sits under the most violent tag on the
+# calendar.
+#
+# Three notes on the shape, each of which is a way to get it wrong:
+#
+# * **The natural key is `(source, at_utc, title, instrument)` and it needs all
+#   four.** The feed publishes no id. `(title, date)` is NOT unique -- CAD and
+#   USD both publish "Trade Balance" at 15:30 -- and `(date, title, instrument)`
+#   is, measured across 619 events. A rescheduled event therefore arrives as a
+#   NEW row while the old one is marked withdrawn, which is loud and is the
+#   honest reading; the operator's `ignored` flag not surviving that fails in the
+#   safe direction, because the window applies.
+#
+# * **`ignored` and `ignore_note` are the operator's hand and a refresh never
+#   touches them.** Everything else in the row belongs to the feed and is
+#   overwritten every half hour -- `actual` fills in after a release, `forecast`
+#   gets revised.
+#
+# * **A manual blackout is a row with `source='manual'`, not a second table.** It
+#   then reuses the filter, the window merge, the display and the audit trail for
+#   nothing.
+NEWS_EVENT_DDL = """
+CREATE TABLE IF NOT EXISTS news_event (
+    news_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    source       TEXT    NOT NULL,
+    at_utc       TEXT    NOT NULL,
+    title        TEXT    NOT NULL,
+    instrument   TEXT    NOT NULL,
+    impact       TEXT    NOT NULL,
+    restriction  INTEGER NOT NULL DEFAULT 0,
+    event_type   TEXT    NOT NULL DEFAULT 'normal',
+    forecast     TEXT,
+    previous     TEXT,
+    actual       TEXT,
+    article_url  TEXT,
+    -- A manual blackout names its own end; a feed event's window is computed
+    -- from the policy either side of `at_utc`.
+    until_utc    TEXT,
+    ignored      INTEGER NOT NULL DEFAULT 0,
+    ignore_note  TEXT,
+    first_seen   TEXT    NOT NULL,
+    last_seen    TEXT    NOT NULL,
+    withdrawn_at TEXT,
+    UNIQUE (source, at_utc, title, instrument)
+)
+"""
+
+# `withdrawn_at` is how a position gets OUT of a trade before a release, and it
+# needed no EA change: the slave already closes a position whose master ticket is
+# absent from both lists twice running, and already deletes a pending order that
+# has left `/orders/pending`. Dropping the decision out of `routed_instructions`
+# is the whole mechanism.
+#
+# It is deliberately a column on the decision rather than a status on the signal.
+# The signal is the master's -- it is still open, and the trader still holds it.
+# What ended is OUR copy of it, on this node, for a reason worth recording.
+V18 = [
+    NEWS_EVENT_DDL,
+    "CREATE INDEX IF NOT EXISTS ix_news_at ON news_event(at_utc)",
+    "ALTER TABLE routing_decision ADD COLUMN withdrawn_at TEXT",
+    "ALTER TABLE routing_decision ADD COLUMN withdrawn_reason TEXT",
+    "ALTER TABLE fleet_policy ADD COLUMN news_guard_enabled INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE fleet_policy ADD COLUMN news_flatten_enabled INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE fleet_policy ADD COLUMN news_block_lead_minutes INTEGER NOT NULL DEFAULT 15",
+    "ALTER TABLE fleet_policy ADD COLUMN news_block_tail_minutes INTEGER NOT NULL DEFAULT 10",
+    "ALTER TABLE fleet_policy ADD COLUMN news_flatten_lead_minutes INTEGER NOT NULL DEFAULT 10",
+    "ALTER TABLE fleet_policy ADD COLUMN news_restricted_only INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE fleet_policy ADD COLUMN news_instruments TEXT NOT NULL "
+    """DEFAULT '["USD + US Indices + XAUUSD + DXY"]'""",
+    "ALTER TABLE fleet_policy ADD COLUMN news_calendar_max_age_minutes INTEGER NOT NULL DEFAULT 180",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -922,6 +998,7 @@ MIGRATIONS: dict[int, list[str]] = {
     15: V15,
     16: V16,
     17: V17,
+    18: V18,
 }
 
 

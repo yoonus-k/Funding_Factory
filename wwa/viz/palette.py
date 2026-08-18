@@ -171,6 +171,11 @@ GHOST_FAULT = STATUS["warning"]
 # heard of is exactly the one worth a second look, and failing safe means
 # drawing attention rather than swallowing it.
 GHOST_BY_DESIGN = frozenset({"resting", "pending_ladder", "not_seated",
-                             "account_closed", "fleet_risk_cap"})
+                             "account_closed", "fleet_risk_cap",
+                             # A restricted release. Sitting one out is the guard
+                             # working, not a terminal that has stopped
+                             # answering, and drawing it amber would make the one
+                             # thing you WANT to happen look like a failure.
+                             "news_blackout"})
 MARKER_GLYPH = dict(Marker.GLYPH)
 MARKER_LABEL = dict(Marker.LABEL)

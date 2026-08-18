@@ -221,9 +221,11 @@ Invariants worth re-checking after any engine change (all verified over 20+ seed
 
 Back-ported in Phase 6. **All three ship OFF, so every figure in this file still
 reproduces** — a firm's YAML turns them on. Only rules the *engine applies* live in
-`FirmRules`; the others the copier tracks (consistency, news blackouts, weekend holding,
-payout cycle, copy-trading terms) stay in its own database, because a config field the
-engine never reads is the inert-parameter debt this repo already paid off once.
+`FirmRules`; the others the copier tracks (consistency, weekend holding, payout cycle,
+copy-trading terms) stay in its own database, because a config field the engine never
+reads is the inert-parameter debt this repo already paid off once.
+`news_blackout_minutes` was one of those and is now load-bearing live — as a **floor**
+under the policy's own window, never as the setting; see the news guard below.
 
 - **`daily_loss_pct`** — percent of the DAY's opening balance, and the one place
   `trades_per_day` is load-bearing rather than decorative. Tagged `Reason.DAILY_LOSS`,
@@ -878,6 +880,143 @@ em-dash beside a real distance is the useful reading — *that* account's guard 
 so hiding the column whenever one firm is missing the number would hide exactly the fleet you
 most need to look at. (The `firm` column's rule is the opposite one, and deliberately: it
 carries no information when every row reads the same word.)
+
+## The news guard (`wwa/live/news.py`)
+
+**THE FLEET COPIED INTO RESTRICTED NEWS RELEASES BECAUSE NOTHING ON THE BOX KNEW
+WHEN ONE WAS — live schema v18 adds `news_event`,
+`routing_decision.withdrawn_at` and eight `fleet_policy` columns.** Every firm
+here forbids trading a restricted release, and the one symbol this fleet actually
+trades sits under the most violent tag on the calendar. The source is FTMO's
+public economic calendar (`gw2.ftmo.com/public-api/v1/economic-calendar`, no
+auth, `timezone=UTC`, ranges capped just under 21 days), and it is the source for
+**both** firms deliberately: the underlying releases are the same events on the
+same minute whoever lists them.
+
+Measured over eight weeks, 619 events. Two findings shaped the whole design:
+
+- **`restriction: true` is the firm's own flag and it is applied by TIME, not by
+  importance.** On 2026-08-17 it marks CAD CPI (high) *and* "Foreign Securities
+  Purchases" (low), because they share 15:30. So restricted-only already sweeps
+  up the small events riding alongside a big one, and an `impact >= high` floor
+  on top would throw away exactly those — which is why there is no impact
+  setting.
+- **`instrument = "USD + US Indices + XAUUSD + DXY"` is rare and clean**: 10
+  events in 8 weeks, every one `high`, every one restricted — NFP, CPI, the FOMC
+  statement, the Fed funds rate, the FOMC minutes, advance GDP.
+
+**IT NEEDED NO EA CHANGE AND NO RECOMPILE, which is why it is built this way.**
+The slave already closes a position whose master ticket is absent from
+`/trades/active` and `/orders/pending` twice running (`CheckForClosedTrades`,
+`CLOSE_CONFIRM_POLLS`), and already deletes a pending order that has left
+`/orders/pending` (`CheckForDeletedOrders`). Dropping the decision out of
+`router.routed_instructions` — one `AND d.withdrawn_at IS NULL` — is therefore
+the entire flatten mechanism.
+
+**THERE IS NO SCHEDULER IN THE API PROCESS AND THIS DOES NOT ADD ONE.** Five
+terminals polling every 500 ms is ten calls a second, so **the fleet's own poll
+is the blackout clock**: `news.observe` runs in `api._routed_or_503`, the one
+chokepoint all three poll endpoints pass through, *before* the instructions are
+read — so a withdrawal lands in the very response that carries it. It is one
+indexed range query returning nothing on the ordinary tick. Only the **calendar**
+is scheduled, by `tradesync-news.timer` every 30 minutes, because an outbound
+HTTPS call with a 20-second timeout in the path the slaves hit ten times a second
+is how the copier gets wedged. `news.fetch` is the only function that touches the
+network and nothing on a request path calls it.
+
+Ten rules, each of which is a way to get this wrong:
+
+1. **THE GUARD GATES ENTRY AND THE FLATTEN, NEVER AN EXIT.** A master close, a
+   master SL/TP modification, a stop-out and a closed-deal report all pass during
+   a blackout untouched. This repo has shipped the opposite twice — the signal
+   TTL dropping delivered tickets, and the pending-order race reading absence as
+   a close — and both times the lesson was that "do not start" and "do not
+   continue" are different questions. The withdrawal is an explicit column set by
+   a named actor, never a ticket quietly failing a predicate.
+2. **A FLATTEN IS FINAL FOR THAT SIGNAL.** The ticket never returns to that node,
+   not when the window clears and not while the master still holds the position.
+   Re-entering would buy back at a post-news price against a stop computed for a
+   pre-news structure, sized fresh off a balance that has since moved: a
+   different trade wearing the master's old ticket. The master's *next* signal
+   routes normally, which is how the fleet comes back.
+3. **A PENDING ORDER IS WITHDRAWN, NOT LEFT TO TRIGGER** — the case that actually
+   breaks the firm's rule, since an order resting across the release fills
+   *inside* the restricted window. It costs nothing to record: `execution.status
+   = 'cancelled'` (v14) already means "placed, never filled", so it draws no
+   cell, enters no P&L and raises no duplicate-entry banner.
+4. **BLOCK EARLIER THAN YOU FLATTEN** — shipped 15 / 10 / 10. With the two equal,
+   a trade entered a second before the boundary is closed a second later, paying
+   spread and commission for nothing. And a flatten lead set *wider* than the
+   block lead pulls the window open with it (`Guard.lead`), or the guard would
+   close positions at T−20 while still routing new ones at T−18.
+5. **IT IS NOT THE KILL SWITCH and must never call `db.set_halt`.** `db.py` is
+   explicit that a halt which clears itself is worse than no halt, because you
+   believe you have one; a news window clears itself by design. Separate gate,
+   separate word, reported separately on `/health` and `/admin/status`.
+6. **THE FIRM'S PUBLISHED RULE IS A FLOOR, NOT THE SETTING.**
+   `firm.news_blackout_minutes` is what the firm holds the account to; the
+   operating window is the policy's job. Identical split to `firm.daily_loss_pct`
+   against `policy.daily_proximity_pct`, and the effective lead/tail is
+   `max(policy, firm)` **per account**, because this fleet carries two firms that
+   may print different numbers.
+7. **WINDOWS MERGE.** 15:30 and 15:32 are one blackout, not two with a
+   two-minute trading gap in the middle of a news storm.
+8. **EVERY EVENT IS STORED; THE FILTER DECIDES WHAT BLACKS OUT.** ~620 rows per
+   eight weeks. Storing only the matches would mean a filter change needs a
+   re-fetch, and a News tab that can never show what it *ignored* — which is the
+   half you go looking for when a release moved the market and nothing stopped.
+   All-day events (a bank holiday, an OPEC meeting) are listed and never black
+   out: there is no release minute to sit either side of.
+9. **A STALE CALENDAR WARNS; IT DOES NOT STOP THE FLEET.** Stored events do not
+   decay — Friday's payrolls are still Friday's payrolls. What staleness risks is
+   an event *added* or *moved* upstream, so it is a `warn`. Holding no future
+   event at all is `critical` — but only while no window is open, since inside
+   one the guard is demonstrably working on the event it is standing in.
+10. **THE MASTER IS NOT GATED.** The trader places what they place; this decides
+    what the *fleet* copies. Blocking the master would need a change to an EA on
+    a laptop this system does not control.
+
+**The natural key is `(source, at_utc, title, instrument)` and it needs all
+four.** The feed publishes no id; `(title, date)` is *not* unique — CAD and USD
+both print "Trade Balance" at 15:30. A rescheduled event therefore arrives as a
+new row while the old one is marked withdrawn, which is loud and is the honest
+reading. `ingest` upserts (rows mutate: `actual` fills in after the release) and
+withdraws only **inside the range the pull was authoritative for**, or a 14-day
+refresh would erase every event beyond its own horizon. `ignored` / `ignore_note`
+are the operator's hand and a refresh never touches them — which is why
+`news_event` is on `system_reset`'s **keep** side beside `cash_flow`: the feed
+rows are one command from being re-fetched, the judgement about which releases do
+not matter here is not.
+
+**A manual blackout is a row with `source='manual'`, not a second table** — it
+reuses the filter, the merge, the display, the audit trail and the flatten for
+nothing. It takes no lead or tail, because the operator typed the window they
+meant; `flatten_from` is clamped to the window at both ends, since subtracting a
+flatten lead from a manual start printed a deadline ten minutes *before* the
+blackout it belonged to.
+
+`SKIP_NEWS_BLACKOUT` sits **second in `evaluate`'s gate order, right after
+`halted`** — a restricted release is fleet-wide and is not the account's fault,
+which puts it in the same tier as the kill switch. `palette.GHOST_BY_DESIGN`
+carries it, so the ghost column draws a news rest dark grey rather than wearing
+the amber stroke that means a terminal is dead. `checks/parity.py` asserts **no
+news field reaches `wwa/models/config.py`**: the simulator has no clock and no
+calendar, and a config field the engine never reads is the inert-parameter debt
+this repo has already paid off once. The settings live in `LIVE_POLICY_COLUMNS`,
+whose cast now reads **the type off the documented default** rather than off a
+`_seconds` suffix — that heuristic was fine while every live column was a number
+and wrong the moment `news_instruments` arrived carrying a JSON array.
+
+Surfaces: the **📅 News** tab (a status strip, the next release with its three
+deadlines, the 14-day calendar with a 🔕 per row, the settings, and what the
+guard actually withdrew), a header badge on every tab, `POST /control/news/*`,
+and `fleetctl.py news list|refresh|settings|ignore|blackout`. **The CLI section is
+pure ASCII** — a Windows terminal is cp1252 and `print("⛔")` raises there, so the
+one command an operator would reach for as a release approached would have died
+on its own legend. The News tab is also **not version-gated** in the poller: those
+counters move on signals, executions, closes and alerts, none of which happen as a
+release approaches, so a cached tab would freeze its countdown at exactly the
+moment you were watching it.
 
 **THE PAGE IS ONE FILE AND ONE SYNTAX ERROR EMPTIES ALL OF IT, so `checks/controlcheck.py`
 parses it before it starts the server.** `dashboard.html` is served as a static file, so all
