@@ -985,24 +985,40 @@
             border-color:rgba(239,83,80,.55); background:rgba(239,83,80,.14); color:#ef5350;
         }
 
-        /* THE PAGE HAS NO MAX WIDTH and every other tab is a table, which is
-           fine stretched. This one is a form and two cards, and a form 2000px
-           wide is a form nobody can read a row of: the label ends up a foot from
-           its own input. Capped here rather than on `body`, which would relayout
-           every table on the page for a defect on one tab. */
-        #panel-news { max-width:1360px; }
-        .news-grid {
-            display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);
+        /* A COLUMN OF CARDS BESIDE THE TABLE, not a row of cards above it.
+           Capping the tab at 1360px stopped the form stretching and left half a
+           wide screen empty instead -- trading one bad use of the width for
+           another. The controls are a fixed-width column because a form is read
+           a row at a time; the calendar takes everything else, because a table
+           stretched is still a table you can read. */
+        .news-layout {
+            display:grid; grid-template-columns:minmax(320px,26rem) minmax(0,1fr);
             gap:1rem; align-items:start;
         }
-        @media (max-width: 980px) { .news-grid { grid-template-columns:1fr; } }
+        .news-side { display:flex; flex-direction:column; gap:1rem; min-width:0; }
+        .news-main { min-width:0; }
+        @media (max-width:1100px) { .news-layout { grid-template-columns:1fr; } }
         /* `.glass-panel.panel` is `padding:0` because its usual content is a
            table that wants the full width. These two hold a card and a form, so
            they supply their own gutter -- and the title needs one too, or it sits
            flush against the panel edge. `.form-grid` already carries 1.25rem, so
            only the title and the card get it here. */
-        .news-grid .section-title { padding:1.1rem 1.25rem 0; margin-bottom:.5rem; }
+        .news-side .section-title { padding:1.1rem 1.25rem 0; margin-bottom:.5rem;
+                                    font-size:1.1rem; }
         #news-next { padding:0 1.25rem 1.4rem; }
+        /* One column inside a 26rem card. `.form-grid.grouped` is two, which is
+           right in a modal twice this wide and wrong here -- it put "Stop
+           routing" and "Be flat" side by side with their explanations stacked
+           underneath, so neither line read as belonging to either field. */
+        #news-settings .form-grid.grouped { grid-template-columns:minmax(0,1fr); }
+        #news-settings .form-grid { padding:0 1.25rem 1.25rem; }
+        #news-settings input[type=number] { max-width:7rem; }
+        .news-howto {
+            margin:0 1.25rem 1rem; padding:.7rem .85rem; border-radius:10px;
+            background:rgba(255,255,255,.03); border:1px solid rgba(255,255,255,.08);
+            font-size:.8rem; color:#9aa4b2; line-height:1.6;
+        }
+        .news-howto b { color:#c7cedb; font-weight:600; }
 
         .news-next-title { font-size:1.05rem; font-weight:600; margin-bottom:.15rem; }
         /* The countdown is the number people actually read, so it gets the size
@@ -1309,44 +1325,53 @@
             <div class="news-detail" id="news-detail"></div>
         </div>
 
-        <div class="news-grid">
-            <div class="glass-panel panel">
-                <div class="section-title">⏱ Next release</div>
-                <div id="news-next"></div>
-            </div>
-            <div class="glass-panel panel">
-                <div class="section-title">⚙ The guard
-                    <span class="spacer"></span>
-                    <button class="icon-btn" id="btn-news-refresh"
-                            title="Pull the calendar now. A timer on the box already does this every half hour.">↻</button>
+        <div class="news-layout">
+            <div class="news-side">
+                <div class="glass-panel panel">
+                    <div class="section-title">⏱ Next release</div>
+                    <div id="news-next"></div>
                 </div>
-                <div id="news-settings"></div>
+                <div class="glass-panel panel">
+                    <div class="section-title">⚙ The guard
+                        <span class="spacer"></span>
+                        <button class="icon-btn" id="btn-news-refresh"
+                                title="Pull the calendar now. A timer on the box already does this every half hour.">↻</button>
+                    </div>
+                    <div id="news-settings"></div>
+                </div>
+            </div>
+
+            <div class="news-main">
+                <div class="section-title">📅 The calendar
+                    <span class="hint" id="news-scope"></span>
+                    <span class="spacer"></span>
+                    <button class="btn small" id="btn-news-scope">show everything</button>
+                    <button class="icon-btn plus" id="btn-news-blackout"
+                            title="Black the fleet out over a window nobody published">＋</button>
+                </div>
+                <div class="glass-panel panel">
+                    <div class="table-scroll">
+                        <table class="data-table news-table">
+                            <thead><tr>
+                                <th>when</th><th>impact</th><th>instrument</th>
+                                <th>event</th><th class="num">forecast</th>
+                                <th class="num">actual</th><th></th>
+                            </tr></thead>
+                            <tbody id="news-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <p class="hint">
+                    <strong>⛔ blacks the fleet out.</strong>
+                    <strong>🔕 muted by you</strong> — your flag, and a refresh never
+                    overwrites it. Restricted events only, by default: the feed carries
+                    around 600 a month and all but a handful are noise here.
+                    <strong>Show everything</strong> is the half you come looking for when
+                    a release moved the market and nothing stopped. All-day events never
+                    black out — a bank holiday has no release minute to sit either side of.
+                </p>
             </div>
         </div>
-
-        <div class="section-title" style="margin-top:1.5rem;">📅 The calendar
-            <span class="hint">everything on the feed — matched or not</span>
-            <span class="spacer"></span>
-            <button class="icon-btn plus" id="btn-news-blackout"
-                    title="Black the fleet out over a window nobody published">＋</button>
-        </div>
-        <div class="table-scroll">
-            <table class="data-table news-table">
-                <thead><tr>
-                    <th>when</th><th>impact</th><th>instrument</th>
-                    <th>event</th><th class="num">forecast</th><th class="num">actual</th><th></th>
-                </tr></thead>
-                <tbody id="news-tbody"></tbody>
-            </table>
-        </div>
-        <p class="hint">
-            <strong>⛔ blacks the fleet out.</strong> <strong>🔕 muted by you</strong> —
-            your flag, and a refresh never overwrites it. A row with neither is on the
-            calendar but does not match the filter, which is the half you come looking
-            for when a release moved the market and nothing stopped.
-            All-day events never black out: a bank holiday has no release minute to sit
-            either side of.
-        </p>
 
         <div class="section-title" style="margin-top:1.5rem;">🧾 What the guard did
             <span class="hint">instructions taken back before a release</span>
@@ -4322,50 +4347,96 @@ reset ${reset.accounts} account(s) to eval1 and `
                      moved since then is not known here — stored events do not go bad, so this
                      is a warning and not a stop.</div>`
                 : '';
-            // The page's own form styling, not a private grid. The first cut
+            // EVERY FIELD SAYS WHAT IT DOES. These six settings decide when five
+            // real evaluations stop trading and when their open positions get
+            // closed at market, and a number with only a unit beside it is a
+            // number nobody can set with any confidence.
+            //
+            // The page's own form styling, not a private grid: the first cut
             // rolled its own two-column layout and got raw browser inputs --
             // white boxes on a dark page -- because every input rule in this
             // file is scoped to '.form-grid'.
+            const lead = s.news_block_lead_minutes, flat = s.news_flatten_lead_minutes;
             box.innerHTML = `
+                <div class="news-howto">
+                    A restricted release is a window the fleet must not be trading
+                    in. Around each one the guard <b>refuses new signals</b>, and
+                    <b>takes back instructions already given</b> so the terminals
+                    close what they are holding. Exits are never blocked — the
+                    master can close and move stops throughout.
+                </div>
                 <div class="form-grid grouped">
+                    <div class="form-section">The switch</div>
+                    <label class="check"><input type="checkbox" id="news-on"
+                        ${s.news_guard_enabled ? 'checked' : ''}>
+                        <strong>Stop routing around a release</strong></label>
+                    <span class="hint" style="margin:-.5rem 0 .25rem">
+                        Off: the calendar is still pulled and still shown, and the
+                        three times below are still worked out — but nothing acts on
+                        them. Watch it call one release correctly before you turn
+                        this on.</span>
+
                     <div class="form-section">Around a release</div>
                     <label>Stop routing
                         <input type="number" id="news-lead" min="0" max="240"
-                               value="${s.news_block_lead_minutes}">
-                        <span class="hint">minutes before</span></label>
+                               value="${lead}">
+                        <span class="hint"><b>minutes before</b> — from here no new
+                            signal reaches any terminal. One the master places inside
+                            the window is recorded against every account as
+                            “news blackout” and copied by nobody.</span></label>
                     <label>Be flat
                         <input type="number" id="news-flatlead" min="0" max="240"
-                               value="${s.news_flatten_lead_minutes}">
-                        <span class="hint">minutes before</span></label>
+                               value="${flat}">
+                        <span class="hint"><b>minutes before</b> — anything already
+                            open is taken off the terminals here and closed at market.
+                            Keep it under “stop routing”${lead <= flat ? '' : ' (it is)'},
+                            or a trade opened seconds before the boundary is shut
+                            seconds later for nothing.${lead < flat
+                                ? ' <b>It is currently the wider of the two, so the'
+                                  + ' window opens at ' + flat + ' minutes to cover it.</b>'
+                                : ''}</span></label>
                     <label>Resume
                         <input type="number" id="news-tail" min="0" max="240"
                                value="${s.news_block_tail_minutes}">
-                        <span class="hint">minutes after</span></label>
+                        <span class="hint"><b>minutes after</b> — routing returns.
+                            A position closed for news is <b>not</b> re-opened: the
+                            master's next signal is how the fleet comes back, so it
+                            never buys in at a post-news price on a pre-news
+                            stop.</span></label>
                     <label class="check"><input type="checkbox" id="news-flat"
                         ${s.news_flatten_enabled ? 'checked' : ''}>
                         Close open positions first</label>
+                    <span class="hint" style="margin:-.5rem 0 .25rem">
+                        Off: new entries are blocked but anything already open runs
+                        straight through the release. That is the half the firms
+                        actually check, so leaving this on is what keeps their
+                        rule.</span>
 
                     <div class="form-section">Which events</div>
                     <label class="check"><input type="checkbox" id="news-restricted"
                         ${s.news_restricted_only ? 'checked' : ''}>
                         Only ones the firm flags restricted</label>
-                    <label class="wide">Instruments
+                    <span class="hint" style="margin:-.5rem 0 .25rem">
+                        The feed flags them by <b>time</b>, not importance — a small
+                        event sharing a minute with payrolls is flagged too, which is
+                        what you want. Off means every event on the calendar, about
+                        600 a month, and the fleet would barely trade.</span>
+                    <label>Instruments
                         <input type="text" id="news-instruments"
                                value="${(s.instruments || []).join(' ; ')}"
                                placeholder="blank = every instrument on the feed">
-                        <span class="hint">separate tags with " ; " — the feed spells the one
-                            that matters here <strong>USD + US Indices + XAUUSD + DXY</strong></span></label>
+                        <span class="hint">Only events carrying one of these tags stop
+                            the fleet. Separate with “ ; ”. The one that matters for
+                            gold is <b>USD + US Indices + XAUUSD + DXY</b> — payrolls,
+                            CPI, the FOMC statement and the minutes, about ten events
+                            in eight weeks. Blank guards every instrument.</span></label>
 
-                    <div class="form-section">The switch</div>
-                    <label class="check wide"><input type="checkbox" id="news-on"
-                        ${s.news_guard_enabled ? 'checked' : ''}>
-                        <strong>Stop routing around a release</strong></label>
                     ${stale}
-                    <div class="wide" style="display:flex;align-items:center;gap:.75rem;
-                                             flex-wrap:wrap">
+                    <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap">
                         <button class="btn" id="btn-news-save">Save</button>
-                        <span class="hint">supersedes the policy, so every decision already
-                            made keeps its own</span>
+                        <span class="hint">a firm publishing a stricter window of its
+                            own still wins — its number is a floor, never overwritten
+                            by these</span>
                     </div>
                 </div>`;
             document.getElementById('btn-news-save').onclick = saveNewsSettings;
@@ -4391,6 +4462,11 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
         }
 
+        // Which slice of the calendar the table is showing. A plain flag rather
+        // than a stored setting: it is a way of looking, not a decision about
+        // what the fleet does, and the poller re-renders every four seconds.
+        let newsShowAll = false;
+
         async function renderNews() {
             let view;
             try {
@@ -4407,7 +4483,21 @@ reset ${reset.accounts} account(s) to eval1 and `
             renderNewsSettings(state);
             renderNewsBadge(state);
 
-            const rows = view.events || [];
+            // RESTRICTED ONLY, BY DEFAULT. The feed carries about 600 events a
+            // month and all but a handful are noise here -- a table you scroll
+            // past is a table you stop reading, and this one has to be readable
+            // on the day it matters. The rest are still stored and one press
+            // away: "the calendar showed nothing and the market moved" is a
+            // question you can only answer by looking at what was filtered out.
+            const all = view.events || [];
+            const rows = newsShowAll ? all
+                : all.filter(e => e.restriction || e.blacks_out || e.source === 'manual');
+            document.getElementById('news-scope').textContent = newsShowAll
+                ? `all ${all.length} events on the feed`
+                : `${rows.length} restricted of ${all.length} on the feed`;
+            document.getElementById('btn-news-scope').textContent = newsShowAll
+                ? 'restricted only' : 'show everything';
+
             document.getElementById('news-tbody').innerHTML = rows.length ? rows.map(e => {
                 const mark = e.blacks_out ? '⛔' : (e.ignored ? '🔕' : '');
                 const cls = e.ignored ? 'news-row muted' : (e.blacks_out ? 'news-row hot' : 'news-row');
@@ -4430,7 +4520,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td class="num">${e.forecast || '—'}</td>
                     <td class="num">${e.actual || '—'}</td>
                     <td>${button}</td></tr>`;
-            }).join('') : '<tr><td colspan="7" class="unset">nothing on the calendar — press ↻</td></tr>';
+            }).join('') : `<tr><td colspan="7" class="unset">${all.length
+                ? 'no restricted events in the next fortnight — press “show everything” '
+                  + 'to see the ' + all.length + ' the filter is holding back'
+                : 'nothing on the calendar — press ↻'}</td></tr>`;
 
             const withdrawn = view.recent || [];
             document.getElementById('news-withdrawn-tbody').innerHTML = withdrawn.length
@@ -4470,6 +4563,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (result) { toast('blackout lifted', 'good'); renderNews(); }
             }
         });
+
+        document.getElementById('btn-news-scope').onclick = () => {
+            newsShowAll = !newsShowAll;
+            renderNews();
+        };
 
         document.getElementById('btn-news-refresh').onclick = async () => {
             const result = await post('/control/news/refresh', {});
