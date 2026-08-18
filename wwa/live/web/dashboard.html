@@ -995,15 +995,33 @@
             display:grid; grid-template-columns:minmax(320px,26rem) minmax(0,1fr);
             gap:1rem; align-items:start;
         }
-        .news-main { min-width:0; }
         @media (max-width:1100px) { .news-layout { grid-template-columns:1fr; } }
-        /* `.glass-panel.panel` is `padding:0` because its usual content is a
-           table that wants the full width. This one holds a card, so it supplies
-           its own gutter -- and the title needs one too, or it sits flush against
-           the panel edge. */
-        .news-card .section-title { padding:1.1rem 1.25rem 0; margin-bottom:.5rem;
-                                    font-size:1.1rem; }
-        #news-next { padding:0 1.25rem 1rem; }
+
+        /* ONE CARD SHAPE, THREE CARDS. The first cut put the left column's title
+           INSIDE its panel and the right column's ABOVE one, so the two headings
+           the eye pairs sat on different baselines and the columns read as two
+           unrelated things; the third table had no panel at all. Every heading
+           now sits in its own card at the same offset, so the tops line up by
+           construction rather than by matching numbers in two places.
+           `.glass-panel.panel` is `padding:0` -- correct for its usual content, a
+           table wanting the full width -- so the gutter is supplied here. */
+        .news-card .section-title {
+            padding:1.1rem 1.25rem .9rem; margin:0; font-size:1.1rem;
+            border-bottom:1px solid rgba(255,255,255,.06);
+        }
+        .news-card > .table-scroll { padding-top:.25rem; }
+        /* The first and last cells line up with the heading above them. A table
+           is full-bleed inside a panel by default, which is right when the panel
+           is only a table and wrong the moment it has a title to align to. */
+        .news-card .data-table th:first-child,
+        .news-card .data-table td:first-child { padding-left:1.25rem; }
+        .news-card .data-table th:last-child,
+        .news-card .data-table td:last-child { padding-right:1.25rem; }
+        /* Prose is read in lines, not in columns. Left to the width of a card on
+           a wide screen these ran as a single 2000px sentence. */
+        .news-card > .hint { padding:.9rem 1.25rem 1.25rem; max-width:104ch;
+                             line-height:1.6; }
+        #news-next { padding:1rem 1.25rem 1rem; }
 
         /* The settings, as one read-only line under the countdown. The form is
            behind the ⚙, but a guard whose terms you can only see by opening a
@@ -1062,13 +1080,22 @@
         .news-table th:nth-child(5), .news-table td:nth-child(5),
         .news-table th:nth-child(6), .news-table td:nth-child(6) { width:6.5rem; }
         .news-table th:nth-child(7), .news-table td:nth-child(7) {
-            width:3.5rem; text-align:center; }
+            width:5rem; text-align:right; }
         /* The event name is the only column that may run long, so it is the one
            that takes the slack and the one allowed to wrap. */
         .news-table td:nth-child(4) { white-space:normal; }
+        /* Same reason as the calendar's: on auto layout the leftover width is
+           handed out proportionally, so five short columns drifted to the far
+           corners of a 2000px card with nothing between them. */
+        .news-withdrawn-table { table-layout:fixed; }
         .news-withdrawn-table th:nth-child(1),
-        .news-withdrawn-table td:nth-child(1) { width:17rem; }
-        .news-withdrawn-table th:last-child { width:auto; }
+        .news-withdrawn-table td:nth-child(1) { width:16rem; }
+        .news-withdrawn-table th:nth-child(3),
+        .news-withdrawn-table td:nth-child(3) { width:12rem; }
+        .news-withdrawn-table th:nth-child(4),
+        .news-withdrawn-table td:nth-child(4) { width:11rem; }
+        .news-withdrawn-table th:nth-child(5),
+        .news-withdrawn-table td:nth-child(5) { width:8rem; }
     </style>
 </head>
 <body>
@@ -1354,7 +1381,7 @@
                 <div id="news-summary"></div>
             </div>
 
-            <div class="news-main">
+            <div class="glass-panel panel news-card">
                 <div class="section-title">📅 The calendar
                     <span class="hint" id="news-scope"></span>
                     <span class="spacer"></span>
@@ -1362,17 +1389,15 @@
                     <button class="icon-btn plus" id="btn-news-blackout"
                             title="Black the fleet out over a window nobody published">＋</button>
                 </div>
-                <div class="glass-panel panel">
-                    <div class="table-scroll">
-                        <table class="data-table news-table">
-                            <thead><tr>
-                                <th>when</th><th>impact</th><th>instrument</th>
-                                <th>event</th><th class="num">forecast</th>
-                                <th class="num">actual</th><th></th>
-                            </tr></thead>
-                            <tbody id="news-tbody"></tbody>
-                        </table>
-                    </div>
+                <div class="table-scroll">
+                    <table class="data-table news-table">
+                        <thead><tr>
+                            <th>when</th><th>impact</th><th>instrument</th>
+                            <th>event</th><th class="num">forecast</th>
+                            <th class="num">actual</th><th></th>
+                        </tr></thead>
+                        <tbody id="news-tbody"></tbody>
+                    </table>
                 </div>
                 <p class="hint">
                     <strong>⛔ blacks the fleet out.</strong>
@@ -1386,23 +1411,25 @@
             </div>
         </div>
 
-        <div class="section-title" style="margin-top:1.5rem;">🧾 What the guard did
-            <span class="hint">instructions taken back before a release</span>
+        <div class="glass-panel panel news-card" style="margin-top:1rem">
+            <div class="section-title">🧾 What the guard did
+                <span class="hint">instructions taken back before a release</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table news-withdrawn-table">
+                    <thead><tr>
+                        <th>when</th><th>account</th><th>terminal</th>
+                        <th class="num">master ticket</th><th>symbol</th>
+                    </tr></thead>
+                    <tbody id="news-withdrawn-tbody"></tbody>
+                </table>
+            </div>
+            <p class="hint">A withdrawal is <strong>final for that signal</strong>. The
+               ticket does not come back when the window clears, even though the master
+               may still hold the position — re-entering afterwards would buy back at a
+               post-news price against a stop computed for a pre-news structure. The
+               master's next signal routes normally.</p>
         </div>
-        <div class="table-scroll">
-            <table class="data-table news-withdrawn-table">
-                <thead><tr>
-                    <th>when</th><th>account</th><th>terminal</th>
-                    <th class="num">master ticket</th><th>symbol</th>
-                </tr></thead>
-                <tbody id="news-withdrawn-tbody"></tbody>
-            </table>
-        </div>
-        <p class="hint">A withdrawal is <strong>final for that signal</strong>. The
-           ticket does not come back when the window clears, even though the master
-           may still hold the position — re-entering afterwards would buy back at a
-           post-news price against a stop computed for a pre-news structure. The
-           master's next signal routes normally.</p>
     </section>
 
     <!-- ==================== MONEY ====================
