@@ -395,6 +395,13 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
          ORDER BY a.firm_id, a.account_id
     """).fetchall()
 
+    # The signal a rung is measured against. Spelt out rather than calling
+    # `router.current_seq`, because `router` imports THIS module and the cycle
+    # would be the cure being worse: one line of SQL against one column beats a
+    # deferred import to reach a one-line function.
+    next_seq = int(conn.execute(
+        "SELECT COALESCE(MAX(seq), -1) + 1 FROM signal").fetchone()[0])
+
     accounts = []
     for row in rows:
         room = headroom(row, row)
@@ -434,6 +441,15 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
             "seat": row["seat_index"],
             "seat_phase": row["seat_phase"],
             "start_seq": row["start_seq"],
+            # SEATED IS NOT THE SAME AS TRADING, and the table could not say so.
+            # An account whose rung has not come up is bound, online, showing a
+            # seat, and copying nothing -- which read as a fault in the copier
+            # rather than as the ladder doing its job. Derived here for the same
+            # reason `awaiting_pass` is: the browser should not be re-deriving a
+            # routing rule from two numbers.
+            "awaiting_rung": (row["seat_index"] is not None
+                              and row["start_seq"] is not None
+                              and int(row["start_seq"]) > next_seq),
             # Phase 4. A locked account keeps its seat and its history; it just
             # stops being offered trades. Not the same as closed.
             "routing_locked": bool(row["routing_locked"]),

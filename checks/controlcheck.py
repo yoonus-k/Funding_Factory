@@ -1328,6 +1328,25 @@ try:
     ok("unseating an account with no seat is refused", status == 400,
        str(result.get("error"))[:60])
 
+    # A SEAT HANDED BACK MUST NOT LEAVE ITS RUNG BOOKED. `booked_starts` counted
+    # closed tenancies, on the reasoning that a dead claim costs one rung and
+    # ignoring it risks two accounts on one start trade -- but that risk needs a
+    # LIVE account on the other side of it. Measured on the fleet: standing all
+    # five down at signal 0 left five claims on starts 0-4, and the demo terminal
+    # seated in their place was pushed to signal 5 and copied nothing, on a page
+    # that showed it seated, bound and online.
+    seq_now = read("SELECT COALESCE(MAX(seq), -1) + 1 FROM signal")[0]
+    rung = read("SELECT start_seq FROM occupancy WHERE account_id=%d "
+                "AND to_seq IS NULL" % subject)
+    ok("a re-seated account starts on the next signal, not behind dead claims",
+       rung is not None and int(rung[0]) <= seq_now + held["seat"],
+       f"starts at {rung[0] if rung else None}, next signal is {seq_now}")
+    status, accounts = call("/control/accounts", DASH)
+    reseated = next(a for a in accounts["accounts"] if a["account_id"] == subject)
+    ok("and the table says whether it is waiting for a rung at all",
+       "awaiting_rung" in reseated,
+       "seated + online + copying nothing read as a broken copier before this")
+
     print("\n== editing an account ==")
     status, result = call("/control/firms", ADMIN, {
         "firm_id": "other", "label": "Other Firm", "eval_fee": 250,

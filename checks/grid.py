@@ -257,6 +257,45 @@ for phase in Phase.ORDER:
     assert traded_early.empty, \
         f"{phase}: an account traded before its seat opened\n{traded_early}"
 
+# A TENANCY THAT ENDED BEFORE ITS RUNG HOLDS NOTHING. It will never take a trade,
+# so there is no second account for the next entrant to be decorrelated from --
+# and honouring its claim costs that entrant a rung for nothing.
+#
+# This was measured live rather than here, because the simulator bins accounts one
+# at a time and the cost was a single rung. An operator standing the WHOLE fleet
+# down at signal 0 left five tenancies claiming starts 0-4, four of them dead
+# before their rung; the demo terminal seated in their place was pushed to signal
+# 5 and copied nothing, on a page that showed it seated, bound and online.
+from wwa.engine.seating import SeatingChart          # noqa: E402
+from wwa.models.slot import Occupancy                # noqa: E402
+
+chart = SeatingChart(sim.config)
+chart.restore([
+    # Seat k claimed start k and was stood down at signal 0 -- so seats 1..4
+    # never reached their rung. Exactly the live shape.
+    Occupancy(account_id=k + 1, phase=Phase.EVAL1, seat=k,
+              from_step=0, start_step=k, to_step=0, exit_reason="stood_down")
+    for k in range(sim.config.seats_for(Phase.EVAL1))
+])
+booked = chart.booked_starts(Phase.EVAL1, 1)
+assert booked == set(), \
+    f"dead tenancies are still claiming start trades: {sorted(booked)}"
+fresh = chart.start_step_for(Phase.EVAL1, 0, 1)
+assert fresh == 1, \
+    (f"an account seated at signal 1 into a fleet that was entirely stood down "
+     f"should start at 1, not {fresh}")
+
+# ...but a tenancy that LIVED to see its own rung keeps its claim. `to_step` is
+# inclusive, so one ending on its start step did hold that trade.
+chart.restore([
+    Occupancy(account_id=1, phase=Phase.EVAL1, seat=0,
+              from_step=0, start_step=3, to_step=3, exit_reason="promoted"),
+])
+assert chart.booked_starts(Phase.EVAL1, 1) == {3}, \
+    "a tenancy that reached its own rung must still hold that start trade"
+print("  a stood-down fleet leaves no claims behind; a tenancy that reached "
+      "its rung keeps its own")
+
 # The ramp-up itself: the seats of the opening batch open one rung apart, and
 # after it a freed seat refills without waiting for a rung UNLESS the trade it
 # would start on is already claimed. That exception is the only wait a post-ramp

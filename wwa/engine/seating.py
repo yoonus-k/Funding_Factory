@@ -166,19 +166,36 @@ class SeatingChart:
         """Start trades already claimed by entrants to this level.
 
         Only claims that have not come up yet can be collided with, so this is
-        a handful of entries however long the run is -- one per seat at most,
-        plus the rare tenancy that ended before its rung came up. A tenancy that
-        began trading long ago is not an *entrant* and is not in the way.
+        a handful of entries however long the run is -- one per seat at most.
+        A tenancy that began trading long ago is not an *entrant* and is not in
+        the way.
 
-        Closed tenancies count too: an account binned while still waiting for
-        its rung leaves its claim behind. Honouring a dead claim costs the next
-        entrant one rung; ignoring it would put two accounts on the same start
-        trade, which is the whole thing this prevents.
+        **A TENANCY THAT ENDED BEFORE ITS RUNG HOLDS NOTHING.** It is not an
+        entrant either: it will never take a trade at all, so there is no second
+        account for the next one to be decorrelated from, and honouring its claim
+        buys nothing while costing a rung. This used to count them, on the
+        reasoning that the cost was one rung and the risk was two accounts on one
+        start trade -- but that risk needs a LIVE account on the other side of it,
+        and a dead claim has none.
+
+        Measured live, and it is not the "rare tenancy" the old note assumed:
+        standing the whole fleet down at signal 0 left five tenancies claiming
+        starts 0-4, all four of the later ones dead before their rung. The next
+        account seated -- a demo terminal put in to test with -- was pushed to
+        signal 5 and copied nothing, while the fleet table showed it seated,
+        bound and online with no indication that anything was wrong.
+
+        The guard is `to_step >= start_step`: a tenancy that lived to see its own
+        rung DID hold that trade (`to_step` is inclusive, so a promotion recorded
+        on the start step still traded on it) and keeps its claim. Only one that
+        ended strictly before it is dropped.
         """
-        return {int(occupancy.start_step)
+        cutoff = int(step)
+        return {int(o.start_step)
                 for slot in self.levels[phase]
-                for occupancy in slot.history
-                if int(occupancy.start_step) >= int(step)}
+                for o in slot.history
+                if int(o.start_step) >= cutoff
+                and (o.open or int(o.to_step) >= int(o.start_step))}
 
     def start_step_for(self, phase: str, seat_index: int, step: int,
                        booked: set[int] | None = None) -> int:

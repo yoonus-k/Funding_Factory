@@ -2771,9 +2771,17 @@
                 // says something unseating does not: WHY. Unseated is a
                 // decision the operator remembers making; a fail-line breach is
                 // not.
+                // SEATED IS NOT THE SAME AS TRADING. An account whose ladder rung
+                // has not come up is bound, online and showing a seat, and copies
+                // nothing -- which reads as a broken copier rather than as the
+                // ladder working. It is the third way a healthy-looking row can
+                // be silent, after unseated and locked, and the only one that
+                // fixes itself.
                 const state = !a.routing_locked
                     ? ((a.seat === null || a.seat === undefined)
                         ? `<span class="state idle" title="It holds no seat, so no signal is routed to it. Give it one with the 🪑 button — its trades, its fee and its history are all still here.">⏸ UNSEATED · not trading</span>`
+                        : a.awaiting_rung
+                        ? `<span class="state idle" title="Seated, but its ladder rung has not come up. Accounts do not all start on the same trade — that is the whole point of the ladder — so this one sits out until signal ${a.start_seq}. Nothing is wrong and nothing needs pressing.">⏳ WAITING FOR SIGNAL ${a.start_seq}</span>`
                         : '')
                     : a.awaiting_pass
                         ? `<span class="state pass" title="Target met. Not trading — ask the firm for the pass, then record it with the ⬆ button and the new login it issues.">✔ TARGET MET · not trading</span>`
