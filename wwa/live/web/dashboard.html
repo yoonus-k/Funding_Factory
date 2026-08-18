@@ -993,8 +993,18 @@
            stretched is still a table you can read. */
         .news-layout {
             display:grid; grid-template-columns:minmax(320px,26rem) minmax(0,1fr);
-            gap:1rem; align-items:start;
+            gap:1rem;
+            /* Stretch, not `start`. Two cards side by side with two different
+               bottom edges read as one card and one leftover, and the row is
+               meant to be a pair. The grid default does it; `align-items:start`
+               was the line switching it off. */
         }
+        /* And the short card fills the height it is given rather than floating
+           its content at the top of an empty box: the countdown stays at the top,
+           the settings summary is pushed to the bottom edge. That is what makes
+           the stretch read as deliberate instead of as a gap. */
+        .news-layout > .news-card { display:flex; flex-direction:column; }
+        #news-summary { margin-top:auto; }
         @media (max-width:1100px) { .news-layout { grid-template-columns:1fr; } }
 
         /* ONE CARD SHAPE, THREE CARDS. The first cut put the left column's title
