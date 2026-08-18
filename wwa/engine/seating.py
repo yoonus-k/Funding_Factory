@@ -170,32 +170,35 @@ class SeatingChart:
         A tenancy that began trading long ago is not an *entrant* and is not in
         the way.
 
-        **A TENANCY THAT ENDED BEFORE ITS RUNG HOLDS NOTHING.** It is not an
-        entrant either: it will never take a trade at all, so there is no second
-        account for the next one to be decorrelated from, and honouring its claim
-        buys nothing while costing a rung. This used to count them, on the
-        reasoning that the cost was one rung and the risk was two accounts on one
-        start trade -- but that risk needs a LIVE account on the other side of it,
-        and a dead claim has none.
+        **ONLY AN OPEN TENANCY HOLDS A CLAIM.** A closed one cannot be routed to
+        -- live, `evaluate` LEFT JOINs `occupancy ON to_seq IS NULL`, and here a
+        vacated slot has no occupant -- so it will take no trade at any step at or
+        beyond the present, and this set is already filtered to those. There is no
+        second account for the next entrant to be decorrelated from, which is the
+        one and only thing the collision rule exists for.
 
-        Measured live, and it is not the "rare tenancy" the old note assumed:
-        standing the whole fleet down at signal 0 left five tenancies claiming
-        starts 0-4, all four of the later ones dead before their rung. The next
-        account seated -- a demo terminal put in to test with -- was pushed to
-        signal 5 and copied nothing, while the fleet table showed it seated,
-        bound and online with no indication that anything was wrong.
+        Closed tenancies used to count, on the reasoning that a dead claim costs
+        one rung while ignoring it risks two accounts on one start trade. That
+        risk needs a LIVE account on the other side of it. Measured live, and it
+        is not the "rare tenancy" the old note assumed: standing the whole fleet
+        down left five tenancies claiming starts 0-4, and the demo terminal seated
+        in their place was pushed to signal 5 and copied nothing, on a fleet table
+        showing it seated, bound and online.
 
-        The guard is `to_step >= start_step`: a tenancy that lived to see its own
-        rung DID hold that trade (`to_step` is inclusive, so a promotion recorded
-        on the start step still traded on it) and keeps its claim. Only one that
-        ended strictly before it is dropped.
+        The first fix here was `to_step >= start_step` -- keep the claim of a
+        tenancy that lived to see its own rung -- and it did not work, because
+        `to_step` is inclusive and clamped never to fall below `from_step`. An
+        account stood down before the fleet had taken a single signal is recorded
+        as having held the seat *through* signal 0, so its claim on 0 survived and
+        pushed the replacement to 1. `to_step` cannot answer "did it trade": only
+        `open` can answer "will it".
         """
         cutoff = int(step)
         return {int(o.start_step)
                 for slot in self.levels[phase]
                 for o in slot.history
                 if int(o.start_step) >= cutoff
-                and (o.open or int(o.to_step) >= int(o.start_step))}
+                and o.open}
 
     def start_step_for(self, phase: str, seat_index: int, step: int,
                        booked: set[int] | None = None) -> int:

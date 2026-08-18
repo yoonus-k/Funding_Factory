@@ -271,30 +271,32 @@ from wwa.models.slot import Occupancy                # noqa: E402
 
 chart = SeatingChart(sim.config)
 chart.restore([
-    # Seat k claimed start k and was stood down at signal 0 -- so seats 1..4
-    # never reached their rung. Exactly the live shape.
+    # The live shape exactly. Seat k claimed start k, and standing the fleet down
+    # before it had taken a signal writes `to_step = 0` on all five -- clamped,
+    # never allowed below `from_step`, so it reads as "held the seat through
+    # signal 0" for accounts that never traded at all.
     Occupancy(account_id=k + 1, phase=Phase.EVAL1, seat=k,
               from_step=0, start_step=k, to_step=0, exit_reason="stood_down")
     for k in range(sim.config.seats_for(Phase.EVAL1))
 ])
-booked = chart.booked_starts(Phase.EVAL1, 1)
+booked = chart.booked_starts(Phase.EVAL1, 0)
 assert booked == set(), \
     f"dead tenancies are still claiming start trades: {sorted(booked)}"
-fresh = chart.start_step_for(Phase.EVAL1, 0, 1)
-assert fresh == 1, \
-    (f"an account seated at signal 1 into a fleet that was entirely stood down "
-     f"should start at 1, not {fresh}")
+fresh = chart.start_step_for(Phase.EVAL1, 0, 0)
+assert fresh == 0, \
+    (f"an account seated into a fleet that was entirely stood down should start "
+     f"on the next signal, not {fresh}")
 
-# ...but a tenancy that LIVED to see its own rung keeps its claim. `to_step` is
-# inclusive, so one ending on its start step did hold that trade.
+# ...and an OPEN tenancy's future rung is still honoured, which is the whole
+# reason the collision rule exists. `to_step` cannot answer "did it trade"; only
+# `open` answers "will it".
 chart.restore([
     Occupancy(account_id=1, phase=Phase.EVAL1, seat=0,
-              from_step=0, start_step=3, to_step=3, exit_reason="promoted"),
+              from_step=0, start_step=3, to_step=None),
 ])
 assert chart.booked_starts(Phase.EVAL1, 1) == {3}, \
-    "a tenancy that reached its own rung must still hold that start trade"
-print("  a stood-down fleet leaves no claims behind; a tenancy that reached "
-      "its rung keeps its own")
+    "an open tenancy waiting for its rung must still hold that start trade"
+print("  a stood-down fleet leaves no claims behind; an open tenancy keeps its own")
 
 # The ramp-up itself: the seats of the opening batch open one rung apart, and
 # after it a freed seat refills without waiting for a rung UNLESS the trade it
