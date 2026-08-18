@@ -995,30 +995,41 @@
             display:grid; grid-template-columns:minmax(320px,26rem) minmax(0,1fr);
             gap:1rem; align-items:start;
         }
-        .news-side { display:flex; flex-direction:column; gap:1rem; min-width:0; }
         .news-main { min-width:0; }
         @media (max-width:1100px) { .news-layout { grid-template-columns:1fr; } }
         /* `.glass-panel.panel` is `padding:0` because its usual content is a
-           table that wants the full width. These two hold a card and a form, so
-           they supply their own gutter -- and the title needs one too, or it sits
-           flush against the panel edge. `.form-grid` already carries 1.25rem, so
-           only the title and the card get it here. */
-        .news-side .section-title { padding:1.1rem 1.25rem 0; margin-bottom:.5rem;
+           table that wants the full width. This one holds a card, so it supplies
+           its own gutter -- and the title needs one too, or it sits flush against
+           the panel edge. */
+        .news-card .section-title { padding:1.1rem 1.25rem 0; margin-bottom:.5rem;
                                     font-size:1.1rem; }
-        #news-next { padding:0 1.25rem 1.4rem; }
-        /* One column inside a 26rem card. `.form-grid.grouped` is two, which is
-           right in a modal twice this wide and wrong here -- it put "Stop
-           routing" and "Be flat" side by side with their explanations stacked
-           underneath, so neither line read as belonging to either field. */
-        #news-settings .form-grid.grouped { grid-template-columns:minmax(0,1fr); }
-        #news-settings .form-grid { padding:0 1.25rem 1.25rem; }
-        #news-settings input[type=number] { max-width:7rem; }
-        .news-howto {
-            margin:0 1.25rem 1rem; padding:.7rem .85rem; border-radius:10px;
+        #news-next { padding:0 1.25rem 1rem; }
+
+        /* The settings, as one read-only line under the countdown. The form is
+           behind the ⚙, but a guard whose terms you can only see by opening a
+           dialog is a guard you stop trusting -- so the terms stay on the page
+           and only the editing moved. */
+        .news-summary {
+            margin:0 1.25rem 1.25rem; padding:.75rem .85rem; border-radius:10px;
             background:rgba(255,255,255,.03); border:1px solid rgba(255,255,255,.08);
-            font-size:.8rem; color:#9aa4b2; line-height:1.6;
         }
-        .news-howto b { color:#c7cedb; font-weight:600; }
+        .news-summary-head { display:flex; align-items:center; gap:.5rem;
+                             flex-wrap:wrap; margin-bottom:.5rem; }
+        .news-summary-body { display:flex; flex-direction:column; gap:.3rem;
+                             font-size:.8rem; color:#9aa4b2; line-height:1.45; }
+        .news-summary-body b { color:#c7cedb; font-weight:600;
+                               font-variant-numeric:tabular-nums; }
+        .news-summary-body i { color:#e0a984; font-style:normal; }
+
+        /* A CHECKBOX AND ITS EXPLANATION ARE ONE THING. Left as siblings in a
+           two-column grid, the explanation lands in the column BESIDE the box it
+           explains and reads as if it belonged to the field next to it. This
+           keeps the pair together and spanning, which also gives the prose a full
+           line to be read on. */
+        .check-block { grid-column:1 / -1; display:flex; flex-direction:column;
+                       gap:.35rem; }
+        .check-block .hint { line-height:1.5; }
+        .form-grid .hint b { color:#c7cedb; font-weight:600; }
 
         .news-next-title { font-size:1.05rem; font-weight:600; margin-bottom:.15rem; }
         /* The countdown is the number people actually read, so it gets the size
@@ -1326,19 +1337,21 @@
         </div>
 
         <div class="news-layout">
-            <div class="news-side">
-                <div class="glass-panel panel">
-                    <div class="section-title">⏱ Next release</div>
-                    <div id="news-next"></div>
+            <!-- The settings are behind the ⚙ rather than beside the countdown.
+                 They are read once a month and changed less often than that; the
+                 next release is the thing you open this tab to see. A form
+                 permanently parked next to it was two things competing for the
+                 same glance, and the one you came for was the smaller of them. -->
+            <div class="glass-panel panel news-card">
+                <div class="section-title">⏱ Next release
+                    <span class="spacer"></span>
+                    <button class="icon-btn" id="btn-news-refresh"
+                            title="Pull the calendar now. A timer on the box already does this every half hour.">↻</button>
+                    <button class="icon-btn" id="btn-news-settings"
+                            title="The guard's settings — when it stops routing, when it closes what is open, and which events count">⚙</button>
                 </div>
-                <div class="glass-panel panel">
-                    <div class="section-title">⚙ The guard
-                        <span class="spacer"></span>
-                        <button class="icon-btn" id="btn-news-refresh"
-                                title="Pull the calendar now. A timer on the box already does this every half hour.">↻</button>
-                    </div>
-                    <div id="news-settings"></div>
-                </div>
+                <div id="news-next"></div>
+                <div id="news-summary"></div>
             </div>
 
             <div class="news-main">
@@ -1954,6 +1967,42 @@
                 <button type="button" class="btn danger" id="btn-clear">Take back the rehearsal</button>
                 <span class="spacer"></span>
                 <button type="button" class="btn" data-close>Done</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- The news guard's settings. A dialog rather than a permanent panel: six
+         fields read once a month have no claim on the space beside the thing you
+         opened the tab to look at. It is also where the explanations can be long
+         enough to be worth reading — each of these decides when five live
+         evaluations stop trading and when their open positions are closed at
+         market, and a number with only a unit beside it is one nobody can set
+         with any confidence.
+
+         Its body is rendered from `renderNewsSettings` when the ⚙ is pressed and
+         NOT on the four-second poll: a tick that rewrites a form is a tick that
+         throws away whatever was half-typed into it. -->
+    <dialog class="modal form-modal" id="dlg-news">
+        <form class="modal-card" id="form-news" method="dialog">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title">⚙ The news guard</div>
+                    <div class="modal-sub">around a restricted release the fleet
+                        refuses new signals and takes back the ones it already gave,
+                        so the terminals close what they are holding. Exits are never
+                        blocked — the master can close and move stops throughout.</div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body" id="news-settings"></div>
+            <div class="modal-foot">
+                <span class="hint">Saving supersedes the fleet policy, so every
+                    decision already made keeps the one it was made under. A firm
+                    publishing a stricter window of its own still wins — its number
+                    is a floor, never overwritten by these.</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Save</button>
             </div>
         </form>
     </dialog>
@@ -4358,23 +4407,17 @@ reset ${reset.accounts} account(s) to eval1 and `
             // file is scoped to '.form-grid'.
             const lead = s.news_block_lead_minutes, flat = s.news_flatten_lead_minutes;
             box.innerHTML = `
-                <div class="news-howto">
-                    A restricted release is a window the fleet must not be trading
-                    in. Around each one the guard <b>refuses new signals</b>, and
-                    <b>takes back instructions already given</b> so the terminals
-                    close what they are holding. Exits are never blocked — the
-                    master can close and move stops throughout.
-                </div>
                 <div class="form-grid grouped">
                     <div class="form-section">The switch</div>
-                    <label class="check"><input type="checkbox" id="news-on"
-                        ${s.news_guard_enabled ? 'checked' : ''}>
-                        <strong>Stop routing around a release</strong></label>
-                    <span class="hint" style="margin:-.5rem 0 .25rem">
-                        Off: the calendar is still pulled and still shown, and the
-                        three times below are still worked out — but nothing acts on
-                        them. Watch it call one release correctly before you turn
-                        this on.</span>
+                    <div class="check-block">
+                        <label class="check"><input type="checkbox" id="news-on"
+                            ${s.news_guard_enabled ? 'checked' : ''}>
+                            <strong>Stop routing around a release</strong></label>
+                        <span class="hint">Off: the calendar is still pulled and still
+                            shown, and the three times below are still worked out — but
+                            nothing acts on them. Watch it call one release correctly
+                            before you turn this on.</span>
+                    </div>
 
                     <div class="form-section">Around a release</div>
                     <label>Stop routing
@@ -4403,25 +4446,28 @@ reset ${reset.accounts} account(s) to eval1 and `
                             master's next signal is how the fleet comes back, so it
                             never buys in at a post-news price on a pre-news
                             stop.</span></label>
-                    <label class="check"><input type="checkbox" id="news-flat"
-                        ${s.news_flatten_enabled ? 'checked' : ''}>
-                        Close open positions first</label>
-                    <span class="hint" style="margin:-.5rem 0 .25rem">
-                        Off: new entries are blocked but anything already open runs
-                        straight through the release. That is the half the firms
-                        actually check, so leaving this on is what keeps their
-                        rule.</span>
+                    <div class="check-block">
+                        <label class="check"><input type="checkbox" id="news-flat"
+                            ${s.news_flatten_enabled ? 'checked' : ''}>
+                            Close open positions first</label>
+                        <span class="hint">Off: new entries are blocked but anything
+                            already open runs straight through the release. That is the
+                            half the firms actually check, so leaving this on is what
+                            keeps their rule.</span>
+                    </div>
 
                     <div class="form-section">Which events</div>
-                    <label class="check"><input type="checkbox" id="news-restricted"
-                        ${s.news_restricted_only ? 'checked' : ''}>
-                        Only ones the firm flags restricted</label>
-                    <span class="hint" style="margin:-.5rem 0 .25rem">
-                        The feed flags them by <b>time</b>, not importance — a small
-                        event sharing a minute with payrolls is flagged too, which is
-                        what you want. Off means every event on the calendar, about
-                        600 a month, and the fleet would barely trade.</span>
-                    <label>Instruments
+                    <div class="check-block">
+                        <label class="check"><input type="checkbox" id="news-restricted"
+                            ${s.news_restricted_only ? 'checked' : ''}>
+                            Only ones the firm flags restricted</label>
+                        <span class="hint">The feed flags them by <b>time</b>, not
+                            importance — a small event sharing a minute with payrolls is
+                            flagged too, which is what you want. Off means every event on
+                            the calendar, about 600 a month, and the fleet would barely
+                            trade.</span>
+                    </div>
+                    <label class="wide">Instruments
                         <input type="text" id="news-instruments"
                                value="${(s.instruments || []).join(' ; ')}"
                                placeholder="blank = every instrument on the feed">
@@ -4432,17 +4478,38 @@ reset ${reset.accounts} account(s) to eval1 and `
                             in eight weeks. Blank guards every instrument.</span></label>
 
                     ${stale}
-                    <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap">
-                        <button class="btn" id="btn-news-save">Save</button>
-                        <span class="hint">a firm publishing a stricter window of its
-                            own still wins — its number is a floor, never overwritten
-                            by these</span>
-                    </div>
                 </div>`;
-            document.getElementById('btn-news-save').onclick = saveNewsSettings;
         }
 
-        async function saveNewsSettings() {
+        /* The card's read-only line. The settings live behind the ⚙ now, so the
+           tab has to say what they are without being asked -- a guard whose terms
+           you can only see by opening a dialog is a guard you stop trusting. */
+        function renderNewsSummary(state) {
+            const s = state.settings || {};
+            const box = document.getElementById('news-summary');
+            const on = state.enabled;
+            box.innerHTML = `
+                <div class="news-summary">
+                    <div class="news-summary-head">
+                        <span class="state ${on ? 'pass' : 'idle'}">${on ? '✔ ON' : '⏸ OFF'}</span>
+                        <span class="hint">${on
+                            ? 'the fleet stops trading around a restricted release'
+                            : 'the calendar is watched; nothing acts on it'}</span>
+                    </div>
+                    <div class="news-summary-body">
+                        <span><b>${s.news_block_lead_minutes}m</b> before → routing stops</span>
+                        <span><b>${s.news_flatten_lead_minutes}m</b> before → ${
+                            s.news_flatten_enabled ? 'open positions closed'
+                                                   : '<i>not closing anything</i>'}</span>
+                        <span><b>${s.news_block_tail_minutes}m</b> after → back to normal</span>
+                        <span>${s.news_restricted_only ? 'restricted events' : 'every event'} on
+                            <b>${(s.instruments || []).join(', ') || 'every instrument'}</b></span>
+                    </div>
+                </div>`;
+        }
+
+        async function saveNewsSettings(event) {
+            if (event) event.preventDefault();
             const text = document.getElementById('news-instruments').value.trim();
             const settings = {
                 news_guard_enabled: document.getElementById('news-on').checked ? 1 : 0,
@@ -4455,17 +4522,31 @@ reset ${reset.accounts} account(s) to eval1 and `
             };
             const result = await post('/control/policy', { settings });
             if (result) {
+                closeModal('dlg-news');
                 toast(settings.news_guard_enabled
                     ? 'news guard on — policy ' + result.policy_id
                     : 'news guard OFF — nothing stops a trade around a release', 'good');
                 renderNews();
             }
         }
+        document.getElementById('form-news').addEventListener('submit', saveNewsSettings);
+        document.getElementById('btn-news-settings').onclick = () => {
+            // Rendered on OPEN, from the state the card is already showing, and
+            // never again while it is up -- the four-second poll must not rewrite
+            // a form somebody is halfway through typing into.
+            renderNewsSettings(newsState);
+            openModal('dlg-news');
+        };
 
         // Which slice of the calendar the table is showing. A plain flag rather
         // than a stored setting: it is a way of looking, not a decision about
         // what the fleet does, and the poller re-renders every four seconds.
         let newsShowAll = false;
+
+        // The last state the tab drew. The settings dialog renders from THIS
+        // rather than fetching its own, so the form can never disagree with the
+        // summary line the ⚙ sits beside.
+        let newsState = { settings: {}, enabled: false };
 
         async function renderNews() {
             let view;
@@ -4478,10 +4559,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                 return;
             }
             const state = view.state || {};
+            newsState = state;
             renderNewsStrip(state);
             renderNewsNext(state);
-            renderNewsSettings(state);
             renderNewsBadge(state);
+            // NOT the settings form. It lives in a dialog now, and redrawing the
+            // inside of an open one throws away whatever was half-typed.
+            if (!isOpen('dlg-news')) renderNewsSummary(state);
 
             // RESTRICTED ONLY, BY DEFAULT. The feed carries about 600 events a
             // month and all but a handful are noise here -- a table you scroll
