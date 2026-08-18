@@ -985,28 +985,63 @@
             border-color:rgba(239,83,80,.55); background:rgba(239,83,80,.14); color:#ef5350;
         }
 
-        .news-grid { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
-        @media (max-width: 900px) { .news-grid { grid-template-columns:1fr; } }
+        /* THE PAGE HAS NO MAX WIDTH and every other tab is a table, which is
+           fine stretched. This one is a form and two cards, and a form 2000px
+           wide is a form nobody can read a row of: the label ends up a foot from
+           its own input. Capped here rather than on `body`, which would relayout
+           every table on the page for a defect on one tab. */
+        #panel-news { max-width:1360px; }
+        .news-grid {
+            display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);
+            gap:1rem; align-items:start;
+        }
+        @media (max-width: 980px) { .news-grid { grid-template-columns:1fr; } }
+        /* `.glass-panel.panel` is `padding:0` because its usual content is a
+           table that wants the full width. These two hold a card and a form, so
+           they supply their own gutter -- and the title needs one too, or it sits
+           flush against the panel edge. `.form-grid` already carries 1.25rem, so
+           only the title and the card get it here. */
+        .news-grid .section-title { padding:1.1rem 1.25rem 0; margin-bottom:.5rem; }
+        #news-next { padding:0 1.25rem 1.4rem; }
 
         .news-next-title { font-size:1.05rem; font-weight:600; margin-bottom:.15rem; }
-        .news-when { font-size:1.6rem; font-weight:700; font-variant-numeric:tabular-nums; }
         /* The countdown is the number people actually read, so it gets the size
-           and the UTC stamp goes underneath it -- labelled, because an unlabelled
-           hour is a bug waiting for a boundary. */
-        .news-times { margin-top:.75rem; font-size:.83rem; color:#9aa4b2; line-height:1.75; }
-        .news-times b { color:#c7cedb; font-weight:600; }
-
-        .news-set { display:grid; grid-template-columns:auto 1fr; gap:.5rem .75rem;
-                    align-items:center; font-size:.85rem; }
-        .news-set label { color:#9aa4b2; }
-        .news-set input[type=number] { width:5.5rem; }
-        .news-set .wide { grid-column:1 / -1; }
+           and the stamp goes underneath it -- labelled with its zone, because an
+           unlabelled hour is a bug waiting for a boundary. */
+        .news-when { font-size:1.9rem; font-weight:700; font-variant-numeric:tabular-nums;
+                     line-height:1.2; }
+        .news-times {
+            margin-top:1rem; padding-top:.75rem; border-top:1px solid rgba(255,255,255,.08);
+            display:grid; grid-template-columns:auto 1fr; gap:.3rem .75rem;
+            font-size:.83rem; color:#9aa4b2; align-items:baseline;
+        }
+        .news-times b { color:#c7cedb; font-weight:600; font-variant-numeric:tabular-nums;
+                        white-space:nowrap; }
 
         .impact-high   { color:#ef5350; font-weight:600; }
         .impact-medium { color:#ffc107; }
         .impact-low    { color:#7f8899; }
         .news-row.muted td { opacity:.45; }
         .news-row.hot td { background:rgba(239,83,80,.06); }
+        /* Explicit widths. On auto layout the browser sizes `instrument` to the
+           longest tag on the feed -- "USD + US Indices + XAUUSD + DXY" -- and
+           then hands the leftover width out proportionally, which opened a hand's
+           breadth of empty column between it and the event beside it. */
+        .news-table { table-layout:fixed; }
+        .news-table th:nth-child(1), .news-table td:nth-child(1) { width:17rem; }
+        .news-table th:nth-child(2), .news-table td:nth-child(2) { width:5.5rem; }
+        .news-table th:nth-child(3), .news-table td:nth-child(3) {
+            width:15rem; overflow:hidden; text-overflow:ellipsis; }
+        .news-table th:nth-child(5), .news-table td:nth-child(5),
+        .news-table th:nth-child(6), .news-table td:nth-child(6) { width:6.5rem; }
+        .news-table th:nth-child(7), .news-table td:nth-child(7) {
+            width:3.5rem; text-align:center; }
+        /* The event name is the only column that may run long, so it is the one
+           that takes the slack and the one allowed to wrap. */
+        .news-table td:nth-child(4) { white-space:normal; }
+        .news-withdrawn-table th:nth-child(1),
+        .news-withdrawn-table td:nth-child(1) { width:17rem; }
+        .news-withdrawn-table th:last-child { width:auto; }
     </style>
 </head>
 <body>
@@ -1276,7 +1311,7 @@
 
         <div class="news-grid">
             <div class="glass-panel panel">
-                <div class="section-title">⏭ Next release</div>
+                <div class="section-title">⏱ Next release</div>
                 <div id="news-next"></div>
             </div>
             <div class="glass-panel panel">
@@ -1289,17 +1324,17 @@
             </div>
         </div>
 
-        <div class="section-title" style="margin-top:1.5rem;">🗓 The calendar
+        <div class="section-title" style="margin-top:1.5rem;">📅 The calendar
             <span class="hint">everything on the feed — matched or not</span>
             <span class="spacer"></span>
             <button class="icon-btn plus" id="btn-news-blackout"
                     title="Black the fleet out over a window nobody published">＋</button>
         </div>
         <div class="table-scroll">
-            <table class="data-table">
+            <table class="data-table news-table">
                 <thead><tr>
                     <th>when</th><th>impact</th><th>instrument</th>
-                    <th>event</th><th>forecast</th><th>actual</th><th></th>
+                    <th>event</th><th class="num">forecast</th><th class="num">actual</th><th></th>
                 </tr></thead>
                 <tbody id="news-tbody"></tbody>
             </table>
@@ -1313,14 +1348,14 @@
             either side of.
         </p>
 
-        <div class="section-title" style="margin-top:1.5rem;">↩ What the guard did
+        <div class="section-title" style="margin-top:1.5rem;">🧾 What the guard did
             <span class="hint">instructions taken back before a release</span>
         </div>
         <div class="table-scroll">
-            <table class="data-table">
+            <table class="data-table news-withdrawn-table">
                 <thead><tr>
                     <th>when</th><th>account</th><th>terminal</th>
-                    <th>master ticket</th><th>symbol</th>
+                    <th class="num">master ticket</th><th>symbol</th>
                 </tr></thead>
                 <tbody id="news-withdrawn-tbody"></tbody>
             </table>
@@ -4260,68 +4295,77 @@ reset ${reset.accounts} account(s) to eval1 and `
                     + 'and if that keeps failing, the box cannot reach the feed.</p>';
                 return;
             }
+            const armed = state.enabled ? '' :
+                '<div class="hint" style="margin-top:.75rem">The guard is off, so none of '
+                + 'these three deadlines will be acted on. They are what it WOULD do.</div>';
             box.innerHTML =
                 `<div class="news-next-title">${next.title}</div>`
                 + `<div class="hint">${next.instrument} · `
                 + `<span class="impact-${next.impact}">${next.impact}</span>`
                 + `${next.restriction ? ' · restricted' : ''}</div>`
-                + `<div class="news-when" style="margin-top:.5rem">`
+                + `<div class="news-when" style="margin-top:.75rem">`
                 + `${newsCountdown(next.in_seconds)}</div>`
                 + `<div class="hint">${newsWhen(next.at_utc)}</div>`
                 + `<div class="news-times">`
-                + `<div><b>${fmtMinute(next.block_at) || '—'}</b> routing stops</div>`
-                + `<div><b>${fmtMinute(next.flatten_at) || '—'}</b> open positions come out</div>`
-                + `<div><b>${fmtMinute(next.clear_at) || '—'}</b> back to normal</div>`
-                + `</div>`;
+                + `<b>${fmtMinute(next.block_at) || '—'}</b><span>routing stops</span>`
+                + `<b>${fmtMinute(next.flatten_at) || '—'}</b><span>open positions come out</span>`
+                + `<b>${fmtMinute(next.clear_at) || '—'}</b><span>back to normal</span>`
+                + `</div>${armed}`;
         }
 
         function renderNewsSettings(state) {
             const s = state.settings || {};
             const box = document.getElementById('news-settings');
             const stale = state.stale
-                ? `<div class="wide danger-box" style="margin-top:.5rem">⚠ The calendar was last
+                ? `<div class="danger-box" style="grid-column:1 / -1">The calendar was last
                      refreshed ${fmtMinute(state.last_refresh) || 'never'}. An event added or
-                     moved since then is not known here. Stored events do not go bad, so this
+                     moved since then is not known here — stored events do not go bad, so this
                      is a warning and not a stop.</div>`
                 : '';
+            // The page's own form styling, not a private grid. The first cut
+            // rolled its own two-column layout and got raw browser inputs --
+            // white boxes on a dark page -- because every input rule in this
+            // file is scoped to '.form-grid'.
             box.innerHTML = `
-                <div class="news-set">
-                    <label for="news-on">Guard</label>
-                    <div><label><input type="checkbox" id="news-on"
-                        ${s.news_guard_enabled ? 'checked' : ''}> stop routing around a release</label></div>
-                    <label for="news-flat">Flatten</label>
-                    <div><label><input type="checkbox" id="news-flat"
-                        ${s.news_flatten_enabled ? 'checked' : ''}> close open positions first</label></div>
-                    <label for="news-lead">Stop routing</label>
-                    <div><input type="number" id="news-lead" min="0" max="240"
-                        value="${s.news_block_lead_minutes}"> min before</div>
-                    <label for="news-flatlead">Be flat</label>
-                    <div><input type="number" id="news-flatlead" min="0" max="240"
-                        value="${s.news_flatten_lead_minutes}"> min before</div>
-                    <label for="news-tail">Resume</label>
-                    <div><input type="number" id="news-tail" min="0" max="240"
-                        value="${s.news_block_tail_minutes}"> min after</div>
-                    <label for="news-restricted">Events</label>
-                    <div><label><input type="checkbox" id="news-restricted"
-                        ${s.news_restricted_only ? 'checked' : ''}> only ones the firm flags restricted</label></div>
-                    <label for="news-instruments">Instruments</label>
-                    <div><input type="text" id="news-instruments" style="width:100%"
-                        value="${(s.instruments || []).join(' ; ')}"
-                        placeholder="blank = every instrument on the feed"></div>
-                    <div class="wide hint">
-                        Separate tags with " ; ". The feed spells the one that matters here
-                        <strong>USD + US Indices + XAUUSD + DXY</strong>.
-                        Stop-routing is set wider than flatten on purpose: with the two equal, a
-                        trade entered a second before the boundary is closed a second later,
-                        paying spread for nothing.
-                        A firm that publishes a stricter window of its own still wins — its
-                        number is a floor, never overwritten by this one.
-                    </div>
+                <div class="form-grid grouped">
+                    <div class="form-section">Around a release</div>
+                    <label>Stop routing
+                        <input type="number" id="news-lead" min="0" max="240"
+                               value="${s.news_block_lead_minutes}">
+                        <span class="hint">minutes before</span></label>
+                    <label>Be flat
+                        <input type="number" id="news-flatlead" min="0" max="240"
+                               value="${s.news_flatten_lead_minutes}">
+                        <span class="hint">minutes before</span></label>
+                    <label>Resume
+                        <input type="number" id="news-tail" min="0" max="240"
+                               value="${s.news_block_tail_minutes}">
+                        <span class="hint">minutes after</span></label>
+                    <label class="check"><input type="checkbox" id="news-flat"
+                        ${s.news_flatten_enabled ? 'checked' : ''}>
+                        Close open positions first</label>
+
+                    <div class="form-section">Which events</div>
+                    <label class="check"><input type="checkbox" id="news-restricted"
+                        ${s.news_restricted_only ? 'checked' : ''}>
+                        Only ones the firm flags restricted</label>
+                    <label class="wide">Instruments
+                        <input type="text" id="news-instruments"
+                               value="${(s.instruments || []).join(' ; ')}"
+                               placeholder="blank = every instrument on the feed">
+                        <span class="hint">separate tags with " ; " — the feed spells the one
+                            that matters here <strong>USD + US Indices + XAUUSD + DXY</strong></span></label>
+
+                    <div class="form-section">The switch</div>
+                    <label class="check wide"><input type="checkbox" id="news-on"
+                        ${s.news_guard_enabled ? 'checked' : ''}>
+                        <strong>Stop routing around a release</strong></label>
                     ${stale}
-                    <div class="wide" style="margin-top:.5rem">
+                    <div class="wide" style="display:flex;align-items:center;gap:.75rem;
+                                             flex-wrap:wrap">
                         <button class="btn" id="btn-news-save">Save</button>
-                        <span class="hint" style="margin-left:.5rem">supersedes the policy,
-                            so every decision already made keeps its own</span>
+                        <span class="hint">supersedes the policy, so every decision already
+                            made keeps its own</span>
                     </div>
                 </div>`;
             document.getElementById('btn-news-save').onclick = saveNewsSettings;
