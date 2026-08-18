@@ -479,6 +479,11 @@
                       border:1px solid rgba(95,214,164,.35); }
         .state.stop { color:#e08484; background:rgba(224,132,132,.13);
                       border:1px solid rgba(224,132,132,.35); }
+        /* Unseated is neither. Nothing is wrong and nothing has been won -- the
+           operator took this account out of the rotation on purpose. Drawing it
+           red would put a deliberate stand-down in the same colour as a corpse. */
+        .state.idle { color:#9aa4b2; background:rgba(154,164,178,.12);
+                      border:1px solid rgba(154,164,178,.30); }
 
         .chart-wrap { padding:1rem; overflow-x:auto; }
         .alert-row {
@@ -2469,7 +2474,19 @@
                 // to ignore the badge that matters. `awaiting_pass` is derived
                 // server-side off `safety.TARGET_LOCK_REASON`, so the browser
                 // never matches on prose.
-                const state = !a.routing_locked ? ''
+                // A TERMINAL READING "online" BESIDE AN ACCOUNT NOTHING IS SENT
+                // TO is the same defect this block already fixed for locks. An
+                // unseated account fails `evaluate`'s "not seated" gate, so no
+                // signal reaches it -- and with only the seat cell saying so,
+                // three columns to the left, the row read perfectly healthy.
+                // The lock wins the badge when an account is both, because it
+                // says something unseating does not: WHY. Unseated is a
+                // decision the operator remembers making; a fail-line breach is
+                // not.
+                const state = !a.routing_locked
+                    ? ((a.seat === null || a.seat === undefined)
+                        ? `<span class="state idle" title="It holds no seat, so no signal is routed to it. Give it one with the 🪑 button — its trades, its fee and its history are all still here.">⏸ UNSEATED · not trading</span>`
+                        : '')
                     : a.awaiting_pass
                         ? `<span class="state pass" title="Target met. Not trading — ask the firm for the pass, then record it with the ⬆ button and the new login it issues.">✔ TARGET MET · not trading</span>`
                         : `<span class="state stop" title="${a.routing_lock_reason || 'routing stopped'}">🔒 LOCKED</span>`;
@@ -2546,8 +2563,24 @@
                     <td class="row-actions">
                         <button class="act" data-act="edit" data-id="${a.account_id}"
                                 title="Edit it — firm, label, login, phase, starting balance. Everything typed at purchase can be typed wrong at purchase">✎</button>
-                        <button class="act" data-act="seat" data-id="${a.account_id}"
-                                title="Seat it — give this account a place in the rotation">🪑</button>
+                        <!-- ONE BUTTON, TWO GLYPHS, and never the same glyph for
+                             both. An account either holds a seat or does not, so
+                             exactly one of these two actions is available to it —
+                             and pressing "seat it" on a row already reading S1 is
+                             how you used to end up seated twice and routed twice
+                             on one signal — router.seat_account refuses it now.
+                             NO BACKTICKS IN HERE: this comment is inside a JS
+                             template literal, so quoting an identifier the way
+                             the rest of the file does closes the string and
+                             empties every table on the page.
+                             A 🪑 that unseated on some rows and seated on others
+                             would be the one-red-word-for-two-meanings mistake
+                             the badge above spent a rewrite undoing. -->
+                        ${a.seat === null || a.seat === undefined
+                            ? `<button class="act" data-act="seat" data-id="${a.account_id}"
+                                title="Seat it — give this account a place in the rotation. Until it holds one, nothing is routed to it">🪑</button>`
+                            : `<button class="act" data-act="unseat" data-id="${a.account_id}"
+                                title="Unseat it — free ${seatName(a.seat)} and stop routing here. Keeps the account, its trades and its history; a position already open still closes with the master">⏏</button>`}
                         <button class="act" data-act="promote" data-id="${a.account_id}"
                                 title="Record a pass — the firm moved it to the next level">⬆</button>
                         <button class="act" data-act="risk" data-id="${a.account_id}"
@@ -2631,6 +2664,27 @@
                 const result = await post(`/control/accounts/${id}/seat`, { phase });
                 if (result) toast(`account ${id} → ${phase} seat ${seatName(result.seat_index)}, `
                                   + `first trade at seq ${result.start_seq}`, 'good');
+            } else if (button.dataset.act === 'unseat') {
+                // One dialog, not two: the explanation rides on the prompt that
+                // collects the reason, the way `close` does. The reason is not
+                // decoration — it becomes the tenancy's exit on the calendar,
+                // which is the only place that bar ever says why it stopped.
+                const account = accountsCache.find(a => String(a.account_id) === String(id));
+                const where = account && account.seat != null
+                    ? seatName(account.seat) : 'its seat';
+                const reason = prompt(
+                    `Unseat account ${id} — free ${where} and stop routing to it.\n\n`
+                    + 'The next signal will not reach its terminal, and the seat is\n'
+                    + 'immediately available to another account. Nothing is destroyed:\n'
+                    + 'the account, its trades, its fee and its seat history all stay,\n'
+                    + 'and any position it already has open still takes the master’s\n'
+                    + 'modifications and still closes with it.\n\n'
+                    + 'Why? It goes in the audit log and ends this tenancy on the calendar.',
+                    'stood down');
+                if (!reason) return;
+                const result = await post(`/control/accounts/${id}/unseat`, { reason });
+                if (result) toast(`account ${id} unseated — ${where} is free, and nothing `
+                                  + 'is routed there until you seat something in it', 'good');
             } else if (button.dataset.act === 'promote') {
                 const to = prompt('Promote to? eval2 / funded', 'eval2');
                 if (!to) return;

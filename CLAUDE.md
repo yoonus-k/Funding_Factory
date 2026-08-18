@@ -640,12 +640,43 @@ that number is the argument for closing instead. The confirmation is the account
 back, because a dialog you can dismiss with the return key is not a confirmation. The audit
 entry outlives the account: `audit_log` is not in `ACCOUNT_TABLES`.
 
+**THERE ARE THREE WAYS TO STOP COPYING TO ONE ACCOUNT AND THEY ARE NOT
+INTERCHANGEABLE.** `lock` stops routing and **keeps the seat**; `unseat` stops routing and
+**frees the seat**; `close` ends the evaluation. The seat is the scarce thing — a level has
+`seats_for(phase)` of them and no more — so the distinction is the whole answer to *"take
+this live evaluation out and put a demo terminal in its place"*: locking it holds the place
+you are trying to give away. `unseat` destroys nothing (the account, its trades, its fee,
+its balance and every past tenancy stay, and the tenancy it ends keeps its bar on the
+calendar with the reason as its exit), and **a position already open is unaffected** —
+`routed_instructions` serves decisions already written, keyed on `node_id`, so a trade in
+the market still takes the master's modifications and still closes with it. Dropping those
+would flatten live positions to change a seating chart. It was reachable from
+`fleetctl.py unseat` and `POST /control/accounts/{id}/unseat` and from nothing on the page,
+which is the CLI-only half-shipping this repo has a rule against; the fleet table's 🪑 is
+now a **toggle** — 🪑 seat on a row holding none, ⏏ unseat on a row holding one — because
+one glyph doing opposite things per row is the same mistake as one red word for two kinds
+of lock. An unseated account also carries a grey **⏸ UNSEATED · not trading** badge, since
+a terminal reading `online` beside an account nothing is sent to is exactly the misleading
+pairing the lock badge already fixed. `--reason` gained `stood_down` and defaults to it: the
+other four all describe an evaluation that *ended*, and the ordinary case is none of them.
+
+**And an account holds ONE seat.** `router.seat_account` found a free seat and INSERTed
+without asking whether the account already had one, so pressing 🪑 twice wrote a second
+*open* tenancy — and `evaluate` LEFT JOINs `occupancy ON to_seq IS NULL`, so the account
+came back **twice** in the verdict list, was decided on twice for one signal, and the same
+trade was routed to its terminal twice. The refusal lives in `seat_account` rather than in
+`control.seat` because that is the one place every caller passes through; `promote`,
+`reseat_all` and `reset_fleet` all stand the account down (or drop the rows) first, which
+is why none of them ever hit it.
+
 **ONE SEAT, ONE NAME.** `seat_index` is 0-based in the database because it indexes an array
 of seats; that is an implementation detail and is never shown. It leaked into the fleet
 table, two toasts and the trade log, so the same seat read `S1` on the calendar
 (`viz/calendar.py` has always labelled `seat + 1`) and `eval1 · 0` three inches below it,
 and the fleet appeared to be numbered from zero. One `seatName()` helper on the page and one
-`seat_of()` in `fleetctl` now own the conversion.
+`seat_of()` in `fleetctl` now own the conversion — with one survivor found later,
+`fleetctl.py seat`'s own success line, which was the last surface still numbering the fleet
+from zero.
 
 **The `firm` column shows itself only when a second firm exists**, and `renderFleet`
 decides that per render off `new Set(accounts.map(a => a.firm_id)).size > 1`. The firm

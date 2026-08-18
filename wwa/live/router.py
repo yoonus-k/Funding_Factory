@@ -168,7 +168,25 @@ def seat_account(conn: sqlite3.Connection, account_id: int, phase: str,
     empty first, never lowest index), what its duty offset is, and which trade it
     may first take. Two accounts seated on the same signal do NOT start on the
     same signal -- `start_step_for` pushes the second one a rung on.
+
+    **AN ACCOUNT HOLDS ONE SEAT, and nothing enforced that.** This function found
+    a free seat and INSERTed; called twice on the same account it wrote a *second*
+    open tenancy, and `evaluate` LEFT JOINs `occupancy ON to_seq IS NULL` -- so
+    the account came back twice in the verdict list, was decided on twice for one
+    signal, and the same trade was routed to its terminal twice. One press of a
+    button labelled "seat it" on a row already showing S1 was the whole recipe.
+    `stand_account` first; `promote`, `reseat_all` and `reset_fleet` all already
+    do, which is why none of them ever hit this.
     """
+    held = conn.execute(
+        "SELECT phase, seat_index FROM occupancy "
+        "WHERE account_id=? AND to_seq IS NULL ORDER BY occupancy_id DESC LIMIT 1",
+        (account_id,)).fetchone()
+    if held is not None:
+        return {"seated": False,
+                "error": f"account {account_id} already holds {held['phase']} seat "
+                         f"S{int(held['seat_index']) + 1} -- unseat it first"}
+
     policy = current_policy(conn)
     seq = current_seq(conn) if seq is None else seq
     chart = _chart(conn, policy)

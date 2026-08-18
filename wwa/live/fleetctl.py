@@ -434,7 +434,10 @@ def cmd_seat(args) -> int:
             print(result["error"], file=sys.stderr)
             return 1
         conn.commit()
-    print(f"  account {args.account} -> {args.phase} seat {result['seat_index']}")
+    # ONE SEAT, ONE NAME -- `seat_index` is 0-based because it indexes an array,
+    # and the calendar has always drawn S1..S5. Printing the raw index here made
+    # this the one surface that numbered the fleet from zero.
+    print(f"  account {args.account} -> {args.phase} seat S{result['seat_index'] + 1}")
     print(f"  duty offset {result['rotation_offset']}, first trade at seq "
           f"{result['start_seq']}" + (f" (waited {result['rungs_waited']} trades "
                                       "behind another entrant)"
@@ -451,6 +454,9 @@ def cmd_unseat(args) -> int:
             return 1
         conn.commit()
     print(f"  account {args.account} stood down: {args.reason}")
+    print("  Its seat is free and no further signal is routed to it. The account,")
+    print("  its trades, its fee and its history all stay; a position already open")
+    print("  still closes with the master. `fleetctl.py seat` puts it back.")
     return 0
 
 
@@ -1027,10 +1033,17 @@ def main() -> int:
     seat.add_argument("--phase", required=True, choices=["eval1", "eval2", "funded"])
     seat.set_defaults(func=cmd_seat)
 
-    unseat = sub.add_parser("unseat")
+    unseat = sub.add_parser("unseat",
+                            help="take an account out of the rotation and free its seat")
     unseat.add_argument("--account", type=int, required=True)
-    unseat.add_argument("--reason", default="retired",
-                        choices=["blown", "promoted", "paid_out", "retired"])
+    # `stood_down` is the ordinary reason and was the one word missing: the other
+    # four all describe an evaluation that ENDED, and the common case -- swapping
+    # a live account out so a demo terminal can take the seat -- is none of them.
+    # It is also what the fleet table sends, and two surfaces with two
+    # vocabularies for one column is how a calendar bar ends up unexplainable.
+    unseat.add_argument("--reason", default="stood_down",
+                        choices=["stood_down", "blown", "promoted",
+                                 "paid_out", "retired"])
     unseat.set_defaults(func=cmd_unseat)
 
     promote = sub.add_parser("promote", help="record a firm's pass and re-seat")

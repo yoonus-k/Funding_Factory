@@ -1208,6 +1208,25 @@ def seat(conn: sqlite3.Connection, account_id: int, phase: str,
 
 def unseat(conn: sqlite3.Connection, account_id: int, reason: str,
            actor: str = "operator") -> dict:
+    """Take the account out of the rotation and free the seat it held.
+
+    **This is how you stop copying to one account without ending it.** An
+    unseated account fails `evaluate`'s "not seated" gate, so no NEW signal
+    reaches its terminal -- and the seat it vacates is immediately available to
+    something else, which `lock` deliberately does not do. That is the
+    difference and it is the reason both exist: swapping a live evaluation out
+    for a demo terminal needs the seat back, while pausing one that is close to
+    a fail line does not.
+
+    Nothing is destroyed. The account, its trades, its fee, its balance and its
+    tenancy history all stay, and the tenancy it just ended keeps its bar on the
+    calendar with `reason` as the exit. Seat it again whenever you like.
+
+    **A position it already has open is unaffected.** `routed_instructions`
+    serves decisions already written, keyed on `node_id` -- so a trade in the
+    market still takes the master's modifications and still closes with it.
+    Dropping those would flatten live positions to change a seating chart.
+    """
     if not router.stand_account(conn, account_id, reason):
         return _fail("that account holds no seat")
     safety.audit(conn, actor, "unseat", "account", str(account_id),

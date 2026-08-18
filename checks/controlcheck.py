@@ -1254,6 +1254,80 @@ try:
     # firm is quoted against rules it is not held to, and the rehearsal section
     # above reads its own markers through exactly that number.
     # -----------------------------------------------------------------------
+    print("\n== a seat can be handed back ==")
+    # THE OPERATOR'S ACTUAL QUESTION: stop copying to ONE account without ending
+    # it -- to swap a live evaluation out for a demo terminal, or to sit an
+    # account out for a week. `close` is too much (it ends the evaluation and
+    # keeps the fee in the ROI denominator) and `lock` is not enough (it holds
+    # the seat, so nothing can take the place of what you just stopped).
+    # The subject is BOUND and SYNCED first, so the one thing this section
+    # asserts about routing is the seat. `evaluate` stops at the first gate that
+    # disqualifies an account, and five of them -- unbound, stale, closed,
+    # locked, unreconciled -- come before "not seated", so a subject behind any
+    # of those would skip for a reason that has nothing to do with the button
+    # under test.
+    status, accounts = call("/control/accounts", DASH)
+    held = next(a for a in accounts["accounts"]
+                if a["seat"] is not None and not a.get("routing_locked"))
+    subject, subject_phase = held["account_id"], held["phase"]
+    call(f"/control/nodes/{SLAVE}/bind", ADMIN, {"account_id": subject})
+    call("/slaves/sync", SLAVE, {
+        "slave_id": SLAVE,
+        "account": {"broker": "FTMO", "balance": 100000, "equity": 100000,
+                    "margin_level": 0},
+        "trades": []})
+    ok("a seated account with a live terminal to hand its seat back",
+       held["seat"] is not None, f"account {subject} in {subject_phase}")
+
+    # AN ACCOUNT HOLDS ONE SEAT. `seat_account` used to find a free seat and
+    # INSERT, so a second press wrote a second OPEN tenancy -- and `evaluate`
+    # LEFT JOINs occupancy on `to_seq IS NULL`, so the account came back twice
+    # in the verdict list and one signal was routed to one terminal twice.
+    status, result = call(f"/control/accounts/{subject}/seat", ADMIN,
+                          {"phase": subject_phase})
+    ok("an account already seated cannot take a second seat", status == 400,
+       str(result.get("error"))[:80])
+    open_tenancies = read("SELECT COUNT(*) FROM occupancy "
+                          f"WHERE account_id={subject} AND to_seq IS NULL")[0]
+    ok("and it still holds exactly one", open_tenancies == 1, str(open_tenancies))
+
+    trades_before = read("SELECT COUNT(*) FROM routing_decision "
+                         f"WHERE account_id={subject}")[0]
+    status, result = call(f"/control/accounts/{subject}/unseat", ADMIN,
+                          {"reason": "stood_down"})
+    ok("it can be unseated", status == 200 and result["ok"], str(result)[:70])
+
+    status, accounts = call("/control/accounts", DASH)
+    stood = next(a for a in accounts["accounts"] if a["account_id"] == subject)
+    ok("the fleet table shows it holding none", stood["seat"] is None)
+    # NOTHING IS DESTROYED -- that is the whole difference from `close` and from
+    # `delete`. The record it built stays exactly where it was.
+    ok("its record survives untouched",
+       read(f"SELECT COUNT(*) FROM routing_decision WHERE account_id={subject}")[0]
+       == trades_before, f"{trades_before} decisions")
+    ok("and the tenancy it ended says why",
+       (read("SELECT exit_reason FROM occupancy WHERE account_id="
+             f"{subject} ORDER BY occupancy_id DESC LIMIT 1") or [""])[0]
+       == "stood_down")
+
+    # The point of the exercise: NEW signals stop reaching it.
+    call("/trades/open", MASTER, {
+        "master_ticket": 7731, "symbol": "EURUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 1.1, "sl": 1.09, "tp": 1.12})
+    verdict = read("SELECT decision, reason FROM routing_decision "
+                   f"WHERE account_id={subject} ORDER BY decision_id DESC LIMIT 1")
+    ok("and the next signal skips it as not seated",
+       verdict is not None and verdict[0] == "skip" and verdict[1] == "not_seated",
+       str(tuple(verdict) if verdict else None))
+
+    status, result = call(f"/control/accounts/{subject}/seat", ADMIN,
+                          {"phase": subject_phase})
+    ok("and it can be seated again", status == 200 and result["ok"],
+       f"seat index {result.get('seat_index')} from seq {result.get('start_seq')}")
+    status, result = call("/control/accounts/999/unseat", ADMIN, {"reason": "stood_down"})
+    ok("unseating an account with no seat is refused", status == 400,
+       str(result.get("error"))[:60])
+
     print("\n== editing an account ==")
     status, result = call("/control/firms", ADMIN, {
         "firm_id": "other", "label": "Other Firm", "eval_fee": 250,
