@@ -1153,6 +1153,57 @@ What it buys is the **next** divergence — a close never recorded, a hand-place
 sizing wrong. Those are what `recon_drift` is for, and they are invisible underneath a
 permanent one.
 
+**A TELEMETRY POST IS A SERIES, NOT A HEARTBEAT LOG, and both tables were writing one row
+per post.** The slave EA syncs every 10 timer ticks at 500 ms — one `/slaves/sync` every 5
+seconds per terminal — and the handler wrote an `account_snapshot` row **and** a
+`reconciliation` row unconditionally. Five terminals is **86,400 rows a day in each table**.
+Measured on the live fleet: 69,785 reconciliation rows, every one `verdict='match'`, and per
+account ~14,000 rows carrying **one** distinct `(our_balance, broker_balance, our_open_count,
+broker_open_count)` tuple. Fourteen thousand copies of one fact.
+
+**The comparison was never the problem and has not changed.** Every sync IS the broker's own
+report, which is exactly what lets `check_limits`, the orphan detector and the stale-node
+check run with no polling loop anywhere. `safety._record_reconciliation` and
+`executions.snapshot` now decide only whether to *write it down*: a row when the verdict
+changes, when the open or orphan counts move, when either balance moves by a cent, or when
+nothing has been written for the heartbeat interval (300 s). Down from 86,400 a day to
+roughly 1,500.
+
+Four consequences worth knowing:
+
+- **The first reconciliation after a process start is ALWAYS written.**
+  `safety.reconciled_since_boot` reads this table to decide whether an account may be routed
+  to at all, so a suppressed unchanged row would be a *retention change silently becoming a
+  routing change* — a fleet that quietly refuses to trade, which is the worst shape a failure
+  here can take.
+- **A cent, not an epsilon.** Balances arrive already rounded to the broker's precision, but
+  `expected_balance` sums every close and can differ from itself in the last bit, and a
+  change-gated table that fires on floating-point noise is a per-sync table again.
+- **`account_snapshot`'s stated purpose survives intact.** It exists so "a drawdown breach
+  that lasted ninety seconds and recovered leaves a trace" — that *is* a change, twice, so it
+  is exactly what the gate keeps. What it drops is the horizontal line between them.
+- **`reconciliation` had no retention at all, and that was the actual bug.**
+  `executions.maybe_prune` deleted from `account_snapshot` and said "only `account_snapshot`
+  is pruned" as though that were a considered scope — the considered part is that
+  *executions and closes* stay out, because they are the record the ROI is measured against.
+  A table of the same shape, written on the same request, at the same rate, was simply
+  missed. `PRUNABLE` now names both, `RECON_RETENTION_DAYS` is 90 against the snapshots' 7,
+  and `PRUNE_BATCH` went from 5,000 to 20,000 — at five terminals the old cap was deleting
+  5,000 an hour against 3,600 arriving, a 1.4× margin that is not a retention policy.
+
+**And the WAL was bigger than the database.** 69.7 MB of log against 21.8 MB of live data in
+a 66.9 MB file (11,013 of 16,336 pages on the freelist, left by a reset — SQLite never
+returns those to the OS without `VACUUM`). Nothing was wrong with the writes: `db.py` keeps
+one connection per thread open for the life of the process, and at ~20 requests a second a
+read snapshot is open almost every instant, so the auto-checkpointer copies pages into the
+main file but never gets the quiet moment it needs to *reset* the log. `_connect` now sets
+`PRAGMA journal_size_limit` (8 MB, twice the 1000-page checkpoint threshold), so the first
+checkpoint that does get a clear run truncates it instead of letting the file ratchet up.
+
+`checks/controlcheck.py` asserts twelve identical syncs write no row, that such a sync still
+comes back carrying its verdict, that a moved balance and an appearing position each write
+exactly one, and that `PRUNABLE` holds the two series tables and not the record.
+
 **A pass issues a NEW broker account; only `account_id` survives it.** That id is ours and
 is what carries a seat, a tenancy history and a balance curve across three sets of broker
 books — so the login has to move with the promotion or the terminal on that seat is

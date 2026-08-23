@@ -1895,6 +1895,85 @@ try:
     # a card. Neither is something this system PRODUCED, which is the rule the
     # reset states about itself.
     # -----------------------------------------------------------------------
+    # -----------------------------------------------------------------------
+    # TELEMETRY IS A SERIES, NOT A HEARTBEAT LOG.
+    #
+    # Every `/slaves/sync` IS the broker's report, which is what lets
+    # `check_limits`, the orphan detector and the stale-node check run with no
+    # polling loop anywhere -- that is the design and it did not change. What
+    # changed is that the RESULT was also INSERTed every time. Measured on the
+    # live fleet: 69,785 reconciliation rows, every one `verdict='match'`, and
+    # ~14,000 rows per account carrying ONE distinct (our, broker, our_open,
+    # broker_open) tuple. Fourteen thousand copies of one fact, in a table
+    # `maybe_prune` did not touch, growing at 86,400 rows a day.
+    # -----------------------------------------------------------------------
+    print("\n== an unchanged sync is not a row ==")
+    status, nodes = call("/control/nodes", DASH)
+    polling = next(n for n in (nodes.get("nodes") or nodes) if n["node_id"] == SLAVE)
+    quiet_body = {"slave_id": SLAVE,
+                  "account": {"broker": "FTMO", "balance": 100000.0,
+                              "equity": 100000.0, "margin_level": 0},
+                  "trades": []}
+    call("/slaves/sync", SLAVE, quiet_body)          # settle on a known state
+    before_recon = read("SELECT COUNT(*) FROM reconciliation")[0]
+    before_snaps = read("SELECT COUNT(*) FROM account_snapshot")[0]
+    for _ in range(12):
+        call("/slaves/sync", SLAVE, quiet_body)
+    after_recon = read("SELECT COUNT(*) FROM reconciliation")[0]
+    after_snaps = read("SELECT COUNT(*) FROM account_snapshot")[0]
+    ok("twelve identical syncs write no reconciliation row",
+       after_recon == before_recon,
+       f"{after_recon - before_recon} row(s) for 12 syncs saying the same thing")
+    ok("...and no telemetry row either",
+       after_snaps == before_snaps,
+       f"{after_snaps - before_snaps} row(s) for 12 syncs")
+    # The verdict itself is whatever this account's history makes it -- earlier
+    # sections leave executions on it. What matters is that a sync which writes
+    # NO row still comes back carrying one: the comparison runs, the alerts
+    # raise and clear, `check_limits` and the orphan detector see it. Gating
+    # the write must never gate the check.
+    verdict = (call("/slaves/sync", SLAVE, quiet_body)[1].get("reconciliation")
+               or {}).get("verdict")
+    ok("the comparison still RAN -- the sync is answered with its verdict",
+       verdict in ("match", "drift", "breach"),
+       f"{verdict!r} on a sync that wrote nothing")
+
+    # A cent is the threshold, deliberately: the series exists so a drawdown
+    # that lasted ninety seconds and recovered leaves a trace, and that IS a
+    # change. Anything the account actually did shows up here.
+    moved_body = dict(quiet_body, account=dict(quiet_body["account"],
+                                               balance=100012.34, equity=100012.34))
+    call("/slaves/sync", SLAVE, moved_body)
+    ok("but a balance that MOVED writes one",
+       read("SELECT COUNT(*) FROM reconciliation")[0] == after_recon + 1
+       and read("SELECT COUNT(*) FROM account_snapshot")[0] == after_snaps + 1,
+       "one row for one change")
+    latest = read("SELECT broker_balance FROM reconciliation WHERE account_id="
+                  + str(polling["account_id"]) + " ORDER BY recon_id DESC LIMIT 1")
+    ok("...and it is the newest row, which is the one every reader takes",
+       latest is not None and abs(float(latest[0]) - 100012.34) < 0.005,
+       "ORDER BY recon_id DESC LIMIT n is what /reconciliation does")
+
+    # An open position is a change of open_count, so it is recorded whatever
+    # the balance is doing -- this is the one that would hurt to lose.
+    held = dict(moved_body,
+                trades=[{"master_ticket": 0, "slave_ticket": 990001, "symbol": "EURUSD",
+                         "type": 0, "volume": 0.1, "price": 1.1, "sl": 1.09,
+                         "tp": 1.12, "profit": 0.0}])
+    marker = read("SELECT COUNT(*) FROM reconciliation")[0]
+    call("/slaves/sync", SLAVE, held)
+    ok("a position appearing writes one even at an unchanged balance",
+       read("SELECT COUNT(*) FROM reconciliation")[0] == marker + 1,
+       "the open count is the change")
+
+    # `reconciliation` had no retention at all -- `maybe_prune` deleted from
+    # `account_snapshot` and said so in its docstring as though that were a
+    # considered scope. Executions and closes staying out IS considered.
+    from wwa.live import executions as _executions
+    ok("both series tables are pruned, and the record is not",
+       {t for t, *_ in _executions.PRUNABLE} == {"account_snapshot", "reconciliation"},
+       ", ".join(sorted(t for t, *_ in _executions.PRUNABLE)))
+
     print("\n== a reset empties the record, not the bankroll ==")
     status, plan = call("/control/reset", DASH)
     money = plan.get("money") or {}

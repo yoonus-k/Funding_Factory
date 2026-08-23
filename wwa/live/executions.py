@@ -39,13 +39,24 @@ from .db import now
 # reconnect blip cannot trigger it, short enough that the record is current.
 CLOSE_GRACE_SECONDS = int(os.environ.get("WWA_CLOSE_GRACE_SECONDS", "20"))
 
-# Raw telemetry retention. ~17k snapshot rows per account per day at 5s, so this
-# is the difference between a database that stays small and one that does not.
+# Raw telemetry retention. This used to be the ONLY thing holding the database
+# down, against 17k rows per account per day at a 5-second sync -- and it was
+# doing it at a 1.4x margin (5,000 deleted an hour against 3,600 arriving).
+# `snapshot` and `safety.reconcile` now write on change, so retention is a
+# backstop rather than a race.
 SNAPSHOT_RETENTION_DAYS = int(os.environ.get("WWA_SNAPSHOT_RETENTION_DAYS", "7"))
+
+# The comparison series. Longer than the raw telemetry because it is far
+# smaller and far more useful: it is what "the broker and we agreed all week"
+# is read off.
+RECON_RETENTION_DAYS = int(os.environ.get("WWA_RECON_RETENTION_DAYS", "90"))
+
+# How long an UNCHANGED node may go without a telemetry row. See `snapshot`.
+SNAPSHOT_HEARTBEAT_SECONDS = int(os.environ.get("WWA_SNAPSHOT_HEARTBEAT_SECONDS", "300"))
 
 # Deleting hundreds of thousands of rows inside a telemetry request would stall
 # it, so pruning runs in bounded batches and simply catches up next time.
-PRUNE_BATCH = 5000
+PRUNE_BATCH = 20_000
 PRUNE_INTERVAL_SECONDS = 3600
 
 
@@ -338,14 +349,45 @@ def open_map(conn: sqlite3.Connection, slave_id: str) -> list[dict]:
 
 def snapshot(conn: sqlite3.Connection, node_id: str, role: str, account,
              open_positions: int, floating_pnl: float, stamp: str,
-             account_id: int | None = None) -> None:
-    """Append one telemetry row.
+             account_id: int | None = None) -> bool:
+    """Append one telemetry row IF it says something the last one did not.
 
     Append-only, where `master_accounts` / `slave_accounts` are INSERT OR REPLACE.
     Those still hold "latest", which is what the dashboard wants; this holds the
     series, so a drawdown breach that lasted ninety seconds and recovered leaves
     a trace instead of being overwritten.
+
+    **That is exactly why the write is gated on CHANGE.** A ninety-second
+    drawdown IS a change -- two of them, in and out -- so it survives this
+    unchanged. What does not survive is the other case, which was the whole
+    table: a terminal syncing every five seconds while nothing moves, writing
+    720 identical rows an hour, 86,400 a day across five slaves. The series
+    those rows describe is a horizontal line, and a horizontal line is two
+    points.
+
+    Plus a heartbeat every `SNAPSHOT_HEARTBEAT_SECONDS`, because otherwise
+    "flat all day" and "the terminal died at 09:00" leave the same empty
+    stretch -- and this is the table `fleet.py` reads a node's last balance
+    out of.
+
+    Returns whether a row was actually written.
     """
+    last = conn.execute("""
+        SELECT ts, balance, equity, margin_level, floating_pnl, open_positions
+          FROM account_snapshot WHERE node_id=? ORDER BY snapshot_id DESC LIMIT 1
+    """, (node_id,)).fetchone()
+
+    if last is not None:
+        since = _parse(last["ts"])
+        age = ((_parse(stamp) - since).total_seconds() if since and _parse(stamp)
+               else SNAPSHOT_HEARTBEAT_SECONDS)
+        same = (int(last["open_positions"] or 0) == int(open_positions)
+                and not _moved(last["balance"], account.balance)
+                and not _moved(last["equity"], account.equity)
+                and not _moved(last["floating_pnl"], floating_pnl))
+        if same and age < SNAPSHOT_HEARTBEAT_SECONDS:
+            return False
+
     conn.execute("""
         INSERT INTO account_snapshot
             (node_id, account_id, role, ts, balance, equity, margin_level,
@@ -354,6 +396,21 @@ def snapshot(conn: sqlite3.Connection, node_id: str, role: str, account,
     """, (node_id, account_id, role, stamp, float(account.balance),
           float(account.equity), float(account.margin_level),
           float(floating_pnl), int(open_positions)))
+    return True
+
+
+def _moved(before, after) -> bool:
+    """Did a money figure change? A cent, not an epsilon.
+
+    Equity and floating P&L come off the terminal already rounded to the
+    broker's precision, so `!=` would nearly always be honest -- but "nearly"
+    is what turns a change-gated table back into a per-sync one, and a single
+    account whose floating P&L jitters in the last bit would undo the whole
+    saving on its own.
+    """
+    if before is None or after is None:
+        return (before is None) != (after is None)
+    return round(abs(float(after) - float(before)), 2) >= 0.01
 
 
 def log_signal_event(conn: sqlite3.Connection, master_ticket: int, kind: str,
@@ -377,31 +434,53 @@ def log_signal_event(conn: sqlite3.Connection, master_ticket: int, kind: str,
 # Retention
 # ---------------------------------------------------------------------------
 
+# The two series tables, their id column, their timestamp column and their
+# retention. Written out rather than discovered, because the third table that
+# looks like this -- `execution` -- must never appear in it: closes and
+# executions are the RECORD, and the ROI is measured against them.
+PRUNABLE = (
+    ("account_snapshot", "snapshot_id", "ts", "SNAPSHOT_RETENTION_DAYS"),
+    ("reconciliation", "recon_id", "at_ts", "RECON_RETENTION_DAYS"),
+)
+
+
 def maybe_prune(conn: sqlite3.Connection) -> int:
-    """Delete old raw snapshots, at most once an hour, in one bounded batch.
+    """Delete old telemetry and old comparisons, once an hour, in bounded batches.
 
     Runs opportunistically off a telemetry request rather than from a timer, so
     the deployment stays a single service. The batch cap is what keeps that
     honest: a request never blocks on an unbounded DELETE, and whatever is left
     over is taken next hour.
 
-    Only `account_snapshot` is pruned. Executions and closes are the record and
-    are never deleted here.
+    **`reconciliation` was not in here and should always have been.** The
+    docstring said "only `account_snapshot` is pruned" as though that were a
+    considered scope, and named executions and closes as the reason -- but the
+    reconciliation table is neither. It is the same shape as the snapshot table
+    beside it, written on the same request, at the same 720 rows per hour per
+    account, and nothing anywhere deleted a row of it. Measured on the live
+    fleet: 69,785 rows and climbing at 86,400 a day, i.e. 31.5M a year, against
+    readers that all want `ORDER BY ... DESC LIMIT n`.
+
+    Executions and closes stay out, and that part of the old note was right.
     """
     last = conn.execute("SELECT value FROM meta WHERE key='last_prune_at'").fetchone()
     last_at = _parse(last["value"]) if last else None
     if last_at and (_utcnow() - last_at).total_seconds() < PRUNE_INTERVAL_SECONDS:
         return 0
 
-    cutoff = (_utcnow() - timedelta(days=SNAPSHOT_RETENTION_DAYS)).isoformat()
-    deleted = conn.execute(
-        "DELETE FROM account_snapshot WHERE snapshot_id IN ("
-        "  SELECT snapshot_id FROM account_snapshot WHERE ts < ? LIMIT ?)",
-        (cutoff, PRUNE_BATCH)).rowcount
+    total = 0
+    for table, key, stamp_col, retention in PRUNABLE:
+        days = globals()[retention]
+        cutoff = (_utcnow() - timedelta(days=days)).isoformat()
+        deleted = conn.execute(
+            f"DELETE FROM {table} WHERE {key} IN ("
+            f"  SELECT {key} FROM {table} WHERE {stamp_col} < ? LIMIT ?)",
+            (cutoff, PRUNE_BATCH)).rowcount
+        total += deleted
+        if deleted:
+            print(f"[exec] pruned {deleted} {table} row(s) older than {days}d",
+                  flush=True)
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_prune_at', ?)",
                  (now(),))
     conn.commit()
-    if deleted:
-        print(f"[exec] pruned {deleted} snapshot row(s) older than "
-              f"{SNAPSHOT_RETENTION_DAYS}d", flush=True)
-    return deleted
+    return total

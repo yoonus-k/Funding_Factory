@@ -79,6 +79,11 @@ def now() -> str:
 # TRANSACTION. Two requests sharing one connection would share one transaction:
 # a rollback in either discards the other's work, and `control.py`'s multi-
 # statement writes would interleave. Thread-local gives each worker its own.
+# 8 MB, which is 2x the 1000-page auto-checkpoint threshold -- enough that an
+# ordinary checkpoint is not fighting a truncation, small enough that the log
+# cannot quietly become the largest file in the deployment.
+WAL_SIZE_LIMIT_BYTES = int(os.environ.get("WWA_WAL_SIZE_LIMIT", str(8 * 1024 * 1024)))
+
 _local = threading.local()
 
 
@@ -92,6 +97,15 @@ def _connect() -> sqlite3.Connection:
     # commit, which telemetry at 5s x N terminals does not justify.
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
+    # THE WAL GREW TO 69 MB AGAINST A 22 MB DATABASE, and nothing was wrong
+    # with the writes -- it is what the rest of this file's design costs. The
+    # connections are per-thread and held open for the life of the process, and
+    # five terminals polling twice a second means a read snapshot is open almost
+    # every instant, so the auto-checkpointer copies pages into the main file
+    # but never finds the quiet moment it needs to RESET the log. Without a
+    # limit the file only ever ratchets up. With one, the first checkpoint that
+    # does get a clear run truncates it back.
+    conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES};")
     return conn
 
 

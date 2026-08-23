@@ -29,6 +29,7 @@ it is only a fault above the policy's tolerance.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -52,6 +53,16 @@ POSITION_MISMATCH = "position_mismatch"
 # a green badge from and what `control.promote` clears. Substring-matching prose
 # in three places would be three places to disagree, so it is one constant.
 TARGET_LOCK_REASON = "profit target reached -- waiting on the firm's pass"
+
+
+def _parse(stamp: str | None) -> datetime | None:
+    """Timestamps are stored as naive UTC ISO strings (see db.now)."""
+    if not stamp:
+        return None
+    try:
+        return datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
 
 
 def _utcnow() -> datetime:
@@ -303,15 +314,105 @@ def reconcile(conn: sqlite3.Connection, account_id: int, node_id: str,
     else:
         clear_alert(conn, f"orphan:{account_id}")
 
+    _record_reconciliation(conn, account_id, ours, broker_balance, delta,
+                           len(our_tickets), len(reported), len(orphans), verdict,
+                           detail)
+    return {"verdict": verdict, "delta": delta, "orphans": len(orphans)}
+
+
+# How long a run of IDENTICAL reconciliations may go unrecorded. The heartbeat
+# is what keeps "quiet" distinguishable from "absent": with change-only writes,
+# a fleet that has been flat all day and a fleet whose terminals died at 09:00
+# would leave the same empty stretch in the table.
+RECON_HEARTBEAT_SECONDS = int(os.environ.get("WWA_RECON_HEARTBEAT_SECONDS", "300"))
+
+
+def _record_reconciliation(conn, account_id: int, ours, broker_balance, delta,
+                           our_open: int, broker_open: int, orphan_count: int,
+                           verdict: str, detail: dict) -> bool:
+    """Store this comparison IF it says something the last one did not.
+
+    **The comparison runs on every sync and always did -- this is only about
+    what gets written down.** Every `/slaves/sync` is the broker's own report,
+    which is what lets `check_limits`, the orphan detector and the stale-node
+    check run with no polling loop anywhere; that is the design and it is not
+    what changed. What changed is that the result was also INSERTed every time,
+    at 720 rows per hour per account, into a table nothing prunes.
+
+    Measured on the live fleet before this: 69,785 rows, every one of them
+    `verdict='match'`, and per account ~14,000 rows carrying **one** distinct
+    (our_balance, broker_balance, our_open, broker_open) tuple. Fourteen
+    thousand copies of one fact. Meanwhile every reader wants the newest row and
+    nothing else -- `/reconciliation` and `control.reconciliations` take
+    `ORDER BY recon_id DESC LIMIT n`, `store/live.py` takes `MAX(at_ts)`,
+    `system_reset` and `account_rebaseline` take the latest per account.
+
+    Four reasons to write, and the last one is not optional:
+
+      * the **verdict** changed -- a drift opening or clearing is the event;
+      * the **open counts** or the **orphan count** moved;
+      * either **balance** moved at all -- a trade closed, or the broker paid
+        a swap. Not gated on the tolerance: the tolerance decides whether a gap
+        is an ALERT, and a balance series that only records the alarming moves
+        cannot show what the balance was doing before one;
+      * **nothing has been written for `RECON_HEARTBEAT_SECONDS`**, so a quiet
+        account still leaves a trail.
+
+    And one hard rule on top: **the first reconciliation after a process start
+    is always written.** `reconciled_since_boot` reads this table to decide
+    whether an account may be routed to at all, so an unchanged account whose
+    row was suppressed would be an account the fleet refuses to trade -- a
+    retention change silently becoming a routing change, which is the worst
+    shape this repo's failures take.
+    """
+    last = conn.execute("""
+        SELECT at_ts, our_balance, broker_balance, our_open_count,
+               broker_open_count, orphan_count, verdict
+          FROM reconciliation WHERE account_id=?
+         ORDER BY recon_id DESC LIMIT 1
+    """, (account_id,)).fetchone()
+
+    stamp = now()
+    boot = booted_at(conn)
+    write = last is None or (boot and last["at_ts"] < boot)
+    if not write:
+        moved = (
+            last["verdict"] != verdict
+            or int(last["our_open_count"] or 0) != int(our_open)
+            or int(last["broker_open_count"] or 0) != int(broker_open)
+            or int(last["orphan_count"] or 0) != int(orphan_count)
+            or _moved(last["broker_balance"], broker_balance)
+            or _moved(last["our_balance"], ours)
+        )
+        since = _parse(last["at_ts"])
+        age = ((_parse(stamp) - since).total_seconds() if since
+               else RECON_HEARTBEAT_SECONDS)
+        write = moved or age >= RECON_HEARTBEAT_SECONDS
+    if not write:
+        return False
+
     conn.execute("""
         INSERT INTO reconciliation (account_id, at_ts, our_balance, broker_balance,
                                     balance_delta, our_open_count, broker_open_count,
                                     orphan_count, verdict, detail)
         VALUES (?,?,?,?,?,?,?,?,?,?)
-    """, (account_id, now(), ours, broker_balance, delta, len(our_tickets),
-          len(reported), len(orphans), verdict, json.dumps(detail, default=str)))
+    """, (account_id, stamp, ours, broker_balance, delta, our_open,
+          broker_open, orphan_count, verdict, json.dumps(detail, default=str)))
+    return True
 
-    return {"verdict": verdict, "delta": delta, "orphans": len(orphans)}
+
+def _moved(before, after) -> bool:
+    """Did a money figure change? A cent, not an epsilon.
+
+    Balances are stored as floats and arrive from the terminal already rounded
+    to the broker's own precision, so `!=` would be honest here -- but a figure
+    we compute (`expected_balance` sums every close) can differ from itself in
+    the last bit across two runs, and a heartbeat table that fires on floating
+    point noise is the thing this function exists to stop.
+    """
+    if before is None or after is None:
+        return (before is None) != (after is None)
+    return round(abs(float(after) - float(before)), 2) >= 0.01
 
 
 def _orphans(conn: sqlite3.Connection, account_id: int, broker_trades) -> list[dict]:
