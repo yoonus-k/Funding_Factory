@@ -2034,6 +2034,234 @@ try:
        {t for t, *_ in _executions.PRUNABLE} == {"account_snapshot", "reconciliation"},
        ", ".join(sorted(t for t, *_ in _executions.PRUNABLE)))
 
+    # -----------------------------------------------------------------------
+    # THE EMERGENCY STOP.
+    #
+    # `db.set_halt` existed and `router.evaluate` has always gated on it first,
+    # so "the fleet is halted" was true of every NEW signal. Two things were
+    # not true of it, and both are what a kill switch is for:
+    #
+    #   * it was reachable from `POST /admin/halt` and nothing else -- not the
+    #     page, not `fleetctl`. A switch you need `curl` to press is a switch
+    #     you do not have at the moment you need it.
+    #   * setting the flag stopped the router DECIDING and left every decision
+    #     already written to be collected on the next poll. The slave opens it.
+    #     So "stop" meant "stop, after one more".
+    #
+    # The line this section defends is the one the news guard draws and this
+    # repository has shipped the wrong side of twice: **stopping is an ENTRY
+    # gate, never an exit.** A halt takes back what has not reached the market
+    # and does not touch what has -- the master's own close, its stop moves and
+    # a stop-out all still go through, because the alternative is a button that
+    # flattens five funded evaluations at market.
+    # -----------------------------------------------------------------------
+    print("\n== the emergency stop ==")
+    set_guard(news_guard_enabled=0)
+    call("/control/halt", ADMIN, {"on": False})       # a known starting state
+
+    # A trade that REACHES the market: routed, collected, and reported back by
+    # the terminal as an open position. The copier is looked up rather than
+    # assumed -- whether a given seat copies a given signal is the duty cycle's
+    # business, and hard-coding one would fail here for a reason that has
+    # nothing to do with the switch.
+    call("/trades/open", MASTER, {
+        "master_ticket": 9101, "symbol": "XAUUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 2400.0, "sl": 2390.0, "tp": 2430.0})
+    probe = sqlite3.connect(DB, timeout=10)
+    try:
+        copiers = probe.execute(
+            "SELECT d.account_id, d.node_id FROM routing_decision d JOIN signal s "
+            "USING (signal_id) WHERE s.master_ticket=9101 AND d.decision='copy'"
+        ).fetchall()
+    finally:
+        probe.close()
+    ok("a trade routes to at least one terminal", bool(copiers),
+       f"{len(copiers)} copier(s) — the switch needs something to stop")
+    holder_account, holder_node = copiers[0] if copiers else (None, SLAVE)
+
+    status, poll = call("/slaves/poll", holder_node)
+    ok("...and the terminal collects it",
+       9101 in {t["master_ticket"] for t in poll.get("trades", [])},
+       f"delivered to {holder_node}")
+    call("/slaves/sync", holder_node, {
+        "slave_id": holder_node,
+        "account": {"broker": "FTMO", "balance": 100000.0, "equity": 99987.5,
+                    "margin_level": 0},
+        "trades": [{"master_ticket": 9101, "slave_ticket": 9910101,
+                    "symbol": "XAUUSD", "type": 0, "volume": 0.5, "price": 2400.0,
+                    "sl": 2390.0, "tp": 2430.0, "profit": -12.5}]})
+    live_row = read("SELECT status, order_type FROM execution WHERE master_ticket=9101 "
+                    f"AND account_id={holder_account}")
+    # `order_type IN (0,1)` is the discriminator the whole rule turns on:
+    # `executions.observe` rewrites it the instant a position answers to the
+    # ticket, which can only happen on a fill. Live schema v14 relies on the
+    # same test to tell a pulled order from a trade.
+    ok("...and the terminal reports it OPEN, at a filled order type",
+       live_row is not None and live_row[0] == "open" and live_row[1] in (0, 1),
+       str(tuple(live_row) if live_row else None))
+
+    # A second trade that is routed and NEVER COLLECTED. This is the one the
+    # halt flag alone would have let through: the decision is already written,
+    # so the next poll serves it and the slave opens a position after the stop.
+    call("/trades/open", MASTER, {
+        "master_ticket": 9102, "symbol": "XAUUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 2405.0, "sl": 2395.0, "tp": 2435.0})
+    in_flight = read("SELECT COUNT(*) FROM routing_decision d JOIN signal s "
+                     "USING (signal_id) WHERE s.master_ticket=9102 "
+                     "AND d.decision='copy' AND d.delivered_at IS NULL")[0]
+    ok("a second trade is routed but not yet collected", in_flight > 0,
+       f"{in_flight} instruction(s) in flight")
+
+    # THE PREVIEW, before anything is pressed, and it carries BOTH halves. One
+    # that counted only what stops would let "the fleet is halted" be read as
+    # "I am flat", and the positions still in the market are why that reading
+    # is expensive.
+    status, preview = call("/control/halt", DASH)
+    ok("the switch previews with the browser's own key",
+       status == 200 and preview.get("halted") is False, f"{status}")
+    ok("...and says what would stop AND what would not",
+       9102 in {w["master_ticket"] for w in preview.get("would_withdraw", [])}
+       and 9101 in {p["master_ticket"] for p in preview.get("stay_open", [])},
+       f'{len(preview.get("would_withdraw", []))} would stop, '
+       f'{len(preview.get("stay_open", []))} stay open')
+
+    status, stopped = call("/control/halt", ADMIN, {"on": True, "reason": "controlcheck"})
+    ok("the switch stops the fleet",
+       status == 200 and stopped.get("ok") and stopped.get("halted") is True,
+       str(stopped.get("error") or stopped.get("reason")))
+    ok("...and it is PERSISTED, so a restart does not clear it",
+       read("SELECT is_halted, halt_reason FROM risk_state WHERE id=1")[0] == 1,
+       "a halt that clears itself on a crash is worse than no halt")
+
+    # **PER ACCOUNT, NOT PER TICKET, and that distinction is the rule working
+    # rather than a detail of the check.** One master trade is copied by every
+    # account on duty, and they do not all get filled -- here 9101 routed to two
+    # accounts and one of them never reported a position. That account's
+    # instruction is still in flight and is pulled; the one holding a position
+    # is left alone. A ticket-wide test would have to be wrong in one direction
+    # or the other.
+    pulled = {(w["account_id"], w["master_ticket"]) for w in stopped.get("withdrawn", [])}
+    ok("the instruction in flight is taken back",
+       9102 in {ticket for _, ticket in pulled},
+       "setting the flag alone would have let this one open after the stop")
+    ok("...and the account already holding a position is NOT touched",
+       (holder_account, 9101) not in pulled,
+       "withdrawing it would drop the ticket from both lists — the slave reads "
+       "that as a close")
+    ok("...and the report names it, so the stop is not read as 'I am flat'",
+       (holder_account, 9101) in {(p["account_id"], p["master_ticket"])
+                                  for p in stopped.get("stay_open", [])},
+       f'{len(stopped.get("stay_open", []))} position(s) still open')
+    reason_row = read("SELECT d.withdrawn_reason FROM routing_decision d JOIN signal s "
+                      "USING (signal_id) WHERE s.master_ticket=9102 "
+                      "AND d.decision='copy' AND d.withdrawn_at IS NOT NULL LIMIT 1")
+    ok("...and the record says which guard pulled it",
+       reason_row is not None and reason_row[0] == "kill_switch",
+       f"{reason_row[0] if reason_row else None!r} — not the news guard's word")
+
+    # On the wire, which is the only place any of this matters.
+    status, poll = call("/slaves/poll", holder_node)
+    serving = {t["master_ticket"] for t in poll.get("trades", [])}
+    ok("the open position is STILL served to its terminal", 9101 in serving,
+       "it is in the market; taking it off the list would flatten it")
+    ok("...and the withdrawn instruction never arrives", 9102 not in serving,
+       f"serving {sorted(serving)}")
+
+    # STOPPING IS AN ENTRY GATE, NEVER AN EXIT.
+    status, moved = call("/trades/modify", MASTER, {
+        "master_ticket": 9101, "sl": 2398.0, "tp": 2425.0})
+    ok("the master can still move a stop while the fleet is stopped",
+       status == 200, "an exit is never gated")
+    status, shut = call("/trades/close", MASTER, {"master_ticket": 9101})
+    ok("...and can still close the position", status == 200, str(shut)[:50])
+
+    # A NEW signal is refused at the first gate in `evaluate`.
+    call("/trades/open", MASTER, {
+        "master_ticket": 9103, "symbol": "XAUUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 2410.0, "sl": 2400.0, "tp": 2440.0})
+    probe = sqlite3.connect(DB, timeout=10)
+    try:
+        while_halted = [(r[0], r[1]) for r in probe.execute(
+            "SELECT d.decision, d.reason FROM routing_decision d JOIN signal s "
+            "USING (signal_id) WHERE s.master_ticket=9103")]
+    finally:
+        probe.close()
+    ok("a trade arriving while the fleet is stopped reaches nobody",
+       while_halted and not [d for d, _ in while_halted if d == "copy"],
+       f'{len([d for d, _ in while_halted if d == "copy"])} copied '
+       f"of {len(while_halted)}")
+    ok("...and every verdict says so", while_halted
+       and all(r == "halted" for _, r in while_halted),
+       ", ".join(sorted({r for _, r in while_halted})))
+
+    # PRESSING IT TWICE IS NOT AN ERROR AND IS NOT A NO-OP. The ordinary second
+    # press is "something slipped through" -- so the withdrawal runs again,
+    # while the flag keeps the first press's reason and time, which is the pair
+    # you go back to the audit log for.
+    first_press = read("SELECT halted_at, halted_by, halt_reason FROM risk_state WHERE id=1")
+    status, again = call("/control/halt", ADMIN, {"on": True, "reason": "a second press"})
+    ok("pressing the switch again is accepted",
+       status == 200 and again.get("ok") and again.get("already") is True,
+       "the operator hits it twice; that must not be a refusal")
+    ok("...and it does not overwrite who stopped it, when, or why",
+       read("SELECT halted_at, halted_by, halt_reason FROM risk_state WHERE id=1")
+       == first_press,
+       f"still {first_press[2]!r} by {first_press[1]!r}")
+
+    # The older spelling. It set the flag and nothing else, which made it the
+    # WEAKER of two routes tripping one switch -- and the one with `curl`
+    # examples in the README.
+    call("/control/halt", ADMIN, {"on": False})
+    call("/trades/open", MASTER, {
+        "master_ticket": 9105, "symbol": "XAUUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 2415.0, "sl": 2405.0, "tp": 2445.0})
+    status, older = call("/admin/halt", ADMIN, {"reason": "the older spelling"})
+    ok("/admin/halt trips the same switch, withdrawal and all",
+       status == 200
+       and read("SELECT is_halted FROM risk_state WHERE id=1")[0] == 1
+       and 9105 in {w["master_ticket"] for w in older.get("withdrawn", [])},
+       "one implementation, two spellings")
+
+    status, cleared = call("/admin/unhalt", ADMIN, {})
+    ok("...and /admin/unhalt clears it",
+       status == 200 and read("SELECT is_halted, halted_at, halted_by "
+                              "FROM risk_state WHERE id=1") == (0, None, None),
+       "the reason and the actor go with the flag")
+
+    # A WITHDRAWAL IS FINAL FOR THAT SIGNAL -- same rule as the news guard, same
+    # reason: re-entering would buy at a price the stop was never computed
+    # against, sized off a balance that has since moved, wearing the old ticket.
+    status, poll = call("/slaves/poll", holder_node)
+    ok("what the stop withdrew does not come back when it is switched on",
+       9102 not in {t["master_ticket"] for t in poll.get("trades", [])},
+       "the fleet comes back on the master's NEXT trade, not the one it missed")
+
+    call("/trades/open", MASTER, {
+        "master_ticket": 9106, "symbol": "XAUUSD", "order_type": 0, "lot_size": 1.0,
+        "open_price": 2420.0, "sl": 2410.0, "tp": 2450.0})
+    probe = sqlite3.connect(DB, timeout=10)
+    try:
+        resumed = [(r[0], r[1]) for r in probe.execute(
+            "SELECT d.decision, d.reason FROM routing_decision d JOIN signal s "
+            "USING (signal_id) WHERE s.master_ticket=9106")]
+    finally:
+        probe.close()
+    # On the FLEET, not on one account: whether a given seat copies the very
+    # next signal is the duty cycle's business.
+    ok("and the NEXT trade routes normally — that is how the fleet comes back",
+       any(d == "copy" for d, _ in resumed)
+       and not any(r == "halted" for _, r in resumed),
+       f'{len([d for d, _ in resumed if d == "copy"])} copied of {len(resumed)}')
+
+    # Both presses are attributable. `audit_log` is worth nothing if half its
+    # rows say "operator", and this is the row you go to when the answer to
+    # "why did nothing trade this morning" is a person.
+    audited = read("SELECT actor, action FROM audit_log WHERE action IN "
+                   "('halt','unhalt') ORDER BY audit_id DESC LIMIT 1")
+    ok("every press is attributable",
+       audited is not None and audited[0] == ADMIN,
+       f"{audited[1] if audited else None} by {audited[0] if audited else None}")
+
     print("\n== a reset empties the record, not the bankroll ==")
     status, plan = call("/control/reset", DASH)
     money = plan.get("money") or {}

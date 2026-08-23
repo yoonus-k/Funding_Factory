@@ -421,6 +421,8 @@
         .form-grid button:hover, .btn:hover { background:rgba(94,129,244,.35); }
         .btn.small { padding:.3rem .6rem; font-size:.75rem; }
         .btn.danger { background:rgba(239,83,80,.18); border-color:rgba(239,83,80,.5); }
+        .btn.good { background:rgba(95,214,164,.18); border-color:rgba(95,214,164,.5); }
+        .btn.good:hover { background:rgba(95,214,164,.32); }
         .form-grid .hint { grid-column:1 / -1; }
 
         /* A modal form is READ before it is filled, so it is laid out in
@@ -674,6 +676,14 @@
                 margin-bottom:1.25rem;
             }
             .title-wrapper h1 { font-size:1.15rem; }
+            /* The header wraps and its right-hand group did not, so a fourth
+               item in there pushed the BODY wide — the one failure this whole
+               block exists to prevent. The stop stays in the group rather than
+               being pulled out of it: an emergency control you have to scroll
+               to find is not one. */
+            .status-wrapper { flex-wrap:wrap; gap:.5rem .9rem; }
+            .kill-switch { padding:.32rem .7rem; }
+            .halt-band { margin:-.35rem 0 1rem; padding:.6rem .8rem; }
             /* 300px minimums do not fit, so auto-fit never folds them and they
                overflow instead of stacking — the exact failure the grid is
                there to prevent. */
@@ -985,6 +995,73 @@
             border-color:rgba(239,83,80,.55); background:rgba(239,83,80,.14); color:#ef5350;
         }
 
+        /* ---- THE EMERGENCY STOP -------------------------------------------
+           **It is always drawn, which is the exact opposite of the rule the
+           news badge follows, and the difference is what each one is.** A badge
+           ANNOUNCES; you read it or you do not. This is a control you have to
+           FIND, and the moment you need it is the moment you cannot go looking
+           for it. So it is quiet while the fleet is running -- an outline, no
+           fill, no motion -- and it is the loudest thing on the page when the
+           fleet is not.
+
+           It sits in the header rather than on the Safety tab because a danger
+           you notice on the Money tab is still a danger, and a stop that is
+           three clicks away on the wrong tab is a stop you press too late. */
+        .kill-switch {
+            display:inline-flex; align-items:center; gap:.4rem;
+            font-family:inherit; font-size:.76rem; font-weight:700; letter-spacing:.07em;
+            padding:.38rem .85rem; border-radius:999px; cursor:pointer;
+            border:1px solid rgba(239,83,80,.45); background:transparent;
+            color:#ef5350; white-space:nowrap;
+            transition:background .15s, border-color .15s, color .15s;
+        }
+        .kill-switch:hover {
+            background:rgba(239,83,80,.15); border-color:rgba(239,83,80,.85);
+        }
+        .kill-switch.stopped {
+            background:#ef5350; border-color:#ef5350; color:#12151b;
+            animation:killPulse 2s ease-in-out infinite;
+        }
+        .kill-switch.stopped:hover { background:#ff7b78; border-color:#ff7b78; }
+        .kill-switch[disabled] { opacity:.55; cursor:progress; }
+        @keyframes killPulse {
+            0%, 100% { box-shadow:0 0 0 0 rgba(239,83,80,.5); }
+            50%      { box-shadow:0 0 0 8px rgba(239,83,80,0); }
+        }
+        /* A pulsing pill is an attention-getter, not information, and for
+           somebody who cannot filter motion it is only in the way. */
+        @media (prefers-reduced-motion: reduce) {
+            .kill-switch.stopped { animation:none; }
+        }
+
+        /* THE BAND, because a pill in the corner is enough to FIND the switch
+           and not nearly enough to say the fleet is stopped. Every panel below
+           -- the fleet table, the calendar, each P&L figure -- goes on looking
+           exactly as it did while it was trading, and a page that looks normal
+           is a page you believe. */
+        .halt-band {
+            display:none; align-items:center; gap:.75rem; flex-wrap:wrap;
+            padding:.7rem 1.1rem; margin:-1rem 0 1.5rem; border-radius:12px;
+            border:1px solid rgba(239,83,80,.5); background:rgba(239,83,80,.12);
+            color:#ef5350; font-size:.86rem; font-weight:600; line-height:1.5;
+        }
+        body.fleet-halted .halt-band { display:flex; }
+        .halt-band .why { color:#e0a3a1; font-weight:500; }
+
+        /* The report a stop hands back: what it pulled, and what it did not. */
+        .halt-report { display:flex; flex-direction:column; gap:1rem; }
+        .halt-group h4 {
+            font-size:.78rem; letter-spacing:.06em; text-transform:uppercase;
+            color:var(--text-muted); margin-bottom:.5rem;
+        }
+        .halt-group ul { list-style:none; display:flex; flex-direction:column; gap:.3rem; }
+        .halt-group li {
+            font-size:.85rem; padding:.45rem .65rem; border-radius:8px;
+            background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.07);
+        }
+        .halt-group.kept li { border-color:rgba(255,193,7,.35); background:rgba(255,193,7,.08); }
+        .halt-group li .hint { display:block; margin-top:.15rem; }
+
         /* A COLUMN OF CARDS BESIDE THE TABLE, not a row of cards above it.
            Capping the tab at 1360px stopped the form stretching and left half a
            wide screen empty instead -- trading one bad use of the width for
@@ -1131,8 +1208,22 @@
                 <div class="pulse-dot"></div>
                 Live Sync
             </div>
+            <!-- THE EMERGENCY STOP. Last in the row, so it owns the corner.
+                 Stopping is ONE CLICK and asks nothing: it is reversible, it
+                 never closes a position, and a confirmation dialog in front of
+                 an emergency stop is the dialog you are reading while the thing
+                 you are trying to stop carries on. Resuming is the direction
+                 that needs the question, and it gets one. -->
+            <button class="kill-switch" id="kill-switch" type="button"
+                    onclick="toggleHalt()">⏻ <span id="kill-switch-text">STOP</span></button>
         </div>
     </header>
+
+    <!-- Drawn only while the fleet is stopped. Its whole job is to keep the
+         panels below from reading as normal, and to say plainly what a halt does
+         NOT do -- there may still be positions in the market, and this is the
+         one place on the page that says so. -->
+    <div class="halt-band" id="halt-band"></div>
 
     <!-- The tab bar. Five views, ordered the way the day runs: what the fleet
          IS, what it is DOING, whether it is in trouble, what it earned, and the
@@ -2105,6 +2196,60 @@
         </form>
     </dialog>
 
+    <!-- What the stop actually did. It opens AFTER the fleet is already halted,
+         never before: this is a report, not a confirmation. The two lists are
+         the two halves an operator needs and one of them is easy to forget --
+         what was pulled, and what is still in the market. -->
+    <dialog class="modal" id="dlg-halt-report">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title">The fleet is stopped</div>
+                    <div class="modal-sub">Nothing new will be copied until you switch it back on.</div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="halt-report" id="halt-report"></div>
+            </div>
+            <div class="modal-foot">
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Close</button>
+            </div>
+        </div>
+    </dialog>
+
+    <!-- Resuming is the direction that gets the question. Stopping is safe and
+         reversible; letting a fleet trade again after you stopped it because
+         something looked wrong is the press worth slowing down. -->
+    <dialog class="modal" id="dlg-resume">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title">Let the fleet trade again?</div>
+                    <div class="modal-sub" id="resume-sub"></div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="hint">Every account that is seated, bound and on duty starts
+                   receiving the master's trades again from its <strong>next</strong> signal.</p>
+                <div class="danger-box" style="margin-top:1rem;">
+                    <p class="hint">The instructions the stop withdrew are <strong>not</strong>
+                       given back. A withdrawal is final for that signal — re-entering now would
+                       buy at a price the stop loss was never computed against, sized off a
+                       balance that has since moved, wearing the master's old ticket. The fleet
+                       comes back on the master's next trade, not on the one it missed.</p>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Stay stopped</button>
+                <button type="button" class="btn good" onclick="resumeFleet()">Resume copying</button>
+            </div>
+        </div>
+    </dialog>
+
     <!-- One master trade, in full. Its body is rewritten by the poll while it
          is open, so an open position's floating P&L moves here exactly as it
          does in the table behind it -- a modal showing a frozen number would
@@ -2447,6 +2592,12 @@
             // announces itself on the News tab announces itself to nobody.
             renderNewsBadge(data.news);
 
+            // Same poll, same reason, and here it is stronger: a halt is the one
+            // state where every panel below carries on looking exactly as it did
+            // while the fleet was trading. The switch and its band are the only
+            // things that say otherwise, so they cannot be one tab away.
+            renderKillSwitch(data.risk);
+
             // 1. Calculate Globals
             let totalBalance = 0;
             let totalEquity = 0;
@@ -2728,6 +2879,149 @@
             setTimeout(() => el.remove(), 6000);
         }
 
+        /* ---- THE EMERGENCY STOP ---------------------------------------------
+           NO BACKTICKS IN THE COMMENTS BELOW. Some of these sit inside template
+           literals, where a backtick ends the string and empties the whole page
+           -- the defect 'checks/controlcheck.py' runs node --check for.
+
+           **A halt stops the fleet TAKING trades. It never closes one.** That is
+           the same line the news guard draws, and this repository has shipped
+           the wrong side of it twice, so it is worth being explicit about here
+           too: pressing this does not flatten anything. What it does is stop the
+           router deciding, and take back every instruction that has not reached
+           the market yet -- an entry in flight is still an entry.
+
+           The state rides '/dashboard/data', the poll the page already makes
+           every two seconds, for the same reason the news badge does: this
+           control is on every tab, and it cannot be gated behind '/live/version'
+           -- those counters move on signals, executions, closes and alerts, and
+           a halt is none of them. Cached against them the switch would keep
+           reading STOP for as long as nothing traded, which is exactly the
+           state a halted fleet is in. */
+
+        let haltState = { halted: false };
+        let haltBusy = false;
+
+        function renderKillSwitch(risk) {
+            const button = document.getElementById('kill-switch');
+            const band = document.getElementById('halt-band');
+            const halted = !!(risk && risk.is_halted);
+            haltState = { halted, reason: risk && risk.halt_reason,
+                          at: risk && risk.halted_at, by: risk && risk.halted_by };
+
+            document.body.classList.toggle('fleet-halted', halted);
+            button.classList.toggle('stopped', halted);
+            document.getElementById('kill-switch-text').textContent =
+                halted ? 'STOPPED' : 'STOP';
+
+            if (!halted) {
+                button.title = 'EMERGENCY STOP — the fleet copies nothing more.\n'
+                    + 'One click, no confirmation. It never closes an open position:\n'
+                    + 'the master can still modify and close what is already running.';
+                return;
+            }
+            // WHO and WHEN, not just THAT. On a fleet more than one person can
+            // reach, "why is nothing trading" is answered by a name and a time.
+            const who = haltState.by || 'someone';
+            const when = fmtWhen(haltState.at);
+            button.title = 'The fleet is STOPPED. Click to let it trade again.\n'
+                + 'Stopped by ' + who + (when ? ' at ' + when : '')
+                + (haltState.reason ? '\nReason: ' + haltState.reason : '');
+            band.innerHTML =
+                '<span>⏻ FLEET STOPPED — nothing is being copied.</span>'
+                + '<span class="why">by ' + escapeHtml(who)
+                + (when ? ' · ' + escapeHtml(when) : '')
+                + (haltState.reason ? ' · ' + escapeHtml(haltState.reason) : '')
+                + '</span>'
+                + '<span class="why">A halt is an entry gate — any position already'
+                + ' open is still in the market and still closes with the master.</span>';
+        }
+
+        function toggleHalt() {
+            if (haltBusy) return;
+            if (haltState.halted) {
+                document.getElementById('resume-sub').textContent =
+                    'Stopped by ' + (haltState.by || 'someone')
+                    + (fmtWhen(haltState.at) ? ' at ' + fmtWhen(haltState.at) : '')
+                    + (haltState.reason ? ' — ' + haltState.reason : '');
+                openModal('dlg-resume');
+                return;
+            }
+            stopFleet();
+        }
+
+        async function stopFleet() {
+            const button = document.getElementById('kill-switch');
+            haltBusy = true;
+            button.disabled = true;
+            // The reason is fixed rather than prompted for. A prompt in front of
+            // an emergency stop is a box you are typing into while the thing you
+            // are stopping carries on; 'fleetctl.py halt --reason' is there for
+            // when you want to say more, and the audit log has the who and when
+            // either way.
+            const result = await post('/control/halt',
+                                      { on: true, reason: 'stopped from the dashboard' });
+            button.disabled = false;
+            haltBusy = false;
+            if (!result) return;
+            renderKillSwitch({ is_halted: result.halted, halt_reason: result.reason,
+                               halted_at: result.at, halted_by: result.by });
+            showHaltReport(result);
+            invalidate();
+        }
+
+        async function resumeFleet() {
+            closeModal('dlg-resume');
+            haltBusy = true;
+            const result = await post('/control/halt', { on: false });
+            haltBusy = false;
+            if (!result) return;
+            renderKillSwitch({ is_halted: false });
+            toast('the fleet is copying again — it resumes on the master\'s next signal',
+                  'good');
+            invalidate();
+        }
+
+        /* The report, AFTER the stop has landed. Two lists, and the second one
+           is the one that is easy not to think of: a halt leaves open positions
+           open, and "the system is halted" must never be read as "I am flat". */
+        function showHaltReport(result) {
+            const pulled = result.withdrawn || [];
+            const open = result.stay_open || [];
+            const who = (row) => escapeHtml(row.label || ('account ' + row.account_id));
+            let html = '';
+
+            html += '<div class="halt-group"><h4>Stopped in flight — '
+                 + pulled.length + '</h4>';
+            html += pulled.length
+                ? '<ul>' + pulled.map(w =>
+                      '<li>' + escapeHtml(w.symbol) + ' #' + w.master_ticket
+                    + ' — ' + who(w) + ' on ' + escapeHtml(w.node_id)
+                    + '<span class="hint">' + (w.delivered
+                          ? 'the terminal had it; its unfilled order is pulled'
+                          : 'never collected — this one becomes no trade at all')
+                    + '</span></li>').join('') + '</ul>'
+                : '<p class="hint">Nothing was in flight. No instruction had been'
+                  + ' issued that had not already reached the market.</p>';
+            html += '</div>';
+
+            html += '<div class="halt-group kept"><h4>Still in the market — '
+                 + open.length + '</h4>';
+            html += open.length
+                ? '<ul>' + open.map(p =>
+                      '<li>' + escapeHtml(p.symbol) + ' #' + p.master_ticket
+                    + ' — ' + who(p) + ' · ' + p.volume + ' lots · floating '
+                    + (p.last_profit >= 0 ? '+' : '') + Number(p.last_profit).toFixed(2)
+                    + '<span class="hint">a halt does not close anything — the'
+                    + ' master\'s own close, its stop-loss changes and a stop-out'
+                    + ' all still reach this terminal</span></li>').join('') + '</ul>'
+                : '<p class="hint">The fleet is flat. Nothing is open.</p>';
+            html += '</div>';
+
+            document.getElementById('halt-report').innerHTML = html;
+            openModal('dlg-halt-report');
+        }
+
         /* ---- modals -------------------------------------------------------
            `showModal` is what makes the page behind inert and gives ESC and the
            backdrop for free. The only rule the rest of the file has to keep is
@@ -2749,6 +3043,15 @@
             const button = event.target.closest('[data-close]');
             if (button) closeModal(button.closest('dialog').id);
         });
+
+        /* Symbols, labels and node ids are typed by an operator or sent up by an
+           EA, so they are not the page's own text. `/admin/db` was deleted from
+           `api.py` for interpolating exactly these straight into HTML -- a broker
+           or symbol string was enough for stored XSS -- and building markup from
+           them here is the same act. */
+        const escapeHtml = (v) => String(v === null || v === undefined ? '' : v)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
         const money = (v, digits = 0) => v === null || v === undefined
             ? '<span class="unset">—</span>'

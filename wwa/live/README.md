@@ -613,7 +613,7 @@ told to copy.
 | a row should never have existed | `fleetctl.py account delete --account 7` | Prints what it would destroy, then needs `--confirm 7`. Use `close` for one that really traded |
 | `recon_drift` that will never clear | `fleetctl.py account rebaseline --account 3` | Only after a **reset or an import** — our record is short by trades that really happened. Measures drift from here so the NEXT divergence is visible. Does **not** move the target or the fail line |
 | one account must stop | `fleetctl.py lock --account 3 --reason "firm review"` | Routing skips it; the rest of the fleet is untouched |
-| everything must stop | `POST /admin/halt` | Persisted — survives a restart, and only you clear it |
+| everything must stop | the header's **⏻ STOP**, or `fleetctl.py halt` | Stops the fleet TAKING trades and takes back every instruction not yet in the market. Persisted — survives a restart, and only you clear it. **Closes nothing:** the master's own close, its stop moves and a stop-out all still go through |
 
 ### Each week
 
@@ -1004,7 +1004,9 @@ alert gets muted.
 |---|---|---|
 | `GET /health` | *(public)* | Uptime probe. Says up/down and whether the dashboard key is set, nothing about the fleet. |
 | `GET /admin/status` | key | Risk state, row counts, routing, seating source |
-| `POST /admin/halt` | key | Trip the kill switch. **Persisted — survives a restart.** |
+| `GET /control/halt` | key | The switch, plus what pressing it would stop and what it would leave open |
+| `POST /control/halt` | key | Trip it (`{"on": true, "reason": …}`) or clear it (`{"on": false}`). `on` defaults to **true** — this route is the emergency stop, so a caller that says nothing must not be taken to have asked the fleet to start |
+| `POST /admin/halt` | key | The older spelling of the same thing. It used to set the flag and nothing else, which left every decision already written to be collected on the next poll |
 | `POST /admin/unhalt` | key | Clear it |
 
 **`/admin/reset` and `/admin/db` are deleted.** The first truncated all six tables of a

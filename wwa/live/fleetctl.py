@@ -620,6 +620,62 @@ def cmd_overlap(_args) -> int:
 # safety  (Phase 4)
 # ---------------------------------------------------------------------------
 
+def _halt_lines(state: dict) -> None:
+    """PURE ASCII, like the news section and for the same reason: a Windows
+    terminal is cp1252 and `print("⛔")` raises there, so the one command an
+    operator reaches for in an emergency would die on its own banner."""
+    if state["halted"]:
+        print(f"  STOPPED  since {str(state['at'])[:19]}  by {state['by'] or '-'}")
+        print(f"           reason: {state['reason'] or '-'}")
+    else:
+        print("  RUNNING  the fleet is copying normally")
+
+
+def cmd_halt(args) -> int:
+    """The emergency stop. Stops the fleet TAKING trades; never closes one."""
+    with get_db() as conn:
+        _ensure(conn)
+        if args.status:
+            _halt_lines(control.halt_state(conn))
+            return 0
+        result = (control.unhalt(conn, ACTOR) if args.off
+                  else control.halt(conn, args.reason, ACTOR))
+        if not result["ok"]:
+            print(result["error"], file=sys.stderr)
+            return 1
+        conn.commit()
+
+    _halt_lines(result)
+    if args.off:
+        if result.get("already"):
+            print("  (it was not halted)")
+        else:
+            print("  Instructions withdrawn by the halt are NOT given back -- a")
+            print("  withdrawal is final for that signal. The fleet resumes on the")
+            print("  master's next trade.")
+        return 0
+
+    if result.get("already"):
+        print("  (already halted; the reason and the time above are the FIRST press)")
+    for w in result["withdrawn"]:
+        seen = "delivered" if w["delivered"] else "not yet collected"
+        print(f"  pulled   {w['symbol']} #{w['master_ticket']}  "
+              f"{w['label'] or w['account_id']} on {w['node_id']}  ({seen})")
+    if not result["withdrawn"]:
+        print("  nothing was in flight to withdraw")
+    if result["stay_open"]:
+        print(f"  STILL IN THE MARKET: {len(result['stay_open'])} open position(s).")
+        print("  A halt is an ENTRY gate. It does not close anything, and the master's")
+        print("  own close, its SL/TP changes and a stop-out all still reach the fleet.")
+        for p in result["stay_open"]:
+            print(f"      {p['symbol']} #{p['master_ticket']}  "
+                  f"{p['label'] or p['account_id']}  {p['volume']} lots  "
+                  f"floating {p['last_profit']:+.2f}")
+    else:
+        print("  the fleet is flat")
+    return 0
+
+
 def cmd_alerts(args) -> int:
     with get_db() as conn:
         _ensure(conn)
@@ -1280,6 +1336,15 @@ def main() -> int:
     trades.add_argument("--symbol")
     trades.add_argument("--status", choices=["open", "closed", "cancelled", "expired"])
     trades.set_defaults(func=cmd_trades)
+
+    halt = sub.add_parser("halt", help="EMERGENCY STOP -- the fleet copies nothing")
+    halt.add_argument("--off", action="store_true",
+                      help="clear the halt and let the fleet trade again")
+    halt.add_argument("--status", action="store_true",
+                      help="report the switch without touching it")
+    halt.add_argument("--reason", default="manual",
+                      help="why, for the audit log and the page")
+    halt.set_defaults(func=cmd_halt)
 
     alerts = sub.add_parser("alerts", help="live conditions, most severe first")
     alerts.add_argument("--severity", choices=["info", "warn", "critical"])

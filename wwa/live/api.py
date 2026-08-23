@@ -24,6 +24,7 @@ import sqlite3
 import os
 from datetime import datetime, timedelta
 
+from . import control
 from . import executions
 from . import fleet
 from . import news
@@ -1130,6 +1131,13 @@ def get_dashboard_data():
             "risk": {
                 "is_halted": bool(risk["is_halted"]),
                 "halt_reason": risk["halt_reason"],
+                # WHO stopped it and WHEN, on the poll the page already makes.
+                # The header switch is on every tab, so it has to answer "who
+                # turned this off" without a second request -- on a fleet with
+                # more than one operator that is the first question, and
+                # `/admin/status` is not something the page polls.
+                "halted_at": risk["halted_at"],
+                "halted_by": risk["halted_by"],
                 "consecutive_losses": risk["consecutive_losses"],
                 "current_risk_pct": current_risk_pct(risk),
             },
@@ -1279,24 +1287,30 @@ class HaltCommand(BaseModel):
 def admin_halt(cmd: HaltCommand, node: str = ACTOR):
     """Trip the kill switch. Persisted, so a restart does not clear it.
 
-    Nothing trips this automatically yet -- automatic drawdown halts are Phase 4.
+    **The implementation is `control.halt`, and this is the older spelling of
+    it.** It used to set the flag and nothing else, which stopped the router
+    deciding but left every decision already written to be collected on the next
+    poll -- so the fleet took one more trade after the stop. Two routes tripping
+    one switch two different ways is exactly the drift `control.py` exists to
+    prevent, and here the weaker of the two was the one with `curl` examples in
+    the README.
     """
     with get_db() as conn:
-        set_halt(conn, True, cmd.reason, node)
-        safety.audit(conn, node, "halt", "fleet", after={"reason": cmd.reason})
+        result = control.halt(conn, reason=cmd.reason, actor=node)
         conn.commit()
-    print(f"[risk] HALTED by {node}: {cmd.reason}", flush=True)
-    return {"message": "System halted", "reason": cmd.reason}
+    print(f"[risk] HALTED by {node}: {cmd.reason} "
+          f"({len(result['withdrawn'])} instruction(s) withdrawn, "
+          f"{len(result['stay_open'])} position(s) left open)", flush=True)
+    return {"message": "System halted", "reason": cmd.reason, **result}
 
 
 @app.post("/admin/unhalt")
 def admin_unhalt(node: str = ACTOR):
     with get_db() as conn:
-        set_halt(conn, False, None, node)
-        safety.audit(conn, node, "unhalt", "fleet")
+        result = control.unhalt(conn, actor=node)
         conn.commit()
     print(f"[risk] halt cleared by {node}", flush=True)
-    return {"message": "Halt cleared"}
+    return {"message": "Halt cleared", **result}
 
 
 @app.get("/", response_class=HTMLResponse)

@@ -903,6 +903,94 @@ so hiding the column whenever one firm is missing the number would hide exactly 
 most need to look at. (The `firm` column's rule is the opposite one, and deliberately: it
 carries no information when every row reads the same word.)
 
+## The emergency stop (`⏻ STOP` in the header)
+
+**THE KILL SWITCH EXISTED AND COULD NOT BE PRESSED.** `db.set_halt` has been
+there since Phase 4 and `router.evaluate` has always gated on `halted` first, so
+"the fleet is stopped" was true of every *new* signal. Two things were not true
+of it, and both are the whole job:
+
+- **It was reachable from `POST /admin/halt` and nowhere else** — not the page,
+  not `fleetctl`. A switch you need `curl` to press is a switch you do not have
+  at the moment you need it, which is the CLI-only half-shipping this repo has a
+  rule against, one layer further down.
+- **Setting the flag stopped the router DECIDING and left every decision already
+  written to be collected.** `routed_instructions` serves a `copy` decision for
+  as long as `signal.expires_at` runs, so a trade routed a second before the
+  press was still handed to the next slave that polled, and the position opened
+  *after* the stop. "Stop" meant "stop, after one more".
+
+`control.halt` is the operation; the header button, `POST /control/halt` and
+`fleetctl.py halt` are the three doors, and `/admin/halt` is now the older
+spelling of the same call rather than a weaker second implementation of it.
+
+**STOPPING IS AN ENTRY GATE, NEVER AN EXIT — and this is the third time that
+line has had to be written down.** The signal TTL dropping delivered tickets and
+the pending-order race reading absence as a close were both the same error, so
+the switch takes back only what has *not reached the market*:
+
+- **not collected yet** — no terminal has seen it, so withdrawing it is the
+  difference between a trade and no trade;
+- **collected, and the order is still resting** — pulling an unfilled pending
+  order costs nothing on the record (`execution.status = 'cancelled'`, v14,
+  already means exactly "placed, never filled": no cell, no P&L, no
+  duplicate-entry banner) and it is the case that would otherwise fill *after*
+  you stopped the fleet.
+
+**A filled position is left alone, and the discriminator is `order_type`** —
+`executions.observe` rewrites it to 0/1 the instant a position answers to the
+ticket, which can only happen on a fill. Withdrawing a decision under an open
+position drops its ticket from both poll lists, and the slave reads that as "the
+master closed it": the switch would flatten five funded evaluations at market.
+A master close, a master SL/TP change, a stop-out and a closed-deal report all
+pass through a halt untouched.
+
+**The rule is per ACCOUNT, not per master ticket**, which is not a detail of the
+implementation but the thing working: one master trade is copied by every
+account on duty and they do not all get filled. `checks/controlcheck.py` catches
+exactly this — 9101 routed to two accounts, one reported a position and one never
+did, and the right answer is to pull one instruction and leave the other.
+
+Five decisions on the surface, each of which could have gone the other way:
+
+- **Stopping is one click and asks nothing; resuming asks.** The asymmetry is the
+  risk. Stopping is reversible and closes nothing, and a confirmation dialog in
+  front of an emergency stop is the dialog you are reading while the thing you
+  are trying to stop carries on. Letting a fleet trade again *after* you stopped
+  it because something looked wrong is the press worth slowing down.
+- **The switch is always drawn, which is the opposite of the rule the news badge
+  follows.** A badge announces; this is a control you have to *find*, and the
+  moment you need it is the moment you cannot go looking. Quiet while running —
+  an outline, no fill, no motion — and the loudest thing on the page when not.
+- **It rides `/dashboard/data`, the 2-second poll, not `/live/version`.** Same
+  reasoning as the News tab: those counters move on signals, executions, closes
+  and alerts, and a halt is none of them — cached against them the switch would
+  keep reading STOP for as long as nothing traded, which is the exact state a
+  halted fleet is in. `risk.halted_at` / `halted_by` ride along, because on a
+  fleet more than one person can reach, "who turned this off" is the first
+  question.
+- **There is a band as well as a pill.** A pill in the corner is enough to find
+  the switch and nowhere near enough to say the fleet is stopped: the fleet
+  table, the calendar and every P&L figure below carry on looking exactly as
+  they did while it was trading, and a page that looks normal is a page you
+  believe. The band is also the one place that says a halt leaves open positions
+  open — **"the system is halted" must never be read as "I am flat"**, which is
+  why the report the stop hands back has two lists and the second one is the one
+  that is easy not to think of.
+- **A second press is neither an error nor a no-op.** The flag keeps the *first*
+  press's reason, time and actor — the pair you go back to the audit log for —
+  while the withdrawal runs again, because the ordinary second press is
+  "something slipped through".
+
+**Switching it back on does not give back what it withdrew**, for the reason the
+news guard gives: re-entering would buy at a price the stop loss was never
+computed against, sized off a balance that has since moved, wearing the master's
+old ticket. The fleet comes back on the master's **next** signal.
+
+**It is not the news guard and does not share its word.** `withdrawn_reason` is
+`kill_switch`, so the News tab's "what the guard withdrew" list stays about news
+and the record says which of the two pulled a ticket.
+
 ## The news guard (`wwa/live/news.py`)
 
 **THE FLEET COPIED INTO RESTRICTED NEWS RELEASES BECAUSE NOTHING ON THE BOX KNEW

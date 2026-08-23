@@ -38,7 +38,7 @@ import sqlite3
 from pathlib import Path
 
 from . import fleet, news, router, safety
-from .db import now
+from .db import now, read_risk, set_halt
 
 # The live-only firm rules, and the type each is coerced to on the way in. A
 # form posts strings; argparse gives typed values; the database wants one shape.
@@ -2171,6 +2171,173 @@ def audit_log(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# the kill switch
+# ---------------------------------------------------------------------------
+#
+# **STOPPING IS AN ENTRY GATE. IT IS NOT AN EXIT.** This is the same line the
+# news guard draws, and this repository has shipped the wrong side of it twice
+# -- the signal TTL dropping delivered tickets, and the pending-order race
+# reading absence as a close -- so it is worth writing down a third time. A
+# master close, a master SL/TP modification, a stop-out and a closed-deal report
+# all pass through a halt untouched. The switch stops the fleet TAKING trades;
+# getting out of one it already has is the master's job, or yours, by hand.
+#
+# `db.set_halt` was reachable from `POST /admin/halt` and from nowhere else --
+# not the page, not `fleetctl`. A kill switch you need `curl` to press is a kill
+# switch you do not have at the moment you need it.
+
+# What the switch writes into `routing_decision.withdrawn_reason`, so the record
+# says which guard pulled a ticket and the News tab's own list stays about news.
+HALT_REASON = "kill_switch"
+
+
+def halt_state(conn: sqlite3.Connection) -> dict:
+    """Is the fleet stopped -- since when, by whom, and why."""
+    row = read_risk(conn)
+    return {"halted": bool(row["is_halted"]), "reason": row["halt_reason"],
+            "at": row["halted_at"], "by": row["halted_by"]}
+
+
+def _unentered_copies(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Live copy instructions for trades that are NOT in the market yet.
+
+    **The halt flag alone does not stop the next entry, and that is the gap this
+    closes.** `router.evaluate` gates on `halted` first, so no NEW signal is ever
+    routed -- but a decision written a second before the switch was pressed is
+    already in `routing_decision`, and `routed_instructions` serves it for as
+    long as the signal's TTL runs. The slave's next poll opens the position. So
+    the press has to take those instructions back, or "stop" means "stop, after
+    one more".
+
+    Two shapes qualify, and both are entry rather than exit:
+
+      * **not collected yet** -- no terminal has seen it, so withdrawing it is
+        the difference between a trade and no trade.
+      * **collected, and the order is still resting** -- the slave placed a
+        pending order that has not filled. Pulling it costs nothing on the
+        record (`execution.status = 'cancelled'`, live schema v14, already means
+        exactly "placed, never filled": no cell, no P&L, no duplicate-entry
+        banner) and it is the case that would otherwise fill AFTER you stopped
+        the fleet, which is precisely the thing being stopped.
+
+    **A filled position is excluded, and the discriminator is `order_type`.**
+    `executions.observe` rewrites it to 0/1 the instant a position answers to the
+    ticket, which can only happen on a fill -- the same test live schema v14
+    relies on. An execution row still carrying a pending type never entered the
+    market. Withdrawing a decision under an OPEN position would drop its ticket
+    from both poll lists, and the slave reads that as "the master closed it":
+    the switch would flatten the fleet at market. That is a different act, with
+    a different risk, and it is not this button.
+    """
+    return conn.execute("""
+        SELECT d.decision_id, d.account_id, d.node_id, d.delivered_at,
+               a.label, s.master_ticket, s.symbol
+          FROM routing_decision d
+          JOIN signal s USING (signal_id)
+          LEFT JOIN prop_account a USING (account_id)
+         WHERE d.decision = 'copy'
+           AND d.withdrawn_at IS NULL
+           AND s.status = 'open'
+           AND NOT EXISTS (
+                 SELECT 1 FROM execution e
+                  WHERE e.account_id = d.account_id
+                    AND e.master_ticket = s.master_ticket
+                    AND e.status = 'open'
+                    AND e.order_type IN (0, 1))
+         ORDER BY d.decision_id
+    """).fetchall()
+
+
+def _open_positions(conn: sqlite3.Connection) -> list[dict]:
+    """What a halt leaves in the market. The other half of the preview.
+
+    An operator pressing this needs both numbers: what stops, and what does not.
+    Reporting only the first would let "the system is halted" be read as "I am
+    flat", which is the most expensive misreading this page could offer.
+    """
+    rows = conn.execute("""
+        SELECT e.account_id, a.label, e.slave_id, e.master_ticket, e.symbol,
+               e.volume, e.last_profit
+          FROM execution e
+          LEFT JOIN prop_account a USING (account_id)
+         WHERE e.status = 'open' AND e.order_type IN (0, 1)
+         ORDER BY e.execution_id
+    """).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _withdraw(conn: sqlite3.Connection, rows) -> list[dict]:
+    """Take back the instructions in `rows`. Idempotent -- `withdrawn_at IS NULL`
+    is in the WHERE clause, so pressing the switch twice pulls each ticket once."""
+    stamp = now()
+    done: list[dict] = []
+    for row in rows:
+        conn.execute(
+            "UPDATE routing_decision SET withdrawn_at=?, withdrawn_reason=? "
+            "WHERE decision_id=? AND withdrawn_at IS NULL",
+            (stamp, HALT_REASON, row["decision_id"]))
+        done.append({"account_id": row["account_id"], "label": row["label"],
+                     "node_id": row["node_id"], "master_ticket": row["master_ticket"],
+                     "symbol": row["symbol"],
+                     "delivered": row["delivered_at"] is not None})
+    return done
+
+
+def halt_preview(conn: sqlite3.Connection) -> dict:
+    """What pressing the switch would stop, and what it would leave alone."""
+    return {**halt_state(conn),
+            "would_withdraw": [
+                {"account_id": r["account_id"], "label": r["label"],
+                 "node_id": r["node_id"], "master_ticket": r["master_ticket"],
+                 "symbol": r["symbol"], "delivered": r["delivered_at"] is not None}
+                for r in _unentered_copies(conn)],
+            "stay_open": _open_positions(conn)}
+
+
+def halt(conn: sqlite3.Connection, reason: str = "manual",
+         actor: str = "operator") -> dict:
+    """Stop the fleet copying. Persisted, so a restart does not clear it.
+
+    **Pressing it while already halted is not an error and is not a no-op.** The
+    flag is left as it is -- including who first pressed it and why, which is the
+    thing you go back to the audit log for -- but the withdrawal runs again. That
+    is the ordinary second press: something slipped through, or a signal was
+    mid-flight when the first one landed, and the operator hits it again. Making
+    that a refusal would leave the ticket sitting there.
+    """
+    reason = (reason or "").strip() or "manual"
+    before = halt_state(conn)
+    if not before["halted"]:
+        set_halt(conn, True, reason, actor)          # commits itself
+    withdrawn = _withdraw(conn, _unentered_copies(conn))
+    safety.audit(conn, actor, "halt", "fleet", None,
+                 before=before if before["halted"] else None,
+                 after={"reason": before["reason"] if before["halted"] else reason,
+                        "already_halted": before["halted"],
+                        "withdrawn": withdrawn,
+                        "left_open": len(_open_positions(conn))})
+    return _ok(**halt_state(conn), already=before["halted"], withdrawn=withdrawn,
+               stay_open=_open_positions(conn))
+
+
+def unhalt(conn: sqlite3.Connection, actor: str = "operator") -> dict:
+    """Let the fleet trade again.
+
+    **It does not give back what the halt withdrew, and must not.** A withdrawal
+    is final for that signal -- the same rule the news guard keeps, for the same
+    reason: re-entering would buy back at a price the stop was not computed
+    against, sized off a balance that has since moved, wearing the master's old
+    ticket. The fleet comes back on the master's NEXT signal.
+    """
+    before = halt_state(conn)
+    if not before["halted"]:
+        return _ok(**halt_state(conn), already=True)
+    set_halt(conn, False, None, actor)               # commits itself
+    safety.audit(conn, actor, "unhalt", "fleet", None, before=before)
+    return _ok(**halt_state(conn), already=False, cleared=before)
+
+
+# ---------------------------------------------------------------------------
 # payouts
 # ---------------------------------------------------------------------------
 
@@ -2248,6 +2415,7 @@ def payout_list(conn: sqlite3.Connection) -> list[dict]:
 __all__ = [
     "FIRM_SETTABLE", "POLICY_COLUMNS", "CASH_KINDS", "CLOSE_REASONS",
     "DEFAULT_RISK_PCT", "MAX_SANE_RISK_PCT", "RESET_CONFIRM", "RESET_TABLES",
+    "HALT_REASON", "halt", "unhalt", "halt_state", "halt_preview",
     "reset_fleet", "system_reset", "system_reset_preview",
     "node_forget", "node_forget_preview",
     "firm_import", "firm_set", "firm_list",

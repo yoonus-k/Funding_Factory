@@ -496,6 +496,35 @@ def rehearse_fire(body: dict, actor: str = ACTOR):
         return {"ok": True, **result}
 
 
+@router.get("/control/halt", dependencies=[DASHBOARD])
+def halt_preview():
+    """The switch's state, plus what pressing it would stop and what it would not.
+
+    Both halves, always. A preview that counted only what stops would let "the
+    fleet is halted" be read as "I am flat", and the positions still in the
+    market are the reason that reading is expensive.
+    """
+    with get_db() as conn:
+        return control.halt_preview(conn)
+
+
+@router.post("/control/halt")
+def halt_fleet(body: dict, actor: str = ACTOR):
+    """Stop the fleet copying, and take back every instruction not yet in the market.
+
+    `on` is read with an explicit default of True: this route exists to be the
+    emergency stop, so a caller that says nothing must not be taken to have asked
+    for the fleet to START trading. Pass `{"on": false}` to clear it.
+    """
+    with get_db() as conn:
+        if body.get("on", True):
+            result = control.halt(conn, reason=body.get("reason") or "manual",
+                                  actor=actor)
+        else:
+            result = control.unhalt(conn, actor=actor)
+        return _apply(result, conn, redraw=True)
+
+
 @router.get("/control/reset", dependencies=[DASHBOARD])
 def reset_preview(keep_cash: bool = True, wipe_accounts: bool = False):
     """What a full reset would destroy, table by table, with row counts.
