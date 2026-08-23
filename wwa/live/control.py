@@ -1459,7 +1459,7 @@ def promote(conn: sqlite3.Connection, account_id: int, to_phase: str,
                login=login, unlocked=unlocked, **result)
 
 
-def reset_fleet(conn: sqlite3.Connection) -> dict:
+def reset_fleet(conn: sqlite3.Connection, *, reseat: bool = False) -> dict:
     """Put every account back where it started: phase, balance, seat.
 
     Deleting the *trades* is not a reset. The trades are gone but the
@@ -1470,8 +1470,19 @@ def reset_fleet(conn: sqlite3.Connection) -> dict:
     what "clear" says.
 
     So this walks it back: reopen anything closed, put it in eval1 at the firm's
-    own starting balance, drop every occupancy row, and re-seat in account order
-    so the ladder rungs come out as they did the first time.
+    own starting balance, and drop every occupancy row.
+
+    **IT DOES NOT SEAT ANYONE, and it used to seat everyone.** Re-seating in
+    account order looked tidy -- the ladder opened on the same staircase it did
+    the first time -- but a seat is what makes an account receive live orders,
+    so the reset was quietly putting five real evaluations back on duty. The
+    ordinary reason to press the button is that the fleet is being rebuilt: a
+    terminal is being swapped, an account is being taken out, a demo is going in
+    where a funded one was. Deciding who trades is the operator's act, and it
+    already has three doors (the fleet table's 🪑, `POST /control/accounts/{id}/seat`,
+    `fleetctl.py seat`). `reseat=True` is the old behaviour, and the rehearsal
+    passes it because a rehearsal with an empty seating chart routes nothing and
+    proves nothing.
 
     `risk_pct` is deliberately NOT reset. It is a setting the operator chose for
     that account, in the same class as the firm's rules and the fleet policy --
@@ -1500,7 +1511,7 @@ def reset_fleet(conn: sqlite3.Connection) -> dict:
     # every entrant a rung further out than it was.
     conn.execute("DELETE FROM occupancy")
     reseated = []
-    for row in accounts:
+    for row in accounts if reseat else ():
         try:
             result = router.seat_account(conn, row["account_id"], "eval1")
         except router.NoPolicy:
@@ -1510,7 +1521,7 @@ def reset_fleet(conn: sqlite3.Connection) -> dict:
             break
         if result.get("seated"):
             reseated.append((row["account_id"], result["seat_index"], result["start_seq"]))
-    return {"accounts": len(accounts), "reseated": reseated}
+    return {"accounts": len(accounts), "reseated": reseated, "seated": reseat}
 
 
 # ---------------------------------------------------------------------------
@@ -1638,7 +1649,7 @@ def system_reset_preview(conn: sqlite3.Connection, *, keep_cash: bool = True,
 
 def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
                  keep_cash: bool = True, wipe_accounts: bool = False,
-                 actor: str = "operator") -> dict:
+                 reseat: bool = False, actor: str = "operator") -> dict:
     """Put the whole live system back to the state it was in before it ran.
 
     **What this is not.** The rehearsal's own reset takes back exactly the rows
@@ -1679,6 +1690,10 @@ def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
       reads `reconciliation` rows, and they have just gone -- so the fleet has
       to re-prove itself against the broker before it is trusted with a signal.
       That is the correct posture after the record has been emptied.
+    - **Nobody is seated.** The accounts come back at eval1 holding no seat, so
+      the fleet routes to nothing until the operator seats it. `reseat=True`
+      restores the old behaviour; see `reset_fleet` for why it is not the
+      default.
     """
     if (confirm or "").strip().upper() != RESET_CONFIRM:
         return _fail(f"type {RESET_CONFIRM} to confirm -- this empties the live record",
@@ -1724,7 +1739,7 @@ def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
         emptied["prop_account"] = conn.execute("DELETE FROM prop_account").rowcount
         reset = {"accounts": 0, "reseated": []}
     else:
-        reset = reset_fleet(conn)
+        reset = reset_fleet(conn, reseat=reseat)
 
     # Now that `starting_balance` is back at the firm's figure, the gap to what
     # the broker last reported IS the record we just destroyed. Recorded rather
@@ -1758,7 +1773,7 @@ def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
                          "received": before["money"]["received"]},
                  after={"kept_cash": keep_cash, "wiped_accounts": wipe_accounts,
                         "accounts_reset": reset["accounts"],
-                        "reseated": len(reset["reseated"]),
+                        "reseated": len(reset["reseated"]), "seated": reseat,
                         "rebaselined": rebaselined})
     return _ok(emptied={k: v for k, v in emptied.items() if v},
                rows_deleted=sum(emptied.values()),
@@ -1767,6 +1782,7 @@ def system_reset(conn: sqlite3.Connection, *, confirm: str | None = None,
                accounts_wiped=wipe_accounts,
                reseated=[{"account_id": a, "seat": s, "start_seq": q}
                          for a, s, q in reset["reseated"]],
+               seated=reseat,
                kept=[k["table"] for k in before["keeps"]],
                still_halted=bool(halted["is_halted"]) if halted else False,
                halt_reason=halted["halt_reason"] if halted else None,

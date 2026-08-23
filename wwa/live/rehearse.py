@@ -62,6 +62,12 @@ def clear(conn: sqlite3.Connection, reset: bool = True) -> dict:
     function used to live here; it is the same walk-back the full system reset
     needs, and two copies of "put the fleet back where it started" is how the
     two would come to disagree about what "started" means.
+
+    **It re-seats, and the system reset does not.** A rehearsal fires signals
+    through the real router, which routes to seats; clearing one and leaving the
+    chart empty means the next rehearsal proves nothing while passing every
+    assertion by having nothing to look at. These are rehearsal seats on a
+    database that `is_dirty` has already said holds no real trading.
     """
     tickets = [r[0] for r in conn.execute(
         "SELECT master_ticket FROM signal WHERE origin=?", (ORIGIN,))]
@@ -102,7 +108,7 @@ def clear(conn: sqlite3.Connection, reset: bool = True) -> dict:
         "DELETE FROM reconciliation WHERE detail LIKE 'rehearsal:%'").rowcount
 
     if reset:
-        removed["reset"] = control.reset_fleet(conn)
+        removed["reset"] = control.reset_fleet(conn, reseat=True)
     return removed
 
 

@@ -621,6 +621,23 @@ ever a row count, six rows down a list whose line above it said 25,687, so the o
 was real money read as the smallest thing on screen. `checks/controlcheck.py` runs a real
 reset with nothing but `confirm` and asserts every cash row survives it.
 
+**A RESET SEATS NOBODY, and it used to seat everyone.** `reset_fleet` walked every account
+back to eval1 and then re-seated the whole fleet in account order, on the reasoning that the
+ladder should open on the same staircase it did the first time. That reads as housekeeping
+and is not: **a seat is what makes a real evaluation receive live orders**, and the ordinary
+reason to press ↺ is that the fleet is being rebuilt — a terminal swapped, an account taken
+out, a demo going in where a funded one was. Five live evaluations quietly put back on duty
+is a decision, so it is now an act with three doors (the fleet table's 🪑,
+`POST /control/accounts/{id}/seat`, `fleetctl.py seat`) and none of them is a side effect of
+a clean-up. `reseat=True` is the old behaviour, read as `bool(body.get("reseat"))` — the
+opposite reading to `keep_cash`, and for the same reason: a caller that says nothing must not
+be taken to have asked for it. **The rehearsal passes it**, because `rehearse.fire` routes
+through the real router and the real router routes to seats, so a rehearsal on an empty
+seating chart proves nothing while passing every assertion by having nothing to look at —
+and `is_dirty` has already established that database holds no real trading. The dialog
+disables and unticks the box under `wipe_accounts`, since there are no accounts left to seat.
+`checks/controlcheck.py` asserts a plain reset leaves no open tenancy.
+
 **The evaluation fee is TYPED, not looked up.** The add-account form had a checkbox that
 booked `firm.eval_fee`; it is now a dollar field defaulting to 0. The firm's number is a
 *list price* and knows nothing about the discount code, the reset, or the account that came

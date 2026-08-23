@@ -2009,6 +2009,17 @@ try:
        read("SELECT COUNT(*) FROM signal")[0] == 0
        and read("SELECT COUNT(*) FROM routing_decision")[0] == 0,
        "signals and routing decisions cleared")
+
+    # SEATING IS AN ACT, NOT THE TIDY END OF A CLEAN-UP. The reset used to put
+    # every account straight back on a seat in account order -- which reads as
+    # housekeeping and is not: a seat is what makes a real evaluation receive
+    # live orders, and the ordinary reason to press this button is that the
+    # fleet is being rebuilt. `reseat` is still there for the rehearsal, which
+    # routes to seats and would otherwise prove nothing.
+    ok("...and nobody is seated by it",
+       result.get("seated") is False and not result.get("reseated")
+       and read("SELECT COUNT(*) FROM occupancy WHERE to_seq IS NULL")[0] == 0,
+       "the fleet holds no seats until the operator gives it one")
     ok("...and your muted news events survive it",
        before_news[0] > 0
        and read("SELECT COUNT(*) FROM news_event WHERE ignored=1") == before_news,

@@ -486,12 +486,18 @@ def reset_preview(keep_cash: bool = True, wipe_accounts: bool = False):
 
 @router.post("/control/reset")
 def reset_system(body: dict, actor: str = ACTOR):
-    """Empty the live record and put the fleet back on its opening seats.
+    """Empty the live record and put every account back at eval1, unseated.
 
     Everything the system PRODUCED goes; everything it WAS TOLD stays -- keys,
     firms, the fleet policy, the terminals and the audit log. `confirm` must
     carry the literal word, because this is one request away from deleting the
     record the ROI is measured against and a dialog is a thing people dismiss.
+
+    `reseat` puts the fleet straight back on its opening seats. It is off, and
+    is read with `bool(body.get(...))` rather than a default of True for the
+    same reason `keep_cash` is read the other way round: a caller that says
+    nothing must not be taken to have asked for live evaluations to start
+    receiving orders again. Seating is an act, not a side effect.
     """
     with get_db() as conn:
         return _apply(control.system_reset(
@@ -502,6 +508,7 @@ def reset_system(body: dict, actor: str = ACTOR):
             # thing you ask for.
             keep_cash=bool(body.get("keep_cash", True)),
             wipe_accounts=bool(body.get("wipe_accounts")),
+            reseat=bool(body.get("reseat")),
             actor=actor), conn, redraw=True)
 
 

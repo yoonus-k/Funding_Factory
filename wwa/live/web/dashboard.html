@@ -2057,11 +2057,11 @@
             <div class="modal-body">
                 <p class="hint">Everything the system <strong>produced</strong> goes — signals,
                    routing decisions, seats and tenancies, executions, telemetry, alerts. Every
-                   account goes back to eval1 at its firm's starting balance and is re-seated in
-                   account order, so the ladder opens on the same staircase it did the first time.
-                   Everything the system <strong>was told</strong> stays: the firms, the fleet
-                   policy, the terminals and their bindings, and the audit log — which this reset
-                   writes itself into.</p>
+                   account goes back to eval1 at its firm's starting balance and holds
+                   <strong>no seat</strong>, so nothing is routed to it until you seat it from the
+                   fleet table. Everything the system <strong>was told</strong> stays: the firms,
+                   the fleet policy, the terminals and their bindings, and the audit log — which
+                   this reset writes itself into.</p>
                 <div class="form-grid" style="margin-top:1rem;">
                     <label class="check"><input type="checkbox" id="reset-keep-cash" checked>
                         Keep the cash ledger
@@ -2072,6 +2072,16 @@
                         Delete the accounts entirely
                         <span class="hint">rather than putting them back at eval1 — this takes
                             their fees and payouts with them</span>
+                    </label>
+                    <!-- Off, and the reset used to do it unconditionally. A seat
+                         is what makes an account receive live orders, so seating
+                         five real evaluations is a decision and not the tidy end
+                         of a clean-up. -->
+                    <label class="check"><input type="checkbox" id="reset-reseat">
+                        Seat them again straight away
+                        <span class="hint" id="reset-reseat-why">in account order, so the ladder
+                            opens on the same staircase it did the first time — leave this off to
+                            seat the fleet yourself from the fleet table</span>
                     </label>
                 </div>
                 <div id="reset-preview" class="reset-list" style="margin-top:1rem;"></div>
@@ -3685,6 +3695,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         };
         document.getElementById('btn-reset-open').onclick = () => {
             document.getElementById('reset-confirm').value = '';
+            document.getElementById('reset-reseat').checked = false;
             renderResetPreview();
             openModal('dlg-reset');
         };
@@ -3696,6 +3707,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             return {
                 keep_cash: document.getElementById('reset-keep-cash').checked,
                 wipe_accounts: document.getElementById('reset-wipe-accounts').checked,
+                reseat: document.getElementById('reset-reseat').checked,
             };
         }
 
@@ -3748,6 +3760,15 @@ reset ${reset.accounts} account(s) to eval1 and `
             const wipe = document.getElementById('reset-wipe-accounts').checked;
             const cash = document.getElementById('reset-keep-cash');
             cash.disabled = wipe;
+            // Nothing to seat once the accounts are gone. Disabled and cleared
+            // rather than left ticked and silently ignored by the server.
+            const seat = document.getElementById('reset-reseat');
+            seat.disabled = wipe;
+            if (wipe) seat.checked = false;
+            document.getElementById('reset-reseat-why').textContent = wipe
+                ? 'nothing to seat — the accounts themselves are being deleted'
+                : 'in account order, so the ladder opens on the same staircase it did the '
+                  + 'first time — leave this off to seat the fleet yourself from the fleet table';
             // Back to the safe default when the wipe is un-ticked, never left
             // silently cleared by an option that is no longer set.
             cash.checked = !wipe;
@@ -3773,7 +3794,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                   + (result.accounts_wiped
                       ? `${Object.keys(result.emptied).length} table(s) emptied, accounts deleted`
                       : `${result.accounts_reset} account(s) back at eval1, `
-                        + `${result.reseated.length} re-seated`)
+                        + (result.seated
+                            ? `${result.reseated.length} re-seated`
+                            : 'none seated — seat them from the fleet table'))
                   + (result.still_halted ? ' — the fleet is still halted' : ''), 'good');
             closeModal('dlg-reset');
             invalidate();
