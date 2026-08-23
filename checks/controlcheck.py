@@ -1907,6 +1907,66 @@ try:
     # broker_open) tuple. Fourteen thousand copies of one fact, in a table
     # `maybe_prune` did not touch, growing at 86,400 rows a day.
     # -----------------------------------------------------------------------
+    # -----------------------------------------------------------------------
+    # A NODE ROW IS A TERMINAL THAT ONCE REPORTED, AND IT NEVER LEFT ON ITS OWN.
+    # `register_node` upserts on whatever id the EA sends in `X-Node-Id`, so
+    # every id ever used leaves a row forever. Measured: relocating the master
+    # onto the VPS left `Master_01` (the laptop) and `Master_VPS` (the box) both
+    # drawn as SIGNAL SOURCE, because MASTER_ID was toggled between EA reloads.
+    # Two masters is the alarming state that panel exists to raise, so the row
+    # that is not a real terminal has to be removable or the alarm is noise.
+    # -----------------------------------------------------------------------
+    print("\n== a terminal that is not coming back can be forgotten ==")
+    call("/slaves/sync", "Ghost_C9", {
+        "slave_id": "Ghost_C9",
+        "account": {"broker": "FTMO", "balance": 100000.0, "equity": 100000.0,
+                    "margin_level": 0},
+        "trades": []})
+    status, nodes = call("/control/nodes", DASH)
+    ok("a terminal registers itself simply by syncing",
+       any(n["node_id"] == "Ghost_C9" for n in (nodes.get("nodes") or nodes)),
+       "which is why every id ever used leaves a row")
+
+    # ONLINE IS THE REFUSAL, and it is not fussiness: the row comes straight
+    # back on the next sync, so the button would appear to work and change
+    # nothing. Ghost_C9 just synced, so it is online right now.
+    status, refused = call("/control/nodes/Ghost_C9/forget", ADMIN, {})
+    ok("forgetting an ONLINE terminal is refused",
+       not refused.get("ok") and refused.get("needs_force"),
+       refused.get("error", "")[:70])
+
+    # Bound is refused outright, with no force -- which account a terminal
+    # trades is a decision, not housekeeping.
+    call(f"/control/nodes/Ghost_C9/bind", ADMIN, {"account_id": account_ids[2], "force": True})
+    status, refused = call("/control/nodes/Ghost_C9/forget", ADMIN, {"force": True})
+    ok("...and a BOUND terminal is refused even with force",
+       not refused.get("ok") and not refused.get("needs_force"),
+       refused.get("error", "")[:70])
+
+    poke("UPDATE node SET account_id=NULL WHERE node_id='Ghost_C9'")
+    status, plan = call("/control/nodes/Ghost_C9/forget", DASH)
+    ok("the preview says what goes and what stays",
+       status == 200 and plan.get("ok") and "keeps" in plan and "clears" in plan,
+       f"{plan.get('rows_removed')} row(s) would go")
+
+    snaps_before = read("SELECT COUNT(*) FROM account_snapshot WHERE node_id='Ghost_C9'")[0]
+    status, result = call("/control/nodes/Ghost_C9/forget", ADMIN, {"force": True})
+    ok("forced, it is forgotten", status == 200 and result.get("ok"),
+       str(result.get("emptied") or result.get("error")))
+    status, nodes = call("/control/nodes", DASH)
+    ok("...and it is gone from the node list",
+       not any(n["node_id"] == "Ghost_C9" for n in (nodes.get("nodes") or nodes)))
+
+    # THE RECORD IS NOT THE TERMINAL. Executions, telemetry and alerts carry the
+    # node id as TEXT and never as a foreign key, so forgetting the terminal
+    # must not take the evidence of what it did with it.
+    ok("but its telemetry stays -- forgetting a terminal is not deleting history",
+       read("SELECT COUNT(*) FROM account_snapshot WHERE node_id='Ghost_C9'")[0]
+           == snaps_before and snaps_before > 0,
+       f"{snaps_before} snapshot row(s) survive it")
+    ok("forgetting a node that does not exist is refused",
+       not call("/control/nodes/NoSuchNode/forget", ADMIN, {})[1].get("ok"))
+
     print("\n== an unchanged sync is not a row ==")
     status, nodes = call("/control/nodes", DASH)
     polling = next(n for n in (nodes.get("nodes") or nodes) if n["node_id"] == SLAVE)

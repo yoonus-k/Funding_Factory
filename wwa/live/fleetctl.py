@@ -303,6 +303,33 @@ def cmd_node_list(_args) -> int:
     return 0
 
 
+def cmd_node_forget(args) -> int:
+    """Drop a terminal that is not coming back. ASCII only -- a Windows console
+    is cp1252 and a decorative glyph here would kill the command on the box the
+    operator is most likely running it from."""
+    with get_db() as conn:
+        _ensure(conn)
+        preview = control.node_forget_preview(conn, args.node)
+        if not preview["ok"]:
+            print(preview["error"], file=sys.stderr)
+            return 1
+        print(f"  {preview['node_id']}  role={preview['role']}  "
+              f"status={preview['status']}  last ping {preview['last_ping'] or 'never'}")
+        for c in preview["clears"]:
+            print(f"    - {c['table']}: {c['rows']} row(s) go")
+        for k in preview["keeps"]:
+            print(f"    = {k['table']}: {k['rows']} row(s) KEPT -- {k['why']}")
+        result = control.node_forget(conn, args.node, force=args.force, actor=ACTOR)
+        if not result["ok"]:
+            print(result["error"]
+                  + (" Stop the EA and try again, or pass --force."
+                     if result.get("needs_force") else ""), file=sys.stderr)
+            return 1
+        conn.commit()
+    print(f"  forgotten: {args.node}")
+    return 0
+
+
 def cmd_node_bind(args) -> int:
     with get_db() as conn:
         _ensure(conn)
@@ -1149,6 +1176,13 @@ def main() -> int:
     bind.add_argument("--account", type=int, required=True)
     bind.add_argument("--force", action="store_true")
     bind.set_defaults(func=cmd_node_bind)
+    forget = node.add_parser("forget", help="remove a terminal that is not coming "
+                                            "back; its trades and telemetry stay")
+    forget.add_argument("--node", required=True)
+    forget.add_argument("--force", action="store_true",
+                        help="a node that is still ONLINE re-registers on its next "
+                             "sync, so this does not make a running EA go away")
+    forget.set_defaults(func=cmd_node_forget)
 
     cash = sub.add_parser("cash").add_subparsers(dest="action", required=True)
     cadd = cash.add_parser("add")

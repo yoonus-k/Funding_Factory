@@ -2294,6 +2294,17 @@
                         <span class="ss-state">${online
                             ? `connected · last seen ${seen}`
                             : `<strong style="color:#FFAB00">${m.status}</strong> — last seen ${seen || 'never'}. Trades placed now may not reach the fleet.`}</span>
+                        <span class="spacer"></span>
+                        <!-- Every id an EA has ever sent in X-Node-Id leaves a row,
+                             so a renamed terminal or a changed MASTER_ID shows up
+                             here as a second master forever. Two masters on the page
+                             is the alarming state this panel exists to raise, so the
+                             one that is not a real terminal has to be removable or
+                             the alarm becomes noise. Offered only on a node that is
+                             NOT online: a live one re-registers on its next sync. -->
+                        ${online ? '' : `<button class="icon-btn danger"
+                                title="Forget this terminal — its trades and telemetry stay"
+                                onclick="forgetNode('${m.master_id}')">✕</button>`}
                     </div>
                     <div class="ss-grid">
                         <div class="ss-field"><span class="k">Broker</span><span class="v">${m.broker}</span></div>
@@ -2308,6 +2319,34 @@
                 <p class="ss-note">Not part of the fleet: no seat, no ladder rung, no phase and no
                    drawdown limit. Its balance is not fleet money and its lot size is not copied —
                    each slave sizes from its own risk %, applied to the master's entry and stop.</p>`;
+        }
+
+        // FORGETTING A TERMINAL IS NOT DELETING ITS HISTORY, and the dialog has
+        // to say which it is. The node row and its live-state caches go; the
+        // executions, the telemetry and the alerts stay, because they carry the
+        // id as text and never as a foreign key -- a forgotten terminal's trades
+        // keep naming it and no join breaks.
+        async function forgetNode(nodeId) {
+            const plan = await getJSON(`/control/nodes/${encodeURIComponent(nodeId)}/forget`);
+            if (!plan || !plan.ok) { toast(plan && plan.error || 'cannot read that node', 'bad'); return; }
+            const going = (plan.clears || []).filter(c => c.rows)
+                .map(c => `${c.rows} × ${c.table}`).join(', ') || 'nothing but the terminal row';
+            const kept = (plan.keeps || []).map(k => `${k.rows} × ${k.table}`).join(', ');
+            const lines = [
+                `Forget ${nodeId}?`,
+                ``,
+                `It last reported ${plan.last_ping || 'never'} (${plan.status}).`,
+                `Removed: ${going}.`,
+                kept ? `KEPT: ${kept} — the record stays.` : `It has no trades or telemetry on file.`,
+                ``,
+                `If its EA is still running it will simply register again on its next sync.`,
+            ];
+            if (!confirm(lines.join('\n'))) return;
+            const result = await post(`/control/nodes/${encodeURIComponent(nodeId)}/forget`, {});
+            if (!result) return;            // the refusal is already on screen
+            toast(`forgotten: ${nodeId}`, 'good');
+            invalidate();
+            refreshFleet(true);
         }
 
         function toggleRow(ticket) {

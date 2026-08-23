@@ -253,6 +253,32 @@ def node_bind(node_id: str, body: dict, actor: str = ACTOR):
                       conn, redraw=True)
 
 
+@router.get("/control/nodes/{node_id}/forget", dependencies=[DASHBOARD])
+def node_forget_preview(node_id: str):
+    """What forgetting this terminal would remove, and what it would keep.
+
+    A GET, readable with the browser's own key, because the dialog shows it
+    before the button does anything -- same reason `/control/reset` has one.
+    """
+    with get_db() as conn:
+        return control.node_forget_preview(conn, node_id)
+
+
+@router.post("/control/nodes/{node_id}/forget")
+def node_forget(node_id: str, body: dict | None = None, actor: str = ACTOR):
+    """Remove a terminal that is not coming back.
+
+    Every id an EA has ever sent in `X-Node-Id` leaves a row, so a renamed
+    terminal or a changed `MASTER_ID` shows up as a second one forever. Refused
+    while the node is online -- `register_node` upserts on every sync, so the
+    row would be back within a poll -- and refused outright while it is bound.
+    """
+    with get_db() as conn:
+        return _apply(control.node_forget(conn, node_id,
+                                          force=bool((body or {}).get("force")),
+                                          actor=actor), conn, redraw=True)
+
+
 # ---------------------------------------------------------------------------
 # money
 # ---------------------------------------------------------------------------

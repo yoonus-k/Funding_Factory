@@ -977,6 +977,125 @@ def node_bind(conn: sqlite3.Connection, node_id: str, account_id: int,
     return _ok(node_id=node_id, account_id=account_id, **result)
 
 
+# **A NODE ROW IS A TERMINAL THAT ONCE REPORTED, AND IT NEVER LEFT ON ITS OWN.**
+# `register_node` upserts on the id an EA sends in `X-Node-Id`, so every id ever
+# used leaves a row behind forever -- rename a terminal, retire a laptop, or
+# change `MASTER_ID` while editing inputs, and the old identity stays on the
+# page looking like a second terminal.
+#
+# Measured: relocating the master onto the VPS produced `Master_01` (the laptop,
+# first seen 2026-08-11) and `Master_VPS` (the box, first seen 2026-08-22) side
+# by side, both drawn as SIGNAL SOURCE and both recently pinged, because the
+# operator had toggled `MASTER_ID` between two EA reloads. Two masters on the
+# page is exactly the alarming state this system is supposed to raise -- so the
+# one that is NOT a real terminal has to be removable, or the alarm is noise.
+
+# The live-state caches, keyed by node id, per role. These are "latest", so they
+# go with the node. Everything else that carries a node id -- `execution`,
+# `account_snapshot`, `routing_decision`, `alert` -- is the RECORD, and stays:
+# a trade that happened, happened, whatever the terminal is called now. None of
+# them is a foreign key to `node`, so nothing is orphaned by this.
+NODE_CACHES = {
+    "master": (("master_accounts", "master_id"), ("active_trades", "master_id")),
+    "slave": (("slave_accounts", "slave_id"), ("slave_trades", "slave_id")),
+}
+
+
+def _node_or_fail(conn: sqlite3.Connection, node_id: str):
+    row = conn.execute("SELECT * FROM node WHERE node_id=?", (node_id,)).fetchone()
+    if row is None:
+        return None, _fail(f"no node {node_id!r}")
+    return row, None
+
+
+def node_forget_preview(conn: sqlite3.Connection, node_id: str) -> dict:
+    """What forgetting this terminal removes, and what it keeps."""
+    row, refusal = _node_or_fail(conn, node_id)
+    if refusal:
+        return refusal
+    clears, keeps = [], []
+    for table, column in NODE_CACHES.get(row["role"], ()):
+        try:
+            n = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {column}=?",
+                             (node_id,)).fetchone()[0]
+        except sqlite3.OperationalError:
+            continue
+        clears.append({"table": table, "rows": n})
+    for table, column, why in (
+            ("execution", "slave_id", "trades this terminal actually placed"),
+            ("account_snapshot", "node_id", "its balance/equity telemetry"),
+            ("alert", "node_id", "what it raised")):
+        try:
+            n = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {column}=?",
+                             (node_id,)).fetchone()[0]
+        except sqlite3.OperationalError:
+            continue
+        if n:
+            keeps.append({"table": table, "rows": n, "why": why})
+    return _ok(node_id=node_id, role=row["role"], account_id=row["account_id"],
+               status=fleet.node_status(row["last_ping"]), last_ping=row["last_ping"],
+               clears=clears, keeps=keeps,
+               rows_removed=sum(c["rows"] for c in clears) + 1)
+
+
+def node_forget(conn: sqlite3.Connection, node_id: str, *, force: bool = False,
+                actor: str = "operator") -> dict:
+    """Remove a terminal that is not coming back. Two refusals, both earned.
+
+    **A LIVE TERMINAL CANNOT BE FORGOTTEN, and forcing it is a no-op wearing a
+    success toast.** `register_node` upserts on every sync, so a node deleted
+    while its EA is polling is back within the poll interval -- the row returns
+    with a new `first_seen`, which is strictly worse than not having pressed the
+    button. Staleness is therefore not a warning here, it is the precondition:
+    stop the EA, wait for the node to go stale, then forget it. `force` exists
+    for a terminal that is stale by the policy's own clock but whose last ping
+    is recent enough to trip the guard -- it does not make a running EA go away.
+
+    **A BOUND NODE IS REFUSED OUTRIGHT.** The binding says which account this
+    terminal trades; breaking it as a side effect of tidying the page is the
+    compound action this repo argues against everywhere else. Unbind first, and
+    see the account you are detaching while you do it.
+
+    What goes is the node row and its live-state caches. What stays is the
+    record -- executions, telemetry, alerts, routing decisions. They carry the
+    id as TEXT and never as a foreign key, so a forgotten terminal's trades keep
+    naming it and no join breaks.
+    """
+    row, refusal = _node_or_fail(conn, node_id)
+    if refusal:
+        return refusal
+    if row["account_id"] is not None:
+        return _fail(f"{node_id!r} is bound to account {row['account_id']}. Unbind it "
+                     "first -- which account a terminal trades is a decision, not "
+                     "housekeeping.", account_id=row["account_id"])
+
+    status = fleet.node_status(row["last_ping"])
+    if status == "online" and not force:
+        return _fail(f"{node_id!r} pinged {row['last_ping']} and is still online. A "
+                     "terminal registers itself on every sync, so this row would be "
+                     "back within one poll. Stop the EA first.",
+                     needs_force=True, status=status, last_ping=row["last_ping"])
+
+    before = node_forget_preview(conn, node_id)
+    emptied = {}
+    for table, column in NODE_CACHES.get(row["role"], ()):
+        try:
+            n = conn.execute(f"DELETE FROM {table} WHERE {column}=?", (node_id,)).rowcount
+        except sqlite3.OperationalError:
+            continue
+        if n:
+            emptied[table] = n
+    conn.execute("DELETE FROM node WHERE node_id=?", (node_id,))
+    safety.audit(conn, actor, "node_forget", "node", node_id,
+                 before={"role": row["role"], "first_seen": row["first_seen"],
+                         "last_ping": row["last_ping"], "status": status,
+                         "broker": row["broker"]},
+                 after={"emptied": emptied, "forced": bool(force),
+                        "kept": {k["table"]: k["rows"] for k in before.get("keeps", [])}})
+    return _ok(node_id=node_id, role=row["role"], emptied=emptied,
+               kept=before.get("keeps", []), forced=bool(force))
+
+
 # ---------------------------------------------------------------------------
 # cash
 # ---------------------------------------------------------------------------
@@ -2130,6 +2249,7 @@ __all__ = [
     "FIRM_SETTABLE", "POLICY_COLUMNS", "CASH_KINDS", "CLOSE_REASONS",
     "DEFAULT_RISK_PCT", "MAX_SANE_RISK_PCT", "RESET_CONFIRM", "RESET_TABLES",
     "reset_fleet", "system_reset", "system_reset_preview",
+    "node_forget", "node_forget_preview",
     "firm_import", "firm_set", "firm_list",
     "account_add", "account_list", "account_close",
     "account_credentials", "account_risk",
