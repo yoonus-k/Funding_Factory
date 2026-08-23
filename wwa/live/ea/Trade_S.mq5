@@ -289,8 +289,56 @@ void RecoverStateFromBackend()
 //+------------------------------------------------------------------+
 //| Expert initialization function                                     |
 //+------------------------------------------------------------------+
+// ONE TERMINAL, ONE SLAVE. The node id IS this terminal's identity: the server
+// routes `/trades/active` by it, `mark_delivered` stamps it, and every execution
+// is filed under it. Two copies of this EA on two charts of the same terminal are
+// therefore ONE node doing everything twice -- and they do not merely duplicate,
+// they fight.
+//
+// Measured on the demo terminal, 2026-08-18: `Trade_S (XAUUSD,M1)` attached at
+// 23:08 and `Trade_S (EURUSD,M1)` at 23:44, both polling the same node id. On the
+// next signal both queued the trade; one opened 23.92 lots and the other's
+// duplicate-guard adopted the position ("heuristic linked pos"), which is the
+// only reason there was not a double entry. Then one mirrored the master's 50%
+// partial while the other reported that partial as a finished trade, and at the
+// close one closed the position while the other got `ERR: close e:4756` closing
+// what was already gone. The record ended up with the remnant's volume (11.96 of
+// 23.92) and a P&L inferred from a stale float (-$83.72 against a realised
+// -$95.68).
+//
+// Worse, the two instances need not even be the same BUILD: an .ex5 replaced on
+// disk while one instance is attached leaves that instance running the old code
+// and the next attach loading the new one. That is exactly what happened -- the
+// stale instance was the one that reported a partial as a close.
+//
+// The lock is a terminal-global holding the owning chart id, and it is released
+// only by its owner. `ChartSymbol` returns "" for a chart that no longer exists,
+// which is what stops a crashed instance locking the terminal out for good.
+#define SLAVE_INSTANCE_LOCK "TS_SLAVE_INSTANCE"
+
+bool ClaimSingleInstance()
+{
+   if(GlobalVariableCheck(SLAVE_INSTANCE_LOCK))
+   {
+      long owner = (long)GlobalVariableGet(SLAVE_INSTANCE_LOCK);
+      if(owner != ChartID() && ChartSymbol(owner) != "")
+      {
+         Print("[S] REFUSING TO START. Trade_S is already running on chart ",
+               owner, " (", ChartSymbol(owner), "). One terminal is ONE node: a",
+               " second copy polls the same node id, mirrors the same trades and",
+               " fights the first one over closing them. Remove this one, or the",
+               " other.");
+         return false;
+      }
+   }
+   GlobalVariableSet(SLAVE_INSTANCE_LOCK, (double)ChartID());
+   return true;
+}
+
 int OnInit()
 {
+   if(!ClaimSingleInstance()) return(INIT_FAILED);
+
    MathSrand(GetTickCount());
    RecoverStateFromGlobals();
    
@@ -335,6 +383,11 @@ ENUM_ORDER_TYPE_FILLING GetFillingMode(string symbol)
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   // Only the owner releases the lock. A refused second instance deinitialises
+   // too, and must not hand the terminal back on its way out.
+   if(GlobalVariableCheck(SLAVE_INSTANCE_LOCK)
+      && (long)GlobalVariableGet(SLAVE_INSTANCE_LOCK) == ChartID())
+      GlobalVariableDel(SLAVE_INSTANCE_LOCK);
    Print("[S] Stopped. Code: ", reason);
 }
 
