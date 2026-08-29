@@ -794,6 +794,23 @@ void ReportClosedDeals()
             // running total below is a different question -- see the balance.
             if(volume == 0.0) volume = HistoryDealGetDouble(d, DEAL_VOLUME);
             in_volume += HistoryDealGetDouble(d, DEAL_VOLUME);
+            // BOTH LEGS CARRY COMMISSION AND ONLY THE CLOSING ONE WAS READ, so
+            // every close under-reported its own cost and the record came out
+            // ABOVE the broker -- the wrong direction to be wrong on an account
+            // with a fail line, and it scales with volume traded.
+            //
+            // Measured on the live fleet, 18 closed legs: FTMO splits the
+            // charge evenly, so we booked exactly half and the missing entry
+            // leg came to $12.75 on a1 against a broker gap of $12.77, and
+            // $17.26 on a2 against $17.27. FundedNext charges the whole thing
+            // on the ENTRY deal, so we booked 0.00 on every close and missed
+            // all of it -- a constant $7.35/$7.34/$7.32 per lot across three
+            // accounts with different trade counts, which is not a coincidence.
+            //
+            // Summing every deal is right whichever leg the broker charges: one
+            // that bills entirely on the close adds 0.0 here and is unchanged.
+            commission += HistoryDealGetDouble(d, DEAL_COMMISSION);
+            swap       += HistoryDealGetDouble(d, DEAL_SWAP);
          }
          else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
          {
