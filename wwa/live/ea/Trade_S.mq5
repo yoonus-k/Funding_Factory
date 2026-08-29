@@ -348,8 +348,9 @@ int OnInit()
    }
    
    EventSetMillisecondTimer(POLL_INTERVAL_MS);
-   
+
    Print("[S] Ready. Endpoint: ", API_URL);
+   ReportTradePermission(true);
    Print("[S] Sizing: risk %/trade from the server",
          (NO_STOP_LOTS > 0.0
             ? " | no-SL: " + DoubleToString(NO_STOP_LOTS, 2) + " lots"
@@ -370,11 +371,146 @@ int OnInit()
 ENUM_ORDER_TYPE_FILLING GetFillingMode(string symbol)
 {
    int filling = (int)SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
-   
+
    if((filling & SYMBOL_FILLING_FOK) != 0) return ORDER_FILLING_FOK;
    if((filling & SYMBOL_FILLING_IOC) != 0) return ORDER_FILLING_IOC;
-   
+
    return ORDER_FILLING_RETURN;
+}
+
+//+------------------------------------------------------------------+
+//| NEVER CONCLUDE "NO ORDER" FROM A FAILED SEND                       |
+//+------------------------------------------------------------------+
+// MetaTrader build 6116 returns FALSE from `OrderSend` for a pending order the
+// server has ACCEPTED AND PLACED, and it leaves the result structure empty --
+// retcode 0, order 0 -- so there is nothing in the reply to tell you otherwise.
+// The terminal's own journal says both things on consecutive lines:
+//
+//   order #287452399 sell limit 2.66 / 2.66 XAUUSD at 4651.35 done in 50.571 ms
+//   failed sell limit 2.66 XAUUSD at 4651.35 sl: 4654.88 tp: 4616.52 [Done]
+//
+// Measured on the live fleet, 2026-08-26, on FTMO *and* on the MetaQuotes demo
+// the master runs on -- so it is the terminal, not a broker. Build 6106 did not
+// do it; the terminals were updated on 16 August. Three orders across two
+// accounts were placed, filled, and run to their stop while this EA believed
+// none of them existed: no mapping, therefore no modify, no close with the
+// master, and the server was told nothing had opened. -$3,141 across two
+// evaluations, with the fleet reading "routed, but nothing opened" throughout.
+// The positions survived only because their stop loss was attached at placement
+// and lives on the broker's server.
+//
+// So the reply is no longer the only witness. When a send cannot account for
+// itself, ask the TERMINAL what exists and adopt it. The filters are magic +
+// symbol + type + volume + price + "placed since we sent" + "not already
+// mapped", which between them cannot match an order this EA is already
+// managing, and the newest match wins.
+
+//+------------------------------------------------------------------+
+//| "READY" MUST NOT MEAN "READY EXCEPT IT CANNOT TRADE"              |
+//+------------------------------------------------------------------+
+// MT5 turns AutoTrading OFF by itself whenever the logged-in account changes,
+// and a restart onto a new prop account does exactly that:
+//
+//   Experts  automated trading is disabled because the account has been changed
+//   Trade_S  [S] Ready. Endpoint: http://127.0.0.1:8080
+//
+// Measured on this fleet 2026-08-26: three of five terminals sat in that state
+// after being restarted. Nothing in this EA checked, so each one registered,
+// synced, reported its balance and answered every poll -- online, bound, seated
+// on the dashboard -- while being physically unable to place an order. That is
+// the worst shape a copier failure can take, and it is the one this file keeps
+// finding: perfectly healthy, copying nothing.
+//
+// Checked on start and on every poll. `g_trade_blocked` makes the transition
+// the loud event rather than repeating a line 120 times a minute -- but the
+// FIRST report always prints, so a terminal that comes up blocked says so.
+bool g_trade_blocked = false;
+
+void ReportTradePermission(bool first)
+{
+   // Two different switches and they fail separately: the terminal's own
+   // AutoTrading button, and "Allow Algo Trading" in this EA's properties.
+   bool terminal_ok = (bool)TerminalInfoInteger(TERMINAL_TRADE_ALLOWED);
+   bool expert_ok   = (bool)MQLInfoInteger(MQL_TRADE_ALLOWED);
+   bool blocked     = !(terminal_ok && expert_ok);
+
+   if(!blocked)
+   {
+      if(g_trade_blocked)
+         Print("[S] TRADING RE-ENABLED -- this terminal can place orders again.");
+      else if(first)
+         Print("[S] Trading permitted (terminal + expert).");
+      g_trade_blocked = false;
+      return;
+   }
+
+   if(!g_trade_blocked || first)
+   {
+      string why = !terminal_ok
+         ? "the terminal's AutoTrading button is OFF"
+         : "this EA's 'Allow Algo Trading' property is OFF";
+      Print("[S] *** NOT TRADING: ", why, ". ***");
+      Print("[S] *** The fleet will look online and copy NOTHING. MT5 disables "
+            "AutoTrading by itself when the account changes unless "
+            "[Experts] Account=0 is set in the terminal's startup config. ***");
+      // Deliberately NOT Alert(): these terminals run headless on a VPS, so a
+      // modal nobody is there to dismiss is one more window in front of the
+      // charts and, worse, it swallows the keystrokes any repair would send.
+      // The log is the surface here.
+   }
+   g_trade_blocked = true;
+}
+
+bool IsSlaveTicketKnown(ulong ticket)
+{
+   for(int i = 0; i < ArraySize(g_order_mappings); i++)
+      if(g_order_mappings[i].slave_ticket == ticket) return true;
+   for(int i = 0; i < ArraySize(g_mappings); i++)
+      if(g_mappings[i].slave_ticket == ticket) return true;
+   return false;
+}
+
+// A working order we just asked for. Returns 0 when there is genuinely none.
+ulong RecoverPlacedOrder(const string symbol, ENUM_ORDER_TYPE type,
+                         double volume, double price, datetime since)
+{
+   double tolerance = SymbolInfoDouble(symbol, SYMBOL_POINT) * 100;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0) continue;
+      if(OrderGetInteger(ORDER_MAGIC) != MAGIC_NUMBER) continue;
+      if(OrderGetString(ORDER_SYMBOL) != symbol) continue;
+      if((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE) != type) continue;
+      if((datetime)OrderGetInteger(ORDER_TIME_SETUP) < since) continue;
+      if(MathAbs(OrderGetDouble(ORDER_VOLUME_CURRENT) - volume) > 0.00001) continue;
+      if(MathAbs(OrderGetDouble(ORDER_PRICE_OPEN) - price) > tolerance) continue;
+      if(IsSlaveTicketKnown(ticket)) continue;
+      return ticket;
+   }
+   return 0;
+}
+
+// The same question for a market entry -- and for a pending order that filled
+// between the send and this check, since in MT5 the position inherits the
+// order's ticket.
+ulong RecoverOpenedPosition(const string symbol, bool is_buy,
+                            double volume, datetime since)
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != MAGIC_NUMBER) continue;
+      if(PositionGetString(POSITION_SYMBOL) != symbol) continue;
+      long want = is_buy ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
+      if(PositionGetInteger(POSITION_TYPE) != want) continue;
+      if((datetime)PositionGetInteger(POSITION_TIME) < since) continue;
+      if(MathAbs(PositionGetDouble(POSITION_VOLUME) - volume) > 0.00001) continue;
+      if(IsSlaveTicketKnown(ticket)) continue;
+      return ticket;
+   }
+   return 0;
 }
 
 //+------------------------------------------------------------------+
@@ -402,6 +538,12 @@ void OnTimer()
    static int close_report_counter = 0;
    tick_counter++;
    close_report_counter++;
+
+   // Cheap -- two terminal properties, no I/O -- and it has to be here rather
+   // than only at start: MT5 can revoke AutoTrading mid-session (an account
+   // change, or somebody pressing the button), and the poll is the only place
+   // that would ever notice.
+   ReportTradePermission(false);
 
    g_active_answered  = false;
    g_pending_answered = false;
@@ -1110,34 +1252,51 @@ void ExecuteMarketTrade(PendingTrade &trade)
    request.type_filling = GetFillingMode(trade.symbol);
    request.type_time    = ORDER_TIME_GTC;
    
-   if(OrderSend(request, result))
-   {
-      if(result.retcode == TRADE_RETCODE_DONE || result.retcode == TRADE_RETCODE_PLACED)
-      {
-         int size = ArraySize(g_mappings);
-         ArrayResize(g_mappings, size + 1);
-         g_mappings[size].master_ticket = trade.master_ticket;
-         g_mappings[size].slave_ticket  = result.order; // MT5 Position Identifier matches the originating Order Ticket
-         g_mappings[size].master_sl     = trade.sl;
-         g_mappings[size].master_tp     = trade.tp;
-         g_mappings[size].master_lots   = trade.lot_size;
-         g_mappings[size].intended_lots = scaled_lots;
-         g_mappings[size].missing_polls = 0;
-         LinkPosition(trade.master_ticket, result.order);
+   datetime sent_at = TimeCurrent();
+   bool sent = OrderSend(request, result);
+   bool accepted = sent && (result.retcode == TRADE_RETCODE_DONE
+                            || result.retcode == TRADE_RETCODE_PLACED);
+   ulong slave_ticket = accepted ? result.order : 0;
+   bool recovered = false;
 
-         Print("[S] +", trade.symbol, " ", (trade.order_type == 0 ? "B" : "S"),
-               " ", scaled_lots, " (risk ", DoubleToString(trade.risk_pct, 2), "%)",
-               " sl:", adjusted_sl, " tp:", adjusted_tp);
-      }
-      else
-      {
-         Print("[S] ERR: fill rc:", result.retcode, " ", result.comment);
-         AddFailedOrder(trade.master_ticket);
-      }
+   // Same rule as the pending path, and it matters more here: what would be
+   // lost is an OPEN POSITION on a funded account, with nothing in this EA
+   // that knows to close it when the master does.
+   if(slave_ticket == 0)
+   {
+      slave_ticket = RecoverOpenedPosition(trade.symbol, (trade.order_type == 0),
+                                           scaled_lots, sent_at - 2);
+      recovered = (slave_ticket != 0);
+   }
+
+   if(slave_ticket != 0)
+   {
+      int size = ArraySize(g_mappings);
+      ArrayResize(g_mappings, size + 1);
+      g_mappings[size].master_ticket = trade.master_ticket;
+      g_mappings[size].slave_ticket  = slave_ticket; // MT5 Position Identifier matches the originating Order Ticket
+      g_mappings[size].master_sl     = trade.sl;
+      g_mappings[size].master_tp     = trade.tp;
+      g_mappings[size].master_lots   = trade.lot_size;
+      g_mappings[size].intended_lots = scaled_lots;
+      g_mappings[size].missing_polls = 0;
+      LinkPosition(trade.master_ticket, slave_ticket);
+
+      Print("[S] +", trade.symbol, " ", (trade.order_type == 0 ? "B" : "S"),
+            " ", scaled_lots, " (risk ", DoubleToString(trade.risk_pct, 2), "%)",
+            " sl:", adjusted_sl, " tp:", adjusted_tp,
+            (recovered ? " [RECOVERED #" + IntegerToString((long)slave_ticket)
+                       + " -- OrderSend said failed, the position existed]" : ""));
+   }
+   else if(sent)
+   {
+      Print("[S] ERR: fill rc:", result.retcode, " ", result.comment);
+      AddFailedOrder(trade.master_ticket);
    }
    else
    {
-      Print("[S] ERR: fill e:", GetLastError(), " ", trade.symbol, " ", scaled_lots);
+      Print("[S] ERR: fill e:", GetLastError(), " ", trade.symbol, " ", scaled_lots,
+            " (terminal holds no matching position -- genuinely not opened)");
       AddFailedOrder(trade.master_ticket);
    }
 }
@@ -1654,37 +1813,64 @@ void ExecutePendingOrder(PendingOrderQueue &order)
    request.type_filling = GetFillingMode(order.symbol);
    request.type_time    = ORDER_TIME_GTC;
    
-   if(OrderSend(request, result))
+   datetime sent_at = TimeCurrent();
+   bool sent = OrderSend(request, result);
+   bool accepted = sent && (result.retcode == TRADE_RETCODE_DONE
+                            || result.retcode == TRADE_RETCODE_PLACED);
+   ulong slave_ticket = accepted ? result.order : 0;
+   bool recovered = false;
+
+   // The send could not account for itself -- see RecoverPlacedOrder above.
+   // Ask the terminal before believing the order does not exist.
+   if(slave_ticket == 0)
    {
-      if(result.retcode == TRADE_RETCODE_DONE || result.retcode == TRADE_RETCODE_PLACED)
+      slave_ticket = RecoverPlacedOrder(order.symbol, mt5_type, scaled_lots,
+                                        adjusted_price, sent_at - 2);
+      if(slave_ticket == 0)
       {
-         int size = ArraySize(g_order_mappings);
-         ArrayResize(g_order_mappings, size + 1);
-         g_order_mappings[size].master_ticket = order.master_ticket;
-         g_order_mappings[size].slave_ticket  = result.order;
-         g_order_mappings[size].master_price  = order.price;
-         g_order_mappings[size].master_stoplimit = order.stoplimit;
-         g_order_mappings[size].master_sl     = order.sl;
-         g_order_mappings[size].master_tp     = order.tp;
-         g_order_mappings[size].master_lots   = order.lot_size;
-         g_order_mappings[size].intended_lots = scaled_lots;
-         GlobalVariableSet("TS_O_" + IntegerToString(order.master_ticket), (double)result.order);
-         
-         string type_name = GetOrderTypeName(order.order_type);
-         Print("[S] +pnd ", order.symbol, " ", type_name,
-               " ", scaled_lots, " @", adjusted_price,
-               (adjusted_stoplimit > 0 ? " -> limit " + DoubleToString(adjusted_stoplimit, digits) : ""),
-               " sl:", adjusted_sl, " tp:", adjusted_tp);
+         // It may already have filled: in MT5 the position inherits the
+         // order's ticket, so this is the same thing one step later.
+         bool is_buy = (order.order_type == 2 || order.order_type == 4
+                        || order.order_type == 6);
+         slave_ticket = RecoverOpenedPosition(order.symbol, is_buy,
+                                              scaled_lots, sent_at - 2);
       }
-      else
-      {
-         Print("[S] ERR: pnd rc:", result.retcode, " ", result.comment);
-         AddFailedOrder(order.master_ticket);
-      }
+      recovered = (slave_ticket != 0);
+   }
+
+   if(slave_ticket != 0)
+   {
+      int size = ArraySize(g_order_mappings);
+      ArrayResize(g_order_mappings, size + 1);
+      g_order_mappings[size].master_ticket = order.master_ticket;
+      g_order_mappings[size].slave_ticket  = slave_ticket;
+      g_order_mappings[size].master_price  = order.price;
+      g_order_mappings[size].master_stoplimit = order.stoplimit;
+      g_order_mappings[size].master_sl     = order.sl;
+      g_order_mappings[size].master_tp     = order.tp;
+      g_order_mappings[size].master_lots   = order.lot_size;
+      g_order_mappings[size].intended_lots = scaled_lots;
+      GlobalVariableSet("TS_O_" + IntegerToString(order.master_ticket), (double)slave_ticket);
+
+      string type_name = GetOrderTypeName(order.order_type);
+      Print("[S] +pnd ", order.symbol, " ", type_name,
+            " ", scaled_lots, " @", adjusted_price,
+            (adjusted_stoplimit > 0 ? " -> limit " + DoubleToString(adjusted_stoplimit, digits) : ""),
+            " sl:", adjusted_sl, " tp:", adjusted_tp,
+            // Loud on purpose. It means the send lied and the terminal was
+            // right, which is a thing to notice rather than to smooth over.
+            (recovered ? " [RECOVERED #" + IntegerToString((long)slave_ticket)
+                       + " -- OrderSend said failed, the order existed]" : ""));
+   }
+   else if(sent)
+   {
+      Print("[S] ERR: pnd rc:", result.retcode, " ", result.comment);
+      AddFailedOrder(order.master_ticket);
    }
    else
    {
-      Print("[S] ERR: pnd e:", GetLastError(), " ", order.symbol);
+      Print("[S] ERR: pnd e:", GetLastError(), " ", order.symbol,
+            " (terminal holds no matching order -- genuinely not placed)");
       // Track as failed to prevent infinite retry
       AddFailedOrder(order.master_ticket);
    }
