@@ -394,6 +394,15 @@
         /* The `hint` inside a numeric cell is the percent riding along with the
            dollar figure, so it sits on the same line rather than under it. */
         .data-table .num .hint { margin-left:.35rem; font-size:.75rem; }
+        /* The share qualifies the figure it follows, so it inherits that
+           figure's colour (good/bad/pos/neg) at reduced weight rather than
+           taking the flat muted grey a .hint would. A red -4.20% under a red
+           -$4,204 reads as one number twice; a grey one reads as a footnote to
+           something else. tabular-nums keeps the brackets in a column. */
+        .pct-note {
+            margin-left:.3rem; font-size:.78em; opacity:.66; font-weight:400;
+            font-variant-numeric:tabular-nums; white-space:nowrap;
+        }
 
         /* SLAVE TERMINALS. A terminal that has stopped reporting copies nothing
            and raises no error of its own -- silence is the failure you do not
@@ -595,6 +604,79 @@
             background:rgba(255,255,255,.14); vertical-align:middle;
         }
         .actions-col { width:1%; }
+
+        /* ---- the row action menu ------------------------------------------
+           SEVEN UNLABELLED GLYPHS IN A ROW READ AS SEVEN EQUAL ACTIONS, and
+           they are not: the first edits a label and the last erases 61,118
+           rows. Five rows of them was thirty-five icons, and the only way to
+           tell any of them apart was to hover and wait for a tooltip.
+
+           So the strip collapses to one button and the actions get their NAMES
+           back. A menu can carry what a 30px square cannot: a label, the
+           current value the action would change, which seat it would free, and
+           a destructive group that looks destructive.
+
+           IT IS FIXED-POSITION AND LIVES ON <body>, not in the cell. The table
+           sits inside `.table-scroll { overflow-x:auto }`, and an absolutely
+           positioned child of a scroll container is clipped by it -- the menu
+           would open and be cut off at the table's edge. Fixed positioning
+           takes it out of that box entirely, which is also why it carries a
+           header naming the account: a panel floating free of its row must say
+           which row it belongs to. */
+        .act-menu-btn { font-size:1.05rem; letter-spacing:.06em; margin-right:0; }
+        .act-menu-btn[aria-expanded="true"] {
+            background:rgba(94,129,244,.26); border-color:rgba(94,129,244,.5);
+        }
+        .act-menu {
+            position:fixed; z-index:60; min-width:268px; max-width:320px;
+            /* Opaque, unlike --panel-bg: this floats over a table, and a
+               translucent panel with rows showing through is unreadable. */
+            background:#15161c; border:1px solid rgba(255,255,255,.14);
+            border-radius:10px; padding:.3rem; display:none;
+            box-shadow:0 14px 38px rgba(0,0,0,.6);
+            /* A MENU TALLER THAN THE WINDOW CANNOT BE PLACED, only scrolled.
+               Without this it clamps to the top edge and overflows the bottom,
+               and what falls off is the END of the list -- which is the
+               destructive group. Measured at 407px of menu in a 368px window. */
+            max-height:calc(100vh - 16px); overflow-y:auto; overscroll-behavior:contain;
+        }
+        .act-menu.open { display:block; }
+        .act-menu-head {
+            padding:.45rem .6rem .5rem; border-bottom:1px solid rgba(255,255,255,.09);
+            margin-bottom:.3rem;
+        }
+        .act-menu-head .who { font-size:.85rem; font-weight:600; color:var(--text-main); }
+        .act-menu-head .where { font-size:.74rem; color:var(--text-dim); margin-top:.1rem; }
+        .act-menu-group {
+            font-size:.66rem; letter-spacing:.09em; text-transform:uppercase;
+            color:var(--text-dim); padding:.5rem .6rem .25rem;
+        }
+        .act-menu-item {
+            display:flex; align-items:baseline; gap:.55rem; width:100%;
+            background:none; border:0; border-radius:7px; cursor:pointer;
+            padding:.42rem .6rem; text-align:left; color:var(--text-main);
+            font-family:inherit; font-size:.84rem; line-height:1.3;
+        }
+        .act-menu-item .ico { flex:0 0 1.1rem; font-size:.92rem; }
+        .act-menu-item .lbl { flex:1 1 auto; }
+        /* The value the action would change, on the row that changes it --
+           "0.95%" beside Risk per trade answers the question that made you
+           open the menu, so half the time you can close it again. */
+        .act-menu-item .val {
+            flex:0 0 auto; font-size:.72rem; color:var(--text-dim);
+            font-variant-numeric:tabular-nums; white-space:nowrap;
+        }
+        .act-menu-item:hover, .act-menu-item:focus-visible {
+            background:rgba(94,129,244,.22); outline:none;
+        }
+        .act-menu-item:focus-visible { box-shadow:inset 0 0 0 1px rgba(94,129,244,.75); }
+        .act-menu-item.warn:hover,   .act-menu-item.warn:focus-visible   { background:rgba(250,178,25,.20); }
+        .act-menu-item.danger        { color:#e88; }
+        .act-menu-item.danger:hover, .act-menu-item.danger:focus-visible { background:rgba(239,83,80,.22); }
+        .act-menu-item.warn .val, .act-menu-item.danger .val { color:inherit; opacity:.68; }
+        .act-menu-rule {
+            height:1px; background:rgba(255,255,255,.09); margin:.35rem .4rem;
+        }
 
         /* ---- money --------------------------------------------------------
            Three cards, and the first is twice the others because it is the only
@@ -1244,7 +1326,8 @@
             <div class="panel-head">
                 <span class="panel-title">🏦 Prop accounts</span>
                 <span class="hint">how far each account is from its target and from
-                    its fail line — in dollars, from that firm's own numbers</span>
+                    its fail line — in dollars and as a share of the base each rule
+                    is measured against, from that firm's own numbers</span>
                 <span class="spacer"></span>
                 <!-- Renumbering an account is the one thing everywhere else in
                      this system treats as impossible, so the button says what it
@@ -2299,6 +2382,42 @@
             return `${sign}${value.toFixed(2)}%`;
         }
 
+        /* THE SHARE BESIDE A DOLLAR FIGURE.
+
+           A distance in dollars does not say how much room is left. $5,795 is a
+           comfortable margin on a $250k account and nearly dead on a $25k one,
+           and until now no column on this page could tell those two rows apart.
+           Every rule these tables measure against -- the profit target, the fail
+           line, the daily limit -- is published by the firm as a PERCENT, so the
+           percent is the number that compares to the rule and the dollars are
+           the number you feel.
+
+           The dollars stay the value and the share stays the scale: dimmer,
+           smaller, in parentheses. Two equally loud numbers in one cell read as
+           two facts rather than as one fact and its context -- which is what the
+           slave table's unbracketed trailing percent had already become.
+
+           An absent share renders as NOTHING, not as "(NaN%)" and not as
+           "(0%)". A firm that has not declared a daily limit has no share to
+           show, and zero is a real reading that must stay distinguishable. */
+        const share = (value, digits = 2, signed = false) => {
+            const n = Number(value);
+            if (value === null || value === undefined || !Number.isFinite(n)) return '';
+            return `${signed && n > 0 ? '+' : ''}${n.toFixed(digits)}%`;
+        };
+        const withShare = (rendered, value, digits = 2, signed = false) => {
+            const s = share(value, digits, signed);
+            return s ? `${rendered} <span class="pct-note">(${s})</span>` : rendered;
+        };
+        /* `money()` returns MARKUP -- an em-dash wrapped in a span for a null --
+           and the double quotes in it close a title="" attribute, which silently
+           truncates the tooltip and can spill an attribute into the row. Every
+           tooltip that quotes a figure needs the plain text, so it gets its own
+           name here rather than a .replace() repeated at six call sites. */
+        const plainMoney = (v, digits = 0) =>
+            v === null || v === undefined ? 'unknown'
+                : String(money(v, digits)).replace(/<[^>]*>/g, '');
+
         function formatPips(price) {
             return price.toFixed(5).replace(/\.?0+$/, '');
         }
@@ -2615,9 +2734,18 @@
             // lot sizes it posts are not even copied: each slave sizes from its
             // own `risk_pct`. Summing it in put imaginary money in the headline
             // figure and made the fleet look larger than the seats it holds.
+            // What the fleet was HANDED, which is what every headline below is
+            // worth measuring against. It is the sum of the initial balances
+            // and not of the current ones, so the denominator holds still while
+            // the numerator moves -- dividing by today's balance would make a
+            // losing fleet's loss shrink as it got worse.
+            let totalInitial = 0;
             data.slave_accounts.forEach(acc => {
                 totalBalance += acc.balance;
                 totalEquity += acc.equity;
+                if (Number.isFinite(acc.initial_balance) && acc.initial_balance > 0) {
+                    totalInitial += acc.initial_balance;
+                }
             });
 
             let totalSlaveFloating = 0;
@@ -2625,11 +2753,21 @@
 
             totalProfit = totalSlaveFloating;
 
-            document.getElementById('global-balance').textContent = formatMoney(totalBalance);
-            document.getElementById('global-equity').textContent = formatMoney(totalEquity);
-            
+            // innerHTML, not textContent: the share rides in a span so it can
+            // be dimmed. Balance and equity are shown as their CHANGE from what
+            // the fleet started with -- "$503,523" answers nothing on its own,
+            // and "(-1.17%)" is the whole standing at a glance.
+            const drift = (value) => totalInitial ? (value - totalInitial) / totalInitial * 100 : null;
+            document.getElementById('global-balance').innerHTML =
+                withShare(formatMoney(totalBalance), drift(totalBalance), 2, true);
+            document.getElementById('global-equity').innerHTML =
+                withShare(formatMoney(totalEquity), drift(totalEquity), 2, true);
+
             const profitEl = document.getElementById('global-profit');
-            profitEl.textContent = formatMoney(totalProfit);
+            // Floating P&L is already a change, so it is divided directly
+            // rather than run through drift().
+            profitEl.innerHTML = withShare(formatMoney(totalProfit),
+                totalInitial ? totalProfit / totalInitial * 100 : null, 2, true);
             profitEl.className = 'metric-value ' + (totalProfit >= 0 ? 'profit-pos' : 'profit-neg');
 
             // 2. Render Accounts
@@ -2692,8 +2830,13 @@
                         <td class="num ${open ? '' : 'unset'}">${open || '—'}</td>
                         <td class="num ${open ? (floating >= 0 ? 'good' : 'bad') : 'unset'}">${
                             open ? formatMoney(floating) : '—'}</td>
-                        <td class="num ${pnlCls}">${Number.isFinite(pnl) ? formatMoney(pnl) : '—'}
-                            <span class="hint">${formatPercent(pct)}</span></td>
+                        <!-- One figure and its scale, not two figures. The
+                             bare trailing percent read as a second column of
+                             its own -- same size, same row, no relationship
+                             stated -- which is the reading the brackets fix. -->
+                        <td class="num ${pnlCls}">${Number.isFinite(pnl)
+                            ? withShare(formatMoney(pnl), pct, 2, true)
+                            : '<span class="unset">—</span>'}</td>
                         <td class="num hint">${Number(s.margin_level || 0).toFixed(2)}%</td>
                     </tr>
                 `;
@@ -3089,6 +3232,12 @@
         let accountsCache = [];
 
         async function renderFleet() {
+            // THE 2-SECOND POLL REBUILDS THIS TABLE, and rebuilding it while a
+            // menu is open destroys the button that menu is anchored to: it
+            // would float beside a row that no longer exists, still carrying
+            // the id it was built with. Same rule the open dialogs and the
+            // selects already follow -- do not redraw what someone is using.
+            if (actionMenuFor) return;
             const view = await getJSON('/control/accounts');
             accountsCache = view.accounts || [];
             const tbody = document.getElementById('fleet-tbody');
@@ -3167,11 +3316,29 @@
                         a.risk_pct === null || a.risk_pct === undefined
                             ? '<span class="unset">—</span>'
                             : Number(a.risk_pct).toFixed(2) + '%'}</td>
-                    <td class="num">${money(a.balance)}</td>
-                    <td class="num good" title="Profit still needed to pass this phase."
-                        >${money(room.target)}</td>
-                    <td class="num bad" title="How far the balance can fall before this account is dead."
-                        >${money(room.fail)}</td>
+                    <!-- Where the account IS, against the base it started this
+                         phase on. Not a distance to a line, which is why it is
+                         the only share here that carries a sign. -->
+                    <td class="num ${room.balance_pct === null || room.balance_pct === undefined
+                            ? '' : (room.balance_pct >= 0 ? 'good' : 'bad')}"
+                        title="Balance now, against the ${plainMoney(a.starting_balance)} this phase started on.">${
+                        withShare(money(a.balance), room.balance_pct, 2, true)}</td>
+                    <td class="num good"
+                        title="Profit still needed to pass this phase${room.target_rule_pct
+                            ? ` — the firm asks for ${room.target_rule_pct}% of the starting balance`
+                            : ''}."
+                        >${withShare(money(room.target), room.target_pct)}</td>
+                    <!-- The share is measured from the PEAK on a trailing firm
+                         and from the starting balance on a static one, which is
+                         why fleet.headroom computes it and this cell only draws
+                         it. Dividing by the starting balance here would
+                         overstate a winning account's room by exactly the
+                         profit it has made. -->
+                    <td class="num bad"
+                        title="How far the balance can fall before this account is dead${room.fail_rule_pct
+                            ? ` — the firm's limit is ${room.fail_rule_pct}%`
+                            : ''}."
+                        >${withShare(money(room.fail), room.fail_pct)}</td>
                     <!-- Measured on the WORSE of balance and equity, because an
                          open position 3% down has already spent 3% of the day
                          whatever the balance still reads. The daily_basis field
@@ -3188,8 +3355,8 @@
                             && room.daily <= 0 ? 'bad' : ''}"
                         title="${room.daily === null || room.daily === undefined
                             ? 'This firm has no daily loss limit on file — the guard is not running for this account.'
-                            : `How much more today can lose before the daily limit breaches, on the worse of balance and equity. Rolls at ${room.daily_basis}.`}"
-                        >${money(room.daily)}</td>
+                            : `How much more today can lose before the daily limit breaches, on the worse of balance and equity. The share is against today's opening balance, so it compares directly to the firm's ${room.daily_rule_pct || '?'}% rule. Rolls at ${room.daily_basis}.`}"
+                        >${withShare(money(room.daily), room.daily_pct)}</td>
                     <td>${a.node
                         ? `<button class="linkbtn" data-act="bind" data-id="${a.account_id}"
                                    title="Traded by ${a.node} — click to bind a different terminal"
@@ -3201,47 +3368,27 @@
                          terminal reading online while the account it trades is
                          locked was the most misleading cell on this page. -->
                     <td>${state}${state ? '<div class="hint">' : ''}${a.node_status}${days}${state ? '</div>' : ''}</td>
-                    <!-- Icons, and every one carries a title attribute. Five
-                         words at .75rem were the widest column on the page and
-                         pushed the numbers off screen; a row action is recognised
-                         by shape once you have used it twice, and read from the
-                         tooltip the first time. Order runs least to most
-                         destructive, with the two that cannot be taken back
-                         behind a divider. -->
+                    <!-- ONE BUTTON, AND THE ACTIONS GET THEIR NAMES BACK.
+                         This was seven unlabelled 30px glyphs; five rows of it
+                         was thirty-five, and the only way to tell any of them
+                         apart was to hover and wait for a tooltip. None of these
+                         actions is frequent enough to be worth a permanent
+                         square -- this is a panel touched a few times a week --
+                         and every one of them reads better with a label than
+                         with an icon. buildActionMenu builds the list; the
+                         menu itself lives on the document body, because this
+                         cell sits inside a horizontal scroll container that
+                         would clip anything positioned within it.
+                         NO BACKTICKS IN HERE: this comment is inside a JS
+                         template literal, so quoting an identifier the way the
+                         rest of the file does closes the string and empties
+                         every table on the page. -->
                     <td class="row-actions">
-                        <button class="act" data-act="edit" data-id="${a.account_id}"
-                                title="Edit it — firm, label, login, phase, starting balance. Everything typed at purchase can be typed wrong at purchase">✎</button>
-                        <!-- ONE BUTTON, TWO GLYPHS, and never the same glyph for
-                             both. An account either holds a seat or does not, so
-                             exactly one of these two actions is available to it —
-                             and pressing "seat it" on a row already reading S1 is
-                             how you used to end up seated twice and routed twice
-                             on one signal — router.seat_account refuses it now.
-                             NO BACKTICKS IN HERE: this comment is inside a JS
-                             template literal, so quoting an identifier the way
-                             the rest of the file does closes the string and
-                             empties every table on the page.
-                             A 🪑 that unseated on some rows and seated on others
-                             would be the one-red-word-for-two-meanings mistake
-                             the badge above spent a rewrite undoing. -->
-                        ${a.seat === null || a.seat === undefined
-                            ? `<button class="act" data-act="seat" data-id="${a.account_id}"
-                                title="Seat it — give this account a place in the rotation. Until it holds one, nothing is routed to it">🪑</button>`
-                            : `<button class="act" data-act="unseat" data-id="${a.account_id}"
-                                title="Unseat it — free ${seatName(a.seat)} and stop routing here. Keeps the account, its trades and its history; a position already open still closes with the master">⏏</button>`}
-                        <button class="act" data-act="promote" data-id="${a.account_id}"
-                                title="Record a pass — the firm moved it to the next level">⬆</button>
-                        <button class="act" data-act="risk" data-id="${a.account_id}"
-                                title="Risk per trade — percent of balance one trade may lose. Takes effect on the next signal">◎</button>
-                        ${a.routing_locked ? `<button class="act" data-act="unlock" data-id="${a.account_id}"
-                                title="Resume routing. A pass records with ⬆ and unlocks by itself — this is for a lock the firm has since resolved another way">🔓</button>` : ''}
-                        <button class="act" data-act="login" data-id="${a.account_id}"
-                                title="Broker credentials — a pass issues a NEW account; record its login here">🔑</button>
-                        <span class="act-sep"></span>
-                        <button class="act warn" data-act="close" data-id="${a.account_id}"
-                                title="Close it — blown, passed or retired. Keeps every trade, its seat history and its fee">🚫</button>
-                        <button class="act danger" data-act="delete" data-id="${a.account_id}"
-                                title="DELETE it — erase the account and everything referencing it. Not undoable; use close for one that really traded">🗑</button>
+                        <button class="act act-menu-btn" data-act="menu"
+                                data-id="${a.account_id}" aria-haspopup="menu"
+                                aria-expanded="false"
+                                title="Actions for ${a.label || ('account ' + a.account_id)}"
+                                >⋯</button>
                     </td></tr>`;
             }).join('');
 
@@ -3290,9 +3437,187 @@
             }
         }
 
-        document.getElementById('fleet-tbody').addEventListener('click', async (event) => {
-            const button = event.target.closest('button[data-act]');
-            if (!button) return;
+        /* ---- the row action menu -------------------------------------------
+
+           The actions each carry the VALUE they would change -- the risk
+           percent beside "Risk per trade", the seat beside "Unseat it" -- so
+           half the time the menu answers the question that made you open it and
+           you close it again without pressing anything. Three groups, and the
+           grouping says something true: what you TYPED (reversible, no effect
+           on trading), what it TRADES (in force on the next signal), and the
+           two that END it. Order runs least to most consequential, which is
+           what the old strip's hairline separator was reaching for. */
+        let actionMenuFor = null;          // the account id whose menu is open
+
+        function actionMenuEl() {
+            let el = document.getElementById('act-menu');
+            if (!el) {
+                el = document.createElement('div');
+                el.id = 'act-menu';
+                el.className = 'act-menu';
+                el.setAttribute('role', 'menu');
+                document.body.appendChild(el);
+                el.addEventListener('click', (event) => {
+                    const item = event.target.closest('button[data-act]');
+                    if (!item) return;
+                    // Close FIRST. Several of these open a dialog, and a menu
+                    // still sitting over it is both ugly and clickable.
+                    closeActionMenu();
+                    handleFleetAction(item);
+                });
+            }
+            return el;
+        }
+
+        function actionMenuItems(a) {
+            const seated = a.seat !== null && a.seat !== undefined;
+            const items = [
+                { group: 'What you typed' },
+                { act: 'edit', icon: '\u270e', label: 'Edit details',
+                  value: a.firm_label || a.firm_id },
+                { act: 'risk', icon: '\u25ce', label: 'Risk per trade',
+                  value: (a.risk_pct === null || a.risk_pct === undefined)
+                      ? 'not set' : Number(a.risk_pct).toFixed(2) + '%' },
+                { act: 'login', icon: '\ud83d\udd11', label: 'Broker credentials',
+                  value: a.broker_login || 'none on file' },
+                { rule: true },
+                { group: 'What it trades' },
+                seated
+                    ? { act: 'unseat', icon: '\u23cf', label: 'Unseat it',
+                        value: 'frees ' + seatName(a.seat) }
+                    : { act: 'seat', icon: '\ud83e\ude91', label: 'Seat it',
+                        value: 'nothing routes to it' },
+                { act: 'promote', icon: '\u2b06', label: 'Record a pass',
+                  value: 'from ' + (a.phase || '?') },
+            ];
+            // Only on a locked row, and the two locks are not the same thing --
+            // a target lock is a WIN being protected, so resuming it risks a
+            // pass already earned. The menu says which one it is.
+            if (a.routing_locked) {
+                items.push({ act: 'unlock', icon: '\ud83d\udd13', label: 'Resume routing',
+                    value: a.awaiting_pass ? 'risks the pass' : 'lock resolved elsewhere',
+                    tone: a.awaiting_pass ? 'warn' : '' });
+            }
+            items.push({ rule: true }, { group: 'Ending it' },
+                { act: 'close', icon: '\ud83d\udeab', label: 'Close the evaluation',
+                  value: 'keeps its trades', tone: 'warn' },
+                { act: 'delete', icon: '\ud83d\uddd1', label: 'Delete permanently',
+                  value: 'not undoable', tone: 'danger' });
+            return items;
+        }
+
+        function buildActionMenu(a) {
+            const where = (a.seat === null || a.seat === undefined)
+                ? 'no seat' : `${a.phase} \u00b7 ${seatName(a.seat)}`;
+            const head = `<div class="act-menu-head">
+                    <div class="who">${escapeHtml(a.label || ('account ' + a.account_id))}</div>
+                    <div class="where">#${a.account_id} \u00b7 ${escapeHtml(where)}${
+                        a.broker_login ? ' \u00b7 ' + escapeHtml(a.broker_login) : ''}</div>
+                  </div>`;
+            return head + actionMenuItems(a).map(item => {
+                if (item.rule) return '<div class="act-menu-rule"></div>';
+                if (item.group) return `<div class="act-menu-group">${escapeHtml(item.group)}</div>`;
+                return `<button class="act-menu-item ${item.tone || ''}" role="menuitem"
+                                data-act="${item.act}" data-id="${a.account_id}">
+                            <span class="ico">${item.icon}</span>
+                            <span class="lbl">${escapeHtml(item.label)}</span>
+                            <span class="val">${escapeHtml(item.value || '')}</span>
+                        </button>`;
+            }).join('');
+        }
+
+        function placeActionMenu(menu, anchor) {
+            const rect = anchor.getBoundingClientRect();
+            const gap = 6, edge = 8;
+            const width = menu.offsetWidth, height = menu.offsetHeight;
+            // FLIP ABOVE when there is no room below. The last row of the fleet
+            // is the one nearest the bottom of the window and therefore exactly
+            // where a menu that only ever drops downwards gets cut off.
+            let top = rect.bottom + gap;
+            if (top + height > window.innerHeight - edge) {
+                top = Math.max(edge, rect.top - height - gap);
+            }
+            let left = rect.right - width;        // right edges line up
+            left = Math.max(edge, Math.min(left, window.innerWidth - width - edge));
+            menu.style.top = `${Math.round(top)}px`;
+            menu.style.left = `${Math.round(left)}px`;
+        }
+
+        function closeActionMenu() {
+            const menu = document.getElementById('act-menu');
+            if (menu) menu.classList.remove('open');
+            document.querySelectorAll('.act-menu-btn[aria-expanded="true"]')
+                    .forEach(button => button.setAttribute('aria-expanded', 'false'));
+            actionMenuFor = null;
+        }
+
+        function toggleActionMenu(button) {
+            const id = button.dataset.id;
+            if (actionMenuFor === id) { closeActionMenu(); button.focus(); return; }
+            const account = accountsCache.find(a => String(a.account_id) === String(id));
+            if (!account) return;
+            closeActionMenu();
+            const menu = actionMenuEl();
+            menu.innerHTML = buildActionMenu(account);
+            menu.classList.add('open');
+            placeActionMenu(menu, button);
+            button.setAttribute('aria-expanded', 'true');
+            actionMenuFor = id;
+            const first = menu.querySelector('.act-menu-item');
+            if (first) first.focus();
+        }
+
+        document.addEventListener('keydown', (event) => {
+            if (!actionMenuFor) return;
+            const items = [...document.querySelectorAll('#act-menu .act-menu-item')];
+            if (event.key === 'Escape') {
+                const opener = document.querySelector(
+                    `.act-menu-btn[data-id="${actionMenuFor}"]`);
+                closeActionMenu();
+                if (opener) opener.focus();
+                event.preventDefault();
+            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                const at = items.indexOf(document.activeElement);
+                const next = event.key === 'ArrowDown'
+                    ? (at + 1) % items.length
+                    : (at <= 0 ? items.length - 1 : at - 1);
+                if (items[next]) items[next].focus();
+                event.preventDefault();
+            }
+        });
+
+        document.addEventListener('mousedown', (event) => {
+            if (!actionMenuFor) return;
+            if (event.target.closest('#act-menu')) return;
+            if (event.target.closest('.act-menu-btn')) return;   // the toggle handles itself
+            closeActionMenu();
+        });
+
+        // A FIXED-POSITION MENU DOES NOT TRAVEL WITH ITS ROW, so any scroll or
+        // resize orphans it. Close rather than re-anchor: re-anchoring a menu
+        // whose row has scrolled out of view leaves it pointing at nothing while
+        // still carrying that row's account id. Capture phase, because the
+        // table scrolls inside its own box and that scroll does not bubble.
+        window.addEventListener('scroll', (event) => {
+            if (!actionMenuFor) return;
+            // SCROLLING INSIDE THE MENU IS NOT THE PAGE MOVING UNDER IT. The
+            // menu caps its own height and scrolls internally on a short
+            // window, and without this guard the first wheel tick over a
+            // scrollable menu closes it. `event.target` is the document for a
+            // page scroll and has no closest(), hence the feature test.
+            const inside = event.target && event.target.closest
+                && event.target.closest('#act-menu');
+            if (!inside) closeActionMenu();
+        }, true);
+        window.addEventListener('resize', () => { if (actionMenuFor) closeActionMenu(); });
+
+        // ONE IMPLEMENTATION, TWO CALLERS. The row's actions now live in a
+        // menu on <body> rather than in the cell, so the delegated listener on
+        // the tbody can no longer see them -- and a second copy of this ladder
+        // is exactly the "one job, two places" split the rest of this file
+        // spends its comments undoing. The menu dispatches the same
+        // `data-act`/`data-id` pair the buttons always carried.
+        async function handleFleetAction(button) {
             const id = button.dataset.id;
             if (button.dataset.act === 'bind') {
                 // The account is decided by the row that was clicked, so the
@@ -3405,6 +3730,13 @@
             }
             invalidate();
             refreshFleet(true);
+        }
+
+        document.getElementById('fleet-tbody').addEventListener('click', (event) => {
+            const button = event.target.closest('button[data-act]');
+            if (!button) return;
+            if (button.dataset.act === 'menu') { toggleActionMenu(button); return; }
+            handleFleetAction(button);
         });
 
         // ---- deleting an account ------------------------------------------
@@ -4242,9 +4574,30 @@ reset ${reset.accounts} account(s) to eval1 and `
                        + 'laddered or refused')
                 + card('Filled', (stats.executed || 0).toLocaleString(),
                        `${(stats.still_open || 0).toLocaleString()} still open`)
-                + card('Net P&L', pnl(stats.net_pnl),
+                // The share is against the STARTING balances of the accounts
+                // that actually put capital at risk under this filter, not the
+                // fleet's -- with one account selected the card is answering a
+                // question about that account, and dividing by five would make
+                // a -4% evaluation read as -0.8%.
+                // THE HEADLINE IS THE RECONCILED FIGURE, so this card and the
+                // Fleet Balance above it describe one fleet and agree to the
+                // cent. What separates them is money that left an account
+                // without leaving a trade row -- already measured and accepted
+                // into recon_baseline -- and it is NAMED in the line below
+                // rather than folded in silently, because a reader who does the
+                // obvious subtraction and lands on an unexplained number learns
+                // to distrust both figures. Falls back to the record figure
+                // when there is no gap, and when a symbol or status filter
+                // makes a whole-account baseline inapplicable.
+                + card('Net P&L',
+                       withShare(pnl(stats.net_reconciled ?? stats.net_pnl),
+                                 stats.net_reconciled_pct ?? stats.net_pct, 2, true),
                        `gross ${money(stats.gross_pnl, 2)} · commission `
-                       + `${money(stats.commission, 2)} · swap ${money(stats.swap, 2)}`)
+                       + `${money(stats.commission, 2)} · swap ${money(stats.swap, 2)}`
+                       + (stats.unrecorded
+                           ? ` · unrecorded ${money(stats.unrecorded, 2)}` : '')
+                       + (stats.capital_base
+                           ? ` · of ${money(stats.capital_base)} at risk` : ''))
                 + card('Win rate', settled
                         ? Math.round(100 * (stats.winners || 0) / settled) + '%'
                         : '<span class="unset">—</span>',
@@ -4336,9 +4689,18 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td class="num">${totals.skipped}</td>
                     <td class="num">${totals.executed}${totals.open
                         ? ` <span class="hint">(${totals.open} open)</span>` : ''}</td>
-                    <td class="num">${totals.closed ? pnl(totals.net_pnl)
-                        : (totals.open ? `${pnl(totals.floating)} <span class="hint">float</span>`
-                                       : '<span class="unset">—</span>')}</td>
+                    <!-- A TRADE'S RESULT IN DOLLARS SAYS NOTHING ABOUT ITS
+                         SIZE. -$3,776 is a rout on one evaluation and a scratch
+                         across five, and this column could not tell them apart.
+                         The share is against the capital of the accounts that
+                         actually took THIS trade, so a signal three accounts
+                         copied is measured against three. -->
+                    <td class="num">${totals.closed
+                        ? withShare(pnl(totals.net_pnl), totals.net_pct, 2, true)
+                        : (totals.open
+                            ? `${withShare(pnl(totals.floating), totals.floating_pct, 2, true)}`
+                              + ` <span class="hint">float</span>`
+                            : '<span class="unset">—</span>')}</td>
                 </tr>`;
         }
 
@@ -4535,6 +4897,14 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
 
             const fees = (leg.commission || 0) + (leg.swap || 0);
+            // R AND THE PERCENT ANSWER DIFFERENT QUESTIONS, which is why this
+            // row now carries both. R is the result against what was RISKED --
+            // the trade's own quality. The percent is against the account's
+            // starting balance, which is the base the firm's target and fail
+            // line are measured from, so it is the one that says how much of
+            // this evaluation the trade just spent.
+            const ofBase = (amount) => leg.starting_balance
+                ? (amount || 0) / leg.starting_balance * 100 : null;
             let cls, closed, result, rmul;
             if (leg.closed_at) {
                 cls = (leg.net_pnl || 0) >= 0 ? 'is-win' : 'is-loss';
@@ -4549,7 +4919,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                         ? ' — inferred from telemetry; commission and swap unknown' : '');
                 closed = `<td class="sub" title="${detail}">${clock(leg.closed_at)}${
                     leg.close_source === 'inferred' ? ' <span class="neg">~</span>' : ''}</td>`;
-                result = `<td class="num amt">${pnl(leg.net_pnl)}</td>`;
+                result = `<td class="num amt" title="${leg.starting_balance
+                    ? 'against a ' + plainMoney(leg.starting_balance) + ' starting balance'
+                    : 'this account has no starting balance on file'}">${
+                    withShare(pnl(leg.net_pnl), ofBase(leg.net_pnl), 2, true)}</td>`;
                 rmul = `<td class="num">${leg.r_multiple === null
                     ? '<span class="unset">—</span>'
                     : `<span class="rmul">${num(leg.r_multiple, 2)}</span>`}</td>`;
@@ -4559,7 +4932,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                     ? `<span class="neg" title="last seen ${when(leg.last_seen_at)}">missing</span>`
                     : `<span class="pill open">open</span>`}</td>`;
                 result = `<td class="num amt" title="floating, last seen ${
-                    when(leg.last_seen_at)}">${pnl(leg.last_profit)}</td>`;
+                    when(leg.last_seen_at)}">${
+                    withShare(pnl(leg.last_profit), ofBase(leg.last_profit), 2, true)}</td>`;
                 rmul = '<td class="num"><span class="unset">—</span></td>';
             }
 

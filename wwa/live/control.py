@@ -1987,12 +1987,24 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
         signal["events"] = []
         signal["totals"] = {"copied": 0, "skipped": 0, "executed": 0, "open": 0,
                             "closed": 0, "net_pnl": 0.0, "floating": 0.0,
-                            "delivered": 0, "pulled": 0}
+                            "delivered": 0, "pulled": 0,
+                            # What the accounts that took this trade are worth,
+                            # and the P&L as a share of it. See `_share_of_base`.
+                            "base": 0.0, "net_pct": None,
+                            "float_base": 0.0, "floating_pct": None}
         by_id[signal["signal_id"]] = signal
 
     if by_id:
         marks = ",".join("?" * len(by_id))
         ids = list(by_id)
+        # **THE DENOMINATOR COUNTS AN ACCOUNT ONCE, NOT A LEG ONCE.** One
+        # account can hold two legs of one master trade -- that is what the
+        # master placing two orders looks like from here, and it happened live
+        # on 2026-08-26 -- so summing `starting_balance` per leg would double
+        # the capital and halve the percentage. Sets, keyed by signal.
+        bases: dict[int, dict[str, set]] = {
+            sid: {"closed": set(), "open": set()} for sid in by_id}
+        account_base: dict[int, float] = {}
 
         # Orders placed for this signal and pulled before they ever filled.
         # Excluded from the legs above -- they are not entries and must not be
@@ -2012,6 +2024,7 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
                    d.computed_volume, d.computed_risk_pct, d.tp_override,
                    d.policy_id, d.decided_at, d.delivered_at,
                    a.label, a.broker_login, a.phase AS account_phase,
+                   a.starting_balance,
                    e.execution_id, e.slave_id, e.slave_ticket, e.order_type AS exec_type,
                    e.volume AS exec_volume, e.open_price AS exec_price,
                    e.sl AS exec_sl, e.tp AS exec_tp, e.risk_amount,
@@ -2039,19 +2052,43 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
             totals["copied" if leg["decision"] == "copy" else "skipped"] += 1
             if leg["delivered_at"]:
                 totals["delivered"] += 1
+            if leg["starting_balance"]:
+                account_base[leg["account_id"]] = float(leg["starting_balance"])
             if leg["execution_id"]:
                 totals["executed"] += 1
                 if leg["closed_at"]:
                     totals["closed"] += 1
                     totals["net_pnl"] += leg["net_pnl"] or 0.0
+                    bases[leg["signal_id"]]["closed"].add(leg["account_id"])
                 elif leg["exec_status"] == "open":
                     totals["open"] += 1
+                    bases[leg["signal_id"]]["open"].add(leg["account_id"])
                     # An open position's P&L floats. It is kept apart from the
                     # realised total on purpose: adding them gives a number that
                     # moves on every tick and cannot be reconciled against
                     # anything the broker will ever pay.
                     totals["floating"] += leg["last_profit"] or 0.0
             signal["legs"].append(leg)
+
+        # A TRADE'S RESULT IN DOLLARS SAYS NOTHING ABOUT ITS SIZE. -$3,776 is a
+        # rout on one $100k evaluation and a scratch across five of them, and
+        # the trade log had no column that could tell the two apart. The share
+        # is against the capital the accounts that ACTUALLY TOOK IT are worth,
+        # so a trade four accounts copied is measured against four accounts.
+        #
+        # Realised and floating keep separate denominators for the same reason
+        # they keep separate totals: adding them gives a number that moves on
+        # every tick and reconciles against nothing the broker will ever pay.
+        for signal_id, seen in bases.items():
+            totals = by_id[signal_id]["totals"]
+            for key, base_field, pnl_field, pct_field in (
+                    ("closed", "base", "net_pnl", "net_pct"),
+                    ("open", "float_base", "floating", "floating_pct")):
+                base_total = sum(account_base.get(a, 0.0) for a in seen[key])
+                totals[base_field] = round(base_total, 2)
+                if base_total:
+                    totals[pct_field] = round(
+                        totals[pnl_field] / base_total * 100.0, 3)
 
         # The trade's own timeline. `signal_event` predates `signal_id` and older
         # rows carry only the ticket, so both are looked up -- and a ticket can
@@ -2093,6 +2130,77 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
           LEFT JOIN execution_close c USING (execution_id)
         {clause}
     """, params).fetchone())
+
+    # **THE HEADLINE P&L HAD NO SCALE.** -$5,836 is a rounding error on a
+    # twenty-account fleet and a third of a month's allowance on this one, and
+    # the card said only the dollars. The denominator is the capital of the
+    # accounts that actually PUT SOME AT RISK under this filter -- distinct, and
+    # from `starting_balance` rather than the live balance, so the percentage
+    # measures the same base all day instead of shrinking as the fleet loses.
+    #
+    # **IT IS SCOPED EXACTLY AS `net_pnl` ABOVE IT IS, and that is the only
+    # property that matters.** Note what the account filter actually does: it
+    # narrows the SIGNALS to the ones that account was part of, and the stats
+    # then span every account that traded them -- so the numerator is not one
+    # account's P&L either. A denominator scoped any differently from its
+    # numerator produces a percentage of nothing in particular, which is worse
+    # than no percentage at all.
+    stats["capital_base"] = round(conn.execute(f"""
+        SELECT COALESCE(SUM(a.starting_balance), 0)
+          FROM prop_account a
+         WHERE a.account_id IN (
+               SELECT DISTINCT d.account_id
+                 FROM signal s
+                 JOIN routing_decision d ON d.signal_id = s.signal_id
+                 JOIN execution e ON e.account_id = d.account_id
+                                 AND e.master_ticket = s.master_ticket
+                                 AND e.status <> 'cancelled'
+               {clause})
+    """, params).fetchone()[0] or 0.0, 2)
+    stats["net_pct"] = (round(stats["net_pnl"] / stats["capital_base"] * 100.0, 3)
+                        if stats["capital_base"] and stats["net_pnl"] is not None
+                        else None)
+
+    # **THE CARD AND THE FLEET BALANCE DESCRIBED ONE FLEET AND DID NOT AGREE.**
+    # `net_pnl` is what the TRADE RECORD says; Fleet Balance is what the brokers
+    # say. Money that left an account without leaving a row sits in the gap
+    # between them -- on this fleet, $128.25 of entry-leg commission the slave EA
+    # never read -- and the page showed both figures with nothing saying why they
+    # differed by it. A reader doing the obvious subtraction lands on a number the
+    # page cannot explain, which is how you learn not to trust either one.
+    #
+    # `recon_baseline` is exactly that gap, already measured and accepted, so the
+    # reconciled figure is one addition away and it ties to Fleet Balance to the
+    # cent. It is reported ALONGSIDE `net_pnl` rather than folded into it: the
+    # record figure is what every other caller means by net P&L, and silently
+    # redefining it would make this the second number on the page that is not
+    # what it says.
+    #
+    # **Scoped over the same distinct accounts as `capital_base`**, which is the
+    # precedent directly above and the only one that keeps a numerator and its
+    # denominator talking about the same set. A symbol or status filter is the
+    # case that breaks it -- the baseline is a lifetime, whole-account figure and
+    # cannot be attributed to one symbol's trades -- so it is omitted there
+    # rather than apportioned by a guess.
+    sliced = symbol is not None or status is not None
+    stats["unrecorded"] = 0.0 if sliced else round(conn.execute(f"""
+        SELECT COALESCE(SUM(a.recon_baseline), 0)
+          FROM prop_account a
+         WHERE a.account_id IN (
+               SELECT DISTINCT d.account_id
+                 FROM signal s
+                 JOIN routing_decision d ON d.signal_id = s.signal_id
+                 JOIN execution e ON e.account_id = d.account_id
+                                 AND e.master_ticket = s.master_ticket
+                                 AND e.status <> 'cancelled'
+               {clause})
+    """, params).fetchone()[0] or 0.0, 2)
+    stats["net_reconciled"] = (
+        None if stats["net_pnl"] is None
+        else round(stats["net_pnl"] + stats["unrecorded"], 2))
+    stats["net_reconciled_pct"] = (
+        round(stats["net_reconciled"] / stats["capital_base"] * 100.0, 3)
+        if stats["capital_base"] and stats["net_reconciled"] is not None else None)
 
     # **An execution that matches no signal is the failure this view exists to
     # make visible.** It means the copier opened a position it cannot attribute

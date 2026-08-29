@@ -164,6 +164,87 @@ def check_dashboard_syntax() -> None:
 print("== the page itself parses ==")
 check_dashboard_syntax()
 
+
+# ---------------------------------------------------------------------------
+# EVERY MONEY COLUMN ON THIS PAGE NOW CARRIES A SHARE, AND THE THREE SHARES ARE
+# MEASURED FROM THREE DIFFERENT BASES. That is the whole reason `fleet.headroom`
+# computes them instead of the browser dividing by `starting_balance` -- which
+# is right for the target, wrong for a trailing fail line, and wrong again for
+# the daily limit. Each case below fails if the denominator slips to the base.
+#
+# Pure arithmetic, so it runs before the server does.
+# ---------------------------------------------------------------------------
+def check_headroom_shares() -> None:
+    from wwa.live import fleet
+
+    def firm(**over):
+        row = {"eval_p1_target_pct": 10.0, "eval_p2_target_pct": 5.0,
+               "eval_fail_pct": 10.0, "funded_lock_pct": 3.0, "funded_fail_pct": 10.0,
+               "drawdown_is_trailing": 0, "daily_loss_pct": None,
+               "daily_reset_hour_utc": 0}
+        row.update(over)
+        return row
+
+    def account(**over):
+        row = {"balance": 95_795.0, "phase": "eval1", "starting_balance": 100_000.0,
+               "peak_balance": None, "daily_start_balance": None, "equity": None}
+        row.update(over)
+        return row
+
+    def near(got, want):
+        return got is not None and abs(got - want) < 0.01
+
+    room = fleet.headroom(account(), firm())
+    ok("a static account's target share is the distance over its starting balance",
+       near(room["target_pct"], 14.205), f"{room['target']:,.0f} -> {room['target_pct']}%")
+    ok("...and the fail share likewise", near(room["fail_pct"], 5.795),
+       f"{room['fail']:,.0f} -> {room['fail_pct']}%")
+    ok("...and the firm's own rule rides along, so a cell can say '5.8% of 10%'",
+       room["target_rule_pct"] == 10.0 and room["fail_rule_pct"] == 10.0)
+    ok("...and balance_pct says where it IS, signed",
+       near(room["balance_pct"], -4.205), f"{room['balance_pct']}%")
+
+    # A TRAILING FIRM MEASURES FROM THE PEAK. Dividing by the starting balance
+    # here overstates the room by exactly the profit made -- 8.80% against a
+    # true 8.15% -- on the one line you least want to be wrong about.
+    trailing = fleet.headroom(
+        account(balance=106_000.0, peak_balance=108_000.0),
+        firm(drawdown_is_trailing=1))
+    ok("a TRAILING fail share divides by the peak, not the starting balance",
+       near(trailing["fail_pct"], 8.148),
+       f"{trailing['fail']:,.0f} of 108,000 -> {trailing['fail_pct']}% "
+       f"(8.80% would mean it used the base)")
+
+    # The daily share is against the DAY's opening balance, which is neither the
+    # starting balance nor last night's close once a phase reset has landed.
+    daily = fleet.headroom(
+        account(balance=106_000.0, equity=103_000.0, daily_start_balance=104_000.0),
+        firm(daily_loss_pct=5.0))
+    ok("the daily share divides by the day's opening balance",
+       near(daily["daily_pct"], 4.038),
+       f"{daily['daily']:,.0f} of 104,000 -> {daily['daily_pct']}% "
+       f"(4.20% would mean it used the base)")
+    ok("...measured on the WORSE of balance and equity, as the gate is",
+       near(daily["daily"], 4_200.0), f"{daily['daily']:,.0f}")
+
+    # A RULE THE FIRM HAS NOT DECLARED IS NOT ZERO. The cell prints an em-dash
+    # and no bracket; a 0 there would read as "no room left today".
+    ok("a firm with no daily limit yields no daily share at all",
+       daily["daily_pct"] is not None and room["daily_pct"] is None,
+       "None, not 0.0 -- the column draws an em-dash and no bracket")
+
+    # An account that has never reported takes the early return, and a caller
+    # reading headroom()["target_pct"] must not raise on exactly that row.
+    blank = fleet.headroom(account(balance=None), firm())
+    ok("an account that has never reported still answers every key",
+       all(k in blank for k in ("target_pct", "fail_pct", "daily_pct",
+                                "balance_pct", "target_rule_pct")),
+       "a missing key and a null are not the same absence")
+
+
+print("\n== every money column carries the share of the right base ==")
+check_headroom_shares()
+
 # The server's output goes to a FILE, not a pipe. Nothing reads a pipe during
 # the run, so once the OS buffer fills (64KB on Windows) uvicorn blocks on its
 # own log write and stops answering -- the suite then hangs on whatever request
@@ -2261,6 +2342,110 @@ try:
     ok("every press is attributable",
        audited is not None and audited[0] == ADMIN,
        f"{audited[1] if audited else None} by {audited[0] if audited else None}")
+
+    # -----------------------------------------------------------------------
+    # A TRADE'S RESULT IN DOLLARS SAYS NOTHING ABOUT ITS SIZE, so the trade log
+    # and its headline card carry a share too -- against the capital of the
+    # accounts that actually took that trade.
+    #
+    # The thing that can silently go wrong here is THE DENOMINATOR COUNTING
+    # LEGS INSTEAD OF ACCOUNTS. One account can hold two legs of one master
+    # trade -- that is what a master placing two orders looks like from here,
+    # and it happened live on 2026-08-26. Summing `starting_balance` per leg
+    # would double the capital and halve every percentage, which is invisible
+    # unless something checks it against the account count.
+    # -----------------------------------------------------------------------
+    print("\n== a trade's P&L carries the share of what took it ==")
+    status, history = call("/control/trades?limit=25", DASH)
+    stats = (history or {}).get("stats") or {}
+    ok("the trade view answers with a capital base and a share",
+       status == 200 and "capital_base" in stats and "net_pct" in stats,
+       f"base {stats.get('capital_base')}, {stats.get('net_pct')}%")
+    if stats.get("capital_base"):
+        want = round((stats.get("net_pnl") or 0) / stats["capital_base"] * 100.0, 3)
+        ok("...and the headline share reconciles with its own two numbers",
+           stats.get("net_pct") == want, f"{stats.get('net_pct')} == {want}")
+
+    settled = [t for t in (history or {}).get("trades", [])
+               if (t.get("totals") or {}).get("closed")]
+    ok("at least one trade in the record has closed legs to measure",
+       bool(settled), f"{len(settled)} settled trade(s)")
+    for trade in settled[:1]:
+        totals = trade["totals"]
+        holders = {leg["account_id"] for leg in trade["legs"] if leg.get("closed_at")}
+        expected = 0.0
+        for account_id in holders:
+            row = read("SELECT starting_balance FROM prop_account "
+                       f"WHERE account_id={int(account_id)}")
+            expected += (row[0] or 0.0) if row else 0.0
+        ok("the denominator counts ACCOUNTS, not legs",
+           abs(totals["base"] - round(expected, 2)) < 0.01,
+           f"{len(holders)} account(s) holding {totals['closed']} leg(s)"
+           f" -> {totals['base']:,.2f}")
+        if totals["base"]:
+            want = round(totals["net_pnl"] / totals["base"] * 100.0, 3)
+            ok("...and the trade's own share reconciles", totals["net_pct"] == want,
+               f"{totals['net_pct']} == {want}")
+
+    # THE BASE MUST BE SCOPED EXACTLY AS THE P&L ABOVE IT IS, whatever filter is
+    # applied. Note that `account_id` narrows the SIGNALS, not the decisions --
+    # the stats then span every account that traded those signals -- so the test
+    # is not "the base got smaller", it is "the ratio still reconciles". A
+    # denominator scoped differently from its numerator is a percentage of
+    # nothing in particular, and it would still look plausible on the card.
+    first = read("SELECT account_id FROM prop_account ORDER BY account_id LIMIT 1")
+    if first:
+        _, scoped = call(f"/control/trades?limit=5&account_id={first[0]}", DASH)
+        under = ((scoped or {}).get("stats") or {}).get("capital_base")
+        pnl_under = ((scoped or {}).get("stats") or {}).get("net_pct")
+        want = (round(((scoped or {}).get("stats") or {}).get("net_pnl", 0)
+                      / under * 100.0, 3) if under else None)
+        ok("under an account filter the base still matches the P&L it divides",
+           under is not None and pnl_under == want,
+           f"{pnl_under} == {want} on a base of {under}")
+
+    # **THE NET P&L CARD AND FLEET BALANCE DESCRIBE ONE FLEET AND MUST AGREE.**
+    # They are built from different sides -- the card sums the trade record, the
+    # balance is what the brokers report -- so money that left an account without
+    # leaving a row separates them. That is what `recon_baseline` holds, and
+    # `net_reconciled` is what closes the loop. It went wrong live: the two cards
+    # sat one above the other differing by $128.25 of entry-leg commission with
+    # nothing on the page accounting for it.
+    _, whole = call("/control/trades?limit=1", DASH)
+    st = (whole or {}).get("stats") or {}
+    have = all(k in st for k in ("unrecorded", "net_reconciled", "net_reconciled_pct"))
+    ok("the P&L view reports the gap between the record and the brokers",
+       have, f"unrecorded {st.get('unrecorded')}, reconciled {st.get('net_reconciled')}")
+    if have and st.get("net_pnl") is not None:
+        ok("...and the reconciled figure is the record plus exactly that gap",
+           abs(st["net_reconciled"] - (st["net_pnl"] + st["unrecorded"])) < 0.005,
+           f"{st['net_pnl']} + {st['unrecorded']} = {st['net_reconciled']}")
+        base = read("SELECT COALESCE(SUM(recon_baseline),0) FROM prop_account")[0]
+        ok("...and the gap is the accepted baseline, not a number of its own",
+           abs(st["unrecorded"] - base) < 0.005,
+           f"{st['unrecorded']} == {base} summed over prop_account")
+
+    # A SLICE CANNOT CARRY IT. `recon_baseline` is a lifetime, whole-account
+    # figure, so attributing it to one symbol's trades would be a guess wearing
+    # a decimal point. It is omitted there rather than apportioned.
+    _, sliced = call("/control/trades?limit=1&symbol=XAUUSD", DASH)
+    sst = (sliced or {}).get("stats") or {}
+    ok("a symbol filter carries no whole-account baseline",
+       sst.get("unrecorded") == 0.0,
+       f"unrecorded {sst.get('unrecorded')} under a symbol filter")
+
+    # **EVERY ROW MUST SATISFY gross + commission + swap = net.** `_write_close`
+    # computes net from the three, so anything this system wrote holds it by
+    # construction -- but three rows on the live fleet were written from outside
+    # it, storing commission as a POSITIVE magnitude against the signed
+    # convention. Their own net_pnl was right, so nothing looked wrong until the
+    # card SUMMED the column across both conventions and reported $9.99 of
+    # commission where the true figure was $70.01.
+    broken = read("""SELECT COUNT(*) FROM execution_close
+                      WHERE ABS(gross_pnl + commission + swap - net_pnl) > 0.005""")
+    ok("no close row disagrees with its own commission",
+       broken and broken[0] == 0,
+       f"{broken[0] if broken else '?'} row(s) where gross+commission+swap <> net")
 
     print("\n== a reset empties the record, not the bankroll ==")
     status, plan = call("/control/reset", DASH)

@@ -903,6 +903,90 @@ so hiding the column whenever one firm is missing the number would hide exactly 
 most need to look at. (The `firm` column's rule is the opposite one, and deliberately: it
 carries no information when every row reads the same word.)
 
+**EVERY DOLLAR FIGURE ON THE PAGE NOW CARRIES ITS SHARE — `$5,795 (5.80%)` — AND THE
+DENOMINATOR IS DIFFERENT IN EVERY COLUMN.** That is the whole reason `fleet.headroom`
+computes `target_pct` / `fail_pct` / `daily_pct` / `balance_pct` rather than the browser
+dividing by `starting_balance`: a distance in dollars does not say how much room is left,
+and $5,795 is a comfortable margin on a $250K account and nearly dead on a $25K one. Each
+share is measured against the base **its own rule** is measured from —
+
+- **target** from `starting_balance`, because the firm states the target as a percent of it;
+- **fail** from `fail_from`, which is the **peak** on a trailing firm. Dividing a winning
+  account's room by its starting balance overstates it by exactly the profit it has made,
+  on the one line you least want to be wrong about — 8.80% against a true 8.15% in
+  `checks/controlcheck.py`'s own case;
+- **daily** from `daily_start_balance`, the day's own opening figure, which is neither the
+  starting balance nor last night's close once a phase reset has landed in between.
+
+The firm's published rule rides along as `target_rule_pct` / `fail_rule_pct` /
+`daily_rule_pct`, so a tooltip says *"5.8% of 10%"* instead of leaving you to remember what
+the rule was. **A rule the firm has not declared yields `None`, never 0** — the cell draws
+its em-dash and no bracket, because a `(0%)` there reads as *no room left today*.
+
+The same rule reaches four more places, each with the denominator that makes its
+numerator mean something. `control.trade_history` returns `totals.base` / `net_pct` per
+trade and `stats.capital_base` / `net_pct` for the headline card: **the base counts an
+ACCOUNT once, not a LEG once**, because one account can hold two legs of one master trade —
+that is what the master placing two orders looks like from here, and it happened live on
+2026-08-26. Summing `starting_balance` per leg would double the capital and halve every
+percentage, invisibly. The base is also scoped exactly as the P&L above it is: note that
+`account_id` narrows the **signals**, not the decisions, so the numerator is not one
+account's P&L either — a denominator scoped differently from its numerator is a percentage
+of nothing in particular, and it would still look plausible on the card.
+
+Two rendering rules, both in `withShare()`: an absent share renders as **nothing** rather
+than `(NaN%)`, and the share is dimmer and smaller than the figure it qualifies. The slave
+table's P&L already carried a bare trailing percent at full weight, which read as a second
+column of its own — same size, same row, no relationship stated. The brackets are what fix
+that reading. `plainMoney()` exists because `money()` returns *markup*, and the double
+quotes in its null case close a `title=""` attribute.
+
+**SEVEN UNLABELLED GLYPHS IN A ROW READ AS SEVEN EQUAL ACTIONS, and they are not** — the
+first edits a label, the last erases 61,118 rows. Five rows of the fleet table was
+thirty-five 30px squares, and the only way to tell any of them apart was to hover and wait
+for a tooltip. They collapse to one **⋯** per row, opening a menu that gives the actions
+their **names** back — which is the actual fix, since the label is the thing the icon was
+standing in for. Nothing here is frequent enough to be worth a permanent square: this is a
+panel touched a few times a week.
+
+Three groups, and the grouping says something true rather than decorating the list — **what
+you typed** (reversible, no effect on trading), **what it trades** (in force on the next
+signal), **ending it**. Order runs least to most consequential, which is what the old
+strip's hairline separator was reaching for. Each item carries the **value it would
+change** — `0.95%` beside *Risk per trade*, `frees S2` beside *Unseat it* — so half the time
+the menu answers the question that made you open it and you close it again without pressing
+anything. The two locks stay distinguishable here too: *Resume routing* appears only on a
+locked row, and reads `risks the pass` in amber on a target lock against `lock resolved
+elsewhere` on any other.
+
+Four things that were bugs before they were rules, and all four were caught by rendering it
+and looking rather than by a test:
+
+- **It lives on `<body>`, fixed-positioned, not in the cell.** The table sits inside
+  `.table-scroll { overflow-x:auto }`, and an absolutely positioned child of a scroll
+  container is clipped by it — the menu would open and be cut off at the table's edge. That
+  is also why it carries a header naming the account: a panel floating free of its row has
+  to say which row it belongs to.
+- **It flips above when there is no room below, and caps its own height.** Measured at 407px
+  of menu in a 368px window: clamping to the top edge alone still overflowed the bottom, and
+  what falls off the bottom is the END of the list — the destructive group.
+  `max-height:calc(100vh - 16px)` with `overflow-y:auto` is the other half.
+- **Scrolling INSIDE the menu must not close it.** The scroll listener that closes an
+  orphaned menu is on capture, because the table scrolls in its own box and that does not
+  bubble — so the moment the menu gained an internal scrollbar, the first wheel tick over it
+  closed it. The handler feature-tests `event.target.closest`, since a page scroll targets
+  the document, which has none.
+- **`renderFleet()` returns early while a menu is open.** The 2-second poll rebuilds the
+  tbody, which destroys the button the menu is anchored to: it would float beside a row that
+  no longer exists, still carrying the id it was built with. Same rule the open dialogs and
+  the selects already follow — do not redraw what someone is using.
+
+`handleFleetAction(button)` is the one implementation both callers share. The menu dispatches
+the same `data-act`/`data-id` pair the buttons always carried, so nothing downstream changed;
+a second copy of that ladder would be the one-job-two-places split this file spends its
+comments undoing. **`🔗 bind` stays inline** in the terminal column — it is already a
+labelled control in its own cell, and moving it in would be the thing-drawn-twice mistake.
+
 ## The emergency stop (`⏻ STOP` in the header)
 
 **THE KILL SWITCH EXISTED AND COULD NOT BE PRESSED.** `db.set_halt` has been

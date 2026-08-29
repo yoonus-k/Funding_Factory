@@ -204,7 +204,13 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     """
     balance = account["balance"]
     if balance is None:
-        return {"target": None, "fail": None, "daily": None, "daily_basis": None}
+        # EVERY KEY, or a caller reading headroom()["target_pct"] raises on
+        # exactly the account this branch exists for -- one that has never
+        # reported. A missing key and a null are not the same absence.
+        return {"target": None, "fail": None, "daily": None, "daily_basis": None,
+                "target_pct": None, "fail_pct": None, "daily_pct": None,
+                "target_rule_pct": None, "fail_rule_pct": None,
+                "daily_rule_pct": None, "balance_pct": None}
 
     phase = account["phase"]
     base = account["starting_balance"]
@@ -242,10 +248,47 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
         mark = balance if not equity or equity <= 0 else min(balance, equity)
         daily = mark - daily_floor
 
+    target = base * (1 + target_pct / 100.0) - balance
+    fail = balance - fail_from * (1 - fail_pct / 100.0)
+
+    # **A DISTANCE IN DOLLARS DOES NOT SAY HOW MUCH ROOM IS LEFT, and every one
+    # of these rules is published by the firm as a percentage.** $5,795 is a
+    # comfortable margin on a $250k account and nearly dead on a $25k one, and
+    # the fleet table had no column that could tell those two rows apart.
+    #
+    # So each distance is also expressed against the base ITS OWN rule is
+    # measured from -- three different denominators, which is the whole reason
+    # this is computed here and not in the browser:
+    #
+    #   target  from `starting_balance`, because the firm states the target
+    #           as a percent of it.
+    #   fail    from `fail_from` -- the PEAK on a trailing firm, the starting
+    #           balance on a static one. Dividing a trailing account's room by
+    #           its starting balance overstates it by exactly the profit it has
+    #           made, on the one line you least want to be wrong about.
+    #   daily   from `daily_start_balance`, the day's own opening figure. That
+    #           is neither the starting balance nor last night's close once a
+    #           phase reset has landed in between.
+    #
+    # The firm's own published number rides along beside each share, so a cell
+    # can say "5.8% of 10%" instead of leaving the reader to remember the rule.
+    # `None` still means the firm has not declared it, which is not zero.
+    def share(distance, of):
+        return None if distance is None or not of else round(distance / of * 100.0, 2)
+
     return {
-        "target": base * (1 + target_pct / 100.0) - balance,
-        "fail": balance - fail_from * (1 - fail_pct / 100.0),
+        "target": target,
+        "fail": fail,
         "daily": daily,
+        "target_pct": share(target, base),
+        "fail_pct": share(fail, fail_from),
+        "daily_pct": share(daily, _column(account, "daily_start_balance")),
+        "target_rule_pct": target_pct,
+        "fail_rule_pct": fail_pct,
+        "daily_rule_pct": _column(firm, "daily_loss_pct"),
+        # Where the account IS, rather than how far it has to fall. The one
+        # figure here that is not a distance to a line.
+        "balance_pct": share(balance - base, base),
         # When the day rolls, spelled out, because the firm's hour and midnight
         # UTC are different windows and an unlabelled approximation is a lie.
         "daily_basis": None if daily is None else _daily_basis(firm),
