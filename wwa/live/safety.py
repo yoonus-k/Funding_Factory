@@ -106,18 +106,60 @@ def raise_alert(conn: sqlite3.Connection, kind: str, severity: str, summary: str
     if account_id:
         row = conn.execute("SELECT label FROM prop_account WHERE account_id=?",
                            (account_id,)).fetchone()
-        label = row["label"] if row else str(account_id)
-    if notify.alert(kind, severity, summary, detail, label or node_id):
+        # `a1 · FTMO 100K #1`, which is what the fleet table, the calendar and
+        # the trade log all call it. The label alone made the channel the one
+        # surface that did not say which account id you were looking at.
+        label = f"{notify.acct(account_id)} · {row['label']}".strip(" ·")             if row and row["label"] else notify.acct(account_id)
+    # THE PUSH IS NOW A ROW, NOT A THREAD. It is written in this same
+    # transaction, so an alert and its announcement cannot disagree about
+    # having happened, and `wwa/live/notify.py`'s worker owns the wire.
+    # `escalate=True` is the half that was missing: a critical that is still
+    # uncleared re-pushes on a schedule, because one message followed by
+    # silence is indistinguishable from a condition that fixed itself.
+    if notify.enqueue(conn, "alert", f"alert:{dedupe_key}", notify.TOPIC_ALERTS,
+                      severity,
+                      notify.render_alert(kind, severity, summary, detail,
+                                          label or node_id),
+                      escalate=True) is not None:
+        # "An outbox row exists for this", which is what it now means. Whether
+        # it reached Telegram is on the row itself, which is the only place
+        # that can answer it honestly.
         conn.execute("UPDATE alert SET notified_at=? WHERE alert_id=?", (stamp, alert_id))
     print(f"[alert] {severity.upper()} {kind}: {summary}", flush=True)
     return alert_id
 
 
 def clear_alert(conn: sqlite3.Connection, dedupe_key: str) -> int:
-    """Close a live alert whose condition has gone away."""
-    return conn.execute(
+    """Close a live alert whose condition has gone away.
+
+    **THE CLEAR IS ALSO A MESSAGE.** An alert used to close in silence, so the
+    channel could only ever tell you that things had got worse -- and a
+    resolution line is what lets you stop watching. It is threaded under the
+    original, so one condition stays one conversation however long it ran.
+
+    This is called on every reconcile for conditions that are not open, which
+    is why the SELECT comes first: with nothing to clear it costs one indexed
+    lookup and writes nothing.
+    """
+    row = conn.execute(
+        "SELECT alert_id, kind, raised_at, seen_count FROM alert "
+        "WHERE dedupe_key=? AND cleared_at IS NULL", (dedupe_key,)).fetchone()
+    stamp = now()
+    changed = conn.execute(
         "UPDATE alert SET cleared_at=? WHERE dedupe_key=? AND cleared_at IS NULL",
-        (now(), dedupe_key)).rowcount
+        (stamp, dedupe_key)).rowcount
+    if changed and row is not None:
+        notify.stop_escalating(conn, f"alert:{dedupe_key}")
+        raised = _parse(row["raised_at"])
+        held = (_utcnow() - raised).total_seconds() if raised else 0
+        notify.enqueue(
+            conn, "alert", f"alert:{dedupe_key}:cleared:{row['alert_id']}",
+            notify.TOPIC_ALERTS, "info",
+            notify.block(f"✅ CLEARED  {row['kind']}", [
+                f"{dedupe_key} · open {notify.age(held)} "
+                f"· seen {row['seen_count']:,}×",
+            ]), reply_to_key=f"alert:{dedupe_key}")
+    return changed
 
 
 def open_alerts(conn: sqlite3.Connection, severity: str | None = None) -> list[dict]:
@@ -145,6 +187,13 @@ def audit(conn: sqlite3.Connection, actor: str, action: str,
     """, (actor, action, subject_type, None if subject_id is None else str(subject_id),
           json.dumps(before, default=str) if before else None,
           json.dumps(after, default=str) if after else None, now(), source))
+    # THE CHANNEL HANGS OFF HERE RATHER THAN OFF FOURTEEN CALL SITES. Every
+    # lifecycle operation already writes this row, carrying the actor, the
+    # subject and the before/after -- which is the message. Hooking the one
+    # chokepoint means a fifteenth operation cannot ship without an
+    # announcement, and `notify.AUDIT_EVENTS` still decides which ones are
+    # worth one.
+    notify.push_audit(conn, actor, action, subject_type, subject_id, before, after)
 
 
 # ---------------------------------------------------------------------------
@@ -556,10 +605,27 @@ def check_stale_nodes(conn: sqlite3.Connection, limit_seconds: int) -> int:
             clear_alert(conn, key)
             continue
         stale += 1
-        raise_alert(conn, NODE_STALE, "warn",
-                    f"{row['node_id']} has not reported since {row['last_ping'] or 'ever'}",
+        held = conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(volume), 0) AS lots, "
+            "       COALESCE(SUM(last_profit), 0) AS pnl "
+            "  FROM execution WHERE account_id=? AND status='open'",
+            (row["account_id"],)).fetchone()
+        open_count = int(held["n"] or 0)
+        parts = [f"{row['node_id']} has not reported since "
+                 f"{row['last_ping'] or 'ever'}",
+                 f"Routing to {row['label'] or row['account_id']} has stopped."]
+        if open_count:
+            parts.append(f"{open_count} position(s) open, "
+                         f"{float(held['lots']):.2f} lots, "
+                         f"{float(held['pnl']):+,.2f} floating.")
+            parts.append("They are NOT being managed.")
+        summary = chr(10).join(parts)
+        raise_alert(conn, NODE_STALE, "warn", summary,
                     dedupe_key=key, account_id=row["account_id"],
-                    node_id=row["node_id"], detail={"last_ping": row["last_ping"]})
+                    node_id=row["node_id"],
+                    detail={"last_ping": row["last_ping"],
+                            "open_positions": open_count,
+                            "floating": round(float(held["pnl"] or 0), 2)})
     return stale
 
 
@@ -580,9 +646,18 @@ def systemic_halt_check(conn: sqlite3.Connection) -> bool:
         set_halt(conn, True, "router is being disobeyed (unrouted positions)", "system")
         audit(conn, "system", "auto_halt", "fleet", None,
               after={"reason": ORPHAN_UNROUTED, "accounts": unrouted}, source="safety")
-        notify.alert("auto_halt", "critical",
-                     "FLEET HALTED: positions are open that the router did not "
-                     "authorise. Every route is now refused.", {"accounts": unrouted})
+        notify.enqueue(conn, "halt", f"halt:auto:{ORPHAN_UNROUTED}:{now()}",
+                       notify.TOPIC_ALERTS, "critical",
+                       notify.block("⏻ FLEET HALTED", [
+                           "by system",
+                           f"reason the router is being disobeyed",
+                           notify.RULE,
+                           f"{unrouted} account(s) hold positions the router did",
+                           "not authorise. Every route is now refused.",
+                           "",
+                           "A halt is not a flatten. Open positions stay open,",
+                           "still follow the master, and still close with it.",
+                       ], notify.link_to("#fleet")), pin=True, escalate=True)
         return True
 
     recent = (_utcnow() - timedelta(minutes=30)).isoformat()
@@ -594,8 +669,17 @@ def systemic_halt_check(conn: sqlite3.Connection) -> bool:
         set_halt(conn, True, f"{breaches} accounts breached within 30 minutes", "system")
         audit(conn, "system", "auto_halt", "fleet", None,
               after={"reason": "multi_breach", "accounts": breaches}, source="safety")
-        notify.alert("auto_halt", "critical",
-                     f"FLEET HALTED: {breaches} accounts breached a limit within "
-                     "30 minutes. That is not one bad evaluation.", None)
+        notify.enqueue(conn, "halt", f"halt:auto:multi_breach:{now()}",
+                       notify.TOPIC_ALERTS, "critical",
+                       notify.block("⏻ FLEET HALTED", [
+                           "by system",
+                           "reason several accounts breached at once",
+                           notify.RULE,
+                           f"{breaches} accounts breached a limit within 30",
+                           "minutes. That is not one bad evaluation.",
+                           "",
+                           "A halt is not a flatten. Open positions stay open,",
+                           "still follow the master, and still close with it.",
+                       ], notify.link_to("#fleet")), pin=True, escalate=True)
         return True
     return False

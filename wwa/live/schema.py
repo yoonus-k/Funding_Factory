@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 class SchemaVersionError(RuntimeError):
@@ -981,6 +981,89 @@ V18 = [
     "ALTER TABLE fleet_policy ADD COLUMN news_calendar_max_age_minutes INTEGER NOT NULL DEFAULT 180",
 ]
 
+# THE ALERT WAS RAISED AND THERE WAS NOWHERE FOR IT TO GO. On 26 August
+# `orphan_unmapped` fired at 00:20:05, five seconds after the first bad fill,
+# and was re-raised 27 times over 96 minutes before the stop-out. `notify.py`
+# pushed it once, on a daemon thread, and then never again -- so the channel
+# could only ever say that things had got worse, never that they had stayed
+# that way or stopped.
+#
+# The outbox is the record of what was PUSHED, which is not the same as what
+# HAPPENED -- `alert`, `execution` and `audit_log` are still the record.
+# Three columns carry the whole design:
+#
+# * **`dedupe_key` is UNIQUE**, so a hook that fires twice, or a process that
+#   restarts mid-send, cannot double-post. `signal:412` is one message for the
+#   life of that trade.
+# * **`message_id`** is what makes an edit possible at all. Without it every
+#   update would be a new message, and the feed would be the thing it exists to
+#   avoid.
+# * **`queued_at` is the coalescing clock, and it is NOT `created_at`.** It
+#   moves every time the body is rewritten, so the window is measured on the
+#   current TEXT rather than on the row -- which is what turns five fills
+#   arriving over two seconds into one edit instead of one edit per fill.
+#
+# `pin` is here because the halt message is pinned and the resume unpins it, and
+# a message that behaves differently on the wire has to say so somewhere the
+# worker can read.
+NOTIFICATION_DDL = """
+CREATE TABLE IF NOT EXISTS notification (
+    notification_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- signal | close | alert | acct | halt | news | digest | spill | test
+    kind        TEXT    NOT NULL,
+    dedupe_key  TEXT    NOT NULL UNIQUE,
+    topic       TEXT    NOT NULL CHECK (topic IN ('activity','alerts')),
+    severity    TEXT    NOT NULL CHECK (severity IN ('info','warn','critical')),
+    -- Rendered HTML, ready for the wire.
+    body        TEXT    NOT NULL,
+    -- Telegram's, once sent. NULL means never delivered.
+    message_id  INTEGER,
+    -- Threads a close under its open, and an escalation under its alert.
+    -- **The KEY is what is stored and the id is resolved at SEND time**: the
+    -- parent is usually still queued when the child is written -- a halt and
+    -- its resume, an alert and its escalation -- so resolving the id up front
+    -- left every thread flat.
+    reply_to_key TEXT,
+    reply_to    INTEGER,
+    state       TEXT    NOT NULL CHECK (state IN
+                    ('queued','sent','edited','failed','dropped')),
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT    NOT NULL,
+    queued_at   TEXT    NOT NULL,
+    sent_at     TEXT,
+    edited_at   TEXT,
+    -- Criticals only, and NULL once the condition clears.
+    escalate_at TEXT,
+    pin         INTEGER NOT NULL DEFAULT 0,
+    error       TEXT
+)
+"""
+
+# **They are NOT in `defaults.yaml`**: the simulator has no Telegram, no clock
+# and no channel, and a config field the engine never reads is the
+# inert-parameter debt this repo has already paid off once. Same argument the
+# news settings went in on, and `checks/parity.py` asserts the same thing about
+# both.
+#
+# `notify_digest_hour_utc` is -1 for "follow `firm.daily_reset_hour_utc`" rather
+# than NULL, because `control._carry_live_columns` reads "what was asked, else
+# what is in force, else the documented default" -- a NULL in force falls
+# through to the default on every supersede, so the setting could never be held.
+V19 = [
+    NOTIFICATION_DDL,
+    "CREATE INDEX IF NOT EXISTS ix_notification_pending "
+    "ON notification(state, queued_at)",
+    "CREATE INDEX IF NOT EXISTS ix_notification_escalate "
+    "ON notification(escalate_at) WHERE escalate_at IS NOT NULL",
+    "ALTER TABLE fleet_policy ADD COLUMN notify_activity_enabled INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE fleet_policy ADD COLUMN notify_min_severity TEXT NOT NULL DEFAULT 'info'",
+    "ALTER TABLE fleet_policy ADD COLUMN notify_coalesce_seconds INTEGER NOT NULL DEFAULT 3",
+    "ALTER TABLE fleet_policy ADD COLUMN notify_escalate_minutes TEXT NOT NULL "
+    """DEFAULT '[15,60,240]'""",
+    "ALTER TABLE fleet_policy ADD COLUMN notify_digest_hour_utc INTEGER NOT NULL DEFAULT -1",
+    "ALTER TABLE fleet_policy ADD COLUMN notify_rate_per_minute INTEGER NOT NULL DEFAULT 15",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -999,6 +1082,7 @@ MIGRATIONS: dict[int, list[str]] = {
     16: V16,
     17: V17,
     18: V18,
+    19: V19,
 }
 
 

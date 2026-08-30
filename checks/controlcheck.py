@@ -2110,10 +2110,19 @@ try:
     # `reconciliation` had no retention at all -- `maybe_prune` deleted from
     # `account_snapshot` and said so in its docstring as though that were a
     # considered scope. Executions and closes staying out IS considered.
+    #
+    # `notification` is the third, and naming it the day it was created is the
+    # whole lesson of the second: `reconciliation` reached 69,785 rows by being
+    # a table of exactly this shape that nobody had listed.
     from wwa.live import executions as _executions
-    ok("both series tables are pruned, and the record is not",
-       {t for t, *_ in _executions.PRUNABLE} == {"account_snapshot", "reconciliation"},
-       ", ".join(sorted(t for t, *_ in _executions.PRUNABLE)))
+    pruned = {t for t, *_ in _executions.PRUNABLE}
+    ok("every series table is pruned",
+       pruned == {"account_snapshot", "reconciliation", "notification"},
+       ", ".join(sorted(pruned)))
+    ok("...and the record is not",
+       not pruned & {"execution", "execution_close", "signal", "routing_decision",
+                     "cash_flow", "audit_log"},
+       "executions and closes are what the ROI is measured against")
 
     # -----------------------------------------------------------------------
     # THE EMERGENCY STOP.
@@ -2447,6 +2456,258 @@ try:
        broken and broken[0] == 0,
        f"{broken[0] if broken else '?'} row(s) where gross+commission+swap <> net")
 
+    # =======================================================================
+    # THE CHANNEL
+    # =======================================================================
+    #
+    # **A fake transport, and no network.** Every assertion below runs against
+    # the real `notify` module with `_call` replaced, in THIS process, on the
+    # same database the server is using -- so the outbox, the coalescing, the
+    # threading and the escalation are the shipped ones and only the wire is
+    # not. A check that reached Telegram would be a check that fails when the
+    # internet does, on a suite that is meant to answer whether the code works.
+    print("\n== the channel ==")
+    from wwa.live import notify as _notify
+
+    WIRE: list = []
+    _mid = [9000]
+
+    def fake_call(method, payload):
+        WIRE.append((method, payload))
+        _mid[0] += 1
+        return {"ok": True, "result": {"message_id": _mid[0]}}
+
+    def chan_conn():
+        conn = sqlite3.connect(DB, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    real_call, real_token, real_chat = _notify._call, _notify.BOT_TOKEN, _notify.CHAT_ID
+    conn = chan_conn()
+    try:
+        # ---- unconfigured is visible, not silent -------------------------
+        _notify.BOT_TOKEN, _notify.CHAT_ID = "", ""
+        _notify.enqueue(conn, "test", "chk:off", _notify.TOPIC_ALERTS, "critical",
+                        _notify.block("off", ["nothing is configured"]))
+        conn.commit()
+        row = conn.execute("SELECT state FROM notification WHERE dedupe_key='chk:off'"
+                           ).fetchone()
+        ok("with no bot token the row is written and marked dropped",
+           row is not None and row["state"] == "dropped",
+           "you can read what would have gone out before you turn it on")
+        ok("...and /health says so rather than nothing",
+           _notify.health(conn)["status"] == "unconfigured",
+           "unconfigured is a state, not an absence")
+
+        # ---- the outbox is the idempotency -------------------------------
+        _notify.BOT_TOKEN, _notify.CHAT_ID = "test:token", "-100999"
+        _notify._call = fake_call
+        _notify._sent_at.clear()
+
+        for _ in range(3):
+            _notify.enqueue(conn, "signal", "chk:sig", _notify.TOPIC_ACTIVITY,
+                            "info", _notify.block("one trade", ["entry 1.1000"]))
+        conn.commit()
+        count = conn.execute(
+            "SELECT COUNT(*) FROM notification WHERE dedupe_key='chk:sig'").fetchone()[0]
+        ok("a hook that fires three times writes ONE row",
+           count == 1, "dedupe_key is UNIQUE -- that is the idempotency")
+
+        # ---- the coalescing window ---------------------------------------
+        before = len(WIRE)
+        _notify.drain(conn, wait=True)
+        conn.commit()
+        ok("a freshly written row is held for the coalescing window",
+           len(WIRE) == before,
+           "five fills over two seconds become one edit, not five messages")
+
+        sent = _notify.drain(conn)
+        conn.commit()
+        ok("...and goes out once the window is ignored", sent >= 1,
+           f"{sent} delivered")
+        row = conn.execute("SELECT * FROM notification WHERE dedupe_key='chk:sig'"
+                           ).fetchone()
+        ok("the delivered row records the message id it was given",
+           row["state"] == "sent" and row["message_id"],
+           f"message_id {row['message_id']}")
+
+        # ---- an update is an EDIT, not a second message -------------------
+        before = len(WIRE)
+        _notify.enqueue(conn, "signal", "chk:sig", _notify.TOPIC_ACTIVITY, "info",
+                        _notify.block("one trade", ["entry 1.1000", "FLEET 4 of 5"]))
+        conn.commit()
+        _notify.drain(conn)
+        conn.commit()
+        methods = [m for m, _ in WIRE[before:]]
+        ok("a second enqueue on a live key edits the message it already sent",
+           methods == ["editMessageText"],
+           "a Telegram edit does not re-notify -- one buzz per trade")
+        row = conn.execute("SELECT * FROM notification WHERE dedupe_key='chk:sig'"
+                           ).fetchone()
+        ok("...and keeps the same message id", row["state"] == "edited",
+           f"still #{row['message_id']}")
+
+        # ---- threading resolves at SEND time ------------------------------
+        # The parent is usually still queued when the child is written -- a halt
+        # and its resume, an alert and its escalation -- so resolving the id at
+        # enqueue time left every thread flat.
+        _notify.enqueue(conn, "alert", "chk:parent", _notify.TOPIC_ALERTS,
+                        "critical", _notify.block("parent", ["x"]))
+        _notify.enqueue(conn, "alert", "chk:child", _notify.TOPIC_ALERTS, "info",
+                        _notify.block("child", ["y"]), reply_to_key="chk:parent")
+        conn.commit()
+        pending_child = conn.execute(
+            "SELECT reply_to FROM notification WHERE dedupe_key='chk:child'").fetchone()
+        ok("a child written before its parent is sent has no id to point at yet",
+           pending_child["reply_to"] is None, "which is why the KEY is what is stored")
+        _notify.drain(conn)
+        conn.commit()
+        parent = conn.execute(
+            "SELECT message_id FROM notification WHERE dedupe_key='chk:parent'").fetchone()
+        child = conn.execute(
+            "SELECT reply_to FROM notification WHERE dedupe_key='chk:child'").fetchone()
+        ok("...and it is threaded under it once the parent has one",
+           child["reply_to"] == parent["message_id"],
+           f"reply_to {child['reply_to']} == parent {parent['message_id']}")
+
+        # ---- escalation ---------------------------------------------------
+        # THE HALF THAT WAS MISSING, and the reason 26 August went unread:
+        # `raise_alert` pushed on the first sighting and then never again, so a
+        # condition that ran for 96 minutes produced one message and silence.
+        poke("INSERT INTO alert (kind, severity, dedupe_key, raised_at, last_seen,"
+             "                   seen_count, detail)"
+             " VALUES ('orphan_unmapped','critical','chk:orphan',"
+             "         datetime('now','-30 minutes'), datetime('now'), 180, '{}')")
+        _notify.enqueue(conn, "alert", "alert:chk:orphan", _notify.TOPIC_ALERTS,
+                        "critical", _notify.block("orphan", ["1 position"]),
+                        escalate=True)
+        conn.commit()
+        row = conn.execute(
+            "SELECT escalate_at FROM notification WHERE dedupe_key='alert:chk:orphan'"
+            ).fetchone()
+        ok("a critical alert is written with a re-push time on it",
+           row["escalate_at"] is not None, f"due {row['escalate_at']}")
+
+        conn.execute("UPDATE notification SET escalate_at=datetime('now','-1 minute')"
+                     " WHERE dedupe_key='alert:chk:orphan'")
+        conn.commit()
+        _notify.drain(conn)
+        conn.commit()
+        again = conn.execute(
+            "SELECT COUNT(*) FROM notification WHERE dedupe_key LIKE 'alert:chk:orphan:still%'"
+            ).fetchone()[0]
+        ok("an uncleared critical re-pushes when it comes due",
+           again == 1, "one message then silence is indistinguishable from a fix")
+
+        # And it stops the moment the condition goes away.
+        poke("UPDATE alert SET cleared_at=datetime('now') WHERE dedupe_key='chk:orphan'")
+        conn.execute("UPDATE notification SET escalate_at=datetime('now','-1 minute')"
+                     " WHERE dedupe_key='alert:chk:orphan'")
+        conn.commit()
+        _notify.drain(conn)
+        conn.commit()
+        row = conn.execute(
+            "SELECT escalate_at FROM notification WHERE dedupe_key='alert:chk:orphan'"
+            ).fetchone()
+        ok("...and stops escalating once it clears", row["escalate_at"] is None,
+           "a cleared alert does not go on shouting")
+
+        # ---- a bounded failure is bounded ---------------------------------
+        def forbidden(method, payload):
+            raise _notify._Bounded("HTTP 403: bot was kicked from the group")
+
+        _notify._call = forbidden
+        _notify.enqueue(conn, "test", "chk:403", _notify.TOPIC_ALERTS, "info",
+                        _notify.block("gone", ["x"]))
+        conn.commit()
+        _notify.drain(conn)
+        conn.commit()
+        row = conn.execute(
+            "SELECT state, attempts, error FROM notification WHERE dedupe_key='chk:403'"
+            ).fetchone()
+        ok("a 403 gives up at once rather than retrying for ever",
+           row["state"] == "failed" and row["attempts"] == 1,
+           f"{row['attempts']} attempt, {row['error'][:40]}")
+
+        _notify._call = fake_call
+        _notify.enqueue(conn, "test", "chk:403", _notify.TOPIC_ALERTS, "info",
+                        _notify.block("gone", ["y"]))
+        conn.commit()
+        row = conn.execute(
+            "SELECT state FROM notification WHERE dedupe_key='chk:403'").fetchone()
+        ok("...and a later hook does not quietly put it back in the queue",
+           row["state"] == "failed",
+           "requeuing on every fill is how a removed bot becomes a busy loop")
+
+        # ---- the token bucket ---------------------------------------------
+        _notify._sent_at.clear()
+        _notify._sent_at.extend([__import__("time").monotonic()] * 15)
+        before = len(WIRE)
+        _notify.enqueue(conn, "test", "chk:bucket", _notify.TOPIC_ACTIVITY, "info",
+                        _notify.block("over", ["x"]))
+        conn.commit()
+        _notify.drain(conn)
+        conn.commit()
+        ok("a full bucket sends nothing rather than earning a 429",
+           len(WIRE) == before,
+           "Telegram's group ceiling is ~20/min and 429 throttles harder")
+        _notify._sent_at.clear()
+
+        # ---- the trade feed reads the real record --------------------------
+        signal = read("SELECT signal_id FROM signal WHERE seq IS NOT NULL "
+                      "ORDER BY signal_id LIMIT 1")
+        if signal:
+            body = _notify.signal_body(conn, signal[0])
+            ok("a signal renders its fleet block off the routing decisions",
+               "FLEET" in body and "copied" in body,
+               "4 of 5 plus the reason the fifth sat out is the whole point")
+            # `computed_volume` is RISK IN ACCOUNT CURRENCY, not lots -- the
+            # design said otherwise and it printed "3,740.75 lots" on a fleet
+            # that traded 6.6 of them.
+            ok("...and never calls the router's risk figure a lot size",
+               "at risk" in body or "lots" in body,
+               "the server decides risk; only the terminal can size an order")
+
+        # ---- the settings are on the policy, and reachable ------------------
+        status, view = call("/control/notify", DASH)
+        ok("the channel has a page to read it from", status == 200 and view.get("ok"),
+           f"{len(view.get('recent', []))} row(s) in the outbox")
+        ok("...which reports whether the secrets are set and never what they are",
+           "configured" in (view.get("transport") or {})
+           and not any("token" in str(k).lower() for k in (view.get("transport") or {})),
+           "a Telegram group is a place messages get forwarded out of")
+
+        status, saved = call("/control/notify/settings", DASH,
+                             {"notify_min_severity": "warn",
+                              "notify_escalate_minutes": [5, 20]})
+        ok("a setting can be changed from the page, not only from tradesync.env",
+           status == 200 and saved["settings"]["notify_min_severity"] == "warn",
+           "CLI-only is the half-shipping this repo has a rule against")
+        ok("...and the escalation schedule with it",
+           saved["escalate_minutes"] == [5, 20], str(saved["escalate_minutes"]))
+
+        status, _ = call("/control/notify/settings", DASH,
+                         {"notify_min_severity": "loud"})
+        ok("a severity that is not one refuses rather than being stored",
+           status == 400, "a floor nobody chose is a floor nobody can reason about")
+
+        status, _ = call("/control/notify/settings", DASH, {"max_risk_pct": 9.0})
+        ok("and it will not write a setting that is not the channel's",
+           status == 400, "this form is not a back door into the fleet policy")
+
+        # THE POLICY SUPERSEDE MUST CARRY THEM. This is the exact bug
+        # `LIVE_POLICY_COLUMNS` was created for: both writers listed only
+        # `POLICY_COLUMNS`, so changing a seat count silently reset seven
+        # unrelated settings to the schema default.
+        call("/control/policy", DASH, {"eval1_seats": 5})
+        status, after = call("/control/notify", DASH)
+        ok("changing an unrelated policy setting does not reset the channel",
+           after["settings"]["notify_min_severity"] == "warn",
+           "carried by _carry_live_columns, not by the schema default")
+    finally:
+        _notify._call, _notify.BOT_TOKEN, _notify.CHAT_ID = \
+            real_call, real_token, real_chat
+        conn.close()
     print("\n== a reset empties the record, not the bankroll ==")
     status, plan = call("/control/reset", DASH)
     money = plan.get("money") or {}
@@ -2497,6 +2758,25 @@ try:
        before_news[0] > 0
        and read("SELECT COUNT(*) FROM news_event WHERE ignored=1") == before_news,
        f"{before_news[0]} muted event(s)")
+
+    # EVERY TABLE IS CLASSIFIED, or a reset silently leaves one standing. The
+    # case that made this worth asserting: `notification` keyed on
+    # `signal:{signal_id}`, with the ids restarting after the wipe -- so the
+    # first trade of the new record would have found a row already `sent` and
+    # EDITED a message about a trade that no longer existed into a description
+    # of one that does.
+    from wwa.live import control as _control
+    _db = sqlite3.connect(DB, timeout=10)
+    try:
+        live_tables = {r[0] for r in _db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%'")}
+    finally:
+        _db.close()
+    classified = {t for t, *_ in _control.RESET_TABLES}
+    ok("every table the schema creates has a place in the reset plan",
+       not (live_tables - classified),
+       ", ".join(sorted(live_tables - classified)) or "none unclassified")
 
 except BaseException:
     # A call that times out or 500s is unreadable without the server's own

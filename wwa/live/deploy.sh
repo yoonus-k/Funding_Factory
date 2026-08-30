@@ -200,11 +200,23 @@ WWA_DASHBOARD_KEY=$DASH_KEY
 # terminals carry no credential -- they reach the API over loopback.
 WWA_MASTER_KEY=$MSTR_KEY
 WWA_TRADESYNC_DB=$APP_DIR/tradesync.db
-# Alerts. Unset = alerts are still recorded in the \`alert\` table, just not
-# pushed. A dashboard showing a red dot only helps if someone is looking at it.
+# THE CHANNEL. Unset = every message is still WRITTEN to the \`notification\`
+# table and marked \`dropped\`, so you can read what would have gone out before
+# you turn it on. A dashboard showing a red dot only helps if someone is
+# looking at it.
+#
+# Mint the bot with @BotFather, make the supergroup, enable Topics, and add the
+# bot as an admin with post / edit / pin. These land on the box that holds the
+# trading keys, so they are yours to create.
 WWA_TELEGRAM_BOT_TOKEN=${WWA_TELEGRAM_BOT_TOKEN:-}
 WWA_TELEGRAM_CHAT_ID=${WWA_TELEGRAM_CHAT_ID:-}
-WWA_NOTIFY_MIN_SEVERITY=${WWA_NOTIFY_MIN_SEVERITY:-warn}
+# message_thread_id of the "Alerts" topic. Unset is degraded but working:
+# everything lands in one stream instead of two.
+WWA_TELEGRAM_ALERT_THREAD=${WWA_TELEGRAM_ALERT_THREAD:-}
+# The plain domain, for "open in dashboard". NEVER a key: a Telegram group is a
+# place messages get forwarded out of, and the dashboard key halts the fleet
+# and resets the database.
+WWA_DASHBOARD_URL=${WWA_DASHBOARD_URL:-${DOMAIN:+https://$DOMAIN}}
 EOF
 fi
 chmod 600 "$ENV_FILE"
@@ -460,7 +472,50 @@ OnBootSec=2min
 WantedBy=timers.target
 EOF
 
+# THE DAILY REPORT. Same shape as the news timer and for the same reason: an
+# outbound HTTPS call must never happen on the path five terminals poll ten
+# times a second. `notify digest` writes one outbox row and drains it.
+#
+# **Hourly, not daily, and the report itself decides whether it is due.** A
+# fixed OnCalendar would have to hard-code the firm's reset hour into a unit
+# file, where changing it means a redeploy -- and `notify_digest_hour_utc`
+# already answers that question from the policy, which is the one place it can
+# be changed without one. `dedupe_key` is the trading day, so the twenty-three
+# hours that are not due cost one INSERT OR IGNORE and post nothing.
+echo "[8/8] Installing the daily report timer..."
+cat > /usr/local/bin/tradesync-digest <<EOF
+#!/bin/bash
+set -euo pipefail
+set -a; . $ENV_FILE; set +a
+cd $APP_DIR
+exec $APP_DIR/venv/bin/python -m wwa.live.fleetctl notify digest --if-due
+EOF
+chmod +x /usr/local/bin/tradesync-digest
+cat > /etc/systemd/system/tradesync-digest.service <<'EOF'
+[Unit]
+Description=Trade Sync daily report to the channel
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tradesync-digest
+EOF
+cat > /etc/systemd/system/tradesync-digest.timer <<'EOF'
+[Unit]
+Description=Post the daily report at the firm's own reset hour
+[Timer]
+OnCalendar=*:02
+# A box that was off through the reset hour still owes you the report, and the
+# dedupe key stops a catch-up run posting a second one.
+Persistent=true
+OnBootSec=5min
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
+systemctl enable tradesync-digest.timer >/dev/null
+systemctl start tradesync-digest.timer
 systemctl enable tradesync-backup.timer >/dev/null
 systemctl start tradesync-backup.timer
 systemctl enable tradesync-news.timer >/dev/null

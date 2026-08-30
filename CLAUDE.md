@@ -1414,6 +1414,192 @@ Note the section has to lift `min_trading_days` first: a rehearsal stamps every 
 the same timestamp, so under that gate nothing is ever promoted and the assertions pass by
 having nothing to look at.
 
+## The channel (`wwa/live/notify.py`)
+
+**THE ALERT WAS RAISED AND THERE WAS NOWHERE FOR IT TO GO — live schema v19 adds
+`notification` and six `fleet_policy` columns.** On 26 August `orphan_unmapped`
+fired at 00:20:05, five seconds after the first bad fill, and was re-raised 27
+times over 96 minutes before the stop-out. `notify.send` pushed it once, on a
+daemon thread, and then never again — so the channel could only ever say that
+things had got *worse*, never that they had stayed that way, and one message
+followed by silence is indistinguishable from a condition that fixed itself.
+
+**Two topics in one supergroup, and the split is the whole design.** `activity`
+carries trades, closes, promotions, seat changes, cash and the daily report and
+is *designed to be muted*; `alerts` carries breaches, orphans, drift, stale
+terminals, the kill switch and news flattens and is not. A channel that fires on
+every normal event is a channel you mute, and adding a chatty trade feed to the
+destination that already went unread would have recreated 26 August with more
+steps. One supergroup with Forum topics means **one `chat_id`, one bot token, one
+permission surface** — Telegram mutes a topic, not a chat — where two chats would
+be two secrets in `tradesync.env` and two chances for one to be misconfigured
+silently. The topic is just where the severity lands: `message_thread_id`.
+
+**`/control/notify/*`, never `/telegram/*`.** That prefix is already an INBOUND
+signal source (`/telegram/signal`, `/telegram/pending`, `/telegram/force_entry`)
+that feeds trades *into* the copier and is loopback-only. Everything here is
+outbound and sits behind the dashboard key; reusing the word would put "a trade
+arrived" and "we announced a trade" on one prefix across two auth boundaries.
+
+**The request path only ENQUEUES.** Five terminals poll every 500 ms and nothing
+on that path may make an outbound HTTPS call — the same rule `news.py` follows,
+and for the same reason. A hook costs one INSERT in the transaction it is already
+in; a single worker thread (`notify.start()`, from `api.py` at import) owns the
+wire. **One worker, not one thread per push**: the version this replaces spawned
+a daemon thread per message, which with three alerts a year is fine and with a
+trade feed delivers *out of order* — "closed" arriving before "opened". One
+thread draining one queue gives ordering and rate limiting for free.
+
+**`dedupe_key` is UNIQUE, and that is the idempotency.** `signal:412` is one
+message for the life of that trade however many times the hook fires and however
+many times the process restarts mid-send. A second enqueue on a live key is an
+**edit**: the body is replaced, the row returns to `queued`, and the worker
+resolves it against `message_id` into `editMessageText`. A Telegram edit does not
+re-notify, which is exactly what is wanted — one buzz when the trade opens, and
+then the message quietly becomes the live record of it. **Two pushes per trade,
+the open and the close, is the whole cost of the feed**, against sixteen events
+for one master signal fanning out to five decisions, five fills and five closes.
+
+Four columns carry the rest of it, and two are not in the original sketch:
+
+- **`queued_at` is the coalescing clock and is NOT `created_at`.** It moves every
+  time the body is rewritten, so the window is measured on the current *text*
+  rather than on the row — which is what turns five fills arriving over two
+  seconds into one edit instead of one edit per fill.
+- **`reply_to_key` is stored and `reply_to` is resolved at SEND time.** The
+  parent is usually still queued when the child is written — a halt and its
+  resume, an alert and its escalation — so resolving the id at enqueue time left
+  every thread flat. `checks/controlcheck.py` asserts both halves.
+- `pin` exists because the halt message is pinned and the resume unpins it.
+- `escalate_at` is the missing half above: an uncleared `critical` re-pushes at
+  15 / 60 / 240 minutes as a reply on its own thread. `warn` never escalates.
+  **The clear is also a message**, threaded under the original, because an alert
+  that closes in silence leaves a channel that can only report deterioration.
+
+**Unconfigured is visible, not silent.** With no bot token the rows are still
+written, with `state='dropped'`, so you can read what would have gone out before
+turning it on; `/health` reports `notify: unconfigured`, which is a state and not
+a failure. A `failed` row makes it `degraded` — the failure mode that matters is
+the quiet one, where the fleet keeps trading and the announcements stop.
+
+**A bounded failure is bounded.** 403 (bot removed), 401 (revoked token) and 400
+(a message that cannot render) stop at once and rest as `failed`; anything else
+retries five times with the attempt count on the row. **A later hook does not
+quietly requeue a failed row** — retrying a removed bot on every fill is how a
+notification system becomes a busy loop — so `retry failed` on the page (and
+`control.notify_retry`) is an act. 429 honours `retry_after` exactly, and the
+token bucket sits at 15/min under Telegram's ~20/min group ceiling so it should
+never be reached; on overflow the non-critical tail **collapses into one "… and N
+more" line** rather than queueing a backlog that arrives ten minutes late and
+describes a market that has moved. The outbox is bounded at 500 rows and drops
+the oldest `info` first; `critical` is never dropped for depth.
+
+**Nothing raises.** Every entry point swallows its own exceptions: the `alert`
+row, the `execution` and the `audit_log` entry are the record, and this is the
+announcement. A notification bug must not be able to fail a trade.
+
+**No dashboard key ever reaches a message.** Every "open in dashboard" is
+`WWA_DASHBOARD_URL` plus a fragment and the browser authenticates as it always
+has. A Telegram group is a place messages get forwarded out of, and the dashboard
+key halts the fleet and resets the database — the whole reason it is separate
+from the master key is that it has no business anywhere casual. The page reports
+*whether* each secret is set and never what it is.
+
+**The hook for every lifecycle event is `safety.audit`, not fourteen call sites
+in `control.py`.** Every one of those operations already writes an audit row
+carrying the actor, the subject and the before/after — which *is* the message —
+so hanging the announcement off the one chokepoint means a fifteenth operation
+cannot ship without one. `notify.AUDIT_EVENTS` still decides which are worth a
+message, because auto-announcing every internal write is how the channel becomes
+the thing it exists to avoid. `cash_add` writes no audit row (it *is* the record)
+and is hooked directly, with `bankroll.available` — the budget, not the
+strategy's `net` — on the line under the movement. `halt` and `unhalt` are
+audited like everything else and are deliberately **absent** from the table: the
+switch has its own format carrying **both of its lists**, and it is posted from
+`control.halt` where those lists exist. *"The system is halted" must never be
+read as "I am flat"*, and a channel printing only the withdrawal count would
+teach exactly that misreading.
+
+**A lock draws red on Alerts and a target lock draws green on Activity** — the
+same split `safety.TARGET_LOCK_REASON` already forces on the fleet table. One red
+word for two opposite meanings is how you learn to ignore the one that matters.
+
+**`computed_volume` is RISK IN ACCOUNT CURRENCY, not lots**, and the design
+sketch said otherwise. Rendering it as a lot size printed *"3,740.75 lots"* on a
+fleet that traded 6.6 — turning it into lots needs the symbol's contract specs
+and only the terminal has those. The signal message therefore shows what is
+actually known at the time: the risk the router sent, until a fill reports the
+size it became. Caught by rendering it against the real record and looking, which
+is the only way anything in this file's chart sections was ever caught.
+
+Three more rules the messages keep:
+
+- **A close is posted when the LAST leg closes, not the first.** A partial close
+  is not a close and neither is one account out of four; `cancelled` executions
+  are absent, because v14 means "placed, never filled".
+- **An inferred close is marked `≈`.** Commission and swap are unknown on those
+  rows and the number is approximate; the channel does not launder that.
+- **⏳ means "not yet a trade", not "was placed as an order".** `signal.kind`
+  stays `pending` for the life of the row, so keying the icon off it drew a
+  filled limit as still resting, next to the seq it could only have got by
+  filling. `seq IS NULL` is the actual question.
+
+**The settings live on `fleet_policy`, not in `defaults.yaml`**, for the reason
+the news ones do: the simulator has no Telegram, no clock and no group to post
+to, and a config field the engine never reads is the inert-parameter debt this
+repo has already paid off once. `checks/parity.py` asserts no `notify_*` field
+reaches `wwa/models/config.py`, and `LIVE_POLICY_COLUMNS` carries them across
+every policy supersede — which is the bug that list was created for.
+`notify_digest_hour_utc` is **-1 for "follow the firm"** where the sketch said
+NULL, because `_carry_live_columns` reads "what was asked, else what is in force,
+else the documented default": a NULL in force falls through to the default on
+every supersede, so the setting could never be *held*.
+
+**The daily report goes at the firm's own reset hour**, the boundary
+`fleet.trading_day()` uses everywhere else, so the day in the report is the day
+the firm is judging you on. `tradesync-digest.timer` fires **hourly** and
+`notify.digest_due` decides — a fixed `OnCalendar` would hard-code the reset hour
+into a unit file, where changing it means a redeploy, and the policy already
+answers that question. It reports the day that just **ended**: at the reset hour
+`trading_day(now)` has already rolled. Five blocks in the order you would ask the
+questions — what happened, where that leaves the accounts, can I afford another
+one, is anything broken, what is coming — every figure an existing engine call.
+**Open legs are stated separately and never folded into `net`**, or the same
+money is counted twice, and **HEALTH is always printed including when it is all
+green**, because a section that only appears when something is wrong cannot
+distinguish "nothing wrong" from "the check did not run". It counts **bound**
+slaves: an unbound leftover node made a healthy five read as "0 of 6". The weekly
+variant rides the same timer on Sunday — same code, wider range.
+
+**`notification` is on the reset's MOVING side and is in `executions.PRUNABLE`.**
+Both were nearly missed and both matter: `dedupe_key` is `signal:{signal_id}` and
+the ids restart with the record, so an outbox left standing after a
+`system_reset` means the first signal of the new record finds a row already
+`sent` and the channel **edits a message about a trade that no longer exists**
+into a description of one that does. `checks/controlcheck.py` now asserts that
+every table the schema creates has a place in the reset plan. The retention is 90
+days beside `reconciliation` — at ~15 rows a day it will never be the reason a
+prune runs, and naming it now is cheaper than finding it later, which is exactly
+what `reconciliation` reaching 69,785 rows cost.
+
+**It is outbound only, and that is a boundary rather than an omission.** No
+webhook, no bot commands, no `/halt` from your phone. A bot that can act on the
+fleet is a fourth control surface with the weakest auth model in the system —
+group membership — sitting beside three that took real thought, and the kill
+switch already has three doors.
+
+Three secrets in `tradesync.env`, all yours to mint: `WWA_TELEGRAM_BOT_TOKEN`,
+`WWA_TELEGRAM_CHAT_ID`, and `WWA_TELEGRAM_ALERT_THREAD` (the Alerts topic's
+`message_thread_id`; unset is degraded-but-working — everything lands in one
+stream). `WWA_DASHBOARD_URL` is the plain domain for the links.
+`WWA_NOTIFY_MIN_SEVERITY` is gone: it could not be changed without restarting the
+API, which is the half-shipping the **🔔 Channel** tab exists to end — the six
+settings, a test send, a retry, and the last fifty messages with their state.
+`fleetctl.py notify list|settings|test|drain|digest` is the same surface from a
+terminal, **pure ASCII** like the news section, because a Windows console is
+cp1252 and the one command an operator reaches for when the channel looks wrong
+must not die on its own output.
+
 ## The run ledger (`wwa/store/ledger.py`)
 
 SQLite sits **at the boundary, not in the hot loop**. The engine computes in memory (pandas over ~10k events beats a round trip through SQL); a finished run is persisted in one transaction on demand from the header's 💾 Runs view, or per iteration if "Save each run to the ledger" is ticked before a Multi-Sim.

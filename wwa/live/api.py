@@ -78,6 +78,11 @@ init_db()
 # stale signals to a terminal that has been offline just as long.
 with get_db() as _conn:
     safety.mark_boot(_conn)
+# THE ONE THREAD THAT OWNS THE WIRE. Five terminals poll every 500 ms and
+# nothing on that path may make an outbound HTTPS call, so every hook writes a
+# row and this drains it. Unconfigured is not an error -- `notify.enqueue`
+# writes those rows `dropped` and there is nothing to drain.
+notify.start()
 
 # ======================== MODELS ========================
 
@@ -356,6 +361,13 @@ def _record_signal(conn, master_ticket: int, kind: str, symbol: str, order_type:
     conn.commit()
 
     summary = router.route(conn, signal_id, seq)
+    # THE CHANNEL'S FIRST HALF, and it costs one INSERT on this path. The
+    # decisions are already written by `route` above, so the message carries
+    # the whole fleet block from the outset -- "4 of 5 copied" plus the reason
+    # the fifth sat out is what answers "is the copier working" without opening
+    # anything. Fills and floating P&L arrive later as silent edits.
+    notify.push_signal(conn, signal_id)
+    conn.commit()
     where = f"seq {seq}" if kind != "pending" else f"pending (would be seq {seq})"
     print(f"[route] {where} #{master_ticket} {symbol}: "
           f"{summary['copy']} copy / {summary['skip']} skip {summary['reasons']}",
@@ -388,6 +400,8 @@ def _promote_pending(conn, master_ticket: int) -> dict | None:
     conn.execute("UPDATE signal SET seq=? WHERE signal_id=?", (seq, row["signal_id"]))
     conn.execute("UPDATE routing_decision SET seq=? WHERE signal_id=?",
                  (seq, row["signal_id"]))
+    # The message was posted saying `pending`; it now knows its step.
+    notify.push_signal(conn, row["signal_id"])
     conn.commit()
     print(f"[route] filled #{master_ticket} {row['symbol']}: takes seq {seq}",
           flush=True)
@@ -800,6 +814,13 @@ def sync_slave(sync: SlaveSync):
 
         executions.observe(conn, sync.slave_id, sync.trades, stamp, account_id)
         executions.sweep_closes(conn, sync.slave_id)
+        # AFTER both, never between: `observe` creates the row a fill is read
+        # off and `sweep_closes` retires the one a pulled order left behind, so
+        # a render in the middle draws a fleet that was true for neither. The
+        # edit itself is throttled inside `push_signal` -- telemetry arrives
+        # every five seconds from every terminal, and one open position must
+        # not spend the whole rate budget redrawing its own last line.
+        notify.push_open_signals(conn)
         executions.snapshot(conn, sync.slave_id, "slave", sync.account,
                             open_positions=len(sync.trades),
                             floating_pnl=sum(t.profit for t in sync.trades),
@@ -1194,8 +1215,14 @@ def health():
     # key guards the ability to open positions across the whole fleet. Unset is
     # degraded for the same reason the dashboard's is.
     master_auth = "enforced" if master_key_configured() else "OPEN"
+    # A channel with failed rows in it is degraded, because the failure mode
+    # that matters is silent: the fleet keeps trading and the announcements stop.
+    # `unconfigured` is NOT degraded -- it is the shipped state and saying
+    # otherwise would make the flag meaningless on a box that never wanted one.
+    channel = notify.health(conn) if database == "ok" else {"status": "unknown"}
     degraded = (database != "ok" or not key_configured()
-                or not master_key_configured() or critical or halted)
+                or not master_key_configured() or critical or halted
+                or channel["status"] == "degraded")
     return JSONResponse(
         status_code=200 if database == "ok" else 503,
         content={"status": "degraded" if degraded else "ok",
@@ -1206,7 +1233,9 @@ def health():
                  # is public so an uptime monitor can reach it.
                  "critical_alerts": critical,
                  "halted": halted,
-                 "news": news_state},
+                 "news": news_state,
+                 "notify": channel["status"],
+                 "notify_failed": channel.get("failed", 0)},
     )
 
 
@@ -1265,7 +1294,7 @@ def admin_status(node: str = ACTOR):
         "open_alerts": {"critical": sum(1 for a in alerts if a["severity"] == "critical"),
                         "warn": sum(1 for a in alerts if a["severity"] == "warn"),
                         "info": sum(1 for a in alerts if a["severity"] == "info")},
-        "notifications": "telegram" if notify.configured() else "not configured",
+        "notifications": notify.health(conn),
         "asked_by": node,
         "risk": {
             "is_halted": bool(risk["is_halted"]),

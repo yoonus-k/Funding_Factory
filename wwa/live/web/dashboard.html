@@ -1192,6 +1192,44 @@
                              line-height:1.6; }
         #news-next { padding:1rem 1.25rem 1rem; }
 
+        /* The channel. It borrows `.news-card` wholesale -- same shape, same
+           two-column layout, same strip -- because it is the same kind of page:
+           a status you glance at, a form you touch monthly, and a table you
+           only read when something is wrong. Two card shapes for two panels
+           that do the same job would read as two unrelated systems. */
+        .chan-body { padding:1rem 1.25rem 1.25rem; display:flex;
+                     flex-direction:column; gap:.75rem; }
+        .chan-field { display:flex; align-items:center; gap:.75rem;
+                      font-size:.86rem; color:var(--text-dim); }
+        .chan-field > span:first-child { flex:1 1 auto; }
+        .chan-field .hint { display:block; font-size:.75rem; margin-top:.15rem; }
+        .chan-field input[type=number], .chan-field input[type=text],
+        .chan-field select {
+            flex:0 0 auto; width:9.5rem; padding:.35rem .5rem; border-radius:8px;
+            background:rgba(255,255,255,.05); color:var(--text);
+            border:1px solid rgba(255,255,255,.12); font-size:.85rem;
+        }
+        .chan-field input[type=checkbox] { flex:0 0 auto; order:-1; }
+        .chan-line { display:flex; gap:.6rem; font-size:.86rem; }
+        .chan-line .k { flex:0 0 9rem; color:var(--text-dim); }
+        .chan-line .v { font-variant-numeric:tabular-nums; }
+        .chan-state { font-size:.75rem; letter-spacing:.04em; text-transform:uppercase; }
+        .chan-state.sent, .chan-state.edited { color:#5fd6a4; }
+        .chan-state.queued  { color:#ffc107; }
+        .chan-state.failed  { color:#ef5350; }
+        .chan-state.dropped { color:#5b6373; }
+        .chan-key { font-family:var(--mono,monospace); font-size:.78rem; }
+        /* `.act` is a fixed 30x30 ICON button and these two carry words, so
+           they are `.btn.small`. The first cut used `.act` and the label
+           overflowed its own pill -- which is the shape telling you the class
+           is for a glyph. */
+        .news-card .section-title .btn { white-space:nowrap; flex:0 0 auto; }
+        /* `.spacer` only pushed things right inside `.panel-head`, so every
+           card title here drew its button tight against the heading and the
+           right half of the bar stayed empty. Both the News and Channel cards
+           use this shape. */
+        .news-card .section-title .spacer { margin-left:auto; }
+
         /* The settings, as one read-only line under the countdown. The form is
            behind the ⚙, but a guard whose terms you can only see by opening a
            dialog is a guard you stop trusting -- so the terms stay on the page
@@ -1316,6 +1354,7 @@
         <button class="tab" data-tab="history">📜 Trades History</button>
         <button class="tab" data-tab="safety">🛡 Safety</button>
         <button class="tab" data-tab="news">📅 News</button>
+        <button class="tab" data-tab="channel">🔔 Channel</button>
         <button class="tab" data-tab="money">💵 Money</button>
         <button class="tab" data-tab="terminals">🖥 Terminals &amp; Trades</button>
     </nav>
@@ -1613,6 +1652,102 @@
                may still hold the position — re-entering afterwards would buy back at a
                post-news price against a stop computed for a pre-news structure. The
                master's next signal routes normally.</p>
+        </div>
+    </section>
+
+
+    <!-- ==================== CHANNEL ====================
+         The Telegram feed, and the reason it has a page at all: this repo has
+         a rule against CLI-only shipping, and a channel you can only configure
+         by editing tradesync.env and restarting is that same half-shipping one
+         layer down. It is how WWA_NOTIFY_MIN_SEVERITY ended up unchangeable.
+
+         The secrets are reported and never shown. The bot token and the chat
+         id live in tradesync.env on the box that holds the trading keys; a
+         form that could write them would put a credential surface behind the
+         weakest auth model in the system. "Is it set" is the question this
+         page answers. -->
+    <section class="tab-panel" id="panel-channel">
+        <div class="news-strip" id="chan-strip">
+            <div class="news-phase" id="chan-phase">—</div>
+            <div class="news-detail" id="chan-detail"></div>
+        </div>
+
+        <div class="news-layout">
+            <div class="glass-panel panel news-card">
+                <div class="section-title">🔔 The channel
+                    <span class="spacer"></span>
+                    <button class="icon-btn" id="btn-chan-test"
+                            title="Send one message now and say what happened to it.">✉</button>
+                </div>
+                <div class="chan-body" id="chan-transport"></div>
+            </div>
+
+            <div class="glass-panel panel news-card">
+                <div class="section-title">⚙ Settings
+                    <span class="spacer"></span>
+                    <button class="btn small" id="btn-chan-save">save</button>
+                </div>
+                <div class="chan-body">
+                    <label class="chan-field">
+                        <input type="checkbox" id="chan-activity">
+                        <span>Trade feed on
+                            <span class="hint">alerts are never gated by this —
+                                they go out whatever it says</span></span>
+                    </label>
+                    <label class="chan-field">
+                        <span>Alert floor</span>
+                        <select id="chan-severity">
+                            <option value="info">info and above</option>
+                            <option value="warn">warn and above</option>
+                            <option value="critical">critical only</option>
+                        </select>
+                    </label>
+                    <label class="chan-field">
+                        <span>Coalesce window
+                            <span class="hint">five fills over two seconds become
+                                one edit</span></span>
+                        <input type="number" id="chan-coalesce" min="0" max="60">
+                    </label>
+                    <label class="chan-field">
+                        <span>Rate limit
+                            <span class="hint">per minute; Telegram's group
+                                ceiling is about 20</span></span>
+                        <input type="number" id="chan-rate" min="1" max="20">
+                    </label>
+                    <label class="chan-field">
+                        <span>Escalate after
+                            <span class="hint">minutes, comma separated. An
+                                uncleared critical re-pushes on this schedule —
+                                blank never escalates</span></span>
+                        <input type="text" id="chan-escalate" placeholder="15, 60, 240">
+                    </label>
+                    <label class="chan-field">
+                        <span>Daily report at
+                            <span class="hint">UTC hour, or −1 to follow the
+                                firm's own reset hour</span></span>
+                        <input type="number" id="chan-digest" min="-1" max="23">
+                    </label>
+                </div>
+            </div>
+        </div>
+
+        <div class="glass-panel panel news-card">
+            <div class="section-title">📤 The outbox
+                <span class="hint" id="chan-scope"></span>
+                <span class="spacer"></span>
+                <button class="btn small" id="btn-chan-retry"
+                        title="Put every failed row back in the queue and send. A failed row is left alone on purpose — retrying a removed bot for ever is a busy loop.">retry failed</button>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>when</th><th>state</th><th>topic</th><th>severity</th>
+                        <th>what</th><th>tries</th>
+                    </tr></thead>
+                    <tbody id="chan-tbody"></tbody>
+                </table>
+            </div>
         </div>
     </section>
 
@@ -5637,6 +5772,187 @@ reset ${reset.accounts} account(s) to eval1 and `
         });
 
         // ---- the version-driven loop ---------------------------------------
+        // ==================== THE CHANNEL ====================
+        //
+        // The Telegram feed's own page. Three things it must answer without
+        // anyone opening a terminal: is the transport configured, what are the
+        // terms, and what has actually gone out.
+
+        let chanState = null;
+
+        function chanWhen(stamp) {
+            if (!stamp) return '—';
+            return String(stamp).slice(0, 19).replace('T', ' ');
+        }
+
+        function renderChanStrip(view) {
+            const strip = document.getElementById('chan-strip');
+            const health = view.health || {};
+            const transport = view.transport || {};
+            let phase = 'RUNNING', tone = 'clear', detail;
+            if (!transport.configured) {
+                phase = 'NOT CONFIGURED';
+                tone = 'off';
+                detail = 'No bot token or chat id on this box. Messages are '
+                       + 'still written to the outbox and marked dropped, so you '
+                       + 'can read what would have gone out before turning it on. '
+                       + 'Set WWA_TELEGRAM_BOT_TOKEN and WWA_TELEGRAM_CHAT_ID in '
+                       + 'tradesync.env.';
+            } else if (health.failed) {
+                phase = 'DEGRADED';
+                tone = 'blackout';
+                detail = health.failed + ' message(s) gave up. The fleet is '
+                       + 'unaffected — it keeps trading and the announcements '
+                       + 'stop, which is the failure worth naming.';
+            } else if (health.queued) {
+                phase = 'SENDING';
+                tone = 'blocking';
+                detail = health.queued + ' message(s) in the queue.';
+            } else {
+                detail = 'Everything written has been delivered.';
+            }
+            strip.className = 'news-strip ' + tone;
+            document.getElementById('chan-phase').textContent = phase;
+            document.getElementById('chan-detail').textContent = detail;
+        }
+
+        function chanLine(key, value, hint) {
+            return '<div class="chan-line"><span class="k">' + escapeHtml(key)
+                 + '</span><span class="v">' + value
+                 + (hint ? ' <span class="hint">' + escapeHtml(hint) + '</span>' : '')
+                 + '</span></div>';
+        }
+
+        function chanMark(ok, yes, no) {
+            return ok ? '<span class="num good">' + yes + '</span>'
+                      : '<span class="unset">' + no + '</span>';
+        }
+
+        function renderChanTransport(view) {
+            const t = view.transport || {}, h = view.health || {};
+            // WHAT IS SET, NEVER WHAT IT IS. The bot token and the chat id are
+            // secrets on the box that holds the trading keys; the question this
+            // page has to answer is whether they are there.
+            document.getElementById('chan-transport').innerHTML = [
+                chanLine('bot + chat id', chanMark(t.configured, 'set', 'NOT SET'),
+                         'tradesync.env'),
+                chanLine('alerts topic',
+                         chanMark(t.alert_topic, 'set', 'general thread'),
+                         'WWA_TELEGRAM_ALERT_THREAD'),
+                chanLine('dashboard link',
+                         chanMark(t.dashboard_url, 'set', 'omitted'),
+                         'WWA_DASHBOARD_URL — plain domain, never a key'),
+                chanLine('queued', h.queued || 0),
+                chanLine('failed', h.failed
+                    ? '<span class="num bad">' + h.failed + '</span>' : 0),
+                chanLine('daily report',
+                         String(view.effective_digest_hour).padStart(2, '0') + ':00 UTC',
+                         (view.settings || {}).notify_digest_hour_utc < 0
+                            ? "the firm's own reset hour" : ''),
+            ].join('');
+        }
+
+        function renderChanSettings(view) {
+            const s = view.settings || {};
+            document.getElementById('chan-activity').checked =
+                !!Number(s.notify_activity_enabled);
+            document.getElementById('chan-severity').value = s.notify_min_severity;
+            document.getElementById('chan-coalesce').value = s.notify_coalesce_seconds;
+            document.getElementById('chan-rate').value = s.notify_rate_per_minute;
+            document.getElementById('chan-escalate').value =
+                (view.escalate_minutes || []).join(', ');
+            document.getElementById('chan-digest').value = s.notify_digest_hour_utc;
+        }
+
+        async function saveChanSettings() {
+            const raw = document.getElementById('chan-escalate').value.trim();
+            const escalate = raw
+                ? raw.split(/[,\s]+/).map(Number).filter(n => n > 0)
+                : [];
+            const body = {
+                notify_activity_enabled:
+                    document.getElementById('chan-activity').checked ? 1 : 0,
+                notify_min_severity: document.getElementById('chan-severity').value,
+                notify_coalesce_seconds:
+                    Number(document.getElementById('chan-coalesce').value),
+                notify_rate_per_minute:
+                    Number(document.getElementById('chan-rate').value),
+                notify_escalate_minutes: escalate,
+                notify_digest_hour_utc:
+                    Number(document.getElementById('chan-digest').value),
+            };
+            if (await post('/control/notify/settings', body)) {
+                toast('Channel settings saved');
+            }
+            await renderChannel();
+        }
+
+        async function renderChannel() {
+            let view;
+            try {
+                view = await getJSON('/control/notify');
+            } catch (error) {
+                document.getElementById('chan-phase').textContent = 'UNREACHABLE';
+                document.getElementById('chan-detail').textContent = String(error);
+                return;
+            }
+            chanState = view;
+            renderChanStrip(view);
+            renderChanTransport(view);
+            // DO NOT REDRAW A FORM SOMEONE IS TYPING IN. The same rule the
+            // fleet table's action menu and the news dialog already follow —
+            // a four-second poll that overwrites a half-typed number is worse
+            // than a stale one.
+            if (!document.getElementById('panel-channel')
+                    .contains(document.activeElement)) {
+                renderChanSettings(view);
+            }
+
+            const rows = view.recent || [];
+            document.getElementById('chan-scope').textContent = rows.length
+                ? 'last ' + rows.length + ' messages, newest first' : '';
+            document.getElementById('chan-tbody').innerHTML = rows.length
+                ? rows.map(r => {
+                    const when = chanWhen(r.edited_at || r.sent_at || r.created_at);
+                    const esc = r.escalate_at
+                        ? ' <span class="hint">re-pushes '
+                          + chanWhen(r.escalate_at) + '</span>' : '';
+                    return '<tr><td>' + when + '</td>'
+                        + '<td><span class="chan-state ' + r.state + '">'
+                        + r.state + '</span></td>'
+                        + '<td>' + r.topic + '</td>'
+                        + '<td>' + r.severity + '</td>'
+                        + '<td><span class="chan-key">' + escapeHtml(r.dedupe_key)
+                        + '</span>' + esc
+                        + (r.error ? '<div class="hint">' + escapeHtml(r.error)
+                                     + '</div>' : '')
+                        + '</td>'
+                        + '<td class="num">' + r.attempts + '</td></tr>';
+                }).join('')
+                : '<tr><td colspan="6" class="unset">nothing has been written to '
+                  + 'the outbox yet</td></tr>';
+        }
+
+        document.getElementById('btn-chan-save')
+            .addEventListener('click', saveChanSettings);
+
+        document.getElementById('btn-chan-test').addEventListener('click', async () => {
+            const result = await post('/control/notify/test', {});
+            if (result) {
+                toast('Test message ' + result.state + ' (#' + result.message_id + ')');
+            }
+            await renderChannel();
+        });
+
+        document.getElementById('btn-chan-retry').addEventListener('click', async () => {
+            const result = await post('/control/notify/retry', {});
+            if (result) {
+                toast(result.requeued + ' requeued, '
+                      + result.delivered + ' delivered');
+            }
+            await renderChannel();
+        });
+
         function invalidate() { calendarVersion = null; }
 
         async function refreshFleet(force) {
@@ -5649,6 +5965,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 // routing had already stopped. Same reasoning as
                 // 'views._forecast_key' folding the verdicts into its own key.
                 if (activeTab === 'news') { await renderNews(); return; }
+                if (activeTab === 'channel') { await renderChannel(); return; }
 
                 const version = await getJSON('/live/version');
                 const stamp = `${version.signals}:${version.execution}:${version.closes}:${version.alerts}`;
@@ -5663,6 +5980,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 else if (activeTab === 'history') await renderHistory();
                 else if (activeTab === 'safety') await renderSafety();
                 else if (activeTab === 'news') await renderNews();
+                else if (activeTab === 'channel') await renderChannel();
                 else if (activeTab === 'money') await renderMoney();
             } catch (error) {
                 console.error('control refresh failed:', error);

@@ -37,7 +37,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from . import fleet, news, router, safety
+from . import fleet, news, notify, router, safety
 from .db import now, read_risk, set_halt
 
 # The live-only firm rules, and the type each is coerced to on the way in. A
@@ -112,6 +112,11 @@ LIVE_POLICY_COLUMNS: dict[str, float] = {
     # eight defaults, because a policy row written before v18 has to answer for
     # them there too -- this dict is the way IN, that one is the way out.
     **news.DEFAULTS,
+    # The channel, on the same terms and for the same reason: the simulator has
+    # no Telegram, no clock and no group to post to. `wwa/live/notify.py` owns
+    # what they mean. Being here is what makes them survive a policy supersede,
+    # which is the bug `LIVE_POLICY_COLUMNS` was created for.
+    **notify.DEFAULTS,
 }
 
 # **The default's TYPE is the column's type.** These were cast by a suffix
@@ -1131,6 +1136,9 @@ def cash_add(conn: sqlite3.Connection, *, kind: str, amount: float,
         VALUES (?,?,?,?,?,?,?,?,?)
     """, (account_id, firm_id, kind, signed, currency, at_ts or now(),
           reference, actor, note))
+    # `cash_add` writes no audit row -- it IS the record -- so the channel is
+    # hooked here rather than through `safety.audit` like everything else.
+    notify.push_cash(conn, kind, signed, account_id, firm_id, note, actor)
     return _ok(kind=kind, amount=signed, account_id=account_id)
 
 
@@ -1686,6 +1694,14 @@ RESET_TABLES: tuple[tuple[str, str, str], ...] = (
     ("reconciliation", "moving", "broker-versus-us comparisons"),
     ("alert", "moving", "raised and cleared conditions"),
     ("account_snapshot", "moving", "balance/equity telemetry"),
+    # **MOVING, and it has to be.** `dedupe_key` is `signal:{signal_id}` and
+    # the ids restart with the record -- so an outbox left standing means the
+    # first signal after a reset finds a row already marked `sent`, and the
+    # channel EDITS a message about a trade that no longer exists into a
+    # description of one that does. The announcements are not the record; the
+    # record is `signal`, `execution` and `audit_log`, and this table goes
+    # wherever they go.
+    ("notification", "moving", "what the channel announced"),
     ("payout_request", "money", "payouts asked for and received"),
     ("cash_flow", "money", "the bankroll: fees out, payouts in"),
     ("slave_trades", "moving", "the open-position cache each slave rewrites"),
@@ -2424,8 +2440,14 @@ def halt(conn: sqlite3.Connection, reason: str = "manual",
                         "already_halted": before["halted"],
                         "withdrawn": withdrawn,
                         "left_open": len(_open_positions(conn))})
+    stay_open = _open_positions(conn)
+    # Its own format, and the only pinned message there is. Posted here rather
+    # than through `safety.audit` because both lists exist here and nowhere
+    # else, and the second one -- what a halt does NOT close -- is the point.
+    notify.push_halt(conn, halt_state(conn), withdrawn, stay_open, actor,
+                     before["halted"])
     return _ok(**halt_state(conn), already=before["halted"], withdrawn=withdrawn,
-               stay_open=_open_positions(conn))
+               stay_open=stay_open)
 
 
 def unhalt(conn: sqlite3.Connection, actor: str = "operator") -> dict:
@@ -2442,8 +2464,132 @@ def unhalt(conn: sqlite3.Connection, actor: str = "operator") -> dict:
         return _ok(**halt_state(conn), already=True)
     set_halt(conn, False, None, actor)               # commits itself
     safety.audit(conn, actor, "unhalt", "fleet", None, before=before)
+    notify.push_unhalt(conn, before, actor)
     return _ok(**halt_state(conn), already=False, cleared=before)
 
+
+
+# ---------------------------------------------------------------------------
+# the channel
+# ---------------------------------------------------------------------------
+#
+# **This repo has a rule against CLI-only shipping**, and a channel you can
+# only configure by editing `tradesync.env` and restarting is that same
+# half-shipping one layer down -- it is exactly how `WWA_NOTIFY_MIN_SEVERITY`
+# ended up unchangeable. The six settings live on `fleet_policy`, so they get
+# the policy's own supersede-and-audit behaviour for free.
+
+# The settings the page and the CLI may write. Named explicitly rather than
+# "every column starting notify_", because the secrets are NOT settings: the
+# bot token, the chat id and the alert thread live in `tradesync.env` on the
+# box that holds the trading keys, and a form that could write them would be a
+# credential surface with the weakest auth model in the system behind it.
+NOTIFY_SETTINGS = tuple(notify.DEFAULTS)
+
+
+def notify_state(conn: sqlite3.Connection, limit: int = 50) -> dict:
+    """What the channel is doing: its settings, its health, and its last N rows."""
+    cfg = notify._policy_settings(conn)
+    rows = conn.execute("""
+        SELECT notification_id, kind, dedupe_key, topic, severity, state,
+               attempts, created_at, sent_at, edited_at, escalate_at, error
+          FROM notification ORDER BY notification_id DESC LIMIT ?
+    """, (int(limit),)).fetchall()
+    return _ok(
+        settings={k: cfg[k] for k in NOTIFY_SETTINGS},
+        escalate_minutes=cfg["escalate_minutes"],
+        effective_digest_hour=notify.digest_hour(conn),
+        health=notify.health(conn),
+        # The secrets are REPORTED, never returned. "Is it set" is the question
+        # the page has to answer; "what is it" is not.
+        transport={
+            "configured": notify.configured(),
+            "alert_topic": bool(notify.ALERT_THREAD),
+            "dashboard_url": bool(notify.DASHBOARD_URL),
+        },
+        recent=[dict(r) for r in rows])
+
+
+def notify_set(conn: sqlite3.Connection, settings: dict,
+               actor: str = "operator") -> dict:
+    """Change one or more channel settings, superseding the policy."""
+    changes: dict = {}
+    for key, value in (settings or {}).items():
+        if key not in NOTIFY_SETTINGS:
+            return _fail(f"{key} is not a channel setting")
+        changes[key] = value
+    if not changes:
+        return _fail("nothing to change")
+
+    severity = changes.get("notify_min_severity")
+    if severity is not None and str(severity) not in ("info", "warn", "critical"):
+        return _fail("min severity must be info, warn or critical")
+    escalate = changes.get("notify_escalate_minutes")
+    if escalate is not None and not isinstance(escalate, str):
+        try:
+            changes["notify_escalate_minutes"] = json.dumps(
+                sorted(int(x) for x in escalate))
+        except (TypeError, ValueError):
+            return _fail("escalate must be a list of minutes")
+    hour = changes.get("notify_digest_hour_utc")
+    if hour is not None and not (-1 <= int(hour) <= 23):
+        return _fail("digest hour must be 0-23, or -1 to follow the firm")
+
+    result = policy_set(conn, changes, actor=actor)
+    if not result.get("ok"):
+        return result
+    return _ok(**notify_state(conn))
+
+
+def notify_test(conn: sqlite3.Connection, actor: str = "operator") -> dict:
+    """Send one message and report what happened to it.
+
+    Delivered INLINE rather than left to the worker, because the whole value of
+    a test button is that the answer arrives while you are still looking at it.
+    """
+    if not notify.configured():
+        return _fail("no bot token or chat id on this box -- set "
+                     "WWA_TELEGRAM_BOT_TOKEN and WWA_TELEGRAM_CHAT_ID "
+                     "in tradesync.env")
+    key = f"test:{now()}"
+    row = notify.enqueue(
+        conn, "test", key, notify.TOPIC_ALERTS, "info",
+        notify.block("WWA channel test", [
+            notify.RULE,
+            "If you can read this, the bot token, the chat",
+            "id and the topic are all correct.",
+            "",
+            f"sent by {actor}",
+        ], notify.link_to()))
+    if row is None:
+        return _fail("could not write the outbox row -- see the service log")
+    conn.commit()
+    notify.drain(conn)
+    conn.commit()
+    state = conn.execute(
+        "SELECT state, error, message_id FROM notification WHERE notification_id=?",
+        (row,)).fetchone()
+    if state["state"] not in ("sent", "edited"):
+        return _fail(state["error"] or f"the message is {state['state']}")
+    return _ok(message_id=state["message_id"], state=state["state"])
+
+
+def notify_retry(conn: sqlite3.Connection, actor: str = "operator") -> dict:
+    """Put every failed row back in the queue and drain.
+
+    A `failed` row is deliberately left alone by the worker -- retrying a 403
+    for ever is how a removed bot becomes a busy loop -- so getting them moving
+    again after the cause is fixed has to be an act, and this is it.
+    """
+    moved = conn.execute(
+        "UPDATE notification SET state='queued', attempts=0, error=NULL, "
+        "queued_at=? WHERE state='failed'", (now(),)).rowcount
+    safety.audit(conn, actor, "notify_retry", "notify", None,
+                 after={"requeued": moved})
+    conn.commit()
+    sent = notify.drain(conn)
+    conn.commit()
+    return _ok(requeued=moved, delivered=sent, **notify_state(conn))
 
 # ---------------------------------------------------------------------------
 # payouts

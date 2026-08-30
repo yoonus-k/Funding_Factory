@@ -392,6 +392,43 @@ def policy_set(body: dict, actor: str = ACTOR):
 # `policy_id` that says whether the guard was on when it was made.
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# the channel
+# ---------------------------------------------------------------------------
+#
+# **`/control/notify/*`, never `/telegram/*`.** That prefix is already taken by
+# an INBOUND signal source -- `/telegram/signal`, `/telegram/pending`,
+# `/telegram/force_entry` -- which feeds trades into the copier and is
+# loopback-only. Everything here is outbound and sits behind the dashboard key.
+# Reusing the word would put "a trade arrived" and "we announced a trade" on one
+# prefix across two different auth boundaries.
+
+
+@router.get("/control/notify", dependencies=[DASHBOARD])
+def notify_state(limit: int = 50):
+    with get_db() as conn:
+        return control.notify_state(conn, limit)
+
+
+@router.post("/control/notify/settings")
+def notify_settings(body: dict, actor: str = ACTOR):
+    with get_db() as conn:
+        return _apply(control.notify_set(conn, body or {}, actor), conn)
+
+
+@router.post("/control/notify/test")
+def notify_test(body: dict | None = None, actor: str = ACTOR):
+    """Send one message now and say what happened to it."""
+    with get_db() as conn:
+        return _apply(control.notify_test(conn, actor), conn)
+
+
+@router.post("/control/notify/retry")
+def notify_retry(body: dict | None = None, actor: str = ACTOR):
+    with get_db() as conn:
+        return _apply(control.notify_retry(conn, actor), conn)
+
+
 @router.get("/control/news", dependencies=[DASHBOARD])
 def news_list(days: int = 14):
     with get_db() as conn:

@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import control
 from . import fleet
+from . import notify
 from . import router
 from . import rehearse
 from . import safety
@@ -704,6 +705,125 @@ def _mins(seconds: int) -> str:
         if seconds >= 3600 else f"{sign}{seconds // 60:d}m {seconds % 60:02d}s"
 
 
+def cmd_notify(args) -> int:
+    """The channel: what is queued, what failed, and the daily report.
+
+    **Pure ASCII in this section**, the same rule the news one follows: a
+    Windows console is cp1252 and `print("⛔")` raises there, so the one
+    command an operator would reach for when the channel looks wrong would die
+    on its own output.
+    """
+    with get_db() as conn:
+        _ensure(conn)
+
+        if args.action == "digest":
+            day = notify.push_digest(conn, args.day, weekly=args.weekly,
+                                     if_due=args.if_due)
+            if day is None:
+                # The hourly timer, on one of the twenty-three hours that are
+                # not the reset hour. Silence is the correct output.
+                return 0
+            conn.commit()
+            sent = notify.drain(conn)
+            conn.commit()
+            print(f"  report for {day} queued ({sent} message(s) delivered)")
+            if args.show:
+                import re as _re
+                print()
+                body = notify.digest_body(conn, day, weekly=args.weekly)
+                print(_re.sub(r"<[^>]+>", "", body))
+            return 0
+
+        if args.action == "drain":
+            sent = notify.drain(conn, passes=args.passes)
+            conn.commit()
+            print(f"  {sent} message(s) delivered")
+            return 0
+
+        if args.action == "test":
+            row = notify.enqueue(
+                conn, "test", f"test:{now()}", notify.TOPIC_ALERTS, "info",
+                notify.block("WWA channel test", [
+                    notify.RULE,
+                    "If you can read this, the bot token, the chat id",
+                    "and the topic are all correct.",
+                ], notify.link_to()))
+            conn.commit()
+            if row is None:
+                print("  could not write the outbox row -- see the log")
+                return 1
+            sent = notify.drain(conn)
+            conn.commit()
+            state = conn.execute(
+                "SELECT state, error FROM notification WHERE notification_id=?",
+                (row,)).fetchone()
+            print(f"  {state['state']}"
+                  + (f" -- {state['error']}" if state["error"] else "")
+                  + (f" ({sent} delivered)" if sent else ""))
+            return 0 if state["state"] in ("sent", "edited") else 1
+
+        if args.action == "settings":
+            changes = {}
+            if args.activity is not None:
+                changes["notify_activity_enabled"] = 1 if args.activity else 0
+            for flag, column in (("min_severity", "notify_min_severity"),
+                                 ("coalesce", "notify_coalesce_seconds"),
+                                 ("rate", "notify_rate_per_minute"),
+                                 ("digest_hour", "notify_digest_hour_utc")):
+                value = getattr(args, flag)
+                if value is not None:
+                    changes[column] = value
+            if args.escalate is not None:
+                changes["notify_escalate_minutes"] = json.dumps(
+                    [int(x) for x in args.escalate])
+            if changes:
+                # The settings live on `fleet_policy`, so changing one
+                # supersedes the policy exactly as a seat count does.
+                result = control.policy_set(conn, changes, actor=args.actor)
+                if not result.get("ok"):
+                    print(f"  {result['error']}")
+                    return 1
+                conn.commit()
+            cfg = notify._policy_settings(conn)
+            print("  the channel")
+            print(f"    configured        {'yes' if notify.configured() else 'NO'}"
+                  f"   (WWA_TELEGRAM_BOT_TOKEN / _CHAT_ID)")
+            print(f"    alerts topic      "
+                  f"{notify.ALERT_THREAD or 'general thread (unset)'}")
+            print(f"    activity feed     "
+                  f"{'on' if cfg['notify_activity_enabled'] else 'off'}")
+            print(f"    min severity      {cfg['notify_min_severity']}")
+            print(f"    coalesce window   {cfg['notify_coalesce_seconds']}s")
+            print(f"    rate limit        {cfg['notify_rate_per_minute']}/min")
+            print(f"    escalate after    "
+                  f"{', '.join(str(m) + 'm' for m in cfg['escalate_minutes']) or 'never'}")
+            hour = cfg["notify_digest_hour_utc"]
+            print(f"    daily report at   "
+                  f"{('follows the firm (%02d:00)' % notify.digest_hour(conn))
+                     if hour < 0 else '%02d:00 UTC' % hour}")
+            return 0
+
+        rows = conn.execute(
+            "SELECT * FROM notification ORDER BY notification_id DESC LIMIT ?",
+            (args.limit,)).fetchall()
+        health = notify.health(conn)
+        print(f"  channel {health['status']} -- "
+              f"{health['queued']} queued, {health['failed']} failed")
+        if not rows:
+            print("  nothing has been written to the outbox yet")
+            return 0
+        print()
+        print(f"  {'id':>5}  {'when':<19}  {'state':<7}  {'topic':<8}  "
+              f"{'sev':<8}  key")
+        for row in rows:
+            print(f"  {row['notification_id']:>5}  {str(row['created_at'])[:19]:<19}  "
+                  f"{row['state']:<7}  {row['topic']:<8}  {row['severity']:<8}  "
+                  f"{row['dedupe_key']}")
+            if row["error"]:
+                print(f"         {row['error'][:90]}")
+        return 0
+
+
 def cmd_news(args) -> int:
     with get_db() as conn:
         _ensure(conn)
@@ -1296,6 +1416,34 @@ def main() -> int:
     news_p.add_argument("--all-events", dest="restricted", action="store_false",
                         default=None, help="guard every event, not only restricted ones")
     news_p.set_defaults(func=cmd_news)
+
+    notify_p = sub.add_parser(
+        "notify", help="the Telegram channel: the outbox, a test send, the report")
+    notify_p.add_argument("action", nargs="?", default="list",
+                          choices=["list", "settings", "test", "drain", "digest"])
+    notify_p.add_argument("--limit", type=int, default=25)
+    notify_p.add_argument("--passes", type=int, default=1)
+    notify_p.add_argument("--day", help="with `digest`: a trading day, YYYY-MM-DD")
+    notify_p.add_argument("--weekly", action="store_true",
+                          help="with `digest`: the week ending on --day")
+    notify_p.add_argument("--if-due", dest="if_due", action="store_true",
+                          help="with `digest`: post only at the reset hour, for "
+                               "the day that just ended. What the timer runs.")
+    notify_p.add_argument("--show", action="store_true",
+                          help="with `digest`: print it here as well as sending it")
+    notify_p.add_argument("--on", dest="activity", action="store_true", default=None,
+                          help="turn the trade feed on (alerts are never gated)")
+    notify_p.add_argument("--off", dest="activity", action="store_false")
+    notify_p.add_argument("--min-severity", dest="min_severity",
+                          choices=["info", "warn", "critical"])
+    notify_p.add_argument("--coalesce", type=int, metavar="SEC")
+    notify_p.add_argument("--rate", type=int, metavar="PER_MIN")
+    notify_p.add_argument("--escalate", nargs="*", type=int, metavar="MIN",
+                          help="re-push an uncleared critical after these many "
+                               "minutes; none disables escalation")
+    notify_p.add_argument("--digest-hour", dest="digest_hour", type=int, metavar="UTC",
+                          help="-1 follows the firm's own daily reset hour")
+    notify_p.set_defaults(func=cmd_notify)
 
     seat = sub.add_parser("seat", help="give an account a seat, on the ladder")
     seat.add_argument("--account", type=int, required=True)

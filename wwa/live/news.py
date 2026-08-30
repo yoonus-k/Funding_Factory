@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from . import safety
+from . import notify, safety
 from .db import now
 
 # The word the router records and the calendar renders.
@@ -536,6 +536,9 @@ def observe(conn: sqlite3.Connection, policy, at: datetime | None = None) -> Gua
         flatten(conn, guard_)
         check_stranded(conn, guard_)
         _staleness_alert(conn, guard_)
+        # One message per WINDOW, deduped on its start, so the poll path can
+        # reach this ten times a second and it posts once.
+        notify.push_news(conn, guard_)
     return guard_
 
 

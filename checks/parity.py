@@ -106,6 +106,12 @@ check("no week-denominated config field", week_named,
 check("no news setting leaks into the simulator's config",
       sorted(n for n in SimulationConfig.field_names() if "news" in n), [])
 
+# THE CHANNEL IS LIVE-ONLY ON THE SAME TERMS. The simulator has no Telegram, no
+# group to post to and no clock to send a daily report on, and `notify.DEFAULTS`
+# holds the six settings for exactly the reason `news.DEFAULTS` holds its eight.
+check("no notification setting leaks into the simulator's config",
+      sorted(n for n in SimulationConfig.field_names() if "notify" in n), [])
+
 # The three levels are one structure, so every level declares every setting --
 # a level missing one would be a level that behaves differently by accident.
 raw = presets.load_defaults()

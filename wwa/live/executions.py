@@ -32,6 +32,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from . import notify
 from .db import now
 
 # How long a position must stay absent from telemetry before the server calls it
@@ -263,6 +264,15 @@ def _write_close(conn, execution_id: int, closed_at: str, close_price,
     conn.execute("UPDATE execution SET status='closed', missing_since=NULL "
                  "WHERE execution_id=?", (execution_id,))
 
+    # THE CHANNEL'S SECOND HALF. `push_close` returns without writing anything
+    # while any leg under this master ticket is still open, so a four-account
+    # trade announces itself once, when the last one lands -- the same rule
+    # this function already applies to a partial close of a single position.
+    ticket = conn.execute("SELECT master_ticket FROM execution WHERE execution_id=?",
+                          (execution_id,)).fetchone()
+    if ticket and ticket["master_ticket"]:
+        notify.push_close(conn, int(ticket["master_ticket"]))
+
 
 def record_close(conn: sqlite3.Connection, slave_id: str, deal,
                  account_id: int | None = None) -> str:
@@ -441,6 +451,11 @@ def log_signal_event(conn: sqlite3.Connection, master_ticket: int, kind: str,
 PRUNABLE = (
     ("account_snapshot", "snapshot_id", "ts", "SNAPSHOT_RETENTION_DAYS"),
     ("reconciliation", "recon_id", "at_ts", "RECON_RETENTION_DAYS"),
+    # The outbox is a series table too, and naming it now is cheaper than
+    # finding it later -- `reconciliation` grew to 69,785 rows by being a table
+    # of exactly this shape that nobody had listed. At ~15 rows a day this will
+    # never be the reason a prune runs.
+    ("notification", "notification_id", "created_at", "RECON_RETENTION_DAYS"),
 )
 
 
