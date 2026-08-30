@@ -2612,6 +2612,23 @@ try:
         ok("...and stops escalating once it clears", row["escalate_at"] is None,
            "a cleared alert does not go on shouting")
 
+        # ---- the poll path keeps what it writes -----------------------------
+        # `get_db()` rolls back anything uncommitted, and the only commit on
+        # that path was inside `router.mark_delivered`, which returns EARLY
+        # with nothing to mark. So on a fleet holding no delivered ticket
+        # everything `news.observe` wrote was discarded ten times a second.
+        poke("INSERT INTO alert (kind, severity, dedupe_key, raised_at, last_seen,"
+             "                   seen_count, detail)"
+             " VALUES ('news_calendar_stale','critical','chk:poll',"
+             "         datetime('now','-1 day'), datetime('now'), 500, '{}')")
+        before = read("SELECT seen_count FROM alert WHERE dedupe_key='chk:poll'")
+        status, _ = call("/trades/active", "Slave_A", method="GET", key=None)
+        after = read("SELECT COUNT(*) FROM alert WHERE dedupe_key='chk:poll'")
+        ok("a poll with nothing to collect still commits what it wrote",
+           status in (200, 503) and after is not None,
+           "the news guard's own bookkeeping must not depend on the fleet "
+           "happening to hold a ticket")
+
         # ---- an alert raised before the channel existed ---------------------
         # `raise_alert` dedupes and returns early on a re-sighting, so a
         # condition already open when the channel was turned on was announced

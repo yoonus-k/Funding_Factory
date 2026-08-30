@@ -457,6 +457,22 @@ def _routed_or_503(conn, node_id: str) -> dict:
     """
     try:
         news.observe(conn, router.current_policy(conn))
+        # **IT HAS TO COMMIT ITS OWN WRITES, and it did not.** `get_db()` rolls
+        # back anything uncommitted on exit, and the only commit on this path
+        # was inside `router.mark_delivered`, which returns EARLY when the node
+        # collected nothing. So on a fleet holding no delivered ticket -- a
+        # weekend, an hour between trades, the whole of the time before the
+        # first trade of the day -- everything `news.observe` wrote was
+        # discarded ten times a second: the flatten's withdrawals, the stranded
+        # check, the staleness alert and its clear, and the blackout notice.
+        #
+        # Measured live: `news_calendar_stale` raised 26 August sat open with
+        # `seen_count` frozen at 97,671 while the feed had long since
+        # repopulated -- it could not clear itself, because the clear was rolled
+        # back on every poll. The writes only ever persisted when the fleet
+        # happened to be holding something, which is the half of the day the
+        # news guard is least needed.
+        conn.commit()
         return router.routed_instructions(conn, node_id)
     except router.NoPolicy as error:
         raise HTTPException(status_code=503, detail=str(error))
