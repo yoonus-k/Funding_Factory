@@ -2505,6 +2505,7 @@ def notify_state(conn: sqlite3.Connection, limit: int = 50) -> dict:
         transport={
             "configured": notify.configured(),
             "alert_topic": bool(notify.ALERT_THREAD),
+            "activity_topic": bool(notify.ACTIVITY_THREAD),
             "dashboard_url": bool(notify.DASHBOARD_URL),
         },
         recent=[dict(r) for r in rows])

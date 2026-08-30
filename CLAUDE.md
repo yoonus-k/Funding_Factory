@@ -1588,10 +1588,14 @@ fleet is a fourth control surface with the weakest auth model in the system —
 group membership — sitting beside three that took real thought, and the kill
 switch already has three doors.
 
-Three secrets in `tradesync.env`, all yours to mint: `WWA_TELEGRAM_BOT_TOKEN`,
-`WWA_TELEGRAM_CHAT_ID`, and `WWA_TELEGRAM_ALERT_THREAD` (the Alerts topic's
-`message_thread_id`; unset is degraded-but-working — everything lands in one
-stream). `WWA_DASHBOARD_URL` is the plain domain for the links.
+Secrets in `tradesync.env`, all yours to mint: `WWA_TELEGRAM_BOT_TOKEN`,
+`WWA_TELEGRAM_CHAT_ID`, and **a thread id per topic** —
+`WWA_TELEGRAM_ALERT_THREAD` and `WWA_TELEGRAM_ACTIVITY_THREAD`. The first cut
+named only the Alerts one and let Activity fall to the group's general thread,
+which is right for a group with ONE topic and wrong the moment someone builds
+the two this design describes: every trade message would land in *General* with
+an empty *Activity* topic sitting above it. Unset is still
+degraded-but-working — that topic's messages go to the general thread. `WWA_DASHBOARD_URL` is the plain domain for the links.
 `WWA_NOTIFY_MIN_SEVERITY` is gone: it could not be changed without restarting the
 API, which is the half-shipping the **🔔 Channel** tab exists to end — the six
 settings, a test send, a retry, and the last fifty messages with their state.

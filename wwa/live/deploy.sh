@@ -210,9 +210,10 @@ WWA_TRADESYNC_DB=$APP_DIR/tradesync.db
 # trading keys, so they are yours to create.
 WWA_TELEGRAM_BOT_TOKEN=${WWA_TELEGRAM_BOT_TOKEN:-}
 WWA_TELEGRAM_CHAT_ID=${WWA_TELEGRAM_CHAT_ID:-}
-# message_thread_id of the "Alerts" topic. Unset is degraded but working:
-# everything lands in one stream instead of two.
+# message_thread_id of each topic. Unset is degraded but working: that topic's
+# messages fall to the group's general thread instead of its own.
 WWA_TELEGRAM_ALERT_THREAD=${WWA_TELEGRAM_ALERT_THREAD:-}
+WWA_TELEGRAM_ACTIVITY_THREAD=${WWA_TELEGRAM_ACTIVITY_THREAD:-}
 # The plain domain, for "open in dashboard". NEVER a key: a Telegram group is a
 # place messages get forwarded out of, and the dashboard key halts the fleet
 # and resets the database.

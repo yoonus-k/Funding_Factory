@@ -58,9 +58,16 @@ from datetime import datetime, timedelta, timezone
 BOT_TOKEN = os.environ.get("WWA_TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("WWA_TELEGRAM_CHAT_ID", "").strip()
 
-# The Alerts topic. Activity uses the group's general thread, so an unset value
-# is degraded-but-working rather than broken: everything lands in one stream.
+# ONE THREAD PER TOPIC, and BOTH are settings. The first cut named only the
+# Alerts thread and let Activity fall to the group's general thread -- which is
+# right for a group with one topic and wrong the moment someone makes the two
+# the design actually describes: every trade message would land in "General"
+# with an empty "Activity" topic sitting above it.
+#
+# Unset is still degraded-but-working rather than broken: that topic's messages
+# go to the general thread, which is one stream instead of two.
 ALERT_THREAD = os.environ.get("WWA_TELEGRAM_ALERT_THREAD", "").strip()
+ACTIVITY_THREAD = os.environ.get("WWA_TELEGRAM_ACTIVITY_THREAD", "").strip()
 
 # Plain domain, no credential. Used only to build "open in dashboard".
 DASHBOARD_URL = os.environ.get("WWA_DASHBOARD_URL", "").strip().rstrip("/")
@@ -393,8 +400,9 @@ def _send(row: sqlite3.Row) -> dict:
         "parse_mode": "HTML",
         "disable_web_page_preview": "true",
     }
-    if row["topic"] == TOPIC_ALERTS and ALERT_THREAD:
-        payload["message_thread_id"] = ALERT_THREAD
+    thread = ALERT_THREAD if row["topic"] == TOPIC_ALERTS else ACTIVITY_THREAD
+    if thread:
+        payload["message_thread_id"] = thread
     if row["reply_to"]:
         payload["reply_to_message_id"] = row["reply_to"]
         # A reply whose parent has been deleted must still be delivered -- the
