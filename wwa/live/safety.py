@@ -86,13 +86,25 @@ def raise_alert(conn: sqlite3.Connection, kind: str, severity: str, summary: str
     stamp = now()
     payload = json.dumps(detail or {}, default=str)
     existing = conn.execute(
-        "SELECT alert_id, seen_count FROM alert WHERE dedupe_key=? AND cleared_at IS NULL",
+        "SELECT alert_id, seen_count, notified_at FROM alert WHERE dedupe_key=? AND cleared_at IS NULL",
         (dedupe_key,)).fetchone()
 
     if existing:
         conn.execute(
             "UPDATE alert SET last_seen=?, seen_count=?, detail=? WHERE alert_id=?",
             (stamp, existing["seen_count"] + 1, payload, existing["alert_id"]))
+        # AN ALERT THAT HAS NEVER BEEN ANNOUNCED IS ANNOUNCED ON ITS NEXT
+        # SIGHTING, and this branch is the only place that can do it. Dedupe
+        # returns early here, so a condition raised BEFORE the channel existed
+        # -- or while it was unconfigured -- was announced never: the fleet
+        # went live carrying an open critical seen 97,671 times with nothing in
+        # the outbox and nothing in the group, which is the exact failure the
+        # channel was built for. The outbox is the record of what was PUSHED,
+        # so "no row" means "never pushed"; `enqueue` dedupes on the same key,
+        # so this writes once however often the condition is re-sighted.
+        if existing["notified_at"] is None:
+            _announce(conn, kind, severity, summary, dedupe_key,
+                      account_id, node_id, detail, stamp, existing["alert_id"])
         return existing["alert_id"]
 
     conn.execute("""
@@ -102,14 +114,26 @@ def raise_alert(conn: sqlite3.Connection, kind: str, severity: str, summary: str
     """, (kind, severity, account_id, node_id, dedupe_key, stamp, stamp, payload))
     alert_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 
+    _announce(conn, kind, severity, summary, dedupe_key, account_id, node_id,
+              detail, stamp, alert_id)
+    print(f"[alert] {severity.upper()} {kind}: {summary}", flush=True)
+    return alert_id
+
+
+def _announce(conn: sqlite3.Connection, kind: str, severity: str, summary: str,
+              dedupe_key: str, account_id, node_id, detail, stamp: str,
+              alert_id: int) -> None:
+    """Write this alert to the channel's outbox, once, ever."""
     label = None
     if account_id:
         row = conn.execute("SELECT label FROM prop_account WHERE account_id=?",
                            (account_id,)).fetchone()
-        # `a1 · FTMO 100K #1`, which is what the fleet table, the calendar and
+        # `a1 - FTMO 100K #1`, which is what the fleet table, the calendar and
         # the trade log all call it. The label alone made the channel the one
         # surface that did not say which account id you were looking at.
-        label = f"{notify.acct(account_id)} · {row['label']}".strip(" ·")             if row and row["label"] else notify.acct(account_id)
+        label = (f"{notify.acct(account_id)} · {row['label']}".strip(" ·")
+                 if row and row["label"] else notify.acct(account_id))
+
     # THE PUSH IS NOW A ROW, NOT A THREAD. It is written in this same
     # transaction, so an alert and its announcement cannot disagree about
     # having happened, and `wwa/live/notify.py`'s worker owns the wire.
@@ -124,9 +148,8 @@ def raise_alert(conn: sqlite3.Connection, kind: str, severity: str, summary: str
         # "An outbox row exists for this", which is what it now means. Whether
         # it reached Telegram is on the row itself, which is the only place
         # that can answer it honestly.
-        conn.execute("UPDATE alert SET notified_at=? WHERE alert_id=?", (stamp, alert_id))
-    print(f"[alert] {severity.upper()} {kind}: {summary}", flush=True)
-    return alert_id
+        conn.execute("UPDATE alert SET notified_at=? WHERE alert_id=?",
+                     (stamp, alert_id))
 
 
 def clear_alert(conn: sqlite3.Connection, dedupe_key: str) -> int:

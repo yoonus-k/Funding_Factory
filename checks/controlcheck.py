@@ -2467,7 +2467,7 @@ try:
     # not. A check that reached Telegram would be a check that fails when the
     # internet does, on a suite that is meant to answer whether the code works.
     print("\n== the channel ==")
-    from wwa.live import notify as _notify
+    from wwa.live import notify as _notify, safety as _safety2
 
     WIRE: list = []
     _mid = [9000]
@@ -2611,6 +2611,35 @@ try:
             ).fetchone()
         ok("...and stops escalating once it clears", row["escalate_at"] is None,
            "a cleared alert does not go on shouting")
+
+        # ---- an alert raised before the channel existed ---------------------
+        # `raise_alert` dedupes and returns early on a re-sighting, so a
+        # condition already open when the channel was turned on was announced
+        # NEVER. Measured on the live fleet the day it shipped: an open
+        # critical seen 97,671 times, `notified_at` null, nothing in the outbox.
+        poke("INSERT INTO alert (kind, severity, dedupe_key, raised_at, last_seen,"
+             "                   seen_count, detail)"
+             " VALUES ('recon_drift','critical','chk:old',"
+             "         datetime('now','-2 days'), datetime('now'), 40000, '{}')")
+        _safety2.raise_alert(conn, "recon_drift", "critical", "an old condition",
+                            dedupe_key="chk:old")
+        conn.commit()
+        row = conn.execute(
+            "SELECT state FROM notification WHERE dedupe_key='alert:chk:old'"
+            ).fetchone()
+        ok("an alert open since before the channel is announced on its next sighting",
+           row is not None, "the outbox is the record of what was PUSHED")
+        seen = conn.execute(
+            "SELECT notified_at FROM alert WHERE dedupe_key='chk:old'").fetchone()
+        ok("...and is marked so it is not announced again",
+           seen["notified_at"] is not None, "one condition, one message, for ever")
+        _safety2.raise_alert(conn, "recon_drift", "critical", "an old condition",
+                            dedupe_key="chk:old")
+        conn.commit()
+        ok("...however many times the condition is re-sighted",
+           conn.execute("SELECT COUNT(*) FROM notification "
+                        "WHERE dedupe_key='alert:chk:old'").fetchone()[0] == 1,
+           "97,671 sightings must not be 97,671 messages")
 
         # ---- a bounded failure is bounded ---------------------------------
         def forbidden(method, payload):
