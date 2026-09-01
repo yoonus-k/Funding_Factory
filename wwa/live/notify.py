@@ -99,6 +99,16 @@ BACKOFF_SECONDS = (5, 30, 120, 600)
 # asks us to wait a minute on top of the read timeout.
 LEASE_SECONDS = 90
 
+# **THE ONLY CLOCK ON THE BOX, AND THE STALE CHECK NEEDED ONE.**
+# `safety.check_stale_nodes` was called from exactly one place: inside
+# `/slaves/sync`. So the check that notices terminals going quiet was driven by
+# terminals not being quiet, and when all six stopped on 1 September nothing
+# called it -- the page read `critical_alerts: 0` and the channel said nothing
+# for nine hours while the fleet was dead. A guard whose trigger is the thing it
+# guards against is not a guard. This worker thread already ticks every second,
+# so the sweep costs one indexed query a minute and no new thread.
+WATCH_INTERVAL_SECONDS = 60
+
 # The outbox is not a spool. Past this, the oldest `info` rows are dropped --
 # a backlog that arrives ten minutes late describes a market that has moved.
 # `critical` is never dropped, whatever the depth.
@@ -697,12 +707,34 @@ def _tick(conn: sqlite3.Connection, wait: bool = True) -> int:
     return delivered
 
 
+def _watch(conn: sqlite3.Connection) -> None:
+    """The checks nothing else will run once the fleet has gone quiet.
+
+    Deliberately only the ones that are pure observation. `systemic_halt_check`
+    is NOT here: it can trip the fleet halt, and a halt that fires off a timer
+    at three in the morning because the terminals are legitimately off is a
+    decision this loop is not entitled to make.
+    """
+    from . import router, safety                     # cycle: see the note above
+    try:
+        policy = router.current_policy(conn)
+    except Exception:                                # noqa: BLE001 -- NoPolicy
+        return                                       # nothing to measure against
+    safety.check_stale_nodes(conn, int(policy["node_stale_seconds"]))
+    conn.commit()
+
+
 def _loop() -> None:
     from . import db as _db                          # imported late: see start()
+    last_watch = 0.0
     while not _stop.is_set():
         try:
             with _db.get_db() as conn:
-                _tick(conn)
+                if configured():
+                    _tick(conn)
+                if time.monotonic() - last_watch >= WATCH_INTERVAL_SECONDS:
+                    last_watch = time.monotonic()
+                    _watch(conn)
         except Exception as error:                   # noqa: BLE001
             print(f"[notify] worker: {error}", flush=True)
         _stop.wait(1.0)
@@ -711,20 +743,22 @@ def _loop() -> None:
 def start() -> bool:
     """Start the worker, once. Safe to call from anywhere, including twice.
 
-    Returns whether a thread is running. Unconfigured is not an error and not a
-    reason to start one -- `enqueue` writes those rows `dropped` and there is
-    nothing for a worker to drain.
+    **It starts even with no bot token, and it used to refuse to.** The thread
+    has two jobs now -- draining the outbox and `_watch` -- and the second one
+    is the fleet's only heartbeat check. Gating the whole loop on Telegram being
+    configured would have made the watchdog a feature of the notifier rather
+    than of the box, so a fleet with no channel would also have no clock.
     """
     global _thread
     with _lock:
         if _thread is not None and _thread.is_alive():
             return True
-        if not configured():
-            return False
         _stop.clear()
-        _thread = threading.Thread(target=_loop, name="wwa-notify", daemon=True)
+        _thread = threading.Thread(target=_loop, name="wwa-worker", daemon=True)
         _thread.start()
-        print("[notify] worker started", flush=True)
+        print("[notify] worker started"
+              + ("" if configured() else " -- channel unconfigured, watchdog only"),
+              flush=True)
         return True
 
 

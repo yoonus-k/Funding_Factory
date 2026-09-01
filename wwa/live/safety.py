@@ -614,12 +614,21 @@ def check_stale_nodes(conn: sqlite3.Connection, limit_seconds: int) -> int:
 
     A stale node is already refused by the router, but silence is exactly the
     failure you do not notice: nothing errors, trades simply stop copying.
+
+    **THE MASTER IS INCLUDED, AND IT USED TO BE THE ONE NODE EXCLUDED.** The
+    filter was `account_id IS NOT NULL`, and a master is deliberately unbound --
+    `fleet.bind_node` refuses one -- so the single node whose silence means
+    *nothing trades at all* was the only one this could not see. On 1 September
+    an unattended upgrade restarted the display stack; the five slaves came back
+    and the master did not, because it was outside the launcher's `ALL` list.
+    Nine hours later the fleet was still reading healthy. An unbound SLAVE is
+    still skipped: it is a leftover, not a terminal anyone is waiting on.
     """
     cutoff = (_utcnow() - timedelta(seconds=limit_seconds)).isoformat()
     rows = conn.execute("""
-        SELECT n.node_id, n.last_ping, n.account_id, a.label
+        SELECT n.node_id, n.last_ping, n.account_id, n.role, a.label
           FROM node n LEFT JOIN prop_account a USING (account_id)
-         WHERE n.account_id IS NOT NULL
+         WHERE n.account_id IS NOT NULL OR n.role='master'
     """).fetchall()
     stale = 0
     for row in rows:
@@ -635,8 +644,14 @@ def check_stale_nodes(conn: sqlite3.Connection, limit_seconds: int) -> int:
             (row["account_id"],)).fetchone()
         open_count = int(held["n"] or 0)
         parts = [f"{row['node_id']} has not reported since "
-                 f"{row['last_ping'] or 'ever'}",
-                 f"Routing to {row['label'] or row['account_id']} has stopped."]
+                 f"{row['last_ping'] or 'ever'}"]
+        if row["role"] == "master":
+            parts.append("It is the SIGNAL SOURCE, so nothing is being copied "
+                         "at all -- every slave below it can look perfectly "
+                         "healthy and still be idle.")
+        else:
+            parts.append(
+                f"Routing to {row['label'] or row['account_id']} has stopped.")
         if open_count:
             parts.append(f"{open_count} position(s) open, "
                          f"{float(held['lots']):.2f} lots, "

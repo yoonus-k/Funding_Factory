@@ -2794,6 +2794,52 @@ try:
                "at risk" in body or "lots" in body,
                "the server decides risk; only the terminal can size an order")
 
+        # ---- THE WATCHDOG RUNS OFF A CLOCK, NOT OFF THE HEARTBEAT ---------
+        # `check_stale_nodes` was called from one place: inside `/slaves/sync`.
+        # So the check that notices terminals going quiet was driven by
+        # terminals not being quiet, and when all six stopped on 1 September
+        # nothing called it -- nine hours of a dead fleet reading healthy.
+        poke("INSERT OR REPLACE INTO node"
+             " (node_id, role, account_id, first_seen, last_ping)"
+             " VALUES ('chk_master','master',NULL,strftime('%Y-%m-%dT%H:%M:%S','now','-9 hours'),"
+             "         strftime('%Y-%m-%dT%H:%M:%S','now','-3 hours'))")
+        poke("DELETE FROM alert WHERE dedupe_key LIKE '%chk_master%'")
+        _notify._watch(conn)
+        conn.commit()
+        raised = conn.execute(
+            "SELECT alert_id, severity FROM alert"
+            " WHERE node_id='chk_master' AND cleared_at IS NULL").fetchone()
+        ok("a terminal that has gone quiet is caught with no slave posting",
+           raised is not None,
+           "the sweep runs on the worker's tick, so silence is what triggers it")
+        told = conn.execute(
+            "SELECT body FROM notification WHERE dedupe_key LIKE '%chk_master%'"
+            ).fetchone()
+        ok("...and a silent MASTER says nothing is being copied at all",
+           told is not None and "SIGNAL SOURCE" in told["body"],
+           "a master is unbound by design and was the one node excluded")
+
+        poke("UPDATE node SET last_ping=strftime('%Y-%m-%dT%H:%M:%S','now')"
+             " WHERE node_id='chk_master'")
+        _notify._watch(conn)
+        conn.commit()
+        ok("...and it clears itself when the terminal comes back",
+           conn.execute("SELECT COUNT(*) FROM alert WHERE node_id='chk_master'"
+                        " AND cleared_at IS NULL").fetchone()[0] == 0,
+           "the sweep is pure observation and idempotent")
+
+        poke("INSERT OR REPLACE INTO node"
+             " (node_id, role, account_id, first_seen, last_ping)"
+             " VALUES ('chk_spare','slave',NULL,strftime('%Y-%m-%dT%H:%M:%S','now','-60 days'),"
+             "         strftime('%Y-%m-%dT%H:%M:%S','now','-40 days'))")
+        _notify._watch(conn)
+        conn.commit()
+        ok("but an unbound leftover SLAVE is not alerted on for ever",
+           conn.execute("SELECT COUNT(*) FROM alert WHERE node_id='chk_spare'"
+                        " AND cleared_at IS NULL").fetchone()[0] == 0,
+           "it is a leftover, not a terminal anyone is waiting on")
+        poke("DELETE FROM node WHERE node_id IN ('chk_master','chk_spare')")
+
         # ---- the settings are on the policy, and reachable ------------------
         status, view = call("/control/notify", DASH)
         ok("the channel has a page to read it from", status == 200 and view.get("ok"),

@@ -1657,6 +1657,49 @@ terminal, **pure ASCII** like the news section, because a Windows console is
 cp1252 and the one command an operator reaches for when the channel looks wrong
 must not die on its own output.
 
+## The watchdog (`notify._watch`)
+
+**THE CHECK THAT NOTICES TERMINALS GOING QUIET WAS DRIVEN BY TERMINALS NOT
+BEING QUIET.** `safety.check_stale_nodes` had exactly one caller — inside
+`/slaves/sync`. So it ran on every telemetry post and never once when it
+mattered: when all six terminals stopped, nothing called it, and the page read
+`critical_alerts: 0` with an empty alert list while the fleet was dead. A guard
+whose trigger is the thing it guards against is not a guard.
+
+Measured on 1 September. `unattended-upgrades` ran at ~06:03 UTC and
+`needrestart` mass-restarted services, cycling `mt5-display` / `mt5-fleet` /
+`mt5-view` three times in six minutes. On the last start each terminal loaded
+the EA and then aborted its initialisation — `initializing of Trade_S
+(XAUUSD,H1) failed with code 0 (symbol synchronization timeout)`, then `expert
+Trade_S removed`, on all five between 06:17:55 and 06:18:20. **A removed expert
+never retries and nothing re-attaches it**, so five terminals sat logged in,
+connected and idle for nine hours. No alert, no message, nothing on the page.
+
+`notify._loop` already ticks every second, so the sweep costs one indexed query
+a minute and no new thread. Three rules it keeps:
+
+- **The worker starts even with no bot token**, and it used to refuse to. The
+  thread has two jobs now, and gating the whole loop on Telegram being
+  configured would make the fleet's only heartbeat check a feature of the
+  notifier rather than of the box.
+- **Only pure observation belongs here.** `systemic_halt_check` is deliberately
+  *not* on the clock: it can trip the fleet halt, and a halt fired at three in
+  the morning because the terminals are legitimately off is a decision this loop
+  is not entitled to make.
+- **The master is included, and it was the one node excluded.** The filter was
+  `account_id IS NOT NULL`, and a master is unbound by design — `bind_node`
+  refuses one — so the single node whose silence means *nothing trades at all*
+  was invisible to it. An unbound *slave* is still skipped: that is a leftover,
+  not a terminal anyone is waiting on.
+
+**Two supervision gaps the same morning exposed, neither of them code in this
+repo.** `/usr/local/bin/mt5` has `ALL='1 2 3 4 5'`, so `mt5-fleet.service` never
+managed `MT5-M` — the five slaves came back and the signal source did not.
+And `MT5-M` had no `startup.ini`, which is the file the slaves have carried
+since the day a hand-attached EA was lost to a kill; without it the master
+terminal comes back **idle**, with every slave below it reading perfectly
+healthy. It has one now.
+
 ## The run ledger (`wwa/store/ledger.py`)
 
 SQLite sits **at the boundary, not in the hot loop**. The engine computes in memory (pandas over ~10k events beats a round trip through SQL); a finished run is persisted in one transaction on demand from the header's 💾 Runs view, or per iteration if "Save each run to the ledger" is ticked before a Multi-Sim.
