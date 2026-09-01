@@ -1494,6 +1494,59 @@ more" line** rather than queueing a backlog that arrives ten minutes late and
 describes a market that has moved. The outbox is bounded at 500 rows and drops
 the oldest `info` first; `critical` is never dropped for depth.
 
+**TWO PROCESSES DRAIN THIS OUTBOX AND NEITHER OWNED A ROW.** The API's worker
+thread runs every second for the life of the process; `tradesync-digest.timer`
+fires `fleetctl notify digest` hourly, and that command enqueues **and drains**
+in a process of its own. Both selected the same `queued` rows, both put them on
+the wire, and whichever finished last wrote its outcome over the other's.
+Measured on 31 August: the timer's run reported `2 message(s) delivered` at
+00:02:14 and exited while the worker was already ten seconds into sending the
+same two. The worker's copy of the weekly report timed out and stamped `failed`
+over a row that held a `message_id` and a `sent_at` — **a delivered message
+reported as a failure**, which is what put DEGRADED on the page. The badge said
+the channel had stopped talking at the moment it was in fact talking fine.
+
+**No duplicate actually reached the group, and that was luck rather than
+design.** Probing the chat for message ids 14–20 (`editMessageReplyMarkup`
+with no markup — it answers *not modified* for a message that exists and *not
+found* for one that does not, and changes nothing either way) returned exactly
+three: the earlier cleared alert, the weekly report and the daily one. The
+racing send was spared only because it timed out. On a healthy network both
+drainers would have succeeded and the group would have held two copies of each
+report, with one `message_id` recorded — the state `dedupe_key` cannot repair,
+because by then the send has already happened.
+
+`_claim` is the fix and it is a **compare-and-swap on `queued_at`** — the value
+read is the value required, and moving it `LEASE_SECONDS` into the future takes
+the row out of every other drainer's SELECT. No new column and no new state,
+because `queued_at` already means *"do not send before this time"* in both of
+its jobs: the coalescing window and now the lease. A process that dies mid-send
+loses the lease, not the message. Note the token bucket is per-process
+(`_sent_at` is module state), so two drainers also each believed they had the
+full 15/min — one owner per row is what makes that figure mean anything.
+
+**A RETRY BUDGET IS A COUNT AND A CLOCK, AND IT ONLY EVER HAD THE COUNT.**
+`MAX_ATTEMPTS = 5` against a one-second worker loop spans under a minute, so
+the same TLS handshake outage that caused the above consumed the entire budget
+inside itself — the daily report survived on its fifth and last attempt, purely
+by luck of the ordering. `BACKOFF_SECONDS = (5, 30, 120, 600)` is written onto
+`queued_at` on a transient failure, so a row rides out roughly twelve minutes
+rather than fifty seconds. A handshake timeout is the textbook transient
+failure and was being spent at the rate of a refused connection.
+
+**AND `drain` COUNTED THE ROWS IT PICKED UP, NOT THE ONES THAT WENT.** `_tick`
+returned `len(head)`, so `fleetctl notify digest` printed *"2 message(s)
+delivered"* on the night one of the two had just timed out — a false success on
+the one line an operator reads to find out whether the report went out. That
+line is also what made the outage look like a clean run in the journal.
+`_deliver` now returns whether it delivered and `_tick` sums it.
+
+**A NO-OP EDIT IS A SUCCESS, AND TELEGRAM REPORTS IT AS A 400.** `retry
+failed`, a second drainer and a catch-up after a restart all re-send a body
+that has not changed; `Bad Request: message is not modified` is the answer, and
+reading it as a bounded 400 would retire a message sitting correct and complete
+in the group. It is matched on the description and returned as `ok`.
+
 **Nothing raises.** Every entry point swallows its own exceptions: the `alert`
 row, the `execution` and the `audit_log` entry are the record, and this is the
 announcement. A notification bug must not be able to fail a trade.

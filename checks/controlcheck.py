@@ -2531,6 +2531,86 @@ try:
            row["state"] == "sent" and row["message_id"],
            f"message_id {row['message_id']}")
 
+        # ---- TWO DRAINERS MAY NOT BOTH SEND ONE ROW ----------------------
+        # The API's worker thread runs every second, and the hourly digest
+        # timer's `fleetctl` run enqueues and drains in a process of its own.
+        # Both used to select the same `queued` row, send it, and write the
+        # outcome over each other -- which on 31 August posted the daily report
+        # to the group twice and stamped `failed` over the weekly one's
+        # delivered `message_id`.
+        _notify.enqueue(conn, "test", "chk:race", _notify.TOPIC_ACTIVITY,
+                        "info", _notify.block("race", ["one message"]))
+        conn.commit()
+        stale = conn.execute(
+            "SELECT * FROM notification WHERE dedupe_key='chk:race'").fetchone()
+        first = _notify._claim(conn, stale)
+        second = _notify._claim(conn, stale)
+        ok("only one drainer can claim a row; the other is told to move on",
+           first and not second,
+           "a compare-and-swap on queued_at -- no new column, no new state")
+        ok("...and the loser does not see it on its next pass either",
+           not conn.execute(
+               "SELECT 1 FROM notification WHERE dedupe_key='chk:race'"
+               " AND state='queued' AND queued_at<=?",
+               (_notify._now(),)).fetchone(),
+           "the lease puts it out of every other SELECT while it is in flight")
+
+        # ---- a transient failure WAITS before it tries again --------------
+        # Five attempts against a one-second loop spanned under a minute, so a
+        # ninety-second handshake outage consumed the entire budget.
+        def flaky(method, payload):
+            raise __import__("urllib.error", fromlist=["error"]).URLError(
+                "_ssl.c:983: The handshake operation timed out")
+
+        _notify._call = flaky
+        _notify.enqueue(conn, "test", "chk:blip", _notify.TOPIC_ALERTS, "info",
+                        _notify.block("blip", ["x"]))
+        conn.commit()
+        _notify.drain(conn)
+        conn.commit()
+        blip = conn.execute(
+            "SELECT state, attempts, queued_at FROM notification"
+            " WHERE dedupe_key='chk:blip'").fetchone()
+        ok("a handshake timeout is queued again rather than given up on",
+           blip["state"] == "queued" and blip["attempts"] == 1,
+           "it is the textbook transient failure")
+        ok("...and it is held back before the next try",
+           blip["queued_at"] > _notify._now(),
+           f"next attempt at {blip['queued_at']}")
+        _notify._call = fake_call
+
+        # ---- an unchanged edit is a success, and Telegram calls it a 400 ---
+        # `retry failed`, a second drainer and a catch-up after a restart all
+        # re-send a body that has not changed. Reading that 400 as a bounded
+        # failure would retire a message sitting correct and complete in the
+        # group.
+        import io as _io
+        import urllib.error as _uerr
+
+        def unmodified(url, data=None, timeout=None):
+            raise _uerr.HTTPError(
+                "u", 400, "Bad Request", {},
+                _io.BytesIO(json.dumps({
+                    "ok": False,
+                    "description": "Bad Request: message is not modified",
+                }).encode()))
+
+        _notify._call = real_call                     # the shipped wrapper
+        real_urlopen = _notify.urllib.request.urlopen
+        _notify.urllib.request.urlopen = unmodified
+        try:
+            answer = _notify._call("editMessageText",
+                                   {"chat_id": "-100999", "message_id": 4242,
+                                    "text": "same"})
+            verdict, detail = answer.get("ok"), "returned ok"
+        except Exception as error:                    # noqa: BLE001
+            verdict, detail = False, type(error).__name__
+        finally:
+            _notify.urllib.request.urlopen = real_urlopen
+            _notify._call = fake_call
+        ok("an edit that changes nothing reads as delivered, not as failed",
+           bool(verdict), detail)
+
         # ---- an update is an EDIT, not a second message -------------------
         before = len(WIRE)
         _notify.enqueue(conn, "signal", "chk:sig", _notify.TOPIC_ACTIVITY, "info",

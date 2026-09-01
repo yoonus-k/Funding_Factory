@@ -81,6 +81,24 @@ TOPIC_ALERTS = "alerts"
 # point: retrying a 403 for ever is how a removed bot becomes a busy loop.
 MAX_ATTEMPTS = 5
 
+# **A RETRY BUDGET IS A COUNT AND A CLOCK, AND IT ONLY EVER HAD THE COUNT.**
+# The worker wakes every second, so five attempts against a 10-second timeout
+# spanned under a minute -- the whole budget burned inside a single outage.
+# Measured: on 31 August a TLS handshake to api.telegram.org timed out for
+# about ninety seconds, and both reports enqueued at 00:02:04 spent all five
+# attempts inside it; the daily one squeaked through on its last try at
+# 00:03:32 and the weekly rested as `failed`. A handshake timeout is the
+# textbook transient failure and was being consumed at the rate of a refused
+# connection. The wait is per attempt already made, so the row rides out
+# roughly twelve minutes rather than fifty seconds.
+BACKOFF_SECONDS = (5, 30, 120, 600)
+
+# **A ROW IN FLIGHT IS NOT A ROW WAITING TO GO.** The lease is what stops a
+# second drainer picking up a message the first one is already sending -- see
+# `_claim`. It has to outlast the worst legitimate send, which is a 429 that
+# asks us to wait a minute on top of the read timeout.
+LEASE_SECONDS = 90
+
 # The outbox is not a spool. Past this, the oldest `info` rows are dropped --
 # a backlog that arrives ten minutes late describes a market that has moved.
 # `critical` is never dropped, whatever the depth.
@@ -386,6 +404,15 @@ def _call(method: str, payload: dict) -> dict:
             wait = int((parsed.get("parameters") or {}).get("retry_after", 5))
             time.sleep(min(wait, 60))
             raise urllib.error.URLError("429") from error
+        if error.code == 400 and "not modified" in str(
+                parsed.get("description", "")).lower():
+            # **A NO-OP EDIT IS A SUCCESS, AND TELEGRAM REPORTS IT AS A 400.**
+            # Re-sending a row whose body has not changed -- `retry failed`, a
+            # second drainer, a catch-up after a restart -- asks for exactly
+            # this, and reading it as a bounded failure would retire a message
+            # that is sitting in the group, correct and complete.
+            _last_error = None
+            return {"ok": True, "result": {"message_id": payload.get("message_id")}}
         if error.code in (400, 401, 403, 404):
             # 403 is the bot removed from the group; 401 a revoked token; 400 a
             # message we cannot render. None of them is transient.
@@ -443,8 +470,14 @@ def _spend() -> None:
     _sent_at.append(time.monotonic())
 
 
-def _deliver(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
-    """Put one row on the wire and record what happened to it."""
+def _deliver(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Put one row on the wire and record what happened to it.
+
+    Returns whether it actually went out. **`_tick` used to count the rows it
+    PICKED UP**, so the hourly digest run printed `2 message(s) delivered` on
+    the night one of the two had just timed out -- a false success report, on
+    the one line an operator reads to find out whether the report went.
+    """
     stamp = _now()
     attempts = int(row["attempts"]) + 1
     if row["reply_to"] is None and row["reply_to_key"]:
@@ -469,6 +502,7 @@ def _deliver(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
              WHERE notification_id=?
         """, ("edited" if editing else "sent", attempts, message_id, stamp,
               stamp if editing else None, row["notification_id"]))
+        delivered = True
         if row["pin"] and not editing and message_id:
             try:
                 _call("pinChatMessage", {"chat_id": CHAT_ID,
@@ -476,21 +510,32 @@ def _deliver(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
                                          "disable_notification": "true"})
             except Exception:                        # noqa: BLE001
                 pass    # a pin is a nicety; the message is the message
+        return delivered
     except _Bounded as error:
         conn.execute(
             "UPDATE notification SET state='failed', attempts=?, error=? "
             "WHERE notification_id=?", (attempts, str(error)[:400],
                                         row["notification_id"]))
         print(f"[notify] giving up on {row['dedupe_key']}: {error}", flush=True)
+        return False
     except Exception as error:                       # noqa: BLE001
         state = "failed" if attempts >= MAX_ATTEMPTS else "queued"
+        # BACK OFF, DO NOT SPIN. `queued_at` is the "not before" time in both
+        # of its jobs -- the coalescing window and this -- so the wait needs no
+        # column of its own. Without it the five attempts were spent as fast as
+        # the network could refuse them, which on a transient fault means
+        # spending them all inside the fault.
+        wait = BACKOFF_SECONDS[min(attempts, len(BACKOFF_SECONDS)) - 1]
         conn.execute(
-            "UPDATE notification SET state=?, attempts=?, error=? "
+            "UPDATE notification SET state=?, attempts=?, error=?, queued_at=? "
             "WHERE notification_id=?",
-            (state, attempts, str(error)[:400], row["notification_id"]))
+            (state, attempts, str(error)[:400],
+             (_utcnow() + timedelta(seconds=wait)).isoformat(timespec="seconds"),
+             row["notification_id"]))
         if state == "failed":
             print(f"[notify] {row['dedupe_key']} failed after {attempts} "
                   f"attempts: {error}", flush=True)
+        return False
 
 
 def _escalate(conn: sqlite3.Connection, cfg: dict) -> None:
@@ -560,6 +605,39 @@ def _trim(conn: sqlite3.Connection) -> None:
           f"queue over {QUEUE_LIMIT}", flush=True)
 
 
+def _claim(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Take ownership of one row, or report that someone else has it.
+
+    **THE OUTBOX HAD NO OWNERSHIP AND TWO PROCESSES DRAIN IT.** The API's
+    worker thread runs every second for the life of the process, and
+    `fleetctl notify digest` -- which `tradesync-digest.timer` fires every hour
+    -- enqueues *and* drains in a process of its own. Both selected the same
+    `queued` rows, both sent them, and whichever finished last wrote its
+    outcome over the other's.
+
+    Measured on 31 August: the timer's own run reported `2 message(s)
+    delivered` at 00:02:14 and exited, while the worker was already ten seconds
+    into sending the same two. The worker's copy of the daily report went out
+    again at 00:03:32 as a **second message in the group**, and its copy of the
+    weekly one timed out and stamped `failed` over a row that held a
+    `message_id` and a `sent_at` -- a delivered message reported as a failure,
+    which is what put DEGRADED on the page.
+
+    The claim is a compare-and-swap on `queued_at`, so it needs no new column
+    and no new state: the value we read is the value we require, and moving it
+    into the future takes the row out of every other drainer's SELECT. A
+    process that dies mid-send loses the lease rather than the message.
+    """
+    lease = (_utcnow() + timedelta(seconds=LEASE_SECONDS)).isoformat(
+        timespec="seconds")
+    taken = conn.execute(
+        "UPDATE notification SET queued_at=? "
+        " WHERE notification_id=? AND state='queued' AND queued_at=?",
+        (lease, row["notification_id"], row["queued_at"])).rowcount
+    conn.commit()
+    return bool(taken)
+
+
 def _tick(conn: sqlite3.Connection, wait: bool = True) -> int:
     """One pass of the worker. Returns how many messages went out."""
     cfg = _policy_settings(conn)
@@ -588,8 +666,11 @@ def _tick(conn: sqlite3.Connection, wait: bool = True) -> int:
         return 0
 
     head, tail = rows[:budget], rows[budget:]
+    delivered = 0
     for row in head:
-        _deliver(conn, row)
+        if not _claim(conn, row):
+            continue
+        delivered += 1 if _deliver(conn, row) else 0
         # COMMIT PER MESSAGE, not per pass. The row's `message_id` is written
         # after the message is on the wire, so a crash between the send and a
         # batched commit would leave the outbox believing it had never sent --
@@ -613,7 +694,7 @@ def _tick(conn: sqlite3.Connection, wait: bool = True) -> int:
                 block(f"… and {len(spill)} more",
                       ["held back by the rate limit"], link_to()))
     conn.commit()
-    return len(head)
+    return delivered
 
 
 def _loop() -> None:
