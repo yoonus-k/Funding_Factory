@@ -562,6 +562,15 @@ Requires=mt5-display.service
 
 [Service]
 Type=oneshot
+# **KillMode=process OR THE TERMINAL IT JUST STARTED IS KILLED WITH THE UNIT.**
+# A oneshot deactivates the moment ExecStart returns, and the default
+# control-group kill takes everything in the cgroup with it -- including the
+# terminal heal had started four seconds earlier. setsid does not escape a
+# cgroup. Measured 2 September: heal restarted the master correctly, the window
+# came up, and systemd killed it in the same second the service finished.
+# mt5-fleet.service gets away with control-group only because RemainAfterExit
+# keeps it active for ever.
+KillMode=process
 Environment=DISPLAY=:20
 ExecStart=/usr/local/bin/mt5 heal
 TimeoutStartSec=300
