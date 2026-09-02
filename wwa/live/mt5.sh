@@ -24,8 +24,36 @@
 set -u
 export WINEPREFIX=/root/.wine
 export WINEDEBUG=-all
-ALL='1 2 3 4 5'
+# **M IS THE MASTER AND IT USED TO BE MISSING FROM THIS LINE.** On 1 September
+# a package upgrade restarted the display stack; the five slaves came back
+# because systemd manages them through this script, and the SIGNAL SOURCE did
+# not, because it was not in this list. The fleet then sat perfectly healthy
+# with nothing to copy -- the worst-looking state there is, since every slave
+# reads online. It is last so the slaves still come up left to right.
+ALL='1 2 3 4 5 M'
 WINDOW_TIMEOUT=90          # seconds to wait for a terminal's window to appear
+
+# The profile MT5 actually loads in portable mode. Cleared before every launch:
+# see clean_profile().
+PROFILE_REL='MQL5/Profiles/Charts/Default'
+
+# ---------------------------------------------------------------------------
+# AUTO-HEAL
+# ---------------------------------------------------------------------------
+# A terminal can be running, logged in and idle -- that is what both the 1 and
+# 2 September outages actually looked like. MT5 drops the expert on a symbol
+# synchronization timeout and never retries, so the process list, the window
+# list and the broker connection all say healthy while nothing is copied.
+# `heal` restarts a terminal that is in that state, and the guards below are
+# what make it safe to do unattended.
+# Overridable so the decision can be exercised without waiting four minutes
+# or restarting anything: HEAL_DRY=1 HEAL_STALE_SECONDS=1 mt5 heal.
+HEAL_STALE_SECONDS=${HEAL_STALE_SECONDS:-240}    # >> node_stale_seconds
+HEAL_COOLDOWN_SECONDS=${HEAL_COOLDOWN_SECONDS:-900}   # never a restart loop
+HEAL_DRY=${HEAL_DRY:-}      # set to 1 to say what it would do and stop
+HEAL_STATE=/var/lib/mt5-heal
+HEAL_INHIBIT=/opt/tradesync/no-heal   # touch this and heal does nothing
+TRADESYNC_ENV=/opt/tradesync/tradesync.env
 
 have_wmctrl() { command -v wmctrl >/dev/null 2>&1; }
 
@@ -97,6 +125,20 @@ current_display() {
 }
 
 pid_of()     { pgrep -f "MT5-$1.terminal64.exe" | head -1; }
+
+# The id the EA posts under, read from the preset the EA is actually launched
+# with rather than from a table here -- a second list would be a second thing
+# to keep in step, and getting it wrong means healing the wrong terminal.
+node_of() {
+    local f
+    if [ "$1" = "M" ]; then
+        f="/root/.wine/drive_c/MT5-M/MQL5/Presets/wwa_master.set"
+        grep -aiE '^MASTER_ID=' "$f" 2>/dev/null | tr -d '\r' | head -1 | cut -d= -f2
+    else
+        f="/root/.wine/drive_c/MT5-$1/MQL5/Presets/wwa_slave.set"
+        grep -aiE '^SLAVE_ID=' "$f" 2>/dev/null | tr -d '\r' | head -1 | cut -d= -f2
+    fi
+}
 display_of() { tr '\0' '\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^DISPLAY=//p' | head -1; }
 
 # wmctrl needs a display and an SSH session has none, so every window lookup
@@ -104,6 +146,24 @@ display_of() { tr '\0' '\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^DISPLAY=
 # session on the box, which is the same one `start_one` launches into.
 : "${DISPLAY:=$(current_display)}"
 export DISPLAY
+
+# ONE CHART PER LAUNCH, AND IT USED TO BE ONE MORE EVERY LAUNCH.
+# `[StartUp]` in startup.ini opens a NEW chart each time the terminal starts,
+# and MT5 saves the profile, so the count grows by one per restart -- measured
+# on 2 September at chart01..chart11, eleven identical XAUUSD,H1 tabs on every
+# slave. Worse than untidy: with eleven charts it is not obvious which one
+# carries the EA, and when the terminal drops the expert on a symbol
+# synchronization timeout the other ten look exactly the same.
+#
+# The launcher owns the chart set. A chart holds nothing we need -- the EA's
+# state lives in global variables and in the backend (RecoverStateFromGlobals /
+# RecoverStateFromBackend) -- so clearing it costs nothing and makes every
+# start identical to every other.
+clean_profile() {
+    local dir="/root/.wine/drive_c/MT5-$1/$PROFILE_REL"
+    [ -d "$dir" ] || return 0
+    rm -f "$dir"/*.chr 2>/dev/null
+}
 
 start_one() {
     local n=$1 disp
@@ -116,6 +176,7 @@ start_one() {
     # /config: attaches the EA. MT5 saves chart state only on a clean exit, so
     # an EA attached by hand does not survive being killed -- and a terminal
     # that comes back without it looks perfectly healthy while copying nothing.
+    clean_profile $n
     DISPLAY=$disp setsid wine "C:\MT5-$n\terminal64.exe" /portable "/config:C:\MT5-$n\startup.ini"         >> /root/.wine/drive_c/MT5-$n/launch.log 2>&1 &
     echo "MT5-$n  starting on $disp"
 }
@@ -161,6 +222,104 @@ case "${1:-status}" in
         label_window $n "$win"
         echo "MT5-$n  $(title_of "$win")"
     done ;;
+  setpass)
+    # THE PASSWORD IS TYPED HERE AND NOWHERE ELSE.
+    # It is read without echo and written straight into the terminal's own
+    # startup.ini, which is chmod 600 and root-owned. Nothing is logged, nothing
+    # is passed as an argument (arguments are visible in `ps`), and nothing goes
+    # through a shell history.
+    n=${2:-}
+    [ -z "$n" ] && { echo "usage: mt5 setpass N" >&2; exit 2; }
+    ini="/root/.wine/drive_c/MT5-$n/startup.ini"
+    [ -f "$ini" ] || { echo "MT5-$n  no startup.ini" >&2; exit 2; }
+    grep -q '^\[Common\]' "$ini" || {
+        echo "MT5-$n  startup.ini has no [Common] block -- run the installer" >&2
+        exit 2; }
+    printf 'Password for MT5-%s: ' "$n" >&2
+    stty -echo 2>/dev/null; read -r pw; stty echo 2>/dev/null; echo >&2
+    [ -z "$pw" ] && { echo "nothing typed, nothing changed" >&2; exit 2; }
+    tmp=$(mktemp); chmod 600 "$tmp"
+    awk -v pw="$pw" '/^Password=/ { print "Password=" pw; next } { print }'         "$ini" > "$tmp" && mv "$tmp" "$ini"
+    chmod 600 "$ini"
+    echo "MT5-$n  password stored; it will log itself in from now on"
+    unset pw ;;
+
+  heal)
+    # ONE PASS OF THE WATCHDOG. Run by tradesync-heal.timer every two minutes.
+    if [ -e "$HEAL_INHIBIT" ]; then
+        echo "heal inhibited by $HEAL_INHIBIT"; exit 0
+    fi
+    [ -f "$TRADESYNC_ENV" ] || { echo "no $TRADESYNC_ENV" >&2; exit 0; }
+    # shellcheck disable=SC1090
+    set -a; . "$TRADESYNC_ENV"; set +a
+    db=${WWA_TRADESYNC_DB:-/opt/tradesync/wwa/live/tradesync.db}
+    [ -f "$db" ] || { echo "no database at $db" >&2; exit 0; }
+    mkdir -p "$HEAL_STATE"
+    now=$(date -u +%s)
+    for n in ${2:-$ALL}; do
+        node=$(node_of "$n")
+        [ -z "$node" ] && continue
+        row=$(sqlite3 "$db" "SELECT CAST((julianday('now') -
+                 julianday(last_ping)) * 86400 AS INT),
+                 COALESCE(account_id, 0) FROM node WHERE node_id='$node'"               2>/dev/null)
+        [ -z "$row" ] && continue
+        age=${row%%|*}; acct=${row##*|}
+        [ -z "$age" ] && continue
+        [ "$age" -lt "$HEAL_STALE_SECONDS" ] && continue
+
+        # **NEVER RESTART A TERMINAL HOLDING A POSITION.** Reconnecting is
+        # cheap when the account is flat and is not when it is not: the EA
+        # would come back mid-trade and have to re-derive what it owns. A
+        # stale terminal with something open is a human's problem, and the
+        # alert for it has already been raised.
+        if [ "$acct" != "0" ]; then
+            open=$(sqlite3 "$db" "SELECT COUNT(*) FROM execution
+                     WHERE account_id=$acct AND status='open'" 2>/dev/null)
+            if [ "${open:-0}" != "0" ]; then
+                echo "MT5-$n  stale ${age}s but holds $open position(s) -- left alone"
+                continue
+            fi
+        fi
+
+        stamp="$HEAL_STATE/$n"
+        if [ -f "$stamp" ]; then
+            since=$(( now - $(cat "$stamp" 2>/dev/null || echo 0) ))
+            if [ "$since" -lt "$HEAL_COOLDOWN_SECONDS" ]; then
+                echo "MT5-$n  stale ${age}s, healed ${since}s ago -- waiting"
+                continue
+            fi
+        fi
+        if [ -n "$HEAL_DRY" ]; then
+            echo "MT5-$n  WOULD RESTART -- $node stale ${age}s, flat"
+            continue
+        fi
+        echo "$now" > "$stamp"
+        echo "MT5-$n  stale ${age}s, flat -- restarting ($node)"
+        logger -t mt5-heal "restarting MT5-$n: $node stale ${age}s, no open positions"
+        stop_one "$n"; sleep 3; start_one "$n" && wait_for_window "$n"
+    done ;;
+
+  ea)
+    # WHICH TERMINALS ACTUALLY HAVE THE EXPERT ON THEM.
+    # `status` answers "is the process up", and on 1 and 2 September the answer
+    # was yes on all five while the fleet copied nothing: MT5 had dropped the
+    # expert on a symbol synchronization timeout and a removed expert never
+    # retries. The terminal log is the only place that says so, and it is
+    # UTF-16, which is why nobody read it.
+    for n in ${2:-$ALL}; do
+        log="/root/.wine/drive_c/MT5-$n/logs/$(date -u +%Y%m%d).log"
+        if [ ! -f "$log" ]; then echo "MT5-$n  no log for today"; continue; fi
+        # tr -d '\r' is load-bearing: the converted lines
+        # keep their CRLF, so every end-of-line pattern fails without it.
+        last=$(iconv -f UTF-16LE -t UTF-8 "$log" 2>/dev/null | tr -d '\r' \
+               | grep -a 'Experts' | grep -aE 'loaded successfully|removed' \
+               | tail -1)
+        case "$last" in
+            *"loaded successfully") echo "MT5-$n  EA attached" ;;
+            *removed)               echo "MT5-$n  EA REMOVED -- copying nothing" ;;
+            *)                      echo "MT5-$n  no expert has been loaded today" ;;
+        esac
+    done ;;
   status)
     echo "X sessions on this box: $(ls /tmp/.X11-unix/ 2>/dev/null | sed 's/^X/:/' | tr '\n' ' ')"
     echo "you are looking at:     $(current_display)"
@@ -178,5 +337,6 @@ case "${1:-status}" in
             echo "MT5-$n  stopped"
         fi
     done ;;
-  *) echo "usage: mt5 {start|stop|restart|label} [N...]   |   mt5 status" >&2; exit 2 ;;
+  *) echo "usage: mt5 {start|stop|restart|label|ea|heal} [N...]" >&2
+     echo "       mt5 status   |   mt5 setpass N" >&2; exit 2 ;;
 esac

@@ -1700,6 +1700,86 @@ since the day a hand-attached EA was lost to a kill; without it the master
 terminal comes back **idle**, with every slave below it reading perfectly
 healthy. It has one now.
 
+## The terminals (`wwa/live/mt5.sh`)
+
+**THE FLEET DIED TWICE IN TWO DAYS AT WHAT LOOKED LIKE A SPECIFIC TIME AND WAS
+NOT.** `apt-daily-upgrade.timer` is Ubuntu stock: `OnCalendar=*-*-* 6:00` with
+`RandomizedDelaySec=60m`. One job, a different random offset each morning --
+**06:03 on 1 September, 06:53 on 2 September**. It installs a library,
+`needrestart` restarts every service using it, and that swept up
+`mt5-display` / `mt5-fleet` / `mt5-view`. Four separate faults followed from
+that one trigger, and each is now fixed in a different place:
+
+- **The expert is dropped and never re-attached.** Each terminal came back and
+  aborted its init with `symbol synchronization timeout`, then `expert Trade_S
+  removed` -- all five within 25 seconds of each other. **A removed expert
+  never retries.** The process is up, the broker is connected, the window is
+  there, and nothing is copied. This is the failure mode to keep in mind: every
+  outward sign reads healthy.
+- **The master was outside the launcher.** `ALL='1 2 3 4 5'` never held `M`, so
+  systemd restarted the five slaves and not the thing that feeds them. It is
+  `'1 2 3 4 5 M'` now.
+- **The login was lost.** MT5 persists credentials on a CLEAN exit, and the X
+  server being pulled out from under Wine is not one -- so the terminals came
+  back sitting on a password dialog. `[Common] Login/Password/Server` in
+  `startup.ini` removes the dependency on a graceful shutdown entirely.
+- **`needrestart` may no longer restart anything here.**
+  `/etc/needrestart/conf.d/90-wwa-fleet.conf` sets `restart = "l"` and pins
+  `mt5-*`, `tradesync` and `xrdp` to 0. Upgrades still install; nothing bounces
+  itself.
+
+**One chart per launch, and it used to be one MORE every launch.** `[StartUp]`
+opens a *new* chart each start and MT5 saves the profile, so the count grew by
+one per restart -- measured at `chart01..chart11`, eleven identical XAUUSD,H1
+tabs on every slave. Untidy is the least of it: with eleven charts it is not
+visible which one carries the EA, and once the expert is dropped the remaining
+ten look exactly the same. `clean_profile` empties
+`MQL5/Profiles/Charts/Default` before every launch, so the launcher owns the
+chart set and every start is identical. A chart holds nothing that matters --
+the EA's state is in global variables and the backend.
+
+**`mt5 ea` exists because the truth was only in a UTF-16 log.** `status`
+answers "is the process up", which was *yes* through both outages. Note the
+`tr -d '\r'` in it is load-bearing: converted lines keep their CRLF, so every
+end-of-line pattern silently fails without it -- the first version of this
+command reported "no expert loaded today" for terminals whose logs plainly said
+otherwise.
+
+### Auto-heal (`mt5 heal`, `tradesync-heal.timer`)
+
+`safety.check_stale_nodes` says a terminal has gone silent within a minute;
+this is what does something about it. Every two minutes, for each terminal, it
+resolves the node id **from the preset the EA is actually launched with** --
+never from a second list here, because a list that drifts heals the wrong
+terminal -- and restarts it if it has stopped reporting. Four guards, and the
+first is the one that makes it safe to run unattended:
+
+- **It never restarts a terminal whose account holds a position.** Reconnecting
+  is cheap when the account is flat and is not when it is not. A stale terminal
+  with something open is a human's problem, and the alert for it is already
+  raised.
+- **`HEAL_STALE_SECONDS` (240) is well past `node_stale_seconds`**, so a slow
+  poll is never mistaken for a fault.
+- **`HEAL_COOLDOWN_SECONDS` (900)** -- one restart per terminal per 15 minutes,
+  so a terminal that cannot come back does not become a restart loop.
+- **`touch /opt/tradesync/no-heal`** stops it dead, for when a human is working
+  on the box.
+
+`HEAL_DRY=1 HEAL_STALE_SECONDS=1 mt5 heal` prints the decision for every
+terminal and changes nothing -- a watchdog that restarts live trading terminals
+has to be provable without restarting a live trading terminal.
+
+**The password is typed with `mt5 setpass N` and never appears anywhere else.**
+It is read without echo, written straight into a root-owned `chmod 600`
+`startup.ini`, and never passed as an argument -- arguments are visible in
+`ps`. Regenerating the ini files preserves whatever password is already in
+them.
+
+**`deploy.sh` installs the launcher, the heal timer and the needrestart guard**,
+because `mt5.sh` shipped in the package and was copied to `/usr/local/bin` by
+hand -- so a rebuilt box came up with whatever was there before, including,
+twice, an `ALL` line with no master in it.
+
 ## The run ledger (`wwa/store/ledger.py`)
 
 SQLite sits **at the boundary, not in the hot loop**. The engine computes in memory (pandas over ~10k events beats a round trip through SQL); a finished run is persisted in one transaction on demand from the header's 💾 Runs view, or per iteration if "Save each run to the ledger" is ticked before a Multi-Sim.

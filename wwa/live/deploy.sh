@@ -522,6 +522,71 @@ systemctl start tradesync-backup.timer
 systemctl enable tradesync-news.timer >/dev/null
 systemctl start tradesync-news.timer
 
+echo "[8/8] Installing the terminal launcher and its watchdog..."
+
+# THE LAUNCHER IS PART OF THE DEPLOY, AND IT WAS NOT.
+# `mt5.sh` shipped in the package and was copied to /usr/local/bin by hand, so
+# a rebuilt box came up with whatever was there before -- including, twice, an
+# `ALL` line that did not contain the master.
+if [ -f "$APP_DIR/wwa/live/mt5.sh" ]; then
+    install -m 755 "$APP_DIR/wwa/live/mt5.sh" /usr/local/bin/mt5
+    echo "      /usr/local/bin/mt5 installed"
+fi
+
+# NOTHING RESTARTS THE FLEET EXCEPT A HUMAN.
+# `apt-daily-upgrade.timer` runs at 06:00 UTC with RandomizedDelaySec=60m --
+# which is why the fleet died at 06:03 on 1 September and 06:53 on 2 September,
+# one job with a different random offset. unattended-upgrades called
+# needrestart, needrestart bounced mt5-display/mt5-fleet/mt5-view, and every
+# terminal came back and dropped its expert on a symbol synchronization
+# timeout. Upgrades still install; nothing bounces itself.
+mkdir -p /etc/needrestart/conf.d
+cat > /etc/needrestart/conf.d/90-wwa-fleet.conf <<'EOF'
+$nrconf{override_rc} = {
+    qr(^mt5-)      => 0,
+    qr(^tradesync) => 0,
+    qr(^xrdp)      => 0,
+};
+$nrconf{restart} = "l";
+EOF
+
+cat > /etc/systemd/system/tradesync-heal.service <<'EOF'
+[Unit]
+# `safety.check_stale_nodes` says a terminal has gone silent within a minute.
+# This is what does something about it: on 1 and 2 September the terminals were
+# running, logged in and idle, so every outward sign read healthy while nothing
+# was copied. It restarts a terminal ONLY when that account is flat.
+Description=Restart an MT5 terminal that has stopped reporting
+After=tradesync.service mt5-fleet.service
+Requires=mt5-display.service
+
+[Service]
+Type=oneshot
+Environment=DISPLAY=:20
+ExecStart=/usr/local/bin/mt5 heal
+TimeoutStartSec=300
+EOF
+
+cat > /etc/systemd/system/tradesync-heal.timer <<'EOF'
+[Unit]
+Description=Check every two minutes that each terminal is still reporting
+
+[Timer]
+# Not at boot: the fleet needs time to come up before anything concludes it
+# has failed to.
+OnBootSec=10min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+EOF
+
+mkdir -p /var/lib/mt5-heal
+systemctl daemon-reload
+systemctl enable tradesync-heal.timer >/dev/null
+systemctl start tradesync-heal.timer
+
 # Verify, rather than assert. "Deployment Complete" printed by a script that
 # only ran `systemctl start` says nothing about whether the process survived
 # importing itself.
