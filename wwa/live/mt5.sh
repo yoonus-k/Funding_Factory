@@ -254,6 +254,20 @@ case "${1:-status}" in
     set -a; . "$TRADESYNC_ENV"; set +a
     db=${WWA_TRADESYNC_DB:-/opt/tradesync/wwa/live/tradesync.db}
     [ -f "$db" ] || { echo "no database at $db" >&2; exit 0; }
+
+    # **STALENESS IS ONLY EVIDENCE IF THE THING RECORDING IT IS ALIVE.**
+    # `last_ping` advances only when the API writes a slave sync, so if
+    # tradesync is down every node freezes at once and all six terminals
+    # look dead. Without this check the watchdog would restart the entire
+    # fleet -- healthy, logged in, holding nothing wrong -- every fifteen
+    # minutes, for as long as the API stayed down. The fault would be one
+    # process and the response would be six terminals.
+    if ! curl -sf --max-time 5 http://127.0.0.1:8080/health >/dev/null 2>&1; then
+        echo "API is not answering -- terminals are not the fault here"
+        logger -t mt5-heal "skipped: API down, staleness proves nothing"
+        exit 0
+    fi
+
     mkdir -p "$HEAL_STATE"
     now=$(date -u +%s)
     for n in ${2:-$ALL}; do
