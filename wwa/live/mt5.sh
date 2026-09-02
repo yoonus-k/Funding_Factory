@@ -332,7 +332,18 @@ case "${1:-status}" in
         [ -z "$row" ] && continue
         age=${row%%|*}; acct=${row##*|}
         [ -z "$age" ] && continue
-        [ "$age" -lt "$HEAL_STALE_SECONDS" ] && continue
+
+        # **THE NODE IS REPORTING, SO ANY EARLIER HEAL IS CONCLUDED.**
+        # Clearing the stamp here is what makes the cooldown count
+        # consecutive FAILURES instead of counting time since the last
+        # restart. Without it a heal that worked blocks the next real
+        # outage for the rest of the window -- measured at fifteen
+        # minutes of a fleet with no signal source, the watchdog
+        # declining to act and saying so once every two minutes.
+        if [ "$age" -lt "$HEAL_STALE_SECONDS" ]; then
+            rm -f "$HEAL_STATE/$n"
+            continue
+        fi
 
         # **NEVER RESTART A TERMINAL HOLDING A POSITION.** Reconnecting is
         # cheap when the account is flat and is not when it is not: the EA
