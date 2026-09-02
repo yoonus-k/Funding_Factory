@@ -583,6 +583,10 @@ WantedBy=timers.target
 EOF
 
 mkdir -p /var/lib/mt5-heal
+# Chart templates. `[StartUp]` attaches exactly ONE expert and the master needs
+# two, so the second lives here and clean_profile restores it before every
+# launch. Outside the deployed package on purpose: a redeploy must not take it.
+mkdir -p /opt/tradesync/mt5-templates
 systemctl daemon-reload
 systemctl enable tradesync-heal.timer >/dev/null
 systemctl start tradesync-heal.timer

@@ -37,6 +37,14 @@ WINDOW_TIMEOUT=90          # seconds to wait for a terminal's window to appear
 # see clean_profile().
 PROFILE_REL='MQL5/Profiles/Charts/Default'
 
+# Charts restored into the profile before every launch. `[StartUp]` in
+# startup.ini attaches exactly ONE expert, and the master needs two --
+# Trade_M on H1 publishes the signals, SessionsStrategy on M2 is what
+# produces them. A template is how the second one survives a restart
+# instead of being re-attached by hand. Kept outside the deployed package
+# so a redeploy cannot take it with the code.
+TEMPLATE_DIR=/opt/tradesync/mt5-templates
+
 # ---------------------------------------------------------------------------
 # AUTO-HEAL
 # ---------------------------------------------------------------------------
@@ -160,9 +168,20 @@ export DISPLAY
 # RecoverStateFromBackend) -- so clearing it costs nothing and makes every
 # start identical to every other.
 clean_profile() {
-    local dir="/root/.wine/drive_c/MT5-$1/$PROFILE_REL"
+    local dir="/root/.wine/drive_c/MT5-$1/$PROFILE_REL" tpl n
     [ -d "$dir" ] || return 0
     rm -f "$dir"/*.chr 2>/dev/null
+    # Then put back the charts this terminal is SUPPOSED to have. The
+    # launcher owns the chart set either way; a template just means the
+    # set is more than what startup.ini can express.
+    tpl="$TEMPLATE_DIR/$1"
+    if [ -d "$tpl" ]; then
+        n=$(find "$tpl" -maxdepth 1 -name "*.chr" 2>/dev/null | wc -l)
+        if [ "$n" -gt 0 ]; then
+            cp -f "$tpl"/*.chr "$dir"/ 2>/dev/null
+            echo "MT5-$1  restored $n template chart(s)"
+        fi
+    fi
 }
 
 start_one() {
@@ -244,6 +263,40 @@ case "${1:-status}" in
     echo "MT5-$n  password stored; it will log itself in from now on"
     unset pw ;;
 
+  savetemplate)
+    # CAPTURE WHAT IS ON SCREEN NOW AS THIS TERMINAL'S TEMPLATE.
+    # MT5 serialises a chart -- expert, inputs and all -- only when it
+    # exits, so this has to stop the terminal to read what it saved. That
+    # is the whole reason the EA had to be re-attached by hand: nothing
+    # ever captured it. Attach or re-tune the expert in the GUI, run this,
+    # and every future start comes back with it.
+    n=${2:-}
+    [ -z "$n" ] && { echo "usage: mt5 savetemplate N" >&2; exit 2; }
+    dir="/root/.wine/drive_c/MT5-$n/$PROFILE_REL"
+    tpl="$TEMPLATE_DIR/$n"
+    was_running=""
+    [ -n "$(pid_of "$n")" ] && was_running=1
+    if [ -n "$was_running" ]; then stop_one "$n" >/dev/null; sleep 3; fi
+    if ! ls "$dir"/*.chr >/dev/null 2>&1; then
+        echo "MT5-$n  nothing saved -- the terminal wrote no charts" >&2
+        [ -n "$was_running" ] && { start_one "$n" >/dev/null; wait_for_window "$n" >/dev/null; }
+        exit 1
+    fi
+    mkdir -p "$tpl"
+    rm -f "$tpl"/*.chr
+    cp -f "$dir"/*.chr "$tpl"/
+    for f in "$tpl"/*.chr; do
+        sym=$(iconv -f UTF-16LE -t UTF-8 "$f" 2>/dev/null | tr -d "\r" \
+               | grep -m1 '^symbol=' | cut -d= -f2)
+        exp=$(iconv -f UTF-16LE -t UTF-8 "$f" 2>/dev/null | tr -d "\r" \
+               | grep -A1 '<expert>' | grep -m1 '^name=' | cut -d= -f2)
+        echo "  $(basename "$f")  ${sym:-?}  ${exp:-no expert}"
+    done
+    echo "MT5-$n  template saved in $tpl"
+    if [ -n "$was_running" ]; then
+        start_one "$n" >/dev/null && wait_for_window "$n"
+    fi ;;
+
   heal)
     # ONE PASS OF THE WATCHDOG. Run by tradesync-heal.timer every two minutes.
     if [ -e "$HEAL_INHIBIT" ]; then
@@ -314,26 +367,37 @@ case "${1:-status}" in
     done ;;
 
   ea)
-    # WHICH TERMINALS ACTUALLY HAVE THE EXPERT ON THEM.
-    # `status` answers "is the process up", and on 1 and 2 September the answer
-    # was yes on all five while the fleet copied nothing: MT5 had dropped the
-    # expert on a symbol synchronization timeout and a removed expert never
-    # retries. The terminal log is the only place that says so, and it is
-    # UTF-16, which is why nobody read it.
+    # WHICH EXPERTS ARE ACTUALLY ON THESE TERMINALS.
+    # `status` answers "is the process up", and through both the 1 and the 2
+    # September outages the answer was yes on all five while the fleet copied
+    # nothing: MT5 drops an expert on a symbol synchronization timeout and a
+    # removed expert never retries. The terminal log is the only place that
+    # says so, and it is UTF-16, which is why nobody read it.
+    #
+    # EVERY expert, not the last event -- the master runs two, and reporting
+    # one of them would hide precisely the failure this exists to find.
     for n in ${2:-$ALL}; do
         log="/root/.wine/drive_c/MT5-$n/logs/$(date -u +%Y%m%d).log"
         if [ ! -f "$log" ]; then echo "MT5-$n  no log for today"; continue; fi
-        # tr -d '\r' is load-bearing: the converted lines
-        # keep their CRLF, so every end-of-line pattern fails without it.
-        last=$(iconv -f UTF-16LE -t UTF-8 "$log" 2>/dev/null | tr -d '\r' \
-               | grep -a 'Experts' | grep -aE 'loaded successfully|removed' \
-               | tail -1)
-        case "$last" in
-            *"loaded successfully") echo "MT5-$n  EA attached" ;;
-            *removed)               echo "MT5-$n  EA REMOVED -- copying nothing" ;;
-            *)                      echo "MT5-$n  no expert has been loaded today" ;;
-        esac
+        # tr -d '\r' is load-bearing: the converted lines keep their CRLF, so
+        # every end-of-line pattern silently fails without it.
+        out=$(iconv -f UTF-16LE -t UTF-8 "$log" 2>/dev/null | tr -d '\r' \
+              | sed -nE 's/.*expert ([^ ]+) \(([^)]+)\) (loaded successfully|removed).*/\1|\2|\3/p' \
+              | awk -F'|' '{ last[$1"|"$2] = $3 }
+                            END { for (k in last) print k "|" last[k] }' \
+              | sort)
+        if [ -z "$out" ]; then
+            echo "MT5-$n  no expert has been loaded today"; continue
+        fi
+        echo "$out" | while IFS='|' read -r name chart state; do
+            case "$state" in
+                "loaded successfully")
+                    echo "MT5-$n  $name ($chart)  attached" ;;
+                *)  echo "MT5-$n  $name ($chart)  REMOVED -- not running" ;;
+            esac
+        done
     done ;;
+
   status)
     echo "X sessions on this box: $(ls /tmp/.X11-unix/ 2>/dev/null | sed 's/^X/:/' | tr '\n' ' ')"
     echo "you are looking at:     $(current_display)"
@@ -352,5 +416,6 @@ case "${1:-status}" in
         fi
     done ;;
   *) echo "usage: mt5 {start|stop|restart|label|ea|heal} [N...]" >&2
-     echo "       mt5 status   |   mt5 setpass N" >&2; exit 2 ;;
+     echo "       mt5 status   |   mt5 setpass N   |   mt5 savetemplate N" >&2
+     exit 2 ;;
 esac

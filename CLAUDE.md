@@ -1745,6 +1745,34 @@ end-of-line pattern silently fails without it -- the first version of this
 command reported "no expert loaded today" for terminals whose logs plainly said
 otherwise.
 
+### Chart templates (`mt5 savetemplate`)
+
+**`[StartUp]` ATTACHES EXACTLY ONE EXPERT, AND THE MASTER NEEDS TWO.** `Trade_M`
+on XAUUSD H1 publishes the signals; `SessionsStrategy` on XAUUSD M2 is the
+thing that *produces* them. Only the first is expressible in `startup.ini`, so
+the second was being re-attached by hand after every restart — and once
+`clean_profile` existed it was being wiped by us on every launch as well.
+
+A template is the chart set the launcher restores after wiping:
+`/opt/tradesync/mt5-templates/<N>/*.chr`, copied in before each start. So a
+launch is `[StartUp]`'s one chart **plus** whatever the template holds, and the
+result is identical every time.
+
+**MT5 serialises a chart — expert, inputs, objects — only when it EXITS**, which
+is exactly why nothing had ever captured it. `mt5 savetemplate N` stops the
+terminal, takes what it wrote, and starts it again if it was running. Attach or
+re-tune an expert in the GUI, run that once, and every future start comes back
+with it. The saved file is real MT5 output, never hand-written: a `.chr` is
+UTF-16 with an `<expert>` block, and guessing at that format would break the
+profile in a way that reads as "the EA just isn't there".
+
+The template lives outside the deployed package, so a redeploy cannot take it.
+
+**`mt5 ea` reports EVERY expert, not the last log line.** The master runs two,
+and a check that reads only the most recent event would call the terminal
+healthy while one of them was gone — which is the precise shape of the failure
+the command exists to find.
+
 ### Auto-heal (`mt5 heal`, `tradesync-heal.timer`)
 
 `safety.check_stale_nodes` says a terminal has gone silent within a minute;
