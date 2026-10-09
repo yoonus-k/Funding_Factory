@@ -4,11 +4,12 @@ role: hedge
 node_id: hedge-pc-1
 control_url: https://sync.trading2030.online
 dashboard_key_env: PH_MASTER_KEY
-bus: http
-poll_interval_ms: 250
-lineage_id: auto
+bus: direct
+poll_interval_ms: 50
+lineage_id: 10
 state_dir: C:\ProgramData\prop_hedge
 log_level: INFO
+direct_bind: 127.0.0.1:8771
 execute: true
 require_confirm: false
 symbol_map: XAUUSDm:XAUUSDr
