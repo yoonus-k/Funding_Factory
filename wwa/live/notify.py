@@ -1284,7 +1284,7 @@ def push_cash(conn: sqlite3.Connection, kind: str, signed: float,
         lines.append("")
         lines.append(f"by {actor}")
         cash_id = conn.execute(
-            "SELECT COALESCE(MAX(cash_id), 0) FROM cash_flow").fetchone()[0]
+            "SELECT COALESCE(MAX(flow_id), 0) FROM cash_flow").fetchone()[0]
         enqueue(conn, "acct", f"cash:{cash_id}", TOPIC_ACTIVITY, "info",
                 block(f"{icon} {'MONEY OUT' if signed < 0 else 'MONEY IN'}",
                       lines, link_to("#money")))
