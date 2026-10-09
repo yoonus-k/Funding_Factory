@@ -40,7 +40,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import control
+from . import control, factory, hedger
 from . import fleet
 from . import notify
 from . import router
@@ -1224,6 +1224,249 @@ def cmd_rehearse(args) -> int:
 
 
 # ---------------------------------------------------------------------------
+# factory -- the Funding Factory: sequential hedged challenges upstream of the
+# ladder. Same rule as everything above: the operations live in `factory.py` and
+# `hedger.py`, and this only formats them for a terminal.
+# ---------------------------------------------------------------------------
+
+def cmd_factory_status(_args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        st = factory.state(conn)
+
+    L, pol, eff = st["lineage"], st["policy"], st["effectiveness"]
+    r = st["readiness"]
+
+    print("\nFUNDING FACTORY")
+    print(f"  mode            {'LIVE' if pol['execute'] else 'shadow'}"
+          f"{'  (confirm required)' if pol['require_confirm'] else ''}")
+    print(f"  hedge ratio     {pol['hedge_ratio']:.2f}")
+    print(f"  phase 0 ready   {'YES' if r['ready'] else 'not yet -- ' + r['why_not']}")
+
+    if L is None:
+        print("\n  nothing on the line.")
+        print("    fleetctl.py factory open --firm <firm_id>")
+    else:
+        print(f"\n  ON THE LINE   account {L['account_id']}  ({L['firm_id']})")
+        print(f"    stage         {L['stage']}   target {L['target_pct']:.1f}%  "
+              f"risk {L['risk_pct_points']:.2f}%  RR {L['rr']:.2f}")
+        print(f"    equity        {L['equity']:,.2f} of {L['starting_balance']:,.0f}")
+        print(f"    to target     {L['to_target_pct']:.2f}%        "
+              f"to max loss  {L['to_max_loss_pct']:.2f}%")
+        print(f"    sunk cost     {L['sunk_cost']:,.2f}")
+        print(f"    K (hedge $/1%) {L['k_per_percent']:.2f}   "
+              f"Hedge/Trade {L['hedge_per_trade']:.2f}")
+        # The line the whole model exists to make true.
+        print(f"    NET if it fails now   {L['net_if_it_fails_now']:+,.2f}"
+              f"   <- should read ~0")
+        print(f"    mandate       v{L['mandate_version']}"
+              f"{'  REVOKED' if L['revoked'] else ''}")
+        print(f"    friction      lambda_exec {L['lambda_exec'] * 100:.2f}%  "
+              f"lambda_basis {L['lambda_basis'] * 100:.2f}%  "
+              f"allowance {L['friction_allowance']:.3f}")
+
+    if st["pairs"]:
+        print(f"\n  LIVE PAIRS ({len(st['pairs'])})")
+        for q in st["pairs"]:
+            basis = ("  —" if q["basis_points"] is None
+                     else f"{q['basis_points']:5.0f} pts")
+            print(f"    prop {q['prop_ticket']}  hedge {q['hedge_ticket'] or '—'}  "
+                  f"{q['prop_side'] or '?'}->{q['hedge_side'] or '?'}  "
+                  f"{(q['lots'] or 0):.2f} lots  basis {basis}  {q['state']}")
+
+    if st["roles"]:
+        print("\n  AGENTS")
+        for n in st["roles"]:
+            link = "linked" if n["session_alive"] else "NO MT5 LINK"
+            print(f"    {n['node_id']:<14} {n['role']:<6} {n['status']:<8} {link:<12}"
+                  f" unsent {n['outbox_unsent'] or 0}")
+    else:
+        print("\n  AGENTS  none has reported yet")
+
+    print(f"\n  EFFECTIVENESS   {eff['settled']} settled "
+          f"({eff['graduated']} passed / {eff['blown']} blown)")
+    if eff["settled"]:
+        print(f"    pass rate     {eff['pass_rate'] * 100:.1f}%     "
+              f"break-even {eff['break_even_pass_rate'] * 100:.1f}%"
+              f"  (the hedge wins BELOW this)")
+        print(f"    net hedged    {eff['net_hedged']:+,.2f}     "
+              f"unhedged {eff['net_unhedged']:+,.2f}")
+        print(f"    {eff['verdict']}")
+    return 0
+
+
+def cmd_factory_open(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = factory.open_lineage(
+            conn, {"firm_id": args.firm, "fee": args.fee, "label": args.label,
+                   "broker_login": args.login, "broker_server": args.server},
+            actor=args.actor)
+        if not result.get("ok"):
+            print("refused:", result.get("reason") or result.get("error"))
+            return 1
+        conn.commit()
+    print(f"lineage {result['account_id']} open on {args.firm}")
+    print(f"  fee {result['fee']:,.2f}  ->  sunk {result['sunk_cost']:,.2f}")
+    print(f"  K {result['k_per_percent']:.2f} $/1%   "
+          f"a full max-loss returns {result['expected_fail_gain']:,.2f}")
+    print(f"  passing this stage costs {result['expected_pass_cost']:,.2f}")
+    return 0
+
+
+def cmd_factory_edit(args) -> int:
+    """Repair what was typed wrong at purchase. The fee re-derives K."""
+    body = {}
+    for key, value in (("fee", args.fee), ("label", args.label),
+                       ("broker_login", args.login), ("broker_server", args.server),
+                       ("note", args.note)):
+        if value is not None:
+            body[key] = value
+    if args.account:
+        body["account_id"] = args.account
+    with get_db() as conn:
+        _ensure(conn)
+        result = factory.edit_lineage(conn, body, actor=args.actor)
+        if not result.get("ok"):
+            print("refused:", result.get("reason") or result.get("error"))
+            return 1
+        conn.commit()
+    print(f"lineage {result['account_id']} edited")
+    for key, value in result["changed"].items():
+        was = result["was"].get(key)
+        print(f"  {key}: {was!r} -> {value!r}" if was is not None
+              else f"  {key}: {value!r}")
+    if "k_per_percent" in result:
+        print(f"  K re-frozen at {result['k_per_percent']:.2f} $/1%  "
+              f"(mandate v{result['mandate_version']}) - agents pick it up on "
+              f"their next refresh")
+    return 0
+
+
+def cmd_factory_delete(args) -> int:
+    """Erase a lineage that should never have existed.
+
+    NOT the same as `advance blown`, which records a challenge bought and lost
+    and counts it in the pass rate. This says it was never real.
+    """
+    with get_db() as conn:
+        _ensure(conn)
+        preview = factory.delete_lineage_preview(conn, args.account)
+        if not preview.get("ok"):
+            print("refused:", preview.get("reason") or preview.get("error"))
+            return 1
+        account_id = preview["account_id"]
+        print(f"account {account_id}  {preview['label']}  ({preview['phase']})")
+        print(f"  hedge pairs {preview['hedge_pairs']}   "
+              f"net {preview['net_result']:+,.2f}   payouts {preview['payout']:,.2f}")
+        for row in preview["destroys"]:
+            print(f"  - {row['rows']:>5} {row['table']:<20} {row['why']}")
+        if not preview["destroys"]:
+            print("  nothing else references it")
+        if not args.confirm:
+            print(f"\nrerun with --confirm {account_id} to delete it.")
+            print("  a lineage that really was bought and lost should be settled "
+                  "with `factory advance blown`, not deleted.")
+            return 1
+
+        result = factory.delete_lineage(
+            conn, {"account_id": account_id, "confirm": args.confirm,
+                   "force": args.force}, actor=args.actor)
+        if not result.get("ok"):
+            print("refused:", result.get("reason") or result.get("error"))
+            return 1
+        conn.commit()
+    print(f"deleted account {result['account_id']} "
+          f"({result['rows_deleted']} rows)")
+    return 0
+
+
+def cmd_factory_advance(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = factory.advance(conn, {"outcome": args.outcome,
+                                        "login": args.login,
+                                        "server": args.server}, actor=args.actor)
+        if not result.get("ok"):
+            print("refused:", result.get("reason") or result.get("error"))
+            return 1
+        conn.commit()
+    if args.outcome == "blown":
+        print(f"account {result['account_id']} blown at {result['stage']}")
+        print(f"  lineage net {result['net_result']:+,.2f}   <- should be ~0")
+        print("  fleetctl.py factory open --firm <firm_id>   -- next challenge")
+    else:
+        print(f"account {result['account_id']}  {result['from']} -> {result['to']}")
+        print(f"  that stage cost the hedge {result['booked_pass_cost']:,.2f}")
+        print(f"  sunk now {result['sunk_cost']:,.2f}  ->  K {result['k_per_percent']:.2f}")
+    return 0
+
+
+def cmd_factory_graduate(args) -> int:
+    with get_db() as conn:
+        _ensure(conn)
+        result = factory.graduate(conn, {"gross": args.gross, "net": args.net},
+                                  actor=args.actor)
+        if not result.get("ok"):
+            print("refused:", result.get("reason") or result.get("error"))
+            return 1
+        conn.commit()
+    print(f"account {result['account_id']} graduated -- banked {result['net']:,.2f}")
+    print(f"  lineage net {result['net_result']:+,.2f}")
+    print("  it is now RISK-FREE capital and has left the factory.")
+    print("  seat it on the ladder when you are ready:")
+    print(f"    fleetctl.py seat --account {result['account_id']} --phase funded")
+    print("  fleetctl.py factory open --firm <firm_id>   -- next challenge")
+    return 0
+
+
+def cmd_factory_policy(args) -> int:
+    body = {k: v for k, v in {
+        "hedge_ratio": args.ratio, "execute": args.execute,
+        "require_confirm": args.confirm, "symbol_map": args.symbol_map,
+        "basis_alert_points": args.basis_alert,
+        "max_hedge_lots": args.max_lots, "deadman_seconds": args.deadman,
+        "n_eval1": args.n_eval1, "n_eval2": args.n_eval2,
+        "n_funded": args.n_funded, "note": args.note,
+    }.items() if v is not None}
+
+    with get_db() as conn:
+        _ensure(conn)
+        if not body:
+            pol = hedger.policy(conn)
+            print("\nFACTORY POLICY  v%s" % pol.get("version", "-"))
+            for k in sorted(pol):
+                if k != "version":
+                    print(f"  {k:<26} {pol[k]}")
+            return 0
+        result = factory.set_policy(conn, body, actor=args.actor)
+        if not result.get("ok"):
+            print("refused:", result.get("reason") or result.get("error"))
+            return 1
+        conn.commit()
+    print(f"policy v{result['version']} written")
+    if result["policy"]["execute"]:
+        print("  EXECUTE IS ON -- the hedge agent will place real orders")
+    return 0
+
+
+def cmd_factory_mandate(_args) -> int:
+    """What the hedge agent would be told right now. The first thing to check
+    when an agent says it is refusing to hedge."""
+    with get_db() as conn:
+        _ensure(conn)
+        m = hedger.mandate(conn)
+    if m is None:
+        print("no mandate: no factory lineage is open")
+        return 0
+    for k in ("lineage_id", "stage", "k_per_percent", "risk_pct_points",
+              "hedge_ratio", "max_hedge_lots", "version", "ttl_seconds",
+              "symbol_map", "revoked", "execute", "require_confirm"):
+        print(f"  {k:<18} {m[k]}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -1547,6 +1790,97 @@ def main() -> int:
     rehearse.add_argument("--force", action="store_true",
                           help="rehearse even though this database holds real signals")
     rehearse.set_defaults(func=cmd_rehearse)
+
+    # ---- factory ----------------------------------------------------------
+    fac = sub.add_parser(
+        "factory",
+        help="the Funding Factory: one hedged challenge at a time, upstream of "
+             "the ladder").add_subparsers(dest="action", required=True)
+
+    fstat = fac.add_parser("status", help="what is on the line, and is it working")
+    fstat.set_defaults(func=cmd_factory_status)
+
+    fopen = fac.add_parser("open", help="buy a challenge and freeze K for phase 1")
+    fopen.add_argument("--firm", required=True,
+                       help="the firm row whose numbers ARE the stage parameters")
+    fopen.add_argument("--fee", type=float,
+                       help="what you actually PAID; defaults to the firm's list price")
+    fopen.add_argument("--label")
+    fopen.add_argument("--login", help="broker login, if the credentials have arrived")
+    fopen.add_argument("--server")
+    fopen.add_argument("--actor", default="operator")
+    fopen.set_defaults(func=cmd_factory_open)
+
+    fedit = fac.add_parser(
+        "edit", help="correct the fee, label or login on an OPEN lineage")
+    fedit.add_argument("--account", type=int,
+                       help="defaults to the lineage that is live")
+    fedit.add_argument("--fee", type=float,
+                       help="what you ACTUALLY paid; this re-derives K")
+    fedit.add_argument("--label")
+    fedit.add_argument("--login", help="broker login, once the email arrives")
+    fedit.add_argument("--server")
+    fedit.add_argument("--note")
+    fedit.add_argument("--actor", default="operator")
+    fedit.set_defaults(func=cmd_factory_edit)
+
+    fdel = fac.add_parser(
+        "delete",
+        help="erase a lineage opened by mistake. NOT the same as blown, which "
+             "records a real loss and counts in the pass rate")
+    fdel.add_argument("--account", type=int,
+                      help="defaults to the lineage that is live")
+    fdel.add_argument("--confirm",
+                      help="the account id, typed back. Without it this only previews")
+    fdel.add_argument("--force", action="store_true",
+                      help="delete even though a payout was received")
+    fdel.add_argument("--actor", default="operator")
+    fdel.set_defaults(func=cmd_factory_delete)
+
+    fadv = fac.add_parser("advance", help="a stage ended: passed, or blown")
+    fadv.add_argument("outcome", choices=["passed", "blown"])
+    fadv.add_argument("--login", help="the NEW credentials a pass usually issues")
+    fadv.add_argument("--server")
+    fadv.add_argument("--actor", default="operator")
+    fadv.set_defaults(func=cmd_factory_advance)
+
+    fgrad = fac.add_parser(
+        "graduate",
+        help="take the first payout; the account leaves the factory for the ladder")
+    fgrad.add_argument("--gross", type=float)
+    fgrad.add_argument("--net", type=float, help="what actually landed, after the split")
+    fgrad.add_argument("--actor", default="operator")
+    fgrad.set_defaults(func=cmd_factory_graduate)
+
+    fpol = fac.add_parser("policy", help="show, or append a new version")
+    fpol.add_argument("--ratio", type=float,
+                      help="hedge ratio: 1.0 full cover, 0.5 the measured balance point")
+    fpol.add_argument("--execute", type=int, choices=[0, 1],
+                      help="1 lets the hedge agent place REAL orders")
+    fpol.add_argument("--confirm", type=int, choices=[0, 1],
+                      help="1 holds every hedge for a dashboard click")
+    fpol.add_argument("--symbol-map", dest="symbol_map",
+                      help="prop:hedge pairs, e.g. XAUUSD:XAUUSDm")
+    # NO spread/slippage/commission flags, deliberately. Live friction is
+    # MEASURED from real fills by the estimator (lambda_exec and lambda_basis) and
+    # fed straight into K's denominator. Those three numbers are inputs to the
+    # MQL5 BACKTEST, where there are no real fills to measure; configuring them
+    # here would let a guess override the thing actually happening.
+    fpol.add_argument("--basis-alert", dest="basis_alert", type=float)
+    fpol.add_argument("--max-lots", dest="max_lots", type=float)
+    fpol.add_argument("--deadman", type=float)
+    fpol.add_argument("--n-eval1", dest="n_eval1", type=int,
+                      help="trades-to-fail: risk%% = MLL%%/N, RR = target%%/risk%%")
+    fpol.add_argument("--n-eval2", dest="n_eval2", type=int)
+    fpol.add_argument("--n-funded", dest="n_funded", type=int)
+    fpol.add_argument("--note")
+    fpol.add_argument("--actor", default="operator")
+    fpol.set_defaults(func=cmd_factory_policy)
+
+    fman = fac.add_parser("mandate",
+                          help="what the hedge agent is told -- check this first "
+                               "when it refuses to hedge")
+    fman.set_defaults(func=cmd_factory_mandate)
 
     args = parser.parse_args()
     return args.func(args)
