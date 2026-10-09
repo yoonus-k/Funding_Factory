@@ -599,6 +599,26 @@
         .act.danger:hover { background:rgba(239,83,80,.25); border-color:rgba(239,83,80,.55); }
         /* A hairline, not a gap: a gap at this size reads as a rendering
            accident, and the point is that what follows it is different. */
+        /* The preflight rows. Deliberately a list and not cards: the question
+           is "is anything wrong", and nine metric-cards make that harder to
+           see, not easier. */
+        .pf-row {
+            display:flex; align-items:baseline; gap:.75rem;
+            padding:.45rem .2rem; border-bottom:1px solid rgba(255,255,255,.05);
+            font-size:.88rem;
+        }
+        .pf-row:last-child { border-bottom:0; }
+        .pf-mark { width:1.2rem; flex:none; text-align:center; }
+        .pf-label { width:11rem; flex:none; color:var(--text-dim); }
+        .pf-detail { flex:1; color:var(--text-main); }
+        .pf-fix {
+            flex-basis:100%; margin:.15rem 0 .1rem 13rem;
+            font-size:.8rem; color:#fab219;
+        }
+        .pf-row.bad .pf-mark  { color:#ef5350; }
+        .pf-row.warn .pf-mark { color:#fab219; }
+        .pf-row.ok .pf-mark   { color:#66bb6a; }
+
         .act-sep {
             display:inline-block; width:1px; height:18px; margin:0 .45rem .1rem .2rem;
             background:rgba(255,255,255,.14); vertical-align:middle;
@@ -1357,6 +1377,7 @@
         <button class="tab" data-tab="channel">🔔 Channel</button>
         <button class="tab" data-tab="money">💵 Money</button>
         <button class="tab" data-tab="terminals">🖥 Terminals &amp; Trades</button>
+        <button class="tab" data-tab="factory">🏭 Factory</button>
     </nav>
 
     <!-- ==================== FLEET ==================== -->
@@ -1905,6 +1926,157 @@
 
     </section><!-- /panel-terminals -->
 
+    <!-- THE FUNDING FACTORY. Sequential hedged challenges UPSTREAM of the ladder:
+         one account at a time, hedged so a failure costs ~$0, graduating to a
+         funded seat on its first payout. The ladder is downstream and does not
+         hedge; this tab is deliberately separate from 🏦 Fleet for that reason.
+         See Prop_Hedge/docs/funding_factory_plan.md. -->
+    <section class="tab-panel" id="panel-factory">
+
+        <!-- Readiness first, because Phase 0's exit is a FACT and not a
+             judgement call: enough pairs to be a sample, basis tight enough for
+             the model's numbers to be achievable, one lineage settled. -->
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title" id="factory-ready-title">🏭 Funding Factory</span>
+                <span class="hint" id="factory-ready-note"></span>
+                <span class="spacer"></span>
+                <!-- The lineage's whole lifecycle, where you are already looking
+                     at the numbers that decide it. Each is irreversible, so each
+                     confirms with the figure it is about to book. -->
+                <button class="icon-btn" id="btn-factory-settings"
+                        title="Hedge ratio, execution mode, N per stage, symbol map — everything the factory can be calibrated with">⚙</button>
+                <span class="act-sep"></span>
+                <!-- Correct and erase, kept apart from the lifecycle above them.
+                     Editing fixes what was typed wrong at purchase; deleting says
+                     the lineage was never real. Neither is an OUTCOME, and only
+                     outcomes belong in the pass rate. -->
+                <button class="act" id="btn-factory-edit"
+                        title="EDIT — fee, label or broker login. The fee re-derives K, so a wrong price is a wrong hedge size for the whole lineage">✎</button>
+                <button class="act danger" id="btn-factory-delete"
+                        title="DELETE — erase a lineage opened by mistake. Not the same as blown, which records a real loss and counts in the pass rate">🗑</button>
+                <span class="act-sep"></span>
+                <button class="act" id="btn-factory-passed"
+                        title="PASSED this stage — book what the hedge actually paid into the sunk cost and freeze a new K">▲</button>
+                <button class="act warn" id="btn-factory-blown"
+                        title="BLOWN — settle the lineage. The model says it should land at about $0">▼</button>
+                <button class="act" id="btn-factory-graduate"
+                        title="PAYOUT — bank the first withdrawal; the account leaves the factory for the ladder">💰</button>
+                <button class="icon-btn plus" id="btn-factory-open"
+                        title="Buy a challenge and freeze K for Phase 1">＋</button>
+            </div>
+        </div>
+
+        <div class="portfolio-grid" id="factory-ready" style="margin-bottom:1.5rem;"></div>
+
+        <!-- On the line: the account, and what the hedge would return today. -->
+        <div class="portfolio-grid" id="factory-header" style="margin-bottom:1.5rem;"></div>
+
+        <!-- PREFLIGHT. One question, answered from the live system rather than
+             from a config file: will the next prop trade be hedged, and if not,
+             why not. Every row here is something that has actually broken, and
+             a failing row carries the fix rather than the symptom. -->
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title" id="factory-preflight-title">✈ Preflight</span>
+                <span class="hint" id="factory-preflight-note"></span>
+            </div>
+            <div style="padding:.4rem 1.1rem 1rem;" id="factory-preflight"></div>
+        </div>
+
+        <!-- A refusal means A PROP TRADE IS RUNNING UNHEDGED. It was visible
+             only in a console window on the trading PC until now. -->
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;" id="panel-factory-refusals">
+            <div class="panel-head">
+                <span class="panel-title">⛔ Refusals</span>
+                <span class="hint">the hedge declined — if the prop leg is still
+                    open, that position is unhedged right now</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>when</th><th>prop</th><th>why</th><th>prop leg</th>
+                    </tr></thead>
+                    <tbody id="factory-refusals"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="factory-refusals-empty"></div>
+        </div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">⚖ Live pairs</span>
+                <!-- Basis is the one number that says whether the hedge works: on
+                     a median $3.15 stop, 30 pts is ~10% of its whole value. -->
+                <span class="hint">a prop position and its mirror are ONE position
+                    — basis is how far apart they opened</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>prop</th><th>hedge</th><th>side</th>
+                        <th class="num">lots</th>
+                        <th class="num">prop in</th><th class="num">hedge in</th>
+                        <th class="num">basis</th>
+                        <th class="num">K</th><th>state</th><th></th>
+                    </tr></thead>
+                    <tbody id="factory-pairs"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="factory-pairs-empty"></div>
+        </div>
+
+        <!-- Ledger and friction: K is frozen for the stage; lambda is measured
+             live and grosses K up so a FAIL still returns the sunk cost NET. -->
+        <div class="portfolio-grid" id="factory-ledger" style="margin-bottom:1.5rem;"></div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🩺 Agents</span>
+                <span class="hint">process health and TERMINAL health are different
+                    failures — a role heartbeating through a dead MT5 link looks
+                    fine while hedging nothing</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>node</th><th>role</th><th>process</th><th>terminal</th>
+                        <th>mode</th><th class="num">poll</th>
+                        <th class="num">unsent</th><th>last ping</th>
+                    </tr></thead>
+                    <tbody id="factory-roles"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Was the insurance worth it? Measured against the counterfactual of
+             not hedging at all, on this fleet's own rows. -->
+        <div class="portfolio-grid" id="factory-effectiveness" style="margin-bottom:1.5rem;"></div>
+        <div class="glass-panel panel" id="factory-verdict" style="margin-bottom:1.5rem;"></div>
+
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">📜 Retired lineages</span>
+                <!-- Same shape as the simulator's Accounts sheet on purpose, so
+                     backtest and live read identically. -->
+                <span class="hint">a blown lineage should settle at ~$0 — that is
+                    the claim the hedge exists to make true</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>#</th><th>firm</th><th>ended at</th><th>outcome</th>
+                        <th class="num">fee</th><th class="num">hedge P&amp;L</th>
+                        <th class="num">payout</th><th class="num">NET</th>
+                        <th class="num">hedges</th><th class="num">exec cost</th>
+                    </tr></thead>
+                    <tbody id="factory-history"></tbody>
+                    <tfoot id="factory-history-foot"></tfoot>
+                </table>
+            </div>
+        </div>
+    </section><!-- /panel-factory -->
+
     <!-- ==================== MODALS ====================
          Every form that used to sit under a table lives here instead. They are
          native <dialog>s, so the page behind them is inert, ESC closes them and
@@ -2196,6 +2368,217 @@
     <!-- The three settings that decide what the fleet actually does. Editing
          them supersedes the policy rather than overwriting it, so every past
          routing decision stays explainable by the policy_id it stamped. -->
+    <!-- Everything the Funding Factory can be calibrated with. The server
+         APPENDS a version rather than updating in place, so the row you
+         supersede remains the record of what was actually running at the time --
+         the same rule `fleet_policy` follows. -->
+    <dialog class="modal" id="dlg-factory-edit">
+        <form class="modal-card" id="form-factory-edit" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">✎ Correct this lineage</span>
+                <span class="hint" id="fe-which"></span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+
+                <p class="form-section">What you actually paid</p>
+                <div class="form-grid">
+                    <label>Fee<input name="fee" id="fe-fee" type="number"
+                           step="0.01" min="0" style="width:9rem">
+                        <span class="hint">The fee <strong>is</strong> the sunk cost, and
+                            K is derived from it — a lineage opened at the wrong price
+                            hedges at the wrong size for its whole life, and every number
+                            downstream stays self-consistent, so nothing looks wrong.
+                            Changing this re-freezes K and bumps the mandate; agents pick
+                            it up on their next refresh.</span>
+                    </label>
+                </div>
+
+                <p class="form-section" style="margin-top:1.2rem;">Which account this is</p>
+                <div class="form-grid">
+                    <label>Label<input name="label" id="fe-label"
+                           placeholder="FundedNext 100k #4"></label>
+                    <label>Broker login<input name="broker_login" id="fe-login"
+                           placeholder="arrives by email after the account does"></label>
+                    <label>Broker server<input name="broker_server" id="fe-server"
+                           placeholder="FundedNext-Server"></label>
+                </div>
+                <p class="hint" style="margin-top:.6rem;">
+                    The <strong>firm</strong> is not editable: its row holds the stage
+                    parameters that K was frozen against, so changing it would silently
+                    re-base the whole lineage. A lineage on the wrong firm should be
+                    deleted and re-opened.
+                </p>
+
+                <p class="form-section" style="margin-top:1.2rem;">Why</p>
+                <div class="form-grid">
+                    <label>Note<input name="note" id="fe-note"
+                           placeholder="fee was the promo price, not list">
+                        <span class="hint">goes on the audit row with the old values</span>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint">blank = leave alone</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn good">Apply</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal wide" id="dlg-factory-policy">
+        <form class="modal-card" id="form-factory-policy" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">⚙ Factory settings</span>
+                <span class="hint" id="fp-version"></span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+
+                <p class="form-section">How much insurance to buy</p>
+                <div class="form-grid">
+                    <label>Hedge ratio<input name="hedge_ratio" id="fp-ratio"
+                           type="number" step="0.05" min="0" max="2" style="width:7rem">
+                        <span class="hint">1.0 = the workbook's full cover: a blow-up nets $0
+                            and a pass pays the full premium. 0 = no hedge. Everything between
+                            is linear in both directions, so this one dial trades expected
+                            profit against ruin risk. <strong>0.50</strong> is the measured
+                            balance point.</span>
+                    </label>
+                    <label>Max hedge lots<input name="max_hedge_lots" id="fp-maxlots"
+                           type="number" step="0.5" min="0" style="width:7rem">
+                        <span class="hint">hard ceiling. The agent REFUSES above it rather
+                            than clamping — a clamp would report success while leaving the
+                            lineage under-hedged. Measured peak in backtest: 5.00</span>
+                    </label>
+                </div>
+
+                <p class="form-section" style="margin-top:1.2rem;">Trades to fail (N)</p>
+                <div class="form-grid">
+                    <label>Phase 1<input name="n_eval1" id="fp-n1" type="number"
+                           step="1" min="1" max="20" style="width:6rem"></label>
+                    <label>Phase 2<input name="n_eval2" id="fp-n2" type="number"
+                           step="1" min="1" max="20" style="width:6rem"></label>
+                    <label>Funded<input name="n_funded" id="fp-nf" type="number"
+                           step="1" min="1" max="20" style="width:6rem"></label>
+                </div>
+                <p class="hint" style="margin-top:.6rem;">
+                    <strong>These three numbers ARE the trading plan.</strong>
+                    risk% = max-loss% ÷ N, and RR = target% ÷ risk%, so the firm sets the
+                    max loss and you choose how many trades you will spend reaching it.
+                    N = 5 on funded gives 2.0% risk, inside FundedNext's 3% cap.
+                </p>
+
+                <p class="form-section" style="margin-top:1.2rem;">Execution</p>
+                <div class="form-grid">
+                    <label class="check"><input type="checkbox" id="fp-execute">
+                        Execute — place real orders
+                        <span class="hint">off = shadow: everything is computed, logged and
+                            marked to market, and nothing reaches a broker</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="fp-confirm">
+                        Require confirmation
+                        <span class="hint">every hedge waits on the ✔ send button. Phase 1.</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="fp-brackets">
+                        Mirror brackets
+                        <span class="hint">the hedge carries the prop trade's SL/TP inverted,
+                            so both legs close at the same price with no live link. Leave on.</span>
+                    </label>
+                </div>
+
+                <p class="form-section" style="margin-top:1.2rem;">Symbols</p>
+                <div class="form-grid">
+                    <label>Symbol map<input name="symbol_map" id="fp-symbols"
+                           placeholder="XAUUSD:XAUUSDm">
+                        <span class="hint">prop symbol : hedge symbol, comma separated.
+                            Without it the agent assumes both brokers use identical names,
+                            which Exness does not.</span>
+                    </label>
+                </div>
+
+                <p class="form-section" style="margin-top:1.2rem;">Friction and sizing</p>
+                <div class="form-grid">
+                    <label class="check"><input type="checkbox" id="fp-costaware">
+                        Cost-aware sizing
+                        <span class="hint">K = sunk ÷ (max-loss% − friction) instead of
+                            sunk ÷ max-loss%, so a FAIL returns the sunk cost NET of
+                            spread, slippage and commission</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="fp-basislambda">
+                        Count entry basis as friction
+                        <span class="hint">folds measured basis into the same sizing, so a
+                            market-mode hedge is automatically sized to cover its own slippage</span>
+                    </label>
+                    <label>Friction EMA alpha<input name="friction_alpha" id="fp-alpha"
+                           type="number" step="0.05" min="0.01" max="1" style="width:7rem">
+                        <span class="hint">how fast λ and trades-per-stage follow new
+                            measurements. 0.20 default.</span>
+                    </label>
+                </div>
+                <p class="hint" style="margin-top:.6rem;">
+                    There is deliberately <strong>no spread, slippage or commission field
+                    here</strong>. Live friction is MEASURED from real fills (λ execution and
+                    λ basis on the tab) and fed straight into K's denominator. Those three
+                    numbers are inputs to the MQL5 backtest, where there are no real fills to
+                    measure — configuring them here would let a guess override what is
+                    actually happening.
+                </p>
+
+                <p class="form-section" style="margin-top:1.2rem;">Alerts and safety</p>
+                <div class="form-grid">
+                    <label>Basis alert, points<input name="basis_alert_points" id="fp-basis"
+                           type="number" step="5" min="0" style="width:7rem">
+                        <span class="hint">30 pts ≈ $0.30 on gold ≈ 10% of a median $3.15
+                            stop — the point at which the hedge is meaningfully loose</span>
+                    </label>
+                    <label>On basis blowout<select id="fp-blowout" style="width:11rem">
+                            <option value="alert">alert only</option>
+                            <option value="close_both">close the hedge and escalate</option>
+                        </select>
+                        <span class="hint"><strong>alert</strong> by default: closing the hedge
+                            alone CREATES the one-legged position the pairing invariant
+                            forbids. A loose hedge is still a hedge.</span>
+                    </label>
+                    <label>Dead-man, seconds<input name="deadman_seconds" id="fp-deadman"
+                           type="number" step="60" min="60" style="width:7rem">
+                        <span class="hint">hedge open with no prop heartbeat for this long →
+                            close it. A backstop BEHIND the mirrored brackets, so it can
+                            afford to be generous. 1800 default.</span>
+                    </label>
+                </div>
+
+                <p class="form-section" style="margin-top:1.2rem;">Mandate</p>
+                <div class="form-grid">
+                    <label>Refresh, seconds<input name="mandate_refresh_seconds" id="fp-refresh"
+                           type="number" step="10" min="5" style="width:7rem"></label>
+                    <label>TTL, seconds<input name="mandate_ttl_seconds" id="fp-ttl"
+                           type="number" step="60" min="60" style="width:7rem">
+                        <span class="hint">refresh often, expire slowly. A role that refuses
+                            to hedge leaves a prop trade naked, so a brief control-host blip
+                            must not stop it working. 60 / 900.</span>
+                    </label>
+                </div>
+
+                <p class="form-section" style="margin-top:1.2rem;">Why</p>
+                <div class="form-grid">
+                    <label>Note<input name="note" id="fp-note"
+                           placeholder="phase 2: automatic at half cover">
+                        <span class="hint">goes on the audit row with this version</span>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint">appends a new version — the old one stays as the record
+                    of what the fleet was running</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn good">Apply</button>
+            </div>
+        </form>
+    </dialog>
+
     <dialog class="modal wide" id="dlg-policy">
         <form class="modal-card" id="form-policy" method="dialog">
             <div class="modal-head">
@@ -3360,7 +3743,14 @@
             refreshFleet(true);
         }
         document.getElementById('tabbar').addEventListener('click', (event) => {
-            if (event.target.dataset.tab) showTab(event.target.dataset.tab);
+            if (!event.target.dataset.tab) return;
+            showTab(event.target.dataset.tab);
+            // Draw it NOW rather than waiting up to 4s for the next poll. The
+            // factory panel is built entirely from one fetch, so an unrendered
+            // tab is an empty screen rather than a stale one.
+            if (event.target.dataset.tab === 'factory') {
+                renderFactory().catch(e => console.error('factory render failed:', e));
+            }
         });
 
         // ---- fleet --------------------------------------------------------
@@ -5157,6 +5547,480 @@ reset ${reset.accounts} account(s) to eval1 and `
         });
 
         // ---- safety -------------------------------------------------------
+        // ---- factory ------------------------------------------------------
+        /* One fetch: every panel on this tab reads the same snapshot, and
+           `factory.state` computes node status SERVER-SIDE -- `fleet.node_status`
+           is the one definition of "online" and re-implementing the threshold
+           here is how this table and the fleet's would drift apart. */
+        let factoryCache = null;
+
+        // The house tile, identical to the one `renderOverlap` and the history
+        // stats use. An earlier version invented `.stat` classes that this
+        // stylesheet has never had, so every tile rendered unstyled.
+        const fCard = (title, value, note) => `<div class="glass-panel metric-card">
+            <div class="metric-title">${title}</div>
+            <div class="metric-value">${value}</div>
+            <div class="hint">${note || ''}</div></div>`;
+
+        const fNum = (v, dp = 2) => (v === null || v === undefined)
+            ? '—'
+            : Number(v).toLocaleString(undefined,
+                { minimumFractionDigits: dp, maximumFractionDigits: dp });
+        const fSigned = (v, dp = 2) => (v === null || v === undefined) ? '—'
+            : `<span class="${v > 0.005 ? 'good' : v < -0.005 ? 'bad' : ''}">${fNum(v, dp)}</span>`;
+
+        async function renderFactory() {
+            if (actionMenuFor) return;            // same rule as the fleet table
+            const d = await getJSON('/factory/state');
+            factoryCache = d;
+            const L = d.lineage, pol = d.policy || {}, eff = d.effectiveness || {};
+            const r = d.readiness || {}, lat = d.latency || {};
+
+            // -- preflight ---------------------------------------------------
+            /* Fetched separately from /factory/state because it answers a
+               different question on a different clock: state describes the
+               EXPERIMENT, preflight describes the next five seconds. */
+            renderPreflight();
+
+            // -- refusals ----------------------------------------------------
+            const refusals = d.refusals || [];
+            const naked = refusals.filter(x => x.prop_still_open).length;
+            document.getElementById('factory-refusals').innerHTML = refusals.length
+                ? refusals.map(x => `<tr>
+                        <td>${fmtWhen(x.at) || x.at || "—"}</td>
+                        <td>${x.prop_ticket ?? '—'}</td>
+                        <td>${x.reason || '—'}</td>
+                        <td>${x.prop_still_open
+                              ? '<span class="bad">STILL OPEN — unhedged</span>'
+                              : '<span class="hint">closed</span>'}</td>
+                     </tr>`).join('')
+                : '';
+            document.getElementById('factory-refusals-empty').textContent =
+                refusals.length
+                    ? (naked ? `${naked} of these is on a prop position that is still open`
+                             : 'all of these have since closed')
+                    : 'none — every prop trade got a hedge';
+            document.getElementById('panel-factory-refusals').style.display =
+                refusals.length ? '' : 'none';
+
+            // -- header strip ------------------------------------------------
+            document.getElementById('factory-ready-title').innerHTML =
+                `${r.ready ? '🟢' : '🟡'} Funding Factory`;
+            document.getElementById('factory-ready-note').textContent = r.ready
+                ? 'basis is tight enough and the ledger agrees — ready to leave shadow mode'
+                : 'shadow until all three hold: ' + (r.why_not || '');
+
+            document.getElementById('factory-ready').innerHTML =
+                fCard('Mode', pol.execute
+                        ? '<span class="bad">LIVE</span>'
+                        : '<span class="good">shadow</span>',
+                      pol.require_confirm ? 'every hedge waits for a click'
+                                          : 'sends automatically')
+                + fCard('Hedge ratio', fNum(pol.hedge_ratio, 2),
+                        '1.0 = full cover; linear on both cost and cover')
+                + fCard('Pairs observed', `${r.pairs_observed ?? 0} / ${r.pairs_needed ?? 20}`,
+                        'fewer is not a sample')
+                + fCard('Median basis', `${fNum(r.median_basis, 0)} pts`,
+                        `threshold ${fNum(r.basis_threshold, 0)} — the number that decides everything`);
+
+            // -- on the line ---------------------------------------------------
+            document.getElementById('factory-header').innerHTML = L ? (
+                  fCard(`Account #${L.account_id}`, L.stage,
+                        `${L.firm_id} · target ${fNum(L.target_pct, 1)}% · risk ${fNum(L.risk_pct_points, 2)}% · RR ${fNum(L.rr, 2)}`)
+                + fCard('Equity', fNum(L.equity, 0),
+                        `of ${fNum(L.starting_balance, 0)} · ${fNum(L.to_target_pct, 2)}% to target · ${fNum(L.to_max_loss_pct, 2)}% to max loss`)
+                + fCard('Sunk cost', fNum(L.sunk_cost),
+                        'fee + what each passed stage actually cost the hedge')
+                + fCard('K — hedge $/1%', fNum(L.k_per_percent),
+                        `Hedge/Trade ${fNum(L.hedge_per_trade)} · frozen for this stage`)
+                + fCard('Recovered if it fails now', fNum(L.recovered_if_it_fails_now),
+                        `K × ${fNum(L.to_max_loss_pct, 2)}% of room left`)
+                + fCard('NET if it fails now', fSigned(L.net_if_it_fails_now),
+                        'the number the whole design is about — should read ~0')
+            ) : fCard('Nothing on the line', '—',
+                      'press ＋ to buy a challenge and freeze K for Phase 1');
+
+            // -- live pairs ----------------------------------------------------
+            const pairs = d.pairs || [];
+            const thr = pol.basis_alert_points ?? 30;
+            document.getElementById('factory-pairs').innerHTML = pairs.map(q => {
+                const loose = q.basis_points !== null && q.basis_points !== undefined
+                              && q.basis_points > thr;
+                const state = q.state === 'held'
+                    ? '<span class="bad">held</span>' : q.state;
+                return `<tr>
+                    <td class="num lead">${q.prop_ticket}</td>
+                    <td class="num">${q.hedge_ticket ?? '<span class="unset">—</span>'}</td>
+                    <td>${q.prop_side ?? '?'} → <b>${q.hedge_side ?? '?'}</b></td>
+                    <td class="num">${fNum(q.lots, 2)}</td>
+                    <td class="num">${fNum(q.prop_entry, 2)}</td>
+                    <td class="num">${fNum(q.hedge_entry, 2)}</td>
+                    <td class="num ${loose ? 'bad' : 'good'}">${
+                        q.basis_points === null || q.basis_points === undefined
+                            ? '—' : fNum(q.basis_points, 0) + ' pts'}</td>
+                    <td class="num">${fNum(q.k_at_open, 2)}</td>
+                    <td>${state}</td>
+                    <td>${(q.state === 'held' || q.state === 'pending') && pol.require_confirm
+                        ? `<button class="act" data-act="factory-confirm" data-id="${q.prop_ticket}"
+                                   title="Release this hedge to the agent">✔ send</button>` : ''}</td>
+                </tr>`;
+            }).join('');
+            document.getElementById('factory-pairs-empty').textContent =
+                pairs.length ? '' : 'no live pairs';
+
+            // -- ledger & friction ---------------------------------------------
+            document.getElementById('factory-ledger').innerHTML = L ? (
+                  fCard('Friction allowance Λ', fNum(L.friction_allowance, 3),
+                        'subtracted from MLL% to size K, so a FAIL returns the sunk cost NET')
+                + fCard('λ execution', `${fNum(L.lambda_exec * 100, 2)}%`,
+                        'spread + slippage + commission, per round turn — measured, not configured')
+                + fCard('λ basis', `${fNum(L.lambda_basis * 100, 2)}%`,
+                        'entry slippage, folded into the same sizing')
+                + fCard('This stage', `${L.stage_trades} trades`,
+                        `hedge P&L ${fNum(L.stage_hedge_pnl)} · friction ${fNum(L.friction_accrued)}`)
+                /* p50 AND p95. The average hid the thing that cost money:
+                   one 1,557ms fill cost more entry basis than the two trades
+                   either side of it combined, and the mean barely moved. */
+                + fCard('Latency p50', `${fNum(lat.p50_detect_ms, 0)} ms`,
+                        `detect · fill ${fNum(lat.p50_fill_ms, 0)} ms`
+                        + ` over ${lat.n ?? 0} pairs`)
+                + fCard('Latency p95', `${fNum(lat.p95_detect_ms, 0)} ms`,
+                        `detect · fill ${fNum(lat.p95_fill_ms, 0)} ms`
+                        + ` — the slow fills are what the basis pays for`)
+                + fCard('Mandate', `v${L.mandate_version}`,
+                        L.revoked ? 'REVOKED — the agent will not open new pairs'
+                                  : 'live; the agent sizes off this without asking')
+            ) : '';
+
+            // -- agents ----------------------------------------------------------
+            const roles = d.roles || [];
+            document.getElementById('factory-roles').innerHTML = roles.length
+                ? roles.map(n => `<tr>
+                    <td class="lead">${n.node_id}</td>
+                    <td>${n.role}</td>
+                    <td class="${n.status === 'online' ? 'good' : 'bad'}">${n.status}</td>
+                    <td class="${n.session_alive ? 'good' : 'bad'}">${
+                        n.session_alive ? 'linked' : 'NO MT5 LINK'}</td>
+                    <td>${n.execute ? '<span class="bad">live</span>' : 'shadow'}</td>
+                    <td class="num">${n.poll_interval_ms ?? '—'} ms</td>
+                    <td class="num ${n.outbox_unsent ? 'bad' : ''}">${n.outbox_unsent ?? 0}</td>
+                    <td class="hint">${fmtWhen(n.last_ping) || n.last_ping || '—'}</td>
+                  </tr>`).join('')
+                : '<tr><td colspan="8" class="hint">no agent has reported yet</td></tr>';
+
+            // -- effectiveness -----------------------------------------------------
+            const pct = v => `${fNum((v ?? 0) * 100, 1)}%`;
+            document.getElementById('factory-effectiveness').innerHTML =
+                  fCard('Settled lineages', eff.settled ?? 0,
+                        `${eff.graduated ?? 0} passed · ${eff.blown ?? 0} blown`)
+                + fCard('Pass rate', pct(eff.pass_rate),
+                        `break-even ${pct(eff.break_even_pass_rate)} — the hedge wins BELOW this`)
+                + fCard('Net with hedge', fSigned(eff.net_hedged),
+                        `without it ${fNum(eff.net_unhedged)}`)
+                + fCard('Cost of the insurance', fSigned(-(eff.insurance_cost ?? 0)),
+                        'what the cover has cost so far');
+            document.getElementById('factory-verdict').innerHTML = `
+                <div class="panel-head">
+                    <span class="panel-title">📊 Verdict</span>
+                    <span class="hint">${eff.verdict || 'nothing settled yet'}</span>
+                </div>`;
+
+            // -- history -------------------------------------------------------------
+            const hist = d.history || [];
+            document.getElementById('factory-history').innerHTML = hist.map(h => {
+                const outcome = h.close_reason === 'blown' ? 'BLOWN'
+                    : h.close_reason === 'paid_out' ? 'GRADUATED' : (h.close_reason || '—');
+                return `<tr>
+                    <td class="num lead">${h.account_id}</td>
+                    <td>${h.firm_id}</td>
+                    <td>${h.phase}</td>
+                    <td class="${h.close_reason === 'blown' ? 'bad' : 'good'}">${outcome}</td>
+                    <td class="num">${fNum(h.fee)}</td>
+                    <td class="num">${fSigned(h.hedge_pnl)}</td>
+                    <td class="num">${fNum(h.payout)}</td>
+                    <td class="num">${fSigned(h.net_result)}</td>
+                    <td class="num">${h.hedge_trades}</td>
+                    <td class="num">${fNum(h.exec_cost)}</td>
+                </tr>`;
+            }).join('') || '<tr><td colspan="10" class="hint">nothing retired yet</td></tr>';
+
+            const sum = k => hist.reduce((a, h) => a + (h[k] || 0), 0);
+            document.getElementById('factory-history-foot').innerHTML = hist.length
+                ? `<tr><td colspan="4" class="lead">TOTAL</td>
+                     <td class="num">${fNum(sum('fee'))}</td>
+                     <td class="num">${fSigned(sum('hedge_pnl'))}</td>
+                     <td class="num">${fNum(sum('payout'))}</td>
+                     <td class="num">${fSigned(sum('net_result'))}</td>
+                     <td class="num">${sum('hedge_trades')}</td>
+                     <td class="num">${fNum(sum('exec_cost'))}</td></tr>` : '';
+        }
+
+        async function renderPreflight() {
+            const pf = await getJSON('/factory/preflight');
+            if (!pf) return;
+            const mark = { ok: '✓', warn: '!', bad: '✗' };
+            const box = document.getElementById('factory-preflight');
+            box.innerHTML = (pf.rows || []).map(r => `
+                <div class="pf-row ${r.state}">
+                    <span class="pf-mark">${mark[r.state] || '·'}</span>
+                    <span class="pf-label">${r.label}</span>
+                    <span class="pf-detail">${r.detail || ''}</span>
+                    ${r.fix ? `<span class="pf-fix">${r.fix}</span>` : ''}
+                </div>`).join('') || '<p class="hint">nothing reporting yet</p>';
+
+            const bad = (pf.rows || []).filter(r => r.state === 'bad').length;
+            document.getElementById('factory-preflight-title').textContent =
+                (pf.state === 'ok' ? '✅' : pf.state === 'warn' ? '🟡' : '🛑')
+                + ' Preflight';
+            document.getElementById('factory-preflight-note').textContent =
+                bad ? `${bad} thing${bad > 1 ? 's' : ''} would stop the next trade being hedged`
+                    : (pf.state === 'warn'
+                       ? 'the next trade would be hedged — with caveats below'
+                       : 'the next prop trade would be hedged');
+        }
+
+        /* Lifecycle. Every one of these is irreversible and books money, so each
+           confirms with the NUMBER it is about to write rather than a generic
+           "are you sure" -- the figure is the thing worth checking. */
+        const factoryLineage = () => factoryCache && factoryCache.lineage;
+
+        document.getElementById('btn-factory-passed').addEventListener('click', async () => {
+            const L = factoryLineage();
+            if (!L) { toast('nothing on the line', 'bad'); return; }
+            if (!confirm(`Account ${L.account_id} PASSED ${L.stage}.\n\n`
+                + `Books what the hedge actually paid on that stage into the sunk `
+                + `cost and freezes a new K for the next one.\n\nIrreversible.`)) return;
+            const result = await post('/factory/advance', { outcome: 'passed' });
+            if (result) {
+                toast(`${result.from} → ${result.to}, K ${result.k_per_percent.toFixed(2)}`, 'good');
+                renderFactory();
+            }
+        });
+
+        document.getElementById('btn-factory-blown').addEventListener('click', async () => {
+            const L = factoryLineage();
+            if (!L) { toast('nothing on the line', 'bad'); return; }
+            // Show what it will settle at BEFORE it settles. If that is not near
+            // zero the hedge did not do its job, and that is worth seeing now
+            // rather than in the history table afterwards.
+            if (!confirm(`Account ${L.account_id} BLOWN at ${L.stage}.\n\n`
+                + `It will settle at about ${L.net_if_it_fails_now.toFixed(2)} `
+                + `— the model says ~0.\n\nThis closes the lineage. Irreversible.`)) return;
+            const result = await post('/factory/advance', { outcome: 'blown' });
+            if (result) {
+                toast(`lineage closed, net ${result.net_result.toFixed(2)}`,
+                      Math.abs(result.net_result) < 50 ? 'good' : 'bad');
+                renderFactory();
+            }
+        });
+
+        document.getElementById('btn-factory-graduate').addEventListener('click', async () => {
+            const L = factoryLineage();
+            if (!L) { toast('nothing on the line', 'bad'); return; }
+            if (L.stage !== 'funded') {
+                toast(`account is at ${L.stage} — only a funded account pays out`, 'bad');
+                return;
+            }
+            const net = prompt('Payout NET actually received (after the split):');
+            if (net === null || net.trim() === '') return;
+            if (!confirm(`Bank ${Number(net).toFixed(2)} and RETIRE account ${L.account_id}.\n\n`
+                + `It becomes risk-free capital and leaves the factory: hedging stops `
+                + `and the mandate is revoked. Seat it on the ladder when you are ready.`)) return;
+            const result = await post('/factory/graduate', { net: Number(net) });
+            if (result) {
+                toast(`graduated — lineage net ${result.net_result.toFixed(2)}`, 'good');
+                renderFactory();
+            }
+        });
+
+        document.getElementById('btn-factory-open').addEventListener('click', async () => {
+            // The firm is the only thing that cannot be defaulted -- its numbers
+            // ARE the stage parameters, so a wrong row reads healthy right up
+            // until the account is closed. Offer the ones that exist.
+            let known = '';
+            try {
+                const f = await getJSON('/control/firms');
+                known = '\n\nknown: ' + (f.firms || []).map(x => x.firm_id).join(', ');
+            } catch (e) { /* the prompt still works without the list */ }
+            const firm = prompt('firm_id for this challenge?' + known);
+            if (!firm) return;
+            const fee = prompt("Fee you actually PAID (blank = the firm's list price):");
+            const body = { firm_id: firm.trim() };
+            if (fee && fee.trim()) body.fee = Number(fee);
+            const result = await post('/factory/lineage', body);
+            if (result) {
+                toast(`lineage #${result.account_id} open, K ${result.k_per_percent.toFixed(2)}`, 'good');
+                renderFactory();
+            }
+        });
+
+        /* Correct, and erase. Deliberately NOT part of the lifecycle row above:
+           `passed`, `blown` and `graduate` record what HAPPENED to a challenge
+           and are counted in the pass rate, the friction estimate and the net.
+           A fee typed wrong, or a lineage opened to rehearse the setup, is not
+           an outcome — booking it as one would corrupt exactly the numbers this
+           page exists to measure. */
+        document.getElementById('btn-factory-edit').addEventListener('click', () => {
+            const L = factoryLineage();
+            if (!L) { toast('nothing on the line', 'bad'); return; }
+            document.getElementById('fe-which').textContent =
+                `account ${L.account_id} · ${L.firm_id} · ${L.stage}`;
+            // Pre-filled with what is there, so the dialog shows the current
+            // truth rather than asking you to remember it.
+            document.getElementById('fe-fee').value = (L.fee_paid ?? 0).toFixed(2);
+            document.getElementById('fe-label').value = L.label || '';
+            document.getElementById('fe-login').value = L.broker_login || '';
+            document.getElementById('fe-server').value = L.broker_server || '';
+            document.getElementById('fe-note').value = '';
+            openModal('dlg-factory-edit');
+        });
+
+        document.getElementById('form-factory-edit').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const L = factoryLineage();
+            if (!L) return;
+            const body = { account_id: L.account_id };
+            const val = id => document.getElementById(id).value.trim();
+
+            const fee = val('fe-fee');
+            // Only send the fee if it actually moved: an unchanged box must not
+            // re-freeze K and bump the mandate for nothing.
+            if (fee !== '' && Math.abs(Number(fee) - (L.fee_paid ?? 0)) > 0.005) {
+                body.fee = Number(fee);
+            }
+            [['fe-label', 'label'], ['fe-login', 'broker_login'],
+             ['fe-server', 'broker_server'], ['fe-note', 'note']].forEach(([id, key]) => {
+                const v = val(id);
+                if (v !== '') body[key] = v;
+            });
+
+            if (body.fee !== undefined && L.stage !== 'eval1'
+                && !confirm(`This lineage is at ${L.stage}.\n\n`
+                    + `Changing the fee shifts the sunk cost and re-freezes K `
+                    + `mid-lineage. Friction already booked by a passed stage is `
+                    + `kept — only the price moves.`)) return;
+
+            const result = await post('/factory/lineage/edit', body);
+            if (!result) return;                       // post() surfaced the refusal
+            toast(result.k_per_percent !== undefined
+                    ? `corrected — K now ${result.k_per_percent.toFixed(2)} $/1%`
+                    : 'lineage corrected', 'good');
+            closeModal('dlg-factory-edit');
+            renderFactory();
+        });
+
+        document.getElementById('btn-factory-delete').addEventListener('click', async () => {
+            const L = factoryLineage();
+            if (!L) { toast('nothing on the line', 'bad'); return; }
+
+            // Show what dies BEFORE asking. "Delete the lineage" means one thing
+            // to the person clicking and another to eleven tables.
+            const pv = await getJSON(`/factory/lineage/delete?account_id=${L.account_id}`);
+            if (!pv || pv.ok === false) {
+                toast((pv && pv.reason) || 'could not read what this would destroy', 'bad');
+                return;
+            }
+            const rows = (pv.destroys || [])
+                .map(r => `  ${r.rows} × ${r.table} — ${r.why}`).join('\n')
+                || '  nothing else references it';
+
+            if (!confirm(`DELETE account ${pv.account_id} (${pv.label}).\n\n`
+                + `This erases it, not settles it. Use ▼ instead if the challenge `
+                + `was really bought and lost — that counts in the pass rate; this `
+                + `does not.\n\n`
+                + `Destroys:\n${rows}\n\n`
+                + `hedge pairs ${pv.hedge_pairs} · net ${pv.net_result.toFixed(2)}\n\n`
+                + `Cannot be undone.`)) return;
+
+            // The id typed back, which is control.account_delete's own rule for
+            // the one destructive action that cannot be undone.
+            const typed = prompt(`Type ${pv.account_id} to confirm:`);
+            if (typed === null || typed.trim() !== String(pv.account_id)) {
+                if (typed !== null) toast('that is not the account id — nothing deleted', 'bad');
+                return;
+            }
+            const result = await post('/factory/lineage/delete',
+                                      { account_id: pv.account_id, confirm: typed.trim() });
+            if (result) {
+                toast(`account ${result.account_id} deleted (${result.rows_deleted} rows)`,
+                      'good');
+                renderFactory();
+            }
+        });
+
+        document.getElementById('panel-factory').addEventListener('click', async (event) => {
+            if (event.target.dataset.act !== 'factory-confirm') return;
+            const result = await post('/factory/confirm',
+                                      { prop_ticket: Number(event.target.dataset.id) });
+            if (result) { toast('hedge released to the agent', 'good'); renderFactory(); }
+        });
+
+        // ---- factory settings ----------------------------------------------
+        /* Everything the factory can be calibrated with, in one place. The
+           server APPENDS a version rather than updating in place, so the row you
+           supersede stays as the record of what the fleet was actually running.
+
+           Blank means "leave it alone", never "set it to zero" -- several of
+           these have a meaningful zero. */
+        document.getElementById('btn-factory-settings').addEventListener('click', async () => {
+            const pol = (factoryCache && factoryCache.policy)
+                        || (await getJSON('/factory/state')).policy;
+            const set = (id, v) => { document.getElementById(id).value = v ?? ''; };
+            set('fp-ratio', pol.hedge_ratio);
+            set('fp-n1', pol.n_eval1); set('fp-n2', pol.n_eval2); set('fp-nf', pol.n_funded);
+            set('fp-symbols', pol.symbol_map);
+            set('fp-basis', pol.basis_alert_points);
+            set('fp-maxlots', pol.max_hedge_lots);
+            set('fp-deadman', pol.deadman_seconds);
+            set('fp-alpha', pol.friction_alpha);
+            set('fp-ttl', pol.mandate_ttl_seconds);
+            set('fp-refresh', pol.mandate_refresh_seconds);
+            document.getElementById('fp-execute').checked = !!pol.execute;
+            document.getElementById('fp-confirm').checked = !!pol.require_confirm;
+            document.getElementById('fp-costaware').checked = !!pol.cost_aware_sizing;
+            document.getElementById('fp-basislambda').checked = !!pol.include_basis_in_lambda;
+            document.getElementById('fp-brackets').checked = !!pol.mirror_brackets;
+            document.getElementById('fp-blowout').value = pol.on_basis_blowout || 'alert';
+            document.getElementById('fp-version').textContent = 'current: v' + (pol.version ?? '-');
+            document.getElementById('fp-note').value = '';
+            openModal('dlg-factory-policy');
+        });
+
+        document.getElementById('form-factory-policy').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const body = {};
+            // Blank = unchanged. Zero is a real setting for several of these, so
+            // an empty box must not be read as one.
+            [['fp-ratio', 'hedge_ratio'], ['fp-n1', 'n_eval1'], ['fp-n2', 'n_eval2'],
+             ['fp-nf', 'n_funded'], ['fp-basis', 'basis_alert_points'],
+             ['fp-maxlots', 'max_hedge_lots'], ['fp-deadman', 'deadman_seconds'],
+             ['fp-alpha', 'friction_alpha'], ['fp-ttl', 'mandate_ttl_seconds'],
+             ['fp-refresh', 'mandate_refresh_seconds']].forEach(([id, key]) => {
+                const v = document.getElementById(id).value;
+                if (v !== '') body[key] = Number(v);
+            });
+            body.symbol_map = document.getElementById('fp-symbols').value.trim();
+            body.execute = document.getElementById('fp-execute').checked;
+            body.require_confirm = document.getElementById('fp-confirm').checked;
+            body.cost_aware_sizing = document.getElementById('fp-costaware').checked;
+            body.include_basis_in_lambda = document.getElementById('fp-basislambda').checked;
+            body.mirror_brackets = document.getElementById('fp-brackets').checked;
+            body.on_basis_blowout = document.getElementById('fp-blowout').value;
+            const note = document.getElementById('fp-note').value.trim();
+            if (note) body.note = note;
+
+            if (body.execute && !body.require_confirm
+                && !confirm('EXECUTE on with NO confirmation.\n\nThe hedge agent will '
+                            + 'place real orders without asking. Only do this once shadow '
+                            + 'mode has shown you the real basis.')) return;
+
+            const result = await post('/factory/policy', body);
+            if (!result) return;                       // post() surfaced the refusal
+            toast(`factory policy v${result.version} applied`, 'good');
+            closeModal('dlg-factory-policy');
+            renderFactory();
+        });
+
         async function renderSafety() {
             const [alerts, recon] = await Promise.all([
                 getJSON('/alerts'), getJSON('/reconciliation?limit=15')]);
@@ -5969,6 +6833,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                 // 'views._forecast_key' folding the verdicts into its own key.
                 if (activeTab === 'news') { await renderNews(); return; }
                 if (activeTab === 'channel') { await renderChannel(); return; }
+                // Same exemption, same reason: the factory's numbers move when a
+                // hedge agent reports or a lineage advances, and neither of those
+                // bumps the signal/execution stamp below. Cached against it, the
+                // panel would sit empty on an idle fleet -- which is exactly how
+                // it shipped.
+                if (activeTab === 'factory') { await renderFactory(); return; }
 
                 const version = await getJSON('/live/version');
                 const stamp = `${version.signals}:${version.execution}:${version.closes}:${version.alerts}`;
