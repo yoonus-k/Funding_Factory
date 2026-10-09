@@ -1,0 +1,408 @@
+"""The setup window, where it can be checked without a person looking at it.
+
+A GUI test cannot tell you a window is handsome. It can tell you that every
+page builds, that no two widgets land in the same cell, that the YAML written
+is the YAML the old window wrote, and that the rules which exist because they
+were once broken still hold:
+
+* **blank password means unchanged**, never erase;
+* **nothing blocks the UI thread** -- every probe goes through the worker;
+* **Save writes the mode flags from the controls**, rather than hardcoding
+  shadow and silently disarming a live hedge.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import sys
+import time
+import types
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+tk = pytest.importorskip("tkinter")
+
+from prop_hedge.gui import system as sysmod          # noqa: E402
+
+
+def _new_app(App, attempts: int = 6):
+    """Build the window, retrying a transient Tcl read.
+
+    Creating two dozen interpreters in one run makes Windows real-time AV
+    briefly lock files under `tcl/tk8.6/ttk/`, and Tk fails with
+
+        couldn't read file ".../ttk/winTheme.tcl": no such file or directory
+
+    for a file that is sitting right there. It is the machine, not the code,
+    so a bounded retry is right -- but ONLY for that signature. Everything
+    else is re-raised, because swallowing every TclError is what let two
+    tests report "no display" on a machine that had one and quietly stop
+    testing anything.
+    """
+    for attempt in range(attempts):
+        try:
+            a = App()
+            a.withdraw()
+            return a
+        except tk.TclError as exc:
+            text = str(exc)
+            if "display" in text.lower():
+                pytest.skip("no display")
+            if "couldn't read file" not in text or attempt == attempts - 1:
+                raise
+            # Escalating backoff: a scanner holding the ttk directory open
+            # outlasts a fixed 0.25s pause under full-suite load, where the
+            # earlier tests have just touched several hundred files.
+            time.sleep(0.2 * 2 ** attempt)
+    raise AssertionError("unreachable")
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    """A real window, pointed at a temporary agents/ directory.
+
+    One Tk per test and no more. The fixture used to build a throwaway root
+    first and destroy it, so every test created and tore down two
+    interpreters; roughly one run in twenty then failed to create the second
+    and reported itself as "no display" on a machine that had one.
+    """
+    monkeypatch.setattr(sysmod, "AGENTS", tmp_path)
+    monkeypatch.setattr(sysmod, "SETTINGS", tmp_path / ".setup.json")
+    monkeypatch.setattr(sysmod, "find_terminals", lambda: [])
+    monkeypatch.setattr(sysmod, "store_secret", lambda *a: None)
+    monkeypatch.setattr(sysmod, "stored_secret", lambda _n: "")
+    from prop_hedge.gui.app import App
+    a = _new_app(App)
+    # The window must not reach the network while a test is running.
+    a._refresh_preflight = lambda *_a, **_k: None
+    yield a
+    try:
+        a.destroy()
+    except tk.TclError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# The shell
+# ---------------------------------------------------------------------------
+
+def test_every_page_builds_and_shows(app):
+    from prop_hedge.gui.app import PAGES
+    for key, _caption, _glyph in PAGES:
+        app.show(key)
+        app.update()
+        # `winfo_ismapped` is false for everything under a withdrawn window,
+        # so ask the geometry manager instead: exactly one page is packed.
+        packed = [k for k, p in app.pages.items() if p.winfo_manager() == "pack"]
+        assert packed == [key]
+        assert app.current == key
+
+
+def test_no_two_widgets_share_a_grid_cell(app):
+    """The Mode box once had a checkbox and a paragraph both at row 2.
+
+    Hand-numbered grids do that every time a row is inserted, which is why
+    this package packs instead. The check is kept because `grid` is still
+    reachable and the failure is invisible until someone looks at the window.
+    """
+    def walk(w):
+        yield w
+        for child in w.winfo_children():
+            yield from walk(child)
+
+    for widget in walk(app):
+        taken: dict[tuple[int, int], str] = {}
+        for child in widget.winfo_children():
+            if child.winfo_manager() != "grid":
+                continue
+            info = child.grid_info()
+            for r in range(int(info["row"]), int(info["row"])
+                           + int(info.get("rowspan", 1))):
+                for c in range(int(info["column"]), int(info["column"])
+                               + int(info.get("columnspan", 1))):
+                    assert (r, c) not in taken, (
+                        f"{child} collides with {taken[(r, c)]} at {(r, c)}")
+                    taken[(r, c)] = str(child)
+
+
+def test_the_verdict_degrades_honestly_when_the_host_is_silent(app):
+    """A blank health panel reads as healthy. That is the failure mode."""
+    app._draw_verdict(None, why="HTTP 401")
+    assert "Cannot confirm" in app.verdict.headline.cget("text")
+    assert "401" in app.verdict.detail.cget("text")
+    assert app.page_state["cockpit"] != "ok"
+
+
+def test_a_bad_preflight_row_names_itself_in_the_headline(app):
+    app._draw_verdict({"state": "bad", "rows": [
+        {"label": "symbol map", "state": "bad", "detail": "XAUUSDr missing",
+         "fix": "fix the name in Factory settings"},
+        {"label": "mode", "state": "ok", "detail": "executing"}]})
+    assert "1 thing" in app.verdict.headline.cget("text")
+    assert "symbol map" in app.verdict.detail.cget("text")
+
+
+def test_shadow_mode_is_never_a_green_tick(app):
+    """A green tick beside 'nothing reaches a broker' is how you come to
+    believe you are hedged when you are not."""
+    app._draw_verdict({"state": "warn", "rows": [
+        {"label": "mode", "state": "warn", "detail": "SHADOW"}]})
+    assert app.verdict.headline.cget("text") == "Hedged, with caveats"
+    assert app.page_state["cockpit"] == "warn"
+
+
+# ---------------------------------------------------------------------------
+# Arming
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("key,execute,confirm", [
+    ("shadow", False, False), ("confirm", True, True), ("live", True, False)])
+def test_three_named_states_not_four_combinations(app, key, execute, confirm):
+    app._set_arming(key)
+    assert (app.execute, app.confirm) == (execute, confirm)
+
+
+def test_the_arming_note_says_what_the_server_says_too(app):
+    """'I ticked execute and nothing happens' needs the other half of the
+    answer on screen, because both switches must agree and the cautious one
+    wins. That question was asked out loud."""
+    app._set_arming("live")
+    app.mandate = {"execute": False, "require_confirm": False}
+    app._describe_modes()
+    assert "dashboard says SHADOW" in app.arming_note.cget("text")
+
+    app.mandate = {"execute": True, "require_confirm": True}
+    app._describe_modes()
+    note = app.arming_note.cget("text")
+    assert "holding every hedge for a click" in note
+
+
+# ---------------------------------------------------------------------------
+# Saving
+# ---------------------------------------------------------------------------
+
+def _fill(app):
+    for k, val in (("control", "https://host"), ("key", "mk-dontleak"),
+                   ("lineage", "auto"), ("p_symbol", "XAUUSDm"),
+                   ("symbol", "XAUUSDr"),
+                   ("p_path", r"C:\p\terminal64.exe"), ("p_login", "1"),
+                   ("p_server", "Prop-Server"), ("p_pass", "ppw"),
+                   ("h_path", r"C:\h\terminal64.exe"), ("h_login", "2"),
+                   ("h_server", "Hedge-Server"), ("h_pass", "hpw")):
+        app.v[k].set(val)
+
+
+def test_save_refuses_and_marks_the_field_rather_than_prosing_at_you(app):
+    _fill(app)
+    app.v["h_server"].set("")
+    app._save()
+    assert app.fields["h_server"].ring.cget("bg") == "#FF5F57"
+    assert app.current == "hedge"                 # and it takes you there
+    assert not (sysmod.AGENTS / "hedge.yaml").exists()
+
+
+def test_save_writes_the_mode_from_the_controls(app, tmp_path):
+    """It used to hardcode `execute: false` on every save, so editing anything
+    on any page silently disarmed a live hedge."""
+    _fill(app)
+    app._set_arming("live")
+    app._set_transport("direct")
+    app._save()
+
+    hedge = (tmp_path / "hedge.yaml").read_text(encoding="utf-8")
+    assert "execute: true" in hedge
+    assert "require_confirm: false" in hedge
+    assert "bus: direct" in hedge
+    assert f"poll_interval_ms: {sysmod.LOCAL_POLL_MS}" in hedge
+    assert f"direct_bind: 127.0.0.1:{sysmod.HEDGE_PORT}" in hedge
+    # The hedge role is the consumer and only listens; a peer on both sides is
+    # a loop.
+    assert "direct_peer" not in hedge
+
+    prop = (tmp_path / "prop.yaml").read_text(encoding="utf-8")
+    assert f"direct_peer: http://127.0.0.1:{sysmod.HEDGE_PORT}" in prop
+    assert "execute" not in prop                  # the prop side never trades
+
+
+def test_online_mode_leaves_no_stale_loopback_address(app, tmp_path):
+    _fill(app)
+    app._set_transport("http")
+    app._save()
+    for name in ("prop.yaml", "hedge.yaml"):
+        text = (tmp_path / name).read_text(encoding="utf-8")
+        assert "direct_bind" not in text
+        assert "direct_peer" not in text
+        assert "bus: http" in text
+
+
+def test_no_password_ever_reaches_the_yaml_or_the_settings_file(app, tmp_path):
+    _fill(app)
+    app._save()
+    for name in ("prop.yaml", "hedge.yaml", ".setup.json"):
+        text = (tmp_path / name).read_text(encoding="utf-8")
+        for secret in ("ppw", "hpw", "mk-dontleak"):
+            assert secret not in text, f"{secret} leaked into {name}"
+    assert "password_env: PH_PROP_PASSWORD" in \
+        (tmp_path / "prop.yaml").read_text(encoding="utf-8")
+
+
+def test_a_blank_secret_means_unchanged_never_erase(monkeypatch):
+    """Re-saving after opening the window would otherwise wipe the passwords
+    it did not display. The guard is in `store_secret`, so that is where it is
+    checked -- a blank value must never reach `setx`."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(sysmod.subprocess, "run",
+                        lambda cmd, **k: calls.append(cmd))
+    sysmod.store_secret("PH_HEDGE_PASSWORD", "")
+    assert calls == []
+    sysmod.store_secret("PH_HEDGE_PASSWORD", "hpw")
+    assert calls and calls[0][:2] == ["setx", "PH_HEDGE_PASSWORD"]
+
+
+def test_editing_marks_the_window_dirty_and_saving_clears_it(app):
+    _fill(app)
+    app._save()
+    assert app.dirty is False
+    app.v["h_login"].set("999")
+    assert app.dirty is True
+    assert "unsaved" in app.dirty_label.cget("text")
+
+
+def test_starting_with_unsaved_changes_asks_first(app, monkeypatch):
+    """Start used to run the PREVIOUS yaml, silently, and look like it had
+    worked."""
+    _fill(app)
+    app._save()
+    app.v["h_login"].set("999")
+
+    asked: list[str] = []
+    monkeypatch.setattr("tkinter.messagebox.askyesno",
+                        lambda title, msg, **k: asked.append(title) and False)
+    started: list[str] = []
+    monkeypatch.setattr(app.hedge_agent, "start",
+                        lambda: started.append("started"))
+    app._start(app.hedge_agent)
+    assert asked == ["Unsaved changes"]
+    assert started == []
+
+
+# ---------------------------------------------------------------------------
+# The worker
+# ---------------------------------------------------------------------------
+
+def test_nothing_that_can_block_runs_on_the_ui_thread(app, monkeypatch):
+    """A 60s probe on the UI thread paints 'Not Responding' over the window
+    about twenty seconds in, and a user who has seen that once does not trust
+    the next button."""
+    import threading
+    where: list[int] = []
+    monkeypatch.setattr(sysmod, "probe",
+                        lambda *a: where.append(threading.get_ident()) or
+                        {"ok": False, "error": "no"})
+    main = threading.get_ident()
+    app._test_mt5("h")
+    for _ in range(200):                           # the worker is a thread
+        app.update()
+        if where:
+            break
+        app.after(10)
+    assert where and where[0] != main
+
+
+def test_a_worker_that_explodes_does_not_take_the_window_with_it(app):
+    def boom() -> dict:
+        raise RuntimeError("broker said no")
+
+    seen: list[dict] = []
+    app.work(boom, seen.append)
+    for _ in range(200):
+        app.update()
+        if seen:
+            break
+    assert seen and "broker said no" in seen[0]["error"]
+
+
+def test_the_preflight_timer_does_not_fork(app):
+    """F5 used to call the function that schedules itself, so every press
+    doubled the polling rate for the rest of the session."""
+    import inspect
+    src = inspect.getsource(app._refresh_preflight.__func__) \
+        if hasattr(app._refresh_preflight, "__func__") else ""
+    from prop_hedge.gui.app import App
+    assert "self.after" not in inspect.getsource(App._refresh_preflight)
+    assert "self.after" in inspect.getsource(App._preflight_loop)
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+
+def test_a_failing_probe_row_carries_the_fix_not_the_symptom(app):
+    app._show_mt5("h", "XAUUSDm", {
+        "ok": True, "login": 1, "server": "S", "balance": 1.0, "equity": 1.0,
+        "currency": "USD", "positions": 0, "trade_allowed": False,
+        "leverage": 100, "symbol": None})
+    rendered = _text_of(app.h_list)
+    assert "Expert Advisors" in rendered       # the fix for trade_allowed
+    assert "XAUUSDr" in rendered               # the fix for the missing symbol
+    assert app.page_state["hedge"] == "bad"
+
+
+def test_a_read_only_prop_login_is_the_pass_not_the_warning(app):
+    """The prop side is read-only by construction. A login that CAN trade is
+    the thing to flag, not the other way round."""
+    base = {"ok": True, "login": 1, "server": "S", "balance": 1.0,
+            "equity": 1.0, "currency": "USD", "positions": 0,
+            "leverage": 100, "symbol": None}
+    app._show_mt5("p", "XAUUSD", {**base, "trade_allowed": False})
+    assert app.page_state["prop"] == "bad"     # only because symbol is missing
+    assert "cannot place an order" in _text_of(app.p_list)
+
+    app._show_mt5("p", "XAUUSD", {**base, "trade_allowed": True})
+    assert "INVESTOR" in _text_of(app.p_list)
+
+
+def test_the_log_colours_a_refusal_red(app):
+    app.logview.append("hedge", "HEDGE_REFUSED ticket 1: unknown symbol")
+    app.logview.append("prop", "watch: 2 positions at start")
+    assert app.logview._tag("HEDGE_REFUSED ticket 1: unknown symbol") == "bad"
+    assert app.logview._tag("mt5: connected 1 on S") == "ok"
+
+
+def test_the_log_filter_and_search_narrow_it(app):
+    app.logview.append("prop", "alpha")
+    app.logview.append("hedge", "beta")
+    app.logview.filter.set("prop", notify=True)
+    app.update()
+    shown = app.logview.text.get("1.0", "end")
+    assert "alpha" in shown and "beta" not in shown
+
+    app.logview.filter.set("all", notify=True)
+    app.logview.query.set("bet")
+    app.update()
+    shown = app.logview.text.get("1.0", "end")
+    assert "beta" in shown and "alpha" not in shown
+
+
+def test_the_log_buffer_is_bounded(app):
+    app.logview.MAX_LINES = 50
+    for i in range(300):
+        app.logview.append("prop", f"line {i}")
+    assert len(app.logview._buffer) <= 50
+
+
+def _text_of(result_list) -> str:
+    out = []
+
+    def walk(w):
+        if isinstance(w, tk.Label):
+            out.append(w.cget("text"))
+        for child in w.winfo_children():
+            walk(child)
+
+    walk(result_list)
+    return " ".join(out)
