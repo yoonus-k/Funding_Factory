@@ -693,6 +693,15 @@ ACCOUNT_TABLES: tuple[tuple[str, str, str], ...] = (
     ("reconciliation", "account_id=?", "broker-versus-us comparisons"),
     ("alert", "account_id=?", "conditions raised about it"),
     ("account_snapshot", "account_id=?", "its balance/equity telemetry"),
+    # v20. A factory lineage keeps its whole economic record in these two, and
+    # they were added to the schema without being added here -- so deleting one
+    # left its ledger and every hedge pair behind, attached to an account_id
+    # that no longer existed, and the preview told the operator none of it was
+    # at stake. `factory_event` and `factory_heartbeat` are deliberately absent:
+    # the first is a fleet-wide log keyed by event, the second describes an
+    # agent process rather than an account.
+    ("hedge_position", "account_id=?", "every hedge pair it ever opened"),
+    ("hedge_ledger", "account_id=?", "its sunk cost, K and friction history"),
 )
 
 
@@ -1710,11 +1719,26 @@ RESET_TABLES: tuple[tuple[str, str, str], ...] = (
     ("pending_orders", "moving", "the master's working orders"),
     ("slave_accounts", "moving", "slave terminal telemetry"),
     ("master_accounts", "moving", "master terminal telemetry"),
+    # ---- the funding factory -------------------------------------------
+    # MOVING, all of it, and `hedge_ledger` especially: it holds the frozen K and
+    # the sunk-cost figure for a lineage. Left standing across a reset, the next
+    # lineage would inherit a K sized against fees and premiums that no longer
+    # exist anywhere in the record.
+    ("hedge_position", "moving", "prop trades and their mirrors"),
+    ("hedge_ledger", "moving", "sunk cost and the frozen K per lineage"),
+    # Same dedupe argument as `notification`: keys are `HEDGE_PLACED:{ticket}` and
+    # tickets restart with the record, so rows left behind would make the first
+    # event after a reset look like one already applied -- and the hedge for it
+    # would never be placed.
+    ("factory_event", "moving", "what the hedge agents reported"),
+    ("factory_friction", "moving", "the measured lambda and trades-per-stage"),
+    ("factory_heartbeat", "moving", "hedge agent telemetry"),
     ("prop_account", "fleet", "the evaluations you bought"),
     ("risk_state", "state", "the loss ladder and the kill switch"),
     ("node", "keep", "the terminals and which account each one trades"),
     ("firm", "keep", "the firms' rules"),
     ("fleet_policy", "keep", "seats, ladder rungs and duty cycles"),
+    ("factory_policy", "keep", "hedge ratio, cost model and the factory knobs"),
     # Kept for the same reason `cash_flow` is. The feed rows are one command away
     # from being re-fetched, but the 🔕 flags on them are the operator's own
     # judgement about which releases do not matter here, and nothing outside this

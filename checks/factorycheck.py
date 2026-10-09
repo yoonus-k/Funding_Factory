@@ -1,0 +1,631 @@
+"""Factory invariants. No pytest here, on purpose -- same as the rest of checks/.
+
+    python checks/factorycheck.py
+
+What it asserts, in the order the money moves:
+
+  1. K is the workbook's own number: sunk / MLL%, with the hedge ratio applied.
+  2. A FAIL returns the sunk cost exactly, so a blown lineage settles at $0.
+  3. A full journey settles at the workbook's figure.
+  4. The sequential rule holds -- two live lineages are refused.
+  5. K is FROZEN inside a stage, whatever the hedge's realised P&L does.
+  6. Friction is absorbed, not ignored: with costs on, K grosses up and a FAIL
+     still returns the sunk cost NET.
+  7. The ledger survives a payout without compounding.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from wwa.live import control, factory, hedger, schema
+
+FAILURES: list[str] = []
+
+
+def check(label: str, got, want, tol: float = 0.01) -> None:
+    ok = (abs(float(got) - float(want)) <= tol
+          if isinstance(want, (int, float)) and not isinstance(want, bool)
+          else got == want)
+    print(f"  {'ok  ' if ok else 'FAIL'}  {label}: {got!r}"
+          + ("" if ok else f"  (want {want!r})"))
+    if not ok:
+        FAILURES.append(f"{label}: got {got!r}, want {want!r}")
+
+
+def fresh(**policy) -> sqlite3.Connection:
+    conn = sqlite3.connect(Path(tempfile.mkdtemp()) / "f.db")
+    conn.row_factory = sqlite3.Row
+    conn.isolation_level = None
+    schema.ensure(conn)
+    # The workbook's firm: $100k, 8%/5% evaluation targets, 10% max loss, 5%
+    # funded lock, 80% split, $600 fee.
+    conn.execute("""INSERT INTO firm (firm_id, label, eval_fee,
+                        eval_start_balance, eval_p1_target_pct,
+                        eval_p2_target_pct, eval_fail_pct, funded_start_balance,
+                        funded_lock_pct, funded_fail_pct,
+                        funded_profit_split_pct, daily_loss_pct, updated_at)
+                    VALUES ('wb','Workbook',600,100000,8,5,10,100000,5,10,80,5,'x')""")
+    base = {"hedge_ratio": 1.0, "cost_aware_sizing": False, "execute": False,
+            "require_confirm": False}
+    base.update(policy)
+    r = factory.set_policy(conn, base, actor="check")
+    assert r["ok"], r
+    return conn
+
+
+def open_one(conn) -> int:
+    r = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
+    assert r["ok"], r
+    return int(r["account_id"])
+
+
+_TICKET = [9000]
+
+
+def hedge_settled(conn, acct: int, pnl: float, cost: float = 0.0) -> None:
+    """One settled hedge round turn, the way production records it.
+
+    HEDGE_CLOSED writes `realised_pnl` on the position AND feeds the ledger, so
+    a check that only did the second half left `_lineage_net` short by every
+    premium the passed stages had paid.
+    """
+    _TICKET[0] += 1
+    conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id, state,
+                        realised_pnl, exec_cost) VALUES (?,?,'closed',?,?)""",
+                 (_TICKET[0], acct, pnl, cost))
+    hedger.observe_trade(conn, acct, hedge_pnl=pnl, exec_cost=cost)
+
+
+# ---------------------------------------------------------------------------
+
+def test_k_is_the_workbook_number():
+    print("\n1. K = sunk / MLL%  (rows 9-12)")
+    conn = fresh()
+    acct = open_one(conn)
+    led = hedger.read_ledger(conn, acct)
+    # sunk 600, MLL 10 points -> K 60. Hedge/Trade at risk 10/3 -> 200.
+    check("sunk after fee", led["sunk_cost"], 600.0)
+    check("K (Hedge/%)", led["k_per_percent"], 60.0)
+    firm = conn.execute("SELECT * FROM firm").fetchone()
+    p = hedger.stage_params(conn, firm, "eval1")
+    check("risk%/trade", p.risk_pct_points, 10 / 3)
+    check("RR", p.rr, 2.4)
+    check("Hedge/Trade", led["k_per_percent"] * p.risk_pct_points, 200.0)
+
+    # Phase 2: sunk carries the PASS premium, 600 + 60x8 = 1080 -> K 108.
+    hedge_settled(conn, acct, -480.0)
+    r = factory.advance(conn, {"outcome": "passed"}, actor="check")
+    assert r["ok"], r
+    check("sunk at Phase 2", r["sunk_cost"], 1080.0)
+    check("K at Phase 2", r["k_per_percent"], 108.0)
+
+    # Funded: 1080 + 108x5 = 1620 -> K 162.
+    hedge_settled(conn, acct, -540.0)
+    r = factory.advance(conn, {"outcome": "passed"}, actor="check")
+    assert r["ok"], r
+    check("sunk at Funded", r["sunk_cost"], 1620.0)
+    check("K at Funded", r["k_per_percent"], 162.0)
+
+
+def test_failing_costs_nothing():
+    print("\n2. a FAIL returns the sunk cost exactly -> net $0")
+    for stage_passes, label, sunk in ((0, "Phase 1", 600.0),
+                                      (1, "Phase 2", 1080.0),
+                                      (2, "Funded", 1620.0)):
+        conn = fresh()
+        acct = open_one(conn)
+        for _ in range(stage_passes):
+            led = hedger.read_ledger(conn, acct)
+            firm = conn.execute("SELECT * FROM firm").fetchone()
+            p = hedger.stage_params(conn, firm, led["stage"])
+            hedge_settled(conn, acct,
+                          -led["k_per_percent"] * p.target_points)
+            assert factory.advance(conn, {"outcome": "passed"},
+                                   actor="check")["ok"]
+        led = hedger.read_ledger(conn, acct)
+        check(f"{label}: sunk", led["sunk_cost"], sunk)
+        # The hedge gains K x MLL% on a full max-loss breach.
+        gain = led["k_per_percent"] * 10.0
+        check(f"{label}: FAIL gain == sunk", gain, sunk)
+        hedge_settled(conn, acct, gain)
+        r = factory.advance(conn, {"outcome": "blown"}, actor="check")
+        assert r["ok"], r
+        check(f"{label}: lineage net", r["net_result"], 0.0)
+
+
+def test_full_journey():
+    print("\n3. a full journey settles at the workbook figure")
+    conn = fresh()
+    acct = open_one(conn)
+    premiums = 0.0
+    for _ in range(2):
+        led = hedger.read_ledger(conn, acct)
+        firm = conn.execute("SELECT * FROM firm").fetchone()
+        p = hedger.stage_params(conn, firm, led["stage"])
+        prem = led["k_per_percent"] * p.target_points
+        premiums += prem
+        hedge_settled(conn, acct, -prem)
+        assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+
+    led = hedger.read_ledger(conn, acct)
+    funded_prem = led["k_per_percent"] * 5.0        # funded_lock_pct = 5
+    premiums += funded_prem
+    hedge_settled(conn, acct, -funded_prem)
+
+    r = factory.graduate(conn, {}, actor="check")
+    assert r["ok"], r
+    # -600 fee - 480 - 540 - 810 premiums + 4000 payout
+    check("payout net", r["net"], 4000.0)
+    check("premiums paid", premiums, 1830.0)
+    check("lineage net", r["net_result"], 4000.0 - 600.0 - 1830.0)
+    check("awaiting ladder seating", r["awaiting_seating"], True)
+    row = conn.execute("SELECT status, close_reason FROM prop_account "
+                       "WHERE account_id=?", (acct,)).fetchone()
+    check("account status", row["status"], "completed")
+    check("close reason", row["close_reason"], "paid_out")
+
+
+def test_sequential_only():
+    print("\n4. one lineage at a time")
+    conn = fresh()
+    first = open_one(conn)
+    r = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
+    check("second is refused", r["ok"], False)
+    check("names the blocker", r.get("account_id"), first)
+
+    hedge_settled(conn, first, 600.0)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+    r = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
+    check("allowed once settled", r["ok"], True)
+
+
+def test_k_is_frozen_inside_a_stage():
+    print("\n5. K is FROZEN inside a stage  (the -$76,717 bug)")
+    conn = fresh()
+    acct = open_one(conn)
+    before = hedger.read_ledger(conn, acct)["k_per_percent"]
+    # Hammer the ledger with realised P&L, including big losses, which is exactly
+    # what made K compound ~1.31x per cycle in the first build.
+    for pnl in (-500.0, -1200.0, 300.0, -900.0):
+        hedger.observe_trade(conn, acct, hedge_pnl=pnl, exec_cost=5.0)
+    after = hedger.read_ledger(conn, acct)
+    check("K unchanged", after["k_per_percent"], before)
+    check("sunk unchanged", after["sunk_cost"], 600.0)
+    check("P&L accumulated for reporting", after["stage_hedge_pnl"], -2300.0)
+    check("trades counted", after["stage_trades"], 4)
+
+
+def test_friction_is_absorbed():
+    print("\n6. with costs on, K grosses up and a FAIL still returns sunk NET")
+    conn = fresh(cost_aware_sizing=True, include_basis_in_lambda=False)
+    acct = open_one(conn)
+    # Teach the estimator a 5% friction rate over 3-trade failing stages.
+    led = hedger.read_ledger(conn, acct)
+    k0 = led["k_per_percent"]
+    firm = conn.execute("SELECT * FROM firm").fetchone()
+    p = hedger.stage_params(conn, firm, "eval1")
+    for _ in range(3):
+        hedge_settled(conn, acct, 200.0,
+                      cost=0.05 * k0 * p.risk_pct_points)
+    hedge_settled(conn, acct, 600.0)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    second = open_one(conn)
+    led2 = hedger.read_ledger(conn, second)
+    allowance = led2["friction_allowance"]
+    check("friction allowance > 0", allowance > 0, True)
+
+    # T is MEASURED, not assumed: that stage took 4 hedge round turns (3 plus the
+    # one that paid out the FAIL gain), so Lambda = 4 x 0.05 x 3.3333 = 0.667.
+    # Reading it back rather than hardcoding is also what keeps this check honest
+    # if the estimator's shape changes.
+    fr = hedger.Friction.load(conn)
+    t_hat = fr.trades_per_stage["eval1"]
+    check("T learned from the failed stage", t_hat, 4.0)
+    check("lambda learned", fr.lam, 0.05, tol=0.001)
+    check("Lambda = T x lambda x risk%", allowance,
+          t_hat * fr.lam * p.risk_pct_points, tol=0.001)
+    check("K grossed up", led2["k_per_percent"], 600.0 / (10.0 - allowance),
+          tol=0.01)
+
+    # The whole point of the cost-aware denominator: gross gain on a full max-loss
+    # breach, LESS the friction it will pay getting there, still returns the sunk
+    # cost exactly.
+    k = led2["k_per_percent"]
+    gross = k * 10.0
+    friction = t_hat * fr.lam * k * p.risk_pct_points
+    check("FAIL returns sunk NET of friction", gross - friction, 600.0, tol=0.01)
+
+
+def test_payout_does_not_compound():
+    print("\n7. a payout retires sunk cost instead of compounding it")
+    conn = fresh()
+    acct = open_one(conn)
+    for _ in range(2):
+        led = hedger.read_ledger(conn, acct)
+        firm = conn.execute("SELECT * FROM firm").fetchone()
+        p = hedger.stage_params(conn, firm, led["stage"])
+        hedge_settled(conn, acct,
+                      -led["k_per_percent"] * p.target_points)
+        assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+    check("sunk before payout", hedger.read_ledger(conn, acct)["sunk_cost"], 1620.0)
+    hedger.credit_payout(conn, acct, 4000.0)
+    # Floors at zero: payouts exceeded everything sunk, so there is nothing left
+    # to recover and K must go to 0 -- the hedge stops trading by itself.
+    check("sunk floors at zero", hedger.read_ledger(conn, acct)["sunk_cost"], 0.0)
+    started = hedger.start_stage(conn, acct, "funded")
+    check("K is zero, hedge off", started["k_per_percent"], 0.0)
+
+
+def test_edit_corrects_the_price_and_resizes_the_hedge():
+    print("\n8. editing the fee re-derives K, and only the price moves")
+    conn = fresh()
+    acct = open_one(conn)
+    check("K from the list price", hedger.read_ledger(conn, acct)["k_per_percent"],
+          60.0)                                   # 600 / 10%
+
+    r = factory.edit_lineage(conn, {"fee": 450.0, "label": "promo price"},
+                             actor="check")
+    assert r["ok"], r
+    led = hedger.read_ledger(conn, acct)
+    check("sunk follows the corrected fee", led["sunk_cost"], 450.0)
+    check("K re-derived, not left stale", led["k_per_percent"], 45.0)
+    # The mandate version has to move or every agent keeps sizing off the old K
+    # until the stage ends, which is the whole failure this guards against.
+    check("mandate version bumped", led["mandate_version"] > 1, True)
+    paid = conn.execute("SELECT COALESCE(SUM(ABS(amount)),0) p FROM cash_flow "
+                        "WHERE account_id=? AND kind='eval_fee'", (acct,)).fetchone()["p"]
+    check("the bankroll agrees with the card statement", paid, 450.0)
+
+    # A pass books real friction into sunk. A later price correction must shift
+    # sunk by the DELTA and leave that measurement alone.
+    firm = conn.execute("SELECT * FROM firm").fetchone()
+    p1 = hedger.stage_params(conn, firm, "eval1")
+    hedge_settled(conn, acct, -led["k_per_percent"] * p1.target_points)
+    assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+    sunk_after_pass = hedger.read_ledger(conn, acct)["sunk_cost"]
+
+    r = factory.edit_lineage(conn, {"fee": 550.0}, actor="check")
+    assert r["ok"], r
+    check("a later correction shifts sunk by the delta only",
+          hedger.read_ledger(conn, acct)["sunk_cost"], sunk_after_pass + 100.0)
+
+    check("an empty edit is refused",
+          factory.edit_lineage(conn, {}, actor="check")["ok"], False)
+
+
+def test_delete_is_not_a_blow_up():
+    print("\n9. delete erases a lineage; blown records one")
+    conn = fresh()
+    acct = open_one(conn)
+    hedge_settled(conn, acct, 120.0, cost=8.0)
+
+    pv = factory.delete_lineage_preview(conn, acct)
+    check("the preview counts the hedge rows", pv["hedge_pairs"], 1)
+    tables = {row["table"] for row in pv["destroys"]}
+    # These two were in the v20 schema and NOT in control.ACCOUNT_TABLES, so a
+    # delete left them behind pointing at an account that no longer existed.
+    check("the preview knows the ledger dies", "hedge_ledger" in tables, True)
+    check("the preview knows the pairs die", "hedge_position" in tables, True)
+
+    check("a wrong confirmation is refused",
+          factory.delete_lineage(conn, {"account_id": acct, "confirm": "nope"},
+                                 actor="check")["ok"], False)
+    check("...and nothing was deleted",
+          hedger.read_ledger(conn, acct) is not None, True)
+
+    r = factory.delete_lineage(conn, {"account_id": acct, "confirm": str(acct)},
+                               actor="check")
+    assert r["ok"], r
+    check("the account is gone",
+          conn.execute("SELECT COUNT(*) c FROM prop_account WHERE account_id=?",
+                       (acct,)).fetchone()["c"], 0)
+    for table in ("hedge_ledger", "hedge_position", "cash_flow"):
+        check(f"no orphans in {table}",
+              conn.execute(f"SELECT COUNT(*) c FROM {table} WHERE account_id=?",
+                           (acct,)).fetchone()["c"], 0)
+    # And the slot is free again -- the sequential rule must not be left holding
+    # a lineage that no longer exists.
+    check("a new lineage can be opened", factory.open_lineage(
+        conn, {"firm_id": "wb"}, actor="check")["ok"], True)
+
+
+def test_delete_refuses_to_erase_money():
+    print("\n10. a lineage that has been paid out is not deleted on a whim")
+    conn = fresh()
+    acct = open_one(conn)
+    # The way production books it: `hedger.credit_payout` only retires sunk cost
+    # in the ledger -- the MONEY is a cash_flow row, which is also what
+    # `_lineage_net` reads, so that is what the guard has to look at.
+    hedger.credit_payout(conn, acct, 1500.0)
+    assert control.cash_add(conn, kind="payout", amount=1500.0, account_id=acct,
+                            firm_id="wb", actor="check")["ok"]
+    r = factory.delete_lineage(conn, {"account_id": acct, "confirm": str(acct)},
+                               actor="check")
+    check("refused while a payout stands", r["ok"], False)
+    check("...and it says why", "payout" in (r.get("reason") or ""), True)
+    forced = factory.delete_lineage(
+        conn, {"account_id": acct, "confirm": str(acct), "force": True},
+        actor="check")
+    check("force is the deliberate way through", forced["ok"], True)
+
+
+def test_the_mirror_needs_no_stop():
+    print("\n11. lots_per_prop_lot: the mirror without a stop distance")
+    conn = fresh()
+    acct = open_one(conn)
+    m = hedger.mandate(conn, acct)
+    led = hedger.read_ledger(conn, acct)
+
+    # K x 100 / starting_balance, and nothing else.
+    check("factor is K x 100 / start", m["lots_per_prop_lot"],
+          led["k_per_percent"] * 100.0 / 100_000.0, tol=1e-9)
+
+    # The claim the whole model rests on -- a full max-loss returns the sunk
+    # cost -- now for ANY mix of trade sizes rather than only uniform nominal
+    # ones. Three unequal losers that together consume the firm's 10%.
+    factor, contract, start = m["lots_per_prop_lot"], 100.0, 100_000.0
+    trades = ((4.0, 12.5), (9.0, 2.7778), (2.0, 12.5))
+    lost = sum(lots * contract * move for lots, move in trades)
+    recovered = sum(lots * factor * contract * move for lots, move in trades)
+    check("those three consume the full MLL", lost / start * 100.0, 10.0)
+    check("and the hedge returns the sunk cost", recovered,
+          float(led["sunk_cost"]))
+
+    # What the old formula cost. It multiplies K by the NOMINAL risk%, so a
+    # trade risking a third of nominal gets the same hedge as a full-sized one
+    # -- a 3x over-hedge, which would make a blow-up pay out MORE than was sunk
+    # and turn failure into profit.
+    firm = conn.execute("SELECT * FROM firm").fetchone()
+    p1 = hedger.stage_params(conn, firm, "eval1")
+    stop = 3.0
+    nominal_lots = p1.risk_pct_points / 100.0 * start / (contract * stop)
+    third_lots = nominal_lots / 3.0
+    stop_based = float(led["k_per_percent"]) * p1.risk_pct_points / (stop * contract)
+    check("stop-distance sizing ignores the real size",
+          stop_based, third_lots * factor * 3.0, tol=0.01)
+    check("lot-proportional does not", third_lots * factor,
+          stop_based / 3.0, tol=0.01)
+
+
+def _beat(conn, role, **facts):
+    base = {"role": role, "lineage_id": "1", "session_alive": 1}
+    base.update(facts)
+    factory.heartbeat(conn, base, node_id=f"{role}-1")
+
+
+def _row(r, key):
+    for row in r["rows"]:
+        if row["key"] == key:
+            return row
+    return None
+
+
+def test_readiness_names_the_cause():
+    print("\n12. readiness: every failure this week, caught before a trade")
+    conn = fresh()
+    open_one(conn)
+
+    healthy = dict(
+        broker_login=474724154, trade_allowed=True, equity=3000.0,
+        currency="USD", execute=1, require_confirm=False, bus_mode="http",
+        mandate_usable=True, mandate_age_s=5.0, k_per_percent=60.0,
+        lots_per_prop_lot=0.06, symbol_map={"XAUUSD": "XAUUSDr"},
+        symbols_unresolved=[])
+
+    # -- nothing running at all -----------------------------------------
+    r = factory.preflight(conn)
+    check("a silent fleet is not ready", r["ready"], False)
+    check("...and it says which agent", _row(r, "prop_agent")["detail"],
+          "never reported")
+
+    # -- healthy --------------------------------------------------------
+    _beat(conn, "prop", broker_login=10013043347, trade_allowed=False,
+          watch_symbol="XAUUSD", symbol_ok=True)
+    _beat(conn, "hedge", **healthy)
+    r = factory.preflight(conn)
+    check("a healthy fleet is ready", r["ready"], True)
+    check("...with no bad rows",
+          [x["key"] for x in r["rows"] if x["state"] == "bad"], [])
+
+    # -- the symbol map that read as a broker error ---------------------
+    _beat(conn, "hedge", **{**healthy, "symbols_unresolved": ["XAUUSDr"]})
+    r = factory.preflight(conn)
+    row = _row(r, "symbol_map")
+    check("an unresolved symbol is caught", row["state"], "bad")
+    check("...and the fix names the setting", "symbol map" in row["fix"], True)
+
+    # -- the settled lineage that read as "no usable mandate" -----------
+    _beat(conn, "hedge", **{**healthy, "mandate_usable": False,
+                            "mandate_why_not": "no active lineage"})
+    r = factory.preflight(conn)
+    check("a dead mandate is caught", _row(r, "mandate")["state"], "bad")
+    check("...in the server's own words",
+          _row(r, "mandate")["detail"], "no active lineage")
+
+    # -- algo trading off ------------------------------------------------
+    _beat(conn, "hedge", **{**healthy, "trade_allowed": False})
+    r = factory.preflight(conn)
+    check("a hedge terminal that cannot trade is caught",
+          _row(r, "hedge_can_trade")["state"], "bad")
+
+    # -- shadow mode is a WARNING, never a green tick --------------------
+    _beat(conn, "hedge", **{**healthy, "execute": 0})
+    r = factory.preflight(conn)
+    check("shadow mode is flagged", _row(r, "mode")["state"], "warn")
+    check("...but is not a failure", r["ready"], True)
+
+    # -- a prop login that can trade ------------------------------------
+    _beat(conn, "prop", broker_login=1, trade_allowed=True,
+          watch_symbol="XAUUSD", symbol_ok=True)
+    _beat(conn, "hedge", **healthy)
+    r = factory.preflight(conn)
+    check("a tradeable prop login is flagged",
+          _row(r, "prop_readonly")["state"], "warn")
+
+    # -- a prop symbol the broker does not list -------------------------
+    _beat(conn, "prop", broker_login=1, trade_allowed=False,
+          watch_symbol="XAUUSDm", symbol_ok=False)
+    r = factory.preflight(conn)
+    check("a prop symbol that does not exist is caught",
+          _row(r, "prop_symbol")["state"], "bad")
+
+
+def test_an_agent_on_a_retired_lineage_is_caught():
+    """2026-10-09. Mandate versions restart at 1 for each lineage; the agent
+    compared them across lineages, so when 9 settled at v3 and 10 opened at v1
+    it discarded the new mandate for ever and went on sizing from 9's K.
+
+    A 5-lot prop sell was mirrored with 0.97 lots instead of 0.33 -- 2.9x
+    over-hedged, which is the direction that makes a blow-up PROFITABLE and
+    destroys the invariant the model rests on. Then the stale mandate expired
+    and the prop account ran unhedged indefinitely. Neither state appeared on
+    any screen: this panel read the lineage out of the agent's CONFIG, so it
+    said "lineage 10" the whole time.
+    """
+    print("\n13. preflight: an agent sizing from a retired lineage")
+    conn = fresh()
+    open_one(conn)
+    live = hedger.mandate(conn)
+    k_live = float(live["k_per_percent"])
+    held = str(live["lineage_id"])
+
+    base = dict(broker_login=474724154, trade_allowed=True, equity=3000.0,
+                currency="USD", execute=1, require_confirm=False,
+                bus_mode="http", mandate_usable=True, mandate_age_s=5.0,
+                symbol_map={"XAUUSD": "XAUUSDr"}, symbols_unresolved=[])
+    _beat(conn, "prop", broker_login=1, trade_allowed=False,
+          watch_symbol="XAUUSD", symbol_ok=True)
+
+    # -- agreeing ---------------------------------------------------------
+    _beat(conn, "hedge", **{**base, "mandate_lineage_id": held,
+                            "k_per_percent": k_live,
+                            "lots_per_prop_lot": k_live * 100.0 / 100000.0})
+    r = factory.preflight(conn)
+    check("agent and host on the same lineage is a pass",
+          _row(r, "mandate lineage")["state"], "ok")
+
+    # -- the real thing ---------------------------------------------------
+    stale_k = k_live * 2.925
+    _beat(conn, "hedge", **{**base, "mandate_lineage_id": "9",
+                            "k_per_percent": stale_k,
+                            "lots_per_prop_lot": stale_k * 100.0 / 100000.0})
+    r = factory.preflight(conn)
+    row = _row(r, "mandate lineage")
+    check("a retired lineage's K is caught", row["state"], "bad")
+    check("...and it is a hard fail, not a warning", r["ready"], False)
+    check("...it names the lineage the agent is really on",
+          "lineage 9" in row["detail"], True)
+    check("...and says how wrong every hedge is",
+          "2.9x the right size" in row["detail"], True)
+    check("...and the fix is to restart the agent",
+          "restart the hedge agent" in row["fix"], True)
+
+    # -- the mandate row stops lying about which lineage ------------------
+    check("the mandate row reports the HELD lineage, not the configured one",
+          "lineage 9" in _row(r, "mandate")["detail"], True)
+
+    # -- under-hedged is caught too, and phrased the other way -------------
+    _beat(conn, "hedge", **{**base, "mandate_lineage_id": "9",
+                            "k_per_percent": k_live * 0.5,
+                            "lots_per_prop_lot": 0.01})
+    r = factory.preflight(conn)
+    check("an under-sized stale K is caught as well",
+          "0.50x the right size" in _row(r, "mandate lineage")["detail"], True)
+
+
+def test_a_dead_agents_last_words_are_not_the_present_tense():
+    """A heartbeat is a photograph, not a window.
+
+    Every row below the agent rows is read out of a heartbeat. When the hedge
+    agent stopped, this panel went on reporting its last words in the present
+    tense -- "mandate: lineage 10 - K 66.67 - fresh 13s" off a heartbeat that
+    was already seven minutes old. The mandate was not fresh. It was 13s old
+    at the moment the picture was taken, and 417s old when the panel said so.
+
+    Reporting a dead agent's state as current is the same failure the panel
+    exists to prevent.
+    """
+    print("\n14. preflight: facts are aged by the heartbeat that carried them")
+    conn = fresh()
+    open_one(conn)
+    live = hedger.mandate(conn)
+
+    base = dict(broker_login=474724154, trade_allowed=True, equity=3000.0,
+                currency="USD", execute=1, require_confirm=False,
+                bus_mode="http", mandate_usable=True, mandate_age_s=13.0,
+                mandate_ttl_s=900.0, mandate_lineage_id=str(live["lineage_id"]),
+                k_per_percent=float(live["k_per_percent"]),
+                lots_per_prop_lot=0.0667,
+                symbol_map={"XAUUSD": "XAUUSDr"}, symbols_unresolved=[])
+    _beat(conn, "prop", broker_login=1, trade_allowed=False,
+          watch_symbol="XAUUSD", symbol_ok=True)
+    _beat(conn, "hedge", **base)
+
+    # -- alive: the reading stands as given -------------------------------
+    r = factory.preflight(conn)
+    row = _row(r, "mandate")
+    check("a live agent's mandate is reported as it says", row["state"], "ok")
+    check("...with no 'as of' caveat", "as of" in row["detail"], False)
+
+    # -- dead: the same facts, backdated ----------------------------------
+    conn.execute("UPDATE factory_heartbeat SET last_ping = ? WHERE role='hedge'",
+                 ((datetime.fromisoformat(factory.now()) - timedelta(seconds=404))
+                  .isoformat(),))
+    r = factory.preflight(conn)
+    row = _row(r, "mandate")
+    check("a dead agent's mandate is aged by the heartbeat",
+          "417s old" in row["detail"], True)
+    check("...and it is no longer called fresh",
+          "fresh" in row["detail"], False)
+    check("...and it says the reading is a recording",
+          "the hedge agent is not reporting" in row["detail"], True)
+    check("...while the agent row still carries the real failure",
+          _row(r, "hedge_agent")["state"], "bad")
+
+    # -- dead long enough that the mandate has actually expired ------------
+    conn.execute("UPDATE factory_heartbeat SET last_ping = ? WHERE role='hedge'",
+                 ((datetime.fromisoformat(factory.now()) - timedelta(seconds=2000))
+                  .isoformat(),))
+    r = factory.preflight(conn)
+    row = _row(r, "mandate")
+    check("a mandate that expired while the agent was away is caught",
+          row["state"], "bad")
+    check("...and says so in TTL terms", "ttl 900s" in row["detail"], True)
+
+
+def main() -> int:
+    print("FUNDING FACTORY INVARIANTS")
+    test_k_is_the_workbook_number()
+    test_failing_costs_nothing()
+    test_full_journey()
+    test_sequential_only()
+    test_k_is_frozen_inside_a_stage()
+    test_friction_is_absorbed()
+    test_payout_does_not_compound()
+    test_edit_corrects_the_price_and_resizes_the_hedge()
+    test_delete_is_not_a_blow_up()
+    test_delete_refuses_to_erase_money()
+    test_the_mirror_needs_no_stop()
+    test_readiness_names_the_cause()
+    test_an_agent_on_a_retired_lineage_is_caught()
+    test_a_dead_agents_last_words_are_not_the_present_tense()
+    print()
+    if FAILURES:
+        print(f"{len(FAILURES)} FAILURE(S):")
+        for f in FAILURES:
+            print("  -", f)
+        return 1
+    print("all factory invariants hold")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

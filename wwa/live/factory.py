@@ -1,0 +1,1231 @@
+"""THE FACTORY OPERATIONS, once. `factory_api` and any CLI both call these.
+
+Lineage lifecycle, event ingestion, the dashboard payload. The hedge MATH is in
+`hedger.py`; this is the bookkeeping around it.
+
+**This module writes almost no SQL against the existing tables, deliberately.**
+`control.account_add`, `control.promote` and `control.account_close` already own
+buying an evaluation, moving it up a level and closing it -- including the fee
+cash-flow row, the seat the router has to free, the phase_transition row and the
+audit entry. Re-implementing any of that here would be the second copy of a model
+this repository has already shipped once and regretted. What the factory adds is
+the hedge ledger either side of those calls.
+
+Same contract as `control.py`: a refusal is a dict with `ok: False` and a reason,
+not an exception.
+
+PERCENT UNITS
+-------------
+`firm` stores percentages as WHOLE NUMBERS -- `eval_fail_pct = 10.0` means 10%.
+`hedger.StageParams` keeps them that way and exposes `*_points`, which is also
+what the workbook and the agent use. Nothing in the factory divides by 100 except
+where a fraction is genuinely wanted.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+
+from . import control, fleet, hedger, safety
+
+STAGE_NEXT = {"eval1": "eval2", "eval2": "funded"}
+LIVE_STATES = ("pending", "held", "confirmed", "open", "closing")
+#  While open, `prop_account.status` mirrors `phase`; on close control.py writes
+#  'failed' for a blow-up and 'completed' otherwise. The factory reads those
+#  rather than inventing 'blown'/'graduated' of its own.
+OPEN_STATUSES = ("eval1", "eval2", "funded")
+
+
+#  `db.now()` is naive UTC and byte-compatible with every timestamp already on
+#  disk -- see its docstring. An offset-aware stamp here made `fleet.node_status`
+#  raise on the subtraction, so the Factory tab could not render at all.
+from .db import now
+
+
+def _refuse(why: str, **extra) -> dict:
+    return {"ok": False, "reason": why, **extra}
+
+
+# ---------------------------------------------------------------------------
+# Lineage lifecycle
+# ---------------------------------------------------------------------------
+
+def active_lineage(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    """The one account the factory is currently running.
+
+    A factory lineage is an account with a hedge ledger and no `closed_at`. The
+    join matters: the ladder's own funded accounts are in this table too and must
+    never be picked up as something to hedge.
+    """
+    return conn.execute("""
+        SELECT a.* FROM prop_account a
+          JOIN hedge_ledger l USING (account_id)
+         WHERE a.closed_at IS NULL
+         ORDER BY a.account_id DESC LIMIT 1""").fetchone()
+
+
+def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Buy a challenge, and freeze K for Phase 1.
+
+    SEQUENTIAL: refuses while one is still live. One account at a time is the
+    whole design -- concurrency belongs to the ladder, downstream of graduation.
+    It is also what keeps hedge exposure to a single account's worth; two hedged
+    accounts at this sizing would not be fundable on one bankroll.
+    """
+    if (live := active_lineage(conn)) is not None:
+        return _refuse(
+            f"account {live['account_id']} is still active. The factory runs one "
+            f"challenge at a time; settle it before buying another.",
+            account_id=live["account_id"])
+
+    firm_id = body.get("firm_id")
+    if not firm_id:
+        return _refuse("firm_id is required")
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (firm_id,)).fetchone()
+    if firm is None:
+        return _refuse(f"no such firm {firm_id!r}")
+
+    fee = body.get("fee")
+    fee = abs(float(fee)) if fee is not None else abs(float(firm["eval_fee"] or 0))
+    p1 = hedger.stage_params(conn, firm, "eval1")
+
+    # `prop_account` is UNIQUE on (firm_id, broker_login, broker_server), and a
+    # challenge is normally bought BEFORE its credentials arrive by email -- so a
+    # blank login is the honest starting state, and two blanks would collide.
+    # Placeholders keep lineages distinct until `control.account_credentials`
+    # fills in the real ones.
+    login = str(body.get("broker_login") or "")
+    server = str(body.get("broker_server") or "")
+    if not login:
+        seq = conn.execute("SELECT COALESCE(MAX(account_id),0)+1 n "
+                           "FROM prop_account").fetchone()["n"]
+        login, server = f"pending-{seq}", server or "pending"
+
+    added = control.account_add(
+        conn, firm_id=firm_id, login=login, server=server,
+        label=body.get("label") or "factory", phase="eval1",
+        starting_balance=body.get("starting_balance"),
+        charge_fee=True, fee=fee,
+        risk_pct=p1.risk_pct_points, actor=actor,
+        note=body.get("note") or "funding factory lineage")
+    if not added.get("ok", True):
+        return added
+    account_id = int(added["account_id"])
+
+    # The fee IS the initial sunk cost: everything the hedge must recover starts
+    # here. Workbook row 10, K = sunk / MLL%.
+    started = hedger.start_stage(conn, account_id, "eval1", sunk_cost=fee)
+    safety.audit(conn, actor, "factory.open_lineage", "prop_account", account_id,
+                 after={"fee": fee, "k_per_percent": started["k_per_percent"],
+                        "risk_pct": p1.risk_pct_points, "rr": p1.rr})
+    return {"ok": True, "account_id": account_id, "fee": fee, **started}
+
+
+def edit_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Correct what was typed wrong when the challenge was bought.
+
+    **Not a second way to run the lifecycle.** The stage, the balance and the
+    hedge history are outcomes, and they move only through `advance` and
+    `graduate`. What is editable here is what a human entered by hand at
+    purchase and can simply have got wrong: the fee, the label, and the broker
+    login, which usually arrives by email a day after the account does.
+
+    The fee is the one with teeth. It IS the sunk cost, so K is derived from it
+    -- an account opened at the wrong price hedges at the wrong size for its
+    entire life, and the error is invisible because every number downstream of
+    it stays self-consistent. Correcting it does three things at once:
+
+      * rewrites the `eval_fee` cash-flow row so the bankroll matches the card
+        statement, with the old figure kept in the audit log -- the same repair
+        `control.account_credentials` makes for a mistyped login;
+      * shifts the ledger's sunk cost by the DELTA rather than resetting it, so
+        friction a passed stage has already booked survives the correction;
+      * re-freezes K through `hedger.start_stage`, which bumps the mandate
+        version; agents pick it up within `mandate_refresh_seconds`.
+    """
+    account_id = body.get("account_id") or _active_id(conn)
+    if not account_id:
+        return _refuse("no active factory lineage")
+    account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                           (account_id,)).fetchone()
+    if account is None:
+        return _refuse("no such account {}".format(account_id))
+    if account["closed_at"] is not None:
+        return _refuse(
+            "account {} is closed. A settled lineage is the record of what "
+            "happened -- correct it before it settles, or delete it if it "
+            "should never have existed.".format(account_id))
+    led = hedger.read_ledger(conn, int(account_id))
+    if led is None:
+        return _refuse("account {} has no hedge ledger - it is not a factory "
+                       "lineage".format(account_id))
+
+    before, after = {}, {}
+
+    # ---- the cosmetic one --------------------------------------------------
+    label = body.get("label")
+    if label is not None:
+        label = str(label).strip()
+        if label and label != account["label"]:
+            before["label"], after["label"] = account["label"], label
+            conn.execute("UPDATE prop_account SET label=?, updated_at=? "
+                         "WHERE account_id=?", (label, now(), account_id))
+
+    # ---- the credentials, which control.py already owns --------------------
+    login = str(body["broker_login"]).strip() if body.get("broker_login") is not None else None
+    server = str(body["broker_server"]).strip() if body.get("broker_server") is not None else None
+    if login or server:
+        moved = control.account_credentials(conn, int(account_id),
+                                            login=login or None,
+                                            server=server or None, actor=actor)
+        if not moved.get("ok", True):
+            return moved
+        before["login"] = account["broker_login"]
+        before["server"] = account["broker_server"]
+        after["login"], after["server"] = moved["login"], moved["server"]
+
+    # ---- the fee, and therefore K ------------------------------------------
+    started = None
+    if body.get("fee") is not None:
+        try:
+            fee = abs(float(body["fee"]))
+        except (TypeError, ValueError):
+            return _refuse("fee {!r} is not a number".format(body["fee"]))
+
+        row = conn.execute(
+            "SELECT COALESCE(SUM(ABS(amount)),0) AS paid FROM cash_flow "
+            "WHERE account_id=? AND kind='eval_fee'", (account_id,)).fetchone()
+        was = float(row["paid"])
+        if abs(fee - was) > 1e-9:
+            # Sum-then-replace rather than UPDATE on one row: correct even when a
+            # reset was booked as a second eval_fee against the same account.
+            conn.execute("DELETE FROM cash_flow WHERE account_id=? AND "
+                         "kind='eval_fee'", (account_id,))
+            if fee:
+                booked = control.cash_add(
+                    conn, kind="eval_fee", amount=fee, account_id=int(account_id),
+                    firm_id=account["firm_id"],
+                    at_ts=account["purchased_at"] or now(),
+                    note="fee corrected on the factory lineage", actor=actor)
+                if not booked.get("ok", True):
+                    return booked
+
+            # The DELTA, not the fee. A stage that passed has already booked what
+            # the hedge actually cost into sunk; that is a measurement, and a
+            # price correction has no business erasing it.
+            sunk = max(0.0, float(led["sunk_cost"]) + (fee - was))
+            started = hedger.start_stage(conn, int(account_id), account["phase"],
+                                         sunk_cost=sunk, actor=actor)
+            before["fee"], after["fee"] = was, fee
+            before["sunk_cost"] = float(led["sunk_cost"])
+            after["sunk_cost"] = sunk
+            before["k_per_percent"] = float(led["k_per_percent"])
+            after["k_per_percent"] = started["k_per_percent"]
+
+    if not after:
+        return _refuse("nothing to change - give a fee, label, login or server")
+
+    note = body.get("note")
+    if note is not None:
+        conn.execute("UPDATE prop_account SET note=?, updated_at=? "
+                     "WHERE account_id=?", (str(note), now(), account_id))
+        after["note"] = str(note)
+
+    safety.audit(conn, actor, "factory.edit_lineage", "prop_account", account_id,
+                 before=before, after=after)
+    out = {"ok": True, "account_id": int(account_id), "changed": after, "was": before}
+    if started:
+        out["k_per_percent"] = started["k_per_percent"]
+        out["mandate_version"] = started.get("mandate_version")
+    return out
+
+
+def delete_lineage_preview(conn: sqlite3.Connection,
+                           account_id: int | None = None) -> dict:
+    """Exactly what deleting this lineage destroys, before anything is.
+
+    Thin over `control.account_delete_preview`, so the row counts come from one
+    place, plus the two questions specific to a factory lineage: has it taken
+    real money, and has it actually hedged anything.
+    """
+    account_id = account_id or _active_id(conn)
+    if not account_id:
+        return _refuse("no active factory lineage")
+    preview = control.account_delete_preview(conn, int(account_id))
+    if not preview.get("ok", True):
+        return preview
+    row = conn.execute("""
+        SELECT (SELECT COALESCE(SUM(amount),0) FROM cash_flow
+                 WHERE account_id=? AND kind='payout') AS payout,
+               (SELECT COUNT(*) FROM hedge_position WHERE account_id=?) AS pairs
+    """, (account_id, account_id)).fetchone()
+    preview["payout"] = float(row["payout"])
+    preview["hedge_pairs"] = int(row["pairs"])
+    preview["net_result"] = _lineage_net(conn, int(account_id))
+    return preview
+
+
+def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Erase a lineage that should never have existed.
+
+    **This is not `advance outcome=blown`, and the difference matters more here
+    than anywhere else on the page.** Settling as blown is a RESULT: it says a
+    challenge was bought and lost, and it is counted in the pass rate, in the
+    friction estimate and in the net that the whole model is judged by. A
+    lineage opened against the wrong firm, at the wrong fee, or as a rehearsal
+    is not a loss, and recording it as one poisons precisely the numbers the
+    factory exists to measure.
+
+    Guarded twice: the account id must be typed back (`control.account_delete`'s
+    own rule, kept rather than re-invented), and a lineage that has received a
+    PAYOUT is refused outright -- at that point real money moved, and the record
+    of it is worth more than the tidiness.
+    """
+    account_id = body.get("account_id") or _active_id(conn)
+    if not account_id:
+        return _refuse("no active factory lineage")
+    preview = delete_lineage_preview(conn, int(account_id))
+    if not preview.get("ok", True):
+        return preview
+
+    if preview["payout"] > 0 and not body.get("force"):
+        return _refuse(
+            "account {} has received {:,.2f} in payouts. That is real money and "
+            "the record of it is worth keeping -- retire it with graduate, or "
+            "pass force to delete it anyway.".format(account_id, preview["payout"]),
+            account_id=int(account_id), payout=preview["payout"])
+
+    result = control.account_delete(conn, int(account_id),
+                                    confirm=body.get("confirm"), actor=actor)
+    if not result.get("ok", True):
+        return result
+    safety.audit(conn, actor, "factory.delete_lineage", "prop_account", account_id,
+                 before={"hedge_pairs": preview["hedge_pairs"],
+                         "net_result": preview["net_result"],
+                         "stage": preview.get("phase")},
+                 after={"deleted": result.get("deleted")})
+    result["hedge_pairs"] = preview["hedge_pairs"]
+    return result
+
+
+def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Settle a stage and start the next, or end the lineage.
+
+    `passed` books the stage's REALISED hedge cost into sunk and freezes a new K.
+    `blown` ends the lineage -- and the whole point of the model is that it should
+    settle at ~$0 net.
+    """
+    account_id = body.get("account_id") or _active_id(conn)
+    if not account_id:
+        return _refuse("no active factory lineage")
+    outcome = str(body.get("outcome") or "").lower()
+    if outcome not in ("passed", "blown"):
+        return _refuse("outcome must be 'passed' or 'blown'")
+
+    account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                           (account_id,)).fetchone()
+    if account is None:
+        return _refuse(f"no such account {account_id}")
+    stage = account["phase"]
+
+    # Settle the ledger FIRST: close_stage reads stage_hedge_pnl, which the next
+    # start_stage resets.
+    settled = hedger.close_stage(conn, int(account_id), outcome=outcome)
+
+    if outcome == "blown":
+        closed = control.account_close(conn, int(account_id), "blown", actor=actor,
+                                       at_seq=body.get("at_seq"))
+        if not closed.get("ok", True):
+            return closed
+        hedger.revoke(conn, int(account_id), "lineage blown")
+        net = _lineage_net(conn, int(account_id))
+        safety.audit(conn, actor, "factory.blown", "prop_account", account_id,
+                     after={"stage": stage, "net_result": net, **settled})
+        return {"ok": True, "account_id": account_id, "outcome": "blown",
+                "stage": stage, "net_result": net, **settled}
+
+    nxt = STAGE_NEXT.get(stage)
+    if nxt is None:
+        return _refuse(f"{stage} has no next stage - a funded account takes a "
+                       f"payout instead; use /factory/graduate")
+
+    # NOT control.promote, deliberately. That function moves a SEATED account up
+    # a level and re-seats it through the router, refusing the promotion outright
+    # if no seat is free -- correct for the ladder, wrong here. A factory lineage
+    # is unseated by design: it is one account running on its own, and seating
+    # only begins after graduation. Calling promote would also make the factory
+    # require a fleet policy it has no use for.
+    #
+    # What a factory promotion is: new phase, books reset to the stage's starting
+    # balance, a transition row, and fresh broker credentials if the firm has
+    # issued them.
+    stamp = now()
+    start = float(account["starting_balance"] or 0)
+    conn.execute("""UPDATE prop_account SET phase=?, status=?, balance=?,
+                        peak_balance=?, trough_balance=?, daily_start_balance=?,
+                        day_rollover_date=NULL, activated_at=?, updated_at=?
+                    WHERE account_id=?""",
+                 (nxt, nxt, start, start, start, start, stamp, stamp, account_id))
+    if body.get("login") or body.get("server"):
+        conn.execute("UPDATE prop_account SET broker_login=COALESCE(?,broker_login), "
+                     "broker_server=COALESCE(?,broker_server), updated_at=? "
+                     "WHERE account_id=?",
+                     (body.get("login"), body.get("server"), stamp, account_id))
+    conn.execute("""INSERT INTO phase_transition (account_id, from_phase, to_phase,
+                        reason, at_seq, at_ts, balance_at, confirmed_by)
+                    VALUES (?,?,?,?,?,?,?,?)""",
+                 (account_id, stage, nxt, "passed", body.get("at_seq"), stamp,
+                  float(account["balance"] or start), actor))
+
+    started = hedger.start_stage(conn, int(account_id), nxt)
+    safety.audit(conn, actor, "factory.advance", "prop_account", account_id,
+                 after={"from": stage, "to": nxt,
+                        "sunk_cost": settled["sunk_cost"],
+                        "booked_pass_cost": settled["booked_pass_cost"],
+                        "k_per_percent": started["k_per_percent"]})
+    return {"ok": True, "account_id": account_id, "outcome": "passed",
+            "from": stage, "to": nxt, **settled, **started}
+
+
+def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Take the first payout. The account leaves the factory for the ladder.
+
+    It has paid for itself, so hedging it is over: the ledger is retired, K goes
+    to 0 and the mandate is revoked. The account row CHANGES HANDS rather than
+    being recreated -- `close_reason='paid_out'` is what the ladder picks up.
+    Seating is manual.
+    """
+    account_id = body.get("account_id") or _active_id(conn)
+    if not account_id:
+        return _refuse("no active factory lineage")
+    account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                           (account_id,)).fetchone()
+    if account is None:
+        return _refuse(f"no such account {account_id}")
+    if account["phase"] != "funded":
+        return _refuse(f"account {account_id} is at {account['phase']}; only a "
+                       f"funded account can take a payout")
+
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (account["firm_id"],)).fetchone()
+    p = hedger.stage_params(conn, firm, "funded")
+    start = float(account["starting_balance"] or 0)
+    gross = float(body.get("gross") or start * p.target_pct)
+    net = float(body.get("net") or gross * p.split_pct)
+
+    booked = control.cash_add(conn, kind="payout", amount=abs(net),
+                             account_id=int(account_id),
+                             firm_id=account["firm_id"],
+                             reference=body.get("reference"),
+                             note=f"first payout, gross {gross:.2f}",
+                             actor=actor)
+    if not booked.get("ok", True):
+        return booked
+
+    # Credit at ACCRUAL, netted against the funded stage's own premium in the
+    # same step. Booking the premium without the earnings it bought is what made
+    # sunk cost, and therefore K, compound 1.3x per lock.
+    credited = hedger.credit_payout(conn, int(account_id), abs(net))
+    settled = hedger.close_stage(conn, int(account_id), outcome="passed")
+    hedger.revoke(conn, int(account_id), "graduated: first payout taken")
+
+    closed = control.account_close(conn, int(account_id), "paid_out", actor=actor,
+                                  at_seq=body.get("at_seq"))
+    if not closed.get("ok", True):
+        return closed
+
+    net_result = _lineage_net(conn, int(account_id))
+    safety.audit(conn, actor, "factory.graduate", "prop_account", account_id,
+                 after={"gross": gross, "net": net, "net_result": net_result,
+                        "awaiting_seating": True})
+    return {"ok": True, "account_id": account_id, "gross": gross, "net": net,
+            "net_result": net_result, "awaiting_seating": True,
+            **credited, **settled}
+
+
+def confirm(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Release a hedge held for operator confirmation (Phase 1).
+
+    Flips the stored state; the agent picks it up on its next poll and sends. The
+    control host never places an order -- it holds no terminal connection.
+    """
+    ticket = body.get("prop_ticket")
+    if not ticket:
+        return _refuse("prop_ticket is required")
+    row = conn.execute("SELECT state FROM hedge_position WHERE prop_ticket=?",
+                       (ticket,)).fetchone()
+    if row is None:
+        return _refuse(f"no hedge_position for prop ticket {ticket}")
+    if row["state"] not in ("held", "pending", "refused"):
+        return _refuse(f"prop ticket {ticket} is {row['state']}, "
+                       f"nothing to confirm")
+    conn.execute("UPDATE hedge_position SET state='confirmed', note=? "
+                 "WHERE prop_ticket=?", (f"released by {actor}", ticket))
+
+    # The agent learns about this over the SAME bus as everything else. A second
+    # polling endpoint would be a second place for "is this pair live?" to be
+    # answered, and the two would eventually disagree. `outbound` serves it to
+    # the hedge role on its next poll; `key` makes the delivery idempotent.
+    conn.execute("""INSERT OR IGNORE INTO factory_event (key, kind, prop_ticket,
+                        payload, source_node, at_ts, received_at)
+                    VALUES (?,?,?,?,?,?,?)""",
+                 (f"HEDGE_CONFIRMED:{ticket}", "HEDGE_CONFIRMED", ticket,
+                  json.dumps({"kind": "HEDGE_CONFIRMED",
+                              "at": now(), "source_role": "server",
+                              "prop_ticket": int(ticket),
+                              "reason": f"released by {actor}"}),
+                  "server", now(), now()))
+    safety.audit(conn, actor, "factory.confirm", "hedge_position", ticket)
+    return {"ok": True, "prop_ticket": ticket}
+
+
+def set_policy(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Append a policy version. Never an in-place update: the superseded row is
+    the record of what the fleet was actually running at the time."""
+    cur = dict(hedger.policy(conn))
+    cur.pop("version", None)
+    unknown = [k for k in body
+               if k not in hedger.POLICY_DEFAULTS and k != "note"]
+    if unknown:
+        return _refuse(f"unknown policy keys: {', '.join(sorted(unknown))}")
+    cur.update({k: v for k, v in body.items() if k in hedger.POLICY_DEFAULTS})
+
+    if float(cur["max_friction_share"]) > 0.50:
+        return _refuse("max_friction_share above 0.50 removes the fence around "
+                       "the runaway-K failure mode; K could more than double")
+    if float(cur["mandate_ttl_seconds"]) < float(cur["mandate_refresh_seconds"]):
+        return _refuse("mandate_ttl_seconds must exceed mandate_refresh_seconds, "
+                       "or the mandate expires before it is ever refreshed")
+    if float(cur["hedge_ratio"]) < 0:
+        return _refuse("hedge_ratio cannot be negative")
+
+    cols = list(hedger.POLICY_DEFAULTS)
+    vals = [int(bool(cur[c])) if isinstance(hedger.POLICY_DEFAULTS[c], bool)
+            else cur[c] for c in cols]
+    conn.execute(
+        f"INSERT INTO factory_policy ({','.join(cols)}, note, created_by, "
+        f"created_at) VALUES ({','.join('?' * len(cols))},?,?,?)",
+        (*vals, body.get("note"), actor, now()))
+    version = conn.execute(
+        "SELECT MAX(version) v FROM factory_policy").fetchone()["v"]
+    safety.audit(conn, actor, "factory.policy", "factory_policy", version,
+                 after={k: cur[k] for k in
+                        ("hedge_ratio", "execute", "require_confirm")})
+    return {"ok": True, "version": version, "policy": cur}
+
+
+# ---------------------------------------------------------------------------
+# Event ingestion
+# ---------------------------------------------------------------------------
+
+# How long a delivered snapshot is worth keeping. It exists only so the hedge
+# role can collect it on its next poll; an agent that is more than an hour
+# behind has bigger problems than a missing ticket list, and the dead-man will
+# already have fired.
+SNAPSHOT_KEEP_HOURS = 2
+
+
+def _prune_snapshots(conn: sqlite3.Connection) -> int:
+    """Keep the event log from being mostly snapshots.
+
+    A snapshot is STATE, so it cannot dedupe on a ticket the way a transition
+    does -- every one is a new row. At four a second that was ~350k rows a day
+    in a database the whole fleet reads. The agent now sends one on change plus
+    a keepalive, and this bounds what reaches disk regardless of what any future
+    agent decides to send.
+    """
+    return conn.execute(
+        "DELETE FROM factory_event WHERE kind='PROP_SNAPSHOT' "
+        "AND received_at < datetime('now', ?)",
+        (f"-{SNAPSHOT_KEEP_HOURS} hours",)).rowcount
+
+
+def ingest(conn: sqlite3.Connection, events: list[dict], *,
+           node_id: str) -> dict:
+    """Record agent events. Idempotent, and the ONLY writer of hedge_position.
+
+    At-least-once delivery is the contract -- agents buffer locally and replay on
+    reconnect, so the same fill WILL arrive twice. Deduplication happens here
+    rather than being trusted to the network.
+    """
+    applied = skipped = 0
+    _prune_snapshots(conn)
+    for raw in events:
+        kind = str(raw.get("kind") or "")
+        key = str(raw.get("key") or "")
+        if not key:
+            ticket = raw.get("prop_ticket")
+            key = f"{kind}:{ticket}" if ticket is not None else f"{kind}:{now()}"
+        # Transitions dedupe; snapshots are STATE and always apply, which is why
+        # the agent gives them a unique key rather than a ticket.
+        if kind != "PROP_SNAPSHOT":
+            if conn.execute("SELECT 1 FROM factory_event WHERE key=?",
+                            (key,)).fetchone():
+                skipped += 1
+                continue
+        try:
+            conn.execute("""INSERT INTO factory_event (key, kind, prop_ticket,
+                                payload, source_node, at_ts, received_at)
+                            VALUES (?,?,?,?,?,?,?)""",
+                         (key, kind, raw.get("prop_ticket"), json.dumps(raw),
+                          node_id, raw.get("at") or now(), now()))
+        except sqlite3.IntegrityError:
+            skipped += 1
+            continue
+        _apply_event(conn, raw)
+        applied += 1
+    return {"ok": True, "applied": applied, "skipped": skipped}
+
+
+def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
+    kind = ev.get("kind")
+    ticket = ev.get("prop_ticket")
+    account_id = _active_id(conn)
+
+    if kind in ("PROP_ORDER_PLACED", "PROP_ORDER_FILLED") and ticket:
+        conn.execute("""
+            INSERT INTO hedge_position (prop_ticket, account_id, symbol,
+                prop_side, order_type, entry_mode, prop_entry, prop_sl, prop_tp,
+                state, opened_at)
+            VALUES (?,?,?,?,?,?,?,?,?,'pending',?)
+            ON CONFLICT(prop_ticket) DO UPDATE SET
+                prop_entry=COALESCE(excluded.prop_entry,
+                                    hedge_position.prop_entry),
+                prop_sl=excluded.prop_sl, prop_tp=excluded.prop_tp,
+                prop_side=excluded.prop_side
+        """, (ticket, account_id, ev.get("symbol"), ev.get("side"),
+              ev.get("order_type"), ev.get("order_type"), ev.get("price"),
+              ev.get("sl"), ev.get("tp"), now()))
+        _recompute_basis(conn, int(ticket), reported=ev.get("basis_points"))
+
+    elif kind == "PROP_MODIFIED" and ticket:
+        conn.execute("UPDATE hedge_position SET prop_sl=?, prop_tp=? "
+                     "WHERE prop_ticket=?", (ev.get("sl"), ev.get("tp"), ticket))
+
+    elif kind == "PROP_CLOSED" and ticket:
+        conn.execute("UPDATE hedge_position SET prop_exit=? WHERE prop_ticket=?",
+                     (ev.get("close_price"), ticket))
+
+    elif kind == "PROP_ACCOUNT_DISABLED" and account_id:
+        safety.raise_alert(
+            conn, "factory_breach", "critical",
+            f"prop account {account_id} reports a max-loss breach",
+            f"factory_breach:{account_id}", account_id=account_id,
+            detail={"reason": ev.get("reason"), "equity": ev.get("equity")})
+
+    elif kind == "HEDGE_PLACED" and ticket:
+        conn.execute("""
+            INSERT INTO hedge_position (prop_ticket, account_id, hedge_ticket,
+                symbol, hedge_side, lots, hedge_entry, hedge_sl, hedge_tp,
+                state, opened_at)
+            VALUES (?,?,?,?,?,?,?,?,?,'open',?)
+            ON CONFLICT(prop_ticket) DO UPDATE SET
+                hedge_ticket=excluded.hedge_ticket,
+                hedge_side=excluded.hedge_side, lots=excluded.lots,
+                hedge_entry=excluded.hedge_entry, hedge_sl=excluded.hedge_sl,
+                hedge_tp=excluded.hedge_tp,
+                -- NOT an unconditional 'open'. Delivery is at-least-once and
+                -- out of order: a HEDGE_PLACED whose first post failed is
+                -- retried by the agent's drain, and one arrived NINE MINUTES
+                -- after the HEDGE_CLOSED for the same ticket -- resurrecting a
+                -- settled pair, which then showed as live on the dashboard and
+                -- would have been swept again by the guard. A pair that has
+                -- closed does not reopen.
+                state=CASE WHEN hedge_position.state='closed'
+                           THEN hedge_position.state ELSE 'open' END,
+                opened_at=COALESCE(hedge_position.opened_at, excluded.opened_at)
+        """, (ticket, account_id, ev.get("hedge_ticket"), ev.get("symbol"),
+              ev.get("side"), ev.get("volume"), ev.get("price"), ev.get("sl"),
+              ev.get("tp"), now()))
+        if account_id:
+            led = hedger.read_ledger(conn, account_id)
+            if led:
+                conn.execute("UPDATE hedge_position SET k_at_open=? "
+                             "WHERE prop_ticket=?",
+                             (float(led["k_per_percent"]), ticket))
+        _recompute_basis(conn, int(ticket))
+
+    elif kind == "HEDGE_CLOSED" and ticket:
+        pnl = float(ev.get("profit") or 0.0)
+        cost = float(ev.get("exec_cost") or 0.0)
+        conn.execute("""UPDATE hedge_position SET state='closed', closed_at=?,
+                            hedge_exit=?, realised_pnl=?, exec_cost=?, note=?
+                        WHERE prop_ticket=?""",
+                     (now(), ev.get("close_price"), pnl, cost,
+                      ev.get("reason"), ticket))
+        if account_id:
+            # Realised P&L into the stage accumulator, the friction RATE into the
+            # estimator. Neither touches sunk_cost or K -- that was the -$76,717
+            # bug; see hedger.observe_trade.
+            row = conn.execute("""SELECT prop_entry, prop_sl, hedge_entry
+                                   FROM hedge_position WHERE prop_ticket=?""",
+                               (ticket,)).fetchone()
+            # lambda_basis is a RATIO -- basis over stop distance -- so the only
+            # thing that matters is that both sides are in the SAME unit. They
+            # were not: `basis_points` is the agent's figure in the hedge
+            # broker's points (3-decimal gold, x1000) while the stop was being
+            # converted at a hardcoded x100, so the ratio came out 10x high and
+            # fed an inflated friction allowance straight into K's denominator.
+            # Price units need no conversion at all and cannot drift apart.
+            basis_price = stop_price = None
+            if row and row["prop_entry"]:
+                if row["hedge_entry"]:
+                    basis_price = abs(row["prop_entry"] - row["hedge_entry"])
+                if row["prop_sl"]:
+                    stop_price = abs(row["prop_entry"] - row["prop_sl"])
+            hedger.observe_trade(
+                conn, account_id, hedge_pnl=pnl, exec_cost=cost,
+                basis_points=basis_price, stop_distance_points=stop_price)
+
+    elif kind == "HEDGE_HELD" and ticket:
+        # A hold is a normal Phase 1 state, not a fault. It gets a LIVE state so
+        # the dashboard draws it -- the operator cannot release a pair that is
+        # not on screen -- and no alert, because a critical for every held trade
+        # is how a person learns to ignore criticals.
+        conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
+                            symbol, hedge_side, order_type, lots, hedge_sl,
+                            hedge_tp, state, note, opened_at)
+                        VALUES (?,?,?,?,?,?,?,?,'held',?,?)
+                        ON CONFLICT(prop_ticket) DO UPDATE SET
+                            hedge_side=excluded.hedge_side, lots=excluded.lots,
+                            hedge_sl=excluded.hedge_sl, hedge_tp=excluded.hedge_tp,
+                            state='held', note=excluded.note""",
+                     (ticket, account_id, ev.get("symbol"), ev.get("side"),
+                      ev.get("order_type"), ev.get("volume"), ev.get("sl"),
+                      ev.get("tp"), ev.get("reason"), now()))
+
+    elif kind == "HEDGE_CONFIRMED" and ticket:
+        pass            # the hedge role acts on it; nothing more to record here
+
+    elif kind == "HEDGE_REFUSED" and ticket:
+        conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
+                            state, note, opened_at)
+                        VALUES (?,?,'refused',?,?)
+                        ON CONFLICT(prop_ticket) DO UPDATE SET
+                            state='refused', note=excluded.note""",
+                     (ticket, account_id, ev.get("reason"), now()))
+        # Critical, not a warning: a refusal means a prop trade is running
+        # UNHEDGED, which is a real exposure the operator has to know about.
+        safety.raise_alert(
+            conn, "hedge_refused", "critical",
+            f"hedge refused for prop ticket {ticket}",
+            f"hedge_refused:{ticket}", account_id=account_id,
+            detail={"reason": ev.get("reason")})
+
+    elif kind == "PROP_SNAPSHOT" and account_id:
+        bal, eq = ev.get("balance"), ev.get("equity")
+        if bal is not None:
+            fleet.touch_account(conn, account_id, float(bal),
+                                float(eq if eq is not None else bal), now())
+
+
+def _recompute_basis(conn: sqlite3.Connection, ticket: int,
+                     reported: float | None = None) -> None:
+    """Entry basis in points, once both legs have a price.
+
+    The one number that says whether the hedge is working -- and the one that
+    was being computed twice, in two different units.
+
+    `reported` is the agent's own figure, in the hedge broker's points, taken
+    from the symbol spec that broker actually published. **It wins.** This
+    function used to multiply the price difference by a hardcoded 100 with the
+    comment "Gold's point is 0.01", which is true of a 2-decimal quote and false
+    of the 3-decimal raw symbol being traded: the first live fill was 316 points
+    to the agent and 31.6 here. The alert threshold, the readiness gate and
+    lambda_basis all read this column, so the ledger was out by 10x on the
+    number the whole model is calibrated against.
+
+    The fallback stays for an older agent that sends no basis, but it is a
+    guess and is only reached when there is nothing better.
+    """
+    row = conn.execute("""SELECT prop_entry, hedge_entry, symbol
+                           FROM hedge_position WHERE prop_ticket=?""",
+                       (ticket,)).fetchone()
+    if not row or not row["prop_entry"] or not row["hedge_entry"]:
+        return
+    if reported is not None:
+        basis = abs(float(reported))
+    else:
+        basis = abs(row["prop_entry"] - row["hedge_entry"]) * 100.0
+    conn.execute("UPDATE hedge_position SET basis_points=? WHERE prop_ticket=?",
+                 (basis, ticket))
+    threshold = float(hedger.policy(conn)["basis_alert_points"])
+    if basis > threshold:
+        safety.raise_alert(
+            conn, "hedge_basis", "warning",
+            f"entry basis {basis:.0f} pts on prop ticket {ticket}",
+            f"hedge_basis:{ticket}",
+            detail={"basis_points": basis, "threshold": threshold,
+                    "note": "the hedge is loose and that cost is real"})
+
+
+def outbound(conn: sqlite3.Connection, *, since: str, for_role: str) -> dict:
+    """Events the asking role has not collected. Cursor is the factory_event id.
+
+    The `http` bus's second hop: the prop role posts, the hedge role polls. With
+    the `direct` bus the hedge role gets them in one hop and this is the catch-up
+    path after an outage.
+    """
+    want = (["HEDGE_PLACED", "HEDGE_CLOSED", "HEDGE_REFUSED"]
+            if for_role == "prop" else
+            ["PROP_ORDER_PLACED", "PROP_ORDER_FILLED", "PROP_ORDER_CANCELLED",
+             "PROP_MODIFIED", "PROP_CLOSED", "PROP_SNAPSHOT",
+             "PROP_ACCOUNT_DISABLED",
+             # Server -> hedge role. The operator's click on a held pair.
+             "HEDGE_CONFIRMED"])
+    q = ",".join("?" * len(want))
+    rows = conn.execute(
+        f"SELECT event_id, payload FROM factory_event "
+        f"WHERE event_id > ? AND kind IN ({q}) ORDER BY event_id LIMIT 500",
+        (int(since or 0), *want)).fetchall()
+    return {"events": [json.loads(r["payload"]) for r in rows],
+            "cursor": rows[-1]["event_id"] if rows else int(since or 0)}
+
+
+def heartbeat(conn: sqlite3.Connection, body: dict, *, node_id: str) -> dict:
+    conn.execute("""
+        INSERT INTO factory_heartbeat (node_id, role, lineage_id, session_alive,
+            execute, poll_interval_ms, outbox_unsent, last_ping, facts)
+        VALUES (?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(node_id) DO UPDATE SET
+            role=excluded.role, lineage_id=excluded.lineage_id,
+            session_alive=excluded.session_alive, execute=excluded.execute,
+            poll_interval_ms=excluded.poll_interval_ms,
+            outbox_unsent=excluded.outbox_unsent, last_ping=excluded.last_ping,
+            facts=excluded.facts
+    """, (node_id, body.get("role") or "?", body.get("lineage_id"),
+          int(bool(body.get("session_alive"))), int(bool(body.get("execute"))),
+          body.get("poll_interval_ms"), body.get("outbox_unsent"), now(),
+          json.dumps(body)))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Readiness
+# ---------------------------------------------------------------------------
+
+#  How stale a heartbeat may be before the agent counts as gone. Generous
+#  against the 5s heartbeat, because a missed ping is not a dead agent.
+AGENT_STALE_SECONDS = 30
+
+
+def _hb(conn: sqlite3.Connection, role: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM factory_heartbeat WHERE role=? "
+        "ORDER BY last_ping DESC LIMIT 1", (role,)).fetchone()
+    if row is None:
+        return None
+    out = dict(row)
+    try:
+        out["facts"] = json.loads(row["facts"]) if row["facts"] else {}
+    except (ValueError, TypeError):
+        out["facts"] = {}
+    return out
+
+
+def _age(stamp: str | None) -> float | None:
+    if not stamp:
+        return None
+    try:
+        return (datetime.fromisoformat(now())
+                - datetime.fromisoformat(stamp)).total_seconds()
+    except ValueError:
+        return None
+
+
+def preflight(conn: sqlite3.Connection) -> dict:
+    """Will the next prop trade be hedged, and if not, why not?
+
+    Named PREFLIGHT, not readiness: `state()` already returns a `readiness`
+    block and it means something else entirely -- whether Phase 0's exit
+    conditions have been met (enough pairs, tight enough basis, a settled
+    lineage). That is a question about the EXPERIMENT. This is a question about
+    the next five seconds.
+
+    One question, answered from the live system rather than from a config file,
+    because every failure this has had looked like something else: a wrong
+    header read as "the control host is unreachable", a missing symbol map read
+    as a broker error, a settled lineage read as "no usable mandate". Each row
+    below is a thing that has actually broken, and each failing row carries the
+    fix rather than the symptom.
+    """
+    rows: list[dict] = []
+
+    def check(key, label, ok, detail, fix="", warn=False):
+        # `warn` means "this will not stop a hedge, but you should see it" --
+        # shadow mode, a prop login that can trade, an empty symbol map. It
+        # downgrades a pass as well as softening a failure, because a green
+        # tick next to "nothing reaches a broker" is how an operator comes to
+        # believe they are hedged when they are not.
+        state = "bad" if (not ok and not warn) else ("warn" if warn else "ok")
+        rows.append({"key": key, "label": label, "state": state,
+                     "detail": detail, "fix": fix})
+
+    prop, hedge = _hb(conn, "prop"), _hb(conn, "hedge")
+    pf = (prop or {}).get("facts") or {}
+    hf = (hedge or {}).get("facts") or {}
+
+    # EVERY row below the agent rows is read out of a heartbeat, and a
+    # heartbeat is a photograph, not a window. When the hedge agent stopped,
+    # this panel went on reporting its last words in the present tense --
+    # "mandate: lineage 10 - K 66.67 - fresh 13s" from a heartbeat that was
+    # already seven minutes old. The mandate was not fresh; it was 13s old at
+    # the moment the picture was taken.
+    #
+    # So: age the facts by the age of the heartbeat that carried them, and say
+    # when they are a recording rather than a live reading. Reporting a dead
+    # agent's state as current is the same failure as the one that made this
+    # panel worth building.
+    hedge_hb_age = _age(hedge["last_ping"]) if hedge else None
+    hedge_stale = bool(hedge_hb_age is not None
+                       and hedge_hb_age >= AGENT_STALE_SECONDS)
+    as_of = (f" [as of {hedge_hb_age:.0f}s ago - the hedge agent is not "
+             f"reporting]" if hedge_stale else "")
+
+    # ---- the two agents ----------------------------------------------------
+    for role, hb in (("prop", prop), ("hedge", hedge)):
+        age = _age(hb["last_ping"]) if hb else None
+        alive = bool(hb and hb["session_alive"] and age is not None
+                     and age < AGENT_STALE_SECONDS)
+        if hb is None:
+            check(f"{role}_agent", f"{role} agent", False, "never reported",
+                  f"start the {role} agent from the setup window")
+        elif age is not None and age >= AGENT_STALE_SECONDS:
+            check(f"{role}_agent", f"{role} agent", False,
+                  f"last seen {age:.0f}s ago",
+                  "the agent is not running, or cannot reach this host")
+        elif not hb["session_alive"]:
+            check(f"{role}_agent", f"{role} agent", False,
+                  "running, but its terminal is not connected",
+                  "check the MT5 terminal is open and logged in")
+        else:
+            login = (hb["facts"] or {}).get("broker_login") or "?"
+            check(f"{role}_agent", f"{role} terminal", True,
+                  f"{login} - online", "")
+
+    # ---- the two things that mean opposite sides of the same word ----------
+    if prop and pf.get("trade_allowed") is not None:
+        ro = not pf["trade_allowed"]
+        check("prop_readonly", "prop is read-only", ro,
+              "read-only - cannot place an order"
+              if ro else "this login CAN trade",
+              "" if ro else "log the prop terminal in with the INVESTOR "
+                            "password: read-only by construction beats "
+                            "read-only by intention",
+              warn=True)
+    if hedge and hf.get("trade_allowed") is not None:
+        ok = bool(hf["trade_allowed"])
+        check("hedge_can_trade", "hedge can trade", ok,
+              ("algo trading on" if ok else "trading is NOT allowed") + as_of,
+              "" if ok else "turn on Algo Trading in the hedge terminal "
+                            "(Tools - Options - Expert Advisors, and the "
+                            "toolbar button)")
+
+    # ---- the mandate -------------------------------------------------------
+    #
+    # Report the lineage the agent's K ACTUALLY BELONGS TO, not the one its
+    # config asks for. Those disagreed for two hours on 2026-10-09 and this
+    # panel showed the config's answer, so it read "lineage 10" while every
+    # hedge was being sized from retired lineage 9's K. See the agent's
+    # `Mandates.accept`: mandate versions restart at 1 per lineage, the agent
+    # compared them across lineages, and so refused the new one for ever.
+    if hedge:
+        age_s = hf.get("mandate_age_s")
+        # The mandate has gone on ageing since the heartbeat was sent, so a
+        # TTL judged on the reported figure alone outlives the mandate itself.
+        if age_s is not None and hedge_hb_age:
+            age_s = float(age_s) + hedge_hb_age
+        ttl = float(hf.get("mandate_ttl_s") or 900.0)
+        usable = bool(hf.get("mandate_usable")) and not (
+            age_s is not None and age_s > ttl)
+        held = str(hf.get("mandate_lineage_id") or "")
+        k_held = float(hf.get("k_per_percent") or 0.0)
+        if usable and age_s is not None:
+            detail = (f"lineage {held or hedge['lineage_id']} - "
+                      f"K {k_held:.2f} - {age_s:.0f}s old{as_of}")
+        elif age_s is not None and age_s > ttl:
+            detail = f"mandate is {age_s:.0f}s old, ttl {ttl:.0f}s{as_of}"
+        else:
+            detail = (hf.get("mandate_why_not") or "no mandate") + as_of
+        check("mandate", "mandate", usable, detail,
+              "" if usable else "open a lineage, or check the agent's "
+                                "lineage_id (use 'auto')")
+
+        # The one that would have caught it: is the agent's K the LIVE one?
+        live = hedger.mandate(conn)
+        if live and held:
+            k_live = float(live.get("k_per_percent") or 0.0)
+            agrees = (str(live.get("lineage_id")) == held
+                      and abs(k_live - k_held) < 0.01)
+            if not agrees:
+                ratio = (k_held / k_live) if k_live > 0 else 0.0
+                check("mandate lineage", "mandate lineage", False,
+                      f"agent is sizing from lineage {held} at K {k_held:.2f}; "
+                      f"the live lineage is {live.get('lineage_id')} at "
+                      f"K {k_live:.2f}"
+                      + (f" - every hedge is {ratio:.1f}x the right size"
+                         if ratio > 1.05 else
+                         f" - every hedge is {ratio:.2f}x the right size"
+                         if 0 < ratio < 0.95 else ""),
+                      "restart the hedge agent. Over-hedging is the dangerous "
+                      "direction: a full max-loss then pays out MORE than the "
+                      "sunk cost, which makes failing the challenge profitable")
+            else:
+                check("mandate lineage", "mandate lineage", True,
+                      f"agent and host agree on lineage {held}{as_of}", "")
+
+    # ---- the symbol map ----------------------------------------------------
+    if hedge:
+        unresolved = hf.get("symbols_unresolved") or []
+        smap = hf.get("symbol_map") or {}
+        if not smap:
+            check("symbol_map", "symbol map", True,
+                  "empty - both brokers use the same names", "", warn=True)
+        elif unresolved:
+            check("symbol_map", "symbol map", False,
+                  f"{', '.join(unresolved)} does not resolve at the hedge broker",
+                  "fix the name in Factory settings - symbol map "
+                  "(Exness raw suffixes gold as XAUUSDr)")
+        else:
+            check("symbol_map", "symbol map", True,
+                  " - ".join(f"{a} to {b}" for a, b in sorted(smap.items())), "")
+
+    if prop and pf.get("watch_symbol") and not pf.get("symbol_ok", True):
+        check("prop_symbol", "prop symbol", False,
+              f"{pf['watch_symbol']} does not exist at the prop broker",
+              "a name this broker does not list means the watcher sees no "
+              "trades at all and reports nothing wrong")
+
+    # ---- mode --------------------------------------------------------------
+    if hedge:
+        pol = hedger.policy(conn)
+        executing = bool(hedge["execute"]) and bool(pol["execute"])
+        confirm = bool(hf.get("require_confirm")) or bool(pol["require_confirm"])
+        if not executing:
+            where = ("this host" if not hedge["execute"] else "the dashboard")
+            check("mode", "mode", True,
+                  f"SHADOW - nothing reaches a broker ({where} says no)",
+                  "", warn=True)
+        else:
+            check("mode", "mode", True,
+                  "executing" + (" - each hedge waits for a click" if confirm
+                                 else " - no confirmation"), "")
+        check("bus", "transport", True,
+              {"direct": "local - prop talks straight to hedge",
+               "local": "single process"}.get(
+                  hf.get("bus_mode") or "http", "online - via this host"), "")
+
+    # ---- can the hedge account carry it ------------------------------------
+    if hedge and hf.get("lots_per_prop_lot"):
+        equity = float(hf.get("equity") or 0.0)
+        factor = float(hf["lots_per_prop_lot"])
+        detail = (f"{equity:,.0f} {hf.get('currency') or ''} - "
+                  f"{factor:.4f} hedge lots per prop lot")
+        check("capacity", "hedge account", True, detail, "", warn=False)
+
+    worst = "bad" if any(r["state"] == "bad" for r in rows) else (
+        "warn" if any(r["state"] == "warn" for r in rows) else "ok")
+    return {"state": worst, "rows": rows,
+            "ready": worst != "bad",
+            "checked_at": now()}
+
+
+# ---------------------------------------------------------------------------
+# Dashboard payload
+# ---------------------------------------------------------------------------
+
+def state(conn: sqlite3.Connection) -> dict:
+    """Everything the Factory tab draws.
+
+    Status is computed HERE, never in the browser -- one definition of "online"
+    and it is `fleet.node_status`, the same one the fleet table answers with.
+    """
+    account = active_lineage(conn)
+    led = hedger.read_ledger(conn, account["account_id"]) if account else None
+    pol = hedger.policy(conn)
+
+    header = None
+    if account is not None:
+        firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                            (account["firm_id"],)).fetchone()
+        p = hedger.stage_params(conn, firm, account["phase"])
+        start = float(account["starting_balance"] or 0)
+        equity = float(account["equity"] or account["balance"] or start)
+        drawdown_points = ((start - equity) / start * 100.0) if start else 0.0
+        k = float(led["k_per_percent"]) if led else 0.0
+        sunk = float(led["sunk_cost"]) if led else 0.0
+        remaining = max(0.0, p.mll_points - drawdown_points)
+        recovered_now = k * remaining
+        # What was actually PAID, which is not the same as what has been sunk:
+        # sunk also carries the friction each passed stage really cost. The edit
+        # dialog corrects the price, so it has to show the price.
+        fee_paid = float(conn.execute(
+            "SELECT COALESCE(SUM(ABS(amount)),0) AS paid FROM cash_flow "
+            "WHERE account_id=? AND kind='eval_fee'",
+            (account["account_id"],)).fetchone()["paid"])
+        header = {
+            "account_id": account["account_id"], "firm_id": account["firm_id"],
+            "label": account["label"], "stage": account["phase"],
+            "status": account["status"],
+            "broker_login": account["broker_login"],
+            "broker_server": account["broker_server"],
+            "fee_paid": fee_paid,
+            "starting_balance": start,
+            "balance": float(account["balance"] or 0), "equity": equity,
+            "drawdown_pct": drawdown_points,
+            "to_target_pct": max(0.0, p.target_points + drawdown_points),
+            "to_max_loss_pct": remaining,
+            "sunk_cost": sunk, "k_per_percent": k,
+            "hedge_per_trade": k * p.risk_pct_points,
+            "risk_pct_points": p.risk_pct_points, "rr": p.rr,
+            "target_pct": p.target_points, "max_loss_pct": p.mll_points,
+            "trades_to_fail": p.trades_to_fail,
+            "recovered_if_it_fails_now": recovered_now,
+            # The number the whole design is about. It should read ~0.
+            "net_if_it_fails_now": recovered_now - sunk,
+            "friction_allowance": float(led["friction_allowance"]) if led else 0.0,
+            "friction_accrued": float(led["friction_accrued"]) if led else 0.0,
+            "lambda_exec": float(led["lambda_exec"]) if led else 0.0,
+            "lambda_basis": float(led["lambda_basis"]) if led else 0.0,
+            "hedge_ratio": float(led["hedge_ratio"]) if led else pol["hedge_ratio"],
+            "mandate_version": int(led["mandate_version"]) if led else 0,
+            "revoked": bool(led["revoked"]) if led else False,
+            "stage_trades": int(led["stage_trades"]) if led else 0,
+            "stage_hedge_pnl": float(led["stage_hedge_pnl"]) if led else 0.0,
+        }
+
+    q = ",".join("?" * len(LIVE_STATES))
+    pairs = [dict(r) for r in conn.execute(
+        f"SELECT * FROM hedge_position WHERE state IN ({q}) "
+        f"ORDER BY prop_ticket DESC", LIVE_STATES).fetchall()]
+
+    history = [dict(r) for r in conn.execute("""
+        SELECT a.account_id, a.firm_id, a.phase, a.status, a.close_reason,
+               a.closed_at,
+               (SELECT COALESCE(SUM(ABS(amount)),0) FROM cash_flow c
+                 WHERE c.account_id=a.account_id AND c.kind='eval_fee') AS fee,
+               (SELECT COALESCE(SUM(amount),0) FROM cash_flow c
+                 WHERE c.account_id=a.account_id AND c.kind='payout') AS payout,
+               (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position h
+                 WHERE h.account_id=a.account_id) AS hedge_pnl,
+               (SELECT COALESCE(SUM(exec_cost),0) FROM hedge_position h
+                 WHERE h.account_id=a.account_id) AS exec_cost,
+               (SELECT COUNT(*) FROM hedge_position h
+                 WHERE h.account_id=a.account_id
+                   AND h.hedge_ticket IS NOT NULL) AS hedge_trades
+          FROM prop_account a JOIN hedge_ledger l USING (account_id)
+         WHERE a.closed_at IS NOT NULL
+         ORDER BY a.account_id DESC LIMIT 100
+    """).fetchall()]
+    for h in history:
+        h["net_result"] = h["hedge_pnl"] + h["payout"] - h["fee"]
+
+    roles = [dict(r) | {"status": fleet.node_status(r["last_ping"])}
+             for r in conn.execute(
+                 "SELECT * FROM factory_heartbeat ORDER BY role")]
+
+    stats = conn.execute("""
+        SELECT COUNT(*) n, AVG(basis_points) avg_b,
+               AVG(detect_latency_ms) avg_detect, AVG(fill_latency_ms) avg_fill
+          FROM hedge_position WHERE basis_points IS NOT NULL""").fetchone()
+    n_basis = int(stats["n"] or 0)
+    median = conn.execute("""
+        SELECT basis_points FROM hedge_position WHERE basis_points IS NOT NULL
+         ORDER BY basis_points LIMIT 1 OFFSET ?""",
+        (max(0, n_basis // 2),)).fetchone()
+    median_basis = float(median["basis_points"]) if median else 0.0
+
+    # A refusal means A PROP TRADE IS RUNNING UNHEDGED. It already travels here
+    # and is already stored, and until now it was drawn nowhere -- visible only
+    # in a console window on the trading PC. It is the most urgent state this
+    # system has and it was the quietest.
+    refusals = []
+    for r in conn.execute("""
+            SELECT e.prop_ticket, e.payload, e.received_at,
+                   p.state AS pair_state
+              FROM factory_event e
+              LEFT JOIN hedge_position p ON p.prop_ticket = e.prop_ticket
+             WHERE e.kind = 'HEDGE_REFUSED'
+             ORDER BY e.event_id DESC LIMIT 12""").fetchall():
+        try:
+            reason = (json.loads(r["payload"]) or {}).get("reason") or ""
+        except (ValueError, TypeError):
+            reason = ""
+        refusals.append({
+            "prop_ticket": r["prop_ticket"], "at": r["received_at"],
+            "reason": reason,
+            # The distinction that decides how urgent this is: a refusal on a
+            # prop position that has since closed is history; one on a position
+            # still open is exposure, right now.
+            "prop_still_open": r["pair_state"] in LIVE_STATES,
+        })
+
+    eff = hedger.effectiveness(conn)
+    threshold = float(pol["basis_alert_points"])
+    # Three things true at once, so Phase 0's exit is a fact and not a judgement
+    # call: enough pairs to be a sample, basis tight enough for the model's
+    # numbers to be achievable, and at least one lineage settled end to end.
+    ready = n_basis >= 20 and median_basis <= threshold and eff["settled"] >= 1
+    readiness = {
+        "ready": ready, "pairs_observed": n_basis, "pairs_needed": 20,
+        "median_basis": median_basis, "basis_threshold": threshold,
+        "settled_lineages": eff["settled"],
+        "why_not": "" if ready else
+                   (f"{n_basis}/20 pairs, median basis {median_basis:.0f}/"
+                    f"{threshold:.0f} pts, {eff['settled']} lineage(s) settled"),
+    }
+
+    return {"lineage": header, "pairs": pairs, "history": history,
+            "roles": roles, "policy": pol, "effectiveness": eff,
+            "bankroll": fleet.bankroll(conn), "readiness": readiness,
+            "refusals": refusals,
+            "latency": {"n": n_basis,
+                        "avg_basis": float(stats["avg_b"] or 0.0),
+                        "median_basis": median_basis,
+                        "avg_detect_ms": float(stats["avg_detect"] or 0.0),
+                        "avg_fill_ms": float(stats["avg_fill"] or 0.0),
+                        "p50_detect_ms": _percentile(conn, "detect_latency_ms", 0.50),
+                        "p95_detect_ms": _percentile(conn, "detect_latency_ms", 0.95),
+                        "p50_fill_ms": _percentile(conn, "fill_latency_ms", 0.50),
+                        "p95_fill_ms": _percentile(conn, "fill_latency_ms", 0.95)}}
+
+
+# ---------------------------------------------------------------------------
+
+def _percentile(conn: sqlite3.Connection, column: str, pct: float) -> float:
+    """Nearest-rank percentile, straight out of SQLite.
+
+    Averages hide the thing that costs money: one 1,557ms fill cost more entry
+    basis than the two trades either side of it combined, and an average over
+    four trades barely moved. p95 is what shows that.
+    """
+    n = conn.execute(f"SELECT COUNT(*) c FROM hedge_position "
+                     f"WHERE {column} IS NOT NULL").fetchone()["c"]
+    if not n:
+        return 0.0
+    offset = min(n - 1, max(0, int(round(pct * (n - 1)))))
+    row = conn.execute(
+        f"SELECT {column} v FROM hedge_position WHERE {column} IS NOT NULL "
+        f"ORDER BY {column} LIMIT 1 OFFSET ?", (offset,)).fetchone()
+    return float(row["v"] or 0.0)
+
+
+def _active_id(conn: sqlite3.Connection) -> int | None:
+    row = active_lineage(conn)
+    return int(row["account_id"]) if row else None
+
+
+def _lineage_net(conn: sqlite3.Connection, account_id: int) -> float:
+    """Fee out, payouts in, hedge P&L. A blown lineage should read ~0."""
+    row = conn.execute("""
+        SELECT (SELECT COALESCE(SUM(ABS(amount)),0) FROM cash_flow
+                 WHERE account_id=? AND kind='eval_fee') AS fee,
+               (SELECT COALESCE(SUM(amount),0) FROM cash_flow
+                 WHERE account_id=? AND kind='payout') AS payout,
+               (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position
+                 WHERE account_id=?) AS hedge
+    """, (account_id, account_id, account_id)).fetchone()
+    return float(row["hedge"]) + float(row["payout"]) - float(row["fee"])

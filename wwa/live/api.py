@@ -47,6 +47,13 @@ app = FastAPI(title="Trade Sync Engine API")
 from . import control_api  # noqa: E402
 app.include_router(control_api.router)
 
+# The Funding Factory: sequential hedged challenges upstream of the ladder. Its
+# own module for the same reason control_api is -- a different audience (two
+# Python agents plus one dashboard tab), a different guard on the agent wire, and
+# a different reason to change. Logic is in `factory.py` and `hedger.py`, once.
+from . import factory_api  # noqa: E402
+app.include_router(factory_api.router)
+
 
 def init_db():
     """Create the database if it is not there, then bring it to the current schema.
