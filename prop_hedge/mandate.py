@@ -202,15 +202,60 @@ class MandateCache:
         return True
 
     def accept(self, payload: dict) -> Mandate:
-        """Take a freshly fetched mandate. Older versions are ignored.
+        """Take a freshly fetched mandate. An older version of the SAME lineage
+        is ignored; a different lineage always wins.
 
         Version-guarded because an out-of-order reply on a flaky link would
         otherwise walk K backwards to a previous stage's value.
+
+        THE VERSION COUNTER IS PER LINEAGE
+        ----------------------------------
+        `hedger.mandate()` numbers from `prev.mandate_version + 1` for *that
+        account*, so every new lineage restarts at 1. Comparing versions across
+        lineages therefore compares two unrelated counters, and on 2026-10-09 it
+        did this:
+
+            lineage 9 settled at version 3   (K 195.00, 0.1950 lots/prop lot)
+            lineage 10 opened at version 1   (K  66.67, 0.0667 lots/prop lot)
+            1 < 3  ->  every mandate for the new lineage silently discarded
+
+        The agent kept sizing from the retired lineage's K. A 5-lot prop sell
+        was mirrored with 0.97 lots instead of 0.33 -- **2.9x over-hedged**,
+        which is the direction that breaks the model: an over-hedged failure
+        pays out more than the sunk cost, so blowing up becomes a profit. It
+        also put 52% of the hedge account on one stop.
+
+        Then it got worse. The guard is permanent, not transient: version 1 is
+        never going to exceed 3, so once the stale mandate aged past its TTL the
+        role refused every fill and the prop account ran unhedged indefinitely.
+        Nothing was logged in either state.
+
+        So: compare versions only WITHIN a lineage, and say so out loud both
+        times.
         """
         incoming = Mandate.from_dict(payload)
         incoming.ttl_seconds = self.ttl_seconds
-        if incoming.version < self.current.version and not incoming.revoked:
-            return self.current
+        held = self.current
+        same_lineage = incoming.lineage_id == held.lineage_id
+
+        if (same_lineage and incoming.version < held.version
+                and not incoming.revoked):
+            # Genuinely out of order, which is what the guard is for.
+            log.warning("ignoring mandate v%d for lineage %s - already holding "
+                        "v%d", incoming.version, incoming.lineage_id,
+                        held.version)
+            return held
+
+        if not same_lineage and held.version:
+            # Never silent. This changes the size of every hedge placed from
+            # here on, and it is the operator's own action that caused it.
+            log.warning(
+                "mandate moved from lineage %s to %s: K %.2f -> %.2f, "
+                "%.4f -> %.4f hedge lots per prop lot",
+                held.lineage_id or "none", incoming.lineage_id,
+                held.k_per_percent, incoming.k_per_percent,
+                held.lots_per_prop_lot, incoming.lots_per_prop_lot)
+
         self.current = incoming
         self._store.put(self.KEY, incoming.to_json())
         return self.current
