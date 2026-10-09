@@ -5,9 +5,18 @@ order sent*, and routing that through the control host doubles the network legs
 for no benefit (plan 4.4/6.4). On a $3.15 median stop, 200 ms of avoidable latency
 is a few percent of the hedge's whole value.
 
-It does NOT bypass the ledger. Every event still reaches the control host through
-the local outbox, drained on its own schedule. What is bypassed is the control host
-being *in the way* of a fill.
+It does NOT bypass the ledger, and it does NOT move authority. The control host
+still issues the mandate -- K is frozen there, per stage, and two hosts inventing
+their own sizing is the failure the mandate pattern exists to prevent -- and every
+event still reaches it through the local outbox, drained on its own schedule.
+Heartbeats go there too, so the dashboard sees exactly what it sees in online
+mode. What local mode moves is the EVENT, off the path between a prop fill and
+the hedge order. Nothing else changes.
+
+Mandate fetches and heartbeats are therefore delegated straight to the http
+mirror. Without that the hedge role gets no mandate at all and refuses every
+trade, and the dashboard shows both agents as dead -- which is what this class
+did before it was ever run.
 
 Stdlib `http.server` on purpose -- one dependency fewer on a Windows box whose job
 is to run a terminal. The listener is single-threaded and the handler only enqueues,
@@ -27,6 +36,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Empty, Queue
+from time import monotonic
 from typing import Callable
 
 from ..events import Event
@@ -48,6 +58,12 @@ class DirectBus:
         # The control host still gets everything, just not on the hot path.
         self.mirror = mirror
 
+        # How often to ask the control host for anything the peer failed to
+        # deliver directly. Seconds, not milliseconds: this is a safety net, not
+        # a transport.
+        self.mirror_poll_seconds = 5.0
+        self._last_mirror_poll = 0.0
+
         self._q: Queue[Event] = Queue()
         host, _, port = bind.partition(":")
         self._server = ThreadingHTTPServer((host, int(port or 8771)),
@@ -59,16 +75,26 @@ class DirectBus:
 
     # ------------------------------------------------------------------ #
     def publish(self, ev: Event) -> bool:
-        fresh = self.store.enqueue(ev)
-        delivered = self._send(ev) if self.peer else True
-        if self.mirror is not None and fresh:
-            # Fire-and-forget to the control host. Its failure is irrelevant to
-            # whether the hedge gets placed, which is the entire point.
-            try:
-                self.mirror.publish(ev)
-            except Exception as exc:
-                log.debug("ledger mirror deferred: %s", exc)
-        return delivered
+        if ev.ephemeral:
+            # State, not a transition. Never queued -- a snapshot replayed after
+            # an outage is a confident account of a ticket set that no longer
+            # exists, and PairGuard acts on exactly that set. The peer gets it
+            # now or not at all; the next one is along in seconds. The control
+            # host gets a best-effort copy for the dashboard.
+            delivered = self._send(ev) if self.peer else True
+            if self.mirror is not None:
+                try:
+                    self.mirror.publish(ev)
+                except Exception as exc:
+                    log.debug("snapshot not mirrored: %s", exc)
+            return delivered
+
+        # Queue FIRST, then deliver: a crash between the two leaves a queued
+        # event rather than a lost one. The queue is also what feeds the ledger
+        # -- `drain()` pushes it to the control host on its own schedule, which
+        # is the whole point of keeping the host off this path.
+        self.store.enqueue(ev)
+        return self._send(ev) if self.peer else True
 
     def drain(self) -> int:
         if self.mirror is None:
@@ -88,14 +114,60 @@ class DirectBus:
                 break
             # Dedupe on arrival: at-least-once delivery means a retried POST can
             # land twice, and a replayed fill must never open a second hedge.
-            if self.store.enqueue(ev):
+            # `note_inbound`, not `enqueue` -- this event ARRIVED, it is not
+            # ours to deliver, and putting it in the send queue made the agent
+            # post the control host's own events back at it.
+            if self.store.note_inbound(ev):
                 handler(ev)
                 n += 1
+
+        # The catch-up path. A direct send that failed is sitting in the peer's
+        # outbox, not in our queue, so draining our own queue can never recover
+        # it -- the claim that "the peer will catch up when it polls the control
+        # host" was only true if somebody polled, and nothing did. Ask the
+        # mirror on a slow clock: rare enough not to be a second hot path, often
+        # enough that a dropped loopback POST is not lost.
+        if self.mirror is not None and self._mirror_due():
+            try:
+                n += self.mirror.poll(handler)
+            except Exception as exc:
+                log.debug("mirror catch-up deferred: %s", exc)
         return n
+
+    def _mirror_due(self) -> bool:
+        now = monotonic()
+        if now - self._last_mirror_poll < self.mirror_poll_seconds:
+            return False
+        self._last_mirror_poll = now
+        return True
+
+    # -- delegated to the control host ---------------------------------------
+    # Authority and monitoring do not move. These are not on the path between a
+    # fill and a hedge order, so there is nothing to gain by changing them --
+    # and everything to lose: without them the role has no mandate and the
+    # dashboard has no heartbeat.
+    def fetch_mandate(self, lineage_id: str | None = None):
+        if self.mirror is None:
+            return None
+        return self.mirror.fetch_mandate(lineage_id)
+
+    def heartbeat(self, payload: dict) -> bool:
+        if self.mirror is None:
+            return False
+        return self.mirror.heartbeat(payload)
+
+    @property
+    def last_mandate_reason(self) -> str:
+        return getattr(self.mirror, "last_mandate_reason", "")
 
     def close(self) -> None:
         self._server.shutdown()
         self._server.server_close()
+        if self.mirror is not None:
+            try:
+                self.mirror.close()
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------ #
     def _send(self, ev: Event) -> bool:
