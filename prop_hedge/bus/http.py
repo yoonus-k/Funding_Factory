@@ -1,0 +1,195 @@
+"""HTTP transport to the control host (`wwa/live`).
+
+Uses `urllib` rather than `requests` on purpose: the edge hosts are Windows boxes
+running a terminal, and the fewer things that must be pip-installed and kept
+current there, the fewer reasons the hedge stops working.
+
+OUTBOX SEMANTICS
+----------------
+`publish` writes to the local store FIRST, then tries the wire. That order is the
+whole point -- a crash between the two leaves a queued event, not a lost one. A
+lost fill is a hedge that never happened, and nothing downstream can detect it.
+
+The control host being unreachable is a NORMAL condition, not an error path. The
+role keeps hedging off its cached mandate (plan 4.5) and the ledger catches up
+when the link returns.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import urllib.error
+import urllib.request
+from typing import Any, Callable
+
+from ..events import Event
+from ..store import Store
+
+log = logging.getLogger(__name__)
+Handler = Callable[[Event], None]
+
+
+class HttpBus:
+    def __init__(self, *, base_url: str, node_id: str, dashboard_key: str,
+                 store: Store, role: str, timeout: float = 5.0,
+                 verify_tls: bool = True) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.node_id = node_id
+        self.key = dashboard_key
+        self.store = store
+        self.role = role
+        self.timeout = timeout
+        self._cursor = store.get(f"bus_cursor:{role}", "0")
+        # Why the last mandate fetch came back empty, in the server's own words.
+        # Without it every cause looks the same from the log: a lineage that was
+        # deleted, one that never opened, and a cable pulled out of the wall.
+        self.last_mandate_reason = ""
+        if not verify_tls:
+            # Only for a self-signed control host on a private network. The
+            # dashboard key crosses the wire on every request, so plain HTTP or
+            # unverified TLS over the open internet is close to decorative --
+            # same warning as wwa/live's own README.
+            import ssl
+            self._ctx = ssl._create_unverified_context()
+            log.warning("TLS verification DISABLED - acceptable on a private "
+                        "network only")
+        else:
+            self._ctx = None
+
+    # ------------------------------------------------------------------ #
+    def publish(self, ev: Event) -> bool:
+        if ev.ephemeral:
+            # Best effort, and never queued: see Event.ephemeral. A snapshot
+            # lost to a blip is replaced by the next one; a snapshot REPLAYED
+            # after a blip is a lie about the present.
+            try:
+                self._post("/factory/events", {"events": [ev.to_dict()]})
+                return True
+            except Exception as exc:
+                log.debug("snapshot not delivered (next one supersedes it): %s", exc)
+                return False
+        fresh = self.store.enqueue(ev)
+        if not fresh:
+            return True              # already known; replay, nothing to do
+        return self._flush_one(ev)
+
+    def drain(self) -> int:
+        sent = 0
+        for ev in self.store.unsent():
+            if ev.ephemeral:
+                # Belt and braces. Nothing queues these any more, but rows left
+                # by an older build must not be replayed as if they described
+                # the account now -- mark them done and move on.
+                self.store.mark_sent([ev.key])
+                continue
+            if self._flush_one(ev):
+                sent += 1
+            else:
+                break                # link is down; stop hammering it
+        return sent
+
+    def poll(self, handler: Handler) -> int:
+        """Pull events this role has not seen. Used by the hedge role when the
+        prop role publishes through the control host."""
+        try:
+            body = self._get(f"/factory/events?since={self._cursor}"
+                             f"&for_role={self.role}")
+        except Exception as exc:
+            log.debug("poll failed (control host unreachable): %s", exc)
+            return 0
+
+        n = 0
+        for raw in body.get("events", []):
+            try:
+                ev = Event.from_dict(raw)
+            except Exception as exc:
+                log.error("undecodable event skipped: %s", exc)
+                continue
+            # Dedupe here too: the server may resend across a cursor reset.
+            # note_inbound, NOT enqueue -- this event arrived, it is not ours to
+            # deliver, and putting it in the send queue made the agent echo the
+            # control host back at itself.
+            if self.store.note_inbound(ev):
+                handler(ev)
+                n += 1
+        if (cur := body.get("cursor")) is not None:
+            self._cursor = str(cur)
+            self.store.put(f"bus_cursor:{self.role}", self._cursor)
+        return n
+
+    def fetch_mandate(self, lineage_id: str | None = None) -> dict[str, Any] | None:
+        path = ("/factory/mandate" if not lineage_id
+                else f"/factory/mandate/{lineage_id}")
+        try:
+            body = self._get(path)
+        except Exception as exc:
+            log.debug("mandate fetch failed: %s", exc)
+            self.last_mandate_reason = f"control host unreachable: {exc}"
+            return None
+        # The endpoint answers {"mandate": {...}} or {"mandate": null, "reason":
+        # ...}. Both are truthy, so returning the envelope meant `Mandate
+        # .from_dict` read an empty dict and built a version-0 mandate that could
+        # never authorise anything -- and "no active lineage" was indistinguish-
+        # able from a live one. Unwrap here: the transport owns the wire shape.
+        m = body.get("mandate")
+        if not m:
+            reason = str(body.get("reason") or "none offered")
+            if lineage_id:
+                # The commonest real cause, and the one the bare phrase hides: a
+                # lineage that was settled or deleted while this agent kept
+                # asking for it by id.
+                reason = f"{reason} (asked for lineage {lineage_id})"
+            self.last_mandate_reason = reason
+            log.debug("no mandate: %s", reason)
+            return None
+        self.last_mandate_reason = ""
+        return m
+
+    def heartbeat(self, payload: dict[str, Any]) -> bool:
+        try:
+            self._post("/factory/heartbeat", payload)
+            return True
+        except Exception as exc:
+            log.debug("heartbeat failed: %s", exc)
+            return False
+
+    def close(self) -> None:
+        pass
+
+    # ------------------------------------------------------------------ #
+    def _flush_one(self, ev: Event) -> bool:
+        try:
+            self._post("/factory/events", {"events": [ev.to_dict()]})
+        except Exception as exc:
+            self.store.mark_failed(ev.key, str(exc))
+            log.debug("publish queued, not delivered: %s", exc)
+            return False
+        self.store.mark_sent([ev.key])
+        return True
+
+    def _request(self, method: str, path: str,
+                 payload: dict | None = None) -> dict[str, Any]:
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(
+            f"{self.base_url}{path}", data=data, method=method,
+            headers={"Content-Type": "application/json",
+                     # `auth.py` reads X-API-Key -- for BOTH secrets; which one
+                     # is required is decided per endpoint, not per header name.
+                     # The agent wire sits behind MASTER, so this carries the
+                     # master key. Spelling it X-Dashboard-Key made every single
+                     # request 401, and because each caller logs at debug and
+                     # degrades politely, the only visible symptom was the hedge
+                     # role reporting the control host "unreachable".
+                     "X-API-Key": self.key,
+                     "X-Node-Id": self.node_id})
+        with urllib.request.urlopen(req, timeout=self.timeout,
+                                    context=self._ctx) as r:
+            body = r.read()
+        return json.loads(body) if body else {}
+
+    def _get(self, path: str) -> dict[str, Any]:
+        return self._request("GET", path)
+
+    def _post(self, path: str, payload: dict) -> dict[str, Any]:
+        return self._request("POST", path, payload)

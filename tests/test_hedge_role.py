@@ -1,0 +1,584 @@
+"""The pairing invariant, exercised against a fake terminal.
+
+    A prop position and its hedge are ONE position. Never hold one leg.
+
+Every test here is a way that invariant could be broken in production. This is
+the file to run before touching `roles/hedge.py`.
+"""
+
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pytest
+
+from prop_hedge.events import Event, Kind, OrderType, Side
+from prop_hedge.mandate import Mandate, MandateCache
+from prop_hedge.mt5.fakes import FakeSession
+from prop_hedge.mt5.session import ReadOnly, ReadOnlyViolation
+from prop_hedge.roles.hedge import HedgeRole, PairGuard
+from prop_hedge.store import Store
+
+NOW = lambda: datetime.now(timezone.utc)          # noqa: E731
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "agent.db")
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def mandate():
+    # Phase 1 of the model: sunk 600, K 60, risk 3.3333%. hedge_ratio is already
+    # inside k_per_percent, exactly as the server issues it.
+    return Mandate(lineage_id="L1", stage="eval1", k_per_percent=60.0,
+                   risk_pct_points=10.0 / 3.0, max_hedge_lots=6.0,
+                   version=1, issued_at=NOW())
+
+
+@pytest.fixture
+def role(store, mandate):
+    return HedgeRole(session=FakeSession(price=2650.0), store=store,
+                     mandate=mandate, execute=True, require_confirm=False,
+                     symbol_map={"XAUUSD": "XAUUSD"})
+
+
+def prop_market_fill(ticket=5001, side=Side.BUY, price=2650.0,
+                     sl=2646.85, tp=2657.56, volume=1.0) -> Event:
+    return Event(kind=Kind.PROP_ORDER_FILLED, source_role="prop",
+                 prop_ticket=ticket, lineage_id="L1", symbol="XAUUSD",
+                 side=side, order_type=OrderType.MARKET, volume=volume,
+                 price=price, sl=sl, tp=tp)
+
+
+def prop_pending(ticket=5002, side=Side.BUY, price=2645.0,
+                 sl=2641.85, tp=2652.56) -> Event:
+    return Event(kind=Kind.PROP_ORDER_PLACED, source_role="prop",
+                 prop_ticket=ticket, lineage_id="L1", symbol="XAUUSD",
+                 side=side, order_type=OrderType.LIMIT, volume=1.0,
+                 price=price, sl=sl, tp=tp)
+
+
+# ====================================================================== #
+# Opening
+# ====================================================================== #
+
+class TestOpening:
+    def test_market_fill_opens_an_opposite_hedge(self, role, store):
+        acts = role.handle(prop_market_fill())
+        assert [a.kind for a in acts] == ["placed"]
+
+        pair = store.get_pair(5001)
+        assert pair.state == "open"
+        assert pair.prop_side is Side.BUY
+        assert pair.hedge_side is Side.SELL          # the whole point
+        # K=60, risk=3.3333 -> $200; stop 315 pts -> 0.63 lots
+        assert pair.lots == pytest.approx(0.63, abs=0.01)
+
+    def test_brackets_are_mirrored_inverted(self, role, store):
+        role.handle(prop_market_fill(sl=2646.85, tp=2657.56))
+        pair = store.get_pair(5001)
+        assert pair.hedge_sl == 2657.56     # where the prop TAKES PROFIT
+        assert pair.hedge_tp == 2646.85     # where the prop STOPS OUT
+
+    def test_pending_is_mirrored_as_a_pending_at_the_same_price(self, role, store):
+        """Plan 6.0/6.2: entry style is observed, and a pending costs zero basis."""
+        role.handle(prop_pending(price=2645.0))
+        kind, req = role.session.sent[-1]
+        assert kind == "pending"
+        assert req["price"] == 2645.0                # the SAME price
+        assert req["side"] is Side.SELL
+        assert store.get_pair(5002).state == "pending"
+
+    def test_no_stop_is_refused_loudly(self, role, store):
+        acts = role.handle(prop_market_fill(sl=None))
+        assert acts[0].kind == "refused"
+        assert acts[0].severity == "critical"
+        assert role.session.sent == []
+
+    def test_unusable_mandate_refuses_rather_than_guessing_k(self, role, store):
+        role.mandate.issued_at = NOW() - timedelta(seconds=10_000)
+        acts = role.handle(prop_market_fill())
+        assert acts[0].kind == "refused"
+        assert "mandate" in acts[0].detail
+        assert role.session.sent == []
+
+    def test_shadow_mode_computes_everything_and_sends_nothing(self, store, mandate):
+        r = HedgeRole(session=FakeSession(), store=store, mandate=mandate,
+                      execute=False, require_confirm=False)
+        r.handle(prop_market_fill())
+        assert r.session.sent == []
+        pair = store.get_pair(5001)
+        assert pair.lots > 0                        # sizing really happened
+        assert "shadow" in pair.note
+
+    def test_replayed_fill_does_not_double_hedge(self, role):
+        """The failure mode that costs money instantly."""
+        role.handle(prop_market_fill())
+        role.handle(prop_market_fill())
+        assert len([s for s in role.session.sent if s[0] == "market"]) == 1
+
+    def test_basis_over_threshold_warns_but_keeps_the_pair(self, role, store):
+        """Closing the hedge alone would CREATE a one-legged position."""
+        role.basis_alert_points = 5.0
+        role.session.slippage_points = 60.0
+        acts = role.handle(prop_market_fill())
+        assert "placed" in [a.kind for a in acts]
+        assert any("basis" in a.detail for a in acts)
+        assert store.get_pair(5001).state == "open"   # still hedged
+
+
+# ====================================================================== #
+# The pairing invariant
+# ====================================================================== #
+
+class TestPairingInvariant:
+    def test_prop_close_closes_the_hedge(self, role, store):
+        role.handle(prop_market_fill())
+        hedge_ticket = store.get_pair(5001).hedge_ticket
+
+        acts = role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=5001,
+                                 close_price=2657.56, volume=1.0,
+                                 volume_closed=1.0))
+        assert [a.kind for a in acts] == ["closed"]
+        assert hedge_ticket not in {p.ticket for p in role.session.positions()}
+        assert store.get_pair(5001).state == "closed"
+
+    def test_partial_prop_close_reduces_the_hedge_proportionally(self, role, store):
+        role.handle(prop_market_fill(volume=1.0))
+        before = store.get_pair(5001).lots
+
+        role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=5001,
+                          volume=1.0, volume_closed=0.5))
+        after = store.get_pair(5001).lots
+        assert after == pytest.approx(before / 2, abs=0.02)
+        assert store.get_pair(5001).state in ("open", "pending")
+
+    def test_cancelled_prop_pending_cancels_the_resting_hedge(self, role, store):
+        """A resting hedge for a trade that never happens is a naked position
+        waiting to be triggered."""
+        role.handle(prop_pending())
+        role.handle(Event(kind=Kind.PROP_ORDER_CANCELLED, prop_ticket=5002))
+        assert role.session.pending_orders() == []
+        assert store.get_pair(5002).state == "closed"
+
+    def test_blown_account_closes_every_hedge_in_the_lineage(self, role, store):
+        role.handle(prop_market_fill(ticket=1))
+        role.handle(prop_market_fill(ticket=2))
+        assert len(role.session.positions()) == 2
+
+        acts = role.handle(Event(kind=Kind.PROP_ACCOUNT_DISABLED,
+                                 lineage_id="L1", reason="max loss breached"))
+        assert len([a for a in acts if a.kind == "closed"]) == 2
+        assert role.session.positions() == []
+
+    def test_modified_prop_brackets_move_the_mirror(self, role, store):
+        role.handle(prop_market_fill())
+        role.handle(Event(kind=Kind.PROP_MODIFIED, prop_ticket=5001,
+                          sl=2648.00, tp=2660.00))
+        pair = store.get_pair(5001)
+        assert (pair.hedge_sl, pair.hedge_tp) == (2660.00, 2648.00)
+
+
+# ====================================================================== #
+# PairGuard — the cases where no event ever arrives
+# ====================================================================== #
+
+class TestPairGuard:
+    def test_closes_a_hedge_whose_prop_leg_vanished_silently(self, role, store):
+        """The case the guard exists for: the prop trade is gone and nothing
+        told us."""
+        role.handle(prop_market_fill())
+        guard = PairGuard(role=role)
+
+        acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
+        assert any(a.kind == "closed" for a in acts)
+        assert role.session.positions() == []
+        assert "no event" in store.get_pair(5001).note
+
+    def test_leaves_a_healthy_pair_alone(self, role, store):
+        role.handle(prop_market_fill())
+        guard = PairGuard(role=role)
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+        assert [a for a in acts if a.kind in ("closed", "naked")] == []
+        assert len(role.session.positions()) == 1
+
+    def test_hedge_closing_first_escalates_because_we_cannot_close_the_prop(
+            self, role, store):
+        """Asymmetric by construction: plan 4.3 forbids touching the prop side."""
+        role.handle(prop_market_fill())
+        hedge_ticket = store.get_pair(5001).hedge_ticket
+        role.session.drop(hedge_ticket)              # its SL hit, or margin call
+
+        guard = PairGuard(role=role)
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+
+        naked = [a for a in acts if a.kind == "naked"]
+        assert len(naked) == 1
+        assert naked[0].severity == "critical"
+        assert "UNHEDGED" in naked[0].detail
+
+    def test_deadman_closes_when_the_prop_side_stops_reporting(self, role, store):
+        role.handle(prop_market_fill())
+        guard = PairGuard(role=role, deadman_seconds=60.0)
+
+        acts = guard.sweep(prop_open_tickets={5001},
+                           prop_seen_at=NOW() - timedelta(seconds=120))
+        assert any("dead-man" in a.detail for a in acts)
+        assert role.session.positions() == []
+
+    def test_deadman_is_generous_enough_not_to_fire_on_a_blip(self, role, store):
+        role.handle(prop_market_fill())
+        guard = PairGuard(role=role, deadman_seconds=1800.0)
+        acts = guard.sweep(prop_open_tickets={5001},
+                           prop_seen_at=NOW() - timedelta(seconds=300))
+        assert not any("dead-man" in a.detail for a in acts)
+
+    def test_unknown_broker_position_is_reported_never_closed(self, role, store):
+        """It might be someone else's trade. Reporting is correct; closing is not."""
+        role.session.inject_position(side=Side.BUY, volume=0.5, price_open=2650.0)
+        guard = PairGuard(role=role)
+        acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
+
+        orphans = [a for a in acts if a.kind == "orphan"]
+        assert len(orphans) == 1
+        assert "not closing it automatically" in orphans[0].detail
+        assert len(role.session.positions()) == 1
+
+    def test_an_unmapped_symbol_is_reported_as_configuration(self, store, mandate):
+        """A second prop broker suffixed gold as XAUUSDm. The control host's map
+        still said XAUUSD only, and `apply_to` replaces the local map wholesale,
+        so the lookup fell through to the prop's own name and the hedge broker
+        answered "unknown symbol 'XAUUSDm'" -- a broker error standing in for a
+        missing line of policy, while the connect-time log still showed the
+        local map resolving perfectly."""
+        role = HedgeRole(session=FakeSession(price=2650.0), store=store,
+                         mandate=mandate, execute=True, require_confirm=False,
+                         symbol_map={"XAUUSD": "XAUUSD"})
+        unmapped = Event(kind=Kind.PROP_ORDER_FILLED, source_role="prop",
+                         prop_ticket=7001, lineage_id="L1", symbol="XAUUSDm",
+                         side=Side.BUY, order_type=OrderType.MARKET,
+                         volume=1.0, price=2650.0, sl=2646.85, tp=2657.56)
+        acts = role.handle(unmapped)
+
+        assert [a.kind for a in acts] == ["refused"]
+        assert role.session.positions() == [], "nothing may be sent on a guess"
+        # It must name the symbol, the map it checked, and what to do about it.
+        detail = acts[0].detail
+        assert "XAUUSDm" in detail and "symbol map" in detail
+
+    def test_an_empty_map_still_passes_through(self, store, mandate):
+        """Two brokers that spell the instrument identically need no map, and
+        that deployment must keep working."""
+        role = HedgeRole(session=FakeSession(price=2650.0), store=store,
+                         mandate=mandate, execute=True, require_confirm=False,
+                         symbol_map={})
+        acts = role.handle(prop_market_fill(ticket=7003))
+        assert [a.kind for a in acts] == ["placed"]
+
+    def test_a_closed_hedge_reports_what_it_made(self, role, store):
+        """`OrderResult` carries no profit, so HEDGE_CLOSED reported none and the
+        ledger booked 0.00 for every settled hedge. `stage_hedge_pnl` never
+        moved and `close_stage` had nothing to account with -- the economic
+        measurement the whole model rests on was blind."""
+        role.handle(prop_market_fill())
+        pair = store.get_pair(5001)
+        for pos in role.session.positions():
+            if pos.ticket == pair.hedge_ticket:
+                role.session.set_profit(pos.ticket, 42.5)
+                break
+
+        guard = PairGuard(role=role)
+        acts = guard.sweep(prop_open_tickets=set(),
+                           prop_seen_at=NOW() + timedelta(seconds=1))
+
+        closed = [a for a in acts if a.kind == "closed" and a.event]
+        assert closed, "the close must be reported at all"
+        assert closed[0].event.profit == pytest.approx(42.5)
+
+    def test_a_snapshot_older_than_the_pair_cannot_close_it(self, role, store):
+        """The first live hedge died 36ms after it was placed.
+
+        The prop fill and the prop snapshot are two separate posts to the
+        control host, and the hedge role polls on its own clock, so it routinely
+        places a hedge while the newest snapshot it holds still predates the
+        trade. The guard read "ticket not in the last snapshot" as "the trade is
+        gone" and closed the hedge -- leaving the prop position, which lived
+        another 37 seconds, completely unhedged.
+
+        An absence only means something if the account was looked at AFTER the
+        pair existed.
+        """
+        before = NOW() - timedelta(seconds=5)       # the last keepalive
+        role.handle(prop_market_fill())             # ...and then the fill
+        guard = PairGuard(role=role)
+
+        acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=before)
+
+        assert not any("prop leg gone" in (a.detail or "") for a in acts),             "closed a hedge on a snapshot taken before the trade existed"
+        assert store.get_pair(5001).state == "open"
+        assert len(role.session.positions()) == 1, "the hedge must still be there"
+
+    def test_a_snapshot_newer_than_the_pair_still_closes_it(self, role, store):
+        """The other half: the guard must not become decorative. A genuinely
+        newer snapshot that lacks the ticket is the case it exists for."""
+        role.handle(prop_market_fill())
+        guard = PairGuard(role=role)
+
+        acts = guard.sweep(prop_open_tickets=set(),
+                           prop_seen_at=NOW() + timedelta(seconds=1))
+
+        assert any("prop leg gone" in (a.detail or "") for a in acts)
+        assert role.session.positions() == []
+
+    def test_closing_state_is_retried_until_it_lands(self, role, store):
+        role.handle(prop_market_fill())
+        guard = PairGuard(role=role)
+
+        from prop_hedge.mt5.session import OrderResult
+        role.session.fail_next = OrderResult(ok=False, retcode=10031,
+                                             comment="connection lost")
+        acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
+        assert any(a.kind == "orphan" for a in acts)
+        assert store.get_pair(5001).state == "closing"       # not lost
+
+        acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
+        assert any(a.kind == "closed" for a in acts)
+        assert role.session.positions() == []
+
+    def test_survives_a_restart_because_the_pair_map_is_on_disk(
+            self, tmp_path, mandate):
+        """A role that came back with an empty map would see its own live hedges
+        as strangers and refuse to manage them."""
+        db = tmp_path / "agent.db"
+        session = FakeSession(price=2650.0)
+
+        s1 = Store(db)
+        r1 = HedgeRole(session=session, store=s1, mandate=mandate,
+                       execute=True, require_confirm=False)
+        r1.handle(prop_market_fill())
+        hedge_ticket = s1.get_pair(5001).hedge_ticket
+        s1.close()
+
+        s2 = Store(db)                                  # fresh process
+        r2 = HedgeRole(session=session, store=s2, mandate=mandate,
+                       execute=True, require_confirm=False)
+        assert s2.get_pair(5001).hedge_ticket == hedge_ticket
+
+        acts = PairGuard(role=r2).sweep(prop_open_tickets=set(),
+                                        prop_seen_at=NOW())
+        assert any(a.kind == "closed" for a in acts)
+        s2.close()
+
+
+# ====================================================================== #
+# The read-only guarantee
+# ====================================================================== #
+
+class TestPropSideIsReadOnly:
+    """Plan 4.3: the factory NEVER sends an order to a prop account."""
+
+    @pytest.mark.parametrize("call", [
+        lambda s: s.place_market(symbol="XAUUSD", side=Side.BUY, lots=1.0,
+                                 sl=None, tp=None, comment=""),
+        lambda s: s.place_pending(symbol="XAUUSD", side=Side.BUY,
+                                  order_type=OrderType.LIMIT, lots=1.0,
+                                  price=2650.0, sl=None, tp=None, comment=""),
+        lambda s: s.modify(1, sl=1.0, tp=2.0),
+        lambda s: s.close(1),
+        lambda s: s.cancel(1),
+    ])
+    def test_every_write_raises(self, call):
+        prop = ReadOnly(FakeSession())
+        with pytest.raises(ReadOnlyViolation):
+            call(prop)
+
+    def test_reads_still_work(self):
+        prop = ReadOnly(FakeSession(balance=100_000.0))
+        assert prop.account().balance == 100_000.0
+        assert prop.positions() == []
+
+
+# ====================================================================== #
+# Phase 1: hold for confirmation, then send
+# ====================================================================== #
+
+class TestConfirmFlow:
+    @pytest.fixture
+    def held(self, store, mandate):
+        """A role in Phase 1: everything sized, nothing sent."""
+        r = HedgeRole(session=FakeSession(price=2650.0), store=store,
+                      mandate=mandate, execute=True, require_confirm=True,
+                      symbol_map={"XAUUSD": "XAUUSD"})
+        r.handle(prop_market_fill())
+        return r
+
+    def test_nothing_reaches_the_broker_until_confirmed(self, held, store):
+        assert held.session.sent == []
+        pair = store.get_pair(5001)
+        assert pair.state == "pending"
+        assert pair.hedge_ticket is None
+        assert pair.lots > 0                     # but it WAS sized
+
+    def test_confirm_sends_exactly_what_was_shown(self, held, store):
+        shown = store.get_pair(5001).lots
+        acts = held.handle(Event(kind=Kind.HEDGE_CONFIRMED, prop_ticket=5001))
+
+        assert [a.kind for a in acts] == ["placed"]
+        assert len(held.session.positions()) == 1
+        pair = store.get_pair(5001)
+        assert pair.state == "open"
+        # NOT re-derived: the operator approved a number, that number went out.
+        assert pair.lots == shown
+        assert held.session.positions()[0].side is Side.SELL
+        assert (pair.hedge_sl, pair.hedge_tp) == (2657.56, 2646.85)
+
+    def test_confirming_after_the_prop_trade_closed_is_refused(self, held, store):
+        """The window Phase 1 opens: sending now would be a NAKED position."""
+        held.handle(Event(kind=Kind.PROP_SNAPSHOT, open_tickets=(), pending_tickets=()))
+        acts = held.handle(Event(kind=Kind.HEDGE_CONFIRMED, prop_ticket=5001))
+
+        assert held.session.sent == []           # nothing went out
+        assert acts[0].kind == "refused"
+        assert "naked position" in acts[0].detail
+        assert store.get_pair(5001).state == "closed"
+
+    def test_confirm_still_sends_while_the_prop_leg_is_live(self, held, store):
+        held.handle(Event(kind=Kind.PROP_SNAPSHOT, open_tickets=(5001,)))
+        held.handle(Event(kind=Kind.HEDGE_CONFIRMED, prop_ticket=5001))
+        assert len(held.session.positions()) == 1
+
+    def test_a_replayed_confirm_does_not_double_send(self, held):
+        held.handle(Event(kind=Kind.PROP_SNAPSHOT, open_tickets=(5001,)))
+        held.handle(Event(kind=Kind.HEDGE_CONFIRMED, prop_ticket=5001))
+        held.handle(Event(kind=Kind.HEDGE_CONFIRMED, prop_ticket=5001))
+        assert len([s for s in held.session.sent if s[0] == "market"]) == 1
+
+    def test_confirming_something_unknown_warns_rather_than_guessing(self, held):
+        acts = held.handle(Event(kind=Kind.HEDGE_CONFIRMED, prop_ticket=9999))
+        assert acts[0].kind == "refused"
+        assert "no record" in acts[0].detail
+
+    def test_a_held_pending_is_mirrored_at_the_prop_price_not_the_market(
+            self, store, mandate):
+        """Price moved while the operator decided. A PENDING does not care."""
+        r = HedgeRole(session=FakeSession(price=2650.0), store=store,
+                      mandate=mandate, execute=True, require_confirm=True)
+        r.handle(prop_pending(price=2645.0))
+        r.session.set_price(2680.0)              # market ran away
+        r.handle(Event(kind=Kind.PROP_SNAPSHOT, pending_tickets=(5002,)))
+        r.handle(Event(kind=Kind.HEDGE_CONFIRMED, prop_ticket=5002))
+
+        resting = r.session.pending_orders()
+        assert len(resting) == 1
+        assert resting[0].price_open == 2645.0   # the prop order's own price
+
+
+# ====================================================================== #
+# on_basis_blowout
+# ====================================================================== #
+
+class TestBasisBlowout:
+    def _role(self, store, mandate, policy):
+        r = HedgeRole(session=FakeSession(price=2650.0), store=store,
+                      mandate=mandate, execute=True, require_confirm=False,
+                      basis_alert_points=5.0, on_basis_blowout=policy)
+        r.session.slippage_points = 60.0         # a bad fill
+        return r
+
+    def test_alert_keeps_the_pair(self, store, mandate):
+        """The default. A loose hedge is still a hedge."""
+        r = self._role(store, mandate, "alert")
+        acts = r.handle(prop_market_fill())
+        assert "placed" in [a.kind for a in acts]
+        assert len(r.session.positions()) == 1
+        assert store.get_pair(5001).state == "open"
+
+    def test_close_both_closes_the_hedge_and_escalates(self, store, mandate):
+        """Opt-in, and it deliberately leaves the prop trade unhedged -- which is
+        why it is not the default."""
+        r = self._role(store, mandate, "close_both")
+        acts = r.handle(prop_market_fill())
+
+        assert r.session.positions() == []
+        naked = [a for a in acts if a.kind == "naked"]
+        assert len(naked) == 1
+        assert naked[0].severity == "critical"
+        assert "close it by hand" in naked[0].detail
+
+
+# ====================================================================== #
+# The mandate must actually DRIVE the agent
+# ====================================================================== #
+
+class TestMandateDrivesTheAgent:
+    """Carrying settings on the mandate and then ignoring them is how the
+    dashboard's execute toggle came to do nothing."""
+
+    def _rig(self, store, *, local_execute=True, local_confirm=False):
+        from prop_hedge.config import Config
+        cfg = Config(execute=local_execute, require_confirm=local_confirm)
+        role = HedgeRole(session=FakeSession(), store=store,
+                         mandate=Mandate(), execute=local_execute,
+                         require_confirm=local_confirm)
+        guard = PairGuard(role=role)
+        cache = MandateCache(store)
+        return cfg, role, guard, cache
+
+    def _payload(self, **over):
+        base = dict(lineage_id="L1", stage="eval1", k_per_percent=60.0,
+                    risk_pct_points=10.0 / 3.0, version=2,
+                    issued_at=NOW().isoformat(), ttl_seconds=900.0,
+                    execute=True, require_confirm=False,
+                    basis_alert_points=12.0, deadman_seconds=600.0,
+                    max_hedge_lots=4.0, on_basis_blowout="close_both",
+                    symbol_map={"XAUUSD": "XAUUSDm"})
+        base.update(over)
+        return base
+
+    def test_server_settings_reach_the_running_role(self, store):
+        cfg, role, guard, cache = self._rig(store)
+        cache.accept(self._payload())
+        cache.apply_to(role, guard, cfg)
+
+        assert role.basis_alert_points == 12.0
+        assert role.max_hedge_lots == 4.0
+        assert role.on_basis_blowout == "close_both"
+        assert role.symbol_map == {"XAUUSD": "XAUUSDm"}
+        assert guard.deadman_seconds == 600.0
+
+    def test_the_server_can_force_shadow(self, store):
+        """Local YAML says live; the dashboard says shadow. Shadow wins."""
+        cfg, role, guard, cache = self._rig(store, local_execute=True)
+        cache.accept(self._payload(execute=False))
+        cache.apply_to(role, guard, cfg)
+        assert role.execute is False
+
+    def test_a_parked_host_cannot_be_switched_live_from_a_browser(self, store):
+        """Local YAML says shadow; the dashboard says live. Shadow still wins."""
+        cfg, role, guard, cache = self._rig(store, local_execute=False)
+        cache.accept(self._payload(execute=True))
+        cache.apply_to(role, guard, cfg)
+        assert role.execute is False
+
+    def test_both_agreeing_is_the_only_way_orders_go_out(self, store):
+        cfg, role, guard, cache = self._rig(store, local_execute=True)
+        cache.accept(self._payload(execute=True))
+        cache.apply_to(role, guard, cfg)
+        assert role.execute is True
+
+    def test_either_side_can_demand_confirmation(self, store):
+        cfg, role, guard, cache = self._rig(store, local_confirm=True)
+        cache.accept(self._payload(require_confirm=False))
+        cache.apply_to(role, guard, cfg)
+        assert role.require_confirm is True          # local still demands it
+
+    def test_a_revoked_mandate_forces_shadow(self, store):
+        cfg, role, guard, cache = self._rig(store, local_execute=True)
+        cache.accept(self._payload(execute=True, revoked=True))
+        cache.apply_to(role, guard, cfg)
+        assert role.execute is False

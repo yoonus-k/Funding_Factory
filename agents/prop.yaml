@@ -1,0 +1,19 @@
+# Written by prop_hedge.setup_gui. Passwords are NOT here — they live
+# in your user environment, which is where config.py reads them from.
+role: prop
+node_id: prop-pc-1
+control_url: https://sync.trading2030.online
+dashboard_key_env: PH_MASTER_KEY
+bus: http
+poll_interval_ms: 250
+lineage_id: auto
+state_dir: C:\ProgramData\prop_hedge
+log_level: INFO
+watch_symbol: XAUUSDm
+starting_balance: 100000
+max_loss_pct: 0.10
+terminal:
+  terminal_path: C:\Program Files\MetaTrader 5\terminal64.exe
+  login: 472872008
+  password_env: PH_PROP_PASSWORD
+  server: Exness-MT5Trial16

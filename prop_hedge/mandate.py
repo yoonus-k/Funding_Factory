@@ -1,0 +1,296 @@
+"""The sizing mandate: what the control host authorises for the current lineage.
+
+The hedge role does NOT ask the server how to size each trade. The server issues a
+mandate per lineage and the role caches it, so the control host is never on the
+critical path between a prop fill and a hedge order.
+
+That is only sound because **K is frozen for the whole stage** -- the property the
+simulator enforces and the reason the original runaway-K bug cannot recur. A
+mandate changes at stage boundaries, which are days apart, so there is nothing to
+round-trip per trade.
+
+    refresh often, expire slowly
+
+`mandate_refresh_seconds` (60) is how eagerly we pull a new one;
+`mandate_ttl_seconds` (900) is how long we may act on the one we have. They are
+deliberately far apart: a role that refuses to hedge leaves a prop trade naked,
+so a brief control-host blip must not stop it working. Fifteen minutes of a stale
+K is a small error; fifteen minutes of no hedge is an unhedged trade.
+
+Past the TTL the role stops OPENING pairs but keeps managing the ones it has --
+closing a hedge never needs a mandate, and the pairing invariant outranks
+everything.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from time import monotonic
+from typing import Any
+
+
+log = logging.getLogger(__name__)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@dataclass(slots=True)
+class Mandate:
+    lineage_id: str = ""
+    stage: str = ""                     # eval1 | eval2 | funded
+    k_per_percent: float = 0.0          # hedge_ratio is ALREADY APPLIED -- see below
+    risk_pct_points: float = 0.0        # 3.3333 for 3.3333%
+    max_hedge_lots: float = 0.0
+    # K x 100 / starting_balance -- hedge lots per prop lot. Computed by the
+    # control host where K is frozen, so the agent never divides by a balance it
+    # would have to be told separately and could get wrong.
+    lots_per_prop_lot: float = 0.0
+    hedge_ratio: float = 1.0            # DISPLAY ONLY. Never multiply by this.
+    version: int = 0
+    issued_at: datetime | None = None
+    ttl_seconds: float = 900.0
+    symbol_map: dict[str, str] = field(default_factory=dict)
+    revoked: bool = False
+
+    # Agent-side knobs. They ride on the mandate so there is ONE place to change
+    # them -- the dashboard. They were carried and then ignored, which meant
+    # flipping `execute` in the browser did nothing at all.
+    execute: bool = False
+    require_confirm: bool = True
+    mirror_brackets: bool = True
+    basis_alert_points: float = 30.0
+    deadman_seconds: float = 1800.0
+    on_basis_blowout: str = "alert"
+
+    # ------------------------------------------------------------------ #
+    @property
+    def age_seconds(self) -> float:
+        if self.issued_at is None:
+            return float("inf")
+        return (_now() - self.issued_at).total_seconds()
+
+    @property
+    def expired(self) -> bool:
+        return self.age_seconds > self.ttl_seconds
+
+    @property
+    def usable(self) -> bool:
+        """Whether a NEW pair may be opened on this mandate."""
+        return not self.why_not
+
+    @property
+    def why_not(self) -> str:
+        if self.revoked:
+            return "mandate revoked (lineage graduated or locked)"
+        if self.version == 0 or self.issued_at is None:
+            return "no mandate received yet"
+        if self.expired:
+            return (f"mandate is {self.age_seconds:.0f}s old, "
+                    f"ttl {self.ttl_seconds:.0f}s")
+        if self.k_per_percent <= 0.0:
+            # Not an error: payouts have retired the sunk cost, so there is
+            # nothing left to recover and the hedge is correctly off.
+            return "K is zero - nothing left to recover"
+        if self.risk_pct_points <= 0.0:
+            return f"risk_pct_points is {self.risk_pct_points}"
+        return ""
+
+    @property
+    def stale_for_display(self) -> bool:
+        """Past its refresh interval but still inside TTL -- worth a yellow light
+        on the dashboard, not a refusal."""
+        return self.age_seconds > 60.0 and not self.expired
+
+    # ------------------------------------------------------------------ #
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Mandate":
+        issued = d.get("issued_at")
+        return cls(
+            lineage_id=str(d.get("lineage_id", "")),
+            stage=str(d.get("stage", "")),
+            k_per_percent=float(d.get("k_per_percent", 0.0)),
+            risk_pct_points=float(d.get("risk_pct_points", 0.0)),
+            max_hedge_lots=float(d.get("max_hedge_lots", 0.0)),
+            lots_per_prop_lot=float(d.get("lots_per_prop_lot", 0.0)),
+            hedge_ratio=float(d.get("hedge_ratio", 1.0)),
+            version=int(d.get("version", 0)),
+            issued_at=(datetime.fromisoformat(issued) if issued else _now()),
+            ttl_seconds=float(d.get("ttl_seconds", 900.0)),
+            symbol_map=dict(d.get("symbol_map") or {}),
+            revoked=bool(d.get("revoked", False)),
+            execute=bool(d.get("execute", False)),
+            require_confirm=bool(d.get("require_confirm", True)),
+            mirror_brackets=bool(d.get("mirror_brackets", True)),
+            basis_alert_points=float(d.get("basis_alert_points", 30.0)),
+            deadman_seconds=float(d.get("deadman_seconds", 1800.0)),
+            on_basis_blowout=str(d.get("on_basis_blowout", "alert")),
+        )
+
+    def to_json(self) -> str:
+        return json.dumps({
+            "lineage_id": self.lineage_id, "stage": self.stage,
+            "k_per_percent": self.k_per_percent,
+            "risk_pct_points": self.risk_pct_points,
+            "max_hedge_lots": self.max_hedge_lots,
+            "lots_per_prop_lot": self.lots_per_prop_lot,
+            "hedge_ratio": self.hedge_ratio, "version": self.version,
+            "issued_at": self.issued_at.isoformat() if self.issued_at else None,
+            "ttl_seconds": self.ttl_seconds, "symbol_map": self.symbol_map,
+            "revoked": self.revoked, "execute": self.execute,
+            "require_confirm": self.require_confirm,
+            "mirror_brackets": self.mirror_brackets,
+            "basis_alert_points": self.basis_alert_points,
+            "deadman_seconds": self.deadman_seconds,
+            "on_basis_blowout": self.on_basis_blowout,
+        })
+
+
+class MandateCache:
+    """Holds the current mandate and survives a restart via the local store.
+
+    Persisting it matters: a role that restarts during a control-host outage
+    would otherwise come back with nothing and refuse to hedge, which is the
+    worst possible response to a transient network problem.
+    """
+
+    KEY = "mandate"
+
+    def __init__(self, store, *, ttl_seconds: float = 900.0,
+                 refresh_seconds: float = 60.0) -> None:
+        self._store = store
+        self.ttl_seconds = ttl_seconds
+        self.refresh_seconds = refresh_seconds
+        # monotonic, not wall clock: a clock step must not strand the agent in
+        # a back-off or suppress its warnings for an hour.
+        self._last_attempt = -1e9
+        self._last_warned = -1e9
+        raw = store.get(self.KEY)
+        self.current = (Mandate.from_dict(json.loads(raw)) if raw else Mandate())
+        self.current.ttl_seconds = ttl_seconds
+
+    def needs_refresh(self) -> bool:
+        """Due for a refresh AND not inside a back-off from a failed attempt.
+
+        Without the second half a failing fetch is retried every poll -- 4
+        requests a second at a 250ms interval, each one logging. That turns a
+        brief control-host outage into a hammering client and a log nobody can
+        read. The retry floor is the refresh interval itself: there is no reason
+        to ask for a new mandate more often when the link is down than when it
+        is up.
+        """
+        if self.current.age_seconds <= self.refresh_seconds:
+            return False
+        return (monotonic() - self._last_attempt) >= self.refresh_seconds
+
+    def mark_attempt(self) -> None:
+        """Called whether the fetch succeeded or not -- it is the ATTEMPT that
+        is being spaced out, and a success refreshes `issued_at` anyway."""
+        self._last_attempt = monotonic()
+
+    def should_warn(self, every: float = 60.0) -> bool:
+        """Rate-limit the refusal warning. It describes a standing condition,
+        not an event, so repeating it per tick only buries everything else."""
+        now = monotonic()
+        if now - self._last_warned < every:
+            return False
+        self._last_warned = now
+        return True
+
+    def accept(self, payload: dict) -> Mandate:
+        """Take a freshly fetched mandate. Older versions are ignored.
+
+        Version-guarded because an out-of-order reply on a flaky link would
+        otherwise walk K backwards to a previous stage's value.
+        """
+        incoming = Mandate.from_dict(payload)
+        incoming.ttl_seconds = self.ttl_seconds
+        if incoming.version < self.current.version and not incoming.revoked:
+            return self.current
+        self.current = incoming
+        self._store.put(self.KEY, incoming.to_json())
+        return self.current
+
+    def apply_to(self, role, guard, cfg) -> None:
+        """Push the server's settings onto a running role.
+
+        **The cautious side always wins.** The server is the one place these are
+        edited, so it must be able to tighten the agent -- but a host deliberately
+        parked in shadow mode must not be switched live from a browser either:
+
+            execute         = server AND local     either can veto placing orders
+            require_confirm = server OR  local     either can demand a click
+
+        Numeric calibration (basis threshold, dead-man, lot ceiling) is the
+        server's alone: those are measurements, not safety switches, and having
+        two sources is how they drift.
+
+        A REVOKED mandate forces execute off regardless -- the lineage is over.
+        """
+        m = self.current
+        role.execute = bool(m.execute) and bool(cfg.execute) and not m.revoked
+        role.require_confirm = bool(m.require_confirm) or bool(cfg.require_confirm)
+        role.basis_alert_points = float(m.basis_alert_points)
+        role.max_hedge_lots = float(m.max_hedge_lots)
+        role.on_basis_blowout = str(m.on_basis_blowout)
+        if m.symbol_map:
+            # The server's map REPLACES the local one -- it decides what may be
+            # traded on the personal account, and merging would let a config file
+            # reinstate a symbol the control host had removed.
+            #
+            # But replacing it silently is how a prop symbol goes unmapped: the
+            # connect-time check logs the LOCAL map ("XAUUSDm -> XAUUSDr", all
+            # correct), the first fill is then looked up in the SERVER's map,
+            # falls through to itself, and the hedge broker answers "unknown
+            # symbol XAUUSDm". Two log lines that flatly contradict each other.
+            dropped = sorted(set(cfg.symbol_map or {}) - set(m.symbol_map))
+            if dropped:
+                log.warning(
+                    "the control host's symbol map does not mention %s, which "
+                    "this host's config maps. Fills on %s will be REFUSED until "
+                    "the policy covers them. Server map: %s",
+                    ", ".join(dropped), ", ".join(dropped),
+                    ", ".join(f"{a}->{b}" for a, b in sorted(m.symbol_map.items())))
+            role.symbol_map = dict(m.symbol_map)
+        guard.deadman_seconds = float(m.deadman_seconds)
+
+    def revoke(self, why: str = "") -> None:
+        self.current.revoked = True
+        self._store.put(self.KEY, self.current.to_json())
+
+
+def acquire(bus, cfg) -> dict | None:
+    """Fetch the mandate this host should be working to.
+
+    A pinned lineage that no longer resolves is the commonest way the hedge
+    stops working: a challenge is settled or deleted, the next one is opened,
+    and the config still names the old id. The agent then refuses every trade
+    while reporting itself healthy.
+
+    The factory is sequential -- `factory.open_lineage` refuses while one is
+    live -- so there is exactly one right answer, and taking it beats refusing.
+    The change is logged at WARNING because silently following a different
+    ledger is its own kind of surprise.
+    """
+    fetch = getattr(bus, "fetch_mandate", None)
+    if fetch is None:
+        return None
+    want = cfg.pinned_lineage()
+    payload = fetch(want)
+    if payload is not None or not want:
+        return payload
+
+    payload = fetch(None)
+    if payload is None:
+        return None
+    log.warning("lineage %s is no longer active; following the active lineage "
+                "%s instead (stage %s, K %.2f). Set 'lineage_id: auto' to make "
+                "this the normal case.",
+                want, payload.get("lineage_id"), payload.get("stage"),
+                float(payload.get("k_per_percent") or 0.0))
+    cfg.lineage_id = str(payload.get("lineage_id") or "")
+    return payload

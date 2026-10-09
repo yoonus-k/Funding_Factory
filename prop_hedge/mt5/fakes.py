@@ -1,0 +1,212 @@
+"""An in-memory terminal, so the whole hedge lifecycle is testable.
+
+This is the payoff for moving off MQL5. Opening a pair, mirroring brackets,
+partial closes, orphan detection, a cancelled pending, a reconnect that must
+re-sync before resuming -- all of it runs here with no terminal, no broker and no
+market, in milliseconds.
+
+It models the parts of MT5 that the roles actually depend on, and deliberately
+not more: price is whatever the test sets, fills are immediate, and pendings
+trigger when `set_price` crosses them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from itertools import count
+
+from ..events import OrderType, Side
+from .session import (
+    AccountInfo, OrderResult, PendingOrder, Position, SymbolSpec, RETCODE_DONE,
+)
+
+def _triggers(o: PendingOrder, *, bid: float, ask: float) -> bool:
+    """Has this resting order been reached?
+
+    Spelled out one case at a time. An earlier version folded these into a
+    chained conditional and had BUY LIMIT inverted, which the pending-mirror
+    tests caught -- the direction of each comparison is the only content here, so
+    it gets one line each.
+
+        BUY  LIMIT  fills when the ask falls TO it      ask <= price
+        SELL LIMIT  fills when the bid rises TO it      bid >= price
+        BUY  STOP   fills when the ask rises THROUGH it ask >= price
+        SELL STOP   fills when the bid falls THROUGH it bid <= price
+    """
+    limit = o.order_type is OrderType.LIMIT
+    if o.side is Side.BUY:
+        return ask <= o.price_open if limit else ask >= o.price_open
+    return bid >= o.price_open if limit else bid <= o.price_open
+
+
+GOLD_SPEC = SymbolSpec(
+    name="XAUUSD", point=0.01, digits=2, min_lot=0.01, max_lot=200.0,
+    lot_step=0.01, contract_size=100.0, point_value=1.0,
+)
+
+
+class FakeSession:
+    def __init__(self, *, balance: float = 3000.0, price: float = 2650.0,
+                 spread_points: float = 9.0, spec: SymbolSpec = GOLD_SPEC,
+                 trade_allowed: bool = True, label: str = "fake") -> None:
+        self.label = label
+        self._balance = balance
+        self._mid = price
+        self._spread = spread_points * spec.point
+        self._spec = spec
+        self._trade_allowed = trade_allowed
+        self._alive = True
+
+        self._positions: dict[int, Position] = {}
+        self._pendings: dict[int, PendingOrder] = {}
+        self._tickets = count(1000)
+
+        # test introspection
+        self.sent: list[tuple[str, dict]] = []
+        self.closed: list[tuple[int, float]] = []
+        self.fail_next: OrderResult | None = None
+        self.slippage_points: float = 0.0
+
+    # -- test controls ----------------------------------------------------
+    def set_price(self, mid: float) -> list[int]:
+        """Move the market. Returns tickets of pendings that triggered."""
+        self._mid = mid
+        triggered = []
+        for t, o in list(self._pendings.items()):
+            if _triggers(o, bid=self._bid, ask=self._ask):
+                del self._pendings[t]
+                self._positions[t] = Position(
+                    ticket=t, symbol=o.symbol, side=o.side, volume=o.volume,
+                    price_open=o.price_open, sl=o.sl, tp=o.tp, profit=0.0,
+                    comment=o.comment)
+                triggered.append(t)
+        return triggered
+
+    def go_offline(self) -> None: self._alive = False
+    def come_back(self) -> None: self._alive = True
+
+    def inject_position(self, **kw) -> int:
+        """Put a position there without going through place_* -- for simulating
+        the prop account, whose trades we never create ourselves."""
+        t = kw.pop("ticket", None) or next(self._tickets)
+        kw.setdefault("symbol", self._spec.name)
+        kw.setdefault("sl", None); kw.setdefault("tp", None)
+        kw.setdefault("profit", 0.0); kw.setdefault("comment", "")
+        self._positions[t] = Position(ticket=t, **kw)
+        return t
+
+    def set_profit(self, ticket: int, profit: float) -> None:
+        """Move a position's open P&L. The hedge role reads this just before
+        closing, because the close result does not report what was made."""
+        from dataclasses import replace
+        if ticket in self._positions:
+            self._positions[ticket] = replace(self._positions[ticket],
+                                              profit=float(profit))
+
+    def inject_pending(self, **kw) -> int:
+        t = kw.pop("ticket", None) or next(self._tickets)
+        kw.setdefault("symbol", self._spec.name)
+        kw.setdefault("sl", None); kw.setdefault("tp", None)
+        kw.setdefault("comment", "")
+        self._pendings[t] = PendingOrder(ticket=t, **kw)
+        return t
+
+    def drop(self, ticket: int) -> None:
+        """Make a position vanish, as a manual close or force-close would."""
+        self._positions.pop(ticket, None)
+        self._pendings.pop(ticket, None)
+
+    @property
+    def _bid(self) -> float: return round(self._mid - self._spread / 2, self._spec.digits)
+
+    @property
+    def _ask(self) -> float: return round(self._mid + self._spread / 2, self._spec.digits)
+
+    # -- Session reads ----------------------------------------------------
+    def alive(self) -> bool: return self._alive
+
+    def account(self) -> AccountInfo:
+        return AccountInfo(login=9999, balance=self._balance, equity=self._balance,
+                           margin_free=self._balance, currency="USD",
+                           trade_allowed=self._trade_allowed)
+
+    def positions(self, symbol: str | None = None) -> list[Position]:
+        return [p for p in self._positions.values()
+                if symbol is None or p.symbol == symbol]
+
+    def pending_orders(self, symbol: str | None = None) -> list[PendingOrder]:
+        return [o for o in self._pendings.values()
+                if symbol is None or o.symbol == symbol]
+
+    def symbol_spec(self, symbol: str) -> SymbolSpec: return self._spec
+
+    def tick(self, symbol: str) -> tuple[float, float]: return self._bid, self._ask
+
+    # -- Session writes ---------------------------------------------------
+    def _maybe_fail(self) -> OrderResult | None:
+        r, self.fail_next = self.fail_next, None
+        return r
+
+    def place_market(self, *, symbol, side, lots, sl, tp, comment) -> OrderResult:
+        self.sent.append(("market", dict(symbol=symbol, side=side, lots=lots,
+                                         sl=sl, tp=tp, comment=comment)))
+        if (f := self._maybe_fail()):
+            return f
+        slip = self.slippage_points * self._spec.point
+        price = (self._ask + slip) if side is Side.BUY else (self._bid - slip)
+        price = round(price, self._spec.digits)
+        t = next(self._tickets)
+        self._positions[t] = Position(ticket=t, symbol=symbol, side=side,
+                                      volume=lots, price_open=price, sl=sl, tp=tp,
+                                      profit=0.0, comment=comment)
+        return OrderResult(ok=True, ticket=t, price=price, retcode=RETCODE_DONE)
+
+    def place_pending(self, *, symbol, side, order_type, lots, price, sl, tp,
+                      comment) -> OrderResult:
+        self.sent.append(("pending", dict(symbol=symbol, side=side,
+                                          order_type=order_type, lots=lots,
+                                          price=price, sl=sl, tp=tp,
+                                          comment=comment)))
+        if (f := self._maybe_fail()):
+            return f
+        t = next(self._tickets)
+        self._pendings[t] = PendingOrder(ticket=t, symbol=symbol, side=side,
+                                         order_type=order_type, volume=lots,
+                                         price_open=price, sl=sl, tp=tp,
+                                         comment=comment)
+        return OrderResult(ok=True, ticket=t, price=price, retcode=RETCODE_DONE)
+
+    def modify(self, ticket: int, *, sl, tp) -> OrderResult:
+        self.sent.append(("modify", dict(ticket=ticket, sl=sl, tp=tp)))
+        p = self._positions.get(ticket)
+        if p is None:
+            return OrderResult(ok=False, comment=f"position {ticket} not found")
+        self._positions[ticket] = replace(p, sl=sl, tp=tp)
+        return OrderResult(ok=True, ticket=ticket, retcode=RETCODE_DONE)
+
+    def close(self, ticket: int, *, lots: float | None = None) -> OrderResult:
+        self.sent.append(("close", dict(ticket=ticket, lots=lots)))
+        if (f := self._maybe_fail()):
+            return f
+        p = self._positions.get(ticket)
+        if p is None:
+            # Idempotent, like the real one: PairGuard retries every poll.
+            return OrderResult(ok=True, comment=f"position {ticket} already closed")
+        price = self._bid if p.side is Side.BUY else self._ask
+        vol = lots or p.volume
+        if vol >= p.volume:
+            del self._positions[ticket]
+        else:
+            self._positions[ticket] = Position(
+                ticket=p.ticket, symbol=p.symbol, side=p.side,
+                volume=round(p.volume - vol, 8), price_open=p.price_open,
+                sl=p.sl, tp=p.tp, profit=p.profit, comment=p.comment)
+        self.closed.append((ticket, vol))
+        return OrderResult(ok=True, ticket=ticket, price=price, retcode=RETCODE_DONE)
+
+    def cancel(self, ticket: int) -> OrderResult:
+        self.sent.append(("cancel", dict(ticket=ticket)))
+        if ticket not in self._pendings:
+            return OrderResult(ok=True, comment=f"order {ticket} already gone")
+        del self._pendings[ticket]
+        return OrderResult(ok=True, ticket=ticket, retcode=RETCODE_DONE)

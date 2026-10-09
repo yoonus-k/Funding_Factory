@@ -1,0 +1,224 @@
+"""Entry point.
+
+    python -m prop_hedge --role prop  --config prop.yaml
+    python -m prop_hedge --role hedge --config hedge.yaml
+
+Two processes, always -- the MetaTrader5 package binds a process to exactly one
+terminal, so watching one account while trading another cannot be done in one
+(plan 4.2). One codebase and a `--role` flag rather than two installs that must
+stay version-matched.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from . import config as config_mod
+from . import mandate as mandate_mod
+from .mandate import MandateCache
+from .mt5.session import Mt5Session, ReadOnly
+from .roles.hedge import HedgeRole, PairGuard
+from .roles.prop import PropRole
+from .store import Store
+from .supervisor import Supervisor
+
+log = logging.getLogger("prop_hedge")
+
+
+def build_bus(cfg, store: Store):
+    if cfg.bus == "local":
+        from .bus.base import LocalBus
+        return LocalBus()
+
+    from .bus.http import HttpBus
+    http = HttpBus(base_url=cfg.control_url, node_id=cfg.node_id,
+                   dashboard_key=cfg.dashboard_key, store=store,
+                   role=cfg.role, verify_tls=cfg.verify_tls)
+    if cfg.bus != "direct":
+        return http
+
+    # The direct bus keeps http as its ledger mirror: one hop on the hot path,
+    # and the control host still receives everything on its own schedule.
+    from .bus.direct import DirectBus
+    return DirectBus(bind=cfg.direct_bind, peer=cfg.direct_peer, store=store,
+                     role=cfg.role, secret=cfg.dashboard_key, mirror=http)
+
+
+def run_prop(cfg) -> int:
+    store = Store(cfg.db_path)
+    bus = build_bus(cfg, store)
+
+    # ReadOnly is not decoration: every write path raises in-process before it
+    # can reach a broker. The factory never sends an order to a prop account.
+    session = ReadOnly(Mt5Session(
+        terminal_path=cfg.terminal.terminal_path, login=cfg.terminal.login,
+        password=cfg.terminal.password, server=cfg.terminal.server,
+        label="prop"))
+
+    role = PropRole(session=session, lineage_id=(cfg.pinned_lineage() or ""),
+                    symbol=cfg.watch_symbol,
+                    starting_balance=cfg.starting_balance,
+                    max_loss_pct=cfg.max_loss_pct)
+
+    def on_connect() -> None:
+        info = session.account()
+        if info.trade_allowed:
+            # Not fatal -- a full-password login still works for reading -- but
+            # it means the credentials are more powerful than this role needs.
+            log.warning("prop terminal reports trade_allowed=True. Use INVESTOR "
+                        "credentials: read-only by construction beats read-only "
+                        "by intention.")
+        role.adopt()        # seed the baseline; a reconnect must not look like fills
+
+    def on_tick(now) -> None:
+        for ev in role.poll():
+            bus.publish(ev)
+
+    # The ReadOnly wrapper passes connect/alive through, so the supervisor can
+    # drive it directly and the inner session stays unreachable from here.
+    return Supervisor(cfg=cfg, session=session, bus=bus, store=store,
+                      on_tick=on_tick, on_connect=on_connect,
+                      label="prop").run()
+
+
+def run_hedge(cfg) -> int:
+    store = Store(cfg.db_path)
+    bus = build_bus(cfg, store)
+    mandates = MandateCache(store, ttl_seconds=cfg.mandate_ttl_seconds,
+                            refresh_seconds=cfg.mandate_refresh_seconds)
+
+    session = Mt5Session(
+        terminal_path=cfg.terminal.terminal_path, login=cfg.terminal.login,
+        password=cfg.terminal.password, server=cfg.terminal.server,
+        label="hedge")
+
+    role = HedgeRole(session=session, store=store, mandate=mandates.current,
+                     symbol_map=cfg.symbol_map,
+                     require_confirm=cfg.require_confirm, execute=cfg.execute,
+                     basis_alert_points=cfg.basis_alert_points,
+                     max_hedge_lots=cfg.max_hedge_lots,
+                     on_basis_blowout=cfg.on_basis_blowout)
+    guard = PairGuard(role=role, deadman_seconds=cfg.deadman_seconds)
+
+    # Apply the CACHED mandate before the first poll, so a role restarting during
+    # a control-host outage comes back with the settings it last had rather than
+    # whatever its YAML happens to say.
+    if mandates.current.version:
+        mandates.apply_to(role, guard, cfg)
+
+    state = {"prop_tickets": None, "prop_pendings": None, "prop_seen": None}
+
+    def on_connect() -> None:
+        if not session.account().trade_allowed:
+            # Refuse rather than run and silently not hedge. Usually the
+            # terminal's Algo Trading switch.
+            raise RuntimeError(
+                "hedge terminal reports trade_allowed=False - enable Algo "
+                "Trading, or this role would run while hedging nothing")
+        for prop_sym, hedge_sym in (cfg.symbol_map or {}).items():
+            spec = session.symbol_spec(hedge_sym)
+            if spec.point_value <= 0:
+                raise RuntimeError(
+                    f"{hedge_sym}: point_value resolved to {spec.point_value}; "
+                    f"every lot size would be wrong")
+            log.info("symbol %s -> %s: point=%s point_value=%.4f step=%s",
+                     prop_sym, hedge_sym, spec.point, spec.point_value,
+                     spec.lot_step)
+
+    def on_tick(now) -> None:
+        if mandates.needs_refresh():
+            payload = mandate_mod.acquire(bus, cfg)
+            mandates.mark_attempt()
+            if payload:
+                role.mandate = mandates.accept(payload)
+                # The server is the ONE place these are edited. Carrying them on
+                # the mandate and then not applying them is how the dashboard's
+                # execute toggle came to do nothing at all.
+                mandates.apply_to(role, guard, cfg)
+            elif mandates.current.expired and mandates.should_warn():
+                # Say WHY. "Unreachable" was asserted here regardless of cause,
+                # so a reachable host with no open lineage -- or a mandate the
+                # agent fetched and rejected -- read as a network fault and sent
+                # the operator looking in the wrong place entirely.
+                log.warning("no usable mandate (%s) - managing existing pairs, "
+                            "refusing new ones",
+                            getattr(bus, "last_mandate_reason", "")
+                            or mandates.current.why_not
+                            or "fetch returned nothing")
+
+        def handle(ev) -> None:
+            if ev.kind.name == "PROP_SNAPSHOT":
+                state["prop_tickets"] = set(ev.open_tickets)
+                state["prop_pendings"] = set(ev.pending_tickets)
+                state["prop_seen"] = ev.at
+                # NOT a `return`: the role needs the live set too, so a deferred
+                # Phase 1 send can refuse to open into a prop leg that closed
+                # while the operator was deciding.
+            for act in role.handle(ev):
+                _report(bus, act)
+
+        bus.poll(handle)
+
+        # Every tick, not only on events: the guard exists for the pair that no
+        # event ever mentioned.
+        for act in guard.sweep(prop_open_tickets=state["prop_tickets"],
+                               prop_pending_tickets=state["prop_pendings"],
+                               prop_seen_at=state["prop_seen"]):
+            _report(bus, act)
+
+    return Supervisor(cfg=cfg, session=session, bus=bus, store=store,
+                      on_tick=on_tick, on_connect=on_connect,
+                      label="hedge").run()
+
+
+def _report(bus, act) -> None:
+    level = {"critical": logging.ERROR, "warning": logging.WARNING}.get(
+        act.severity, logging.INFO)
+    log.log(level, "%s prop=%s hedge=%s %s", act.kind.upper(), act.prop_ticket,
+            act.hedge_ticket, act.detail)
+    if act.event is not None:
+        bus.publish(act.event)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="prop_hedge",
+                                 description="Funding Factory hedge agent")
+    ap.add_argument("--role", choices=["prop", "hedge"])
+    ap.add_argument("--config")
+    ap.add_argument("--node-id", dest="node_id")
+    ap.add_argument("--lineage-id", dest="lineage_id")
+    ap.add_argument("--poll-interval-ms", dest="poll_interval_ms", type=int)
+    ap.add_argument("--execute", action="store_true", default=None,
+                    help="actually place orders (default: shadow mode)")
+    ap.add_argument("--no-confirm", dest="require_confirm", action="store_false",
+                    default=None, help="do not wait for operator confirmation")
+    ap.add_argument("--log-level", dest="log_level")
+    args = ap.parse_args(argv)
+
+    cfg = config_mod.load(args.config, **{
+        k: v for k, v in vars(args).items() if k != "config" and v is not None})
+
+    logging.basicConfig(
+        level=getattr(logging, cfg.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)-8s %(name)s %(message)s")
+
+    if (problems := cfg.validate()):
+        for p in problems:
+            log.error("config: %s", p)
+        return 2
+
+    if cfg.execute and cfg.role == "hedge":
+        # No ratio here on purpose: the agent does not have one yet. Sizing
+        # authority arrives on the first mandate, and printing the local field
+        # announced 0.50 while the server was sizing at 1.00.
+        log.warning("EXECUTE IS ON: this role will place real orders "
+                    "(confirm=%s). Sizing comes from the control host's "
+                    "mandate, not from this file.", cfg.require_confirm)
+
+    return run_prop(cfg) if cfg.role == "prop" else run_hedge(cfg)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

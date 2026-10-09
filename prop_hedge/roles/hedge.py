@@ -1,0 +1,647 @@
+"""The hedge role: mirror prop trades on the personal account, and never hold
+one leg.
+
+Two halves, and the split matters:
+
+* `HedgeRole` reacts to events. It opens, modifies and closes pairs as the prop
+  role reports them.
+* `PairGuard` reacts to STATE. It runs on every poll and compares what the pair
+  map says should be live against what the two terminals actually hold.
+
+The second exists because the first is not enough. Every event-driven design
+assumes the event arrives; this one assumes it might not -- a dropped
+connection, a process restart, a 401, a terminal that went away mid-fill. The
+guard is what catches the case where nothing told us anything, which is exactly
+the case that leaves a naked gold position running.
+
+    THE PAIRING INVARIANT (plan 4.9)
+    A prop position and its hedge are ONE position. Never hold one leg.
+
+It is asymmetric by construction, because plan 4.3 forbids the factory from ever
+sending an order to a prop account:
+
+    prop leg gone  -> close the hedge.          Automatic.
+    hedge leg gone -> the prop trade is naked.  Alert and notify. We cannot fix it.
+
+A hedge whose prop trade has closed is not reduced risk -- it is a naked
+directional position, strictly worse than never having hedged at all.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from ..events import Event, Kind, OrderType, Side
+from ..mandate import Mandate
+from ..mt5.session import OrderResult, Session
+from ..sizing import (
+    LotSpec, basis_points, mirrored_brackets, mirrored_order_type, size_hedge,
+)
+from ..store import Pair, Store
+
+log = logging.getLogger(__name__)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@dataclass(slots=True)
+class Action:
+    """Something the role did or refused to do, for the ledger and the alert feed."""
+
+    kind: str                      # placed | closed | cancelled | refused | orphan | naked
+    prop_ticket: int | None = None
+    hedge_ticket: int | None = None
+    detail: str = ""
+    severity: str = "info"         # info | warning | critical
+    event: Event | None = None
+
+
+@dataclass(slots=True)
+class HedgeRole:
+    session: Session               # the PERSONAL account. Writable.
+    store: Store
+    mandate: Mandate
+    symbol_map: dict[str, str] = field(default_factory=dict)
+    require_confirm: bool = True   # Phase 1: nothing goes out without a click
+    execute: bool = False          # Phase 0 shadow: compute everything, place nothing
+    basis_alert_points: float = 30.0
+    max_hedge_lots: float = 6.0
+    # alert | close_both  -- what to do when entry basis blows past the threshold
+    on_basis_blowout: str = "alert"
+    # Last authoritative prop state, from PROP_SNAPSHOT. Held here because a
+    # DEFERRED send (Phase 1 confirm) has to know whether the prop leg is still
+    # there -- sending into a prop trade that closed while the operator was
+    # deciding would open a naked position, which is the one thing this system
+    # exists to prevent.
+    prop_live: set = field(default_factory=set)
+    prop_live_known: bool = False
+
+    # ------------------------------------------------------------------ #
+    # Event handling
+    # ------------------------------------------------------------------ #
+    def handle(self, ev: Event) -> list[Action]:
+        match ev.kind:
+            case Kind.PROP_ORDER_PLACED:
+                return self._on_prop_order(ev)
+            case Kind.PROP_ORDER_FILLED:
+                return self._on_prop_filled(ev)
+            case Kind.PROP_ORDER_CANCELLED:
+                return self._on_prop_cancelled(ev)
+            case Kind.PROP_MODIFIED:
+                return self._on_prop_modified(ev)
+            case Kind.PROP_CLOSED:
+                return self._on_prop_closed(ev)
+            case Kind.PROP_ACCOUNT_DISABLED:
+                return self._on_account_disabled(ev)
+            case Kind.PROP_SNAPSHOT:
+                self.prop_live = set(ev.open_tickets) | set(ev.pending_tickets)
+                self.prop_live_known = True
+                return []
+            case Kind.HEDGE_CONFIRMED:
+                return self._on_confirmed(ev)
+            case _:
+                return []
+
+    # -- opening ---------------------------------------------------------
+    def _on_prop_order(self, ev: Event) -> list[Action]:
+        """A prop order exists. Mirror it in whatever form it arrived in.
+
+        Plan 6.0: entry style is OBSERVED, not configured. A pending is mirrored
+        as a pending at the same price, which costs zero entry basis because both
+        legs fill at the same number by construction. A market order is already
+        filled by the time we see it, so it arrives as PROP_ORDER_FILLED instead
+        and lands in `_on_prop_filled`.
+        """
+        if self.store.get_pair(ev.prop_ticket):
+            return []                                  # replay; already handled
+
+        if ev.order_type is None or not ev.order_type.is_pending:
+            return []                                  # market: wait for the fill
+
+        return self._open(ev, at_price=ev.price, order_type=ev.order_type)
+
+    def _on_prop_filled(self, ev: Event) -> list[Action]:
+        """A prop position is live.
+
+        Either we already rested a mirrored pending for it (nothing to do -- it
+        will trigger at the same price), or this was a market entry we could not
+        anticipate and we hedge now, at market, recording the basis.
+        """
+        existing = self.store.get_pair(ev.prop_ticket)
+        if existing:
+            if existing.state == "pending":
+                # Our mirror is resting at the same price; it fills on its own.
+                # Record the prop fill so basis can be measured once ours lands.
+                existing.prop_entry = ev.price
+                self.store.upsert_pair(existing)
+            return []
+
+        return self._open(ev, at_price=None, order_type=OrderType.MARKET)
+
+    def _open(self, ev: Event, *, at_price: float | None,
+              order_type: OrderType) -> list[Action]:
+        if not self.mandate.usable:
+            # Plan 11: refuse, never guess K. The operator needs to know the prop
+            # trade is unhedged -- that is a real exposure, not a quiet skip.
+            return [Action("refused", ev.prop_ticket,
+                           detail=f"mandate unusable: {self.mandate.why_not}",
+                           severity="critical",
+                           event=self._refusal(ev, self.mandate.why_not))]
+
+        hedge_symbol = self.symbol_map.get(ev.symbol, ev.symbol)
+        if self.symbol_map and ev.symbol not in self.symbol_map:
+            # Only when a map EXISTS and omits this symbol. An empty map is a
+            # legitimate deployment -- two brokers that spell the instrument the
+            # same way need no translation, and the tests run that way.
+            # Falling through to the prop's own name is a guess, and it is the
+            # guess that produced "unknown symbol 'XAUUSDm'" -- a broker error
+            # for what is actually a missing line of configuration. Say which.
+            return [Action("refused", ev.prop_ticket, severity="critical",
+                           detail=(f"no hedge symbol mapped for {ev.symbol!r}. "
+                                   f"The control host's symbol map is "
+                                   f"{self.symbol_map or '{}'} - add "
+                                   f"{ev.symbol}:<name on the hedge broker> to "
+                                   f"the factory policy"),
+                           event=self._refusal(
+                               ev, f"{ev.symbol} is not in the symbol map"))]
+        try:
+            spec = self.session.symbol_spec(hedge_symbol)
+        except Exception as exc:
+            return [Action("refused", ev.prop_ticket,
+                           detail=f"symbol {hedge_symbol!r}: {exc}",
+                           severity="critical", event=self._refusal(ev, str(exc)))]
+
+        ref = at_price if at_price is not None else ev.price
+
+        # A stop is no longer required to SIZE the hedge: lot-proportional
+        # sizing mirrors the prop position lot for lot and the price move
+        # cancels out (see sizing.lots_from_prop_lots). It is still required for
+        # exit PARITY -- `hedge_tp = prop_sl` is what lets the hedge
+        # self-terminate at the broker if this process dies. Without it the
+        # pairing invariant rests on the agent being alive, with the dead-man as
+        # the only backstop, so say so once per pair rather than silently.
+        stop_points = (abs(ref - ev.sl) / spec.point
+                       if ev.sl is not None and ref is not None else 0.0)
+
+        sizing = size_hedge(
+            k_per_percent=self.mandate.k_per_percent,
+            risk_pct_points=self.mandate.risk_pct_points,
+            stop_distance_points=stop_points,
+            spec=LotSpec(spec.min_lot, spec.max_lot, spec.lot_step,
+                         spec.point_value, spec.contract_size),
+            max_hedge_lots=min(self.max_hedge_lots, self.mandate.max_hedge_lots),
+            prop_lots=float(ev.volume or 0.0),
+            lots_per_prop_lot=self.mandate.lots_per_prop_lot,
+            prop_contract_size=ev.contract_size,
+        )
+        if not sizing.ok:
+            return [Action("refused", ev.prop_ticket, detail=sizing.refusal,
+                           severity="critical",
+                           event=self._refusal(ev, sizing.refusal))]
+
+        hedge_side = ev.side.opposite
+        h_sl, h_tp = mirrored_brackets(prop_sl=ev.sl, prop_tp=ev.tp)
+
+        pair = Pair(
+            prop_ticket=ev.prop_ticket, symbol=hedge_symbol,
+            prop_side=ev.side, hedge_side=hedge_side, order_type=order_type,
+            lots=sizing.lots, k_at_open=self.mandate.k_per_percent,
+            lineage_id=self.mandate.lineage_id,
+            prop_entry=ev.price, prop_sl=ev.sl, prop_tp=ev.tp,
+            hedge_sl=h_sl, hedge_tp=h_tp, state="refused",
+            detect_latency_ms=(_now() - ev.at).total_seconds() * 1000.0,
+        )
+
+        if not self.execute:
+            # Phase 0. Everything above is real; only the send is withheld, so
+            # shadow mode measures the system rather than a sketch of it.
+            pair.state = "closed"
+            pair.note = "shadow: not sent"
+            self.store.upsert_pair(pair)
+            return [Action("refused", ev.prop_ticket, detail="shadow mode",
+                           severity="info")]
+
+        if self.require_confirm:
+            # Held, not dropped. Everything the send needs is on the pair --
+            # lots, side, brackets, order type and the prop's own entry price --
+            # so `_on_confirmed` sends exactly what was shown, not a re-derivation.
+            pair.state = "pending"
+            pair.note = "awaiting operator confirmation"
+            self.store.upsert_pair(pair)
+            return [Action("refused", ev.prop_ticket,
+                           detail=f"held for confirmation: {hedge_side.value} "
+                                  f"{sizing.lots} {hedge_symbol}",
+                           severity="warning",
+                           event=Event(kind=Kind.HEDGE_HELD, source_role="hedge",
+                                       prop_ticket=ev.prop_ticket,
+                                       lineage_id=self.mandate.lineage_id,
+                                       symbol=hedge_symbol, side=hedge_side,
+                                       order_type=order_type, volume=sizing.lots,
+                                       price=ev.price, sl=h_sl, tp=h_tp,
+                                       reason="awaiting operator confirmation"))]
+
+        sent_at = _now()
+        if order_type.is_pending:
+            # LIMIT <-> STOP as well as the side: same price, same direction of
+            # approach, opposite side. See sizing.mirrored_order_type.
+            res = self.session.place_pending(
+                symbol=hedge_symbol, side=hedge_side,
+                order_type=mirrored_order_type(order_type),
+                lots=sizing.lots, price=at_price, sl=h_sl, tp=h_tp,
+                comment=f"ph:{ev.prop_ticket}")
+        else:
+            res = self.session.place_market(
+                symbol=hedge_symbol, side=hedge_side, lots=sizing.lots,
+                sl=h_sl, tp=h_tp, comment=f"ph:{ev.prop_ticket}")
+
+        if not res.ok:
+            pair.state = "refused"
+            pair.note = f"send failed: {res.comment} (retcode {res.retcode})"
+            self.store.upsert_pair(pair)
+            return [Action("refused", ev.prop_ticket, detail=pair.note,
+                           severity="critical",
+                           event=self._refusal(ev, pair.note))]
+
+        pair.hedge_ticket = res.ticket
+        pair.hedge_entry = res.price
+        pair.state = "pending" if order_type.is_pending else "open"
+        pair.opened_at = sent_at.isoformat()
+        pair.fill_latency_ms = (_now() - sent_at).total_seconds() * 1000.0
+        pair.note = None
+        if pair.prop_entry and pair.hedge_entry:
+            pair.basis_points = basis_points(pair.prop_entry, pair.hedge_entry,
+                                             spec.point)
+        self.store.upsert_pair(pair)
+
+        actions = [Action("placed", ev.prop_ticket, res.ticket,
+                          detail=f"{hedge_side.value} {sizing.lots} "
+                                 f"{hedge_symbol} @ {res.price}",
+                          event=Event(kind=Kind.HEDGE_PLACED,
+                                      source_role="hedge",
+                                      prop_ticket=ev.prop_ticket,
+                                      hedge_ticket=res.ticket,
+                                      lineage_id=self.mandate.lineage_id,
+                                      symbol=hedge_symbol, side=hedge_side,
+                                      order_type=order_type, volume=sizing.lots,
+                                      price=res.price, sl=h_sl, tp=h_tp,
+                                      basis_points=pair.basis_points))]
+
+        if pair.basis_points and pair.basis_points > self.basis_alert_points:
+            loose = (f"basis {pair.basis_points:.0f} pts over "
+                     f"{self.basis_alert_points:.0f} - hedge is loose")
+            if self.on_basis_blowout == "close_both":
+                # Close the hedge and tell the operator to close the prop leg --
+                # which we cannot touch (plan 4.3). This LEAVES A WINDOW in which
+                # the prop trade is unhedged, and that is why `alert` is the
+                # default: a loose hedge is still a hedge, and closing one leg is
+                # the state the pairing invariant exists to forbid.
+                actions += self._close_hedge(pair, f"basis blowout: {loose}")
+                actions.append(Action(
+                    "naked", ev.prop_ticket, res.ticket, severity="critical",
+                    detail=(f"{loose}. Hedge CLOSED per on_basis_blowout; the prop "
+                            f"trade is now unhedged - close it by hand.")))
+            else:
+                actions.append(Action(
+                    "refused", ev.prop_ticket, res.ticket, severity="warning",
+                    detail=loose))
+        return actions
+
+    def _on_confirmed(self, ev: Event) -> list[Action]:
+        """The operator released a held hedge. Send it now.
+
+        Phase 1 exists so a person sees every size before it reaches a broker.
+        The cost is that time passes between sizing and sending, and two things
+        can change in it:
+
+        * **The prop leg may be gone.** Sending then creates a naked directional
+          position -- strictly worse than never hedging. Refused.
+        * **Price has moved.** For a mirrored PENDING that is harmless: it rests
+          at the prop order's own price either way. For a MARKET hedge the extra
+          basis is real, and it is recorded rather than hidden, because that
+          number is what decides whether Phase 2 is worth switching on.
+
+        Lots are NOT re-derived here. They were sized against the stop distance
+        when the trade appeared, and the stop has not moved -- re-sizing against
+        a newer K would mean the operator approved one number and a different one
+        was sent.
+        """
+        pair = self.store.get_pair(ev.prop_ticket)
+        if pair is None:
+            return [Action("refused", ev.prop_ticket, severity="warning",
+                           detail="confirmed, but this agent has no record of it")]
+        if pair.state not in ("pending", "refused") or pair.hedge_ticket:
+            return []                                   # already sent, or replayed
+
+        if self.prop_live_known and pair.prop_ticket not in self.prop_live:
+            self.store.set_state(pair.prop_ticket, "closed",
+                                 "confirmed too late: the prop leg had already gone")
+            return [Action("refused", pair.prop_ticket, severity="warning",
+                           detail=("confirmed after the prop trade closed - NOT "
+                                   "sent, that would be a naked position"),
+                           event=self._refusal(ev, "prop leg gone before confirm"))]
+
+        if not self.execute:
+            return [Action("refused", pair.prop_ticket, detail="shadow mode")]
+
+        sent_at = _now()
+        if pair.order_type.is_pending:
+            res = self.session.place_pending(
+                symbol=pair.symbol, side=pair.hedge_side,
+                order_type=mirrored_order_type(pair.order_type),
+                lots=pair.lots, price=pair.prop_entry,
+                sl=pair.hedge_sl, tp=pair.hedge_tp,
+                comment=f"ph:{pair.prop_ticket}")
+        else:
+            res = self.session.place_market(
+                symbol=pair.symbol, side=pair.hedge_side, lots=pair.lots,
+                sl=pair.hedge_sl, tp=pair.hedge_tp,
+                comment=f"ph:{pair.prop_ticket}")
+
+        if not res.ok:
+            pair.state = "refused"
+            pair.note = f"confirmed send failed: {res.comment}"
+            self.store.upsert_pair(pair)
+            return [Action("refused", pair.prop_ticket, detail=pair.note,
+                           severity="critical",
+                           event=self._refusal(ev, pair.note))]
+
+        pair.hedge_ticket = res.ticket
+        pair.hedge_entry = res.price
+        pair.state = "pending" if pair.order_type.is_pending else "open"
+        pair.opened_at = sent_at.isoformat()
+        pair.fill_latency_ms = (_now() - sent_at).total_seconds() * 1000.0
+        pair.note = "released by the operator"
+        try:
+            spec = self.session.symbol_spec(pair.symbol)
+            if pair.prop_entry and pair.hedge_entry:
+                pair.basis_points = basis_points(pair.prop_entry, pair.hedge_entry,
+                                                 spec.point)
+        except Exception:
+            pass
+        self.store.upsert_pair(pair)
+        return [Action("placed", pair.prop_ticket, res.ticket,
+                       detail=(f"confirmed: {pair.hedge_side.value} {pair.lots} "
+                               f"{pair.symbol} @ {res.price}"),
+                       event=Event(kind=Kind.HEDGE_PLACED, source_role="hedge",
+                                   prop_ticket=pair.prop_ticket,
+                                   hedge_ticket=res.ticket,
+                                   lineage_id=pair.lineage_id, symbol=pair.symbol,
+                                   side=pair.hedge_side, order_type=pair.order_type,
+                                   volume=pair.lots, price=res.price,
+                                   sl=pair.hedge_sl, tp=pair.hedge_tp))]
+
+    # -- the prop leg changing or going away -----------------------------
+    def _on_prop_modified(self, ev: Event) -> list[Action]:
+        """Prop SL/TP moved, so the mirror must move with it, inverted."""
+        pair = self.store.get_pair(ev.prop_ticket)
+        if not pair or pair.hedge_ticket is None or pair.state not in ("open", "pending"):
+            return []
+        h_sl, h_tp = mirrored_brackets(prop_sl=ev.sl, prop_tp=ev.tp)
+        if (h_sl, h_tp) == (pair.hedge_sl, pair.hedge_tp):
+            return []
+        if not self.execute:
+            return []
+        res = self.session.modify(pair.hedge_ticket, sl=h_sl, tp=h_tp)
+        if res.ok:
+            pair.prop_sl, pair.prop_tp = ev.sl, ev.tp
+            pair.hedge_sl, pair.hedge_tp = h_sl, h_tp
+            self.store.upsert_pair(pair)
+            return [Action("placed", ev.prop_ticket, pair.hedge_ticket,
+                           detail=f"brackets -> sl {h_sl} tp {h_tp}")]
+        return [Action("refused", ev.prop_ticket, pair.hedge_ticket,
+                       detail=f"bracket mirror failed: {res.comment}",
+                       severity="warning")]
+
+    def _on_prop_closed(self, ev: Event) -> list[Action]:
+        """The prop leg is gone, or partly gone. Match it."""
+        pair = self.store.get_pair(ev.prop_ticket)
+        if not pair or pair.hedge_ticket is None:
+            return []
+
+        partial = (ev.volume_closed is not None and ev.volume is not None
+                   and ev.volume_closed < ev.volume)
+        if partial:
+            share = ev.volume_closed / ev.volume
+            lots = round(pair.lots * share, 2)
+            if lots <= 0:
+                return []
+            if self.execute:
+                self.session.close(pair.hedge_ticket, lots=lots)
+            pair.lots = round(pair.lots - lots, 2)
+            self.store.upsert_pair(pair)
+            return [Action("closed", ev.prop_ticket, pair.hedge_ticket,
+                           detail=f"partial: {lots} lots to match prop")]
+
+        return self._close_hedge(pair, "prop position closed")
+
+    def _on_prop_cancelled(self, ev: Event) -> list[Action]:
+        """A resting hedge for a trade that will never happen is a naked
+        position waiting to be triggered. Cancel it."""
+        pair = self.store.get_pair(ev.prop_ticket)
+        if not pair or pair.hedge_ticket is None or pair.state != "pending":
+            return []
+        if self.execute:
+            self.session.cancel(pair.hedge_ticket)
+        self.store.set_state(ev.prop_ticket, "closed", "prop pending cancelled")
+        return [Action("cancelled", ev.prop_ticket, pair.hedge_ticket,
+                       detail="prop pending cancelled")]
+
+    def _on_account_disabled(self, ev: Event) -> list[Action]:
+        """Blown or disabled. Every hedge for this lineage loses its counterpart
+        at once, so every one of them has to go."""
+        out = []
+        for pair in self.store.live_pairs():
+            if ev.lineage_id and pair.lineage_id != ev.lineage_id:
+                continue
+            out += self._close_hedge(pair, f"prop account disabled: {ev.reason}")
+        return out
+
+    def _close_hedge(self, pair: Pair, why: str) -> list[Action]:
+        if pair.hedge_ticket is None:
+            self.store.set_state(pair.prop_ticket, "closed", why)
+            return []
+        if not self.execute:
+            self.store.set_state(pair.prop_ticket, "closed", f"shadow: {why}")
+            return []
+
+        # Read the position's P&L BEFORE closing it: once the ticket is gone
+        # there is nothing left to ask. `OrderResult` carries no profit, so
+        # HEDGE_CLOSED was reporting none -- the ledger booked 0.00 for every
+        # settled hedge, `stage_hedge_pnl` never moved, and `close_stage` had
+        # nothing to account with. The whole economic measurement was blind.
+        realised = 0.0
+        try:
+            for live in self.session.positions():
+                if live.ticket == pair.hedge_ticket:
+                    realised = float(live.profit or 0.0)
+                    break
+        except Exception as exc:                 # reading must never block a close
+            log.debug("could not read P&L before closing %s: %s",
+                      pair.hedge_ticket, exc)
+
+        # `closing` first, so a crash between here and the broker's answer leaves
+        # a state PairGuard will retry rather than a pair it thinks is settled.
+        self.store.set_state(pair.prop_ticket, "closing", why)
+        res: OrderResult = (self.session.cancel(pair.hedge_ticket)
+                            if pair.state == "pending"
+                            else self.session.close(pair.hedge_ticket))
+        if not res.ok:
+            return [Action("orphan", pair.prop_ticket, pair.hedge_ticket,
+                           detail=f"could not close hedge ({why}): {res.comment}",
+                           severity="critical")]
+        self.store.set_state(pair.prop_ticket, "closed", why)
+        return [Action("closed", pair.prop_ticket, pair.hedge_ticket, detail=why,
+                       event=Event(kind=Kind.HEDGE_CLOSED, source_role="hedge",
+                                   prop_ticket=pair.prop_ticket,
+                                   hedge_ticket=pair.hedge_ticket,
+                                   lineage_id=pair.lineage_id,
+                                   close_price=res.price, profit=realised,
+                                   reason=why))]
+
+    def _refusal(self, ev: Event, why: str) -> Event:
+        return Event(kind=Kind.HEDGE_REFUSED, source_role="hedge",
+                     prop_ticket=ev.prop_ticket,
+                     lineage_id=self.mandate.lineage_id, reason=why)
+
+
+# ====================================================================== #
+# PairGuard
+# ====================================================================== #
+
+@dataclass(slots=True)
+class PairGuard:
+    """Enforces the pairing invariant against reality, every poll.
+
+    `HedgeRole` is event-driven and therefore trusts that events arrive.
+    PairGuard trusts nothing: it takes the live pair map, the hedge terminal's
+    actual positions, and the prop terminal's last reported open tickets, and
+    reconciles all three. It is the only component allowed to close a position
+    without being asked.
+
+    Deliberately idempotent -- `close()` on an already-closed ticket succeeds in
+    both the real session and the fake, so retrying every poll is free and a
+    transient failure simply resolves on the next pass.
+    """
+
+    role: HedgeRole
+    deadman_seconds: float = 1800.0
+
+    def sweep(self, *, prop_open_tickets: set[int] | None,
+              prop_seen_at: datetime | None,
+              prop_pending_tickets: set[int] | None = None) -> list[Action]:
+        actions: list[Action] = []
+        store, session = self.role.store, self.role.session
+
+        # A prop leg is live if it is an open POSITION or a still-resting PENDING.
+        # Checking positions alone made every mirrored pending look abandoned and
+        # got it cancelled on the next sweep.
+        prop_live: set[int] | None = None
+        if prop_open_tickets is not None:
+            prop_live = set(prop_open_tickets) | set(prop_pending_tickets or ())
+
+        try:
+            live_hedge = {p.ticket for p in session.positions()}
+            live_pending = {o.ticket for o in session.pending_orders()}
+        except Exception as exc:
+            return [Action("orphan", detail=f"cannot read hedge terminal: {exc}",
+                           severity="critical")]
+        on_broker = live_hedge | live_pending
+
+        stale = self._prop_is_stale(prop_seen_at)
+
+        for pair in store.live_pairs():
+            hedge_alive = pair.hedge_ticket in on_broker if pair.hedge_ticket else False
+
+            # 1. Retry anything we already decided must go.
+            if pair.state == "closing":
+                actions += self.role._close_hedge(pair, pair.note or "retry close")
+                continue
+
+            # 2. The hedge leg vanished on its own -- its SL/TP, margin, or a
+            #    manual close. The prop trade is now NAKED and we cannot touch it
+            #    (plan 4.3), so this is escalation, not remediation.
+            if pair.hedge_ticket and not hedge_alive:
+                store.set_state(pair.prop_ticket, "closed", "hedge leg closed first")
+                if prop_live is not None and pair.prop_ticket in prop_live:
+                    actions.append(Action(
+                        "naked", pair.prop_ticket, pair.hedge_ticket,
+                        severity="critical",
+                        detail=("hedge closed while the prop position is still "
+                                "open - PROP TRADE IS UNHEDGED. The factory "
+                                "cannot close it; close it by hand.")))
+                continue
+
+            # 3. The prop leg vanished and no event told us. This is the case the
+            #    guard exists for -- and the one place it can do real damage, so
+            #    it may only act on a picture of the prop account taken AFTER
+            #    this pair existed.
+            #
+            #    Without that test the guard reads "the ticket is not in the
+            #    last snapshot" as "the trade is gone", when it can equally mean
+            #    "the snapshot predates the trade". The fill and the snapshot are
+            #    two separate posts to the control host and the hedge polls on
+            #    its own clock, so a pair is routinely younger than the newest
+            #    snapshot in hand. That closed the first live hedge 36ms after it
+            #    was placed, while the prop position stayed open for another 37
+            #    seconds -- the hedge was gone and the prop trade ran naked.
+            if (prop_live is not None and pair.prop_ticket not in prop_live
+                    and self._snapshot_covers(pair, prop_seen_at)):
+                actions += self.role._close_hedge(
+                    pair, "prop leg gone (found by reconciliation, no event)")
+                continue
+
+            # 4. Nothing is reporting from the prop side. Mirrored brackets mean
+            #    the hedge will still exit where the prop trade would have, so
+            #    this is a backstop and the timeout is generous on purpose.
+            if stale and hedge_alive:
+                actions += self.role._close_hedge(
+                    pair, f"dead-man: no prop heartbeat for "
+                          f"{self.deadman_seconds:.0f}s")
+
+        # 5. A hedge on the broker that we have no record of. Never ours to
+        #    assume -- report it rather than close someone else's position.
+        known = {p.hedge_ticket for p in store.live_pairs() if p.hedge_ticket}
+        for ticket in on_broker - known:
+            if store.pair_by_hedge(ticket) is None:
+                actions.append(Action(
+                    "orphan", hedge_ticket=ticket, severity="warning",
+                    detail=(f"hedge terminal holds {ticket} with no pair record "
+                            f"- not closing it automatically")))
+        return actions
+
+    @staticmethod
+    def _snapshot_covers(pair, seen_at: datetime | None) -> bool:
+        """Was the prop account looked at AFTER this pair was created?
+
+        Only then does the ticket's absence mean anything. A missing
+        `opened_at` is treated as not covered: refusing to close on incomplete
+        information is the safe direction here, because the mirrored brackets
+        still take the hedge out where the prop trade would have exited, and
+        the dead-man is the long-stop behind that.
+        """
+        if seen_at is None or not pair.opened_at:
+            return False
+        try:
+            born = datetime.fromisoformat(pair.opened_at)
+        except ValueError:
+            return False
+        if born.tzinfo is None:
+            born = born.replace(tzinfo=timezone.utc)
+        # `>=`, not `>`. Windows' clock moves in ~15ms steps, so a pair created
+        # and a snapshot taken in the same tick carry the identical timestamp:
+        # strict `>` would read every one of those as "cannot tell" and never
+        # close. Equality means the two are within one tick of each other, which
+        # is contemporaneous enough to act on -- and if it is not, the next sweep
+        # 250ms later has an unambiguously newer snapshot. What this still rules
+        # out is the case that actually bit: a snapshot from BEFORE the prop
+        # trade existed, which is hundreds of milliseconds older, not fifteen.
+        return seen_at >= born
+
+    def _prop_is_stale(self, seen_at: datetime | None) -> bool:
+        if seen_at is None:
+            return True
+        return (_now() - seen_at).total_seconds() > self.deadman_seconds

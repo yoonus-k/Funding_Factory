@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prop_hedge"
+version = "0.1.0"
+description = "Funding Factory hedge agent — mirrors prop-firm trades onto a personal account"
+requires-python = ">=3.11"
+
+# MetaTrader5 is NOT here on purpose. It is Windows-only, so listing it would make
+# the package uninstallable on the Linux control host and in CI -- where the whole
+# test suite runs green against `mt5/fakes.py` and never needs a terminal.
+# Install it per host:  pip install MetaTrader5
+dependencies = []
+
+[project.optional-dependencies]
+agent = ["MetaTrader5>=5.0.45"]   # the edge hosts, which are Windows
+yaml = ["PyYAML>=6"]              # optional: config.py falls back to a small parser
+dev = ["pytest>=8"]
+
+[project.scripts]
+prop-hedge = "prop_hedge.__main__:main"
+# The setup window. tkinter ships with Python, so no extra dependency.
+prop-hedge-setup = "prop_hedge.setup_gui:main"
+
+[tool.setuptools]
+packages = ["prop_hedge", "prop_hedge.bus", "prop_hedge.mt5", "prop_hedge.roles"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

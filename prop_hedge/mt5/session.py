@@ -1,0 +1,434 @@
+"""The terminal boundary. The only module that imports `MetaTrader5`.
+
+Everything above this file takes a `Session` and therefore works against
+`FakeSession` in tests -- which is the single largest practical gain of moving
+off MQL5, since the whole hedge lifecycle becomes testable with no terminal and
+no market.
+
+THE SINGLETON
+-------------
+`MetaTrader5.initialize(path=...)` binds the CALLING PROCESS to exactly one
+terminal; there is no second handle. Watching one terminal while trading another
+needs two OS processes (plan 4.2). `_PROCESS_BOUND` makes a second `connect()` in
+the same process fail loudly instead of silently stealing the first one's
+connection, because the failure mode otherwise is a hedge role quietly reading
+the prop terminal.
+
+Alternating initialize/shutdown to serve both roles from one process is not
+supported and must not be added: it drops connection state and misses fills on
+the one path that cannot afford it.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
+
+from ..events import OrderType, Side
+
+log = logging.getLogger(__name__)
+
+_PROCESS_BOUND: str | None = None
+
+
+class SessionError(RuntimeError):
+    pass
+
+
+class ReadOnlyViolation(SessionError):
+    """Something tried to send an order through a read-only session.
+
+    Plan 4.3: the factory NEVER sends an order to a prop account. This exception
+    exists so that invariant is enforced by the type system rather than by
+    everyone remembering it.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class SymbolSpec:
+    name: str
+    point: float
+    digits: int
+    min_lot: float
+    max_lot: float
+    lot_step: float
+    contract_size: float
+    point_value: float      # $ per point per lot
+
+
+@dataclass(frozen=True, slots=True)
+class Position:
+    ticket: int
+    symbol: str
+    side: Side
+    volume: float
+    price_open: float
+    sl: float | None
+    tp: float | None
+    profit: float
+    comment: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PendingOrder:
+    ticket: int
+    symbol: str
+    side: Side
+    order_type: OrderType
+    volume: float
+    price_open: float
+    sl: float | None
+    tp: float | None
+    comment: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class AccountInfo:
+    login: int
+    balance: float
+    equity: float
+    margin_free: float
+    currency: str
+    # False when the terminal's Algo Trading switch is off, OR when the account
+    # is read-only (investor login). Plan 11: detected at startup and on every
+    # reconnect, because silently not hedging is worse than refusing to run.
+    trade_allowed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class OrderResult:
+    ok: bool
+    ticket: int | None = None
+    price: float | None = None
+    retcode: int | None = None
+    comment: str = ""
+
+    @property
+    def retryable(self) -> bool:
+        """Whether sending the same order again is sane.
+
+        Requotes, price-off and busy-server are transient. Invalid volume or no
+        money are not -- retrying those just burns the window during which the
+        hedge still would have been useful.
+        """
+        return self.retcode in _RETRYABLE
+
+
+# MT5 TRADE_RETCODE_* values. Named here rather than imported so this module
+# parses without the package installed (tests, CI, Linux).
+_RETRYABLE = {
+    10004,  # REQUOTE
+    10021,  # PRICE_OFF
+    10006,  # REJECT
+    10008,  # PLACED but unconfirmed
+    10010,  # DONE_PARTIAL
+    10027,  # too many requests
+    10031,  # connection lost
+}
+RETCODE_DONE = 10009
+
+
+@runtime_checkable
+class Session(Protocol):
+    """What the roles are allowed to know about a terminal."""
+
+    # -- reads ------------------------------------------------------------
+    def alive(self) -> bool: ...
+    def account(self) -> AccountInfo: ...
+    def positions(self, symbol: str | None = None) -> list[Position]: ...
+    def pending_orders(self, symbol: str | None = None) -> list[PendingOrder]: ...
+    def symbol_spec(self, symbol: str) -> SymbolSpec: ...
+    def tick(self, symbol: str) -> tuple[float, float]: ...   # (bid, ask)
+
+    # -- writes (a read-only session raises ReadOnlyViolation) -------------
+    def place_market(self, *, symbol: str, side: Side, lots: float,
+                     sl: float | None, tp: float | None,
+                     comment: str) -> OrderResult: ...
+    def place_pending(self, *, symbol: str, side: Side, order_type: OrderType,
+                      lots: float, price: float, sl: float | None,
+                      tp: float | None, comment: str) -> OrderResult: ...
+    def modify(self, ticket: int, *, sl: float | None,
+               tp: float | None) -> OrderResult: ...
+    def close(self, ticket: int, *, lots: float | None = None) -> OrderResult: ...
+    def cancel(self, ticket: int) -> OrderResult: ...
+
+
+class ReadOnly:
+    """Wraps a session so every write raises. Used for the prop terminal.
+
+    Belt and braces: an investor login already cannot place an order at the
+    broker, and this makes a stray call fail in our own process with a clear
+    message rather than as an opaque retcode from the server.
+    """
+
+    __slots__ = ("_inner",)
+
+    def __init__(self, inner: Session) -> None:
+        self._inner = inner
+
+    # lifecycle and reads pass through -- connecting is not a write
+    def connect(self) -> None:
+        fn = getattr(self._inner, "connect", None)
+        if fn:
+            fn()
+
+    def shutdown(self) -> None:
+        fn = getattr(self._inner, "shutdown", None)
+        if fn:
+            fn()
+
+    @property
+    def inner(self) -> Session:
+        return self._inner
+
+    def alive(self) -> bool: return self._inner.alive()
+    def account(self) -> AccountInfo: return self._inner.account()
+    def positions(self, symbol=None): return self._inner.positions(symbol)
+    def pending_orders(self, symbol=None): return self._inner.pending_orders(symbol)
+    def symbol_spec(self, symbol): return self._inner.symbol_spec(symbol)
+    def tick(self, symbol): return self._inner.tick(symbol)
+
+    def _refuse(self, what: str):
+        raise ReadOnlyViolation(
+            f"{what} attempted on a READ-ONLY session. The factory never sends "
+            f"orders to a prop account (plan 4.3); hedge execution belongs to "
+            f"the personal account only."
+        )
+
+    def place_market(self, **kw): self._refuse("place_market")
+    def place_pending(self, **kw): self._refuse("place_pending")
+    def modify(self, ticket, **kw): self._refuse("modify")
+    def close(self, ticket, **kw): self._refuse("close")
+    def cancel(self, ticket): self._refuse("cancel")
+
+
+# ---------------------------------------------------------------------------
+# The real thing
+# ---------------------------------------------------------------------------
+
+class Mt5Session:
+    """A live MetaTrader 5 terminal, reached over the package's IPC.
+
+    `MetaTrader5` is imported inside `connect()` so this module is importable
+    anywhere -- tests and CI never need the package, and neither does a Linux
+    control host.
+    """
+
+    def __init__(self, *, terminal_path: str, login: int | None = None,
+                 password: str | None = None, server: str | None = None,
+                 label: str = "mt5") -> None:
+        self.terminal_path = terminal_path
+        self.label = label
+        self._login = login
+        self._password = password
+        self._server = server
+        self._mt5 = None
+
+    # -- lifecycle --------------------------------------------------------
+    def connect(self) -> None:
+        global _PROCESS_BOUND
+        if _PROCESS_BOUND and _PROCESS_BOUND != self.label:
+            raise SessionError(
+                f"this process is already bound to terminal '{_PROCESS_BOUND}'. "
+                f"The MetaTrader5 package is a per-process singleton: run the "
+                f"prop and hedge roles as separate processes (plan 4.2)."
+            )
+
+        import MetaTrader5 as mt5     # noqa: N813  (vendor casing)
+        self._mt5 = mt5
+
+        kw = {"path": self.terminal_path}
+        if self._login is not None:
+            kw |= {"login": int(self._login), "password": self._password,
+                   "server": self._server}
+        if not mt5.initialize(**kw):
+            raise SessionError(f"initialize failed for {self.label}: {mt5.last_error()}")
+
+        _PROCESS_BOUND = self.label
+        info = self.account()
+        log.info("%s connected: login=%s balance=%.2f trade_allowed=%s",
+                 self.label, info.login, info.balance, info.trade_allowed)
+
+    def shutdown(self) -> None:
+        global _PROCESS_BOUND
+        if self._mt5 is not None:
+            self._mt5.shutdown()
+        _PROCESS_BOUND = None
+
+    def alive(self) -> bool:
+        if self._mt5 is None:
+            return False
+        try:
+            return self._mt5.terminal_info() is not None and self._mt5.account_info() is not None
+        except Exception:
+            return False
+
+    # -- reads ------------------------------------------------------------
+    def account(self) -> AccountInfo:
+        a = self._mt5.account_info()
+        if a is None:
+            raise SessionError(f"{self.label}: account_info() is None")
+        return AccountInfo(login=a.login, balance=a.balance, equity=a.equity,
+                           margin_free=a.margin_free, currency=a.currency,
+                           trade_allowed=bool(a.trade_allowed))
+
+    def positions(self, symbol: str | None = None) -> list[Position]:
+        raw = (self._mt5.positions_get(symbol=symbol) if symbol
+               else self._mt5.positions_get())
+        return [self._position(p) for p in (raw or ())]
+
+    def pending_orders(self, symbol: str | None = None) -> list[PendingOrder]:
+        raw = (self._mt5.orders_get(symbol=symbol) if symbol
+               else self._mt5.orders_get())
+        out = []
+        for o in raw or ():
+            ot = _ORDER_TYPE.get(o.type)
+            if ot is None:          # a market order in flight; not a pending
+                continue
+            out.append(PendingOrder(
+                ticket=o.ticket, symbol=o.symbol, side=_ORDER_SIDE[o.type],
+                order_type=ot, volume=o.volume_current, price_open=o.price_open,
+                sl=o.sl or None, tp=o.tp or None, comment=o.comment or ""))
+        return out
+
+    def symbol_spec(self, symbol: str) -> SymbolSpec:
+        s = self._mt5.symbol_info(symbol)
+        if s is None:
+            raise SessionError(f"{self.label}: unknown symbol {symbol!r}")
+        if not s.visible:
+            self._mt5.symbol_select(symbol, True)
+            s = self._mt5.symbol_info(symbol)
+        # $ per point per lot. tick_value is per tick, so scale by how many
+        # points a tick spans -- they differ on instruments with tick_size > point.
+        ppp = s.trade_tick_value * (s.point / s.trade_tick_size) if s.trade_tick_size else 0.0
+        return SymbolSpec(name=s.name, point=s.point, digits=s.digits,
+                          min_lot=s.volume_min, max_lot=s.volume_max,
+                          lot_step=s.volume_step, contract_size=s.trade_contract_size,
+                          point_value=ppp)
+
+    def tick(self, symbol: str) -> tuple[float, float]:
+        t = self._mt5.symbol_info_tick(symbol)
+        if t is None:
+            raise SessionError(f"{self.label}: no tick for {symbol!r}")
+        return t.bid, t.ask
+
+    # -- writes -----------------------------------------------------------
+    def place_market(self, *, symbol, side, lots, sl, tp, comment) -> OrderResult:
+        bid, ask = self.tick(symbol)
+        req = {
+            "action": self._mt5.TRADE_ACTION_DEAL,
+            "symbol": symbol,
+            "volume": float(lots),
+            "type": (self._mt5.ORDER_TYPE_BUY if side is Side.BUY
+                     else self._mt5.ORDER_TYPE_SELL),
+            "price": ask if side is Side.BUY else bid,
+            "deviation": 20,
+            "comment": comment[:31],
+            "type_time": self._mt5.ORDER_TIME_GTC,
+            "type_filling": self._mt5.ORDER_FILLING_IOC,
+        }
+        if sl:
+            req["sl"] = float(sl)
+        if tp:
+            req["tp"] = float(tp)
+        return self._send(req)
+
+    def place_pending(self, *, symbol, side, order_type, lots, price, sl, tp,
+                      comment) -> OrderResult:
+        req = {
+            "action": self._mt5.TRADE_ACTION_PENDING,
+            "symbol": symbol,
+            "volume": float(lots),
+            "type": self._pending_type(side, order_type),
+            "price": float(price),
+            "comment": comment[:31],
+            "type_time": self._mt5.ORDER_TIME_GTC,
+            "type_filling": self._mt5.ORDER_FILLING_RETURN,
+        }
+        if sl:
+            req["sl"] = float(sl)
+        if tp:
+            req["tp"] = float(tp)
+        return self._send(req)
+
+    def modify(self, ticket: int, *, sl, tp) -> OrderResult:
+        pos = [p for p in self.positions() if p.ticket == ticket]
+        if not pos:
+            return OrderResult(ok=False, comment=f"position {ticket} not found")
+        req = {"action": self._mt5.TRADE_ACTION_SLTP, "position": int(ticket),
+               "symbol": pos[0].symbol, "sl": float(sl or 0.0), "tp": float(tp or 0.0)}
+        return self._send(req)
+
+    def close(self, ticket: int, *, lots: float | None = None) -> OrderResult:
+        pos = [p for p in self.positions() if p.ticket == ticket]
+        if not pos:
+            # Already gone. Idempotent on purpose: PairGuard closes on every
+            # poll, so it will try again after the close has already landed.
+            return OrderResult(ok=True, comment=f"position {ticket} already closed")
+        p = pos[0]
+        bid, ask = self.tick(p.symbol)
+        req = {
+            "action": self._mt5.TRADE_ACTION_DEAL,
+            "symbol": p.symbol,
+            "position": int(ticket),
+            "volume": float(lots if lots else p.volume),
+            "type": (self._mt5.ORDER_TYPE_SELL if p.side is Side.BUY
+                     else self._mt5.ORDER_TYPE_BUY),
+            "price": bid if p.side is Side.BUY else ask,
+            "deviation": 20,
+            "comment": "ph-close",
+            "type_time": self._mt5.ORDER_TIME_GTC,
+            "type_filling": self._mt5.ORDER_FILLING_IOC,
+        }
+        return self._send(req)
+
+    def cancel(self, ticket: int) -> OrderResult:
+        if not any(o.ticket == ticket for o in self.pending_orders()):
+            return OrderResult(ok=True, comment=f"order {ticket} already gone")
+        return self._send({"action": self._mt5.TRADE_ACTION_REMOVE,
+                           "order": int(ticket)})
+
+    # -- helpers ----------------------------------------------------------
+    def _send(self, req: dict) -> OrderResult:
+        r = self._mt5.order_send(req)
+        if r is None:
+            return OrderResult(ok=False, comment=f"order_send None: {self._mt5.last_error()}")
+        ok = r.retcode == RETCODE_DONE
+        return OrderResult(ok=ok, ticket=(r.order or r.deal) or None,
+                           price=r.price or None, retcode=r.retcode,
+                           comment=r.comment or "")
+
+    def _pending_type(self, side: Side, order_type: OrderType) -> int:
+        m = self._mt5
+        table = {
+            (Side.BUY, OrderType.LIMIT): m.ORDER_TYPE_BUY_LIMIT,
+            (Side.SELL, OrderType.LIMIT): m.ORDER_TYPE_SELL_LIMIT,
+            (Side.BUY, OrderType.STOP): m.ORDER_TYPE_BUY_STOP,
+            (Side.SELL, OrderType.STOP): m.ORDER_TYPE_SELL_STOP,
+            (Side.BUY, OrderType.STOP_LIMIT): m.ORDER_TYPE_BUY_STOP_LIMIT,
+            (Side.SELL, OrderType.STOP_LIMIT): m.ORDER_TYPE_SELL_STOP_LIMIT,
+        }
+        try:
+            return table[(side, order_type)]
+        except KeyError:
+            raise SessionError(f"not a pending order type: {side} {order_type}")
+
+    def _position(self, p) -> Position:
+        return Position(
+            ticket=p.ticket, symbol=p.symbol,
+            side=Side.BUY if p.type == 0 else Side.SELL,
+            volume=p.volume, price_open=p.price_open,
+            sl=p.sl or None, tp=p.tp or None, profit=p.profit,
+            comment=getattr(p, "comment", "") or "")
+
+
+# MT5 order-type ints -> our enums. 0/1 are market BUY/SELL and are excluded
+# from the pending map on purpose.
+_ORDER_TYPE = {2: OrderType.LIMIT, 3: OrderType.LIMIT,
+               4: OrderType.STOP, 5: OrderType.STOP,
+               6: OrderType.STOP_LIMIT, 7: OrderType.STOP_LIMIT}
+_ORDER_SIDE = {0: Side.BUY, 1: Side.SELL,
+               2: Side.BUY, 3: Side.SELL,
+               4: Side.BUY, 5: Side.SELL,
+               6: Side.BUY, 7: Side.SELL}

@@ -1,0 +1,3 @@
+[console_scripts]
+prop-hedge = prop_hedge.__main__:main
+prop-hedge-setup = prop_hedge.setup_gui:main

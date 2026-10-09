@@ -1,0 +1,7 @@
+# Created by pytest automatically.
+.pytest_cache/
+__pycache__/
+
+.venv/
+# Machine-local setup state written by the setup window.
+agents/.setup.json

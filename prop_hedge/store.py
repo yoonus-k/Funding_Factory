@@ -1,0 +1,255 @@
+"""Local durable state on each host: the replay queue and the pair map.
+
+Two jobs, both about surviving a restart:
+
+1. **Outbox** -- events waiting to reach the control host. A home connection WILL
+   drop (plan 4.8), and a lost fill is a hedge that never happened. Rows are
+   keyed on `Event.key` so a replay cannot double-deliver.
+
+2. **Pair map** -- which hedge belongs to which prop trade. This is the thing
+   PairGuard reads to notice a one-legged position, so it has to outlive the
+   process that created it. A hedge role that restarted with an empty map would
+   see its own live hedges as strangers.
+
+SQLite in WAL mode, same choice as `wwa/live/db.py`, for the same reason: a
+reader (the dashboard poller) must not block the writer.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .events import Event, Kind, OrderType, Side
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS outbox (
+    key        TEXT PRIMARY KEY,          -- Event.key: dedupe lives here
+    kind       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    sent_at    TEXT,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS outbox_unsent ON outbox (sent_at) WHERE sent_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS pair (
+    prop_ticket   INTEGER PRIMARY KEY,
+    hedge_ticket  INTEGER,
+    lineage_id    TEXT,
+    symbol        TEXT NOT NULL,
+    prop_side     TEXT NOT NULL,
+    hedge_side    TEXT NOT NULL,
+    order_type    TEXT NOT NULL,
+    lots          REAL NOT NULL,
+    k_at_open     REAL NOT NULL,
+    prop_entry    REAL,
+    hedge_entry   REAL,
+    basis_points  REAL,
+    prop_sl       REAL, prop_tp  REAL,
+    hedge_sl      REAL, hedge_tp REAL,
+    -- pending  : hedge order resting, prop order resting
+    -- open     : both legs live. The only healthy steady state.
+    -- closing  : PairGuard has decided this must go; retried every poll
+    -- closed   : settled, kept for the ledger and the basis statistics
+    -- refused  : no hedge was placed, and `note` says why
+    state         TEXT NOT NULL,
+    note          TEXT,
+    opened_at     TEXT,
+    closed_at     TEXT,
+    detect_latency_ms REAL,
+    fill_latency_ms   REAL
+);
+CREATE INDEX IF NOT EXISTS pair_state ON pair (state);
+
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+"""
+
+LIVE_STATES = ("pending", "open", "closing")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass(slots=True)
+class Pair:
+    prop_ticket: int
+    symbol: str
+    prop_side: Side
+    hedge_side: Side
+    order_type: OrderType
+    lots: float
+    k_at_open: float
+    state: str
+    hedge_ticket: int | None = None
+    lineage_id: str | None = None
+    prop_entry: float | None = None
+    hedge_entry: float | None = None
+    basis_points: float | None = None
+    prop_sl: float | None = None
+    prop_tp: float | None = None
+    hedge_sl: float | None = None
+    hedge_tp: float | None = None
+    note: str | None = None
+    opened_at: str | None = None
+    closed_at: str | None = None
+    detect_latency_ms: float | None = None
+    fill_latency_ms: float | None = None
+
+
+class Store:
+    def __init__(self, path: str | Path) -> None:
+        self.path = str(path)
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.path, isolation_level=None)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # -- outbox -----------------------------------------------------------
+    def enqueue(self, ev: Event) -> bool:
+        """Queue an event. False means we have seen this key before.
+
+        The INSERT OR IGNORE is the whole idempotency guarantee: a replayed
+        PROP_ORDER_FILLED cannot open a second hedge because it never reaches a
+        handler twice.
+        """
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO outbox (key, kind, payload, created_at) "
+            "VALUES (?,?,?,?)",
+            (ev.key, ev.kind.value, json.dumps(ev.to_dict()), _now()))
+        inserted = cur.rowcount > 0
+        # A snapshot is STATE, not a transition: it must always be applied even
+        # if an identically-keyed row somehow exists. See Event.dedupe.
+        return inserted or not ev.dedupe
+
+    def note_inbound(self, ev: Event) -> bool:
+        """Record an event we RECEIVED, for dedupe only. False = already seen.
+
+        Inbound events used to go through `enqueue`, which leaves `sent_at`
+        NULL -- the flag that means "still to be delivered". So everything the
+        hedge role was sent by the control host joined its own outbound queue
+        and was posted straight back, and the agent reported hundreds of
+        unsent items while being perfectly up to date. Marked sent on arrival:
+        there is nothing to send, and the row exists only so the same event
+        cannot be handled twice.
+        """
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO outbox (key, kind, payload, created_at, "
+            "sent_at) VALUES (?,?,?,?,?)",
+            (ev.key, ev.kind.value, json.dumps(ev.to_dict()), _now(), _now()))
+        return cur.rowcount > 0 or not ev.dedupe
+
+    def unsent(self, limit: int = 200) -> list[Event]:
+        rows = self.conn.execute(
+            "SELECT payload FROM outbox WHERE sent_at IS NULL "
+            "ORDER BY created_at LIMIT ?", (limit,)).fetchall()
+        return [Event.from_dict(json.loads(r["payload"])) for r in rows]
+
+    def mark_sent(self, keys: list[str]) -> None:
+        if not keys:
+            return
+        self.conn.executemany("UPDATE outbox SET sent_at=? WHERE key=?",
+                              [(_now(), k) for k in keys])
+
+    def mark_failed(self, key: str, error: str) -> None:
+        self.conn.execute(
+            "UPDATE outbox SET attempts=attempts+1, last_error=? WHERE key=?",
+            (error[:500], key))
+
+    def prune_sent(self, keep_days: int = 30) -> int:
+        cur = self.conn.execute(
+            "DELETE FROM outbox WHERE sent_at IS NOT NULL "
+            "AND created_at < datetime('now', ?)", (f"-{keep_days} days",))
+        return cur.rowcount
+
+    # -- pairs ------------------------------------------------------------
+    def upsert_pair(self, p: Pair) -> None:
+        # Stamped on INSERT and preserved by the COALESCE below, so a pair
+        # always knows when it was created. PairGuard needs that to tell a
+        # prop leg that has gone from one that has not arrived yet.
+        if p.opened_at is None:
+            p.opened_at = _now()
+        self.conn.execute("""
+            INSERT INTO pair (prop_ticket, hedge_ticket, lineage_id, symbol,
+                prop_side, hedge_side, order_type, lots, k_at_open, prop_entry,
+                hedge_entry, basis_points, prop_sl, prop_tp, hedge_sl, hedge_tp,
+                state, note, opened_at, closed_at, detect_latency_ms,
+                fill_latency_ms)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(prop_ticket) DO UPDATE SET
+                hedge_ticket=excluded.hedge_ticket,
+                lineage_id=excluded.lineage_id,
+                lots=excluded.lots,
+                prop_entry=excluded.prop_entry,
+                hedge_entry=excluded.hedge_entry,
+                basis_points=excluded.basis_points,
+                prop_sl=excluded.prop_sl, prop_tp=excluded.prop_tp,
+                hedge_sl=excluded.hedge_sl, hedge_tp=excluded.hedge_tp,
+                state=excluded.state, note=excluded.note,
+                opened_at=COALESCE(pair.opened_at, excluded.opened_at),
+                closed_at=excluded.closed_at,
+                detect_latency_ms=COALESCE(excluded.detect_latency_ms, pair.detect_latency_ms),
+                fill_latency_ms=COALESCE(excluded.fill_latency_ms, pair.fill_latency_ms)
+        """, (p.prop_ticket, p.hedge_ticket, p.lineage_id, p.symbol,
+              p.prop_side.value, p.hedge_side.value, p.order_type.value, p.lots,
+              p.k_at_open, p.prop_entry, p.hedge_entry, p.basis_points,
+              p.prop_sl, p.prop_tp, p.hedge_sl, p.hedge_tp, p.state, p.note,
+              p.opened_at, p.closed_at, p.detect_latency_ms, p.fill_latency_ms))
+
+    def get_pair(self, prop_ticket: int) -> Pair | None:
+        r = self.conn.execute("SELECT * FROM pair WHERE prop_ticket=?",
+                              (prop_ticket,)).fetchone()
+        return _row_to_pair(r) if r else None
+
+    def pair_by_hedge(self, hedge_ticket: int) -> Pair | None:
+        r = self.conn.execute("SELECT * FROM pair WHERE hedge_ticket=?",
+                              (hedge_ticket,)).fetchone()
+        return _row_to_pair(r) if r else None
+
+    def live_pairs(self) -> list[Pair]:
+        q = ",".join("?" * len(LIVE_STATES))
+        rows = self.conn.execute(
+            f"SELECT * FROM pair WHERE state IN ({q}) ORDER BY prop_ticket",
+            LIVE_STATES).fetchall()
+        return [_row_to_pair(r) for r in rows]
+
+    def set_state(self, prop_ticket: int, state: str, note: str | None = None) -> None:
+        self.conn.execute(
+            "UPDATE pair SET state=?, note=COALESCE(?, note), "
+            "closed_at=CASE WHEN ?='closed' THEN ? ELSE closed_at END "
+            "WHERE prop_ticket=?",
+            (state, note, state, _now(), prop_ticket))
+
+    # -- kv ---------------------------------------------------------------
+    def put(self, k: str, v: str) -> None:
+        self.conn.execute("INSERT INTO kv (k,v) VALUES (?,?) "
+                          "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
+
+    def get(self, k: str, default: str | None = None) -> str | None:
+        r = self.conn.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+        return r["v"] if r else default
+
+
+def _row_to_pair(r: sqlite3.Row) -> Pair:
+    return Pair(
+        prop_ticket=r["prop_ticket"], hedge_ticket=r["hedge_ticket"],
+        lineage_id=r["lineage_id"], symbol=r["symbol"],
+        prop_side=Side(r["prop_side"]), hedge_side=Side(r["hedge_side"]),
+        order_type=OrderType(r["order_type"]), lots=r["lots"],
+        k_at_open=r["k_at_open"], prop_entry=r["prop_entry"],
+        hedge_entry=r["hedge_entry"], basis_points=r["basis_points"],
+        prop_sl=r["prop_sl"], prop_tp=r["prop_tp"],
+        hedge_sl=r["hedge_sl"], hedge_tp=r["hedge_tp"],
+        state=r["state"], note=r["note"], opened_at=r["opened_at"],
+        closed_at=r["closed_at"], detect_latency_ms=r["detect_latency_ms"],
+        fill_latency_ms=r["fill_latency_ms"])
