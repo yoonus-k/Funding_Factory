@@ -76,11 +76,27 @@ def run_prop(cfg) -> int:
         for ev in role.poll():
             bus.publish(ev)
 
+    def facts() -> dict:
+        """What only the prop role knows: whether the symbol it is told to
+        watch actually exists at this broker. A name the prop firm does not
+        list means the watcher sees nothing and reports nothing wrong."""
+        out: dict = {"watch_symbol": cfg.watch_symbol or ""}
+        if cfg.watch_symbol:
+            try:
+                spec = session.symbol_spec(cfg.watch_symbol)
+                out["symbol_ok"] = bool(spec and spec.point > 0)
+                out["contract_size"] = spec.contract_size
+            except Exception:
+                out["symbol_ok"] = False
+        else:
+            out["symbol_ok"] = True          # watching every symbol
+        return out
+
     # The ReadOnly wrapper passes connect/alive through, so the supervisor can
     # drive it directly and the inner session stays unreachable from here.
     return Supervisor(cfg=cfg, session=session, bus=bus, store=store,
                       on_tick=on_tick, on_connect=on_connect,
-                      label="prop").run()
+                      label="prop", facts=facts).run()
 
 
 def run_hedge(cfg) -> int:
@@ -168,9 +184,43 @@ def run_hedge(cfg) -> int:
                                prop_seen_at=state["prop_seen"]):
             _report(bus, act)
 
+    def facts() -> dict:
+        """Everything the readiness panel needs that only this role can see:
+        does every mapped symbol resolve at the hedge broker, is the mandate
+        fresh, and how big a hedge can this account actually carry."""
+        m = mandates.current
+        out: dict = {
+            "mandate_version": m.version,
+            # WHICH lineage this K belongs to, not which one the config asks
+            # for. They disagreed for two hours on 2026-10-09 and nothing on
+            # any screen could have told you: see Mandates.accept.
+            "mandate_lineage_id": m.lineage_id,
+            "mandate_age_s": round(m.age_seconds, 1) if m.version else None,
+            # So the control host can age this reading by the heartbeat's own
+            # age instead of assuming the default TTL.
+            "mandate_ttl_s": m.ttl_seconds,
+            "mandate_usable": m.usable,
+            "mandate_why_not": m.why_not,
+            "k_per_percent": m.k_per_percent,
+            "lots_per_prop_lot": m.lots_per_prop_lot,
+            "symbol_map": dict(role.symbol_map or {}),
+            "max_hedge_lots": role.max_hedge_lots,
+        }
+        unresolved = []
+        for _prop_sym, hedge_sym in (role.symbol_map or {}).items():
+            try:
+                spec = session.symbol_spec(hedge_sym)
+                if not spec or spec.point_value <= 0:
+                    unresolved.append(hedge_sym)
+            except Exception:
+                unresolved.append(hedge_sym)
+        out["symbols_unresolved"] = unresolved
+        out["symbol_ok"] = not unresolved
+        return out
+
     return Supervisor(cfg=cfg, session=session, bus=bus, store=store,
                       on_tick=on_tick, on_connect=on_connect,
-                      label="hedge").run()
+                      label="hedge", facts=facts).run()
 
 
 def _report(bus, act) -> None:

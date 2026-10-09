@@ -58,13 +58,18 @@ class Clock:
 
 class Supervisor:
     def __init__(self, *, cfg, session, bus, store, on_tick, on_connect=None,
-                 label: str = "role") -> None:
+                 label: str = "role", facts=None) -> None:
         self.cfg = cfg
         self.session = session
         self.bus = bus
         self.store = store
         self.on_tick = on_tick          # callable(now) -> None, the role's work
         self.on_connect = on_connect    # callable() -> None, re-assert invariants
+        # callable() -> dict, merged into the heartbeat. The supervisor knows
+        # process and terminal health; only the role knows whether its symbol
+        # resolves or its mandate is fresh, and the dashboard needs both to
+        # answer "will the next trade be hedged".
+        self.facts = facts
         self.label = label
 
         self._stop = False
@@ -169,7 +174,31 @@ class Supervisor:
             "execute": self.cfg.execute,
             "poll_interval_ms": self.cfg.poll_interval_ms,
             "outbox_unsent": len(self.store.unsent(limit=1000)),
+            "require_confirm": self.cfg.require_confirm,
+            "bus_mode": self.cfg.bus,
         }
+
+        # The terminal, as it is right now. `trade_allowed` means opposite
+        # things on the two sides and both matter: the prop login must NOT be
+        # able to trade, and the hedge one must.
+        try:
+            if self._connected:
+                acct = self.session.account()
+                payload.update(
+                    broker_login=acct.login, balance=acct.balance,
+                    equity=acct.equity, margin_free=acct.margin_free,
+                    currency=acct.currency, trade_allowed=acct.trade_allowed)
+        except Exception as exc:
+            log.debug("%s: no account in heartbeat: %s", self.label, exc)
+
+        if self.facts is not None:
+            try:
+                payload.update(self.facts())
+            except Exception as exc:
+                # A heartbeat that raises is a dashboard that goes dark, which
+                # is the opposite of what it is for.
+                log.debug("%s: role facts unavailable: %s", self.label, exc)
+
         hb = getattr(self.bus, "heartbeat", None)
         if hb:
             hb(payload)
