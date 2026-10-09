@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
+import fakehttp
 from prop_hedge.bus.http import HttpBus
 from prop_hedge.events import Event, Kind, Side
 from prop_hedge.mt5.fakes import FakeSession
@@ -37,32 +38,29 @@ from prop_hedge.roles.prop import PropRole
 from prop_hedge.store import Store
 
 
-class FakeResponse:
-    def __init__(self, body=b"{}"):
-        self._body = body
-
-    def read(self):
-        return self._body
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc):
-        return False
-
-
 @pytest.fixture
 def bus(tmp_path, monkeypatch):
-    posted = []
+    """`posted` collects the JSON bodies of POSTs; `link` steers the wire.
 
-    def fake_urlopen(req, timeout=None, context=None):
-        posted.append(json.loads(req.data.decode()) if req.data else None)
-        return FakeResponse()
+    `link["down"] = True` simulates an outage, which is the condition the
+    outbox exists for; `link["get"]` is what a GET answers.
+    """
+    posted: list = []
+    link: dict = {"down": False, "get": {}}
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    def handler(sent):
+        if link["down"]:
+            raise OSError("link down")
+        if sent.method == "POST":
+            posted.append(sent.json())
+            return 200, b"{}"
+        return 200, json.dumps(link["get"]).encode()
+
+    fakehttp.install(monkeypatch, handler)
     store = Store(tmp_path / "o.db")
     b = HttpBus(base_url="https://x.test", node_id="n1", dashboard_key="k",
                 store=store, role="prop")
+    b.link = link                      # type: ignore[attr-defined]
     return b, store, posted
 
 
@@ -122,18 +120,16 @@ def test_the_queue_does_not_grow_while_the_link_is_up(bus):
     assert b.drain() == 0
 
 
-def test_a_failed_send_is_kept_and_retried(bus, monkeypatch):
+def test_a_failed_send_is_kept_and_retried(bus):
     """The other half: the queue exists so a fill is never lost."""
     b, store, _posted = bus
-    monkeypatch.setattr("urllib.request.urlopen",
-                        lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
+    b.link["down"] = True
     ev = Event(kind=Kind.PROP_ORDER_FILLED, prop_ticket=7, symbol="XAUUSD",
                side=Side.BUY, volume=0.1)
     assert not b.publish(ev)
     assert unsent(store) == 1
 
-    monkeypatch.setattr("urllib.request.urlopen",
-                        lambda *a, **k: FakeResponse())
+    b.link["down"] = False
     assert b.drain() == 1
     assert unsent(store) == 0
 
@@ -148,10 +144,9 @@ def test_a_snapshot_is_never_queued(bus):
     assert store.conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
 
 
-def test_a_lost_snapshot_is_not_retried(bus, monkeypatch):
+def test_a_lost_snapshot_is_not_retried(bus):
     b, store, _posted = bus
-    monkeypatch.setattr("urllib.request.urlopen",
-                        lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
+    b.link["down"] = True
     assert not b.publish(Event(kind=Kind.PROP_SNAPSHOT, lineage_id="8"))
     assert store.conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
     assert b.drain() == 0
@@ -213,31 +208,19 @@ def test_a_received_event_is_not_queued_for_sending(bus):
                side=Side.BUY, volume=0.1)
 
     seen = []
-    import json as _json
-    import urllib.request
-
-    def reply(req, timeout=None, context=None):
-        if req.get_method() == "GET":
-            return FakeResponse(_json.dumps(
-                {"events": [ev.to_dict()], "cursor": "1"}).encode())
-        posted.append(_json.loads(req.data.decode()))
-        return FakeResponse()
-
-    urllib.request.urlopen = reply
+    b.link["get"] = {"events": [ev.to_dict()], "cursor": "1"}
     assert b.poll(seen.append) == 1
     assert len(seen) == 1, "it must still reach the handler"
     assert unsent(store) == 0, "a received event is not ours to deliver"
     assert b.drain() == 0
 
 
-def test_a_received_event_is_handled_once(bus, monkeypatch):
+def test_a_received_event_is_handled_once(bus):
     """The dedupe the row exists for in the first place."""
     b, store, _posted = bus
     ev = Event(kind=Kind.PROP_ORDER_FILLED, prop_ticket=78, symbol="XAUUSD",
                side=Side.BUY, volume=0.1)
-    import json as _json
-    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: FakeResponse(
-        _json.dumps({"events": [ev.to_dict()], "cursor": "1"}).encode()))
+    b.link["get"] = {"events": [ev.to_dict()], "cursor": "1"}
 
     seen = []
     b.poll(seen.append)

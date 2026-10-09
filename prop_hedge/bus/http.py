@@ -13,13 +13,27 @@ lost fill is a hedge that never happened, and nothing downstream can detect it.
 The control host being unreachable is a NORMAL condition, not an error path. The
 role keeps hedging off its cached mandate (plan 4.5) and the ledger catches up
 when the link returns.
+
+CONNECTION REUSE
+----------------
+`urllib.request.urlopen` opens a NEW connection per call, so every request paid a
+full TLS handshake. Measured against the live host: ~350 ms round trip of which
+~230 ms was handshake, and a market fill crosses this path twice -- once when the
+prop role posts and once when the hedge role polls. This module now keeps one
+`HTTPSConnection` per process and reuses it, which is the cheapest latency the
+system has to give. A dead connection is reopened once and the request retried;
+a connection that keeps failing falls back to the normal "control host is
+unreachable" path, which was always a supported state.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
+import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
@@ -45,6 +59,18 @@ class HttpBus:
         # Without it every cause looks the same from the log: a lineage that was
         # deleted, one that never opened, and a cable pulled out of the wall.
         self.last_mandate_reason = ""
+
+        # One connection, reused. `_lock` because the supervisor's tick and the
+        # drain can both reach the wire, and two threads sharing one HTTP
+        # connection interleave their responses into nonsense.
+        parsed = urllib.parse.urlparse(self.base_url)
+        self._host = parsed.hostname or ""
+        self._port = parsed.port
+        self._https = parsed.scheme != "http"
+        self._prefix = parsed.path.rstrip("/")
+        self._conn: http.client.HTTPConnection | None = None
+        self._lock = threading.Lock()
+
         if not verify_tls:
             # Only for a self-signed control host on a private network. The
             # dashboard key crosses the wire on every request, so plain HTTP or
@@ -155,7 +181,7 @@ class HttpBus:
             return False
 
     def close(self) -> None:
-        pass
+        self._drop()
 
     # ------------------------------------------------------------------ #
     def _flush_one(self, ev: Event) -> bool:
@@ -168,25 +194,62 @@ class HttpBus:
         self.store.mark_sent([ev.key])
         return True
 
+    def _drop(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _conn_for(self) -> http.client.HTTPConnection:
+        if self._conn is not None:
+            return self._conn
+        if self._https:
+            self._conn = http.client.HTTPSConnection(
+                self._host, self._port, timeout=self.timeout, context=self._ctx)
+        else:
+            self._conn = http.client.HTTPConnection(
+                self._host, self._port, timeout=self.timeout)
+        return self._conn
+
     def _request(self, method: str, path: str,
                  payload: dict | None = None) -> dict[str, Any]:
         data = json.dumps(payload).encode() if payload is not None else None
-        req = urllib.request.Request(
-            f"{self.base_url}{path}", data=data, method=method,
-            headers={"Content-Type": "application/json",
-                     # `auth.py` reads X-API-Key -- for BOTH secrets; which one
-                     # is required is decided per endpoint, not per header name.
-                     # The agent wire sits behind MASTER, so this carries the
-                     # master key. Spelling it X-Dashboard-Key made every single
-                     # request 401, and because each caller logs at debug and
-                     # degrades politely, the only visible symptom was the hedge
-                     # role reporting the control host "unreachable".
-                     "X-API-Key": self.key,
-                     "X-Node-Id": self.node_id})
-        with urllib.request.urlopen(req, timeout=self.timeout,
-                                    context=self._ctx) as r:
-            body = r.read()
-        return json.loads(body) if body else {}
+        headers = {
+            "Content-Type": "application/json",
+            # `auth.py` reads X-API-Key -- for BOTH secrets; which one is
+            # required is decided per endpoint, not per header name. The agent
+            # wire sits behind MASTER, so this carries the master key. Spelling
+            # it X-Dashboard-Key made every single request 401, and because each
+            # caller logs at debug and degrades politely, the only visible
+            # symptom was the hedge role reporting the host "unreachable".
+            "X-API-Key": self.key,
+            "X-Node-Id": self.node_id,
+        }
+        url = f"{self._prefix}{path}"
+
+        with self._lock:
+            # One retry, and only one. A pooled connection the server has since
+            # closed fails on the NEXT request rather than at close time, so a
+            # single reopen is expected traffic, not an error. Anything beyond
+            # that is a real outage and belongs on the unreachable path.
+            for attempt in (1, 2):
+                try:
+                    conn = self._conn_for()
+                    conn.request(method, url, body=data, headers=headers)
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    if resp.status >= 400:
+                        self._drop()
+                        raise urllib.error.HTTPError(
+                            url, resp.status, resp.reason, resp.headers, None)
+                    return json.loads(body) if body else {}
+                except (http.client.HTTPException, OSError):
+                    self._drop()
+                    if attempt == 2:
+                        raise
+        raise AssertionError("unreachable")
 
     def _get(self, path: str) -> dict[str, Any]:
         return self._request("GET", path)

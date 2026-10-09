@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
+import fakehttp
 from prop_hedge.bus.http import HttpBus
 from prop_hedge.events import Event, Kind, Side
 from prop_hedge.mandate import MandateCache
@@ -47,31 +48,27 @@ MANDATE = {
 }
 
 
-class FakeResponse:
-    def __init__(self, body: bytes) -> None:
-        self._body = body
-
-    def read(self) -> bytes:
-        return self._body
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc) -> bool:
-        return False
-
-
 @pytest.fixture
 def wire(tmp_path, monkeypatch):
-    """A bus whose urlopen is recorded instead of sent."""
-    sent: list = []
+    """A bus whose requests are recorded instead of sent.
+
+    The seam is `http.client`, not `urllib`: the transport keeps one pooled
+    connection now, because a fresh TLS handshake per request was ~230ms of
+    every ~350ms round trip, and a market fill crosses this path twice.
+
+    `reply` steers it -- `body` is the JSON answered, `raise` fails every call,
+    `fail_once` fails the next one only.
+    """
     reply: dict = {"body": {}}
 
-    def fake_urlopen(req, timeout=None, context=None):
-        sent.append(req)
-        return FakeResponse(json.dumps(reply["body"]).encode())
+    def handler(_sent):
+        if reply.get("raise"):
+            raise OSError(reply["raise"])
+        if reply.pop("fail_once", False):
+            raise OSError("server closed the connection")
+        return 200, json.dumps(reply["body"]).encode()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    sent = fakehttp.install(monkeypatch, handler)
     bus = HttpBus(base_url="https://sync.example/", node_id="hedge-pc-1",
                   dashboard_key="SEKRIT", store=Store(tmp_path / "s.db"),
                   role="hedge")
@@ -139,14 +136,47 @@ def test_no_active_lineage_reads_as_no_mandate(wire):
     assert bus.fetch_mandate() is None
 
 
-def test_unreachable_host_reads_as_no_mandate(wire, monkeypatch):
-    bus, _sent, _reply = wire
-
-    def boom(*_a, **_kw):
-        raise OSError("connection refused")
-
-    monkeypatch.setattr("urllib.request.urlopen", boom)
+def test_unreachable_host_reads_as_no_mandate(wire):
+    bus, _sent, reply = wire
+    reply["raise"] = "connection refused"
     assert bus.fetch_mandate("7") is None
+
+
+# --------------------------------------------------------------------------- #
+# connection reuse
+# --------------------------------------------------------------------------- #
+def test_one_connection_serves_every_request(wire):
+    """The latency fix. A new connection per call meant a full TLS handshake
+    per call -- ~230ms of every ~350ms round trip to the control host."""
+    bus, sent, reply = wire
+    reply["body"] = {"mandate": MANDATE}
+
+    for _ in range(5):
+        bus.fetch_mandate("7")
+
+    assert len(sent) == 5
+    assert len(sent.connections) == 1, "a connection per request is the bug"
+
+
+def test_a_dropped_connection_is_reopened_once(wire):
+    """A pooled connection the server has since closed fails on the NEXT
+    request rather than at close time, so one reopen is expected traffic and
+    must not surface as an outage."""
+    bus, sent, reply = wire
+    reply["body"] = {"mandate": MANDATE}
+    assert bus.fetch_mandate("7") is not None          # opens connection 1
+
+    reply["fail_once"] = True
+    assert bus.fetch_mandate("7") is not None, "a stale connection must retry"
+    assert len(sent.connections) == 2, "it should have reopened exactly once"
+
+
+def test_a_real_outage_still_reads_as_unreachable(wire):
+    """One retry, and only one -- the rest is the outbox's job."""
+    bus, _sent, reply = wire
+    reply["raise"] = "no route to host"
+    assert bus.fetch_mandate("7") is None
+    assert bus.heartbeat({"role": "hedge"}) is False
 
 
 def test_the_unwrapped_mandate_is_one_the_cache_accepts(wire, tmp_path):
