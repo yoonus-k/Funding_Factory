@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 22
 
 
 class SchemaVersionError(RuntimeError):
@@ -1064,6 +1064,221 @@ V19 = [
     "ALTER TABLE fleet_policy ADD COLUMN notify_rate_per_minute INTEGER NOT NULL DEFAULT 15",
 ]
 
+
+# ---------------------------------------------------------------------------
+# v20 -- the Funding Factory. Sequential hedged challenges upstream of the
+# ladder: one account at a time, hedged so a failure costs ~$0, graduating to a
+# funded seat on its first payout. See Prop_Hedge/docs/funding_factory_plan.md.
+# ---------------------------------------------------------------------------
+
+# One row per lineage. `sunk_cost` and `k_per_percent` are the model; everything
+# else is either measurement or the frozen-per-stage bookkeeping that keeps K from
+# being recomputed mid-stage.
+HEDGE_LEDGER_DDL = """
+CREATE TABLE IF NOT EXISTS hedge_ledger (
+    account_id         INTEGER PRIMARY KEY REFERENCES prop_account(account_id),
+    stage              TEXT    NOT NULL,
+    -- Everything sunk into this lineage: fee + each passed stage's REALISED
+    -- hedge cost - payouts credited. Floors at zero, at which point K is 0 and
+    -- the hedge correctly stops trading.
+    sunk_cost          REAL    NOT NULL DEFAULT 0,
+    -- Hedge/% = sunk / (MLL% - friction_allowance). FROZEN for the stage: it is
+    -- written by hedger.start_stage and by nothing else.
+    k_per_percent      REAL    NOT NULL DEFAULT 0,
+    friction_allowance REAL    NOT NULL DEFAULT 0,
+    friction_accrued   REAL    NOT NULL DEFAULT 0,
+    lambda_exec        REAL    NOT NULL DEFAULT 0,
+    lambda_basis       REAL    NOT NULL DEFAULT 0,
+    -- EMA counters for the estimator, as JSON. Here rather than in columns
+    -- because the shape is the estimator's business and migrating it should not
+    -- need a migration.
+    friction_state     TEXT,
+    stage_hedge_pnl    REAL    NOT NULL DEFAULT 0,
+    stage_trades       INTEGER NOT NULL DEFAULT 0,
+    hedge_ratio        REAL    NOT NULL DEFAULT 1.0,
+    -- Bumped on every start_stage. The agent ignores an older version, so an
+    -- out-of-order reply on a flaky link cannot walk K back a stage.
+    mandate_version    INTEGER NOT NULL DEFAULT 0,
+    revoked            INTEGER NOT NULL DEFAULT 0,
+    note               TEXT,
+    updated_at         TEXT    NOT NULL
+)
+"""
+
+# One row per prop trade, and its mirror. `basis_points` is the number that says
+# whether the hedge is working at all.
+HEDGE_POSITION_DDL = """
+CREATE TABLE IF NOT EXISTS hedge_position (
+    prop_ticket   INTEGER PRIMARY KEY,
+    account_id    INTEGER REFERENCES prop_account(account_id),
+    hedge_ticket  INTEGER,
+    symbol        TEXT,
+    prop_side     TEXT,
+    hedge_side    TEXT,
+    order_type    TEXT,
+    entry_mode    TEXT,
+    lots          REAL,
+    k_at_open     REAL,
+    prop_entry    REAL,
+    hedge_entry   REAL,
+    basis_points  REAL,
+    prop_sl REAL, prop_tp REAL, hedge_sl REAL, hedge_tp REAL,
+    prop_exit REAL, hedge_exit REAL,
+    exec_cost     REAL DEFAULT 0,
+    realised_pnl  REAL DEFAULT 0,
+    state         TEXT NOT NULL,
+    note          TEXT,
+    opened_at     TEXT,
+    closed_at     TEXT,
+    detect_latency_ms REAL,
+    fill_latency_ms   REAL
+)
+"""
+
+# Versioned, append-only. Edited from the dashboard, audited on change, and never
+# a Python literal anywhere else.
+FACTORY_POLICY_DDL = """
+CREATE TABLE IF NOT EXISTS factory_policy (
+    version                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    hedge_ratio             REAL,
+    cost_aware_sizing       INTEGER,
+    include_basis_in_lambda INTEGER,
+    friction_alpha          REAL,
+    max_friction_share      REAL,
+    mandate_ttl_seconds     REAL,
+    mandate_refresh_seconds REAL,
+    basis_alert_points      REAL,
+    max_hedge_lots          REAL,
+    deadman_seconds         REAL,
+    mirror_brackets         INTEGER,
+    require_confirm         INTEGER,
+    execute                 INTEGER,
+    on_basis_blowout        TEXT,
+    symbol_map              TEXT,
+    -- N per stage. risk% = MLL%/N and RR = Target%/risk%, so these three numbers
+    -- ARE the trading plan. Policy rather than firm data: the firm sets the max
+    -- loss, you choose how many trades you will spend reaching it.
+    n_eval1                 INTEGER,
+    n_eval2                 INTEGER,
+    n_funded                INTEGER,
+    note                    TEXT,
+    created_by              TEXT,
+    created_at              TEXT NOT NULL
+)
+"""
+
+# The factory's own append-only event log. `signal_event` could not be reused:
+# its `master_ticket` is NOT NULL and a PROP_SNAPSHOT has no ticket, and it has no
+# payload column to carry the agent's event shape.
+FACTORY_EVENT_DDL = """
+CREATE TABLE IF NOT EXISTS factory_event (
+    event_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- The agent's Event.key. UNIQUE is the whole idempotency guarantee: delivery
+    -- is at-least-once, so a replayed fill must not be able to open a second
+    -- hedge. Snapshots carry a unique counter in their key because they describe
+    -- STATE and every one must be applied.
+    key         TEXT NOT NULL UNIQUE,
+    kind        TEXT NOT NULL,
+    prop_ticket INTEGER,
+    payload     TEXT NOT NULL,
+    source_node TEXT,
+    at_ts       TEXT,
+    received_at TEXT NOT NULL
+)
+"""
+
+# The friction estimator's running state. Its OWN table rather than a key in
+# `meta`: `meta` is "keep" in the reset plan and this is measurement derived from
+# trades, so it belongs wherever those trades go. One row.
+FACTORY_FRICTION_DDL = """
+CREATE TABLE IF NOT EXISTS factory_friction (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    -- lambda = execCost / (K x risk%) = costPerLot / (stop_points x point_value).
+    -- A property of the BROKER AND THE STRATEGY, not of any one account, which is
+    -- why it is fleet-wide: keyed per account it reset on every new lineage and
+    -- cost-aware sizing never engaged at all.
+    state       TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+)
+"""
+
+FACTORY_HEARTBEAT_DDL = """
+CREATE TABLE IF NOT EXISTS factory_heartbeat (
+    node_id       TEXT PRIMARY KEY,
+    role          TEXT NOT NULL,
+    lineage_id    TEXT,
+    -- Process health and TERMINAL health are different failures: a role
+    -- heartbeating through a dead MT5 link looks perfectly healthy while hedging
+    -- nothing, so both are stored and the dashboard shows both.
+    session_alive INTEGER NOT NULL DEFAULT 0,
+    execute       INTEGER NOT NULL DEFAULT 0,
+    poll_interval_ms INTEGER,
+    outbox_unsent INTEGER,
+    last_ping     TEXT NOT NULL,
+    note          TEXT
+)
+"""
+
+# `node.role` carries a CHECK, and SQLite cannot widen one in place -- the table
+# has to be rebuilt. Done explicitly here rather than by dropping the constraint,
+# because the constraint is what stops a typo becoming a node nobody routes to.
+V20 = [
+    HEDGE_LEDGER_DDL,
+    HEDGE_POSITION_DDL,
+    FACTORY_POLICY_DDL,
+    FACTORY_EVENT_DDL,
+    FACTORY_FRICTION_DDL,
+    FACTORY_HEARTBEAT_DDL,
+    "CREATE INDEX IF NOT EXISTS factory_event_kind "
+    "ON factory_event (kind, event_id)",
+    "CREATE INDEX IF NOT EXISTS hedge_position_state ON hedge_position (state)",
+    "CREATE INDEX IF NOT EXISTS hedge_position_account "
+    "ON hedge_position (account_id)",
+    """CREATE TABLE node_v20 (
+        node_id        TEXT PRIMARY KEY,
+        role           TEXT NOT NULL CHECK (role IN
+                           ('master','slave','prop','hedge')),
+        account_id     INTEGER REFERENCES prop_account(account_id),
+        broker         TEXT,
+        ea_version     TEXT,
+        terminal_build INTEGER,
+        first_seen     TEXT NOT NULL,
+        last_ping      TEXT,
+        note           TEXT
+    )""",
+    "INSERT INTO node_v20 (node_id, role, account_id, broker, ea_version, "
+    "terminal_build, first_seen, last_ping, note) "
+    "SELECT node_id, role, account_id, broker, ea_version, terminal_build, "
+    "first_seen, last_ping, note FROM node",
+    "DROP TABLE node",
+    "ALTER TABLE node_v20 RENAME TO node",
+]
+
+
+# v21 Two covering indexes for the "latest row for this key" lookups on the
+#     hot path, which the obvious index does not serve: ordering by `at_ts`
+#     when the query orders by the autoincrement id makes SQLite collect every
+#     row for the key and sort it in a temp B-tree to take one. At 72k
+#     reconciliation rows across six accounts that was ~12k rows sorted on
+#     EVERY master sync -- 10% of a CPU on a 2-vCPU box, enough for the host to
+#     throttle the whole machine.
+#
+#     They live here and NOT in `INDEXES`, which is spliced into v2: at v2
+#     `reconciliation` does not exist yet, so a fresh install would die
+#     creating an index on a missing table. A fresh file runs every migration,
+#     so it still ends up with both.
+V21 = [
+    "CREATE INDEX IF NOT EXISTS ix_recon_latest ON reconciliation(account_id, recon_id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_snapshot_latest ON account_snapshot(node_id, snapshot_id DESC)",
+]
+
+# v22 The heartbeat's own facts, as JSON. One column rather than twenty typed
+#     ones: the readiness panel asks "will the next trade be hedged", the list
+#     of things that can answer no grows with every failure we find, and a
+#     migration per question is how that list stops growing. The typed columns
+#     above stay -- they are what `fleet.node_status` and the roles table read.
+V22 = ["ALTER TABLE factory_heartbeat ADD COLUMN facts TEXT"]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1083,6 +1298,9 @@ MIGRATIONS: dict[int, list[str]] = {
     17: V17,
     18: V18,
     19: V19,
+    20: V20,
+    21: V21,
+    22: V22,
 }
 
 

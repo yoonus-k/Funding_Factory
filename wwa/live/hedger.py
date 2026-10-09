@@ -1,0 +1,692 @@
+"""THE HEDGE LEDGER: what the sunk cost is, what K is, and what the agent may do.
+
+The brain of the Funding Factory. The agent applies K; this module decides it.
+That split is the one rule that keeps three implementations of the same arithmetic
+honest -- the MQL5 simulator is the oracle, this is the live ledger, and
+`prop_hedge/sizing.py` on the agent is one formula with no opinions.
+`checks/hedgeparity.py` asserts the first two agree step for step.
+
+THE MODEL, in four lines (Desktop\\Prop_hedge.xlsx rows 9-12)
+------------------------------------------------------------
+    Hedge/%     K = cumulative sunk cost / MLL%
+    Hedge/Trade = K x risk%
+    PASS cost   = K x Target%        premium paid when a stage is WON
+    FAIL gain   = K x MLL%      ==   the sunk cost, exactly
+
+That last identity is the whole point: size the hedge so losing the account's full
+max-loss returns precisely what has been sunk into it, and a blow-up costs $0 net.
+
+K IS FROZEN PER STAGE
+---------------------
+It is computed once, on a genuine stage change, from the deterministic ledger
+(fee + previous stages' realised hedge cost - payouts). It must NEVER be
+re-derived from the hedge's own realised P&L mid-stage: doing that makes the hedge
+re-size upward to chase losses it just took, which compounded ~1.31x per cycle in
+the first build and produced a -$76,717 "insurance cost". The frozen rule is also
+what lets the agent cache a mandate and keep the control host off the critical
+path -- there is nothing to recompute between trades.
+
+COST-AWARE DENOMINATOR
+----------------------
+The hedge must cover the sunk cost AND pay its own spread/slippage/commission, so
+the distance it earns over is the max-loss distance LESS the friction taken out of
+it:
+
+    K x MLL% - Lambda x K = sunk    =>    K = sunk / (MLL% - Lambda)
+
+`Lambda = T_fail x lambda x risk%`, both terms measured live. Lambda is clamped to
+half of MLL% so K can at most double -- the numeric fence around the runaway above.
+With zero execution costs Lambda is 0 and K collapses to the workbook's own
+sunk/MLL% exactly.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+# Agent-side settings travel on the mandate so there is ONE place to change them.
+POLICY_DEFAULTS: dict[str, float | bool | str] = {
+    # 0.50 is the measured balance point between cost and ruin risk, not a guess:
+    # at the observed 30.4% pass rate full cover is EV-negative, and 0 leaves a
+    # 22.4% chance of ruining a $3,000 bankroll. See the plan, section 9.
+    "hedge_ratio": 0.50,
+    "cost_aware_sizing": True,
+    "include_basis_in_lambda": True,
+    "friction_alpha": 0.20,
+    # Do NOT raise. This is the fence around the runaway-K failure mode.
+    "max_friction_share": 0.50,
+    "mandate_ttl_seconds": 900.0,
+    "mandate_refresh_seconds": 60.0,
+    "basis_alert_points": 30.0,
+    "max_hedge_lots": 6.0,
+    "deadman_seconds": 1800.0,
+    "mirror_brackets": True,
+    "require_confirm": True,
+    "execute": False,
+    "on_basis_blowout": "alert",      # alert | close_both
+    "symbol_map": "",                 # "XAUUSD:XAUUSDm"
+    # N, the trades-to-fail divisor, per stage. risk% = MLL% / N and RR =
+    # Target% / risk%, so these three numbers ARE the trading plan. They are
+    # policy and not firm data: the firm sets the max loss, you choose how many
+    # trades you are willing to spend reaching it.
+    #   FundedNext caps risk at 3% on a funded account, which forces N >= 4 there
+    #   (10/4 = 2.5%). 5 gives 2.0% with room to spare.
+    "n_eval1": 3,
+    "n_eval2": 3,
+    "n_funded": 5,
+}
+
+# Stage ordering, and the firm columns each stage reads its numbers from.
+STAGES = ("eval1", "eval2", "funded")
+
+
+#  `db.now()` is naive UTC and byte-compatible with every timestamp already on
+#  disk -- see its docstring. An offset-aware stamp here made `fleet.node_status`
+#  raise on the subtraction, so the Factory tab could not render at all.
+from .db import now
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# Stage parameters
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class StageParams:
+    """Target%, MLL% and N are the TRUE inputs. risk% and RR are DERIVED.
+
+    Everything is in PERCENTAGE POINTS (8.0 means 8%), matching how `firm` stores
+    them and how the workbook and the agent talk. `*_pct` properties give the
+    fraction where one is genuinely wanted.
+
+    Deriving `risk = MLL / N` rather than storing a rounded literal is why N full
+    losses sum to exactly the max loss. The simulator once stored 0.0333, so three
+    losses came to 9.99% and `CheckBlown` needed a tolerance hack -- which then
+    killed accounts early at -8.66%, where the hedge had only returned 86.6% of
+    the sunk cost.
+    """
+
+    stage: str
+    target_points: float       # 8.0 for 8%
+    mll_points: float          # 10.0
+    trades_to_fail: int        # N
+    split_pct: float           # 0.80, a fraction
+    payout_eligible: bool
+
+    @property
+    def risk_pct_points(self) -> float:
+        return self.mll_points / max(1, self.trades_to_fail)
+
+    @property
+    def rr(self) -> float:
+        r = self.risk_pct_points
+        return self.target_points / r if r else 0.0
+
+    @property
+    def target_pct(self) -> float:
+        return self.target_points / 100.0
+
+    @property
+    def max_loss_pct(self) -> float:
+        return self.mll_points / 100.0
+
+    @property
+    def risk_pct(self) -> float:
+        return self.risk_pct_points / 100.0
+
+    @property
+    def daily_loss_points(self) -> float:
+        """One full loss ends the trading day. Derived, so it follows N."""
+        return self.risk_pct_points
+
+
+def stage_params(conn, firm, stage: str) -> StageParams:
+    """Read a stage's numbers off the firm row and the policy.
+
+    `firm` stores percentages as WHOLE NUMBERS (`eval_fail_pct = 10.0` is 10%),
+    and under names that describe an evaluation ladder rather than a workbook:
+
+        eval1  target eval_p1_target_pct   max loss eval_fail_pct
+        eval2  target eval_p2_target_pct   max loss eval_fail_pct
+        funded target funded_lock_pct      max loss funded_fail_pct
+
+    `funded_lock_pct` is how much profit is accumulated before a payout is taken,
+    which is exactly what the simulator calls the funded target.
+    """
+    pol = policy(conn)
+    if stage == "eval1":
+        target, mll, n = "eval_p1_target_pct", "eval_fail_pct", pol["n_eval1"]
+    elif stage == "eval2":
+        target, mll, n = "eval_p2_target_pct", "eval_fail_pct", pol["n_eval2"]
+    elif stage == "funded":
+        target, mll, n = "funded_lock_pct", "funded_fail_pct", pol["n_funded"]
+    else:
+        raise ValueError(f"unknown stage {stage!r}")
+
+    return StageParams(
+        stage=stage,
+        target_points=float(_col(firm, target, 8.0)),
+        mll_points=float(_col(firm, mll, 10.0)),
+        trades_to_fail=max(1, int(n)),
+        split_pct=float(_col(firm, "funded_profit_split_pct", 80.0)) / 100.0,
+        payout_eligible=(stage == "funded"),
+    )
+
+
+def _col(row, name: str, default):
+    try:
+        v = row[name]
+    except (IndexError, KeyError, TypeError):
+        return default
+    return default if v is None else v
+
+
+# ---------------------------------------------------------------------------
+# Friction estimator
+# ---------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class Friction:
+    """Self-calibrating estimate of what the hedge's own costs take out of a stage.
+
+    lambda := execCost / (K x risk%)  ==  costPerLot / (stop_points x point_value)
+
+    It depends only on the STOP DISTANCE and the broker's tariff -- not on K, not
+    on the phase, not on account size -- which is what makes one running estimate
+    legitimate. Measured on the 2025 run: 0.0809 mean at $22.50/lot, implying a
+    $2.78 average stop.
+
+    `trades_per_stage` is learned from FAILED stages only. K exists to make the
+    failure path whole, so the friction that matters is the friction incurred on
+    the way to a failure -- and failing stages are materially longer than passing
+    ones (P1 5.0 vs 3.7, P2 7.8 vs 3.5, measured). Blending the two under-sizes
+    the cover on exactly the path it exists to cover.
+    """
+
+    lam: float = 0.0
+    lam_samples: int = 0
+    lam_sum: float = 0.0
+    lam_basis: float = 0.0
+    basis_samples: int = 0
+    trades_per_stage: dict[str, float] = field(default_factory=dict)
+    stage_samples: dict[str, int] = field(default_factory=dict)
+    alpha: float = 0.20
+
+    #  Stored fleet-wide in `factory_friction`, NOT on the ledger, because lambda is a property of the
+    #  BROKER AND THE STRATEGY -- cost per lot over the stop distance -- and not
+    #  of any one account. Keyed per account it reset on every new lineage, so
+    #  `lam_samples` was always 0 when `start_stage` asked for an allowance and
+    #  cost-aware sizing never engaged at all. The ledger keeps a copy of the two
+    #  lambdas for the dashboard; this is the authoritative state.
+
+    @classmethod
+    def load(cls, conn: sqlite3.Connection) -> "Friction":
+        f = cls()
+        row = conn.execute(
+            "SELECT state FROM factory_friction WHERE id=1").fetchone()
+        if row is None or not row["state"]:
+            return f
+        st = json.loads(row["state"])
+        f.lam = float(st.get("lam", 0.0))
+        f.lam_basis = float(st.get("lam_basis", 0.0))
+        f.lam_samples = int(st.get("lam_samples", 0))
+        f.lam_sum = float(st.get("lam_sum", 0.0))
+        f.basis_samples = int(st.get("basis_samples", 0))
+        f.trades_per_stage = {k: float(v) for k, v
+                              in (st.get("trades_per_stage") or {}).items()}
+        f.stage_samples = {k: int(v) for k, v
+                           in (st.get("stage_samples") or {}).items()}
+        return f
+
+    def save(self, conn: sqlite3.Connection) -> None:
+        conn.execute("INSERT INTO factory_friction (id, state, updated_at) "
+                     "VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET "
+                     "state=excluded.state, updated_at=excluded.updated_at",
+                     (self.state_json(), now()))
+
+    def state_json(self) -> str:
+        return json.dumps({"lam": self.lam, "lam_basis": self.lam_basis,
+                           "lam_samples": self.lam_samples,
+                           "lam_sum": self.lam_sum,
+                           "basis_samples": self.basis_samples,
+                           "trades_per_stage": self.trades_per_stage,
+                           "stage_samples": self.stage_samples})
+
+    # -- observation --------------------------------------------------------
+    def observe_cost(self, *, exec_cost: float, k: float,
+                     risk_pct_points: float) -> None:
+        denom = k * risk_pct_points                # = Hedge/Trade, in dollars
+        if denom <= 0 or exec_cost <= 0:
+            return
+        obs = exec_cost / denom
+        if not 0.0 < obs < 1.0:
+            return                                 # nonsense sample
+        self.lam_samples += 1
+        self.lam_sum += obs
+        self.lam = obs if self.lam_samples == 1 else (
+            (1 - self.alpha) * self.lam + self.alpha * obs)
+
+    def observe_basis(self, *, basis_points: float,
+                      stop_distance_points: float) -> None:
+        """Entry basis is friction too, and the sizing model already absorbs
+        friction -- so a market-mode hedge is automatically sized larger to cover
+        its own slippage. No new mechanism, just a second term in lambda."""
+        if stop_distance_points <= 0 or basis_points < 0:
+            return
+        obs = basis_points / stop_distance_points
+        if obs >= 1.0:
+            return
+        self.basis_samples += 1
+        self.lam_basis = obs if self.basis_samples == 1 else (
+            (1 - self.alpha) * self.lam_basis + self.alpha * obs)
+
+    def observe_stage_end(self, stage: str, trades: int, *, failed: bool) -> None:
+        if not failed or trades <= 0:
+            return
+        n = self.stage_samples.get(stage, 0) + 1
+        self.stage_samples[stage] = n
+        prev = self.trades_per_stage.get(stage)
+        self.trades_per_stage[stage] = (
+            float(trades) if n == 1 or prev is None
+            else (1 - self.alpha) * prev + self.alpha * trades)
+
+    # -- the number StartStage needs ---------------------------------------
+    def lam_total(self, *, include_basis: bool) -> float:
+        return self.lam + (self.lam_basis if include_basis else 0.0)
+
+    def per_unit_k(self, p: StageParams, *, cost_aware: bool,
+                   include_basis: bool, max_share: float) -> float:
+        """Lambda for the stage about to start, in the same units as MLL%."""
+        if not cost_aware or self.lam_samples <= 0:
+            return 0.0
+        t = self.trades_per_stage.get(p.stage) or float(p.trades_to_fail)
+        t = max(1.0, t)
+        lam = t * self.lam_total(include_basis=include_basis) * p.risk_pct_points
+        return min(lam, p.mll_points * max_share)
+
+
+# ---------------------------------------------------------------------------
+# Policy
+# ---------------------------------------------------------------------------
+
+def policy(conn: sqlite3.Connection) -> dict:
+    """The current factory policy, defaults filled in. One row, versioned."""
+    out = dict(POLICY_DEFAULTS)
+    row = conn.execute(
+        "SELECT * FROM factory_policy ORDER BY version DESC LIMIT 1").fetchone()
+    if row is None:
+        return out
+    for k in out:
+        try:
+            v = row[k]
+        except (IndexError, KeyError):
+            continue
+        if v is None:
+            continue
+        out[k] = bool(v) if isinstance(out[k], bool) else (
+            type(out[k])(v) if not isinstance(out[k], str) else v)
+    out["version"] = row["version"]
+    return out
+
+
+def symbol_map(pol: dict) -> dict[str, str]:
+    raw = str(pol.get("symbol_map") or "")
+    out: dict[str, str] = {}
+    for part in raw.split(","):
+        if ":" in part:
+            a, b = part.split(":", 1)
+            out[a.strip()] = b.strip()
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The ledger
+# ---------------------------------------------------------------------------
+
+def read_ledger(conn: sqlite3.Connection, account_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM hedge_ledger WHERE account_id=?",
+                        (account_id,)).fetchone()
+
+
+def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
+                sunk_cost: float | None = None, actor: str = "system") -> dict:
+    """Freeze K for a stage. The ONLY place K is computed.
+
+    `sunk_cost` None carries the ledger's current figure forward, which is the
+    normal path. Pass it explicitly only when seeding a lineage.
+    """
+    account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                           (account_id,)).fetchone()
+    if account is None:
+        raise ValueError(f"no such account {account_id}")
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (account["firm_id"],)).fetchone()
+    p = stage_params(conn, firm, stage)
+    pol = policy(conn)
+    fr = Friction.load(conn)
+    fr.alpha = float(pol["friction_alpha"])
+
+    prev = read_ledger(conn, account_id)
+    if sunk_cost is None:
+        sunk_cost = float(prev["sunk_cost"]) if prev else 0.0
+
+    # Floors at zero: once payouts have returned more than has been sunk there is
+    # nothing left to recover, K becomes 0 and the hedge simply stops trading.
+    # Self-limiting by construction.
+    sunk = max(0.0, float(sunk_cost))
+
+    allowance = fr.per_unit_k(
+        p, cost_aware=bool(pol["cost_aware_sizing"]),
+        include_basis=bool(pol["include_basis_in_lambda"]),
+        max_share=float(pol["max_friction_share"]))
+    denom = p.mll_points - allowance
+    # Re-assert the floor here too: an under-floored denominator is the shape of
+    # the runaway-K bug and must not be reachable from any caller.
+    denom = max(denom, p.mll_points * 0.5)
+
+    ratio = max(0.0, float(pol["hedge_ratio"]))
+    k = ratio * sunk / denom if denom > 0 else 0.0
+
+    version = (int(prev["mandate_version"]) if prev else 0) + 1
+    conn.execute("""
+        INSERT INTO hedge_ledger (account_id, stage, sunk_cost, k_per_percent,
+            friction_allowance, friction_accrued, lambda_exec, lambda_basis,
+            friction_state, stage_hedge_pnl, stage_trades, hedge_ratio,
+            mandate_version, revoked, updated_at)
+        VALUES (?,?,?,?,?,0,?,?,?,0,0,?,?,0,?)
+        ON CONFLICT(account_id) DO UPDATE SET
+            stage=excluded.stage, sunk_cost=excluded.sunk_cost,
+            k_per_percent=excluded.k_per_percent,
+            friction_allowance=excluded.friction_allowance,
+            friction_accrued=0, stage_hedge_pnl=0, stage_trades=0,
+            lambda_exec=excluded.lambda_exec,
+            lambda_basis=excluded.lambda_basis,
+            friction_state=excluded.friction_state,
+            hedge_ratio=excluded.hedge_ratio,
+            mandate_version=excluded.mandate_version,
+            revoked=0, updated_at=excluded.updated_at
+    """, (account_id, stage, sunk, k, allowance, fr.lam, fr.lam_basis,
+          fr.state_json(), ratio, version, now()))
+
+    return {"account_id": account_id, "stage": stage, "sunk_cost": sunk,
+            "k_per_percent": k, "friction_allowance": allowance,
+            "risk_pct_points": p.risk_pct_points, "mandate_version": version,
+            "expected_fail_gain": k * p.mll_points,
+            "expected_pass_cost": k * p.target_points}
+
+
+def observe_trade(conn: sqlite3.Connection, account_id: int, *,
+                  hedge_pnl: float, exec_cost: float,
+                  basis_points: float | None = None,
+                  stop_distance_points: float | None = None) -> None:
+    # NOTE on these two: only their RATIO is used, so the unit is free -- but it
+    # must be the SAME unit for both. The caller passes price units, because
+    # "points" differ per broker and mixing a 3-decimal basis with a 2-decimal
+    # stop put lambda_basis out by 10x.
+    """Fold one settled hedge round turn into the ledger.
+
+    Realised hedge P&L accumulates in `stage_hedge_pnl` for reporting and for
+    `close_stage`'s PASS accounting. It does NOT touch `sunk_cost` or `K` here --
+    that is the -$76,717 bug. Only the friction RATE feeds back, and only into the
+    next stage's denominator.
+    """
+    led = read_ledger(conn, account_id)
+    if led is None:
+        return
+    pol = policy(conn)
+    fr = Friction.load(conn)
+    fr.alpha = float(pol["friction_alpha"])
+    fr.observe_cost(exec_cost=exec_cost, k=float(led["k_per_percent"]),
+                    risk_pct_points=_risk_points(conn, account_id, led["stage"]))
+    if basis_points is not None and stop_distance_points:
+        fr.observe_basis(basis_points=basis_points,
+                         stop_distance_points=stop_distance_points)
+    fr.save(conn)
+    conn.execute("""
+        UPDATE hedge_ledger SET
+            stage_hedge_pnl = stage_hedge_pnl + ?,
+            friction_accrued = friction_accrued + ?,
+            stage_trades = stage_trades + 1,
+            lambda_exec = ?, lambda_basis = ?, friction_state = ?,
+            updated_at = ?
+        WHERE account_id = ?
+    """, (hedge_pnl, exec_cost, fr.lam, fr.lam_basis, fr.state_json(), now(),
+          account_id))
+
+
+def close_stage(conn: sqlite3.Connection, account_id: int, *,
+                outcome: str) -> dict:
+    """Settle a stage. `outcome` is 'passed' | 'blown'.
+
+    On a PASS the stage's ACTUAL hedge cost -- premium plus the friction actually
+    paid on it -- goes into the sunk ledger, not the theoretical `K x Target%`.
+    Booking only the theoretical figure understated sunk by $939 across 22 blown
+    lineages in the 2025 run, which under-sized K on the next stage and is why a
+    blown lineage settled short of $0 instead of at it.
+
+    Clamped at 3x theoretical so a pathological grind cannot blow the ledger up --
+    same defensive reasoning as the K denominator floor.
+    """
+    led = read_ledger(conn, account_id)
+    if led is None:
+        raise ValueError(f"no ledger for account {account_id}")
+    account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                           (account_id,)).fetchone()
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (account["firm_id"],)).fetchone()
+    p = stage_params(conn, firm, led["stage"])
+
+    pol = policy(conn)
+    fr = Friction.load(conn)
+    fr.alpha = float(pol["friction_alpha"])
+    fr.observe_stage_end(led["stage"], int(led["stage_trades"] or 0),
+                         failed=(outcome == "blown"))
+
+    sunk = float(led["sunk_cost"])
+    booked = 0.0
+    if outcome == "passed":
+        theoretical = float(led["k_per_percent"]) * p.target_points
+        actual = -float(led["stage_hedge_pnl"] or 0.0)
+        booked = max(theoretical, actual)
+        if theoretical > 0:
+            booked = min(booked, theoretical * 3.0)
+        sunk += booked
+
+    fr.save(conn)
+    conn.execute("""
+        UPDATE hedge_ledger SET sunk_cost=?, friction_state=?, updated_at=?
+        WHERE account_id=?
+    """, (sunk, fr.state_json(), now(), account_id))
+    return {"outcome": outcome, "booked_pass_cost": booked, "sunk_cost": sunk,
+            "stage_trades": int(led["stage_trades"] or 0)}
+
+
+def credit_payout(conn: sqlite3.Connection, account_id: int,
+                  net: float) -> dict:
+    """Retire sunk cost with a payout, at ACCRUAL -- on the first funded lock.
+
+    Booking the funded PASS premium without crediting the earnings it bought made
+    sunk cost, and therefore K, compound 1.3x per lock. Credit and premium are
+    netted in the same step for that reason.
+    """
+    led = read_ledger(conn, account_id)
+    if led is None:
+        raise ValueError(f"no ledger for account {account_id}")
+    sunk = max(0.0, float(led["sunk_cost"]) - float(net))
+    conn.execute("UPDATE hedge_ledger SET sunk_cost=?, updated_at=? "
+                 "WHERE account_id=?", (sunk, now(), account_id))
+    return {"sunk_cost": sunk, "credited": float(net)}
+
+
+def revoke(conn: sqlite3.Connection, account_id: int, why: str = "") -> None:
+    """Graduated, locked, or otherwise done. The agent stops opening new pairs.
+
+    Existing pairs are still managed -- closing a hedge never needs a mandate, and
+    the pairing invariant outranks everything.
+    """
+    conn.execute("UPDATE hedge_ledger SET revoked=1, k_per_percent=0, "
+                 "note=?, updated_at=? WHERE account_id=?",
+                 (why[:200], now(), account_id))
+
+
+def _risk_points(conn: sqlite3.Connection, account_id: int, stage: str) -> float:
+    account = conn.execute("SELECT firm_id FROM prop_account WHERE account_id=?",
+                           (account_id,)).fetchone()
+    if account is None:
+        return 0.0
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (account["firm_id"],)).fetchone()
+    return stage_params(conn, firm, stage).risk_pct_points
+
+
+# ---------------------------------------------------------------------------
+# The mandate
+# ---------------------------------------------------------------------------
+
+def mandate(conn: sqlite3.Connection,
+            account_id: int | None = None) -> dict | None:
+    """What the hedge agent is authorised to do right now.
+
+    Issued per lineage and cached by the agent, so the control host is never on
+    the critical path between a prop fill and a hedge order. Sound only because K
+    is frozen per stage -- mandates change at stage boundaries, which are days
+    apart.
+
+    `hedge_ratio` is ALREADY INSIDE `k_per_percent`. It is carried separately for
+    display and the agent must never multiply by it; doing so would square it,
+    quietly turning 0.5 into 0.25.
+    """
+    if account_id is None:
+        # A factory lineage is an account WITH A HEDGE LEDGER and no
+        # `closed_at`. Both halves matter. `status` is not a flag: while an
+        # account is open it mirrors `phase` ('eval1'/'eval2'/'funded'), so
+        # there is no 'active' to match on -- looking for one returned no
+        # mandate at all and the agent refused every trade. The join is what
+        # keeps the ladder's own funded accounts, which live in this table
+        # too, from being picked up as something to hedge.
+        row = conn.execute("""
+            SELECT a.account_id FROM prop_account a
+              JOIN hedge_ledger l USING (account_id)
+             WHERE a.closed_at IS NULL
+             ORDER BY a.account_id DESC LIMIT 1""").fetchone()
+        if row is None:
+            return None
+        account_id = int(row["account_id"])
+
+    led = read_ledger(conn, account_id)
+    if led is None:
+        return None
+    pol = policy(conn)
+
+    # Hedge lots per prop lot. The whole mirror reduces to this one number:
+    #
+    #     prop loss  = prop_lots  x C x d        hedge gain = hedge_lots x C x d
+    #     want hedge gain = K x (prop loss / starting_balance x 100)
+    #     =>  hedge_lots = prop_lots x K x 100 / starting_balance
+    #
+    # The price move cancels, so no stop distance is needed to size -- and
+    # unlike `K x nominal risk%`, this tracks what the trade ACTUALLY risks
+    # rather than assuming every one is sized to the nominal figure. Computed
+    # here, where K is frozen and the starting balance is known for certain.
+    start = float(conn.execute(
+        "SELECT starting_balance FROM prop_account WHERE account_id=?",
+        (account_id,)).fetchone()["starting_balance"] or 0.0)
+    k = float(led["k_per_percent"])
+    lots_per_prop_lot = (k * 100.0 / start) if start > 0 else 0.0
+
+    return {
+        "lineage_id": str(account_id),
+        "lots_per_prop_lot": lots_per_prop_lot,
+        "starting_balance": start,
+        "stage": led["stage"],
+        "k_per_percent": float(led["k_per_percent"]),
+        "risk_pct_points": _risk_points(conn, account_id, led["stage"]),
+        "max_hedge_lots": float(pol["max_hedge_lots"]),
+        "hedge_ratio": float(led["hedge_ratio"]),
+        "version": int(led["mandate_version"]),
+        "issued_at": _utcnow().isoformat(),
+        "ttl_seconds": float(pol["mandate_ttl_seconds"]),
+        "symbol_map": symbol_map(pol),
+        "revoked": bool(led["revoked"]),
+        # Agent-side knobs ride along, so there is one place to change them.
+        "execute": bool(pol["execute"]),
+        "require_confirm": bool(pol["require_confirm"]),
+        "mirror_brackets": bool(pol["mirror_brackets"]),
+        "basis_alert_points": float(pol["basis_alert_points"]),
+        "deadman_seconds": float(pol["deadman_seconds"]),
+        "on_basis_blowout": str(pol["on_basis_blowout"]),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Effectiveness: was the insurance worth it?
+# ---------------------------------------------------------------------------
+
+def effectiveness(conn: sqlite3.Connection) -> dict:
+    """Hedged vs the counterfactual of not hedging, measured on real rows.
+
+    The break-even pass rate p* solves
+
+        p.G + (1-p).B  ==  p.G0 + (1-p).B0
+
+    with G/B the measured hedged settlement of a pass/fail and G0/B0 the same
+    without the hedge. Below p* the hedge earns its keep; above it, failures are
+    too rare to pay for the premium stream. Reported every run so the question is
+    answered with this fleet's numbers instead of an assumption.
+    """
+    rows = conn.execute("""
+        SELECT a.account_id, a.status, a.close_reason,
+               COALESCE(l.sunk_cost, 0) AS sunk,
+               (SELECT COALESCE(SUM(amount),0) FROM cash_flow c
+                 WHERE c.account_id = a.account_id AND c.kind='fee') AS fees,
+               (SELECT COALESCE(SUM(amount),0) FROM cash_flow c
+                 WHERE c.account_id = a.account_id AND c.kind='payout') AS payout,
+               (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position h
+                 WHERE h.account_id = a.account_id) AS hedge_pnl
+          FROM prop_account a LEFT JOIN hedge_ledger l USING (account_id)
+         WHERE a.status IN ('blown','graduated','closed')
+    """).fetchall()
+
+    blown = [r for r in rows if r["status"] == "blown"]
+    grad = [r for r in rows if r["status"] == "graduated"]
+    n_b, n_g = len(blown), len(grad)
+
+    def mean(xs):
+        xs = list(xs)
+        return sum(xs) / len(xs) if xs else 0.0
+
+    b = mean(r["hedge_pnl"] + r["payout"] - abs(r["fees"]) for r in blown)
+    g = mean(r["hedge_pnl"] + r["payout"] - abs(r["fees"]) for r in grad)
+    b0 = mean(-abs(r["fees"]) for r in blown)
+    g0 = mean(r["payout"] - abs(r["fees"]) for r in grad)
+
+    settled = n_b + n_g
+    pass_rate = (n_g / settled) if settled else 0.0
+    den = (g - b) - (g0 - b0)
+    p_star = ((b0 - b) / den) if abs(den) > 1e-9 else 0.0
+
+    hedged = sum(r["hedge_pnl"] + r["payout"] - abs(r["fees"]) for r in rows)
+    unhedged = sum(r["payout"] - abs(r["fees"]) for r in rows)
+
+    if settled < 5:
+        verdict = "not enough settled lineages to judge"
+    elif hedged >= unhedged:
+        verdict = "HEDGE IS EARNING ITS KEEP at this pass rate"
+    else:
+        verdict = (f"hedge costs {unhedged - hedged:,.0f} of profit; it only pays "
+                   f"below a {p_star * 100:.1f}% pass rate - lower hedge_ratio to "
+                   f"trade cover for profit")
+
+    return {"settled": settled, "blown": n_b, "graduated": n_g,
+            "pass_rate": pass_rate, "break_even_pass_rate": p_star,
+            "net_hedged": hedged, "net_unhedged": unhedged,
+            "insurance_cost": unhedged - hedged,
+            "mean_blown_hedged": b, "mean_grad_hedged": g,
+            "mean_blown_unhedged": b0, "mean_grad_unhedged": g0,
+            "verdict": verdict}
