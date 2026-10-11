@@ -25,7 +25,11 @@ prop-hedge = "prop_hedge.__main__:main"
 prop-hedge-setup = "prop_hedge.setup_gui:main"
 
 [tool.setuptools]
-packages = ["prop_hedge", "prop_hedge.bus", "prop_hedge.mt5", "prop_hedge.roles"]
+# Explicit, so a new subpackage must be added here. prop_hedge.gui was missing
+# until 2026-10-11: an editable install resolves it by walking the directory, so
+# it worked here and would have failed on the first non-editable `pip install .`
+packages = ["prop_hedge", "prop_hedge.bus", "prop_hedge.gui", "prop_hedge.mt5",
+            "prop_hedge.roles"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

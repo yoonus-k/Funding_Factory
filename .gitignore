@@ -5,3 +5,9 @@ __pycache__/
 .venv/
 # Machine-local setup state written by the setup window.
 agents/.setup.json
+
+# Build artefacts: `pip wheel .` / `python -m build` leave these behind.
+build/
+dist/
+# A zipped-up venv is not source. 21MB of it even less so.
+.venv.zip
