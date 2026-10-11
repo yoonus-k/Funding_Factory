@@ -1,0 +1,42 @@
+# Funding Factory hedge system -- what an EDGE HOST needs (Windows).
+#
+# An edge host is the PC that runs the two agents and the setup window. The
+# Linux control host runs the dashboard and does NOT install this file.
+#
+#     py -3 -m venv .venv
+#     .venv\Scripts\pip install -r requirements.txt
+#
+# pyproject.toml stays the source of truth for the package's own metadata; this
+# file is the one command that makes a bare machine ready. Verified 2026-10-11
+# on Python 3.12.3 with MetaTrader5 5.0.6231 (which pulls numpy 2.5.3 -- a
+# transitive dependency, never imported by this codebase).
+
+# The terminal bridge, and the only hard third-party dependency.
+#
+# WINDOWS ONLY. That is why it is not in pyproject's [project] dependencies:
+# listing it there makes the package uninstallable on the Linux control host and
+# in CI, where the whole suite runs green against prop_hedge/mt5/fakes.py and
+# never opens a terminal. Keep the floor low -- the package talks to whatever
+# terminal build is on the machine, so pinning it buys nothing and can block an
+# upgrade the broker forces.
+MetaTrader5>=5.0.45
+
+# The agent itself, editable: `git pull` is then the whole update, with no
+# reinstall step to forget between a fix and the next trade.
+-e .
+
+# ---------------------------------------------------------------------------
+# Deliberately absent, with reasons -- so nobody adds them back by guessing.
+#
+# PyYAML. config.py tries `import yaml` and falls back to _mini_yaml, and the
+#   fallback is what the live agents actually parse their config with today:
+#   this machine's venv has never had PyYAML. Adding it silently moves the live
+#   agents onto a different parser. Install it only if you hand-write a config
+#   the mini parser cannot read (anchors, nested lists):
+#       pip install "PyYAML>=6"
+#
+# tkinter. The setup window is tkinter, but it ships with python.org Python --
+#   there is nothing to pip install. If `python -m tkinter` fails, you have a
+#   Python built without it; reinstall from python.org.
+#
+# pytest. See requirements-dev.txt. An edge host does not need it to trade.
