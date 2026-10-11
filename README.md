@@ -1,0 +1,163 @@
+# Funding Factory — hedge agent
+
+Mirrors prop-firm trades onto a personal account, so a failed challenge is paid
+for by the hedge instead of out of pocket.
+
+Two processes, always. The `MetaTrader5` package binds a process to exactly one
+terminal for its lifetime, so one account cannot be watched while another is
+traded from the same process:
+
+```
+┌─ THIS PC (Windows) ───────────────────────┐   ┌─ CONTROL HOST (Linux) ──────┐
+│  MT5  prop terminal   (investor login)    │   │  sync.trading2030.online    │
+│    └─ prop_hedge --role prop   READ ONLY ─┼──►│    dashboard + SQLite       │
+│  MT5  hedge terminal  (personal login)    │   │    hedger.py — issues K     │
+│    └─ prop_hedge --role hedge  places it ◄┼───┤    /factory/*               │
+└───────────────────────────────────────────┘   └─────────────────────────────┘
+```
+
+The prop side is **read-only by construction** — every write path raises
+in-process before it can reach a broker. The control host owns sizing; the agent
+applies the mandate it is given and never derives one.
+
+---
+
+## Fast setup
+
+**Double-click `Funding Factory Setup.bat`.** First run builds `.venv`, installs
+the agent, and opens the setup window. Every run after that just opens it.
+
+Then, in the window:
+
+| Page | What it is for |
+|---|---|
+| **Cockpit** | *"If I place a prop trade right now, will it be hedged?"* — one verdict, and the rows behind it. This is the page to look at before you trade. |
+| **Control host** | URL + master key. **Save** writes the two YAMLs and stores the secrets. |
+| **Prop account** | The terminal you do **not** trade by hand, logged in with the **investor** password. |
+| **Hedge account** | The personal terminal, the symbol map, and arming: **Shadow / Confirm / Live**. |
+| **Logs** | Both agents' output, filterable. |
+
+**Save, then Start.** Save is what writes `agents/prop.yaml`, `agents/hedge.yaml`
+and the secrets; Start without it runs the previous config. The window asks if
+you try.
+
+### Manual setup
+
+```powershell
+py -3 -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python -m prop_hedge.setup_gui
+```
+
+Python **3.11+**. `MetaTrader5` is Windows-only — this is an edge-host install,
+not something the Linux control host runs.
+
+### The three secrets
+
+Passwords never go in the YAML. They live in your user environment, and the
+setup window writes them there for you (Control host → Save):
+
+| Variable | What |
+|---|---|
+| `PH_MASTER_KEY` | the control host's master key |
+| `PH_PROP_PASSWORD` | prop **investor** (read-only) password |
+| `PH_HEDGE_PASSWORD` | personal account password |
+
+A blank password box means *unchanged*, not *erase*. To set them by hand instead:
+
+```powershell
+[Environment]::SetEnvironmentVariable('PH_MASTER_KEY','<key>','User')
+```
+
+…then open a **new** terminal — a running process cannot see a variable set
+after it started.
+
+---
+
+## Run
+
+From the window: **Start** on Cockpit. Or directly:
+
+```powershell
+.venv\Scripts\python -m prop_hedge --role prop  --config agents\prop.yaml
+.venv\Scripts\python -m prop_hedge --role hedge --config agents\hedge.yaml
+```
+
+`agents\run-prop.bat` and `agents\run-hedge.bat` are these two lines. Both
+agents must be running — one without the other is an unhedged account.
+
+Useful flags: `--execute` (off by default: shadow mode), `--no-confirm`,
+`--lineage-id`, `--log-level DEBUG`.
+
+### Arming
+
+Three states, and the **cautious side wins** — the dashboard's switch and
+`hedge.yaml` must both say execute before anything is placed:
+
+| | `execute` | `require_confirm` | |
+|---|---|---|---|
+| **Shadow** | false | false | logs the hedge it would place |
+| **Confirm** | true | true | waits for you per trade |
+| **Live** | true | false | places it |
+
+### Local mode
+
+When both terminals are on this PC, `bus: direct` sends the fill prop → hedge
+over loopback: ~700 ms → ~80 ms. The control host still issues every mandate and
+receives every event — only the hot path changes.
+
+---
+
+## Check it is actually working
+
+Cockpit's verdict, refreshed every 6 s (**F5** to force), is the whole answer.
+Two rows are worth understanding because they are how this system fails quietly:
+
+- **`mandate lineage`** — the lineage the agent's K actually belongs to, versus
+  the live one. If they disagree the hedge is the wrong size. **Over-hedging is
+  the dangerous direction**: a full max-loss then pays out *more* than the sunk
+  cost, which makes failing the challenge profitable.
+- **`lineage_id` in the YAML** — a **pinned** id is the commonest way hedging
+  stops. The challenge settles, the next one opens, and the agent goes on asking
+  for an id the host will not answer for. **`auto`** follows whichever lineage is
+  open and is the safer setting — Control host page, *"Follow whatever is open
+  (auto)"*.
+
+---
+
+## Tests
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest -q        # 172 passed
+```
+
+No terminal and no MT5 install needed — everything runs against
+`prop_hedge/mt5/fakes.py`. `tests/test_setup_gui.py` builds the real window
+offscreen, so it needs a desktop session.
+
+---
+
+## Layout
+
+```
+prop_hedge/
+  __main__.py      --role prop | hedge, config precedence, the two run loops
+  config.py        defaults <- YAML <- environment <- CLI; secrets from env only
+  events.py        the one event shape, whatever the transport
+  mandate.py       the sizing authority: cached, versioned PER LINEAGE
+  sizing.py        hedge_lots = prop_lots x lots_per_prop_lot
+  supervisor.py    process + terminal health, heartbeat, role facts
+  store.py         SQLite outbox; survives a restart mid-trade
+  bus/             http (control host), direct (loopback), base (local)
+  roles/           prop.py watches, hedge.py places and guards the pair
+  mt5/             session.py (+ ReadOnly), fakes.py for the suite
+  gui/             theme, widgets, system, app — the setup window
+agents/            prop.yaml, hedge.yaml, run-*.bat  (machine state, not source)
+docs/              plans and the setup runbook
+```
+
+Design rationale: [`docs/funding_factory_plan.md`](docs/funding_factory_plan.md).
+Step-by-step first-time setup, including the prop-firm side:
+[`docs/funding_factory_setup.md`](docs/funding_factory_setup.md). The window's
+before/after: [`docs/gui_refactor_plan.md`](docs/gui_refactor_plan.md).
