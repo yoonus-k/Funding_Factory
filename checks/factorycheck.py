@@ -682,6 +682,51 @@ def test_the_journey_survives_the_stage_that_made_it():
           factory.journey(conn)["attempts"][0]["outcome"], "paid_out")
 
 
+def test_a_pair_is_filed_under_the_stage_it_was_taken_in():
+    print("\n17. the journey: a pair cannot drift to the next stage")
+    conn = fresh()
+    acct = open_one(conn)
+    ingest = lambda ev: factory.ingest(conn, [ev], node_id="prop-1")
+
+    assert ingest({"key": "f1", "kind": "PROP_ORDER_FILLED", "prop_ticket": 1,
+                   "lineage_id": str(acct), "symbol": "XAUUSD", "side": "buy",
+                   "price": 4000.0, "sl": 3990.0})["ok"]
+    first = conn.execute("SELECT stage, stage_id FROM hedge_position "
+                         "WHERE prop_ticket=1").fetchone()
+    check("the pair knows its stage", first["stage"], "eval1")
+
+    hedge_settled(conn, acct, -480.0)
+    assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+
+    # The close for a PHASE 1 pair arriving after the promotion. The outbox
+    # replays, so this is the normal case and not a contrived one.
+    assert ingest({"key": "f2", "kind": "HEDGE_CLOSED", "prop_ticket": 1,
+                   "lineage_id": str(acct), "profit": -20.0,
+                   "close_price": 3999.0})["ok"]
+    after = conn.execute("SELECT stage, stage_id FROM hedge_position "
+                         "WHERE prop_ticket=1").fetchone()
+    check("and keeps it after the stage ends", after["stage"], "eval1")
+    check("...the same stage row", after["stage_id"], first["stage_id"])
+
+    # A new pair belongs to the stage that is open NOW.
+    assert ingest({"key": "f3", "kind": "PROP_ORDER_FILLED", "prop_ticket": 2,
+                   "lineage_id": str(acct), "symbol": "XAUUSD", "side": "sell",
+                   "price": 4100.0})["ok"]
+    check("a pair opened after the advance is in eval2",
+          conn.execute("SELECT stage FROM hedge_position WHERE prop_ticket=2")
+              .fetchone()["stage"], "eval2")
+
+    # A stale pin names a lineage that no longer exists. Losing the event would
+    # be worse than filing it under the live attempt, so it is filed and said.
+    assert ingest({"key": "f4", "kind": "HEDGE_REFUSED", "prop_ticket": 3,
+                   "lineage_id": "999", "reason": "no mandate"})["ok"]
+    check("an event claiming a dead lineage still lands",
+          conn.execute("SELECT account_id FROM hedge_position "
+                       "WHERE prop_ticket=3").fetchone()["account_id"], acct)
+    check("and the refusal is counted against the open stage",
+          factory.journey(conn)["attempts"][0]["stages"][1]["refusals"], 1)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -700,6 +745,7 @@ def main() -> int:
     test_a_dead_agents_last_words_are_not_the_present_tense()
     test_the_unhedged_counterfactual_is_minus_the_fee()
     test_the_journey_survives_the_stage_that_made_it()
+    test_a_pair_is_filed_under_the_stage_it_was_taken_in()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

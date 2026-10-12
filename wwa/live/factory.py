@@ -583,10 +583,50 @@ def ingest(conn: sqlite3.Connection, events: list[dict], *,
     return {"ok": True, "applied": applied, "skipped": skipped}
 
 
+def _resolve_lineage(conn: sqlite3.Connection, claimed) -> int | None:
+    """Which attempt this event belongs to.
+
+    It used to be `_active_id(conn)` alone -- whatever lineage is open AT INGEST
+    -- while every event already carries the `lineage_id` the agent believed it
+    was trading. Delivery is at-least-once and replayed from the agent's outbox,
+    so an event that lands after an advance, or after the next attempt is
+    opened, was filed under the wrong one. Both shapes are on the live box: a
+    refusal row with a NULL account, and twenty refusals stamped on attempt 12
+    nine minutes after attempt 11 was deleted.
+
+    The claim is UNTRUSTED -- it comes off the wire. It is honoured only if it
+    names a lineage that is genuinely open; otherwise the active one is used and
+    the substitution is recorded, because silently refiling history is worse
+    than losing the distinction.
+    """
+    active = _active_id(conn)
+    want = str(claimed or "").strip()
+    if not want or not want.isdigit():
+        return active
+    wanted = int(want)
+    if wanted == active:
+        return active
+    row = conn.execute("""SELECT a.account_id FROM prop_account a
+                            JOIN hedge_ledger l USING (account_id)
+                           WHERE a.account_id=? AND a.closed_at IS NULL""",
+                       (wanted,)).fetchone()
+    if row is not None:
+        return int(row["account_id"])
+    print(f"[factory] event claims lineage {wanted}, which is not open; "
+          f"filing it under {active}", flush=True)
+    return active
+
+
 def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
     kind = ev.get("kind")
     ticket = ev.get("prop_ticket")
-    account_id = _active_id(conn)
+    account_id = _resolve_lineage(conn, ev.get("lineage_id"))
+    # The stage the pair is taken IN. A pair could always be traced to its
+    # account and never to its stage, so after an advance every new pair joined
+    # the previous stage's bucket and "the hedge result for eval1" was a guess.
+    stage_row = hedger.open_stage(conn, account_id) if account_id else None
+    stage = stage_row["stage"] if stage_row else None
+    stage_id = stage_row["stage_id"] if stage_row else None
 
     if kind in ("PROP_ORDER_PLACED", "PROP_ORDER_FILLED") and ticket:
         conn.execute("""
@@ -723,6 +763,17 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         if bal is not None:
             fleet.touch_account(conn, account_id, float(bal),
                                 float(eq if eq is not None else bal), now())
+
+    # Stamp the stage ONCE, here, rather than in each of the four inserts above:
+    # COALESCE means a pair keeps the stage it was opened in, so a HEDGE_CLOSED
+    # that arrives after an advance cannot drag the pair into the next stage.
+    if ticket and stage_id:
+        conn.execute("""UPDATE hedge_position
+                           SET stage = COALESCE(stage, ?),
+                               stage_id = COALESCE(stage_id, ?)
+                         WHERE prop_ticket = ?""", (stage, stage_id, ticket))
+    if kind == "HEDGE_REFUSED" and account_id:
+        hedger.bump_stage(conn, account_id, refusals=1)
 
 
 def _recompute_basis(conn: sqlite3.Connection, ticket: int,
