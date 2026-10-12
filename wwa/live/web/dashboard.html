@@ -364,6 +364,109 @@
         .tab-panel { display:none; }
         .tab-panel.active { display:block; }
 
+        /* ---- sub-tabs ---------------------------------------------------
+           The Factory tab grew to nine stacked panels answering four
+           different questions -- "can I trade right now", "how did the
+           attempts go", "is the insurance worth it", "are the agents up" --
+           and the operational one, which is the only urgent one, had scrolled
+           off the bottom. One row of sub-tabs, one question each, the
+           operational one first. The lifecycle buttons stay OUTSIDE them,
+           because wanting to record a pass does not depend on which view you
+           happen to be reading. */
+        .subtabbar {
+            display:flex; gap:.35rem; flex-wrap:wrap; margin:0 0 1.25rem;
+            padding:.3rem; border-radius:12px;
+            background:rgba(255,255,255,.03);
+            border:1px solid rgba(255,255,255,.07);
+        }
+        .subtab {
+            background:transparent; border:1px solid transparent;
+            color:var(--text-dim,#9aa3b2); padding:.45rem .9rem;
+            border-radius:9px; font-size:.85rem; cursor:pointer;
+            transition:all .15s ease; display:flex; align-items:center;
+            gap:.45rem;
+        }
+        .subtab:hover { background:rgba(255,255,255,.06); color:#fff; }
+        .subtab.active {
+            background:rgba(94,129,244,.20);
+            border-color:rgba(94,129,244,.40); color:#fff;
+        }
+        /* A count that only appears when it is not zero: a badge reading 0 is
+           noise, and the two things badged here -- refusals and unhedged
+           positions -- are the two the operator must not miss. */
+        .subtab .badge {
+            background:rgba(224,132,132,.22); color:#e08484;
+            border-radius:6px; padding:0 .35rem; font-size:.72rem;
+            font-variant-numeric:tabular-nums;
+        }
+        .subtab .badge.warn { background:rgba(240,200,120,.18); color:#f0c878; }
+        .sub-panel { display:none; }
+        .sub-panel.active { display:block; }
+
+        /* ---- the journey ------------------------------------------------
+           One block per attempt, one row per stage inside it. The stage rows
+           are what `hedge_ledger` cannot hold: it keeps the stage that is
+           running and `start_stage` zeroes the accumulators of the one that
+           just ended. */
+        .jattempt {
+            border:1px solid rgba(255,255,255,.08); border-radius:12px;
+            margin-bottom:.7rem; overflow:hidden;
+            background:rgba(255,255,255,.02);
+        }
+        .jattempt.live { border-color:rgba(94,129,244,.35); }
+        .jhead {
+            display:flex; align-items:center; gap:.7rem; flex-wrap:wrap;
+            padding:.75rem 1rem; cursor:pointer; user-select:none;
+        }
+        .jhead:hover { background:rgba(255,255,255,.035); }
+        .jhead .jchev {
+            color:#5b6373; font-size:.75rem; transition:transform .2s ease;
+        }
+        .jattempt.open .jhead .jchev { transform:rotate(90deg); }
+        .jhead .jid { font-weight:600; font-variant-numeric:tabular-nums; }
+        .jhead .jfirm { color:var(--text-dim,#8a93a3); font-size:.82rem; }
+        .jhead .jspacer { flex:1; }
+        .jhead .jnet {
+            font-variant-numeric:tabular-nums; font-weight:600;
+            font-size:.95rem;
+        }
+        .jbody { display:none; padding:0 1rem 1rem; }
+        .jattempt.open .jbody { display:block; }
+
+        .pill {
+            font-size:.72rem; padding:.15rem .5rem; border-radius:999px;
+            border:1px solid transparent; letter-spacing:.02em;
+        }
+        .pill.running { background:rgba(94,129,244,.16); color:#8ea4f7; }
+        .pill.passed  { background:rgba(95,214,164,.14); color:#5fd6a4; }
+        .pill.blown   { background:rgba(224,132,132,.16); color:#e08484; }
+        .pill.paid    { background:rgba(240,200,120,.16); color:#f0c878; }
+        .pill.gone    { background:rgba(255,255,255,.07); color:#8a93a3; }
+
+        /* The stage, as a sentence: what K it was sized at, what the hedge did,
+           how tight the pairing was, how it ended. */
+        .jstage {
+            display:grid; gap:.25rem 1rem; padding:.6rem .2rem;
+            grid-template-columns:7.5rem 1fr auto;
+            border-top:1px solid rgba(255,255,255,.06);
+            font-size:.84rem;
+        }
+        .jstage .jname { font-weight:600; }
+        .jstage .jfacts {
+            color:var(--text-dim,#8a93a3);
+            display:flex; gap:.9rem; flex-wrap:wrap;
+        }
+        .jstage .jfacts b {
+            color:var(--text,#e6e9ef); font-weight:600;
+            font-variant-numeric:tabular-nums;
+        }
+        .jstage .jout { text-align:right; white-space:nowrap; }
+        .jnote {
+            color:#8a93a3; font-size:.78rem; padding:.5rem .2rem 0;
+            border-top:1px solid rgba(255,255,255,.06);
+        }
+        #journey-curve { width:100%; min-height:260px; }
+
         .hint { color:var(--text-dim,#8a93a3); font-size:.78rem; font-weight:400; }
         .section-title .hint { margin-left:.6rem; }
 
@@ -1967,6 +2070,18 @@
             </div>
         </div>
 
+        <!-- Four questions, one sub-tab each, in the order they get asked.
+             NOW is first and default because it is the only urgent one. -->
+        <div class="subtabbar" id="factory-subtabs">
+            <button class="subtab active" data-sub="now">⚡ Now</button>
+            <button class="subtab" data-sub="journey">🧭 Journey</button>
+            <button class="subtab" data-sub="economics">📊 Economics</button>
+            <button class="subtab" data-sub="agents">🩺 Agents</button>
+        </div>
+
+        <!-- ============== NOW: can the next prop trade be hedged ========== -->
+        <div class="sub-panel active" id="fsub-now">
+
         <div class="portfolio-grid" id="factory-ready" style="margin-bottom:1.5rem;"></div>
 
         <!-- On the line: the account, and what the hedge would return today. -->
@@ -2026,11 +2141,84 @@
             <div class="panel-foot hint" id="factory-pairs-empty"></div>
         </div>
 
+        </div><!-- /fsub-now -->
+
+        <!-- ============== JOURNEY: every attempt, stage by stage =========== -->
+        <div class="sub-panel" id="fsub-journey">
+
+        <div class="portfolio-grid" id="journey-totals" style="margin-bottom:1.5rem;"></div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🧭 The journey</span>
+                <!-- `hedge_ledger` holds ONE row per attempt, for the stage it
+                     is on, and `start_stage` zeroes the accumulators of the
+                     stage that just ended. Without `hedge_stage` this view can
+                     only ever say what is happening now. -->
+                <span class="hint">one block per attempt, one row per stage —
+                    click to open</span>
+                <span class="spacer"></span>
+                <span class="hint" id="journey-note"></span>
+            </div>
+            <div style="padding:.6rem 1.1rem 1rem;" id="journey-list"></div>
+        </div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">💰 The bankroll</span>
+                <span class="hint">every fee out, every payout in, every settled
+                    hedge — a blown attempt should return to the dotted line</span>
+            </div>
+            <div style="padding:1rem 1.1rem;" id="journey-curve"></div>
+            <div class="panel-foot hint" id="journey-curve-empty"></div>
+        </div>
+
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">📋 Every stage, flat</span>
+                <!-- The comparison the blocks above cannot make: stage 1 of
+                     every attempt, side by side. -->
+                <span class="hint">sortable by eye — is eval1 where we keep
+                    dying, and what does the hedge cost there</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>#</th><th>stage</th><th>outcome</th>
+                        <th class="num">K</th><th class="num">lots/lot</th>
+                        <th class="num">sunk in</th><th class="num">sunk out</th>
+                        <th class="num">pairs</th><th class="num">refused</th>
+                        <th class="num">hedge P&amp;L</th><th class="num">cost</th>
+                        <th class="num">basis</th><th>ended</th>
+                    </tr></thead>
+                    <tbody id="journey-stages"></tbody>
+                    <tfoot id="journey-stages-foot"></tfoot>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="journey-stages-empty"></div>
+        </div>
+
+        </div><!-- /fsub-journey -->
+
+        <!-- ============== ECONOMICS: is the insurance worth it ============= -->
+        <div class="sub-panel" id="fsub-economics">
+
         <!-- Ledger and friction: K is frozen for the stage; lambda is measured
              live and grosses K up so a FAIL still returns the sunk cost NET. -->
         <div class="portfolio-grid" id="factory-ledger" style="margin-bottom:1.5rem;"></div>
 
-        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+
+        <!-- Was the insurance worth it? Measured against the counterfactual of
+             not hedging at all, on this fleet's own rows. -->
+        <div class="portfolio-grid" id="factory-effectiveness" style="margin-bottom:1.5rem;"></div>
+        <div class="glass-panel panel" id="factory-verdict"></div>
+
+        </div><!-- /fsub-economics -->
+
+        <!-- ============== AGENTS: process health and terminal health ======= -->
+        <div class="sub-panel" id="fsub-agents">
+
+        <div class="glass-panel panel">
             <div class="panel-head">
                 <span class="panel-title">🩺 Agents</span>
                 <span class="hint">process health and TERMINAL health are different
@@ -2049,32 +2237,7 @@
             </div>
         </div>
 
-        <!-- Was the insurance worth it? Measured against the counterfactual of
-             not hedging at all, on this fleet's own rows. -->
-        <div class="portfolio-grid" id="factory-effectiveness" style="margin-bottom:1.5rem;"></div>
-        <div class="glass-panel panel" id="factory-verdict" style="margin-bottom:1.5rem;"></div>
-
-        <div class="glass-panel panel">
-            <div class="panel-head">
-                <span class="panel-title">📜 Retired lineages</span>
-                <!-- Same shape as the simulator's Accounts sheet on purpose, so
-                     backtest and live read identically. -->
-                <span class="hint">a blown lineage should settle at ~$0 — that is
-                    the claim the hedge exists to make true</span>
-            </div>
-            <div class="table-scroll">
-                <table class="data-table">
-                    <thead><tr>
-                        <th>#</th><th>firm</th><th>ended at</th><th>outcome</th>
-                        <th class="num">fee</th><th class="num">hedge P&amp;L</th>
-                        <th class="num">payout</th><th class="num">NET</th>
-                        <th class="num">hedges</th><th class="num">exec cost</th>
-                    </tr></thead>
-                    <tbody id="factory-history"></tbody>
-                    <tfoot id="factory-history-foot"></tfoot>
-                </table>
-            </div>
-        </div>
+        </div><!-- /fsub-agents -->
     </section><!-- /panel-factory -->
 
     <!-- ==================== MODALS ====================
@@ -3749,6 +3912,7 @@
             // factory panel is built entirely from one fetch, so an unrendered
             // tab is an empty screen rather than a stale one.
             if (event.target.dataset.tab === 'factory') {
+                showFactorySub(factorySub);
                 renderFactory().catch(e => console.error('factory render failed:', e));
             }
         });
@@ -5725,35 +5889,196 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <span class="hint">${eff.verdict || 'nothing settled yet'}</span>
                 </div>`;
 
-            // -- history -------------------------------------------------------------
-            const hist = d.history || [];
-            document.getElementById('factory-history').innerHTML = hist.map(h => {
-                const outcome = h.close_reason === 'blown' ? 'BLOWN'
-                    : h.close_reason === 'paid_out' ? 'GRADUATED' : (h.close_reason || '—');
-                return `<tr>
-                    <td class="num lead">${h.account_id}</td>
-                    <td>${h.firm_id}</td>
-                    <td>${h.phase}</td>
-                    <td class="${h.close_reason === 'blown' ? 'bad' : 'good'}">${outcome}</td>
-                    <td class="num">${fNum(h.fee)}</td>
-                    <td class="num">${fSigned(h.hedge_pnl)}</td>
-                    <td class="num">${fNum(h.payout)}</td>
-                    <td class="num">${fSigned(h.net_result)}</td>
-                    <td class="num">${h.hedge_trades}</td>
-                    <td class="num">${fNum(h.exec_cost)}</td>
-                </tr>`;
-            }).join('') || '<tr><td colspan="10" class="hint">nothing retired yet</td></tr>';
-
-            const sum = k => hist.reduce((a, h) => a + (h[k] || 0), 0);
-            document.getElementById('factory-history-foot').innerHTML = hist.length
-                ? `<tr><td colspan="4" class="lead">TOTAL</td>
-                     <td class="num">${fNum(sum('fee'))}</td>
-                     <td class="num">${fSigned(sum('hedge_pnl'))}</td>
-                     <td class="num">${fNum(sum('payout'))}</td>
-                     <td class="num">${fSigned(sum('net_result'))}</td>
-                     <td class="num">${sum('hedge_trades')}</td>
-                     <td class="num">${fNum(sum('exec_cost'))}</td></tr>` : '';
+            // -- history ------------------------------------------------------
+            /* `state.history` still carries the per-attempt totals, and the
+               Journey sub-tab draws them WITH their stages, from
+               /factory/journey. Two tables of the same attempts is half of why
+               this tab had to be split up. */
+            maybeRenderJourney();
         }
+
+        // ---- factory sub-tabs ---------------------------------------------
+        /* The tab answered four questions in one scroll and the urgent one was
+           at the bottom. Same mechanics as the top-level tabs -- a button and a
+           section, no framework -- and the choice is remembered, because an
+           operator who lives in Journey should not have to find it again. */
+        let factorySub = localStorage.getItem('wwa_factory_sub') || 'now';
+
+        function showFactorySub(name) {
+            factorySub = name;
+            localStorage.setItem('wwa_factory_sub', name);
+            document.querySelectorAll('#factory-subtabs .subtab').forEach(b =>
+                b.classList.toggle('active', b.dataset.sub === name));
+            document.querySelectorAll('#panel-factory .sub-panel').forEach(s =>
+                s.classList.toggle('active', s.id === 'fsub-' + name));
+            if (name === 'journey') maybeRenderJourney(true);
+        }
+        document.getElementById('factory-subtabs').addEventListener('click', (e) => {
+            const b = e.target.closest('.subtab');
+            if (b) showFactorySub(b.dataset.sub);
+        });
+
+        // ---- the journey ---------------------------------------------------
+        /* NOT part of the 4-second poll. `/factory/state` describes the present
+           and is polled; this reads every attempt and every stage and only
+           changes when a stage does. Fetched when the sub-tab is opened, every
+           20s while it is, and forced after any lifecycle action. */
+        let journeyAt = 0;
+
+        async function maybeRenderJourney(force) {
+            if (factorySub !== 'journey') return;
+            if (!force && Date.now() - journeyAt < 20000) return;
+            journeyAt = Date.now();
+            try { await renderJourney(); }
+            catch (e) { console.error('journey render failed:', e); }
+        }
+
+        const J_PILL = { running: 'running', passed: 'passed', blown: 'blown',
+                         paid_out: 'paid', failed: 'blown' };
+        const jPill = (outcome) => {
+            const cls = J_PILL[outcome] || 'gone';
+            const text = outcome === 'paid_out' ? 'PAID OUT' : String(outcome || '—').toUpperCase();
+            return '<span class="pill ' + cls + '">' + text + '</span>';
+        };
+
+        async function renderJourney() {
+            const d = await getJSON('/factory/journey');
+            if (!d) return;
+            const attempts = d.attempts || [], tot = d.totals || {};
+
+            // -- the three numbers that describe the whole experiment --------
+            document.getElementById('journey-totals').innerHTML =
+                  fCard('Attempts', tot.attempts ?? 0,
+                        (tot.settled ?? 0) + ' settled · ' + (tot.running ?? 0)
+                        + ' running'
+                        + (tot.deleted_attempts
+                           ? ' · ' + tot.deleted_attempts + ' erased'
+                           : ''))
+                + fCard('Spent on challenges', fNum(tot.fee),
+                        'what the factory has cost to run')
+                + fCard('Hedge + payouts', fSigned((tot.hedge_pnl ?? 0) + (tot.payout ?? 0)),
+                        'what came back: ' + fNum(tot.payout) + ' in payouts')
+                + fCard('NET', fSigned(tot.net),
+                        'fees out, payouts in, hedge net of its own costs');
+
+            // -- one block per attempt ---------------------------------------
+            document.getElementById('journey-list').innerHTML = attempts.map(a => {
+                const live = !a.closed_at;
+                const open = live || String(a.account_id) === localStorage.getItem('wwa_journey_open');
+                const stages = (a.stages || []).map(s => {
+                    const facts = [
+                        'K <b>' + fNum(s.k_per_percent) + '</b>',
+                        '<b>' + fNum(s.lots_per_prop_lot, 4) + '</b> lots/lot',
+                        'sunk <b>' + fNum(s.sunk_at_entry, 0) + '</b>'
+                            + (s.sunk_at_exit === null ? '' : ' → <b>' + fNum(s.sunk_at_exit, 0) + '</b>'),
+                        '<b>' + (s.pairs ?? 0) + '</b> pairs',
+                    ];
+                    if (s.refusals) facts.push('<span class="bad"><b>' + s.refusals + '</b> refused</span>');
+                    facts.push('hedge <b>' + fNum(s.hedge_pnl) + '</b>');
+                    if (s.exec_cost) facts.push('cost <b>' + fNum(s.exec_cost) + '</b>');
+                    if (s.avg_basis) facts.push('basis <b>' + fNum(s.avg_basis, 0) + '</b> pts');
+                    if (s.booked_pass_cost) facts.push('booked <b>' + fNum(s.booked_pass_cost, 0) + '</b>');
+                    return '<div class="jstage">'
+                        + '<div class="jname">' + s.stage + '</div>'
+                        + '<div class="jfacts">' + facts.join('') + '</div>'
+                        + '<div class="jout">' + jPill(s.outcome) + '</div>'
+                        + '</div>';
+                }).join('');
+
+                /* An attempt opened before v23 has no stage rows, and six on
+                   this box were deleted outright. Saying so beats a blank that
+                   reads as a failed fetch. */
+                const note = (a.stages || []).length ? ''
+                    : '<div class="jnote">No stage rows for this attempt — it ran '
+                    + 'before the journey was recorded. Its fee, hedge P&L and '
+                    + 'net above are still exact; only the stage-by-stage '
+                    + 'breakdown is missing.</div>';
+
+                return '<div class="jattempt' + (live ? ' live' : '')
+                    + (open ? ' open' : '') + '" data-attempt="' + a.account_id + '">'
+                    + '<div class="jhead">'
+                    +   '<span class="jchev">▶</span>'
+                    +   '<span class="jid">#' + a.account_id + '</span>'
+                    +   '<span class="jfirm">' + (a.label || a.firm_id || '') + '</span>'
+                    +   jPill(a.outcome)
+                    +   '<span class="jfirm">' + (a.stages || []).length + ' stage'
+                    +     ((a.stages || []).length === 1 ? '' : 's') + '</span>'
+                    +   '<span class="jspacer"></span>'
+                    +   '<span class="jfirm">fee ' + fNum(a.fee, 0) + '</span>'
+                    +   '<span class="jnet">' + fSigned(a.net_result) + '</span>'
+                    + '</div>'
+                    + '<div class="jbody">' + stages + note + '</div>'
+                    + '</div>';
+            }).join('') || '<p class="hint">no attempts yet — press ＋ to buy a '
+                          + 'challenge and freeze K for Phase 1</p>';
+
+            document.getElementById('journey-note').textContent =
+                tot.deleted_attempts
+                    ? tot.deleted_attempts + ' attempt(s) were deleted rather than '
+                      + 'settled — a rehearsal is not a loss and does not count '
+                      + 'in the pass rate'
+                    : '';
+
+            // -- every stage, flat -------------------------------------------
+            const rows = [];
+            attempts.forEach(a => (a.stages || []).forEach(s => rows.push([a, s])));
+            document.getElementById('journey-stages').innerHTML = rows.map(([a, s]) => '<tr>'
+                + '<td class="num lead">' + a.account_id + '</td>'
+                + '<td>' + s.stage + '</td>'
+                + '<td>' + jPill(s.outcome) + '</td>'
+                + '<td class="num">' + fNum(s.k_per_percent) + '</td>'
+                + '<td class="num">' + fNum(s.lots_per_prop_lot, 4) + '</td>'
+                + '<td class="num">' + fNum(s.sunk_at_entry, 0) + '</td>'
+                + '<td class="num">' + (s.sunk_at_exit === null ? '<span class="unset">—</span>' : fNum(s.sunk_at_exit, 0)) + '</td>'
+                + '<td class="num">' + (s.pairs ?? 0) + '</td>'
+                + '<td class="num' + (s.refusals ? ' bad' : '') + '">' + (s.refusals ?? 0) + '</td>'
+                + '<td class="num">' + fSigned(s.hedge_pnl) + '</td>'
+                + '<td class="num">' + fNum(s.exec_cost) + '</td>'
+                + '<td class="num">' + (s.avg_basis ? fNum(s.avg_basis, 0) + ' pts' : '<span class="unset">—</span>') + '</td>'
+                + '<td class="hint">' + (fmtWhen(s.closed_at) || (s.closed_at ? s.closed_at : 'running')) + '</td>'
+                + '</tr>').join('');
+            document.getElementById('journey-stages-empty').textContent = rows.length
+                ? '' : 'no stage has been recorded yet — the next stage change writes the first row';
+            const ssum = k => rows.reduce((x, [, s]) => x + (s[k] || 0), 0);
+            document.getElementById('journey-stages-foot').innerHTML = rows.length
+                ? '<tr><td colspan="7" class="lead">TOTAL</td>'
+                + '<td class="num">' + ssum('pairs') + '</td>'
+                + '<td class="num' + (ssum('refusals') ? ' bad' : '') + '">' + ssum('refusals') + '</td>'
+                + '<td class="num">' + fSigned(ssum('hedge_pnl')) + '</td>'
+                + '<td class="num">' + fNum(ssum('exec_cost')) + '</td>'
+                + '<td colspan="2"></td></tr>' : '';
+
+            // -- the bankroll walk -------------------------------------------
+            /* The spec is built SERVER-SIDE, like the rotation calendar's: the
+               data and its encoding stay in one place. See factory._curve_spec
+               and views.py. */
+            const box = document.getElementById('journey-curve');
+            const empty = document.getElementById('journey-curve-empty');
+            if (!d.curve_spec) {
+                box.innerHTML = '';
+                empty.textContent = 'nothing has moved yet — the first fee draws the first point';
+            } else if (typeof vegaEmbed === 'undefined') {
+                box.innerHTML = '';
+                empty.textContent = 'chart library unavailable (offline?)';
+            } else {
+                empty.textContent = '';
+                await vegaEmbed('#journey-curve', d.curve_spec,
+                                { actions: false, renderer: 'canvas' });
+            }
+        }
+
+        /* Open/close an attempt, and remember WHICH -- the poll rebuilds this
+           list, and a rebuild that forgot would collapse the block someone is
+           reading. Same rule the fleet table follows with its action menu. */
+        document.getElementById('journey-list').addEventListener('click', (e) => {
+            const head = e.target.closest('.jhead');
+            if (!head) return;
+            const card = head.parentElement;
+            card.classList.toggle('open');
+            const id = card.dataset.attempt;
+            localStorage.setItem('wwa_journey_open',
+                card.classList.contains('open') ? id : '');
+        });
 
         async function renderPreflight() {
             const pf = await getJSON('/factory/preflight');
@@ -5794,6 +6119,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (result) {
                 toast(`${result.from} → ${result.to}, K ${result.k_per_percent.toFixed(2)}`, 'good');
                 renderFactory();
+                journeyAt = 0; maybeRenderJourney(true);
             }
         });
 
@@ -5811,6 +6137,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 toast(`lineage closed, net ${result.net_result.toFixed(2)}`,
                       Math.abs(result.net_result) < 50 ? 'good' : 'bad');
                 renderFactory();
+                journeyAt = 0; maybeRenderJourney(true);
             }
         });
 
@@ -5830,6 +6157,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (result) {
                 toast(`graduated — lineage net ${result.net_result.toFixed(2)}`, 'good');
                 renderFactory();
+                journeyAt = 0; maybeRenderJourney(true);
             }
         });
 
@@ -5851,6 +6179,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (result) {
                 toast(`lineage #${result.account_id} open, K ${result.k_per_percent.toFixed(2)}`, 'good');
                 renderFactory();
+                journeyAt = 0; maybeRenderJourney(true);
             }
         });
 
@@ -5945,6 +6274,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 toast(`account ${result.account_id} deleted (${result.rows_deleted} rows)`,
                       'good');
                 renderFactory();
+                journeyAt = 0; maybeRenderJourney(true);
             }
         });
 
