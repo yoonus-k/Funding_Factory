@@ -1121,7 +1121,11 @@ def state(conn: sqlite3.Connection) -> dict:
          ORDER BY a.account_id DESC LIMIT 100
     """).fetchall()]
     for h in history:
-        h["net_result"] = h["hedge_pnl"] + h["payout"] - h["fee"]
+        # Same definition as `_lineage_net`, which is what the lifecycle
+        # endpoints return. Two spellings of "net" on one page is how a number
+        # the operator reads as the answer stops being it.
+        h["net_result"] = (h["hedge_pnl"] - h["exec_cost"]
+                           + h["payout"] - h["fee"])
 
     roles = [dict(r) | {"status": fleet.node_status(r["last_ping"])}
              for r in conn.execute(
@@ -1219,13 +1223,25 @@ def _active_id(conn: sqlite3.Connection) -> int | None:
 
 
 def _lineage_net(conn: sqlite3.Connection, account_id: int) -> float:
-    """Fee out, payouts in, hedge P&L. A blown lineage should read ~0."""
+    """Fee out, payouts in, hedge P&L less what the hedging cost. ~0 on a blow-up.
+
+    `exec_cost` is subtracted because `realised_pnl` is the broker's position
+    profit, which excludes commission and swap -- and because the model's own
+    statement of the invariant is `gross - friction == sunk`
+    (`checks/factorycheck.py`, "FAIL returns sunk NET of friction"). The whole
+    purpose of the cost-aware K denominator is to gross K up so that identity
+    holds, so a net that ignored friction would be measuring a different claim
+    from the one the sizing makes.
+    """
     row = conn.execute("""
         SELECT (SELECT COALESCE(SUM(ABS(amount)),0) FROM cash_flow
                  WHERE account_id=? AND kind='eval_fee') AS fee,
                (SELECT COALESCE(SUM(amount),0) FROM cash_flow
                  WHERE account_id=? AND kind='payout') AS payout,
                (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position
-                 WHERE account_id=?) AS hedge
-    """, (account_id, account_id, account_id)).fetchone()
-    return float(row["hedge"]) + float(row["payout"]) - float(row["fee"])
+                 WHERE account_id=?) AS hedge,
+               (SELECT COALESCE(SUM(exec_cost),0) FROM hedge_position
+                 WHERE account_id=?) AS cost
+    """, (account_id, account_id, account_id, account_id)).fetchone()
+    return (float(row["hedge"]) - float(row["cost"])
+            + float(row["payout"]) - float(row["fee"]))

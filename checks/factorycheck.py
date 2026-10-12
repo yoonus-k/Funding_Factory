@@ -12,6 +12,11 @@ What it asserts, in the order the money moves:
   6. Friction is absorbed, not ignored: with costs on, K grosses up and a FAIL
      still returns the sunk cost NET.
   7. The ledger survives a payout without compounding.
+  8. Not hedging a blown attempt costs its fee -- the term the break-even pass
+     rate is solved from, and the one `kind='fee'` read as zero.
+  9. A passed stage KEEPS its K, its hedge P&L and its trade count after the
+     ledger has reset them, and a pair stays filed under the stage it was
+     taken in however late its close arrives.
 """
 
 from __future__ import annotations
@@ -77,9 +82,13 @@ def hedge_settled(conn, acct: int, pnl: float, cost: float = 0.0) -> None:
     premium the passed stages had paid.
     """
     _TICKET[0] += 1
+    # `closed_at` matters as much as the P&L: the bankroll walk selects settled
+    # hedges by it, and a row without one is a trade that happened at no time.
+    stamp = datetime.utcnow().isoformat()
     conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id, state,
-                        realised_pnl, exec_cost) VALUES (?,?,'closed',?,?)""",
-                 (_TICKET[0], acct, pnl, cost))
+                        realised_pnl, exec_cost, opened_at, closed_at)
+                    VALUES (?,?,'closed',?,?,?,?)""",
+                 (_TICKET[0], acct, pnl, cost, stamp, stamp))
     hedger.observe_trade(conn, acct, hedge_pnl=pnl, exec_cost=cost)
 
 
@@ -601,6 +610,35 @@ def test_a_dead_agents_last_words_are_not_the_present_tense():
     check("...and says so in TTL terms", "ttl 900s" in row["detail"], True)
 
 
+
+def test_the_unhedged_counterfactual_is_minus_the_fee():
+    print("\n15. effectiveness: not hedging a blown attempt costs the fee")
+    conn = fresh()
+    acct = open_one(conn)
+    # A full max-loss breach: the hedge returns the sunk cost, so NET is $0.
+    led = hedger.read_ledger(conn, acct)
+    hedge_settled(conn, acct, led["k_per_percent"] * 10.0)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    eff = hedger.effectiveness(conn)
+    # A settled attempt has to be COUNTED before anything else here can be
+    # right. `account_close` writes status 'failed', so a filter looking for
+    # 'blown' found nothing and this stayed 0 forever -- which also pinned
+    # `state.readiness`, whose third condition is `settled >= 1`, permanently
+    # false. Leaving shadow mode was gated on a number that could not move.
+    check("a blown attempt counts as settled", eff["settled"], 1)
+    check("...as a blow-up, not a pass", eff["blown"], 1)
+    check("so readiness can be reached at all",
+          factory.state(conn)["readiness"]["settled_lineages"], 1)
+    # `cash_flow.kind` is 'eval_fee'. Read as 'fee' it matched nothing, so this
+    # read 0.00 and the break-even pass rate was solved from the wrong term.
+    check("unhedged, a blown attempt costs the fee",
+          eff["mean_blown_unhedged"], -600.0)
+    check("hedged, it costs nothing", eff["mean_blown_hedged"], 0.0)
+    check("so the hedge is worth the fee it saved",
+          eff["net_hedged"] - eff["net_unhedged"], 600.0)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -617,6 +655,7 @@ def main() -> int:
     test_readiness_names_the_cause()
     test_an_agent_on_a_retired_lineage_is_caught()
     test_a_dead_agents_last_words_are_not_the_present_tense()
+    test_the_unhedged_counterfactual_is_minus_the_fee()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

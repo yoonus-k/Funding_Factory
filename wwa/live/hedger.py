@@ -643,18 +643,45 @@ def effectiveness(conn: sqlite3.Connection) -> dict:
     rows = conn.execute("""
         SELECT a.account_id, a.status, a.close_reason,
                COALESCE(l.sunk_cost, 0) AS sunk,
+               -- 'eval_fee', NOT 'fee'. `cash_flow.kind` carries a CHECK and
+               -- 'fee' is not one of its values, so this subquery matched
+               -- nothing and `fees` was ZERO for every account. A blown
+               -- lineage's UNHEDGED counterfactual therefore read $0 instead of
+               -- minus its fee -- and that is the `b0` term the break-even pass
+               -- rate is solved from, so the verdict printed below has been
+               -- biased against hedging for as long as it has existed.
+               -- `_lineage_net` and `factory.state` spell it correctly, which
+               -- is what makes this a typo rather than a definition.
                (SELECT COALESCE(SUM(amount),0) FROM cash_flow c
-                 WHERE c.account_id = a.account_id AND c.kind='fee') AS fees,
+                 WHERE c.account_id = a.account_id AND c.kind='eval_fee') AS fees,
                (SELECT COALESCE(SUM(amount),0) FROM cash_flow c
                  WHERE c.account_id = a.account_id AND c.kind='payout') AS payout,
-               (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position h
+               -- Net of friction, matching `factory._lineage_net` and the
+               -- model's own "FAIL returns sunk NET of friction".
+               (SELECT COALESCE(SUM(realised_pnl - exec_cost),0)
+                  FROM hedge_position h
                  WHERE h.account_id = a.account_id) AS hedge_pnl
-          FROM prop_account a LEFT JOIN hedge_ledger l USING (account_id)
-         WHERE a.status IN ('blown','graduated','closed')
+          FROM prop_account a JOIN hedge_ledger l USING (account_id)
+         -- `closed_at`, and `close_reason` below. `account_close` writes
+         -- status 'failed' for a blow-up and 'completed' for everything else,
+         -- so NONE of 'blown', 'graduated' or 'closed' -- the three values this
+         -- filter used to look for -- is ever written to that column. This
+         -- query therefore returned no rows at all: `settled` was 0 whatever
+         -- had happened, the verdict read "not enough settled lineages to
+         -- judge" permanently, and `factory.state`'s readiness gate, which
+         -- requires `settled >= 1`, could never be satisfied. Leaving shadow
+         -- mode was gated on a number that could not move.
+         --
+         -- `factory.state`'s own history query already keys off `closed_at` and
+         -- `close_reason`; this now matches it. The JOIN is no longer LEFT for
+         -- the same reason it is not in `mandate()`: a factory lineage is an
+         -- account WITH a hedge ledger, and the ladder's own accounts live in
+         -- this table too.
+         WHERE a.closed_at IS NOT NULL
     """).fetchall()
 
-    blown = [r for r in rows if r["status"] == "blown"]
-    grad = [r for r in rows if r["status"] == "graduated"]
+    blown = [r for r in rows if r["close_reason"] == "blown"]
+    grad = [r for r in rows if r["close_reason"] == "paid_out"]
     n_b, n_g = len(blown), len(grad)
 
     def mean(xs):
