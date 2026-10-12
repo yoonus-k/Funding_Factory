@@ -727,6 +727,25 @@ def test_a_pair_is_filed_under_the_stage_it_was_taken_in():
           factory.journey(conn)["attempts"][0]["stages"][1]["refusals"], 1)
 
 
+def test_the_curve_adds_up():
+    print("\n18. the journey: the bankroll walk ends where the ledger says")
+    conn = fresh()
+    control.cash_add(conn, kind="deposit", amount=3000.0, actor="check")
+    acct = open_one(conn)
+    led = hedger.read_ledger(conn, acct)
+    hedge_settled(conn, acct, led["k_per_percent"] * 10.0)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    j = factory.journey(conn)
+    curve = j["curve"]
+    check("every movement is a point", len(curve), 3)   # deposit, fee, hedge
+    # 3000 deposited, 600 spent, 600 returned by the hedge.
+    check("the walk ends at the deposit", curve[-1]["cumulative"], 3000.0)
+    check("the attempt itself nets zero", j["attempts"][0]["net_result"], 0.0)
+    check("and the spec carries the same points",
+          len(j["curve_spec"]["data"]["values"]), 3)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -746,6 +765,7 @@ def main() -> int:
     test_the_unhedged_counterfactual_is_minus_the_fee()
     test_the_journey_survives_the_stage_that_made_it()
     test_a_pair_is_filed_under_the_stage_it_was_taken_in()
+    test_the_curve_adds_up()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

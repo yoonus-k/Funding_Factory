@@ -99,6 +99,19 @@ def state():
         return factory.state(conn)
 
 
+@router.get("/factory/journey", dependencies=[DASHBOARD])
+def journey(limit: int = 40):
+    """Every attempt, every stage inside it, and the bankroll walk.
+
+    Separate from `/factory/state` rather than another key on it: state is
+    polled while the tab is open and describes the present, this reads the whole
+    history and changes only when a stage does. One is on a 4-second clock and
+    the other is not.
+    """
+    with get_db() as conn:
+        return factory.journey(conn, limit=limit)
+
+
 @router.post("/factory/lineage")
 def lineage_open(body: dict, actor: str = ACTOR):
     """Buy a challenge: create the account, record the fee, freeze K for P1."""
