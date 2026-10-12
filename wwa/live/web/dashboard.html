@@ -2074,6 +2074,10 @@
              NOW is first and default because it is the only urgent one. -->
         <div class="subtabbar" id="factory-subtabs">
             <button class="subtab active" data-sub="now">⚡ Now</button>
+            <button class="subtab" data-sub="preflight">✈ Preflight
+                <span class="badge" id="badge-preflight" style="display:none"></span></button>
+            <button class="subtab" data-sub="refusals">⛔ Refusals
+                <span class="badge" id="badge-refusals" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
             <button class="subtab" data-sub="economics">📊 Economics</button>
             <button class="subtab" data-sub="agents">🩺 Agents</button>
@@ -2086,37 +2090,6 @@
 
         <!-- On the line: the account, and what the hedge would return today. -->
         <div class="portfolio-grid" id="factory-header" style="margin-bottom:1.5rem;"></div>
-
-        <!-- PREFLIGHT. One question, answered from the live system rather than
-             from a config file: will the next prop trade be hedged, and if not,
-             why not. Every row here is something that has actually broken, and
-             a failing row carries the fix rather than the symptom. -->
-        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
-            <div class="panel-head">
-                <span class="panel-title" id="factory-preflight-title">✈ Preflight</span>
-                <span class="hint" id="factory-preflight-note"></span>
-            </div>
-            <div style="padding:.4rem 1.1rem 1rem;" id="factory-preflight"></div>
-        </div>
-
-        <!-- A refusal means A PROP TRADE IS RUNNING UNHEDGED. It was visible
-             only in a console window on the trading PC until now. -->
-        <div class="glass-panel panel" style="margin-bottom:1.5rem;" id="panel-factory-refusals">
-            <div class="panel-head">
-                <span class="panel-title">⛔ Refusals</span>
-                <span class="hint">the hedge declined — if the prop leg is still
-                    open, that position is unhedged right now</span>
-            </div>
-            <div class="table-scroll">
-                <table class="data-table">
-                    <thead><tr>
-                        <th>when</th><th>prop</th><th>why</th><th>prop leg</th>
-                    </tr></thead>
-                    <tbody id="factory-refusals"></tbody>
-                </table>
-            </div>
-            <div class="panel-foot hint" id="factory-refusals-empty"></div>
-        </div>
 
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
@@ -2142,6 +2115,47 @@
         </div>
 
         </div><!-- /fsub-now -->
+
+        <!-- ============== PREFLIGHT: will the next trade be hedged ========= -->
+        <div class="sub-panel" id="fsub-preflight">
+
+        <!-- PREFLIGHT. One question, answered from the live system rather than
+             from a config file: will the next prop trade be hedged, and if not,
+             why not. Every row here is something that has actually broken, and
+             a failing row carries the fix rather than the symptom. -->
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title" id="factory-preflight-title">✈ Preflight</span>
+                <span class="hint" id="factory-preflight-note"></span>
+            </div>
+            <div style="padding:.4rem 1.1rem 1rem;" id="factory-preflight"></div>
+        </div>
+
+        </div><!-- /fsub-preflight -->
+
+        <!-- ============== REFUSALS: a prop trade that got no hedge ========= -->
+        <div class="sub-panel" id="fsub-refusals">
+
+        <!-- A refusal means A PROP TRADE IS RUNNING UNHEDGED. It was visible
+             only in a console window on the trading PC until now. -->
+        <div class="glass-panel panel" id="panel-factory-refusals">
+            <div class="panel-head">
+                <span class="panel-title">⛔ Refusals</span>
+                <span class="hint">the hedge declined — if the prop leg is still
+                    open, that position is unhedged right now</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>when</th><th>prop</th><th>why</th><th>prop leg</th>
+                    </tr></thead>
+                    <tbody id="factory-refusals"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="factory-refusals-empty"></div>
+        </div>
+
+        </div><!-- /fsub-refusals -->
 
         <!-- ============== JOURNEY: every attempt, stage by stage =========== -->
         <div class="sub-panel" id="fsub-journey">
@@ -5758,14 +5772,14 @@ reset ${reset.accounts} account(s) to eval1 and `
                               ? '<span class="bad">STILL OPEN — unhedged</span>'
                               : '<span class="hint">closed</span>'}</td>
                      </tr>`).join('')
-                : '';
+                : '<tr><td colspan="4" class="hint">no hedge has been refused</td></tr>';
             document.getElementById('factory-refusals-empty').textContent =
                 refusals.length
                     ? (naked ? `${naked} of these is on a prop position that is still open`
                              : 'all of these have since closed')
                     : 'none — every prop trade got a hedge';
-            document.getElementById('panel-factory-refusals').style.display =
-                refusals.length ? '' : 'none';
+            setBadge('badge-refusals', naked || refusals.length,
+                     naked ? 'bad' : 'warn');
 
             // -- header strip ------------------------------------------------
             document.getElementById('factory-ready-title').innerHTML =
@@ -5917,6 +5931,20 @@ reset ${reset.accounts} account(s) to eval1 and `
             const b = e.target.closest('.subtab');
             if (b) showFactorySub(b.dataset.sub);
         });
+
+        /* A count on the sub-tab, because a panel that is one click away is a
+           panel nobody is looking at. These two are the exceptions on this tab:
+           a failing preflight row means the next trade will not be hedged, and
+           a refusal on a prop position that is STILL OPEN means one is unhedged
+           right now. Both have to be visible from whichever sub-tab you are on.
+           Zero hides -- a badge reading 0 teaches you to stop reading badges. */
+        function setBadge(id, count, severity) {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.textContent = count;
+            el.className = 'badge' + (severity === 'warn' ? ' warn' : '');
+            el.style.display = count ? '' : 'none';
+        }
 
         // ---- the journey ---------------------------------------------------
         /* NOT part of the 4-second poll. `/factory/state` describes the present
@@ -6094,9 +6122,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                 </div>`).join('') || '<p class="hint">nothing reporting yet</p>';
 
             const bad = (pf.rows || []).filter(r => r.state === 'bad').length;
+            const warn = (pf.rows || []).filter(r => r.state === 'warn').length;
             document.getElementById('factory-preflight-title').textContent =
                 (pf.state === 'ok' ? '✅' : pf.state === 'warn' ? '🟡' : '🛑')
                 + ' Preflight';
+            setBadge('badge-preflight', bad || warn, bad ? 'bad' : 'warn');
+
             document.getElementById('factory-preflight-note').textContent =
                 bad ? `${bad} thing${bad > 1 ? 's' : ''} would stop the next trade being hedged`
                     : (pf.state === 'warn'
