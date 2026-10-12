@@ -354,6 +354,72 @@ def read_ledger(conn: sqlite3.Connection, account_id: int) -> sqlite3.Row | None
                         (account_id,)).fetchone()
 
 
+# ---------------------------------------------------------------------------
+# Stage history
+# ---------------------------------------------------------------------------
+# `hedge_ledger` holds the stage that is running; `hedge_stage` holds every stage
+# that ever ran. The ledger's accumulators are reset by `start_stage` (correctly
+# -- see the table's own comment in schema.py), so without this the journey ends
+# at "whatever is happening now".
+#
+# Nothing here is read back into sizing. These functions copy what start_stage
+# has already decided.
+
+def open_stage(conn: sqlite3.Connection,
+               account_id: int) -> sqlite3.Row | None:
+    """The stage row this attempt is currently inside, if any."""
+    return conn.execute(
+        "SELECT * FROM hedge_stage WHERE account_id=? AND closed_at IS NULL "
+        "ORDER BY seq DESC LIMIT 1", (account_id,)).fetchone()
+
+
+def _record_stage_start(conn: sqlite3.Connection, account_id: int, stage: str,
+                        *, sunk: float, k: float, ratio: float,
+                        allowance: float, risk_points: float,
+                        start_balance: float) -> None:
+    """Open a stage row, or re-freeze the one already open.
+
+    Re-freezing is `edit_lineage` correcting the purchase price: same stage, new
+    K. The MEASUREMENTS are deliberately left alone there. The ledger does zero
+    its accumulators on that path, but those pairs really happened and
+    `hedge_position` still holds every one of them -- erasing the count here
+    would make the journey disagree with the rows it is summarising.
+    """
+    lots = (k * 100.0 / start_balance) if start_balance > 0 else 0.0
+    row = open_stage(conn, account_id)
+    if row is not None and row["stage"] == stage:
+        conn.execute("""UPDATE hedge_stage SET sunk_at_entry=?, k_per_percent=?,
+                            hedge_ratio=?, friction_allowance=?,
+                            risk_pct_points=?, lots_per_prop_lot=?
+                        WHERE stage_id=?""",
+                     (sunk, k, ratio, allowance, risk_points, lots,
+                      row["stage_id"]))
+        return
+    seq = int(conn.execute(
+        "SELECT COALESCE(MAX(seq),0) + 1 AS n FROM hedge_stage "
+        "WHERE account_id=?", (account_id,)).fetchone()["n"])
+    conn.execute("""INSERT INTO hedge_stage (account_id, stage, seq,
+                        sunk_at_entry, k_per_percent, hedge_ratio,
+                        friction_allowance, risk_pct_points, lots_per_prop_lot,
+                        prop_balance_in, outcome, opened_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,'running',?)""",
+                 (account_id, stage, seq, sunk, k, ratio, allowance,
+                  risk_points, lots, start_balance, now()))
+
+
+def bump_stage(conn: sqlite3.Connection, account_id: int, *,
+               pairs: int = 0, refusals: int = 0, hedge_pnl: float = 0.0,
+               exec_cost: float = 0.0) -> None:
+    """Fold one observation into the open stage row. Silent if none is open."""
+    row = open_stage(conn, account_id)
+    if row is None:
+        return
+    conn.execute("""UPDATE hedge_stage SET pairs = pairs + ?,
+                        refusals = refusals + ?, hedge_pnl = hedge_pnl + ?,
+                        exec_cost = exec_cost + ? WHERE stage_id=?""",
+                 (pairs, refusals, hedge_pnl, exec_cost, row["stage_id"]))
+
+
 def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
                 sunk_cost: float | None = None, actor: str = "system") -> dict:
     """Freeze K for a stage. The ONLY place K is computed.
@@ -414,6 +480,14 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
     """, (account_id, stage, sunk, k, allowance, fr.lam, fr.lam_basis,
           fr.state_json(), ratio, version, now()))
 
+    # The journey's row for this stage, from the numbers just decided. Here
+    # rather than in the callers because this is the one function that knows
+    # them, and a wrapper that recomputed K would be a second sizing authority.
+    _record_stage_start(conn, account_id, stage, sunk=sunk, k=k, ratio=ratio,
+                        allowance=allowance,
+                        risk_points=p.risk_pct_points,
+                        start_balance=float(account["starting_balance"] or 0.0))
+
     return {"account_id": account_id, "stage": stage, "sunk_cost": sunk,
             "k_per_percent": k, "friction_allowance": allowance,
             "risk_pct_points": p.risk_pct_points, "mandate_version": version,
@@ -458,11 +532,19 @@ def observe_trade(conn: sqlite3.Connection, account_id: int, *,
         WHERE account_id = ?
     """, (hedge_pnl, exec_cost, fr.lam, fr.lam_basis, fr.state_json(), now(),
           account_id))
+    bump_stage(conn, account_id, pairs=1, hedge_pnl=hedge_pnl,
+               exec_cost=exec_cost)
 
 
 def close_stage(conn: sqlite3.Connection, account_id: int, *,
-                outcome: str) -> dict:
+                outcome: str, record_as: str | None = None) -> dict:
     """Settle a stage. `outcome` is 'passed' | 'blown'.
+
+    `record_as` is what the JOURNEY calls it, when that differs from what the
+    ledger has to do. A graduation passes `outcome='passed'` because the funded
+    stage's premium is booked the same way -- but it ended in a payout, not a
+    promotion, and a journey that labelled it 'passed' would read as though a
+    fourth stage followed.
 
     On a PASS the stage's ACTUAL hedge cost -- premium plus the friction actually
     paid on it -- goes into the sunk ledger, not the theoretical `K x Target%`.
@@ -503,6 +585,19 @@ def close_stage(conn: sqlite3.Connection, account_id: int, *,
         UPDATE hedge_ledger SET sunk_cost=?, friction_state=?, updated_at=?
         WHERE account_id=?
     """, (sunk, fr.state_json(), now(), account_id))
+
+    # Stamp the journey's row. This must happen here and not in the callers:
+    # `advance` then calls `start_stage`, whose ON CONFLICT zeroes the
+    # accumulators this read depends on -- the same ordering the caller's own
+    # comment warns about.
+    stage_row = open_stage(conn, account_id)
+    if stage_row is not None:
+        conn.execute("""UPDATE hedge_stage SET outcome=?, booked_pass_cost=?,
+                            sunk_at_exit=?, prop_balance_out=?, closed_at=?
+                        WHERE stage_id=?""",
+                     (record_as or outcome, booked, sunk,
+                      float(account["balance"] or 0.0) or None, now(),
+                      stage_row["stage_id"]))
     return {"outcome": outcome, "booked_pass_cost": booked, "sunk_cost": sunk,
             "stage_trades": int(led["stage_trades"] or 0)}
 

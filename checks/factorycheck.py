@@ -639,6 +639,49 @@ def test_the_unhedged_counterfactual_is_minus_the_fee():
           eff["net_hedged"] - eff["net_unhedged"], 600.0)
 
 
+def test_the_journey_survives_the_stage_that_made_it():
+    print("\n16. the journey: a passed stage keeps its numbers")
+    conn = fresh()
+    acct = open_one(conn)
+
+    # Phase 1 at K 60, which the hedge pays 8% x 60 = 480 to pass.
+    hedge_settled(conn, acct, -480.0, cost=12.0)
+    r = factory.advance(conn, {"outcome": "passed"}, actor="check")
+    assert r["ok"], r
+
+    j = factory.journey(conn)
+    attempt = j["attempts"][0]
+    check("the running attempt is in the journey", attempt["account_id"], acct)
+    check("two stages recorded", len(attempt["stages"]), 2)
+
+    one, two = attempt["stages"]
+    # The ledger has zeroed all three of these by now -- that is the point.
+    check("eval1 kept its K", one["k_per_percent"], 60.0)
+    check("eval1 kept what the hedge paid", one["hedge_pnl"], -480.0)
+    check("eval1 kept its trade count", one["pairs"], 1)
+    check("eval1 kept its friction", one["exec_cost"], 12.0)
+    check("eval1 is settled as passed", one["outcome"], "passed")
+    check("eval1 booked its premium", one["booked_pass_cost"], 480.0)
+    check("eval1 recorded the sunk cost it left behind", one["sunk_at_exit"],
+          1080.0)
+    check("eval2 opened at the new K", two["k_per_percent"], 108.0)
+    check("eval2 starts from eval1's exit", two["sunk_at_entry"], 1080.0)
+    check("eval2 is running", two["outcome"], "running")
+    check("and its accumulators start clean", two["hedge_pnl"], 0.0)
+    # Hedge lots per prop lot, the number the agent actually applies.
+    check("eval2 records the lot ratio", two["lots_per_prop_lot"], 0.108, 1e-4)
+
+    # And a graduation is not a fourth promotion.
+    hedge_settled(conn, acct, -540.0)
+    assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+    assert factory.graduate(conn, {"net": 4000.0}, actor="check")["ok"]
+    stages = factory.journey(conn)["attempts"][0]["stages"]
+    check("three stages after graduating", len(stages), 3)
+    check("the funded stage ended in a payout", stages[2]["outcome"], "paid_out")
+    check("the attempt is retired as paid_out",
+          factory.journey(conn)["attempts"][0]["outcome"], "paid_out")
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -656,6 +699,7 @@ def main() -> int:
     test_an_agent_on_a_retired_lineage_is_caught()
     test_a_dead_agents_last_words_are_not_the_present_tense()
     test_the_unhedged_counterfactual_is_minus_the_fee()
+    test_the_journey_survives_the_stage_that_made_it()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

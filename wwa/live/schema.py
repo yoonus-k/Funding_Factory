@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 
 class SchemaVersionError(RuntimeError):
@@ -1279,6 +1279,116 @@ V21 = [
 #     above stay -- they are what `fleet.node_status` and the roles table read.
 V22 = ["ALTER TABLE factory_heartbeat ADD COLUMN facts TEXT"]
 
+# One row per attempt x stage, written when the stage STARTS and stamped when it
+# ends. Append-only.
+#
+# `hedge_ledger` cannot be this table. It is PRIMARY KEY (account_id) -- one row
+# per attempt, holding whatever stage it is on now -- and `start_stage` resets
+# `stage_hedge_pnl`, `stage_trades` and `friction_accrued` to zero through its
+# ON CONFLICT clause. That reset is CORRECT: K must freeze from a clean base, and
+# `close_stage` deliberately reads the accumulators immediately before it. But it
+# means the stage you just finished loses its K, its realised hedge P&L and its
+# trade count the instant you record the pass. Attempt 9's journey -- K 75 -> 150
+# -> 195 as sunk compounded 600 -> 1200 -> 1950 -- survives today ONLY inside
+# `audit_log.after_json`, which no view reads.
+#
+# So the numbers are copied here as they are decided, by the one function that
+# decides them. Nothing in this table is ever read back into sizing: it is a
+# record, and a second copy of the sizing authority is what over-hedged 2.9x.
+HEDGE_STAGE_DDL = """
+CREATE TABLE IF NOT EXISTS hedge_stage (
+    stage_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id         INTEGER NOT NULL REFERENCES prop_account(account_id),
+    stage              TEXT    NOT NULL,
+    -- 1, 2, 3 within the attempt. Ordering by stage NAME would be wrong the day
+    -- a firm adds a third evaluation, and ordering by stage_id breaks if two
+    -- attempts interleave.
+    seq                INTEGER NOT NULL,
+    -- Frozen at entry: what start_stage computed, copied from what it wrote.
+    sunk_at_entry      REAL    NOT NULL DEFAULT 0,
+    k_per_percent      REAL    NOT NULL DEFAULT 0,
+    hedge_ratio        REAL    NOT NULL DEFAULT 1,
+    friction_allowance REAL    NOT NULL DEFAULT 0,
+    risk_pct_points    REAL,
+    lots_per_prop_lot  REAL,
+    -- Measured across the stage.
+    hedge_pnl          REAL    NOT NULL DEFAULT 0,
+    exec_cost          REAL    NOT NULL DEFAULT 0,
+    pairs              INTEGER NOT NULL DEFAULT 0,
+    refusals           INTEGER NOT NULL DEFAULT 0,
+    prop_balance_in    REAL,
+    prop_balance_out   REAL,
+    -- Settlement. 'running' until the stage ends.
+    outcome            TEXT    NOT NULL DEFAULT 'running',
+    booked_pass_cost   REAL,
+    sunk_at_exit       REAL,
+    opened_at          TEXT    NOT NULL,
+    closed_at          TEXT,
+    UNIQUE (account_id, seq)
+)
+"""
+
+# v23 `hedge_stage`, plus the stage a pair was taken in.
+#
+#     The two columns on `hedge_position` are what make "the hedge result for
+#     eval1" a query rather than a guess: a pair could be attributed to its
+#     ACCOUNT but never to its STAGE, so after an advance every new pair joined
+#     the previous stage's bucket silently.
+V23 = [
+    HEDGE_STAGE_DDL,
+    "CREATE INDEX IF NOT EXISTS hedge_stage_account ON hedge_stage (account_id, seq)",
+    "ALTER TABLE hedge_position ADD COLUMN stage TEXT",
+    "ALTER TABLE hedge_position ADD COLUMN stage_id INTEGER",
+    # Seed the stage that is running RIGHT NOW from the ledger, so the journey is
+    # consistent from the first request after deploy instead of starting with a
+    # hole. Only live lineages: a settled one has already lost its accumulators
+    # and inventing a row for it would be fiction. `seq` is 1 because an attempt
+    # mid-journey cannot be reconstructed either -- `_backfill_note` on the view
+    # says so rather than the table pretending.
+    """INSERT INTO hedge_stage (account_id, stage, seq, sunk_at_entry,
+           k_per_percent, hedge_ratio, friction_allowance, lots_per_prop_lot,
+           hedge_pnl, exec_cost, pairs, refusals, prop_balance_in, outcome,
+           opened_at)
+       SELECT l.account_id, l.stage, 1, l.sunk_cost, l.k_per_percent,
+              l.hedge_ratio, l.friction_allowance,
+              -- The number the agent actually applies. Derived the same way
+              -- `hedger.mandate` derives it, because a stage row showing
+              -- 0.0000 lots per prop lot reads as "not hedging".
+              CASE WHEN COALESCE(a.starting_balance,0) > 0
+                   THEN l.k_per_percent * 100.0 / a.starting_balance ELSE 0 END,
+              l.stage_hedge_pnl, l.friction_accrued, l.stage_trades,
+              -- Refusals already recorded for this lineage. They are counted
+              -- from the pair rows because nothing counted them before: the
+              -- column is incremented per event from here on, and a stage that
+              -- reported 0 refused while the Now panel listed twenty would be
+              -- the page arguing with itself.
+              (SELECT COUNT(*) FROM hedge_position h
+                WHERE h.account_id = a.account_id AND h.state = 'refused'),
+              a.starting_balance, 'running',
+              -- When this stage BEGAN, not when its ledger row was last
+              -- touched: `updated_at` moves on every trade, so it read as
+              -- though the stage had started minutes ago. `activated_at` is
+              -- null for a factory lineage -- it is never seated -- so the fee
+              -- is the earliest honest evidence the attempt existed.
+              COALESCE(a.activated_at,
+                       (SELECT MIN(at_ts) FROM cash_flow c
+                         WHERE c.account_id = a.account_id
+                           AND c.kind = 'eval_fee'),
+                       a.created_at, l.updated_at)
+         FROM hedge_ledger l JOIN prop_account a USING (account_id)
+        WHERE a.closed_at IS NULL AND l.revoked = 0""",
+    # And attribute the pairs already recorded for that lineage to it.
+    """UPDATE hedge_position SET
+           stage = (SELECT s.stage FROM hedge_stage s
+                     WHERE s.account_id = hedge_position.account_id
+                       AND s.closed_at IS NULL),
+           stage_id = (SELECT s.stage_id FROM hedge_stage s
+                        WHERE s.account_id = hedge_position.account_id
+                          AND s.closed_at IS NULL)
+       WHERE stage_id IS NULL AND account_id IN
+             (SELECT account_id FROM hedge_stage WHERE closed_at IS NULL)""",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1301,6 +1411,7 @@ MIGRATIONS: dict[int, list[str]] = {
     20: V20,
     21: V21,
     22: V22,
+    23: V23,
 }
 
 

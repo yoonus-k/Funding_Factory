@@ -702,6 +702,12 @@ ACCOUNT_TABLES: tuple[tuple[str, str, str], ...] = (
     # agent process rather than an account.
     ("hedge_position", "account_id=?", "every hedge pair it ever opened"),
     ("hedge_ledger", "account_id=?", "its sunk cost, K and friction history"),
+    # v23, added in the same change as the table rather than the one after --
+    # the v20 note above is what happens otherwise. This one fails louder than
+    # it did then: `hedge_stage` has a foreign key to `prop_account`, so leaving
+    # it out does not orphan rows quietly, it makes the DELETE raise and the
+    # lineage undeletable.
+    ("hedge_stage", "account_id=?", "its stage-by-stage journey"),
 )
 
 
@@ -1726,6 +1732,13 @@ RESET_TABLES: tuple[tuple[str, str, str], ...] = (
     # exist anywhere in the record.
     ("hedge_position", "moving", "prop trades and their mirrors"),
     ("hedge_ledger", "moving", "sunk cost and the frozen K per lineage"),
+    # MOVING with the pairs it summarises. It is tempting to keep -- it is the
+    # only record of what each attempt cost -- but a stage row left standing
+    # after a reset points at an `account_id` that `prop_account` has either
+    # renumbered or deleted, and the journey would then draw one attempt's
+    # stages under another attempt's name. `audit_log` is the record that
+    # outlives a reset; this is a reporting table built from rows that do not.
+    ("hedge_stage", "moving", "each attempt's stage-by-stage journey"),
     # Same dedupe argument as `notification`: keys are `HEDGE_PLACED:{ticket}` and
     # tickets restart with the record, so rows left behind would make the first
     # event after a reset look like one already applied -- and the hedge for it

@@ -429,7 +429,10 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # same step. Booking the premium without the earnings it bought is what made
     # sunk cost, and therefore K, compound 1.3x per lock.
     credited = hedger.credit_payout(conn, int(account_id), abs(net))
-    settled = hedger.close_stage(conn, int(account_id), outcome="passed")
+    # 'passed' to the LEDGER, because the funded premium books the same way;
+    # 'paid_out' to the journey, because nothing follows this stage.
+    settled = hedger.close_stage(conn, int(account_id), outcome="passed",
+                                 record_as="paid_out")
     hedger.revoke(conn, int(account_id), "graduated: first payout taken")
 
     closed = control.account_close(conn, int(account_id), "paid_out", actor=actor,
@@ -1195,6 +1198,231 @@ def state(conn: sqlite3.Connection) -> dict:
                         "p95_detect_ms": _percentile(conn, "detect_latency_ms", 0.95),
                         "p50_fill_ms": _percentile(conn, "fill_latency_ms", 0.50),
                         "p95_fill_ms": _percentile(conn, "fill_latency_ms", 0.95)}}
+
+
+# ---------------------------------------------------------------------------
+# The journey: every attempt, every stage inside it, and the bankroll walk
+# ---------------------------------------------------------------------------
+
+# A pair in one of these states never traded, so it is not a hedge result. It is
+# still worth counting -- a refusal means a prop trade ran unhedged -- which is
+# why `hedge_stage.refusals` is its own column rather than a filtered count of
+# this list.
+_NON_TRADING = ("refused", "pending")
+
+
+def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
+    """Attempt -> stage -> money, for the whole history plus the live attempt.
+
+    `state.history` answers the same question one level up and only for SETTLED
+    attempts, which is why the panel it feeds was empty while attempt 12 was
+    running. This includes the running one, with its open stage, because that is
+    the attempt the operator is actually in.
+    """
+    attempts: list[dict] = []
+    rows = conn.execute("""
+        SELECT a.account_id, a.firm_id, a.label, a.phase, a.status,
+               a.close_reason, a.starting_balance, a.balance, a.equity,
+               a.activated_at, a.created_at, a.closed_at
+          FROM prop_account a JOIN hedge_ledger l USING (account_id)
+         ORDER BY a.account_id DESC LIMIT ?""", (max(1, min(int(limit), 200)),)
+    ).fetchall()
+
+    for a in rows:
+        acct = int(a["account_id"])
+        money = conn.execute("""
+            SELECT (SELECT COALESCE(SUM(ABS(amount)),0) FROM cash_flow
+                     WHERE account_id=? AND kind='eval_fee') AS fee,
+                   (SELECT COALESCE(SUM(amount),0) FROM cash_flow
+                     WHERE account_id=? AND kind='payout') AS payout,
+                   (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position
+                     WHERE account_id=?) AS hedge_pnl,
+                   (SELECT COALESCE(SUM(exec_cost),0) FROM hedge_position
+                     WHERE account_id=?) AS exec_cost
+        """, (acct, acct, acct, acct)).fetchone()
+
+        stages = []
+        for s in conn.execute(
+                "SELECT * FROM hedge_stage WHERE account_id=? ORDER BY seq",
+                (acct,)).fetchall():
+            # Basis is per PAIR and lives on hedge_position, so it is measured
+            # here from the rows attributed to this stage rather than duplicated
+            # into a column that would then have to be kept in step.
+            q = conn.execute(
+                f"""SELECT COUNT(*) n, AVG(basis_points) basis,
+                           COALESCE(SUM(realised_pnl),0) pnl,
+                           AVG(fill_latency_ms) fill
+                      FROM hedge_position
+                     WHERE stage_id=? AND state NOT IN
+                           ({','.join('?' * len(_NON_TRADING))})""",
+                (s["stage_id"], *_NON_TRADING)).fetchone()
+            stages.append({
+                "stage_id": int(s["stage_id"]), "stage": s["stage"],
+                "seq": int(s["seq"]), "outcome": s["outcome"],
+                "sunk_at_entry": float(s["sunk_at_entry"] or 0.0),
+                "sunk_at_exit": (None if s["sunk_at_exit"] is None
+                                 else float(s["sunk_at_exit"])),
+                "k_per_percent": float(s["k_per_percent"] or 0.0),
+                "lots_per_prop_lot": float(s["lots_per_prop_lot"] or 0.0),
+                "hedge_ratio": float(s["hedge_ratio"] or 0.0),
+                "friction_allowance": float(s["friction_allowance"] or 0.0),
+                "risk_pct_points": float(s["risk_pct_points"] or 0.0),
+                "hedge_pnl": float(s["hedge_pnl"] or 0.0),
+                "exec_cost": float(s["exec_cost"] or 0.0),
+                "pairs": int(s["pairs"] or 0),
+                "refusals": int(s["refusals"] or 0),
+                "pairs_recorded": int(q["n"] or 0),
+                "avg_basis": float(q["basis"] or 0.0),
+                "avg_fill_ms": float(q["fill"] or 0.0),
+                "booked_pass_cost": (None if s["booked_pass_cost"] is None
+                                     else float(s["booked_pass_cost"])),
+                "prop_balance_in": (None if s["prop_balance_in"] is None
+                                    else float(s["prop_balance_in"])),
+                "prop_balance_out": (None if s["prop_balance_out"] is None
+                                     else float(s["prop_balance_out"])),
+                "opened_at": s["opened_at"], "closed_at": s["closed_at"],
+            })
+
+        fee = float(money["fee"] or 0.0)
+        payout = float(money["payout"] or 0.0)
+        hedge_pnl = float(money["hedge_pnl"] or 0.0)
+        exec_cost = float(money["exec_cost"] or 0.0)
+        outcome = ("running" if a["closed_at"] is None
+                   else (a["close_reason"] or a["status"] or "closed"))
+        attempts.append({
+            "account_id": acct, "firm_id": a["firm_id"], "label": a["label"],
+            "stage": a["phase"], "status": a["status"], "outcome": outcome,
+            "starting_balance": float(a["starting_balance"] or 0.0),
+            "balance": float(a["balance"] or 0.0),
+            "equity": float(a["equity"] or a["balance"] or 0.0),
+            "fee": fee, "payout": payout, "hedge_pnl": hedge_pnl,
+            "exec_cost": exec_cost,
+            "net_result": hedge_pnl - exec_cost + payout - fee,
+            "opened_at": a["activated_at"] or a["created_at"],
+            "closed_at": a["closed_at"],
+            "stages": stages,
+            # A stage row only exists from v23 onward. Saying so beats a gap
+            # that reads as a loading failure -- and attempts 6-11 on this box
+            # were deleted outright, so there is nothing to recover for them.
+            "stages_recorded": bool(stages),
+        })
+
+    totals = {
+        "attempts": len(attempts),
+        "settled": sum(1 for x in attempts if x["closed_at"]),
+        "running": sum(1 for x in attempts if not x["closed_at"]),
+        "fee": sum(x["fee"] for x in attempts),
+        "payout": sum(x["payout"] for x in attempts),
+        "hedge_pnl": sum(x["hedge_pnl"] for x in attempts),
+        "net": sum(x["net_result"] for x in attempts),
+        # Attempts that were erased rather than settled. They are not losses and
+        # must not enter the pass rate, but a journey that did not mention them
+        # would read as though the account ids had gaps for no reason.
+        "deleted_attempts": int(conn.execute(
+            "SELECT COUNT(*) n FROM audit_log "
+            "WHERE action='factory.delete_lineage'").fetchone()["n"]),
+    }
+    curve = _curve(conn)
+    return {"attempts": attempts, "totals": totals, "curve": curve,
+            "curve_spec": _curve_spec(curve)}
+
+
+def _curve(conn: sqlite3.Connection) -> list[dict]:
+    """The bankroll walk: every real cash movement and every settled hedge.
+
+    Cash and hedge P&L in ONE time-ordered series with a running total, because
+    the question is "where is the money", and answering it from two charts the
+    reader has to add up in their head is how the sunk-cost confusion started.
+    """
+    out: list[dict] = []
+    for r in conn.execute("""
+            SELECT at_ts AS at, kind AS event, amount, account_id
+              FROM cash_flow
+            UNION ALL
+            SELECT closed_at AS at, 'hedge' AS event, realised_pnl AS amount,
+                   account_id
+              FROM hedge_position
+             WHERE state='closed' AND closed_at IS NOT NULL
+             ORDER BY at""").fetchall():
+        out.append({"at": r["at"], "event": r["event"],
+                    "amount": float(r["amount"] or 0.0),
+                    "account_id": r["account_id"]})
+    running = 0.0
+    for point in out:
+        running += point["amount"]
+        point["cumulative"] = running
+    return out
+
+
+# What each curve point is, in the operator's words rather than the column's.
+_CURVE_LABEL = {
+    "deposit": "deposit", "withdrawal": "withdrawal",
+    "eval_fee": "challenge bought", "fee_refund": "fee refunded",
+    "payout": "payout", "chargeback": "chargeback",
+    "adjustment": "adjustment", "hedge": "hedge closed",
+}
+
+
+def _curve_spec(curve: list[dict]) -> dict | None:
+    """The bankroll walk as a Vega-Lite spec, built HERE.
+
+    `vega`, `vega-lite` and `vega-embed` are already loaded by the dashboard and
+    `views.py` already serves a cached spec for the rotation calendar. Its
+    docstring carries the argument against the alternative: a bespoke chart in
+    JavaScript would be "less code today and a guaranteed divergence by the
+    second change". The data and its encoding stay in one place.
+    """
+    if not curve:
+        return None
+    values = [{"at": p["at"], "cumulative": round(p["cumulative"], 2),
+               "amount": round(p["amount"], 2),
+               "event": _CURVE_LABEL.get(p["event"], p["event"])}
+              for p in curve]
+    axis = {"labelColor": "#8a93a3", "titleColor": "#8a93a3",
+            "gridColor": "rgba(255,255,255,.06)", "domainColor":
+            "rgba(255,255,255,.12)", "tickColor": "rgba(255,255,255,.12)"}
+    return {
+        "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+        "background": "transparent",
+        "width": "container", "height": 240,
+        "data": {"values": values},
+        "encoding": {
+            "x": {"field": "at", "type": "temporal", "title": None,
+                  "axis": axis},
+            "y": {"field": "cumulative", "type": "quantitative",
+                  "title": "bankroll", "axis": axis},
+        },
+        "layer": [
+            # Zero is the line the whole model is judged against: a blown
+            # attempt should land back on it.
+            {"mark": {"type": "rule", "color": "rgba(255,255,255,.28)",
+                      "strokeDash": [4, 4]},
+             "encoding": {"y": {"datum": 0}}},
+            {"mark": {"type": "area", "line": {"color": "#5e81f4"},
+                      "color": {"x1": 1, "y1": 1, "x2": 1, "y2": 0,
+                                "gradient": "linear",
+                                "stops": [
+                                    {"offset": 0,
+                                     "color": "rgba(94,129,244,0)"},
+                                    {"offset": 1,
+                                     "color": "rgba(94,129,244,.35)"}]},
+                      "interpolate": "step-after"}},
+            {"mark": {"type": "point", "filled": True, "size": 55},
+             "encoding": {
+                 "color": {"field": "event", "type": "nominal",
+                           "legend": {"orient": "bottom", "title": None,
+                                      "labelColor": "#8a93a3"},
+                           "scale": {"scheme": "set2"}},
+                 "tooltip": [
+                     {"field": "event", "type": "nominal", "title": "what"},
+                     {"field": "amount", "type": "quantitative",
+                      "title": "amount", "format": ",.2f"},
+                     {"field": "cumulative", "type": "quantitative",
+                      "title": "bankroll", "format": ",.2f"},
+                     {"field": "at", "type": "temporal", "title": "when"}]}},
+        ],
+        "config": {"view": {"stroke": None}},
+    }
 
 
 # ---------------------------------------------------------------------------
