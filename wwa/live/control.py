@@ -1746,6 +1746,11 @@ RESET_TABLES: tuple[tuple[str, str, str], ...] = (
     ("factory_event", "moving", "what the hedge agents reported"),
     ("factory_friction", "moving", "the measured lambda and trades-per-stage"),
     ("factory_heartbeat", "moving", "hedge agent telemetry"),
+    # v24. Telemetry, so it goes where the rest of the telemetry goes. It is
+    # also the only history of the hedge account's equity, so a reset throws
+    # away the one curve the Factory tab draws -- which is correct: a reset
+    # says this record is not the one we are keeping.
+    ("agent_equity", "moving", "each agent's account balance over time"),
     ("prop_account", "fleet", "the evaluations you bought"),
     ("risk_state", "state", "the loss ladder and the kill switch"),
     ("node", "keep", "the terminals and which account each one trades"),

@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 
 class SchemaVersionError(RuntimeError):
@@ -1389,6 +1389,41 @@ V23 = [
              (SELECT account_id FROM hedge_stage WHERE closed_at IS NULL)""",
 ]
 
+# Where the hedge account's money actually is, over time.
+#
+# The factory's bankroll is NOT `cash_flow`. That table is the ladder's: one
+# deposit and five evaluation fees from August, none of which the hedge system
+# spent or earned. Drawing it under "the bankroll" on the Factory tab put a
+# $3,500 line on screen belonging to a different experiment.
+#
+# The number that matters here is the personal account the hedges are placed on,
+# and the hedge agent already reports it -- balance, equity, margin_free,
+# broker_login, currency -- in the facts on EVERY heartbeat, five seconds apart.
+# All of it was going into `factory_heartbeat.facts`, where each ping overwrites
+# the last, so only the present was ever knowable. Nothing in this table is
+# typed in by anyone.
+AGENT_EQUITY_DDL = """
+CREATE TABLE IF NOT EXISTS agent_equity (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id       TEXT NOT NULL,
+    role          TEXT NOT NULL,
+    broker_login  TEXT,
+    balance       REAL,
+    equity        REAL,
+    margin_free   REAL,
+    currency      TEXT,
+    at_ts         TEXT NOT NULL
+)
+"""
+
+# v24 `agent_equity`. BOTH roles: the prop account's equity over time is its
+#     drawdown against the max loss, which is the other half of the same
+#     picture and costs nothing extra to keep.
+V24 = [
+    AGENT_EQUITY_DDL,
+    "CREATE INDEX IF NOT EXISTS agent_equity_role ON agent_equity (role, at_ts)",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1412,6 +1447,7 @@ MIGRATIONS: dict[int, list[str]] = {
     21: V21,
     22: V22,
     23: V23,
+    24: V24,
 }
 
 

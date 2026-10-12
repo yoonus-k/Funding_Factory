@@ -2177,11 +2177,19 @@
             <div style="padding:.6rem 1.1rem 1rem;" id="journey-list"></div>
         </div>
 
+        <div class="portfolio-grid" id="journey-account" style="margin-bottom:1.5rem;"></div>
+
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
-                <span class="panel-title">💰 The bankroll</span>
-                <span class="hint">every fee out, every payout in, every settled
-                    hedge — a blown attempt should return to the dotted line</span>
+                <span class="panel-title">💰 The hedge account</span>
+                <!-- NOT `cash_flow`: that is the ladder's bankroll, a deposit
+                     and five evaluation fees this system never spent. The
+                     factory's money is the personal account the hedges are
+                     placed on, and every figure here comes off the hedge
+                     agent's own heartbeat. Nothing is typed in. -->
+                <span class="hint">equity as the hedge agent reports it — solid
+                    is equity, dashed green is balance, and the grey line is
+                    where this account started</span>
             </div>
             <div style="padding:1rem 1.1rem;" id="journey-curve"></div>
             <div class="panel-foot hint" id="journey-curve-empty"></div>
@@ -2243,7 +2251,9 @@
                 <table class="data-table">
                     <thead><tr>
                         <th>node</th><th>role</th><th>process</th><th>terminal</th>
-                        <th>mode</th><th class="num">poll</th>
+                        <th>mode</th><th class="num">login</th>
+                        <th class="num">balance</th><th class="num">equity</th>
+                        <th class="num">poll</th>
                         <th class="num">unsent</th><th>last ping</th>
                     </tr></thead>
                     <tbody id="factory-roles"></tbody>
@@ -5880,11 +5890,14 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td class="${n.session_alive ? 'good' : 'bad'}">${
                         n.session_alive ? 'linked' : 'NO MT5 LINK'}</td>
                     <td>${n.execute ? '<span class="bad">live</span>' : 'shadow'}</td>
+                    <td class="num">${n.broker_login ?? '<span class="unset">—</span>'}</td>
+                    <td class="num">${fNum(n.balance, 2)}</td>
+                    <td class="num">${fNum(n.equity, 2)}</td>
                     <td class="num">${n.poll_interval_ms ?? '—'} ms</td>
                     <td class="num ${n.outbox_unsent ? 'bad' : ''}">${n.outbox_unsent ?? 0}</td>
                     <td class="hint">${fmtWhen(n.last_ping) || n.last_ping || '—'}</td>
                   </tr>`).join('')
-                : '<tr><td colspan="8" class="hint">no agent has reported yet</td></tr>';
+                : '<tr><td colspan="11" class="hint">no agent has reported yet</td></tr>';
 
             // -- effectiveness -----------------------------------------------------
             const pct = v => `${fNum((v ?? 0) * 100, 1)}%`;
@@ -6076,15 +6089,39 @@ reset ${reset.accounts} account(s) to eval1 and `
                 + '<td class="num">' + fNum(ssum('exec_cost')) + '</td>'
                 + '<td colspan="2"></td></tr>' : '';
 
-            // -- the bankroll walk -------------------------------------------
-            /* The spec is built SERVER-SIDE, like the rotation calendar's: the
-               data and its encoding stay in one place. See factory._curve_spec
-               and views.py. */
+            // -- the hedge account -------------------------------------------
+            /* Every number below comes off the hedge agent's heartbeat. It was
+               already arriving five seconds apart and being written over a
+               column that only ever held the present; `agent_equity` keeps it. */
+            const acc = d.hedge_account || {};
+            const ccy = acc.currency || 'USD';
+            document.getElementById('journey-account').innerHTML = acc.reporting
+                ? fCard('Hedge account', fNum(acc.equity, 2),
+                        `equity · balance ${fNum(acc.balance, 2)} ${ccy}`
+                        + (acc.broker_login ? ` · login ${acc.broker_login}` : ''))
+                + fCard('Started at', fNum(acc.started_at_balance, 2),
+                        acc.started_at_balance
+                            ? `first reported ${ccy} on this account`
+                            : 'nothing recorded yet')
+                + fCard('Since then', fSigned((acc.equity ?? 0) - (acc.started_at_balance ?? acc.equity ?? 0)),
+                        'what hedging has done to the account')
+                + fCard('Free margin', fNum(acc.margin_free, 2),
+                        acc.stale
+                            ? `<span class="bad">as of ${fNum(acc.age_s, 0)}s ago — not reporting</span>`
+                            : 'reporting now')
+                : fCard('Hedge account', '—',
+                        'no hedge agent has reported yet — every figure here comes '
+                        + 'from its heartbeat');
+
             const box = document.getElementById('journey-curve');
             const empty = document.getElementById('journey-curve-empty');
             if (!d.curve_spec) {
                 box.innerHTML = '';
-                empty.textContent = 'nothing has moved yet — the first fee draws the first point';
+                empty.textContent = acc.reporting
+                    ? 'the agent is reporting but no history has been kept yet — '
+                      + 'the next heartbeat draws the first point'
+                    : 'nothing to draw: this is recorded from the hedge agent’s '
+                      + 'heartbeat, and no agent has reported';
             } else if (typeof vegaEmbed === 'undefined') {
                 box.innerHTML = '';
                 empty.textContent = 'chart library unavailable (offline?)';

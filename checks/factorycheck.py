@@ -17,6 +17,8 @@ What it asserts, in the order the money moves:
   9. A passed stage KEEPS its K, its hedge P&L and its trade count after the
      ledger has reset them, and a pair stays filed under the stage it was
      taken in however late its close arrives.
+ 10. The bankroll is the HEDGE ACCOUNT, reported by the agent on its own
+     heartbeat -- not `cash_flow`, which is the ladder's money.
 """
 
 from __future__ import annotations
@@ -727,23 +729,60 @@ def test_a_pair_is_filed_under_the_stage_it_was_taken_in():
           factory.journey(conn)["attempts"][0]["stages"][1]["refusals"], 1)
 
 
-def test_the_curve_adds_up():
-    print("\n18. the journey: the bankroll walk ends where the ledger says")
+def test_the_bankroll_is_the_hedge_account_and_nobody_types_it():
+    print("\n18. the bankroll is the hedge account, reported not entered")
     conn = fresh()
-    control.cash_add(conn, kind="deposit", amount=3000.0, actor="check")
     acct = open_one(conn)
-    led = hedger.read_ledger(conn, acct)
-    hedge_settled(conn, acct, led["k_per_percent"] * 10.0)
-    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
 
+    # The ladder's own money. It must NOT appear in the factory's bankroll: the
+    # chart used to plot `cash_flow` and showed a 3,500 deposit this system
+    # never spent, on an axis labelled "bankroll".
+    control.cash_add(conn, kind="deposit", amount=3500.0, actor="check")
+
+    def beat(balance, equity, at=None):
+        factory.heartbeat(conn, {"role": "hedge", "lineage_id": str(acct),
+                                 "session_alive": True, "execute": True,
+                                 "broker_login": 474741214, "currency": "USD",
+                                 "balance": balance, "equity": equity,
+                                 "margin_free": balance}, node_id="hedge-pc-1")
+
+    beat(3000.0, 3000.0)
+    acc = factory.hedge_account(conn)
+    check("the account comes from the agent", acc["balance"], 3000.0)
+    check("...with the login it is actually on", acc["broker_login"], 474741214)
+    check("...and where it started", acc["started_at_balance"], 3000.0)
+
+    # A heartbeat every five seconds, on an account that has not moved, must not
+    # become 17,280 rows a day.
+    for _ in range(20):
+        beat(3000.0, 3000.0)
+    n = conn.execute("SELECT COUNT(*) n FROM agent_equity").fetchone()["n"]
+    check("a still account is not written 21 times", n, 1)
+
+    beat(3000.0, 2985.5)              # an open hedge moves equity, not balance
+    beat(2985.5, 2985.5)              # it closes
     j = factory.journey(conn)
     curve = j["curve"]
-    check("every movement is a point", len(curve), 3)   # deposit, fee, hedge
-    # 3000 deposited, 600 spent, 600 returned by the hedge.
-    check("the walk ends at the deposit", curve[-1]["cumulative"], 3000.0)
-    check("the attempt itself nets zero", j["attempts"][0]["net_result"], 0.0)
+    check("every move is a point", len(curve), 3)
+    check("the curve is the hedge account", curve[-1]["equity"], 2985.5)
+    check("the ladder deposit is NOT in it",
+          max(q["equity"] for q in curve), 3000.0)
     check("and the spec carries the same points",
           len(j["curve_spec"]["data"]["values"]), 3)
+    check("the spec marks where the account started",
+          j["curve_spec"]["layer"][0]["encoding"]["y"]["datum"], 3000.0)
+
+    # An agent that has stopped reporting must not have its last balance read as
+    # the present tense.
+    conn.execute("UPDATE factory_heartbeat SET last_ping=? WHERE role='hedge'",
+                 ((datetime.utcnow() - timedelta(seconds=600)).isoformat(),))
+    check("a dead agent's balance is marked stale",
+          factory.hedge_account(conn)["stale"], True)
+
+    # And the agents table carries the account, parsed on this side.
+    role = [r for r in factory.state(conn)["roles"] if r["role"] == "hedge"][0]
+    check("the roles table carries the login", role["broker_login"], 474741214)
+    check("...and the equity", role["equity"], 2985.5)
 
 
 def main() -> int:
@@ -765,7 +804,7 @@ def main() -> int:
     test_the_unhedged_counterfactual_is_minus_the_fee()
     test_the_journey_survives_the_stage_that_made_it()
     test_a_pair_is_filed_under_the_stage_it_was_taken_in()
-    test_the_curve_adds_up()
+    test_the_bankroll_is_the_hedge_account_and_nobody_types_it()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

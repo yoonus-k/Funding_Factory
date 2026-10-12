@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import control, fleet, hedger, safety
 
@@ -854,7 +854,48 @@ def heartbeat(conn: sqlite3.Connection, body: dict, *, node_id: str) -> dict:
           int(bool(body.get("session_alive"))), int(bool(body.get("execute"))),
           body.get("poll_interval_ms"), body.get("outbox_unsent"), now(),
           json.dumps(body)))
+    _record_equity(conn, node_id, body)
     return {"ok": True}
+
+
+# A heartbeat every five seconds is 17,280 a day per role, and an account that
+# is not trading reports the same number every time. Keep a point when it MOVED,
+# or every five minutes so a flat stretch is still a line rather than a gap.
+EQUITY_EVERY_SECONDS = 300.0
+EQUITY_KEEP_DAYS = 180
+
+
+def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
+    """The account, as the agent sees it, kept as a series.
+
+    This is the factory's real bankroll: the personal account the hedges are
+    placed on. It arrives on every heartbeat already -- the only thing missing
+    was somewhere for it to go that the next ping does not overwrite.
+    """
+    balance, equity = body.get("balance"), body.get("equity")
+    if balance is None and equity is None:
+        return                      # a heartbeat sent before the terminal linked
+    last = conn.execute(
+        "SELECT balance, equity, at_ts FROM agent_equity WHERE node_id=? "
+        "ORDER BY id DESC LIMIT 1", (node_id,)).fetchone()
+    if last is not None:
+        moved = (abs(float(last["balance"] or 0) - float(balance or 0)) >= 0.01
+                 or abs(float(last["equity"] or 0) - float(equity or 0)) >= 0.01)
+        age = _age(last["at_ts"])
+        if not moved and (age is None or age < EQUITY_EVERY_SECONDS):
+            return
+    conn.execute("""INSERT INTO agent_equity (node_id, role, broker_login,
+                        balance, equity, margin_free, currency, at_ts)
+                    VALUES (?,?,?,?,?,?,?,?)""",
+                 (node_id, body.get("role") or "?", body.get("broker_login"),
+                  balance, equity, body.get("margin_free"),
+                  body.get("currency"), now()))
+    # Bounded without a timer to forget: ~600 rows a day at the floor above, so
+    # this trims on roughly one write in five hundred.
+    if conn.total_changes % 500 == 0:
+        cutoff = datetime.utcnow() - timedelta(days=EQUITY_KEEP_DAYS)
+        conn.execute("DELETE FROM agent_equity WHERE at_ts < ?",
+                     (cutoff.isoformat(),))
 
 
 # ---------------------------------------------------------------------------
@@ -1181,9 +1222,25 @@ def state(conn: sqlite3.Connection) -> dict:
         h["net_result"] = (h["hedge_pnl"] - h["exec_cost"]
                            + h["payout"] - h["fee"])
 
-    roles = [dict(r) | {"status": fleet.node_status(r["last_ping"])}
-             for r in conn.execute(
-                 "SELECT * FROM factory_heartbeat ORDER BY role")]
+    # The facts are parsed HERE. They arrive as JSON on every heartbeat and
+    # carry what only the agent can see -- the login it is actually on, the
+    # balance, the equity, whether the terminal will let it trade -- and the
+    # Agents table was printing process health beside none of it. A browser
+    # should not be parsing a database column.
+    roles = []
+    for r in conn.execute("SELECT * FROM factory_heartbeat ORDER BY role"):
+        try:
+            facts = json.loads(r["facts"] or "{}")
+        except (ValueError, TypeError):
+            facts = {}
+        roles.append(dict(r) | {
+            "status": fleet.node_status(r["last_ping"]),
+            "broker_login": facts.get("broker_login"),
+            "balance": facts.get("balance"),
+            "equity": facts.get("equity"),
+            "currency": facts.get("currency") or "USD",
+            "trade_allowed": facts.get("trade_allowed"),
+        })
 
     stats = conn.execute("""
         SELECT COUNT(*) n, AVG(basis_points) avg_b,
@@ -1373,105 +1430,120 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
             "SELECT COUNT(*) n FROM audit_log "
             "WHERE action='factory.delete_lineage'").fetchone()["n"]),
     }
-    curve = _curve(conn)
-    return {"attempts": attempts, "totals": totals, "curve": curve,
-            "curve_spec": _curve_spec(curve)}
+    # NOT `cash_flow`: that is the ladder's bankroll -- a deposit and five
+    # evaluation fees that this system neither spent nor earned. The factory's
+    # bankroll is the personal account the hedges are placed on, and the only
+    # honest source for it is the agent that is logged into it.
+    account = hedge_account(conn)
+    curve = _equity_curve(conn, "hedge")
+    return {"attempts": attempts, "totals": totals,
+            "hedge_account": account, "curve": curve,
+            "curve_spec": _equity_spec(curve, account.get("started_at_balance"))}
 
 
-def _curve(conn: sqlite3.Connection) -> list[dict]:
-    """The bankroll walk: every real cash movement and every settled hedge.
+def hedge_account(conn: sqlite3.Connection) -> dict:
+    """The personal account the hedges are placed on, as the agent last saw it.
 
-    Cash and hedge P&L in ONE time-ordered series with a running total, because
-    the question is "where is the money", and answering it from two charts the
-    reader has to add up in their head is how the sunk-cost confusion started.
+    Straight off the hedge role's heartbeat. Nothing here is entered by hand,
+    which is the point: an account figure a person types is a figure that is
+    wrong by the time it is read.
     """
-    out: list[dict] = []
-    for r in conn.execute("""
-            SELECT at_ts AS at, kind AS event, amount, account_id
-              FROM cash_flow
-            UNION ALL
-            SELECT closed_at AS at, 'hedge' AS event, realised_pnl AS amount,
-                   account_id
-              FROM hedge_position
-             WHERE state='closed' AND closed_at IS NOT NULL
-             ORDER BY at""").fetchall():
-        out.append({"at": r["at"], "event": r["event"],
-                    "amount": float(r["amount"] or 0.0),
-                    "account_id": r["account_id"]})
-    running = 0.0
-    for point in out:
-        running += point["amount"]
-        point["cumulative"] = running
-    return out
+    row = conn.execute(
+        "SELECT * FROM factory_heartbeat WHERE role='hedge' "
+        "ORDER BY last_ping DESC LIMIT 1").fetchone()
+    if row is None:
+        return {"reporting": False}
+    try:
+        facts = json.loads(row["facts"] or "{}")
+    except (ValueError, TypeError):
+        facts = {}
+    age = _age(row["last_ping"])
+    first = conn.execute(
+        "SELECT balance FROM agent_equity WHERE role='hedge' "
+        "ORDER BY id LIMIT 1").fetchone()
+    return {
+        "reporting": True,
+        "node_id": row["node_id"],
+        "broker_login": facts.get("broker_login"),
+        "balance": facts.get("balance"),
+        "equity": facts.get("equity"),
+        "margin_free": facts.get("margin_free"),
+        "currency": facts.get("currency") or "USD",
+        "trade_allowed": facts.get("trade_allowed"),
+        "last_ping": row["last_ping"],
+        "age_s": age,
+        # STALE, not absent: a balance from an agent that stopped reporting an
+        # hour ago is a recording, and saying so is the difference between a
+        # number and a claim about now.
+        "stale": bool(age is not None and age >= AGENT_STALE_SECONDS),
+        "started_at_balance": (None if first is None
+                               else float(first["balance"] or 0.0)),
+    }
 
 
-# What each curve point is, in the operator's words rather than the column's.
-_CURVE_LABEL = {
-    "deposit": "deposit", "withdrawal": "withdrawal",
-    "eval_fee": "challenge bought", "fee_refund": "fee refunded",
-    "payout": "payout", "chargeback": "chargeback",
-    "adjustment": "adjustment", "hedge": "hedge closed",
-}
+def _equity_curve(conn: sqlite3.Connection, role: str = "hedge",
+                  limit: int = 4000) -> list[dict]:
+    """The account's own equity over time, as its agent reported it."""
+    rows = conn.execute(
+        "SELECT at_ts, balance, equity FROM agent_equity WHERE role=? "
+        "ORDER BY id DESC LIMIT ?", (role, limit)).fetchall()
+    return [{"at": r["at_ts"],
+             "balance": float(r["balance"] or 0.0),
+             "equity": float(r["equity"] or 0.0)}
+            for r in reversed(rows)]
 
 
-def _curve_spec(curve: list[dict]) -> dict | None:
-    """The bankroll walk as a Vega-Lite spec, built HERE.
+def _equity_spec(points: list[dict], started: float | None) -> dict | None:
+    """The hedge account, as a Vega-Lite spec built here.
 
-    `vega`, `vega-lite` and `vega-embed` are already loaded by the dashboard and
-    `views.py` already serves a cached spec for the rotation calendar. Its
-    docstring carries the argument against the alternative: a bespoke chart in
-    JavaScript would be "less code today and a guaranteed divergence by the
-    second change". The data and its encoding stay in one place.
+    Equity rather than balance for the line: the open hedge is the risk, and a
+    balance line would sit flat through a drawdown that is the whole question.
+    The dashed rule is where the account STARTED -- taken from the first point
+    the agent ever reported, so there is no starting balance to configure and
+    get wrong.
     """
-    if not curve:
+    if not points:
         return None
-    values = [{"at": p["at"], "cumulative": round(p["cumulative"], 2),
-               "amount": round(p["amount"], 2),
-               "event": _CURVE_LABEL.get(p["event"], p["event"])}
-              for p in curve]
     axis = {"labelColor": "#8a93a3", "titleColor": "#8a93a3",
-            "gridColor": "rgba(255,255,255,.06)", "domainColor":
-            "rgba(255,255,255,.12)", "tickColor": "rgba(255,255,255,.12)"}
+            "gridColor": "rgba(255,255,255,.06)",
+            "domainColor": "rgba(255,255,255,.12)",
+            "tickColor": "rgba(255,255,255,.12)"}
+    values = [{"at": q["at"], "equity": round(q["equity"], 2),
+               "balance": round(q["balance"], 2)} for q in points]
+    layers = []
+    if started:
+        layers.append({"mark": {"type": "rule", "color": "rgba(255,255,255,.28)",
+                                "strokeDash": [4, 4]},
+                       "encoding": {"y": {"datum": round(started, 2)}}})
+    layers += [
+        {"mark": {"type": "area", "line": {"color": "#5e81f4"},
+                  "color": {"x1": 1, "y1": 1, "x2": 1, "y2": 0,
+                            "gradient": "linear",
+                            "stops": [{"offset": 0, "color": "rgba(94,129,244,0)"},
+                                      {"offset": 1, "color": "rgba(94,129,244,.35)"}]},
+                  "interpolate": "monotone"},
+         "encoding": {"y": {"field": "equity", "type": "quantitative",
+                            "title": "equity", "axis": axis,
+                            "scale": {"zero": False}}}},
+        {"mark": {"type": "line", "color": "rgba(95,214,164,.55)",
+                  "strokeDash": [3, 3], "interpolate": "step-after"},
+         "encoding": {"y": {"field": "balance", "type": "quantitative"}}},
+        {"mark": {"type": "point", "opacity": 0, "size": 80},
+         "encoding": {"y": {"field": "equity", "type": "quantitative"},
+                      "tooltip": [
+                          {"field": "equity", "type": "quantitative",
+                           "title": "equity", "format": ",.2f"},
+                          {"field": "balance", "type": "quantitative",
+                           "title": "balance", "format": ",.2f"},
+                          {"field": "at", "type": "temporal", "title": "when"}]}},
+    ]
     return {
         "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
-        "background": "transparent",
-        "width": "container", "height": 240,
+        "background": "transparent", "width": "container", "height": 240,
         "data": {"values": values},
-        "encoding": {
-            "x": {"field": "at", "type": "temporal", "title": None,
-                  "axis": axis},
-            "y": {"field": "cumulative", "type": "quantitative",
-                  "title": "bankroll", "axis": axis},
-        },
-        "layer": [
-            # Zero is the line the whole model is judged against: a blown
-            # attempt should land back on it.
-            {"mark": {"type": "rule", "color": "rgba(255,255,255,.28)",
-                      "strokeDash": [4, 4]},
-             "encoding": {"y": {"datum": 0}}},
-            {"mark": {"type": "area", "line": {"color": "#5e81f4"},
-                      "color": {"x1": 1, "y1": 1, "x2": 1, "y2": 0,
-                                "gradient": "linear",
-                                "stops": [
-                                    {"offset": 0,
-                                     "color": "rgba(94,129,244,0)"},
-                                    {"offset": 1,
-                                     "color": "rgba(94,129,244,.35)"}]},
-                      "interpolate": "step-after"}},
-            {"mark": {"type": "point", "filled": True, "size": 55},
-             "encoding": {
-                 "color": {"field": "event", "type": "nominal",
-                           "legend": {"orient": "bottom", "title": None,
-                                      "labelColor": "#8a93a3"},
-                           "scale": {"scheme": "set2"}},
-                 "tooltip": [
-                     {"field": "event", "type": "nominal", "title": "what"},
-                     {"field": "amount", "type": "quantitative",
-                      "title": "amount", "format": ",.2f"},
-                     {"field": "cumulative", "type": "quantitative",
-                      "title": "bankroll", "format": ",.2f"},
-                     {"field": "at", "type": "temporal", "title": "when"}]}},
-        ],
+        "encoding": {"x": {"field": "at", "type": "temporal", "title": None,
+                           "axis": axis}},
+        "layer": layers,
         "config": {"view": {"stroke": None}},
     }
 
