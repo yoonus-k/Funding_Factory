@@ -67,6 +67,11 @@ class Position:
     sl: float | None
     tp: float | None
     profit: float
+    # MT5's position profit EXCLUDES both of these. `swap` is on the position
+    # itself; `commission` is only ever on the DEALS, so it reads 0 here and is
+    # recovered by `closed_cost` after the close.
+    swap: float = 0.0
+    commission: float = 0.0
     comment: str = ""
 
 
@@ -140,6 +145,7 @@ class Session(Protocol):
     def pending_orders(self, symbol: str | None = None) -> list[PendingOrder]: ...
     def symbol_spec(self, symbol: str) -> SymbolSpec: ...
     def tick(self, symbol: str) -> tuple[float, float]: ...   # (bid, ask)
+    def closed_cost(self, position_ticket: int) -> float: ...
 
     # -- writes (a read-only session raises ReadOnlyViolation) -------------
     def place_market(self, *, symbol: str, side: Side, lots: float,
@@ -188,6 +194,7 @@ class ReadOnly:
     def pending_orders(self, symbol=None): return self._inner.pending_orders(symbol)
     def symbol_spec(self, symbol): return self._inner.symbol_spec(symbol)
     def tick(self, symbol): return self._inner.tick(symbol)
+    def closed_cost(self, position_ticket): return self._inner.closed_cost(position_ticket)
 
     def _refuse(self, what: str):
         raise ReadOnlyViolation(
@@ -414,12 +421,46 @@ class Mt5Session:
         except KeyError:
             raise SessionError(f"not a pending order type: {side} {order_type}")
 
+    def closed_cost(self, position_ticket: int) -> float:
+        """What a round turn actually cost: commission plus swap, as a COST.
+
+        Positive means it cost money, which is the sign `hedger.observe_trade`
+        and `Friction.observe_cost` expect -- they divide it by K to learn
+        lambda. A swap credit therefore reduces it, correctly.
+
+        Only the DEALS carry commission, so this has to be asked after the
+        position is gone. MT5 files the closing deal within milliseconds, but
+        not synchronously with the order result, so an empty answer here is
+        normal rather than an error and reads 0.0 -- the same conservative
+        direction the old null took, except now it is the exception instead of
+        every trade.
+        """
+        if self._mt5 is None:
+            return 0.0
+        try:
+            deals = self._mt5.history_deals_get(position=int(position_ticket))
+        except Exception as exc:
+            log.debug("history_deals_get failed for %s: %s", position_ticket, exc)
+            return 0.0
+        if not deals:
+            return 0.0
+        total = 0.0
+        for d in deals:
+            total += float(getattr(d, "commission", 0.0) or 0.0)
+            total += float(getattr(d, "swap", 0.0) or 0.0)
+            # Exness and others book the commission as a separate fee field on
+            # the deal rather than in `commission`.
+            total += float(getattr(d, "fee", 0.0) or 0.0)
+        return -total
+
     def _position(self, p) -> Position:
         return Position(
             ticket=p.ticket, symbol=p.symbol,
             side=Side.BUY if p.type == 0 else Side.SELL,
             volume=p.volume, price_open=p.price_open,
             sl=p.sl or None, tp=p.tp or None, profit=p.profit,
+            swap=float(getattr(p, "swap", 0.0) or 0.0),
+            commission=float(getattr(p, "commission", 0.0) or 0.0),
             comment=getattr(p, "comment", "") or "")
 
 

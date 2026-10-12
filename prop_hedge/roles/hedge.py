@@ -473,11 +473,12 @@ class HedgeRole:
         # HEDGE_CLOSED was reporting none -- the ledger booked 0.00 for every
         # settled hedge, `stage_hedge_pnl` never moved, and `close_stage` had
         # nothing to account with. The whole economic measurement was blind.
-        realised = 0.0
+        realised, held_swap = 0.0, 0.0
         try:
             for live in self.session.positions():
                 if live.ticket == pair.hedge_ticket:
                     realised = float(live.profit or 0.0)
+                    held_swap = float(live.swap or 0.0)
                     break
         except Exception as exc:                 # reading must never block a close
             log.debug("could not read P&L before closing %s: %s",
@@ -494,13 +495,29 @@ class HedgeRole:
                            detail=f"could not close hedge ({why}): {res.comment}",
                            severity="critical")]
         self.store.set_state(pair.prop_ticket, "closed", why)
+
+        # WHAT THE ROUND TURN COST, which the control host has never been told.
+        # `exec_cost` went out as null on every close, so `friction_accrued`
+        # stayed 0, lambda stayed 0, the cost-aware denominator never grossed K
+        # up by anything, and the premium the hedge pays could not be separated
+        # from the result it produced. Commission lives only on the deals, so it
+        # has to be asked for after the position is gone; the swap read off the
+        # open position is the fallback when the deal has not filed yet.
+        cost = 0.0
+        try:
+            cost = float(self.session.closed_cost(pair.hedge_ticket) or 0.0)
+        except Exception as exc:
+            log.debug("could not read the cost of %s: %s", pair.hedge_ticket, exc)
+        if cost == 0.0 and held_swap:
+            cost = -held_swap
+
         return [Action("closed", pair.prop_ticket, pair.hedge_ticket, detail=why,
                        event=Event(kind=Kind.HEDGE_CLOSED, source_role="hedge",
                                    prop_ticket=pair.prop_ticket,
                                    hedge_ticket=pair.hedge_ticket,
                                    lineage_id=pair.lineage_id,
                                    close_price=res.price, profit=realised,
-                                   reason=why))]
+                                   exec_cost=cost, reason=why))]
 
     def _refusal(self, ev: Event, why: str) -> Event:
         return Event(kind=Kind.HEDGE_REFUSED, source_role="hedge",

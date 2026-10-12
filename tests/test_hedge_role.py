@@ -7,6 +7,7 @@ the file to run before touching `roles/hedge.py`.
 """
 
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -299,6 +300,47 @@ class TestPairGuard:
         closed = [a for a in acts if a.kind == "closed" and a.event]
         assert closed, "the close must be reported at all"
         assert closed[0].event.profit == pytest.approx(42.5)
+
+    def test_a_closed_hedge_reports_what_it_cost(self, role, store):
+        """Commission and swap, which went out as null on every close.
+
+        The control host folds `exec_cost` into the friction estimator, which
+        grosses K up so a FAIL returns the sunk cost NET. Reporting nothing left
+        lambda at zero, so cost-aware sizing was switched on and measuring
+        nothing -- and the premium the hedge pays could not be told apart from
+        the result it produced.
+        """
+        role.session.round_turn_cost = 7.25
+        role.handle(prop_market_fill())
+
+        guard = PairGuard(role=role)
+        acts = guard.sweep(prop_open_tickets=set(),
+                           prop_seen_at=NOW() + timedelta(seconds=1))
+
+        closed = [a for a in acts if a.kind == "closed" and a.event]
+        assert closed, "the close must be reported at all"
+        assert closed[0].event.exec_cost == pytest.approx(7.25)
+
+    def test_the_swap_is_the_fallback_when_the_deal_has_not_filed_yet(
+            self, role, store):
+        """MT5 files the closing deal within milliseconds, but not
+        synchronously with the order result, so `history_deals_get` can answer
+        empty. The swap carried on the position is the one cost that IS readable
+        before the close, so it beats reporting nothing.
+        """
+        role.handle(prop_market_fill())
+        pair = store.get_pair(5001)
+        role.session.round_turn_cost = 0.0
+        for pos in role.session.positions():
+            if pos.ticket == pair.hedge_ticket:
+                role.session._positions[pos.ticket] = replace(pos, swap=-1.5)
+                break
+
+        guard = PairGuard(role=role)
+        acts = guard.sweep(prop_open_tickets=set(),
+                           prop_seen_at=NOW() + timedelta(seconds=1))
+        closed = [a for a in acts if a.kind == "closed" and a.event]
+        assert closed[0].event.exec_cost == pytest.approx(1.5),             "a swap CHARGE of 1.5 is a cost of 1.5, not -1.5"
 
     def test_a_snapshot_older_than_the_pair_cannot_close_it(self, role, store):
         """The first live hedge died 36ms after it was placed.

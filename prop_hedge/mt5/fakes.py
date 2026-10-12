@@ -66,6 +66,9 @@ class FakeSession:
         self.closed: list[tuple[int, float]] = []
         self.fail_next: OrderResult | None = None
         self.slippage_points: float = 0.0
+        # Commission + swap per round turn, as a COST. Zero by default so every
+        # existing expectation holds; a test that cares sets it.
+        self.round_turn_cost: float = 0.0
 
     # -- test controls ----------------------------------------------------
     def set_price(self, mid: float) -> list[int]:
@@ -141,6 +144,9 @@ class FakeSession:
     def symbol_spec(self, symbol: str) -> SymbolSpec: return self._spec
 
     def tick(self, symbol: str) -> tuple[float, float]: return self._bid, self._ask
+
+    def closed_cost(self, position_ticket: int) -> float:
+        return self.round_turn_cost
 
     # -- Session writes ---------------------------------------------------
     def _maybe_fail(self) -> OrderResult | None:
