@@ -117,10 +117,12 @@ Two rows are worth understanding because they are how this system fails quietly:
   the live one. If they disagree the hedge is the wrong size. **Over-hedging is
   the dangerous direction**: a full max-loss then pays out *more* than the sunk
   cost, which makes failing the challenge profitable.
-- **`lineage_id` in the YAML** — a **pinned** id is the commonest way hedging
-  stops. The challenge settles, the next one opens, and the agent goes on asking
-  for an id the host will not answer for. **`auto`** follows whichever lineage is
-  open and is the safer setting — Control host page, *"Follow whatever is open
+- **`lineage_id` in the YAML** — a **pinned** id goes stale the moment a
+  challenge settles and the next one opens. The agent survives it: `mandate
+  .refresh` asks for the pinned id, gets nothing, falls back to whichever lineage
+  is active and logs the substitution at WARNING. But the fallback is not meant
+  to be the normal path, and the warning is the only sign it happened.
+  **`auto`** says so outright — Control host page, *"Follow whatever is open
   (auto)"*.
 
 ---
