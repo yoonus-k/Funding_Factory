@@ -6150,16 +6150,16 @@ reset ${reset.accounts} account(s) to eval1 and `
                     return '<tr' + (a.cleared_at ? ' class="dim"' : '') + '>'
                          + '<td>' + ((fmtWhen(a.raised_at) || a.raised_at) || '—') + '</td>'
                          + '<td class="' + (sev[a.severity] || '') + '">'
-                         + esc(a.kind) + '</td>'
+                         + escapeHtml(a.kind) + '</td>'
                          + '<td>' + (a.account_id ? 'attempt ' + a.account_id
-                                     : (a.node_id ? esc(a.node_id)
+                                     : (a.node_id ? escapeHtml(a.node_id)
                                         : '<span class="hint">—</span>')) + '</td>'
                          + '<td class="num">' + (a.seen_count || 1) + '</td>'
                          + '<td>' + (a.cleared_at
                              ? '<span class="good">cleared</span>'
                              : '<span class="' + (sev[a.severity] || '') + '">live</span>')
                          + '</td>'
-                         + '<td class="hint">' + esc(a.summary || detail || '') + '</td>'
+                         + '<td class="hint">' + escapeHtml(a.summary || detail || '') + '</td>'
                          + '</tr>';
                 }).join('');
             document.getElementById('factory-alerts-empty').textContent =
@@ -6215,10 +6215,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                                 : '<span class="bad">' + fSigned(a.drift) + '</span>');
                 return '<tr class="clickable' + (sel && a.hedge_account_id === sel.hedge_account_id ? ' sel' : '')
                      + '" data-hedge="' + a.hedge_account_id + '">'
-                     + '<td>' + esc(a.label) + '</td>'
+                     + '<td>' + escapeHtml(a.label) + '</td>'
                      + '<td><span class="pill ' + (H_PILL[a.status] || 'gone') + '">'
                      + a.status.toUpperCase() + '</span></td>'
-                     + '<td class="num">' + esc(a.broker_login || '—') + '</td>'
+                     + '<td class="num">' + escapeHtml(a.broker_login || '—') + '</td>'
                      + '<td class="num">' + (a.funded ? fNum(a.funded, 2)
                          : '<span class="hint">' + fNum(a.first_balance, 2) + '?</span>') + '</td>'
                      + '<td class="num">' + fSigned(a.hedge_pnl) + '</td>'
@@ -6304,12 +6304,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                   + '<td>' + (M_WHAT[m.kind] || m.kind) + '</td>'
                   + '<td>' + (m.account_id
                         ? 'attempt ' + m.account_id
-                          + (m.account_label ? ' · ' + esc(m.account_label) : '')
+                          + (m.account_label ? ' · ' + escapeHtml(m.account_label) : '')
                         : '<span class="hint">—</span>') + '</td>'
                   + '<td class="num ' + (m.amount < 0 ? 'bad' : 'good') + '">'
                   + fSigned(-m.amount) + '</td>'
                   + '<td class="num">' + fNum(m.running, 2) + '</td>'
-                  + '<td>' + esc(m.note || '') + '</td></tr>').join('');
+                  + '<td>' + escapeHtml(m.note || '') + '</td></tr>').join('');
             document.getElementById('hedge-movements-empty').textContent =
                 (d.movements || []).length ? '' :
                 'nothing recorded. Press 💵 to say what this account was funded '

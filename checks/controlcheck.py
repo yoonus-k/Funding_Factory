@@ -166,6 +166,80 @@ check_dashboard_syntax()
 
 
 # ---------------------------------------------------------------------------
+# ...AND A PARSE IS NOT A RUN.
+#
+# The check above is `node --check`, and its own comment says what it is: a
+# parse. It passes against a renderer that throws on its first row. That is not
+# hypothetical -- `esc()` read like a global helper and was a local `const`
+# inside a different renderer, so the hedge table threw ReferenceError, the
+# panel came up empty, and the cards above it had already painted. A
+# half-rendered tab that parses perfectly and reports nothing wrong.
+#
+# So this one RUNS the renderers, against the live server's own payloads, with
+# a DOM thin enough to record what each one wrote. A renderer that throws fails
+# here, and so does a panel that should have content and has none.
+# ---------------------------------------------------------------------------
+def check_dashboard_renders() -> None:
+    probe = ROOT / "checks" / "pagerender.js"
+    page = ROOT / "wwa" / "live" / "web" / "dashboard.html"
+    if not probe.exists():
+        print("  skip checks/pagerender.js is missing")
+        return
+
+    urls = ["/factory/state", "/factory/journey", "/factory/hedge",
+            "/factory/preflight", "/alerts", "/control/accounts",
+            "/control/firms", "/bankroll"]
+    payloads = {}
+    for url in urls:
+        status, body = call(url, DASH)
+        if status == 200:
+            payloads[url] = body
+
+    hedge = payloads.get("/factory/hedge") or {}
+    spec = {
+        "payloads": payloads,
+        # The panels whose emptiness is a BUG rather than a state. Only the
+        # positive case is asserted: a panel that draws "nothing yet" has
+        # content and is behaving, so "must be empty" is not an invariant
+        # anything here wants. Each entry is included only when the payload
+        # says there IS something to draw, so a fresh database does not fail.
+        "expect": {k: True for k, present in (
+            ("hedge-money", True),
+            ("hedge-accounts", bool(hedge.get("accounts"))),
+            ("hedge-selected", bool(hedge.get("selected"))),
+            ("hedge-attempts", bool(hedge.get("attempts"))),
+            ("journey-list", bool((payloads.get("/factory/journey") or {})
+                                  .get("attempts"))),
+        ) if present},
+    }
+    scratch = DB.parent / "pagerender.json"
+    scratch.write_text(json.dumps(spec, default=str), encoding="utf-8")
+    try:
+        done = subprocess.run(["node", str(probe), str(page), str(scratch)],
+                              capture_output=True, text=True, timeout=120)
+    except (FileNotFoundError, OSError):
+        print("  skip node not installed -- the dashboard is parsed, not run")
+        return
+    finally:
+        scratch.unlink(missing_ok=True)
+
+    saw = False
+    for line in done.stdout.splitlines():
+        if line.startswith(("PASS ", "FAIL ")):
+            saw = True
+            good = line.startswith("PASS ")
+            label, _, detail = line[5:].partition(" | ")
+            ok(label, good, detail)
+        elif line.startswith("note "):
+            print(f"  {line}")
+    if not saw:
+        ok("the dashboard renderers run", False,
+           (done.stderr or done.stdout or "no output")[:300])
+
+
+
+
+# ---------------------------------------------------------------------------
 # EVERY MONEY COLUMN ON THIS PAGE NOW CARRIES A SHARE, AND THE THREE SHARES ARE
 # MEASURED FROM THREE DIFFERENT BASES. That is the whole reason `fleet.headroom`
 # computes them instead of the browser dividing by `starting_balance` -- which
@@ -2963,6 +3037,12 @@ try:
     ok("every table the schema creates has a place in the reset plan",
        not (live_tables - classified),
        ", ".join(sorted(live_tables - classified)) or "none unclassified")
+
+    # LAST, because it needs a server with something in it: a renderer that
+    # throws on a populated table renders a bare one perfectly.
+    print()
+    print("== and the page actually renders what the server sends ==")
+    check_dashboard_renders()
 
 except BaseException:
     # A call that times out or 500s is unreadable without the server's own
