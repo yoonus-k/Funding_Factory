@@ -421,8 +421,10 @@ class App(tk.Tk):
         self.fields["lineage"] = Field(
             li.body, "Lineage id", self.v["lineage"], width=14,
             hint="'auto' follows whichever challenge is open on the control "
-                 "host. A pinned id that has since settled is why the hedge "
-                 "stopped, three times.")
+                 "host, and is what this should normally say. A pinned id "
+                 "that has since settled is why the hedge stopped, four "
+                 "times - the last with a live challenge running and K at "
+                 "0.00. Opening a challenge below no longer pins you.")
         self.fields["lineage"].pack(fill="x")
         bar = tk.Frame(li.body, bg=SURFACE)
         bar.pack(fill="x", pady=(GUTTER, 0))
@@ -502,6 +504,25 @@ class App(tk.Tk):
                                    "/factory/mandate"),
                   self._got_lineage, busy="asking what is open…")
 
+    def _pin_lineage(self, account_id) -> None:
+        """Point the agents at a lineage -- unless they are following whatever
+        is open, in which case LEAVE THEM ALONE.
+
+        This is where the pin kept coming back. Opening a challenge from this
+        window wrote the new id into the field, Save wrote it to both YAMLs,
+        and the agents were pinned again -- so the next challenge settled the
+        old one and the hedge stopped. The hint beside this field said "three
+        times"; the fourth was 14 Oct, with attempt 15 running and the hedge
+        agent still holding attempt 14's revoked mandate.
+
+        'auto' is an instruction, not an unset value. Overwriting it with the
+        thing it was asked to follow automatically is the opposite of what it
+        asked for.
+        """
+        if (self.v["lineage"].get() or "").strip().lower() in ("", "auto"):
+            return
+        self.v["lineage"].set(str(account_id))
+
     def _got_lineage(self, r: dict) -> None:
         md = (r or {}).get("mandate")
         if not md:
@@ -509,8 +530,10 @@ class App(tk.Tk):
                                               "challenge first.")
             return
         self.mandate = md
-        self.v["lineage"].set(str(md["lineage_id"]))
-        self.say(f"using lineage {md['lineage_id']}")
+        self._pin_lineage(md["lineage_id"])
+        self.say(f"using lineage {md['lineage_id']}"
+                 + ("" if (self.v["lineage"].get() or "").strip().lower() != "auto"
+                    else " (still following whatever is open)"))
 
     def _open_lineage(self) -> None:
         win = tk.Toplevel(self, bg=BG)
@@ -550,7 +573,7 @@ class App(tk.Tk):
             messagebox.showerror("Refused", (r or {}).get("reason")
                                  or (r or {}).get("error") or str(r))
             return
-        self.v["lineage"].set(str(r["account_id"]))
+        self._pin_lineage(r["account_id"])
         messagebox.showinfo(
             "Open",
             f"Lineage {r['account_id']}\n\n"
