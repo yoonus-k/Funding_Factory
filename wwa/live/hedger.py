@@ -630,14 +630,21 @@ def revoke(conn: sqlite3.Connection, account_id: int, why: str = "") -> None:
                  (why[:200], now(), account_id))
 
 
-def _risk_points(conn: sqlite3.Connection, account_id: int, stage: str) -> float:
+def _stage_terms(conn: sqlite3.Connection, account_id: int,
+                 stage: str) -> StageParams | None:
+    """This account's firm terms for this stage, or None if either is missing."""
     account = conn.execute("SELECT firm_id FROM prop_account WHERE account_id=?",
                            (account_id,)).fetchone()
     if account is None:
-        return 0.0
+        return None
     firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
                         (account["firm_id"],)).fetchone()
-    return stage_params(conn, firm, stage).risk_pct_points
+    return stage_params(conn, firm, stage)
+
+
+def _risk_points(conn: sqlite3.Connection, account_id: int, stage: str) -> float:
+    terms = _stage_terms(conn, account_id, stage)
+    return 0.0 if terms is None else terms.risk_pct_points
 
 
 # ---------------------------------------------------------------------------
@@ -695,6 +702,19 @@ def mandate(conn: sqlite3.Connection,
     k = float(led["k_per_percent"])
     lots_per_prop_lot = (k * 100.0 / start) if start > 0 else 0.0
 
+    # THE SAME NUMBER K IS SIZED FROM. K = sunk / (MLL% - friction), so a loss
+    # of exactly MLL% returns the sunk cost and the attempt settles at zero.
+    # Past it the hedge pays out MORE than was sunk, which makes failing the
+    # challenge profitable -- the one direction this system must never drift in.
+    #
+    # The agent was carrying its own static `max_loss_pct` in YAML instead, so
+    # the breach line and the sizing line were two numbers that had to be kept
+    # equal by hand. On 14 Oct they were not: the firm's eval limit is 9% (set
+    # deliberately below the broker's 10%, because a 4% trade and a 5% trade
+    # use it up and the last 1% is not worth taking), the agent held 10%, and
+    # attempt 14 failed at -9.162% without the agent noticing it was dead.
+    # There is one number now, and it comes from the firm row.
+    terms = _stage_terms(conn, account_id, led["stage"])
     return {
         "lineage_id": str(account_id),
         "lots_per_prop_lot": lots_per_prop_lot,
@@ -702,6 +722,9 @@ def mandate(conn: sqlite3.Connection,
         "stage": led["stage"],
         "k_per_percent": float(led["k_per_percent"]),
         "risk_pct_points": _risk_points(conn, account_id, led["stage"]),
+        # Whole points, as the firm row and the rest of this module spell them.
+        "max_loss_points": (None if terms is None else
+                            float(terms.mll_points)),
         "max_hedge_lots": float(pol["max_hedge_lots"]),
         "hedge_ratio": float(led["hedge_ratio"]),
         "version": int(led["mandate_version"]),

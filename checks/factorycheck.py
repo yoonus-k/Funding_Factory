@@ -1062,6 +1062,49 @@ def test_reconciliation_compares_one_account_with_itself():
         "AND account_id=? AND cleared_at IS NULL", (second,)).fetchone()["n"], 0)
 
 
+def test_the_breach_line_is_the_line_k_is_sized_from():
+    print("\n23. one max-loss number, issued with the mandate")
+    conn = fresh()
+    # The operator's own firm: the evaluation limit is 9%, set DELIBERATELY
+    # below the broker's 10% because a 4% trade and a 5% trade use it up and the
+    # last 1% is not worth taking. Funded really is 10%. Two stages, two
+    # numbers -- which is why a single static setting on the agent cannot be
+    # right at both.
+    conn.execute("""INSERT INTO firm (firm_id, label, eval_fee,
+                        eval_start_balance, eval_p1_target_pct,
+                        eval_p2_target_pct, eval_fail_pct, funded_start_balance,
+                        funded_lock_pct, funded_fail_pct,
+                        funded_profit_split_pct, daily_loss_pct, updated_at)
+                    VALUES ('op','Operator',600,100000,10,5,9,100000,5,10,80,5,'x')""")
+    r = factory.open_lineage(conn, {"firm_id": "op"}, actor="check")
+    assert r["ok"], r
+    acct = int(r["account_id"])
+
+    for stage, expect in (("eval1", 9.0), ("eval2", 9.0), ("funded", 10.0)):
+        m = hedger.mandate(conn, acct)
+        led = hedger.read_ledger(conn, acct)
+        check(f"{stage}: the mandate carries the firm's own limit",
+              m["max_loss_points"], expect)
+        # THE TIE. K = sunk / (MLL% - friction), so a loss of exactly MLL%
+        # returns the sunk cost and the attempt settles at zero. The agent used
+        # to hold its own copy of this percentage in YAML: on 14 Oct it said 10%
+        # while the firm said 9%, so attempt 14 failed at -9.162% and the agent
+        # never announced it. Past the line the hedge returns MORE than was
+        # sunk, which makes failing the challenge profitable.
+        check(f"...and a loss of exactly it returns the sunk cost",
+              float(led["k_per_percent"]) * m["max_loss_points"],
+              float(led["sunk_cost"]), tol=0.02)
+        if stage != "funded":
+            assert factory.advance(conn, {"outcome": "passed"},
+                                   actor="check")["ok"]
+
+    # WHOLE POINTS, like every other percentage on the firm row and in this
+    # module. The agent divides by 100; issuing 0.09 here would declare the
+    # account dead at 0.09% of drawdown, on its first trade, for ever.
+    check("it is whole points, not a fraction",
+          hedger.mandate(conn, acct)["max_loss_points"], 10.0)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -1086,6 +1129,7 @@ def main() -> int:
     test_one_bad_event_does_not_wedge_the_pipeline()
     test_a_close_only_moves_the_books_of_the_lineage_that_owns_it()
     test_reconciliation_compares_one_account_with_itself()
+    test_the_breach_line_is_the_line_k_is_sized_from()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

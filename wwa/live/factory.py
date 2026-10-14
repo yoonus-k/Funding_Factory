@@ -1358,6 +1358,40 @@ def preflight(conn: sqlite3.Connection) -> dict:
               "a name this broker does not list means the watcher sees no "
               "trades at all and reports nothing wrong")
 
+    # ---- the max-loss line -------------------------------------------------
+    #
+    # ON SCREEN, BECAUSE THIS IS WHAT WENT UNNOTICED. K = sunk / (MLL% -
+    # friction), so a loss of exactly the firm's max-loss returns the sunk cost
+    # and the attempt settles at zero -- and past it the hedge returns MORE than
+    # was sunk, which makes failing the challenge profitable. The prop agent
+    # used to hold its own copy of that percentage in YAML. On 14 Oct the firm
+    # said 9% and the agent said 10%, attempt 14 failed at -9.162%, and nothing
+    # on any screen said the account was dead.
+    #
+    # The mandate carries the number now, so this compares what the agent is
+    # actually using against the firm's terms for the stage that is running.
+    if prop and pf.get("max_loss_pct") is not None:
+        mine = float(pf["max_loss_pct"])
+        m = hedger.mandate(conn) or {}
+        theirs = float(m.get("max_loss_points") or 0.0)
+        src = pf.get("max_loss_from") or "?"
+        stage = m.get("stage") or "stage"
+        if theirs <= 0:
+            check("max_loss", "max loss", True,
+                  f"{mine:.2f}% from {src} - no open attempt to compare with",
+                  "", warn=True)
+        elif abs(mine - theirs) > 0.01:
+            check("max_loss", "max loss", False,
+                  f"the agent is using {mine:.2f}%, the firm's {stage} limit "
+                  f"is {theirs:.2f}%",
+                  "restart the prop agent so it takes the line from the "
+                  "mandate. A looser line means a blown account goes "
+                  "unnoticed; a tighter one closes hedges on a live account")
+        else:
+            check("max_loss", "max loss", True,
+                  f"{mine:.2f}% - the firm's {stage} limit, and the line K is "
+                  f"sized from", "")
+
     # ---- mode --------------------------------------------------------------
     if hedge:
         pol = hedger.policy(conn)
