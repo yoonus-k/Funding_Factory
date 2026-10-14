@@ -342,6 +342,20 @@ def acquire(bus, cfg) -> dict | None:
         return None
     want = cfg.pinned_lineage()
     payload = fetch(want)
+    # A REVOKED ANSWER IS AS DEAD AS NO ANSWER, and it used not to count. The
+    # control host kept serving a settled lineage's ledger row, so a pinned
+    # agent asked for 14, got back a mandate marked `revoked` with K 0.00, and
+    # took the early return below -- for ever, because that is not an empty
+    # response and the fallback is written for an empty one. On 14 Oct that
+    # left this role holding attempt 14's dead mandate while 15 was running,
+    # and a prop trade placed in that window would not have been hedged.
+    #
+    # The host no longer answers for a closed lineage. This is the second
+    # line: an agent talking to an older one still recovers.
+    if payload is not None and want and payload.get("revoked"):
+        log.warning("lineage %s came back REVOKED; asking for the active one",
+                    want)
+        payload = None
     if payload is not None or not want:
         return payload
 

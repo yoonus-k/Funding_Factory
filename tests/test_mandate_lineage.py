@@ -33,6 +33,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from prop_hedge import mandate as mandate_mod                 # noqa: E402
 from prop_hedge.mandate import Mandate, MandateCache          # noqa: E402
 from prop_hedge.sizing import LotSpec, size_hedge             # noqa: E402
 from prop_hedge.store import Store                            # noqa: E402
@@ -245,3 +246,76 @@ def test_every_mandate_field_main_reads_actually_exists():
     assert not missing, (
         f"__main__.py reads {missing} off the mandate and Mandate has no such "
         f"attribute - the role will raise on the tick that touches it")
+
+
+class TestAPinnedLineageThatHasSettled:
+    """A revoked answer is as dead as no answer, and it used not to count.
+
+    The control host kept serving a settled attempt's ledger row, so an agent
+    pinned to `lineage_id: 14` asked for 14, got back a mandate marked
+    `revoked` with K 0.00, and took it -- for ever, because `acquire`'s
+    fallback is written for a response that comes back EMPTY and this was not
+    empty.
+
+    Live on 14 Oct with attempt 15 running: the hedge agent sat on attempt 14's
+    dead mandate and a prop trade placed in that window would not have been
+    hedged. The host no longer answers for a closed lineage; this is the second
+    line, for an agent talking to an older one.
+    """
+
+    class Bus:
+        def __init__(self, answers):
+            self.answers = answers
+            self.asked = []
+
+        def fetch_mandate(self, want):
+            self.asked.append(want)
+            return self.answers.get(want)
+
+    def cfg(self, pinned):
+        class C:
+            lineage_id = pinned
+
+            def pinned_lineage(self):
+                return None if self.lineage_id in (None, "", "auto") else self.lineage_id
+        return C()
+
+    def test_a_revoked_pin_falls_back_to_the_active_lineage(self):
+        live = {"lineage_id": "15", "k_per_percent": 68.58, "stage": "eval1",
+                "revoked": False}
+        bus = self.Bus({"14": {"lineage_id": "14", "k_per_percent": 0.0,
+                               "stage": "eval1", "revoked": True},
+                        None: live})
+        cfg = self.cfg("14")
+        got = mandate_mod.acquire(bus, cfg)
+        assert got is live, "a revoked pin must not be accepted"
+        assert bus.asked == ["14", None]
+        # ...and the config moves on, so the heartbeat stops claiming 14.
+        assert cfg.lineage_id == "15"
+
+    def test_an_empty_pin_still_falls_back(self):
+        """The case that already worked, kept so the new branch cannot eat it."""
+        live = {"lineage_id": "15", "k_per_percent": 68.58, "revoked": False}
+        bus = self.Bus({"14": None, None: live})
+        assert mandate_mod.acquire(bus, self.cfg("14")) is live
+
+    def test_a_LIVE_pin_is_honoured_without_a_second_call(self):
+        pinned = {"lineage_id": "14", "k_per_percent": 66.0, "revoked": False}
+        bus = self.Bus({"14": pinned, None: {"lineage_id": "15"}})
+        assert mandate_mod.acquire(bus, self.cfg("14")) is pinned
+        assert bus.asked == ["14"], "a usable pin must not be second-guessed"
+
+    def test_auto_asks_once_and_takes_what_is_open(self):
+        live = {"lineage_id": "15", "revoked": False}
+        bus = self.Bus({None: live})
+        assert mandate_mod.acquire(bus, self.cfg("auto")) is live
+        assert bus.asked == [None]
+
+    def test_a_revoked_ACTIVE_mandate_is_still_returned(self):
+        """Revoking the live lineage is a real state -- the operator locked it
+        -- and the agent has to see it, or it keeps hedging something the
+        control host has stopped authorising. Only a PINNED revoked answer is
+        treated as stale."""
+        revoked = {"lineage_id": "15", "revoked": True, "k_per_percent": 0.0}
+        bus = self.Bus({None: revoked})
+        assert mandate_mod.acquire(bus, self.cfg("auto")) is revoked
