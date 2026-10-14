@@ -19,6 +19,8 @@ What it asserts, in the order the money moves:
      taken in however late its close arrives.
  10. The bankroll is the HEDGE ACCOUNT, reported by the agent on its own
      heartbeat -- not `cash_flow`, which is the ladder's money.
+ 11. A hedge nobody could measure is LOUD, not booked as zero, and the ledger
+     is reconciled against the broker's own balance every time a pair settles.
 """
 
 from __future__ import annotations
@@ -785,6 +787,117 @@ def test_the_bankroll_is_the_hedge_account_and_nobody_types_it():
     check("...and the equity", role["equity"], 2985.5)
 
 
+
+def test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broker():
+    print("\n19. lineage 13: a hedge nobody measured, and the check that finds it")
+    conn = fresh()
+    acct = open_one(conn)
+
+    def beat(balance, equity=None):
+        factory.heartbeat(conn, {"role": "hedge", "session_alive": True,
+                                 "execute": True, "broker_login": 474741214,
+                                 "balance": balance,
+                                 "equity": balance if equity is None else equity,
+                                 "margin_free": balance, "currency": "USD"},
+                          node_id="hedge-pc-1")
+
+    def pair(ticket, profit, cost, source, balance_after):
+        factory.ingest(conn, [{"key": f"f{ticket}", "kind": "PROP_ORDER_FILLED",
+                               "prop_ticket": ticket, "lineage_id": str(acct),
+                               "symbol": "XAUUSD", "side": "buy",
+                               "price": 4166.93, "sl": 4100.0}], node_id="prop")
+        factory.ingest(conn, [{"key": f"h{ticket}", "kind": "HEDGE_PLACED",
+                               "prop_ticket": ticket, "hedge_ticket": ticket + 1,
+                               "lineage_id": str(acct), "symbol": "XAUUSD",
+                               "side": "sell", "volume": 0.33,
+                               "price": 4166.77}], node_id="hedge")
+        ev = {"key": f"c{ticket}", "kind": "HEDGE_CLOSED", "prop_ticket": ticket,
+              "hedge_ticket": ticket + 1, "lineage_id": str(acct),
+              "profit": profit, "exec_cost": cost, "close_price": 4159.06,
+              "reason": "prop position closed", "extra": {"pnl_source": source}}
+        factory.ingest(conn, [ev], node_id="hedge")
+        beat(balance_after)
+
+    beat(3000.0)
+    # The pair that worked: measured from the settled deal.
+    pair(2553822379, 254.37, 2.31, "deal", 3000.0 - 2.31 + 254.37)
+    r = factory.reconcile(conn, acct)
+    check("a measured pair reconciles", r["agrees"], True)
+    check("...and the account is the reference", r["account_delta"], 252.06)
+
+    # The pair that did not: the read before the close found nothing, so the
+    # agent reported 0.00 -- which used to be indistinguishable from breaking
+    # even. The broker credited 378.14.
+    before = len(conn.execute(
+        "SELECT 1 FROM alert WHERE kind='hedge_unmeasured'").fetchall())
+    pair(2561815318, 0.0, 2.31, "none", 3000.0 - 2.31 + 254.37 - 2.31 + 378.14)
+    after = conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_unmeasured'").fetchone()["n"]
+    check("an unmeasured close raises", after > before, True)
+    check("...and the pair says so", "NOT MEASURED" in (conn.execute(
+        "SELECT note FROM hedge_position WHERE prop_ticket=2561815318")
+        .fetchone()["note"] or ""), True)
+
+    r = factory.reconcile(conn, acct)
+    check("the account moved", r["account_delta"], 627.89)
+    check("the ledger did not follow", r["ledger_net"], 249.75)
+    check("so they do NOT agree", r["agrees"], False)
+    check("and the drift is the missing pair", r["drift"], 378.14)
+    check("a pair recorded at zero is counted", r["pairs_at_zero"], 1)
+    check("and it raised the drift alert", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_ledger_drift'"
+    ).fetchone()["n"] > 0, True)
+
+    # A profit of exactly zero, honestly measured, is NOT a failure.
+    beat(627.89 + 3000.0)
+    pair(2561999999, 0.0, 0.0, "deal", 627.89 + 3000.0)
+    check("a genuine break-even does not raise", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_unmeasured'"
+    ).fetchone()["n"], after)
+
+
+
+def test_one_bad_event_does_not_wedge_the_pipeline():
+    print("\n20. a loose basis alerts, and a poisoned event is survivable")
+    conn = fresh(basis_alert_points=30.0)
+    acct = open_one(conn)
+
+    # A fill whose two legs are 200 points apart. The alert this raises used to
+    # carry severity 'warning', which `alert` has a CHECK against -- so it threw
+    # IntegrityError out of the POST and every event behind it was refused.
+    r = factory.ingest(conn, [
+        {"key": "a1", "kind": "PROP_ORDER_FILLED", "prop_ticket": 7001,
+         "lineage_id": str(acct), "symbol": "XAUUSD", "side": "buy",
+         "price": 4000.0, "sl": 3990.0},
+        {"key": "a2", "kind": "HEDGE_PLACED", "prop_ticket": 7001,
+         "hedge_ticket": 7002, "lineage_id": str(acct), "symbol": "XAUUSD",
+         "side": "sell", "volume": 0.33, "price": 3998.0,
+         "basis_points": 200.0},
+    ], node_id="prop")
+    check("a loose pair is still applied", r["applied"], 2)
+    check("...nothing failed", r.get("failed", 0), 0)
+    check("...and the basis alert was raised", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_basis'"
+    ).fetchone()["n"], 1)
+
+    # And if an event DOES throw, the batch must keep going and say so.
+    broken = {"key": "a3", "kind": "HEDGE_CLOSED", "prop_ticket": 7001,
+              "lineage_id": str(acct), "profit": "not-a-number"}
+    good = {"key": "a4", "kind": "PROP_ORDER_FILLED", "prop_ticket": 7009,
+            "lineage_id": str(acct), "symbol": "XAUUSD", "side": "buy",
+            "price": 4000.0}
+    r = factory.ingest(conn, [broken, good], node_id="prop")
+    check("the bad event is counted, not raised", r["failed"], 1)
+    check("...the good one behind it still landed", r["applied"], 1)
+    check("...the pipeline reports ok", r["ok"], True)
+    check("...and it is loud about it", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='factory_event_failed'"
+    ).fetchone()["n"], 1)
+    check("...with the payload kept for a replay", conn.execute(
+        "SELECT COUNT(*) n FROM factory_event WHERE key='a3'"
+    ).fetchone()["n"], 1)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -805,6 +918,8 @@ def main() -> int:
     test_the_journey_survives_the_stage_that_made_it()
     test_a_pair_is_filed_under_the_stage_it_was_taken_in()
     test_the_bankroll_is_the_hedge_account_and_nobody_types_it()
+    test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broker()
+    test_one_bad_event_does_not_wedge_the_pipeline()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

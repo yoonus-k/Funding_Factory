@@ -554,7 +554,7 @@ def ingest(conn: sqlite3.Connection, events: list[dict], *,
     reconnect, so the same fill WILL arrive twice. Deduplication happens here
     rather than being trusted to the network.
     """
-    applied = skipped = 0
+    applied = skipped = failed = 0
     _prune_snapshots(conn)
     for raw in events:
         kind = str(raw.get("kind") or "")
@@ -578,9 +578,33 @@ def ingest(conn: sqlite3.Connection, events: list[dict], *,
         except sqlite3.IntegrityError:
             skipped += 1
             continue
-        _apply_event(conn, raw)
-        applied += 1
-    return {"ok": True, "applied": applied, "skipped": skipped}
+        # ONE BAD EVENT MUST NOT WEDGE THE PIPELINE. This call used to sit
+        # outside any handler: anything it raised came out of the POST, the
+        # agent's drain retried the same batch for ever, and nothing behind it
+        # was ever applied. The ledger would simply stop, with a 500 in a log
+        # nobody reads as the only sign.
+        #
+        # The event row is already committed above, so the payload survives on
+        # disk for a replay. Losing one event's EFFECT is recoverable; losing
+        # the pipeline is not.
+        try:
+            _apply_event(conn, raw)
+            applied += 1
+        except Exception as exc:
+            failed += 1
+            print(f"[factory] event {key} ({kind}) failed to apply: "
+                  f"{type(exc).__name__}: {exc}", flush=True)
+            try:
+                safety.raise_alert(
+                    conn, "factory_event_failed", "critical",
+                    f"event {key} could not be applied: {type(exc).__name__}",
+                    f"factory_event_failed:{key}",
+                    detail={"kind": kind, "error": str(exc)[:400],
+                            "note": "the payload is in factory_event and can be "
+                                    "replayed once the cause is fixed"})
+            except Exception:          # an alert must never mask the original
+                pass
+    return {"ok": True, "applied": applied, "skipped": skipped, "failed": failed}
 
 
 def _resolve_lineage(conn: sqlite3.Connection, claimed) -> int | None:
@@ -694,11 +718,38 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
     elif kind == "HEDGE_CLOSED" and ticket:
         pnl = float(ev.get("profit") or 0.0)
         cost = float(ev.get("exec_cost") or 0.0)
+        # A HEDGE THAT NOBODY MANAGED TO MEASURE IS NOT A HEDGE THAT MADE ZERO,
+        # and this line used to turn the first into the second: `or 0.0` reads
+        # None and 0.0 identically. On lineage 13 a pair the broker credited
+        # 378.14 was booked as 0.00, the ledger came out 390 short, and the
+        # lineage would have settled at -362 instead of +28 -- permanently,
+        # because a settled lineage is what the pass rate is measured on.
+        #
+        # `pnl_source` is the agent saying where its figure came from: 'deal'
+        # (the settled deal, authoritative), 'position' (read before the close,
+        # so stale by whatever the market did since) or 'none' (the read found
+        # nothing). Older agents send none of this, so an absent source is not
+        # treated as a failure -- an absent PROFIT is.
+        source = str((ev.get("extra") or {}).get("pnl_source") or "")
+        unmeasured = ev.get("profit") is None or source == "none"
+        note = ev.get("reason")
+        if unmeasured:
+            note = f"{note or 'closed'} - P&L NOT MEASURED"
         conn.execute("""UPDATE hedge_position SET state='closed', closed_at=?,
                             hedge_exit=?, realised_pnl=?, exec_cost=?, note=?
                         WHERE prop_ticket=?""",
-                     (now(), ev.get("close_price"), pnl, cost,
-                      ev.get("reason"), ticket))
+                     (now(), ev.get("close_price"), pnl, cost, note, ticket))
+        if unmeasured:
+            safety.raise_alert(
+                conn, "hedge_unmeasured", "warn",
+                f"hedge {ev.get('hedge_ticket') or ''} closed without a P&L "
+                f"figure (prop {ticket})",
+                f"hedge_unmeasured:{ticket}", account_id=account_id,
+                detail={"pnl_source": source or "not reported",
+                        "booked": pnl,
+                        "note": "the ledger has booked 0.00 for this pair. The "
+                                "broker's own balance is the truth; compare it "
+                                "with the reconciliation on the Journey tab."})
         if account_id:
             # Realised P&L into the stage accumulator, the friction RATE into the
             # estimator. Neither touches sunk_cost or K -- that was the -$76,717
@@ -722,6 +773,9 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
             hedger.observe_trade(
                 conn, account_id, hedge_pnl=pnl, exec_cost=cost,
                 basis_points=basis_price, stop_distance_points=stop_price)
+            # Both numbers have just moved. This is the moment to ask whether
+            # they still agree with the account they claim to describe.
+            _check_reconciliation(conn, account_id)
 
     elif kind == "HEDGE_HELD" and ticket:
         # A hold is a normal Phase 1 state, not a fault. It gets a LIVE state so
@@ -776,6 +830,96 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         hedger.bump_stage(conn, account_id, refusals=1)
 
 
+def reconcile(conn: sqlite3.Connection, account_id: int | None = None) -> dict:
+    """Does the ledger agree with the hedge account's own balance?
+
+    THE CHECK THAT WOULD HAVE CAUGHT LINEAGE 13 THE MINUTE IT HAPPENED. Every
+    figure in the ledger is something an agent said over a wire; the hedge
+    account's balance is what a broker did. When a pair's P&L goes unmeasured,
+    is read stale, or is lost entirely, those two stop agreeing -- and nothing
+    compared them.
+
+    The comparison is only as good as its assumption: that nothing but hedging
+    moves this account. A deposit or a withdrawal to the personal account will
+    show here as a drift, which is why this reports rather than corrects.
+    """
+    account_id = account_id or _active_id(conn)
+    if not account_id:
+        return {"checked": False, "why": "no active lineage"}
+    opened = conn.execute(
+        "SELECT MIN(opened_at) o FROM hedge_stage WHERE account_id=?",
+        (account_id,)).fetchone()["o"]
+    if not opened:
+        return {"checked": False, "why": "the lineage has no recorded stage"}
+
+    # The last reading at or before the lineage opened, else the first one after
+    # it -- a series that began mid-lineage can still be compared, from where it
+    # begins.
+    opening = conn.execute(
+        "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
+        "AND at_ts <= ? ORDER BY id DESC LIMIT 1", (opened,)).fetchone()
+    if opening is None:
+        opening = conn.execute(
+            "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
+            "ORDER BY id LIMIT 1").fetchone()
+    latest = conn.execute(
+        "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    if opening is None or latest is None:
+        return {"checked": False,
+                "why": "the hedge agent has not reported a balance yet"}
+
+    led = conn.execute("""
+        SELECT COALESCE(SUM(realised_pnl), 0) pnl,
+               COALESCE(SUM(exec_cost), 0) cost,
+               SUM(CASE WHEN state='closed' AND realised_pnl = 0 THEN 1 ELSE 0 END) zeros,
+               COUNT(*) n
+          FROM hedge_position
+         WHERE account_id=? AND state='closed'""", (account_id,)).fetchone()
+
+    account_delta = float(latest["balance"] or 0) - float(opening["balance"] or 0)
+    ledger_net = float(led["pnl"]) - float(led["cost"])
+    drift = account_delta - ledger_net
+    # A cent of rounding is not a drift; 2% of a real move, or a dollar, is.
+    tolerance = max(1.0, abs(account_delta) * 0.02)
+    return {
+        "checked": True, "account_id": account_id,
+        "opening_balance": float(opening["balance"] or 0),
+        "opening_at": opening["at_ts"],
+        "current_balance": float(latest["balance"] or 0),
+        "current_at": latest["at_ts"],
+        "account_delta": account_delta,
+        "ledger_net": ledger_net,
+        "ledger_pnl": float(led["pnl"]), "ledger_cost": float(led["cost"]),
+        "pairs_closed": int(led["n"] or 0),
+        # A closed pair recorded at exactly zero is the shape the bug took.
+        "pairs_at_zero": int(led["zeros"] or 0),
+        "drift": drift, "tolerance": tolerance,
+        "agrees": abs(drift) <= tolerance,
+    }
+
+
+def _check_reconciliation(conn: sqlite3.Connection, account_id: int) -> None:
+    """Raise when the ledger and the account have parted company.
+
+    Called when a pair settles, which is the only moment either number moves.
+    """
+    r = reconcile(conn, account_id)
+    if not r.get("checked") or r.get("agrees"):
+        return
+    safety.raise_alert(
+        conn, "hedge_ledger_drift", "warn",
+        f"the ledger and the hedge account disagree by "
+        f"{r['drift']:,.2f} on lineage {account_id}",
+        f"hedge_ledger_drift:{account_id}", account_id=account_id,
+        detail={"account_delta": r["account_delta"],
+                "ledger_net": r["ledger_net"],
+                "pairs_at_zero": r["pairs_at_zero"],
+                "note": "the broker's balance is the truth. A pair recorded at "
+                        "0.00 is the usual cause; a deposit or withdrawal on "
+                        "the personal account is the usual false alarm."})
+
+
 def _recompute_basis(conn: sqlite3.Connection, ticket: int,
                      reported: float | None = None) -> None:
     """Entry basis in points, once both legs have a price.
@@ -809,7 +953,17 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
     threshold = float(hedger.policy(conn)["basis_alert_points"])
     if basis > threshold:
         safety.raise_alert(
-            conn, "hedge_basis", "warning",
+            # 'warn', not 'warning'. `alert.severity` carries
+            # CHECK (severity IN ('info','warn','critical')), so this line
+            # raised IntegrityError -- and because _apply_event was outside
+            # ingest's try/except, that exception came out of the whole POST.
+            # Every event behind it in the batch, and every batch after it,
+            # would have been refused. It has never fired only because
+            # `basis_alert_points` is 400 on this box while the observed basis
+            # is 16: tightening the threshold to the 30 the dashboard calls
+            # "the number that decides everything" would have wedged the
+            # ledger on the first loose fill.
+            conn, "hedge_basis", "warn",
             f"entry basis {basis:.0f} pts on prop ticket {ticket}",
             f"hedge_basis:{ticket}",
             detail={"basis_points": basis, "threshold": threshold,
@@ -1438,7 +1592,8 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
     curve = _equity_curve(conn, "hedge")
     return {"attempts": attempts, "totals": totals,
             "hedge_account": account, "curve": curve,
-            "curve_spec": _equity_spec(curve, account.get("started_at_balance"))}
+            "curve_spec": _equity_spec(curve, account.get("started_at_balance")),
+            "reconciliation": reconcile(conn)}
 
 
 def hedge_account(conn: sqlite3.Connection) -> dict:

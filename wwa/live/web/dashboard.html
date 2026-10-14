@@ -6094,6 +6094,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                already arriving five seconds apart and being written over a
                column that only ever held the present; `agent_equity` keeps it. */
             const acc = d.hedge_account || {};
+            const rec = d.reconciliation || {};
             const ccy = acc.currency || 'USD';
             document.getElementById('journey-account').innerHTML = acc.reporting
                 ? fCard('Hedge account', fNum(acc.equity, 2),
@@ -6109,6 +6110,21 @@ reset ${reset.accounts} account(s) to eval1 and `
                         acc.stale
                             ? `<span class="bad">as of ${fNum(acc.age_s, 0)}s ago — not reporting</span>`
                             : 'reporting now')
+                /* LEDGER vs BROKER. Every figure in the ledger is something an
+                   agent said over a wire; the balance is what a broker did.
+                   Lineage 13 had them 390 apart for two days and nothing
+                   compared them. */
+                + (rec.checked
+                   ? fCard('Ledger vs account',
+                           rec.agrees
+                               ? '<span class="good">agrees</span>'
+                               : `<span class="bad">off by ${fNum(rec.drift)}</span>`,
+                           `account ${fSigned(rec.account_delta)} · ledger `
+                           + `${fSigned(rec.ledger_net)}`
+                           + (rec.pairs_at_zero
+                              ? ` · <span class="bad">${rec.pairs_at_zero} pair(s) `
+                                + `recorded at 0.00</span>` : ''))
+                   : fCard('Ledger vs account', '—', rec.why || 'not checked'))
                 : fCard('Hedge account', '—',
                         'no hedge agent has reported yet — every figure here comes '
                         + 'from its heartbeat');
