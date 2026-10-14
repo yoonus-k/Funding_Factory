@@ -735,6 +735,32 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         note = ev.get("reason")
         if unmeasured:
             note = f"{note or 'closed'} - P&L NOT MEASURED"
+
+        # WHOSE MONEY IS THIS? Read the owner BEFORE the update, because the
+        # answer decides whether anything may be accrued.
+        #
+        # A close only moves a lineage's books if the pair belongs to that
+        # lineage. The ledger used to accrue to whatever was open at ingest: on
+        # 14 Oct a hedge abandoned since 9 Oct on attempt 11 -- deleted long
+        # since -- was closed by the dead-man for +244.20 on the OLD personal
+        # account, and the server booked it to attempt 14, which was running on
+        # a different account entirely. Attempt 14 then read +827.70 against a
+        # true +583.50, and would have settled at +227.70 instead of -26.02.
+        #
+        # `owner is None` is the one case where accruing is still right: a
+        # HEDGE_CLOSED can legitimately arrive before the HEDGE_PLACED that
+        # created the pair (one arrived nine minutes early). That is only safe
+        # when the agent's own lineage claim agreed with the lineage we
+        # resolved -- the event said which attempt it belonged to, and nothing
+        # had to be guessed.
+        owner = conn.execute("SELECT account_id FROM hedge_position "
+                             "WHERE prop_ticket=?", (ticket,)).fetchone()
+        owner_id = int(owner["account_id"]) if owner and owner["account_id"] else None
+        claimed = str(ev.get("lineage_id") or "").strip()
+        claim_held = claimed.isdigit() and int(claimed) == account_id
+        mine = (owner_id == account_id if owner_id is not None
+                else bool(account_id) and claim_held)
+
         conn.execute("""UPDATE hedge_position SET state='closed', closed_at=?,
                             hedge_exit=?, realised_pnl=?, exec_cost=?, note=?
                         WHERE prop_ticket=?""",
@@ -750,7 +776,23 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                         "note": "the ledger has booked 0.00 for this pair. The "
                                 "broker's own balance is the truth; compare it "
                                 "with the reconciliation on the Journey tab."})
-        if account_id:
+        if account_id and not mine:
+            safety.raise_alert(
+                conn, "hedge_foreign_close", "warn",
+                f"hedge {ev.get('hedge_ticket') or ''} closed for prop "
+                f"{ticket}, which lineage {account_id} does not own "
+                f"({'owned by ' + str(owner_id) if owner_id else 'no pair on record'}"
+                f"; the agent said lineage {claimed or 'nothing'}) - "
+                f"{float(ev.get('profit') or 0.0):+,.2f} NOT booked",
+                f"hedge_foreign_close:{ticket}", account_id=account_id,
+                detail={"claimed_lineage": claimed or None, "owner": owner_id,
+                        "profit": ev.get("profit"),
+                        "exec_cost": ev.get("exec_cost"),
+                        "note": "real money moved on the hedge account, but it "
+                                "belongs to another attempt, so it is not in "
+                                "this one's result. Expect the reconciliation "
+                                "to show it as drift."})
+        if account_id and mine:
             # Realised P&L into the stage accumulator, the friction RATE into the
             # estimator. Neither touches sunk_cost or K -- that was the -$76,717
             # bug; see hedger.observe_trade.
@@ -773,9 +815,10 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
             hedger.observe_trade(
                 conn, account_id, hedge_pnl=pnl, exec_cost=cost,
                 basis_points=basis_price, stop_distance_points=stop_price)
-            # Both numbers have just moved. This is the moment to ask whether
-            # they still agree with the account they claim to describe.
-            _check_reconciliation(conn, account_id)
+            # The ledger has moved. The BALANCE has not yet -- it arrives on the
+            # hedge agent's next heartbeat, seconds behind -- so the comparison
+            # is made there instead. Asking here raised a drift of exactly this
+            # trade on every trade.
 
     elif kind == "HEDGE_HELD" and ticket:
         # A hold is a normal Phase 1 state, not a fault. It gets a LIVE state so
@@ -842,6 +885,13 @@ def reconcile(conn: sqlite3.Connection, account_id: int | None = None) -> dict:
     The comparison is only as good as its assumption: that nothing but hedging
     moves this account. A deposit or a withdrawal to the personal account will
     show here as a drift, which is why this reports rather than corrects.
+
+    ONE ACCOUNT, NOT ONE ROLE. The series is filtered by `broker_login` as well,
+    because `role='hedge'` alone spans every personal account the operator has
+    ever pointed the agent at. On 14 Oct that compared a new $3,000 account's
+    balance against the PREVIOUS one's closing 3,627.89 and reported a drift of
+    -627.89 -- the exact profit of the attempt before, arriving as a warning
+    about the attempt after.
     """
     account_id = account_id or _active_id(conn)
     if not account_id:
@@ -852,22 +902,30 @@ def reconcile(conn: sqlite3.Connection, account_id: int | None = None) -> dict:
     if not opened:
         return {"checked": False, "why": "the lineage has no recorded stage"}
 
-    # The last reading at or before the lineage opened, else the first one after
-    # it -- a series that began mid-lineage can still be compared, from where it
-    # begins.
-    opening = conn.execute(
-        "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
-        "AND at_ts <= ? ORDER BY id DESC LIMIT 1", (opened,)).fetchone()
-    if opening is None:
-        opening = conn.execute(
-            "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
-            "ORDER BY id LIMIT 1").fetchone()
     latest = conn.execute(
-        "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    if opening is None or latest is None:
+        "SELECT balance, at_ts, broker_login FROM agent_equity "
+        "WHERE role='hedge' ORDER BY id DESC LIMIT 1").fetchone()
+    if latest is None:
         return {"checked": False,
                 "why": "the hedge agent has not reported a balance yet"}
+    login = latest["broker_login"]
+
+    # The last reading of THIS account at or before the lineage opened, else its
+    # first reading ever -- a series that began mid-lineage can still be
+    # compared, from where it begins. `changed` says which, because a baseline
+    # taken after the first trade is a baseline that already includes it.
+    opening = conn.execute(
+        "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
+        "AND broker_login IS ? AND at_ts <= ? ORDER BY id DESC LIMIT 1",
+        (login, opened)).fetchone()
+    changed = opening is None
+    if changed:
+        opening = conn.execute(
+            "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
+            "AND broker_login IS ? ORDER BY id LIMIT 1", (login,)).fetchone()
+    if opening is None:
+        return {"checked": False,
+                "why": f"no balance reported for hedge account {login}"}
 
     led = conn.execute("""
         SELECT COALESCE(SUM(realised_pnl), 0) pnl,
@@ -884,6 +942,12 @@ def reconcile(conn: sqlite3.Connection, account_id: int | None = None) -> dict:
     tolerance = max(1.0, abs(account_delta) * 0.02)
     return {
         "checked": True, "account_id": account_id,
+        "hedge_login": login,
+        # True when the baseline is this account's FIRST reading rather than one
+        # taken before the lineage opened -- i.e. the personal account was
+        # changed or first seen mid-attempt, so anything that happened on it
+        # before that reading is outside the comparison.
+        "baseline_is_first_sight": changed,
         "opening_balance": float(opening["balance"] or 0),
         "opening_at": opening["at_ts"],
         "current_balance": float(latest["balance"] or 0),
@@ -900,12 +964,26 @@ def reconcile(conn: sqlite3.Connection, account_id: int | None = None) -> dict:
 
 
 def _check_reconciliation(conn: sqlite3.Connection, account_id: int) -> None:
-    """Raise when the ledger and the account have parted company.
+    """Raise when the ledger and the account have parted company. Clear when
+    they come back together.
 
-    Called when a pair settles, which is the only moment either number moves.
+    CALLED FROM THE HEARTBEAT, NOT FROM THE CLOSE. Both numbers move on a
+    settled trade, but they do not move at the same instant: the ledger moves
+    when the HEDGE_CLOSED is ingested and the balance moves when the hedge
+    agent next reports it, a few seconds behind. Checking on the close
+    therefore compared a ledger that included the trade against a balance that
+    did not, and raised a drift of exactly that trade -- every single time a
+    pair settled. Lineage 14 collected four of them, each spurious.
+
+    An alert that fires on every trade is an alert that gets ignored, so the
+    arrival of the broker's own number is the moment to ask the question. It is
+    also the moment the answer can be yes, which is why the clear lives here.
     """
     r = reconcile(conn, account_id)
-    if not r.get("checked") or r.get("agrees"):
+    if not r.get("checked"):
+        return
+    if r.get("agrees"):
+        safety.clear_alert(conn, f"hedge_ledger_drift:{account_id}")
         return
     safety.raise_alert(
         conn, "hedge_ledger_drift", "warn",
@@ -915,9 +993,12 @@ def _check_reconciliation(conn: sqlite3.Connection, account_id: int) -> None:
         detail={"account_delta": r["account_delta"],
                 "ledger_net": r["ledger_net"],
                 "pairs_at_zero": r["pairs_at_zero"],
+                "hedge_login": r["hedge_login"],
+                "baseline_is_first_sight": r["baseline_is_first_sight"],
                 "note": "the broker's balance is the truth. A pair recorded at "
                         "0.00 is the usual cause; a deposit or withdrawal on "
-                        "the personal account is the usual false alarm."})
+                        "the personal account is the usual false alarm, as is "
+                        "a baseline taken on first sight of the account."})
 
 
 def _recompute_basis(conn: sqlite3.Connection, ticket: int,
@@ -1032,9 +1113,19 @@ def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
     balance, equity = body.get("balance"), body.get("equity")
     if balance is None and equity is None:
         return                      # a heartbeat sent before the terminal linked
+    banked = True                   # nothing to compare against yet
     last = conn.execute(
-        "SELECT balance, equity, at_ts FROM agent_equity WHERE node_id=? "
-        "ORDER BY id DESC LIMIT 1", (node_id,)).fetchone()
+        "SELECT balance, equity, at_ts, broker_login FROM agent_equity "
+        "WHERE node_id=? ORDER BY id DESC LIMIT 1", (node_id,)).fetchone()
+    # A DIFFERENT ACCOUNT IS ALWAYS KEPT, whatever it is holding. The thinning
+    # below asks "has this number moved", and two accounts can hold the same
+    # balance -- so a relogin to an account that happens to sit at the same
+    # figure would be dropped, and nothing would record where the new one
+    # STARTED. Every baseline is taken from that first row: the reconciliation's
+    # opening balance, the chart's start line, the profit band.
+    login = None if body.get("broker_login") is None else str(body["broker_login"])
+    if last is not None and login != (last["broker_login"] or None):
+        last = None
     if last is not None:
         # A BALANCE move is a settled trade and is always kept. An EQUITY move
         # is an open position breathing, and at a 5s heartbeat that is a row
@@ -1060,6 +1151,15 @@ def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
         cutoff = datetime.utcnow() - timedelta(days=EQUITY_KEEP_DAYS)
         conn.execute("DELETE FROM agent_equity WHERE at_ts < ?",
                      (cutoff.isoformat(),))
+
+    # THE BROKER HAS JUST SPOKEN. A balance that moved is a settled trade as the
+    # broker booked it, and that is the only number the ledger can be checked
+    # against -- so this, and not the close event, is where the question gets
+    # asked. See `_check_reconciliation`.
+    if banked and (body.get("role") or "") == "hedge":
+        active = _active_id(conn)
+        if active:
+            _check_reconciliation(conn, active)
 
 
 # ---------------------------------------------------------------------------
@@ -1625,13 +1725,20 @@ def hedge_account(conn: sqlite3.Connection) -> dict:
     except (ValueError, TypeError):
         facts = {}
     age = _age(row["last_ping"])
+    # THIS account's first reading, not the first reading ever. The operator
+    # opens a fresh personal account between attempts, and taking the earliest
+    # row of all of them put a previous account's opening balance under a chart
+    # of the current one -- so the start line, the profit band and the chart's
+    # own y-range were all measuring against an account that no longer exists.
+    login = facts.get("broker_login")
     first = conn.execute(
         "SELECT balance FROM agent_equity WHERE role='hedge' "
-        "ORDER BY id LIMIT 1").fetchone()
+        "AND broker_login IS ? ORDER BY id LIMIT 1",
+        (None if login is None else str(login),)).fetchone()
     return {
         "reporting": True,
         "node_id": row["node_id"],
-        "broker_login": facts.get("broker_login"),
+        "broker_login": login,
         "balance": facts.get("balance"),
         "equity": facts.get("equity"),
         "margin_free": facts.get("margin_free"),
@@ -1650,10 +1757,22 @@ def hedge_account(conn: sqlite3.Connection) -> dict:
 
 def _equity_curve(conn: sqlite3.Connection, role: str = "hedge",
                   limit: int = 4000) -> list[dict]:
-    """The account's own equity over time, as its agent reported it."""
+    """The account's own equity over time, as its agent reported it.
+
+    ONE account: the one reporting now. Across a change of personal account the
+    unfiltered series drew a vertical cliff between the old account's closing
+    balance and the new one's opening one, which `_chart_points` then dutifully
+    marked as a settled trade of -660.72.
+    """
+    login = conn.execute(
+        "SELECT broker_login FROM agent_equity WHERE role=? "
+        "ORDER BY id DESC LIMIT 1", (role,)).fetchone()
+    if login is None:
+        return []
     rows = conn.execute(
         "SELECT at_ts, balance, equity FROM agent_equity WHERE role=? "
-        "ORDER BY id DESC LIMIT ?", (role, limit)).fetchall()
+        "AND broker_login IS ? ORDER BY id DESC LIMIT ?",
+        (role, login["broker_login"], limit)).fetchall()
     return [{"at": r["at_ts"],
              "balance": float(r["balance"] or 0.0),
              "equity": float(r["equity"] or 0.0)}

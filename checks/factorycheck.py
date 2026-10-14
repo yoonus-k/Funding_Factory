@@ -898,6 +898,170 @@ def test_one_bad_event_does_not_wedge_the_pipeline():
     ).fetchone()["n"], 1)
 
 
+def test_a_close_only_moves_the_books_of_the_lineage_that_owns_it():
+    print("\n21. lineage 14: a hedge from a deleted attempt, closed today")
+    conn = fresh()
+    first = open_one(conn)
+
+    def beat(login, balance):
+        factory.heartbeat(conn, {"role": "hedge", "session_alive": True,
+                                 "execute": True, "broker_login": login,
+                                 "balance": balance, "equity": balance,
+                                 "margin_free": balance, "currency": "USD"},
+                          node_id="hedge-pc-1")
+
+    def opened(ticket, lineage):
+        factory.ingest(conn, [{"key": f"f{ticket}", "kind": "PROP_ORDER_FILLED",
+                               "prop_ticket": ticket, "lineage_id": str(lineage),
+                               "symbol": "XAUUSD", "side": "buy",
+                               "price": 4088.08, "sl": 4000.0}], node_id="prop")
+        factory.ingest(conn, [{"key": f"h{ticket}", "kind": "HEDGE_PLACED",
+                               "prop_ticket": ticket, "hedge_ticket": ticket + 1,
+                               "lineage_id": str(lineage), "symbol": "XAUUSD",
+                               "side": "sell", "volume": 0.34,
+                               "price": 4088.09}], node_id="hedge")
+
+    def closed(ticket, lineage, profit, cost=2.38, key=None):
+        factory.ingest(conn, [{"key": key or f"c{ticket}", "kind": "HEDGE_CLOSED",
+                               "prop_ticket": ticket, "hedge_ticket": ticket + 1,
+                               "lineage_id": str(lineage), "profit": profit,
+                               "exec_cost": cost, "close_price": 4093.24,
+                               "reason": "prop position closed",
+                               "extra": {"pnl_source": "deal"}}], node_id="hedge")
+
+    beat(474741214, 3000.0)
+    opened(5001, first)                       # a pair on the FIRST attempt...
+    factory.advance(conn, {"outcome": "blown"}, actor="check")   # it blows
+
+    second = open_one(conn)
+    beat(474724154, 3000.0)                   # a brand-new personal account
+    opened(6001, second)
+    closed(6001, second, 583.50)
+    beat(474724154, 3000.0 + 583.50 - 2.38)
+
+    base = conn.execute("SELECT hedge_pnl, exec_cost, pairs FROM hedge_stage "
+                        "WHERE account_id=? AND outcome='running'",
+                        (second,)).fetchone()
+    check("the attempt's own pair is booked", base["hedge_pnl"], 583.50)
+
+    # THE 14 OCT EVENT. A hedge abandoned on the first attempt is found by the
+    # dead-man and closed TODAY, for real money, on an account the current
+    # attempt has never traded. The agent says which attempt it belonged to.
+    # The server used to file it under whatever was open: +244.20 landed on the
+    # second attempt, which then read +827.70 against a true +583.50 and would
+    # have settled +227.70 instead of -26.02.
+    closed(5001, first, 244.20, cost=2.31, key="orphan")
+    after = conn.execute("SELECT hedge_pnl, exec_cost, pairs FROM hedge_stage "
+                         "WHERE account_id=? AND outcome='running'",
+                         (second,)).fetchone()
+    check("a foreign close does not move this attempt's P&L",
+          after["hedge_pnl"], base["hedge_pnl"])
+    check("...nor its costs", after["exec_cost"], base["exec_cost"])
+    check("...nor its pair count", after["pairs"], base["pairs"])
+    check("...and it is reported, not swallowed", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_foreign_close'"
+    ).fetchone()["n"], 1)
+    check("...while the pair itself really is closed", conn.execute(
+        "SELECT state FROM hedge_position WHERE prop_ticket=5001"
+    ).fetchone()["state"], "closed")
+
+    # An orphan with NO pair on record and a claim that names something else is
+    # the same refusal; one whose claim MATCHES is the legitimate out-of-order
+    # case -- a HEDGE_CLOSED can arrive before the HEDGE_PLACED that created
+    # the pair, and one arrived nine minutes early.
+    closed(7001, 999, 100.0, key="unknown-foreign")
+    check("an orphan claiming another attempt is not booked", conn.execute(
+        "SELECT hedge_pnl FROM hedge_stage WHERE account_id=? AND "
+        "outcome='running'", (second,)).fetchone()["hedge_pnl"], 583.50)
+    closed(7002, second, 100.0, key="out-of-order")
+    check("...but an early close for THIS attempt is", conn.execute(
+        "SELECT hedge_pnl FROM hedge_stage WHERE account_id=? AND "
+        "outcome='running'", (second,)).fetchone()["hedge_pnl"], 683.50)
+
+
+def test_reconciliation_compares_one_account_with_itself():
+    print("\n22. the personal account changed between attempts")
+    conn = fresh()
+    first = open_one(conn)
+
+    def beat(login, balance):
+        factory.heartbeat(conn, {"role": "hedge", "session_alive": True,
+                                 "execute": True, "broker_login": login,
+                                 "balance": balance, "equity": balance,
+                                 "margin_free": balance, "currency": "USD"},
+                          node_id="hedge-pc-1")
+
+    beat(474741214, 3000.0)
+    beat(474741214, 3627.89)                  # the first attempt's result
+    factory.advance(conn, {"outcome": "blown"}, actor="check")
+
+    second = open_one(conn)
+    beat(474724154, 3000.0)                   # a DIFFERENT personal account
+    factory.ingest(conn, [{"key": "f1", "kind": "PROP_ORDER_FILLED",
+                           "prop_ticket": 6001, "lineage_id": str(second),
+                           "symbol": "XAUUSD", "side": "buy",
+                           "price": 4088.08, "sl": 4000.0}], node_id="prop")
+    factory.ingest(conn, [{"key": "h1", "kind": "HEDGE_PLACED",
+                           "prop_ticket": 6001, "hedge_ticket": 6002,
+                           "lineage_id": str(second), "symbol": "XAUUSD",
+                           "side": "sell", "volume": 0.34,
+                           "price": 4088.09}], node_id="hedge")
+    factory.ingest(conn, [{"key": "c1", "kind": "HEDGE_CLOSED",
+                           "prop_ticket": 6001, "hedge_ticket": 6002,
+                           "lineage_id": str(second), "profit": 573.98,
+                           "exec_cost": 0.0, "close_price": 4093.24,
+                           "reason": "prop position closed",
+                           "extra": {"pnl_source": "deal"}}], node_id="hedge")
+    beat(474724154, 3573.98)
+
+    r = factory.reconcile(conn, second)
+    # `role='hedge'` alone took the baseline from the PREVIOUS account's closing
+    # 3,627.89 and reported -53.91 against a ledger of +573.98 -- a drift of
+    # -627.89, which is exactly the previous attempt's profit, arriving as a
+    # warning about the attempt after it.
+    check("the baseline is this account's own", r["opening_balance"], 3000.0)
+    check("...named, so a change is visible", str(r["hedge_login"]), "474724154")
+    check("...and first sight mid-attempt is said out loud",
+          r["baseline_is_first_sight"], True)
+    check("so the account and the ledger agree", r["agrees"], True)
+    check("...on the same number", r["account_delta"], 573.98)
+
+    # And the chart: the cliff between two accounts is not a settled trade.
+    acct = factory.hedge_account(conn)
+    check("the chart's start line is this account's",
+          acct["started_at_balance"], 3000.0)
+    pts = factory._equity_curve(conn)
+    check("...the series holds only this account",
+          min(p["balance"] for p in pts), 3000.0)
+    check("...so no phantom trade is drawn", sum(
+        1 for p in factory._chart_points(pts) if p["trade"]), 1)
+
+    # NO FALSE ALARM ON A CLEAN TRADE. The ledger moves on the close and the
+    # balance on the next heartbeat, so the question is asked where the broker's
+    # number arrives -- not on the close, which compared a ledger that had the
+    # trade against a balance that did not and raised a drift of exactly that
+    # trade, every time. Lineage 14 collected four of them.
+    check("a clean trade raises no drift at all", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_ledger_drift' "
+        "AND account_id=?", (second,)).fetchone()["n"], 0)
+
+    # A WITHDRAWAL is the shape that SHOULD raise: the account moved and no
+    # trade explains it.
+    beat(474724154, 3073.98)
+    live = conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_ledger_drift' "
+        "AND account_id=? AND cleared_at IS NULL", (second,)).fetchone()["n"]
+    check("money leaving the account does raise", live, 1)
+
+    # ...and the clear is also a message. Put it back and the alert closes
+    # itself, because an alert that can only ever get worse is one you cannot
+    # stop watching.
+    beat(474724154, 3573.98)
+    check("...and it clears when they agree again", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_ledger_drift' "
+        "AND account_id=? AND cleared_at IS NULL", (second,)).fetchone()["n"], 0)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -920,6 +1084,8 @@ def main() -> int:
     test_the_bankroll_is_the_hedge_account_and_nobody_types_it()
     test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broker()
     test_one_bad_event_does_not_wedge_the_pipeline()
+    test_a_close_only_moves_the_books_of_the_lineage_that_owns_it()
+    test_reconciliation_compares_one_account_with_itself()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")
