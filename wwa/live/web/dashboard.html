@@ -677,6 +677,14 @@
         .icon-btn:hover { background:rgba(94,129,244,.28); border-color:rgba(94,129,244,.55); }
         .icon-btn.danger:hover { background:rgba(239,83,80,.25); border-color:rgba(239,83,80,.55); }
         .icon-btn.plus { font-size:1.25rem; font-weight:500; }
+        /* A LABELLED one. `.icon-btn` is a 34px square and clips anything but
+           a glyph -- fine for an action whose tooltip is enough, wrong for one
+           that moves money, where the button has to say which direction before
+           it is pressed rather than after. */
+        .icon-btn.wide {
+            width:auto; padding:0 .7rem; gap:.4rem; font-size:.82rem;
+            letter-spacing:.01em; white-space:nowrap;
+        }
 
         /* ---- row actions --------------------------------------------------
            One square per action, tooltip-labelled. Colour is reserved for the
@@ -2146,8 +2154,15 @@
                 <span class="hint">discovered from the agent — click a row to
                     see its chart and its money</span>
                 <span class="spacer"></span>
-                <button class="icon-btn" id="btn-hedge-money"
-                        title="Record capital in, or profit out">💵</button>
+                <!-- TWO BUTTONS, NOT ONE THAT ASKS WHICH WAY. A confirm
+                     dialog whose OK means "money in" and whose Cancel means
+                     "money out" is a question nobody should have to parse
+                     while moving real money, and Cancel reads as "do
+                     nothing". -->
+                <button class="icon-btn wide" id="btn-hedge-fund"
+                        title="Fund this account — capital from the bankroll">💵 Fund</button>
+                <button class="icon-btn wide" id="btn-hedge-withdraw"
+                        title="Withdraw — money back to the bankroll">🏧 Withdraw</button>
                 <button class="icon-btn" id="btn-hedge-edit"
                         title="Label it, or make it the active account">✎</button>
                 <button class="icon-btn danger" id="btn-hedge-retire"
@@ -6336,41 +6351,69 @@ reset ${reset.accounts} account(s) to eval1 and `
         /* The one thing about a hedge account no API can know: where its money
            came from and where it went. Everything else on this tab is read off
            the agent's heartbeat. */
-        document.getElementById('btn-hedge-money').addEventListener('click', async () => {
+        async function hedgeAccountNow() {
             const d = await getJSON('/factory/hedge'
                                     + (hedgePick ? '?hedge_account_id=' + hedgePick : ''));
-            const a = d && d.selected;
-            if (!a) { toast('no hedge account to record against', 'warn'); return; }
-            const into = confirm(
-                'Money IN or OUT of ' + a.label + '?\n\n'
-                + 'OK  — funding it: capital from the bankroll to the broker\n'
-                + 'Cancel — taking money out: profit back to the bankroll\n\n'
-                + 'It holds ' + fNum(a.balance, 2) + ' and the books say '
-                + fNum(a.book, 2) + '.');
-            const kind = into ? 'funding' : 'withdrawal';
-            /* Prefilled with the obvious number, which is the one the operator
-               almost always means: the first balance for funding, and the
-               profit for a withdrawal -- "take it back to what I put in". */
-            const suggest = into
-                ? (a.funded ? '' : String(a.first_balance ?? ''))
-                : String(a.profit > 0 ? a.profit.toFixed(2) : '');
-            const amount = prompt(
-                (into ? 'How much was put into ' : 'How much came out of ')
-                + a.label + '?', suggest);
-            if (amount === null || !amount.trim()) return;
-            const note = prompt('A note, if it helps later:',
-                                into ? 'initial funding' : 'profit taken');
+            return d && d.selected;
+        }
+
+        async function recordMovement(kind, a, amount, note) {
             const r = await post('/factory/hedge/movement', {
                 hedge_account_id: a.hedge_account_id, kind: kind,
                 amount: Number(amount), note: note || null });
-            if (r) {
-                toast(kind + ' ' + fNum(r.amount, 2) + ' — book ' + fNum(r.book, 2)
-                      + (r.drift === null ? ''
-                         : ', ' + (Math.abs(r.drift) < 1 ? 'agrees with the broker'
-                                   : 'off by ' + fNum(r.drift, 2))),
-                      Math.abs(r.drift || 0) < 1 ? 'good' : 'warn');
-                hedgeAt = 0; maybeRenderHedge(true);
-            }
+            if (!r) return;
+            const agrees = Math.abs(r.drift || 0) < 1;
+            toast((kind === 'funding' ? 'funded ' : 'withdrew ')
+                  + fNum(r.amount, 2) + ' — book ' + fNum(r.book, 2)
+                  + (r.drift === null ? ''
+                     : (agrees ? ', agrees with the broker'
+                               : ', off by ' + fNum(r.drift, 2))),
+                  agrees ? 'good' : 'warn');
+            hedgeAt = 0; maybeRenderHedge(true);
+            renderFactory();
+        }
+
+        document.getElementById('btn-hedge-fund').addEventListener('click', async () => {
+            const a = await hedgeAccountNow();
+            if (!a) { toast('no hedge account selected', 'warn'); return; }
+            /* Prefilled with the first balance when nothing has been recorded
+               yet, because "what was it holding when we first saw it" is the
+               answer almost every time. */
+            const amount = prompt(
+                'Capital INTO ' + a.label + '\n\n'
+                + 'It holds ' + fNum(a.balance, 2) + ' and the books say '
+                + fNum(a.book, 2) + '. This moves money from the bankroll to '
+                + 'the broker — it is not spent, it becomes float.',
+                a.funded ? '' : String(a.first_balance ?? ''));
+            if (amount === null || !amount.trim()) return;
+            const note = prompt('A note, if it helps later:',
+                                a.funded ? 'more capital' : 'initial funding');
+            await recordMovement('funding', a, amount, note);
+        });
+
+        document.getElementById('btn-hedge-withdraw').addEventListener('click', async () => {
+            const a = await hedgeAccountNow();
+            if (!a) { toast('no hedge account selected', 'warn'); return; }
+            /* THE PROFIT, prefilled: "take it back to what I put in" is what a
+               withdrawal almost always is, and it is the number that is
+               tedious to work out by hand. Anything else can be typed over it. */
+            const profit = (a.balance !== null && a.opening !== null)
+                ? Math.round((a.balance - a.opening) * 100) / 100 : 0;
+            const amount = prompt(
+                'Money OUT of ' + a.label + '\n\n'
+                + 'It holds ' + fNum(a.balance, 2)
+                + (profit > 0
+                    ? ', which is ' + fNum(profit, 2) + ' above the '
+                      + fNum(a.opening, 2) + ' it was funded with.'
+                    : '.')
+                + '\nThis goes back to the bankroll, where it can pay for the '
+                + 'next challenge.',
+                profit > 0 ? profit.toFixed(2) : '');
+            if (amount === null || !amount.trim()) return;
+            const note = prompt('A note, if it helps later:',
+                                profit > 0 && Math.abs(Number(amount) - profit) < 0.01
+                                    ? 'profit taken' : '');
+            await recordMovement('withdrawal', a, amount, note);
         });
 
         document.getElementById('btn-hedge-edit').addEventListener('click', async () => {

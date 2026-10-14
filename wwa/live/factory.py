@@ -1295,7 +1295,15 @@ def _hedge_account_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     implied = not funded and row["first_balance"] is not None
     opening = float(row["first_balance"] or 0.0) if implied else funded
     book = round(opening - withdrawn - fees + float(pnl["net"]), 2)
-    balance = None if row["balance"] is None else float(row["balance"])
+    # A RETIRED ACCOUNT IS CHECKED AGAINST ITS CLOSING BALANCE. `balance` is
+    # the last thing the heartbeat said, and an account is normally emptied
+    # AFTER the agent has stopped watching it -- so the live reading is from
+    # before the money left and the book would report a permanent phantom
+    # drift of exactly the amount withdrawn. What the operator states on
+    # retiring is the broker figure for a closed account.
+    retired = row["closed_at"] is not None and row["closing_balance"] is not None
+    balance = (float(row["closing_balance"]) if retired
+               else (None if row["balance"] is None else float(row["balance"])))
     drift = None if balance is None else round(balance - book, 2)
     return {
         "hedge_account_id": hid,
@@ -1326,6 +1334,9 @@ def _hedge_account_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "closed_at": row["closed_at"],
         "closing_balance": (None if row["closing_balance"] is None
                             else float(row["closing_balance"])),
+        # Which figure `balance` above actually is, so a reader is never left
+        # guessing whether they are looking at a live reading or a statement.
+        "balance_is": "closing" if retired else "heartbeat",
         "note": row["note"],
     }
 
@@ -1334,9 +1345,16 @@ def hedge_movements(conn: sqlite3.Connection, hedge_account_id: int,
                     limit: int = 100) -> list[dict]:
     """This account's money, newest first, with the book after each movement.
 
-    The running figure walks BACKWARDS from the current book for the same reason
-    `fleet.cash_ledger` does: the oldest row shown has to carry the true figure
-    at that moment, not a total of the rows that fit on screen.
+    THE BOOK AT THAT MOMENT, not a walk of the cash alone. The first version
+    started from the current book and added each amount back, which ignores
+    everything the account EARNED between one movement and the next -- so a
+    3,000 funding followed by a 627.89 withdrawal and a later +573.98 of
+    trading read as "funded, book 4,201.87", a figure the account never held.
+
+    Each row is therefore priced from scratch: every movement up to and
+    including it, plus every pair that had settled by then. For this account
+    that is funded 3,000 -> book 3,000, and profit taken -> book 3,000 again,
+    which is what taking the profit back to the funded figure means.
     """
     rows = conn.execute("""
         SELECT c.flow_id, c.kind, c.amount, c.at_ts, c.note, c.reference,
@@ -1346,16 +1364,27 @@ def hedge_movements(conn: sqlite3.Connection, hedge_account_id: int,
          WHERE c.hedge_account_id=?
          ORDER BY c.at_ts DESC, c.flow_id DESC LIMIT ?""",
         (hedge_account_id, limit)).fetchall()
-    row = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
-                       (hedge_account_id,)).fetchone()
-    running = _hedge_account_row(conn, row)["book"] if row else 0.0
+
     out = []
     for r in rows:
+        # Funding is negative in the ledger -- it leaves the bankroll -- and
+        # positive to this account, so every sign flips on the way in here.
+        cash = conn.execute("""
+            SELECT COALESCE(SUM(CASE WHEN kind='hedge_funding' THEN -amount
+                                     WHEN kind='hedge_withdrawal' THEN -amount
+                                     WHEN kind IN ('eval_fee','chargeback') THEN amount
+                                     ELSE 0 END), 0) t
+              FROM cash_flow
+             WHERE hedge_account_id=? AND (at_ts < ? OR
+                   (at_ts = ? AND flow_id <= ?))""",
+            (hedge_account_id, r["at_ts"], r["at_ts"], r["flow_id"])).fetchone()["t"]
+        earned = conn.execute("""
+            SELECT COALESCE(SUM(realised_pnl - exec_cost), 0) t
+              FROM hedge_position
+             WHERE hedge_account_id=? AND state='closed' AND closed_at <= ?""",
+            (hedge_account_id, r["at_ts"])).fetchone()["t"]
         entry = dict(r)
-        entry["running"] = round(running, 2)
-        # Funding is negative in the ledger (it leaves the bankroll) and
-        # POSITIVE to this account, so every sign flips on the way in here.
-        running += float(r["amount"])
+        entry["running"] = round(float(cash) + float(earned), 2)
         out.append(entry)
     return out
 
@@ -2089,36 +2118,75 @@ def _equity_curve(conn: sqlite3.Connection, hedge_account_id: int | None = None,
             for r in reversed(rows)]
 
 
-def _chart_points(points: list[dict], cap: int = 1500) -> list[dict]:
+def _chart_points(points: list[dict], cap: int = 1500,
+                  movements: list[dict] | None = None) -> list[dict]:
     """Enough points to show the shape, never more than can be drawn.
 
-    A point where the BALANCE changed is a settled trade and is always kept --
-    those are the only moments anything actually happened. The rest are an open
-    position breathing, and beyond a few thousand of them a line chart turns
-    into a smear.
+    A point where the BALANCE changed is always kept -- those are the only
+    moments anything actually happened. The rest are an open position
+    breathing, and beyond a few thousand of them a line chart turns into a
+    smear.
+
+    NOT EVERY BALANCE CHANGE IS A TRADE. Funding an account and taking profit
+    out of it move the balance exactly as a settled hedge does, and drawing
+    them the same way is how a 627.89 withdrawal comes to look like the worst
+    loss on the chart. `movements` is the recorded money, so a step that one of
+    them explains is marked a TRANSFER instead -- same point, different mark,
+    and the tooltip says which. Matched on the AMOUNT, because a movement is
+    recorded by hand hours after the money moved and only its figure is exact.
+
+    EVERYTHING ELSE IS "a balance change", AND DELIBERATELY NOT FINER. A
+    settled hedge and the commission on the next one are the same event to a
+    broker: six pairs produced eleven steps here, and two attempts at telling
+    them apart -- by amount, then by the close's own timestamp -- each got a
+    different wrong answer, because the broker folds the charge into the same
+    reading as the close it follows. The amount on every point is exact; the
+    label does not claim more than the readings can support.
 
     The cap was 400 while this rode on the 4-second `/factory/state` poll. It
     now has its own endpoint, fetched when the Hedge tab is opened, so it can
     afford the detail -- which it has to, because the chart can be zoomed and
     zooming into a thinned series shows interpolation rather than data.
     """
+    # Movements by amount, so a step can be matched to one. Signs as the chart
+    # sees them: funding RAISES the balance and is negative in the ledger.
+    moves = [{"at": m["at_ts"], "delta": round(-float(m["amount"]), 2),
+              "kind": m["kind"], "note": m.get("note")}
+             for m in (movements or [])
+             if m["kind"] in ("hedge_funding", "hedge_withdrawal")]
     out = []
     prev_balance = None
-    for i, q in enumerate(points):
-        trade = prev_balance is not None and abs(q["balance"] - prev_balance) >= 0.01
-        q = dict(q, trade=trade)
-        q["delta"] = round(q["balance"] - prev_balance, 2) if trade else None
+    for q in points:
+        moved = prev_balance is not None and abs(q["balance"] - prev_balance) >= 0.01
+        delta = round(q["balance"] - prev_balance, 2) if moved else None
+        transfer = None
+        if moved:
+            # Matched on the AMOUNT rather than the timestamp: the readings are
+            # five seconds apart and a movement is recorded by hand, minutes or
+            # hours after the money actually moved. The amount is exact.
+            transfer = next((m for m in moves
+                             if abs(m["delta"] - delta) < 0.01), None)
+            if transfer is not None:
+                moves.remove(transfer)      # one movement explains one step
+        q = dict(q, trade=moved and transfer is None,
+                 transfer=transfer is not None, delta=delta,
+                 moved=moved,
+                 # Only where something HAPPENED. Labelling every reading
+                 # "balance change" made 1,386 of 1,387 points claim one.
+                 note=(transfer["kind"].replace("hedge_", "") if transfer
+                       else ("balance change" if moved else None)))
         out.append(q)
         prev_balance = q["balance"]
     if len(out) <= cap:
         return out
     every = len(out) // cap + 1
     kept = [q for i, q in enumerate(out)
-            if q["trade"] or i % every == 0 or i in (0, len(out) - 1)]
+            if q["moved"] or i % every == 0 or i in (0, len(out) - 1)]
     return kept
 
 
-def _equity_spec(points: list[dict], started: float | None) -> dict | None:
+def _equity_spec(points: list[dict], started: float | None,
+                 movements: list[dict] | None = None) -> dict | None:
     """The hedge account, as a Vega-Lite spec built here.
 
     Three things the first version got wrong, all of which made it unreadable:
@@ -2146,8 +2214,10 @@ def _equity_spec(points: list[dict], started: float | None) -> dict | None:
         return None
     values = [{"at": q["at"], "equity": round(q["equity"], 2),
                "balance": round(q["balance"], 2),
-               "trade": bool(q.get("trade")), "delta": q.get("delta")}
-              for q in _chart_points(points)]
+               "trade": bool(q.get("trade")),
+               "transfer": bool(q.get("transfer")),
+               "note": q.get("note"), "delta": q.get("delta")}
+              for q in _chart_points(points, movements=movements)]
     base = float(started or values[0]["equity"])
 
     grid = "rgba(255,255,255,.05)"
@@ -2203,6 +2273,23 @@ def _equity_spec(points: list[dict], started: float | None) -> dict | None:
                                "title": "balance after", "format": ",.2f"},
                               {"field": "at", "type": "temporal",
                                "title": "when", "format": "%a %d %b %H:%M"}]}},
+            # MONEY MOVING IN OR OUT, which is not a trade and must not be
+            # drawn as one. A withdrawal is the biggest step on the chart and
+            # would otherwise be its worst-looking loss.
+            {"transform": [{"filter": "datum.transfer"}],
+             "mark": {"type": "point", "filled": True, "size": 90,
+                      "shape": "diamond", "color": "#e0b341",
+                      "stroke": "#0d1117", "strokeWidth": 1.5},
+             "encoding": {"y": {"field": "balance", "type": "quantitative"},
+                          "tooltip": [
+                              {"field": "note", "type": "nominal",
+                               "title": "money"},
+                              {"field": "delta", "type": "quantitative",
+                               "title": "amount", "format": "+,.2f"},
+                              {"field": "balance", "type": "quantitative",
+                               "title": "balance after", "format": ",.2f"},
+                              {"field": "at", "type": "temporal",
+                               "title": "when", "format": "%a %d %b %H:%M"}]}},
             # An invisible wide target so the hover works anywhere on the line.
             {"mark": {"type": "point", "opacity": 0, "size": 200},
              "encoding": {"y": y, "tooltip": [
@@ -2238,12 +2325,13 @@ def hedge(conn: sqlite3.Connection, hedge_account_id: int | None = None) -> dict
         chosen = accounts[0]            # active first, by hedge_accounts' order
     hid = chosen["hedge_account_id"]
     curve = _equity_curve(conn, hid)
+    movements = hedge_movements(conn, hid)
     return {
         "accounts": accounts,
         "selected": chosen,
         "curve": curve,
-        "curve_spec": _equity_spec(curve, chosen["opening"]),
-        "movements": hedge_movements(conn, hid),
+        "curve_spec": _equity_spec(curve, chosen["opening"], movements),
+        "movements": movements,
         "reconciliation": reconcile(conn, hid),
         "bankroll": _factory_bankroll(conn),
         # Which attempts this account carried, so "what did it earn, and on

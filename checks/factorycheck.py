@@ -1138,6 +1138,27 @@ def test_reconciliation_compares_one_account_with_itself():
     beat(474724154, 3000.0)
     r = factory.reconcile(conn)
     check("a RECORDED withdrawal is not drift", r["agrees"], True)
+
+    # ...AND IT IS NOT A TRADE ON THE CHART EITHER. Taking money out moves the
+    # balance exactly as a settled hedge does, and the withdrawal is the
+    # biggest step on the chart -- drawn as a trade it is the worst-looking
+    # loss on it, and it is not a loss at all.
+    h = factory.hedge(conn)
+    drawn = factory._chart_points(h["curve"], movements=h["movements"])
+    steps = [q for q in drawn if q["moved"]]
+    check("the withdrawal is drawn as a transfer", sum(
+        1 for q in steps if q["transfer"] and q["delta"] == -573.98), 1)
+    check("...and not as a trade",
+          [q["delta"] for q in steps if q["trade"]], [573.98])
+    check("...with the money it was, named", next(
+        q["note"] for q in steps if q["transfer"]), "withdrawal")
+    # And every other step says only what the readings support. A settled
+    # hedge and the commission on the next one are the same event to a broker
+    # -- six pairs made eleven steps on the live account -- so the label does
+    # not claim to tell them apart. The AMOUNT on each is exact.
+    check("...and the rest claim no more than a balance change",
+          sorted({q["note"] for q in steps if not q["transfer"]}),
+          ["balance change"])
     check("...and the book followed it down", r["book"], 3000.0)
     check("...while what it earned is still on the record",
           r["hedge_pnl"], 573.98)

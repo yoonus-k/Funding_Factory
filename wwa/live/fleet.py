@@ -390,11 +390,17 @@ def bankroll(conn: sqlite3.Connection, firm_ids: tuple[str, ...] | None = None,
     where, args = "", []
     if firm_ids:
         marks = ",".join("?" * len(firm_ids))
-        # Capital movements carry no firm -- a deposit is not FOR anything --
-        # so a scoped view keeps them: they are what the fees were paid from.
-        where = (f" WHERE (firm_id IN ({marks}) OR (firm_id IS NULL AND kind IN "
-                 f"('deposit','withdrawal','adjustment','hedge_funding',"
-                 f"'hedge_withdrawal')))")
+        # A row is this experiment's if its firm says so, OR if it names a
+        # hedge account -- hedge accounts exist only for the factory, so a
+        # funding or a withdrawal needs no firm to be placed.
+        #
+        # It used to keep every capital row that carried no firm, on the
+        # grounds that a deposit is not FOR anything. That pulled the ladder's
+        # August deposit into the factory's view, which is the opposite of what
+        # scoping it was for. Capital meant for one experiment is TAGGED with
+        # its firm; capital that is not tagged is nobody's in particular and
+        # shows only in the unscoped total.
+        where = (f" WHERE (firm_id IN ({marks}) OR hedge_account_id IS NOT NULL)")
         args = list(firm_ids)
     rows = conn.execute(
         "SELECT kind, SUM(amount) AS total, COUNT(*) AS n, "
