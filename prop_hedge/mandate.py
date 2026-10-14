@@ -45,6 +45,12 @@ class Mandate:
     stage: str = ""                     # eval1 | eval2 | funded
     k_per_percent: float = 0.0          # hedge_ratio is ALREADY APPLIED -- see below
     risk_pct_points: float = 0.0        # 3.3333 for 3.3333%
+    # The firm's max-loss line for THIS STAGE, in whole points (9.0 for 9%).
+    # THE SAME NUMBER K IS SIZED FROM -- K = sunk / (MLL% - friction) -- so the
+    # line the prop account is declared dead at and the line the hedge is sized
+    # against are one value issued once, not two kept equal by hand. 0 means
+    # the control host did not say, and the local setting stands.
+    max_loss_points: float = 0.0
     max_hedge_lots: float = 0.0
     # K x 100 / starting_balance -- hedge lots per prop lot. Computed by the
     # control host where K is frozen, so the agent never divides by a balance it
@@ -115,6 +121,7 @@ class Mandate:
             stage=str(d.get("stage", "")),
             k_per_percent=float(d.get("k_per_percent", 0.0)),
             risk_pct_points=float(d.get("risk_pct_points", 0.0)),
+            max_loss_points=float(d.get("max_loss_points") or 0.0),
             max_hedge_lots=float(d.get("max_hedge_lots", 0.0)),
             lots_per_prop_lot=float(d.get("lots_per_prop_lot", 0.0)),
             hedge_ratio=float(d.get("hedge_ratio", 1.0)),
@@ -136,6 +143,7 @@ class Mandate:
             "lineage_id": self.lineage_id, "stage": self.stage,
             "k_per_percent": self.k_per_percent,
             "risk_pct_points": self.risk_pct_points,
+            "max_loss_points": self.max_loss_points,
             "max_hedge_lots": self.max_hedge_lots,
             "lots_per_prop_lot": self.lots_per_prop_lot,
             "hedge_ratio": self.hedge_ratio, "version": self.version,

@@ -204,3 +204,47 @@ class TestAccountChangedUnderUs:
         role.poll()
         term._balance = 89_000.0                  # the NEW account breaches too
         assert Kind.PROP_ACCOUNT_DISABLED in kinds(role.poll())
+
+
+class TestTheBreachLineComesFromTheHost:
+    """The percentage this role declares an account dead at is the SAME number
+    K is sized from -- K = sunk / (MLL% - friction) -- so it is issued with the
+    mandate rather than kept as a local copy that has to be held equal by hand.
+
+    On 14 Oct they were not equal. The firm's evaluation limit is 9%, set below
+    the broker's 10% because a 4% trade and a 5% trade use it up; `prop.yaml`
+    said 10%. Attempt 14 failed at -9.162% and this role said nothing, because
+    by its own copy of the rules the account was still alive.
+    """
+
+    def test_a_tighter_line_is_adopted_and_announced(self, role, term):
+        role.poll()
+        term._balance = 90_500.0              # dead at 9%, alive at 10%
+        assert Kind.PROP_ACCOUNT_DISABLED not in kinds(role.poll())
+        assert role.set_max_loss(0.09) is True
+        assert Kind.PROP_ACCOUNT_DISABLED in kinds(role.poll())
+
+    def test_adopting_the_same_line_changes_nothing(self, role):
+        assert role.set_max_loss(0.10) is False
+
+    def test_a_silent_host_leaves_the_local_setting_standing(self, role, term):
+        """`max_loss_points` defaults to 0 on a mandate that does not carry it
+        -- an older control host, or a fetch that has not landed yet. Taking
+        that literally would declare every account dead immediately."""
+        assert role.set_max_loss(0.0) is False
+        assert role.max_loss_pct == 0.10
+        role.poll()
+        term._balance = 95_000.0
+        assert Kind.PROP_ACCOUNT_DISABLED not in kinds(role.poll())
+
+    def test_the_announcement_re_arms_so_a_tightened_line_is_not_lost(
+            self, role, term):
+        """The breach fires once per account. A line that tightens onto a
+        balance already past it has to be able to say so -- otherwise the role
+        adopts the correct rule and stays silent for ever."""
+        role.poll()
+        term._balance = 89_000.0
+        assert Kind.PROP_ACCOUNT_DISABLED in kinds(role.poll())
+        assert Kind.PROP_ACCOUNT_DISABLED not in kinds(role.poll())
+        role.set_max_loss(0.05)
+        assert Kind.PROP_ACCOUNT_DISABLED in kinds(role.poll())

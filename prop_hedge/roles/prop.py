@@ -98,6 +98,24 @@ class PropRole:
                  "(PairGuard reconciles them)", n)
         return n
 
+    def set_max_loss(self, pct: float) -> bool:
+        """Adopt the firm's max-loss line for the stage that is running.
+
+        The control host owns this number because K is sized from it, and it
+        changes at a stage boundary -- eval is one percentage, funded another.
+        Returns whether anything moved, for the log.
+
+        Re-arms the announcement: a TIGHTER line can already be breached by the
+        balance we are sitting on, and `_breach_event` fires once per account.
+        Without this, moving 10% -> 9% on an account already 9.1% down would
+        adopt the correct rule and still never say so.
+        """
+        if pct <= 0 or abs(pct - self.max_loss_pct) <= 1e-9:
+            return False
+        self.max_loss_pct = float(pct)
+        self._disabled_sent = False
+        return True
+
     def _contract_size(self, symbol: str) -> float | None:
         """This broker's contract size, cached. Read rather than configured --
         it is a property of the instrument at this firm, and guessing it is how

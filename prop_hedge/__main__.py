@@ -62,6 +62,46 @@ def run_prop(cfg) -> int:
                     starting_balance=cfg.starting_balance,
                     max_loss_pct=cfg.max_loss_pct)
 
+    # THE BREACH LINE HAS TO COME FROM THE SAME PLACE K DOES. This role used to
+    # work entirely from `prop.yaml`, so the percentage it declares an account
+    # dead at was a local copy of a number the control host owns -- and K is
+    # sized from that number: K = sunk / (MLL% - friction), so a loss of exactly
+    # MLL% returns the sunk cost and past it the hedge pays out MORE than was
+    # sunk, which makes failing the challenge profitable.
+    #
+    # On 14 Oct the two disagreed. The firm's eval limit is 9%, set deliberately
+    # below the broker's own 10% because a 4% trade and a 5% trade use it up and
+    # the last 1% is not worth taking. The YAML said 10%. Attempt 14 failed at
+    # -9.162% and this role said nothing, because by its own copy of the rules
+    # the account was still alive.
+    mandates = MandateCache(store, ttl_seconds=cfg.mandate_ttl_seconds,
+                            refresh_seconds=cfg.mandate_refresh_seconds)
+
+    def adopt_terms() -> None:
+        """Take the firm's terms for the stage that is actually running."""
+        m = mandates.current
+        if m.max_loss_points > 0:
+            was = role.max_loss_pct * 100.0
+            if role.set_max_loss(float(m.max_loss_points) / 100.0):
+                log.info("max loss %.2f%% -> %.2f%% (stage %s, from the control "
+                         "host's firm terms)", was, m.max_loss_points,
+                         m.stage or "?")
+        if m.starting_balance > 0 and m.starting_balance != role.starting_balance:
+            log.info("starting balance %.2f -> %.2f (control host)",
+                     role.starting_balance, m.starting_balance)
+            role.starting_balance = float(m.starting_balance)
+        # And the lineage the host says is open, rather than a pinned id that
+        # went stale the moment the last attempt settled. Events stamped with a
+        # settled attempt are refiled by the server and the substitution logged;
+        # this stops producing them.
+        if m.lineage_id and m.lineage_id != role.lineage_id:
+            log.info("lineage %s -> %s (control host)",
+                     role.lineage_id or "none", m.lineage_id)
+            role.lineage_id = str(m.lineage_id)
+
+    if mandates.current.version:
+        adopt_terms()           # whatever the last run cached, before poll one
+
     def on_connect() -> None:
         info = session.account()
         if info.trade_allowed:
@@ -73,6 +113,12 @@ def run_prop(cfg) -> int:
         role.adopt()        # seed the baseline; a reconnect must not look like fills
 
     def on_tick(now) -> None:
+        if mandates.needs_refresh():
+            payload = mandate_mod.acquire(bus, cfg)
+            mandates.mark_attempt()
+            if payload:
+                mandates.accept(payload)
+                adopt_terms()
         for ev in role.poll():
             bus.publish(ev)
 
@@ -80,7 +126,14 @@ def run_prop(cfg) -> int:
         """What only the prop role knows: whether the symbol it is told to
         watch actually exists at this broker. A name the prop firm does not
         list means the watcher sees nothing and reports nothing wrong."""
-        out: dict = {"watch_symbol": cfg.watch_symbol or ""}
+        out: dict = {"watch_symbol": cfg.watch_symbol or "",
+                     # On screen, because a breach line that silently differs
+                     # from the firm's is exactly what went unnoticed.
+                     "max_loss_pct": round(role.max_loss_pct * 100.0, 4),
+                     "max_loss_from": ("control host"
+                                       if mandates.current.max_loss_points > 0
+                                       else "local config"),
+                     "prop_starting_balance": role.starting_balance}
         if cfg.watch_symbol:
             try:
                 spec = session.symbol_spec(cfg.watch_symbol)

@@ -33,16 +33,36 @@ if __package__ in (None, ""):
 
     _repo = _Path(__file__).resolve().parents[1]
 
+    sys.path.insert(0, str(_repo))
+
     # And land in the project's OWN interpreter while we are at it. The one that
     # ran this file is whatever `python` means on the PATH, and that one has no
     # MetaTrader5 -- so the window would open and then fail every terminal probe
     # with an import error, which looks like a broken terminal rather than the
     # wrong interpreter. The .venv is where the dependencies live.
+    #
+    # PYTHONPATH, not the working directory. `-m prop_hedge.setup_gui` resolves
+    # the package off sys.path, and a bare re-exec inherits the CWD instead --
+    # so running the file from inside `prop_hedge\` re-entered an interpreter
+    # that could not see the package at all. pythonw.exe has no console, so the
+    # ModuleNotFoundError went nowhere: the command simply did nothing.
+    #
+    # The env marker, not a path comparison, is what makes the hop at most one.
+    # Comparing sys.prefix to the venv directory is the common case and is kept
+    # to avoid a pointless exec, but it is string equality against a Windows
+    # path -- case, 8.3 names and symlinks all make it answerable both ways, and
+    # the failure mode of getting it wrong is an infinite exec loop.
     _venv = _repo / ".venv" / "Scripts" / "pythonw.exe"
-    if _venv.exists() and _repo / ".venv" not in _Path(sys.prefix).parents             and _Path(sys.prefix) != _repo / ".venv":
-        os.execv(str(_venv), [str(_venv), "-m", "prop_hedge.setup_gui"])
+    if (_venv.exists() and not os.environ.get("PH_RELAUNCHED")
+            and _Path(sys.prefix) != _repo / ".venv"):
+        os.environ["PH_RELAUNCHED"] = "1"
+        os.environ["PYTHONPATH"] = os.pathsep.join(
+            [str(_repo)] + [p for p in [os.environ.get("PYTHONPATH")] if p])
+        try:
+            os.execv(str(_venv), [str(_venv), "-m", "prop_hedge.setup_gui"])
+        except OSError:
+            pass        # fall through and run in this interpreter instead
 
-    sys.path.insert(0, str(_repo))
     sys.exit(runpy.run_module("prop_hedge.setup_gui", run_name="__main__")
              and 0)
 

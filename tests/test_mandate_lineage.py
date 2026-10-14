@@ -24,6 +24,7 @@ Both states were invisible. Nothing logged, nothing on the dashboard.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -195,3 +196,23 @@ def test_the_cache_survives_a_restart_on_the_new_lineage(cache, tmp_path):
     reopened = MandateCache(Store(str(tmp_path / "state.db")))
     assert reopened.current.lineage_id == "10"
     assert reopened.current.lots_per_prop_lot == pytest.approx(0.0667, abs=1e-4)
+
+
+def test_the_mandate_carries_the_firms_max_loss_line():
+    """Whole points, and absent means "not said" rather than zero.
+
+    The prop role divides by 100 and refuses a non-positive value, so a mandate
+    from an older control host leaves the local setting standing instead of
+    declaring the account dead on its first trade.
+    """
+    m = Mandate.from_dict({"lineage_id": "14", "stage": "eval1",
+                           "max_loss_points": 9.0})
+    assert m.max_loss_points == 9.0
+    assert json.loads(m.to_json())["max_loss_points"] == 9.0
+
+    assert Mandate.from_dict({"lineage_id": "14"}).max_loss_points == 0.0
+    assert Mandate.from_dict({"max_loss_points": None}).max_loss_points == 0.0
+
+    # And it survives the cache's round trip, which is what a restart reads.
+    again = Mandate.from_dict(json.loads(m.to_json()))
+    assert again.max_loss_points == 9.0

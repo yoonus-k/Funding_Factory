@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import subprocess
 import sys
 import time
 import types
@@ -413,20 +414,82 @@ def _text_of(result_list) -> str:
 # The launcher
 # ---------------------------------------------------------------------------
 
-def test_running_the_file_directly_does_not_raise_an_import_error():
-    """`python prop_hedge\setup_gui.py` is what anyone types.
+# The shim either re-execs into the venv or falls through to runpy. Both are
+# stubbed so the window never opens, and the EXEC branch is made to answer the
+# only question that matters about it: can a FRESH interpreter, started with the
+# environment the shim just built, actually find the module it is being told to
+# run? It could not when the answer depended on the working directory, and
+# pythonw.exe has no console to say so.
+_DRIVER = (
+    "import os, runpy, subprocess, sys" + chr(10) +
+    "def fake_execv(path, argv):" + chr(10) +
+    "    probe = [sys.executable, '-c', 'import importlib.util as u, sys; "
+    "sys.exit(0 if u.find_spec(" + chr(34) + "prop_hedge.setup_gui" + chr(34) +
+    ") else 1)']" + chr(10) +
+    "    rc = subprocess.run(probe, env=os.environ.copy()).returncode" + chr(10) +
+    "    print('EXEC resolves=' + ('yes' if rc == 0 else 'NO'))" + chr(10) +
+    "    raise SystemExit(0)" + chr(10) +
+    "os.execv = fake_execv" + chr(10) +
+    "runpy.run_module = lambda *a, **k: print('RUNPY ' + str(a[0]))" + chr(10) +
+    "runpy.run_path(sys.argv[1], run_name='__main__')" + chr(10)
+)
+
+
+def _launch_from(cwd, target) -> str:
+    out = subprocess.run([sys.executable, "-c", _DRIVER, str(target)],
+                         cwd=str(cwd), capture_output=True, text=True,
+                         timeout=120)
+    assert "attempted relative import" not in out.stderr, out.stderr
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+@pytest.mark.parametrize("where", ["repo", "package", "elsewhere"])
+def test_running_the_file_directly_works_from_any_directory(where, tmp_path):
+    """`python prop_hedge\\setup_gui.py` is what anyone types.
 
     A file run directly gets no package, so the relative imports in the shim
     raise "attempted relative import with no known parent package" -- an error
     naming a cause nobody outside the language would guess from a window that
     did not open. The shim re-enters through the package instead.
+
+    FROM ANY DIRECTORY. The re-exec used to inherit the working directory and
+    resolve `-m prop_hedge.setup_gui` from there, so running the file from
+    inside `prop_hedge\\` re-entered an interpreter that could not see the
+    package -- and the error went to a console pythonw.exe does not have, so
+    the command did nothing whatsoever. This is the test that says so: the
+    previous one read the source for the word "execv" and passed throughout.
+    """
+    target = REPO / "prop_hedge" / "setup_gui.py"
+    cwd = {"repo": REPO, "package": REPO / "prop_hedge",
+           "elsewhere": tmp_path}[where]
+    out = _launch_from(cwd, target)
+    assert out, "the shim neither re-exec'd nor re-entered"
+    if out.startswith("EXEC"):
+        # Into the project's own interpreter, which is the one that has
+        # MetaTrader5. Without it the window opens and every probe fails.
+        assert "resolves=yes" in out, out
+    else:
+        assert "prop_hedge.setup_gui" in out, out
+
+
+def test_the_relaunch_cannot_loop(monkeypatch):
+    """One hop, guaranteed by a marker in the environment.
+
+    The alternative is comparing `sys.prefix` to the venv path, which is string
+    equality against a Windows path -- case, 8.3 names and symlinks all make it
+    answerable both ways, and getting it wrong is an infinite exec loop rather
+    than a wrong answer.
     """
     source = (REPO / "prop_hedge" / "setup_gui.py").read_text(encoding="utf-8")
-    assert '__package__ in (None, "")' in source,         "the direct-execution guard is gone; the obvious command breaks again"
-    assert "run_module" in source and "prop_hedge.setup_gui" in source
-    # ...and into the project's own interpreter, which is the one that has
-    # MetaTrader5. Without this the window opens and every probe fails.
-    assert ".venv" in source and "execv" in source
+    assert "PH_RELAUNCHED" in source
+    env = dict(os.environ, PH_RELAUNCHED="1")
+    out = subprocess.run([sys.executable, "-c", _DRIVER,
+                          str(REPO / "prop_hedge" / "setup_gui.py")],
+                         cwd=str(REPO), capture_output=True, text=True,
+                         env=env, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().startswith("RUNPY"), out.stdout
 
 
 def test_the_launcher_uses_the_module_form_and_leaves_no_console():
