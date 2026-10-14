@@ -452,10 +452,38 @@ def bankroll(conn: sqlite3.Connection, firm_ids: tuple[str, ...] | None = None,
     hedge_pnl = round(float(pnl["known"]), 2)
     hedge_pnl_unattributed = round(float(pnl["unknown"]), 2)
 
+    # WHAT IS STILL IN FLIGHT. A fee is paid the day a challenge is bought and
+    # the hedge earns it back over the weeks that follow, so `net` on its own
+    # reads as a loss for the whole of every attempt: with 13 and 14 settled at
+    # +1.87 between them and 15 just purchased, it says -598.13 and -33% -- a
+    # true figure that describes nothing anybody did.
+    #
+    # So the fees sunk into attempts that have NOT settled are reported
+    # separately, and `net_settled` is the question people mean by "is this
+    # working": what the finished attempts came to.
+    open_where = " WHERE a.closed_at IS NULL"
+    open_args: list = []
+    if firm_ids:
+        marks = ",".join("?" * len(firm_ids))
+        open_where += f" AND a.firm_id IN ({marks})"
+        open_args = list(firm_ids)
+    running = conn.execute(f"""
+        SELECT COALESCE(SUM(-c.amount), 0) fees,
+               COUNT(DISTINCT a.account_id) n
+          FROM prop_account a
+          JOIN hedge_ledger l USING (account_id)
+          LEFT JOIN cash_flow c ON c.account_id = a.account_id
+                               AND c.kind IN ('eval_fee','chargeback')
+        {open_where}""", open_args).fetchone()
+    committed = round(float(running["fees"]), 2)
+
     available = (deposited - withdrawn + payouts + hedge_withdrawn
                  - fees_from_bankroll - hedge_funded + adjustments)
     in_hedge = hedge_funded - hedge_withdrawn - fees_from_hedge + hedge_pnl
     net = payouts + hedge_pnl + hedge_pnl_unattributed - fees
+    # The finished attempts only. An attempt that is still running has had its
+    # fee paid and has returned nothing yet, by construction.
+    net_settled = round(net + committed, 2)
     return {
         "net": round(net, 2),
         "available": round(available, 2),
@@ -473,9 +501,16 @@ def bankroll(conn: sqlite3.Connection, firm_ids: tuple[str, ...] | None = None,
         "hedge_withdrawn": round(hedge_withdrawn, 2),
         "hedge_pnl": hedge_pnl,
         "hedge_pnl_unattributed": hedge_pnl_unattributed,
+        "net_settled": net_settled,
+        "committed": committed,
+        "attempts_running": int(running["n"] or 0),
         "adjustments": round(adjustments, 2),
         "fee_count": by_kind.get("eval_fee", {}).get("count", 0),
-        "roi_pct": round(net / fees * 100.0, 2) if fees else None,
+        # ON THE SETTLED ATTEMPTS, both halves of it. Dividing a net that
+        # carries an unfinished attempt's fee by a fee total that also carries
+        # it gave -33% for a system whose two finished attempts came to +0.16%.
+        "roi_pct": (round(net_settled / (fees - committed) * 100.0, 2)
+                    if fees - committed > 0 else None),
         "by_kind": by_kind,
     }
 

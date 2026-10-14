@@ -6215,10 +6215,24 @@ reset ${reset.accounts} account(s) to eval1 and `
                         + ' in, ' + fNum(b.fees_from_bankroll, 2) + ' of fees out')
                 + fCard('In hedge accounts', fNum(b.in_hedge_accounts, 2),
                         'float at the broker, carrying the hedges')
-                + fCard('Strategy result', fSigned(b.net),
+                /* THE SETTLED ATTEMPTS. A fee is paid the day a challenge is
+                   bought and earned back over the weeks after it, so the raw
+                   net reads as a loss for the whole of every attempt: with two
+                   settled at +1.87 between them and a third just purchased it
+                   said -598.13 and -33%, which is true and describes nothing
+                   anybody did. What is still in flight is named underneath. */
+                + fCard('Settled result', fSigned(b.net_settled ?? b.net),
                         fSigned(b.hedge_pnl) + ' hedged against '
-                        + fNum(b.fees_paid, 2) + ' of fees'
-                        + (b.roi_pct === null ? '' : ' · ' + fNum(b.roi_pct, 1) + '%'))
+                        + fNum((b.fees_paid ?? 0) - (b.committed ?? 0), 2)
+                        + ' of fees'
+                        + (b.roi_pct === null || b.roi_pct === undefined
+                           ? '' : ' · ' + fNum(b.roi_pct, 2) + '%')
+                        + (b.committed
+                           ? '<br><span class="warn">' + fNum(b.committed, 2)
+                             + ' sunk in ' + b.attempts_running + ' attempt'
+                             + (b.attempts_running === 1 ? '' : 's')
+                             + ' still running</span>'
+                           : ''))
                 + fCard('Total', fNum(b.total, 2),
                         'spendable plus float — prop balances are the firm’s '
                         + 'until a payout clears');

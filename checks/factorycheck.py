@@ -1362,6 +1362,23 @@ def test_a_settled_attempt_moves_the_bankroll_by_its_own_result():
     check("every fee is accounted for", b["fee_count"], 2)
     check("...the earnings are too", b["hedge_pnl"], 1140.0)
     check("...so the ROI is a real number", b["roi_pct"] is not None, True)
+
+    # A FEE IS PAID BEFORE ITS HEDGE EARNS IT BACK, so an attempt that is
+    # running makes `net` read as a loss for the whole of it. With two settled
+    # at +1.87 between them and a third just bought, the live box said -598.13
+    # and -33% -- true, and describing nothing anybody did.
+    settled_net = b["net_settled"]
+    r = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
+    assert r["ok"], r
+    b = fleet.bankroll(conn)
+    check("buying a challenge does not change the settled result",
+          b["net_settled"], settled_net)
+    check("...it is reported as committed instead", b["committed"], 600.0)
+    check("...on one running attempt", b["attempts_running"], 1)
+    check("...while the raw net does carry it",
+          round(b["net"] - settled_net, 2), -600.0)
+    check("...and the ROI is measured on what settled",
+          b["roi_pct"], round(settled_net / (b["fees_paid"] - 600.0) * 100, 2))
     check("...and nothing has gone missing",
           round(b["available"] + b["in_hedge_accounts"]
                 + b["hedge_pnl_unattributed"] - b["total"], 2), 0.0)
@@ -1371,6 +1388,75 @@ def test_a_settled_attempt_moves_the_bankroll_by_its_own_result():
     # reported on its own rather than inflating a float it cannot be in.
     check("...with unattributable P&L kept separate",
           b["hedge_pnl_unattributed"], 0.0)
+
+
+def test_a_settled_attempt_authorises_nothing():
+    print("\n26. the pinned agent that would have hedged nothing")
+    conn = fresh()
+
+    def beat(balance=3000.0):
+        factory.heartbeat(conn, {"role": "hedge", "session_alive": True,
+                                 "execute": True, "broker_login": 474724154,
+                                 "balance": balance, "equity": balance,
+                                 "margin_free": balance, "currency": "USD"},
+                          node_id="hedge-pc-1")
+
+    beat()
+    first = open_one(conn)
+    m = hedger.mandate(conn, first)
+    check("an open attempt has a mandate", m["k_per_percent"] > 0, True)
+    check("...and it is not revoked", m["revoked"], False)
+
+    hedge_settled(conn, first, 600.0)
+    factory.advance(conn, {"outcome": "blown"}, actor="check")
+    second = open_one(conn)
+
+    # THE WHOLE POINT. The ledger row of a settled attempt survives -- it is
+    # the record of what happened -- and the host used to answer with it. An
+    # agent pinned to `lineage_id: 14` therefore asked for 14, got a mandate
+    # marked revoked with K 0.00, and kept it: the fallback that follows the
+    # active lineage is written for a request that comes back EMPTY, and this
+    # was not empty.
+    #
+    # Live on 14 Oct, with attempt 15 running: the hedge agent held attempt
+    # 14's dead mandate, Preflight was red on two rows, and a prop trade placed
+    # in that window would not have been hedged at all.
+    check("a SETTLED attempt answers with nothing",
+          hedger.mandate(conn, first), None)
+    check("...while the live one answers normally",
+          hedger.mandate(conn, second)["lineage_id"], str(second))
+    check("...and the unqualified ask is the live one",
+          hedger.mandate(conn)["lineage_id"], str(second))
+
+    # The ledger row itself is untouched: it is still the record of what that
+    # attempt cost and what its K was.
+    led = hedger.read_ledger(conn, first)
+    check("the settled attempt keeps its ledger", led is not None, True)
+    check("...and the journey still reads it",
+          [a["account_id"] for a in factory.journey(conn)["attempts"]
+           if a["account_id"] == first], [first])
+
+    # AND PREFLIGHT SAYS SO IN WORDS, because once the host stops answering
+    # for a dead lineage the agent recovers by itself -- but only at its next
+    # refresh, and until then the panel has to name the condition. An agent
+    # still sizing from the settled attempt is the shape to catch.
+    beat()
+    factory.heartbeat(conn, {
+        "role": "hedge", "session_alive": True, "execute": True,
+        "broker_login": 474724154, "balance": 3000.0, "equity": 3000.0,
+        "mandate_lineage_id": str(first), "mandate_version": 1,
+        "mandate_usable": False, "k_per_percent": 0.0,
+        "mandate_why_not": "mandate revoked (lineage graduated or locked)",
+        "mandate_age_s": 1.0, "mandate_ttl_s": 900.0,
+    }, node_id="hedge-pc-1")
+    pf = factory.preflight(conn)
+    rows = {r["label"]: r for r in pf["rows"]}
+    check("preflight is red while the agent is on a dead lineage",
+          pf["state"], "bad")
+    check("...and names the lineage it is wrongly sizing from",
+          str(first) in rows["mandate lineage"]["detail"], True)
+    check("...and the fix is the pin",
+          "auto" in (rows["mandate"]["fix"] or ""), True)
 
 
 def main() -> int:
@@ -1400,6 +1486,7 @@ def main() -> int:
     test_the_breach_line_is_the_line_k_is_sized_from()
     test_the_money_adds_up_whichever_pot_pays()
     test_a_settled_attempt_moves_the_bankroll_by_its_own_result()
+    test_a_settled_attempt_authorises_nothing()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

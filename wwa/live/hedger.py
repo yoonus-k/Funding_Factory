@@ -398,13 +398,23 @@ def _record_stage_start(conn: sqlite3.Connection, account_id: int, stage: str,
     seq = int(conn.execute(
         "SELECT COALESCE(MAX(seq),0) + 1 AS n FROM hedge_stage "
         "WHERE account_id=?", (account_id,)).fetchone()["n"])
+    # WHICH ACCOUNT WILL CARRY IT, known at the start rather than only once the
+    # first pair opens. A stage with no pairs yet had a NULL hedge account, so
+    # the Hedge tab -- which lists the attempts an account carried -- could not
+    # see the attempt that was actually running on it. The pair-level stamp in
+    # `factory._apply_event` still COALESCEs over this, so a relogin between
+    # here and the first trade is recorded where it matters.
+    home = conn.execute(
+        "SELECT hedge_account_id FROM hedge_account "
+        " ORDER BY status='active' DESC, last_seen DESC LIMIT 1").fetchone()
     conn.execute("""INSERT INTO hedge_stage (account_id, stage, seq,
                         sunk_at_entry, k_per_percent, hedge_ratio,
                         friction_allowance, risk_pct_points, lots_per_prop_lot,
-                        prop_balance_in, outcome, opened_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,'running',?)""",
+                        prop_balance_in, hedge_account_id, outcome, opened_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'running',?)""",
                  (account_id, stage, seq, sunk, k, ratio, allowance,
-                  risk_points, lots, start_balance, now()))
+                  risk_points, lots, start_balance,
+                  home["hedge_account_id"] if home else None, now()))
 
 
 def bump_stage(conn: sqlite3.Connection, account_id: int, *,
@@ -683,6 +693,20 @@ def mandate(conn: sqlite3.Connection,
 
     led = read_ledger(conn, account_id)
     if led is None:
+        return None
+    # A SETTLED ATTEMPT AUTHORISES NOTHING. Its ledger row survives -- it is
+    # the record of what happened -- and answering with it is how an agent
+    # pinned to a finished lineage stays pinned for ever: it asks for 14, gets
+    # a REVOKED mandate with K 0.00, and the agent's fallback never fires
+    # because the fallback is for a request that came back EMPTY.
+    #
+    # On 14 Oct that left the hedge agent holding attempt 14's dead mandate
+    # while attempt 15 was running, which means a prop trade placed then would
+    # not have been hedged at all. Returning nothing makes `mandate.acquire`
+    # fall back to whatever is actually open and say so in the log.
+    closed = conn.execute("SELECT closed_at FROM prop_account WHERE account_id=?",
+                          (account_id,)).fetchone()
+    if closed is not None and closed["closed_at"] is not None:
         return None
     pol = policy(conn)
 

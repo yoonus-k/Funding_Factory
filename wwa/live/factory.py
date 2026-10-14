@@ -2336,12 +2336,20 @@ def hedge(conn: sqlite3.Connection, hedge_account_id: int | None = None) -> dict
         "bankroll": _factory_bankroll(conn),
         # Which attempts this account carried, so "what did it earn, and on
         # what" is one question rather than two tabs.
+        # The attempts this account carried -- plus the one running on it now,
+        # whose stage may predate the column (and whose first pair may not have
+        # been placed yet). Leaving it out hid the live attempt from the tab
+        # that is supposed to show what the money is doing.
         "attempts": [dict(r) for r in conn.execute("""
             SELECT s.account_id, s.stage, s.outcome, s.hedge_pnl, s.exec_cost,
                    s.pairs, s.opened_at, s.closed_at, a.close_reason
               FROM hedge_stage s JOIN prop_account a USING (account_id)
              WHERE s.hedge_account_id=?
-             ORDER BY s.stage_id DESC""", (hid,))],
+                OR (s.hedge_account_id IS NULL AND s.outcome='running'
+                    AND a.closed_at IS NULL AND ? = (
+                        SELECT hedge_account_id FROM hedge_account
+                         ORDER BY status='active' DESC, last_seen DESC LIMIT 1))
+             ORDER BY s.stage_id DESC""", (hid, hid))],
     }
 
 
