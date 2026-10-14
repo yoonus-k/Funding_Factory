@@ -24,8 +24,18 @@ applies the mandate it is given and never derives one.
 
 ## Fast setup
 
-**Double-click `Funding Factory Setup.bat`.** First run builds `.venv`, installs
-the agent, and opens the setup window. Every run after that just opens it.
+**Double-click `Funding Factory.bat`.** First run builds `.venv`, installs the
+agent from `requirements.txt`, and opens the setup window. Every run after that
+just opens it, with no console left behind.
+
+For a desktop and Start-menu shortcut with the app's own icon, once:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Tools\install_shortcut.ps1
+```
+
+It points at the `.bat` inside the repository, so `git pull` keeps it working.
+(`Tools\install_shortcut.ps1 -Remove` takes them away again.)
 
 Then, in the window:
 
@@ -48,6 +58,12 @@ py -3 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 .venv\Scripts\python -m prop_hedge.setup_gui
 ```
+
+Note the `-m`: a module, not a file path. `python prop_hedge\setup_gui.py` used
+to fail with *attempted relative import with no known parent package*, because a
+file run directly has no package. It now re-enters through the package — and
+through `.venv`, which is the interpreter that has `MetaTrader5` — but the `-m`
+form is the real one.
 
 Python **3.11+**. `MetaTrader5` is Windows-only — this is an edge-host install,
 not something the Linux control host runs.

@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 tk = pytest.importorskip("tkinter")
 
 from prop_hedge.gui import system as sysmod          # noqa: E402
+from prop_hedge.gui.system import REPO               # noqa: E402
 
 
 def _new_app(App, attempts: int = 6):
@@ -406,3 +407,47 @@ def _text_of(result_list) -> str:
 
     walk(result_list)
     return " ".join(out)
+
+
+# ---------------------------------------------------------------------------
+# The launcher
+# ---------------------------------------------------------------------------
+
+def test_running_the_file_directly_does_not_raise_an_import_error():
+    """`python prop_hedge\setup_gui.py` is what anyone types.
+
+    A file run directly gets no package, so the relative imports in the shim
+    raise "attempted relative import with no known parent package" -- an error
+    naming a cause nobody outside the language would guess from a window that
+    did not open. The shim re-enters through the package instead.
+    """
+    source = (REPO / "prop_hedge" / "setup_gui.py").read_text(encoding="utf-8")
+    assert '__package__ in (None, "")' in source,         "the direct-execution guard is gone; the obvious command breaks again"
+    assert "run_module" in source and "prop_hedge.setup_gui" in source
+    # ...and into the project's own interpreter, which is the one that has
+    # MetaTrader5. Without this the window opens and every probe fails.
+    assert ".venv" in source and "execv" in source
+
+
+def test_the_launcher_uses_the_module_form_and_leaves_no_console():
+    """The .bat is what the desktop shortcut points at.
+
+    `pythonw`, not `python`: the window IS the program, and a console behind it
+    is a second taskbar entry that does nothing except get closed by mistake,
+    taking both agents with it.
+    """
+    bat = (REPO / "Funding Factory.bat").read_text(encoding="utf-8")
+    assert "-m prop_hedge.setup_gui" in bat, "must not run the file by path"
+    assert "pythonw.exe" in bat
+    assert "requirements.txt" in bat, "first run should install from one place"
+    # It must point INSIDE the repo, so a `git pull` keeps the shortcut working.
+    assert 'cd /d "%~dp0"' in bat
+
+
+def test_the_shortcut_installer_points_at_the_repository():
+    ps1 = (REPO / "Tools" / "install_shortcut.ps1").read_text(encoding="utf-8")
+    assert "Funding Factory.bat" in ps1
+    assert "factory.ico" in ps1
+    assert "WindowStyle" in ps1, "the console must start minimised"
+    assert (REPO / "factory.ico").exists(), "run: python Tools/make_icon.py"
+
