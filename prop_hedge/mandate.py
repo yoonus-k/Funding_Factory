@@ -51,6 +51,12 @@ class Mandate:
     # against are one value issued once, not two kept equal by hand. 0 means
     # the control host did not say, and the local setting stands.
     max_loss_points: float = 0.0
+    # What the prop account STARTED at, so the breach line above is a figure
+    # rather than a percentage of something this role would otherwise have to
+    # be told separately and could get wrong. The control host has sent it
+    # since the mandate existed -- `lots_per_prop_lot` is derived from it --
+    # and this side simply never read it.
+    starting_balance: float = 0.0
     max_hedge_lots: float = 0.0
     # K x 100 / starting_balance -- hedge lots per prop lot. Computed by the
     # control host where K is frozen, so the agent never divides by a balance it
@@ -122,6 +128,7 @@ class Mandate:
             k_per_percent=float(d.get("k_per_percent", 0.0)),
             risk_pct_points=float(d.get("risk_pct_points", 0.0)),
             max_loss_points=float(d.get("max_loss_points") or 0.0),
+            starting_balance=float(d.get("starting_balance") or 0.0),
             max_hedge_lots=float(d.get("max_hedge_lots", 0.0)),
             lots_per_prop_lot=float(d.get("lots_per_prop_lot", 0.0)),
             hedge_ratio=float(d.get("hedge_ratio", 1.0)),
@@ -144,6 +151,7 @@ class Mandate:
             "k_per_percent": self.k_per_percent,
             "risk_pct_points": self.risk_pct_points,
             "max_loss_points": self.max_loss_points,
+            "starting_balance": self.starting_balance,
             "max_hedge_lots": self.max_hedge_lots,
             "lots_per_prop_lot": self.lots_per_prop_lot,
             "hedge_ratio": self.hedge_ratio, "version": self.version,

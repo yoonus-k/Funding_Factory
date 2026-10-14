@@ -216,3 +216,32 @@ def test_the_mandate_carries_the_firms_max_loss_line():
     # And it survives the cache's round trip, which is what a restart reads.
     again = Mandate.from_dict(json.loads(m.to_json()))
     assert again.max_loss_points == 9.0
+
+
+def test_every_mandate_field_main_reads_actually_exists():
+    """`__main__` applies the mandate to a role by reading attributes off it,
+    and nothing type-checks that.
+
+    `adopt_terms` read `m.starting_balance`, which the control host has sent
+    since the mandate existed but this side never defined -- so the prop role
+    raised AttributeError on EVERY tick, emitted nothing, and the hedge saw no
+    prop trades at all. The agent reported itself healthy throughout: the
+    supervisor logs a failed tick and carries on, which is right for a
+    transient and useless for a typo.
+
+    195 tests passed over that, because none of them ran `run_prop`'s wiring.
+    This reads it instead.
+    """
+    import re
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1]
+              / "prop_hedge" / "__main__.py").read_text(encoding="utf-8")
+    # Every `m.<name>` in the file: `m` is the mandate in both roles' wiring.
+    used = set(re.findall(r"\bm\.([a-z_][a-z0-9_]*)\b", source))
+    fields = set(Mandate.__dataclass_fields__) | {
+        n for n in dir(Mandate) if not n.startswith("_")}
+    missing = sorted(used - fields)
+    assert not missing, (
+        f"__main__.py reads {missing} off the mandate and Mandate has no such "
+        f"attribute - the role will raise on the tick that touches it")
