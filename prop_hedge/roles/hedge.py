@@ -79,6 +79,11 @@ class HedgeRole:
     # exists to prevent.
     prop_live: set = field(default_factory=set)
     prop_live_known: bool = False
+    # The broker login this role was CONFIGURED to trade. Checked against the
+    # terminal immediately before every send, because the terminal can be
+    # relogged under a running agent and an order is not recallable. 0 or None
+    # disables the check, which is what the test fakes and shadow runs use.
+    expect_login: int | None = None
 
     # ------------------------------------------------------------------ #
     # Event handling
@@ -151,6 +156,10 @@ class HedgeRole:
                            detail=f"mandate unusable: {self.mandate.why_not}",
                            severity="critical",
                            event=self._refusal(ev, self.mandate.why_not))]
+
+        if (wrong := self._wrong_account()):
+            return [Action("refused", ev.prop_ticket, detail=wrong,
+                           severity="critical", event=self._refusal(ev, wrong))]
 
         hedge_symbol = self.symbol_map.get(ev.symbol, ev.symbol)
         if self.symbol_map and ev.symbol not in self.symbol_map:
@@ -542,10 +551,43 @@ class HedgeRole:
                                    # booked both.
                                    extra={"pnl_source": pnl_source}))]
 
+    def _wrong_account(self) -> str | None:
+        """Is the terminal still logged into the account we were told to trade?
+
+        Asked immediately before every send, not once at startup, because the
+        operator can relog the terminal without restarting the agent -- and on
+        14 Oct one did, between lineages. An order placed on the wrong account
+        cannot be taken back, so one extra `account()` call per send is a cheap
+        price: it is a local IPC read against an ~80ms budget for the whole hot
+        path.
+
+        A read that FAILS is not a mismatch. The terminal being briefly
+        unreadable is ordinary, the dead-man and the mirrored brackets already
+        cover it, and refusing to hedge on that basis would leave a prop trade
+        naked for the sake of a check.
+        """
+        if not self.expect_login:
+            return None
+        try:
+            live = int(self.session.account().login or 0)
+        except Exception as exc:
+            log.debug("cannot read the hedge account to verify it: %s", exc)
+            return None
+        if not live or live == int(self.expect_login):
+            return None
+        return (f"the hedge terminal is logged into {live}, not the configured "
+                f"{self.expect_login} - NOT placing an order on an account "
+                f"this agent was not told to trade")
+
     def _refusal(self, ev: Event, why: str) -> Event:
+        # The TRIGGERING event's lineage, not the mandate's. A refusal belongs
+        # to the attempt the prop trade belongs to; stamping the mandate's
+        # current lineage files a stale replay against whatever is open now,
+        # which is how a refusal from a deleted attempt 12 landed on 14.
         return Event(kind=Kind.HEDGE_REFUSED, source_role="hedge",
                      prop_ticket=ev.prop_ticket,
-                     lineage_id=self.mandate.lineage_id, reason=why)
+                     lineage_id=ev.lineage_id or self.mandate.lineage_id,
+                     reason=why)
 
 
 # ====================================================================== #

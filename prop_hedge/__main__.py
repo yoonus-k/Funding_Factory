@@ -115,7 +115,8 @@ def run_hedge(cfg) -> int:
                      require_confirm=cfg.require_confirm, execute=cfg.execute,
                      basis_alert_points=cfg.basis_alert_points,
                      max_hedge_lots=cfg.max_hedge_lots,
-                     on_basis_blowout=cfg.on_basis_blowout)
+                     on_basis_blowout=cfg.on_basis_blowout,
+                     expect_login=cfg.terminal.login)
     guard = PairGuard(role=role, deadman_seconds=cfg.deadman_seconds)
 
     # Apply the CACHED mandate before the first poll, so a role restarting during

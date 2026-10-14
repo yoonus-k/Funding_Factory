@@ -56,6 +56,11 @@ class _Snap:
     pendings: dict[int, PendingOrder] = field(default_factory=dict)
     balance: float = 0.0
     equity: float = 0.0
+    # WHICH ACCOUNT this picture is of. Every event below is a DIFF of two
+    # snapshots, and a diff between two different accounts is fiction -- see
+    # `poll`. The login was already being read for the heartbeat and thrown
+    # away here, which is precisely how the fiction got out.
+    login: int = 0
 
 
 @dataclass(slots=True)
@@ -127,6 +132,36 @@ class PropRole:
             return [self._snapshot_event(self._snap)]
 
         now = self._read()
+
+        # THE TERMINAL CAN BE RELOGGED UNDER US, and every event this role
+        # emits is a diff of two snapshots. Diff two DIFFERENT accounts and the
+        # output is fiction: the old account's open positions read as closures
+        # and the new account's read as brand-new fills.
+        #
+        # That is not hypothetical. On 14 Oct, switching the prop terminal to a
+        # fresh account mid-session emitted ELEVEN fabricated fills for prop
+        # tickets that had closed two days earlier. The hedge role is
+        # event-driven and obedient, so it placed eleven REAL market orders on
+        # the personal account and the guard closed them all within 700ms --
+        # about $33 of spread and commission for trades nobody asked for, and
+        # eleven unhedged gold positions in the window where it could have been
+        # far worse. The server's event keys are unique, so its books never saw
+        # them; the broker did.
+        #
+        # So: re-seed, say so loudly, and emit only a snapshot. The hedges that
+        # belonged to the old account are then orphans by the normal route --
+        # their prop tickets are absent from an authoritative snapshot, and
+        # PairGuard closes them, which is exactly right.
+        if self._snap.login and now.login and now.login != self._snap.login:
+            log.warning("prop terminal changed account: %s -> %s. Re-seeding "
+                        "the baseline; emitting no fills or closures for this "
+                        "transition (%d position(s), %d pending now).",
+                        self._snap.login, now.login,
+                        len(now.positions), len(now.pendings))
+            self._snap = now
+            self._disabled_sent = False
+            return [self._snapshot_event(now)]
+
         out: list[Event] = []
 
         out += self._pending_events(now)
@@ -152,7 +187,7 @@ class PropRole:
         return _Snap(
             positions={p.ticket: p for p in self.session.positions(self.symbol)},
             pendings={o.ticket: o for o in self.session.pending_orders(self.symbol)},
-            balance=acct.balance, equity=acct.equity)
+            balance=acct.balance, equity=acct.equity, login=int(acct.login or 0))
 
     def _pending_events(self, now: _Snap) -> list[Event]:
         out = []

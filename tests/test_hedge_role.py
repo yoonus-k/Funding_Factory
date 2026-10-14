@@ -667,3 +667,74 @@ class TestMandateDrivesTheAgent:
         cache.accept(self._payload(execute=True, revoked=True))
         cache.apply_to(role, guard, cfg)
         assert role.execute is False
+
+
+class TestTheAccountItWasToldToTrade:
+    """An order is not recallable, so the account is verified per send.
+
+    The terminal can be relogged under a running agent -- which is how eleven
+    orders were placed on a brand-new personal account on 14 Oct for prop
+    trades that had closed two days earlier.
+    """
+
+    def test_a_relogged_terminal_refuses_rather_than_places(self, store, mandate):
+        term = FakeSession(price=2650.0, login=111)
+        role = HedgeRole(session=term, store=store, mandate=mandate,
+                         execute=True, require_confirm=False,
+                         symbol_map={"XAUUSD": "XAUUSD"}, expect_login=111)
+        assert role.handle(prop_market_fill(ticket=7001))[0].kind == "placed"
+
+        term.relogin(222)
+        acts = role.handle(prop_market_fill(ticket=7002))
+        assert [a.kind for a in acts] == ["refused"]
+        assert acts[0].severity == "critical"
+        assert "222" in acts[0].detail and "111" in acts[0].detail
+        # Refused LOUDLY, not silently skipped: a refusal is a prop trade
+        # running unhedged and the operator has to be told.
+        assert acts[0].event is not None
+        assert acts[0].event.kind is Kind.HEDGE_REFUSED
+        assert len(term.sent) == 1                # nothing went to account 222
+
+    def test_an_unreadable_terminal_is_not_treated_as_the_wrong_one(
+            self, store, mandate):
+        """Refusing to hedge because a read failed would leave the prop trade
+        naked for the sake of a check. The dead-man covers that case."""
+        term = FakeSession(price=2650.0, login=111)
+        role = HedgeRole(session=term, store=store, mandate=mandate,
+                         execute=True, require_confirm=False,
+                         symbol_map={"XAUUSD": "XAUUSD"}, expect_login=111)
+
+        def boom():
+            raise RuntimeError("terminal busy")
+
+        term.account = boom
+        assert role.handle(prop_market_fill(ticket=7003))[0].kind == "placed"
+
+    def test_no_configured_login_disables_the_check(self, role):
+        """FakeSession answers 9999; the default fixture configures nothing."""
+        assert role.expect_login is None
+        assert role.handle(prop_market_fill(ticket=7004))[0].kind == "placed"
+
+
+class TestRefusalsBelongToTheRightAttempt:
+    def test_a_refusal_carries_the_triggering_events_lineage(self, store, mandate):
+        """Not the mandate's. A stale prop event replayed after an attempt has
+        been deleted would otherwise be filed against whatever is open now --
+        which is how a refusal from attempt 12 landed on attempt 14, counted in
+        its stage record and raised as a critical against it."""
+        term = FakeSession(price=2650.0)
+        role = HedgeRole(session=term, store=store, mandate=mandate,
+                         execute=True, require_confirm=False,
+                         symbol_map={"XAUUSD": "XAUUSD"})
+        assert mandate.lineage_id == "L1"
+        stale = replace(prop_market_fill(ticket=7005), lineage_id="L-OLD")
+        # Refuse for a reason the role controls: a symbol outside the map.
+        acts = role.handle(replace(stale, symbol="EURUSD"))
+        assert [a.kind for a in acts] == ["refused"]
+        assert acts[0].event.lineage_id == "L-OLD"
+
+    def test_a_refusal_falls_back_to_the_mandate_when_the_event_is_silent(
+            self, role):
+        acts = role.handle(replace(prop_market_fill(ticket=7006),
+                                   symbol="EURUSD", lineage_id=None))
+        assert acts[0].event.lineage_id == "L1"

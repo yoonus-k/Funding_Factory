@@ -48,8 +48,10 @@ GOLD_SPEC = SymbolSpec(
 class FakeSession:
     def __init__(self, *, balance: float = 3000.0, price: float = 2650.0,
                  spread_points: float = 9.0, spec: SymbolSpec = GOLD_SPEC,
-                 trade_allowed: bool = True, label: str = "fake") -> None:
+                 trade_allowed: bool = True, label: str = "fake",
+                 login: int = 9999) -> None:
         self.label = label
+        self._login = login
         self._balance = balance
         self._mid = price
         self._spread = spread_points * spec.point
@@ -90,6 +92,19 @@ class FakeSession:
 
     def go_offline(self) -> None: self._alive = False
     def come_back(self) -> None: self._alive = True
+
+    def relogin(self, login: int, *, balance: float | None = None) -> None:
+        """The terminal, pointed at a DIFFERENT account, mid-run.
+
+        Not hypothetical and not rare: the operator opens a fresh broker
+        account between attempts and relogs the terminal without stopping
+        the agent. Positions belong to an account, so they go too.
+        """
+        self._login = login
+        if balance is not None:
+            self._balance = balance
+        self._positions.clear()
+        self._pendings.clear()
 
     def inject_position(self, **kw) -> int:
         """Put a position there without going through place_* -- for simulating
@@ -132,7 +147,7 @@ class FakeSession:
     def alive(self) -> bool: return self._alive
 
     def account(self) -> AccountInfo:
-        return AccountInfo(login=9999, balance=self._balance, equity=self._balance,
+        return AccountInfo(login=self._login, balance=self._balance, equity=self._balance,
                            margin_free=self._balance, currency="USD",
                            trade_allowed=self._trade_allowed)
 

@@ -157,3 +157,50 @@ class TestHeartbeat:
         snap = [e for e in role.poll() if e.kind is Kind.PROP_SNAPSHOT][0]
         assert set(snap.open_tickets) == {a, b}
         assert snap.balance == 100_000.0
+
+
+class TestAccountChangedUnderUs:
+    """A diff is only meaningful between two pictures of the SAME account.
+
+    On 14 Oct the prop terminal was relogged to a fresh account between
+    attempts. The role diffed the old account's positions against the new
+    account's and emitted eleven fills for prop tickets that had closed two
+    days earlier; the hedge role obeyed and placed eleven real market orders on
+    the personal account.
+    """
+
+    def test_a_relogin_emits_no_fabricated_closures(self, role, term):
+        a = term.inject_position(side=Side.BUY, volume=1.0, price_open=2650.0)
+        role.poll()                               # baseline: account 9999 holds `a`
+        term.relogin(777, balance=100_000.0)      # different account, no positions
+        evs = role.poll()
+        assert kinds(evs) == [Kind.PROP_SNAPSHOT]
+        assert evs[0].open_tickets == ()
+        # `a` is gone from the picture, but it did not CLOSE -- it belongs to an
+        # account nobody is watching any more. PairGuard retires its hedge from
+        # the snapshot; a PROP_CLOSED here would be a claim about a trade this
+        # role can no longer see.
+        assert Kind.PROP_CLOSED not in kinds(evs)
+
+    def test_a_relogin_emits_no_fabricated_fills(self, role, term):
+        """The direction that cost real money: a position on the new account
+        reads as a brand-new prop trade to be hedged."""
+        role.poll()
+        term.relogin(777, balance=100_000.0)
+        term.inject_position(side=Side.BUY, volume=1.0, price_open=2650.0)
+        evs = role.poll()
+        assert kinds(evs) == [Kind.PROP_SNAPSHOT]
+        assert Kind.PROP_ORDER_FILLED not in kinds(evs)
+        # And the baseline really did move on, so the NEXT genuinely new trade
+        # on this account is still reported.
+        term.inject_position(side=Side.SELL, volume=1.0, price_open=2651.0)
+        assert Kind.PROP_ORDER_FILLED in kinds(role.poll())
+
+    def test_a_breach_on_the_old_account_does_not_carry_over(self, role, term):
+        role.poll()
+        term._balance = 89_000.0
+        assert Kind.PROP_ACCOUNT_DISABLED in kinds(role.poll())
+        term.relogin(777, balance=100_000.0)
+        role.poll()
+        term._balance = 89_000.0                  # the NEW account breaches too
+        assert Kind.PROP_ACCOUNT_DISABLED in kinds(role.poll())
