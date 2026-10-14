@@ -1017,6 +1017,9 @@ def heartbeat(conn: sqlite3.Connection, body: dict, *, node_id: str) -> dict:
 # or every five minutes so a flat stretch is still a line rather than a gap.
 EQUITY_EVERY_SECONDS = 300.0
 EQUITY_KEEP_DAYS = 180
+# How far equity must move to be worth its own point: 0.25% of the account, so
+# ~$7.50 on a $3,000 hedge account. Below that it is noise on an open position.
+EQUITY_MIN_MOVE = 0.0025
 
 
 def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
@@ -1033,10 +1036,17 @@ def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
         "SELECT balance, equity, at_ts FROM agent_equity WHERE node_id=? "
         "ORDER BY id DESC LIMIT 1", (node_id,)).fetchone()
     if last is not None:
-        moved = (abs(float(last["balance"] or 0) - float(balance or 0)) >= 0.01
-                 or abs(float(last["equity"] or 0) - float(equity or 0)) >= 0.01)
+        # A BALANCE move is a settled trade and is always kept. An EQUITY move
+        # is an open position breathing, and at a 5s heartbeat that is a row
+        # every five seconds for as long as the hedge is open: two trades put
+        # 1,576 points in this table in two days, which is a table growing for
+        # no reason and a chart nobody can read. Equity is kept only once it
+        # has moved far enough to be worth a pixel.
+        banked = abs(float(last["balance"] or 0) - float(balance or 0)) >= 0.01
+        step = max(1.0, abs(float(balance or 0)) * EQUITY_MIN_MOVE)
+        drifted = abs(float(last["equity"] or 0) - float(equity or 0)) >= step
         age = _age(last["at_ts"])
-        if not moved and (age is None or age < EQUITY_EVERY_SECONDS):
+        if not banked and not drifted and (age is None or age < EQUITY_EVERY_SECONDS):
             return
     conn.execute("""INSERT INTO agent_equity (node_id, role, broker_login,
                         balance, equity, margin_free, currency, at_ts)
@@ -1589,7 +1599,9 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
     # bankroll is the personal account the hedges are placed on, and the only
     # honest source for it is the agent that is logged into it.
     account = hedge_account(conn)
-    curve = _equity_curve(conn, "hedge")
+    # Thinned once, for both: the browser has no use for 1,576 readings it
+    # cannot draw, and this endpoint is fetched every 20 seconds.
+    curve = _chart_points(_equity_curve(conn, "hedge"))
     return {"attempts": attempts, "totals": totals,
             "hedge_account": account, "curve": curve,
             "curve_spec": _equity_spec(curve, account.get("started_at_balance")),
@@ -1648,58 +1660,114 @@ def _equity_curve(conn: sqlite3.Connection, role: str = "hedge",
             for r in reversed(rows)]
 
 
+def _chart_points(points: list[dict], cap: int = 400) -> list[dict]:
+    """Enough points to show the shape, never more than can be drawn.
+
+    A point where the BALANCE changed is a settled trade and is always kept --
+    those are the only moments anything actually happened. The rest are an open
+    position breathing, and beyond a few hundred of them a line chart turns into
+    a smear.
+    """
+    out = []
+    prev_balance = None
+    for i, q in enumerate(points):
+        trade = prev_balance is not None and abs(q["balance"] - prev_balance) >= 0.01
+        q = dict(q, trade=trade)
+        q["delta"] = round(q["balance"] - prev_balance, 2) if trade else None
+        out.append(q)
+        prev_balance = q["balance"]
+    if len(out) <= cap:
+        return out
+    every = len(out) // cap + 1
+    kept = [q for i, q in enumerate(out)
+            if q["trade"] or i % every == 0 or i in (0, len(out) - 1)]
+    return kept
+
+
 def _equity_spec(points: list[dict], started: float | None) -> dict | None:
     """The hedge account, as a Vega-Lite spec built here.
 
-    Equity rather than balance for the line: the open hedge is the risk, and a
-    balance line would sit flat through a drawdown that is the whole question.
-    The dashed rule is where the account STARTED -- taken from the first point
-    the agent ever reported, so there is no starting balance to configure and
-    get wrong.
+    Three things the first version got wrong, all of which made it unreadable:
+
+      * the y axis started at ZERO, so a $3,000 account moving to $3,628 lived
+        in the top tenth of the plot and the rest was a blue slab;
+      * the balance was a DASHED step line over 1,576 points, which renders as
+        vertical hatching rather than a line;
+      * every point was drawn, including an equity reading every five seconds
+        for as long as a hedge was open.
+
+    What it shows now: equity as the line, the account's starting balance as a
+    reference, the band between them -- which is the profit or the drawdown,
+    read directly -- and a dot on each settled trade.
     """
     if not points:
         return None
-    axis = {"labelColor": "#8a93a3", "titleColor": "#8a93a3",
-            "gridColor": "rgba(255,255,255,.06)",
-            "domainColor": "rgba(255,255,255,.12)",
-            "tickColor": "rgba(255,255,255,.12)"}
     values = [{"at": q["at"], "equity": round(q["equity"], 2),
-               "balance": round(q["balance"], 2)} for q in points]
-    layers = []
-    if started:
-        layers.append({"mark": {"type": "rule", "color": "rgba(255,255,255,.28)",
-                                "strokeDash": [4, 4]},
-                       "encoding": {"y": {"datum": round(started, 2)}}})
-    layers += [
-        {"mark": {"type": "area", "line": {"color": "#5e81f4"},
-                  "color": {"x1": 1, "y1": 1, "x2": 1, "y2": 0,
-                            "gradient": "linear",
-                            "stops": [{"offset": 0, "color": "rgba(94,129,244,0)"},
-                                      {"offset": 1, "color": "rgba(94,129,244,.35)"}]},
-                  "interpolate": "monotone"},
-         "encoding": {"y": {"field": "equity", "type": "quantitative",
-                            "title": "equity", "axis": axis,
-                            "scale": {"zero": False}}}},
-        {"mark": {"type": "line", "color": "rgba(95,214,164,.55)",
-                  "strokeDash": [3, 3], "interpolate": "step-after"},
-         "encoding": {"y": {"field": "balance", "type": "quantitative"}}},
-        {"mark": {"type": "point", "opacity": 0, "size": 80},
-         "encoding": {"y": {"field": "equity", "type": "quantitative"},
-                      "tooltip": [
-                          {"field": "equity", "type": "quantitative",
-                           "title": "equity", "format": ",.2f"},
-                          {"field": "balance", "type": "quantitative",
-                           "title": "balance", "format": ",.2f"},
-                          {"field": "at", "type": "temporal", "title": "when"}]}},
-    ]
+               "balance": round(q["balance"], 2),
+               "trade": bool(q.get("trade")), "delta": q.get("delta")}
+              for q in _chart_points(points)]
+    base = float(started or values[0]["equity"])
+
+    grid = "rgba(255,255,255,.05)"
+    dim = "#8a93a3"
+    x = {"field": "at", "type": "temporal", "title": None,
+         "axis": {"labelColor": dim, "titleColor": dim, "grid": False,
+                  "domainColor": "rgba(255,255,255,.12)",
+                  "tickColor": "rgba(255,255,255,.12)",
+                  # Six or so labels, not one every half hour.
+                  "tickCount": 6, "labelAngle": 0, "format": "%a %H:%M",
+                  "labelFontSize": 11}}
+    y = {"field": "equity", "type": "quantitative", "title": None,
+         # THE FIX: the account's range, not zero to the account's range.
+         "scale": {"zero": False, "nice": True, "padding": 18},
+         "axis": {"labelColor": dim, "titleColor": dim, "gridColor": grid,
+                  "domainColor": "transparent", "tickColor": "transparent",
+                  "labelFontSize": 11, "format": ",.0f", "tickCount": 5}}
+
     return {
         "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
-        "background": "transparent", "width": "container", "height": 240,
+        "background": "transparent", "width": "container", "height": 260,
+        "padding": {"top": 8, "right": 12, "bottom": 4, "left": 4},
         "data": {"values": values},
-        "encoding": {"x": {"field": "at", "type": "temporal", "title": None,
-                           "axis": axis}},
-        "layer": layers,
-        "config": {"view": {"stroke": None}},
+        "encoding": {"x": x},
+        "layer": [
+            # Where the account started. Everything above this line is profit.
+            {"mark": {"type": "rule", "color": "rgba(255,255,255,.22)",
+                      "strokeDash": [5, 5]},
+             "encoding": {"y": {"datum": round(base, 2)}}},
+            # The band between the start and equity IS the result, so it is
+            # drawn rather than left to be worked out from two lines.
+            {"mark": {"type": "area", "color": "#5e81f4", "opacity": 0.14,
+                      "interpolate": "monotone"},
+             "encoding": {"y": y, "y2": {"datum": round(base, 2)}}},
+            {"mark": {"type": "line", "color": "#5e81f4", "strokeWidth": 2,
+                      "interpolate": "monotone"},
+             "encoding": {"y": y}},
+            # One dot per settled trade -- the only moments anything happened.
+            {"transform": [{"filter": "datum.trade"}],
+             "mark": {"type": "point", "filled": True, "size": 70,
+                      "color": "#5fd6a4", "stroke": "#0d1117",
+                      "strokeWidth": 1.5},
+             "encoding": {"y": {"field": "balance", "type": "quantitative"},
+                          "tooltip": [
+                              {"field": "delta", "type": "quantitative",
+                               "title": "trade", "format": "+,.2f"},
+                              {"field": "balance", "type": "quantitative",
+                               "title": "balance after", "format": ",.2f"},
+                              {"field": "at", "type": "temporal",
+                               "title": "when", "format": "%a %d %b %H:%M"}]}},
+            # An invisible wide target so the hover works anywhere on the line.
+            {"mark": {"type": "point", "opacity": 0, "size": 200},
+             "encoding": {"y": y, "tooltip": [
+                 {"field": "equity", "type": "quantitative", "title": "equity",
+                  "format": ",.2f"},
+                 {"field": "balance", "type": "quantitative",
+                  "title": "balance", "format": ",.2f"},
+                 {"field": "at", "type": "temporal", "title": "when",
+                  "format": "%a %d %b %H:%M"}]}},
+        ],
+        "config": {"view": {"stroke": None},
+                   "axis": {"labelFont": "inherit", "titleFont": "inherit"}},
     }
 
 
