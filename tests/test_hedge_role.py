@@ -301,6 +301,49 @@ class TestPairGuard:
         assert closed, "the close must be reported at all"
         assert closed[0].event.profit == pytest.approx(42.5)
 
+    def test_the_settled_deal_beats_the_reading_taken_before_the_close(
+            self, role, store):
+        """The pre-close reading is stale, and sometimes it is nothing.
+
+        It comes off `positions()` a few hundred ms before the order goes in. On
+        lineage 13 one pair reported 242.32 where the broker credited 254.37 and
+        the next reported 0.00 where the broker credited 378.14 -- the ledger
+        was short by 390 on the one number the model is judged by.
+        """
+        role.handle(prop_market_fill())
+        pair = store.get_pair(5001)
+        for pos in role.session.positions():
+            if pos.ticket == pair.hedge_ticket:
+                role.session.set_profit(pos.ticket, 242.32)   # what it looked like
+                break
+        role.session.settled_pnl = 254.37                     # what it was
+
+        guard = PairGuard(role=role)
+        acts = guard.sweep(prop_open_tickets=set(),
+                           prop_seen_at=NOW() + timedelta(seconds=1))
+        closed = [a for a in acts if a.kind == "closed" and a.event]
+        assert closed[0].event.profit == pytest.approx(254.37)
+
+    def test_a_deal_that_has_not_filed_yet_keeps_the_earlier_reading(
+            self, role, store):
+        """MT5 files the closing deal within milliseconds, but not
+        synchronously with the order result. An empty answer must not turn a
+        242.32 reading into a zero -- that is the failure this replaced.
+        """
+        role.handle(prop_market_fill())
+        pair = store.get_pair(5001)
+        for pos in role.session.positions():
+            if pos.ticket == pair.hedge_ticket:
+                role.session.set_profit(pos.ticket, 242.32)
+                break
+        role.session.settled_pnl = None
+
+        guard = PairGuard(role=role)
+        acts = guard.sweep(prop_open_tickets=set(),
+                           prop_seen_at=NOW() + timedelta(seconds=1))
+        closed = [a for a in acts if a.kind == "closed" and a.event]
+        assert closed[0].event.profit == pytest.approx(242.32)
+
     def test_a_closed_hedge_reports_what_it_cost(self, role, store):
         """Commission and swap, which went out as null on every close.
 

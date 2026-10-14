@@ -69,6 +69,9 @@ class FakeSession:
         # Commission + swap per round turn, as a COST. Zero by default so every
         # existing expectation holds; a test that cares sets it.
         self.round_turn_cost: float = 0.0
+        # What the DEALS say the round turn made. None means "not filed yet",
+        # which is the case the caller has to fall back from.
+        self.settled_pnl: float | None = None
 
     # -- test controls ----------------------------------------------------
     def set_price(self, mid: float) -> list[int]:
@@ -147,6 +150,9 @@ class FakeSession:
 
     def closed_cost(self, position_ticket: int) -> float:
         return self.round_turn_cost
+
+    def closed_pnl(self, position_ticket: int) -> float | None:
+        return self.settled_pnl
 
     # -- Session writes ---------------------------------------------------
     def _maybe_fail(self) -> OrderResult | None:

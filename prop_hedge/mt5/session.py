@@ -146,6 +146,7 @@ class Session(Protocol):
     def symbol_spec(self, symbol: str) -> SymbolSpec: ...
     def tick(self, symbol: str) -> tuple[float, float]: ...   # (bid, ask)
     def closed_cost(self, position_ticket: int) -> float: ...
+    def closed_pnl(self, position_ticket: int) -> float | None: ...
 
     # -- writes (a read-only session raises ReadOnlyViolation) -------------
     def place_market(self, *, symbol: str, side: Side, lots: float,
@@ -195,6 +196,7 @@ class ReadOnly:
     def symbol_spec(self, symbol): return self._inner.symbol_spec(symbol)
     def tick(self, symbol): return self._inner.tick(symbol)
     def closed_cost(self, position_ticket): return self._inner.closed_cost(position_ticket)
+    def closed_pnl(self, position_ticket): return self._inner.closed_pnl(position_ticket)
 
     def _refuse(self, what: str):
         raise ReadOnlyViolation(
@@ -452,6 +454,35 @@ class Mt5Session:
             # the deal rather than in `commission`.
             total += float(getattr(d, "fee", 0.0) or 0.0)
         return -total
+
+    def closed_pnl(self, position_ticket: int) -> float | None:
+        """What the round turn ACTUALLY made, from the deals.
+
+        `None` when the deals are not filed yet, so the caller can fall back to
+        the figure it read before closing rather than report a zero.
+
+        The pre-close reading cannot be trusted as the final word. It is taken
+        from `positions()` a few hundred milliseconds before the order goes in,
+        so it is stale by whatever the market did in between -- and if that read
+        finds nothing at all, it stays 0.0 and a winning hedge is recorded as
+        having made nothing. Both happened on lineage 13: one pair reported
+        242.32 against a broker credit of 254.37, and the next reported 0.00
+        against 378.14. The ledger was short by 390 on a lineage whose whole
+        purpose was to be measured.
+
+        `profit` here excludes commission and swap, which is what `exec_cost`
+        carries separately -- the two must not double-count.
+        """
+        if self._mt5 is None:
+            return None
+        try:
+            deals = self._mt5.history_deals_get(position=int(position_ticket))
+        except Exception as exc:
+            log.debug("history_deals_get failed for %s: %s", position_ticket, exc)
+            return None
+        if not deals:
+            return None
+        return sum(float(getattr(d, "profit", 0.0) or 0.0) for d in deals)
 
     def _position(self, p) -> Position:
         return Position(

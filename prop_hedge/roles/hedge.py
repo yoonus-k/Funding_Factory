@@ -473,12 +473,13 @@ class HedgeRole:
         # HEDGE_CLOSED was reporting none -- the ledger booked 0.00 for every
         # settled hedge, `stage_hedge_pnl` never moved, and `close_stage` had
         # nothing to account with. The whole economic measurement was blind.
-        realised, held_swap = 0.0, 0.0
+        realised, held_swap, pnl_source = 0.0, 0.0, "none"
         try:
             for live in self.session.positions():
                 if live.ticket == pair.hedge_ticket:
                     realised = float(live.profit or 0.0)
                     held_swap = float(live.swap or 0.0)
+                    pnl_source = "position"
                     break
         except Exception as exc:                 # reading must never block a close
             log.debug("could not read P&L before closing %s: %s",
@@ -511,13 +512,35 @@ class HedgeRole:
         if cost == 0.0 and held_swap:
             cost = -held_swap
 
+        # AND WHAT IT MADE, from the same deals. The figure read above came off
+        # `positions()` before the order went in: it is stale by whatever the
+        # market did in the few hundred ms since, and if that read found nothing
+        # it is 0.0 -- which is indistinguishable from a hedge that broke even.
+        # Lineage 13 reported 242.32 where the broker credited 254.37, then
+        # 0.00 where the broker credited 378.14. The settled deal is the only
+        # thing that knows, and it is worth the extra call on a path that runs
+        # once per pair.
+        try:
+            settled = self.session.closed_pnl(pair.hedge_ticket)
+            if settled is not None:
+                realised = float(settled)
+                pnl_source = "deal"
+        except Exception as exc:
+            log.debug("could not read the P&L of %s: %s", pair.hedge_ticket, exc)
+
         return [Action("closed", pair.prop_ticket, pair.hedge_ticket, detail=why,
                        event=Event(kind=Kind.HEDGE_CLOSED, source_role="hedge",
                                    prop_ticket=pair.prop_ticket,
                                    hedge_ticket=pair.hedge_ticket,
                                    lineage_id=pair.lineage_id,
                                    close_price=res.price, profit=realised,
-                                   exec_cost=cost, reason=why))]
+                                   exec_cost=cost, reason=why,
+                                   # WHERE the figure came from, so the control
+                                   # host can tell a hedge that broke even from
+                                   # one nobody managed to measure. They were
+                                   # the same value -- 0.00 -- and the ledger
+                                   # booked both.
+                                   extra={"pnl_source": pnl_source}))]
 
     def _refusal(self, ev: Event, why: str) -> Event:
         return Event(kind=Kind.HEDGE_REFUSED, source_role="hedge",
