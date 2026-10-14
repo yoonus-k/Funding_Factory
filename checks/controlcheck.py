@@ -2903,6 +2903,15 @@ try:
 
     before_cash = read("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM cash_flow")
     before_news = read("SELECT COUNT(*) FROM news_event WHERE ignored=1")
+    # A HEDGE ACCOUNT IS MONEY, not telemetry: it is where the operator's own
+    # capital sits, and the funding rows that explain the bankroll point at it.
+    # Classifying it as `moving` would wipe the registry and strand every one
+    # of those rows against an account that no longer exists.
+    poke("INSERT INTO hedge_account (broker_login, currency, funded, balance, "
+          "first_balance, first_seen, status) VALUES "
+          "('900900','USD',3000,3000,3000,'2026-10-01T00:00:00','active')")
+    before_hedge = read("SELECT COUNT(*), COALESCE(SUM(funded), 0) "
+                        "FROM hedge_account")
     status, result = call("/control/reset", ADMIN, {"confirm": "RESET"})
     ok("the reset runs", status == 200 and result.get("ok"),
        f"{result.get('rows_deleted', result.get('error'))} row(s) deleted")
@@ -2911,6 +2920,11 @@ try:
        before_cash[0] > 0 and after_cash == before_cash,
        f"{before_cash[0]} row(s) / ${before_cash[1]:.2f} before, "
        f"{after_cash[0]} / ${after_cash[1]:.2f} after")
+    after_hedge = read("SELECT COUNT(*), COALESCE(SUM(funded), 0) "
+                       "FROM hedge_account")
+    ok("...and the hedge accounts it was paid for out of",
+       before_hedge[0] > 0 and after_hedge == before_hedge,
+       f"{before_hedge[0]} account(s) / ${before_hedge[1]:.2f} funded, intact")
     ok("while the trade record it was pressed for is gone",
        read("SELECT COUNT(*) FROM signal")[0] == 0
        and read("SELECT COUNT(*) FROM routing_decision")[0] == 0,

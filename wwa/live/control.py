@@ -145,10 +145,15 @@ def _cast_live(raw, fallback):
 # booking one passed every validation here and died on the INSERT. Schema v12
 # added `deposit`/`withdrawal` and retired the phantom.
 CASH_KINDS = ("deposit", "withdrawal", "eval_fee", "fee_refund", "payout",
-              "chargeback", "adjustment")
+              "chargeback", "adjustment", "hedge_funding", "hedge_withdrawal")
 # Money the operator puts in and takes back out -- their own capital, not the
 # strategy's result. `fleet.bankroll` keeps the two apart.
 CAPITAL_KINDS = ("deposit", "withdrawal")
+# Capital moving BETWEEN the bankroll and a broker account the hedges are placed
+# on. Not income and not expenditure: the same money, somewhere else. Funding
+# leaves the bankroll and becomes float; a withdrawal is that float coming back,
+# which is how taking the profit off a hedge account is recorded.
+HEDGE_TRANSFER_KINDS = ("hedge_funding", "hedge_withdrawal")
 CLOSE_REASONS = ("blown", "passed", "paid_out", "retired")
 
 # What one trade on an account may lose, in percent of its balance. 1% is the
@@ -360,6 +365,7 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
                 external_ref: str | None = None, purchased_at: str | None = None,
                 note: str | None = None, reference: str | None = None,
                 charge_fee: bool = False, fee: float | None = None,
+                fee_from_hedge_account_id: int | None = None,
                 risk_pct: float = DEFAULT_RISK_PCT,
                 actor: str = "operator") -> dict:
     """Record an evaluation you have bought.
@@ -418,16 +424,24 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
     booked = None
     if fee:
         booked = -fee
+        # `fee_from_hedge_account_id` says the fee was WITHDRAWN FROM THE HEDGE
+        # ACCOUNT to pay for this evaluation, rather than paid from the bankroll
+        # by card. It is still a fee either way -- it counts against the
+        # strategy's result -- but it leaves a different pot, and booking it
+        # against both would show the money leaving twice. See
+        # `fleet.bankroll`.
         conn.execute("""
-            INSERT INTO cash_flow (account_id, firm_id, kind, amount, currency,
-                                   at_ts, reference, entered_by)
-            VALUES (?,?,'eval_fee',?,?,?,?,?)
-        """, (account_id, firm_id, booked, currency, purchased_at or stamp,
-              reference, actor))
+            INSERT INTO cash_flow (account_id, hedge_account_id, firm_id, kind,
+                                   amount, currency, at_ts, reference,
+                                   entered_by)
+            VALUES (?,?,?,'eval_fee',?,?,?,?,?)
+        """, (account_id, fee_from_hedge_account_id, firm_id, booked, currency,
+              purchased_at or stamp, reference, actor))
     safety.audit(conn, actor, "account_add", "account", str(account_id),
                  after={"firm": firm_id, "login": login, "phase": phase,
                         "risk_pct": float(risk_pct), "fee": fee})
     return _ok(account_id=account_id, starting_balance=start, fee_booked=booked,
+               fee_from_hedge_account_id=fee_from_hedge_account_id,
                risk_pct=float(risk_pct))
 
 
@@ -708,6 +722,12 @@ ACCOUNT_TABLES: tuple[tuple[str, str, str], ...] = (
     # it out does not orphan rows quietly, it makes the DELETE raise and the
     # lineage undeletable.
     ("hedge_stage", "account_id=?", "its stage-by-stage journey"),
+    # v25. `hedge_account` is DELIBERATELY ABSENT, like `factory_heartbeat`: a
+    # hedge account outlives the attempts it carried and holds the operator's
+    # own capital. Deleting attempt 14 must not delete the record of the $3,000
+    # that hedged it. Its `cash_flow` rows survive too -- they carry only
+    # `hedge_account_id`, so the `account_id=?` clause above does not see them,
+    # which is the behaviour wanted and not an accident.
 )
 
 
@@ -1124,6 +1144,7 @@ def cash_add(conn: sqlite3.Connection, *, kind: str, amount: float,
              account_id: int | None = None, firm_id: str | None = None,
              currency: str = "USD", at_ts: str | None = None,
              reference: str | None = None, note: str | None = None,
+             hedge_account_id: int | None = None,
              actor: str = "operator") -> dict:
     """Book real money. Signs are enforced here, not trusted from the caller:
     fees leave, payouts arrive, and a bankroll with those the wrong way round is
@@ -1136,25 +1157,68 @@ def cash_add(conn: sqlite3.Connection, *, kind: str, amount: float,
         return _fail(f"amount {amount!r} is not a number")
     if kind == "adjustment":
         signed = amount                       # the one kind that may go either way
-    elif kind in ("eval_fee", "chargeback", "withdrawal"):
+    elif kind in ("eval_fee", "chargeback", "withdrawal", "hedge_funding"):
+        # `hedge_funding` joins the outgoings: capital leaving the bankroll to
+        # sit at a broker is not spent, but it is not available either.
         signed = -abs(amount)
     else:
         signed = abs(amount)
+
+    # A transfer has to name the account it moves money to or from, or it is a
+    # movement with one end -- and `in_hedge_accounts` would then be a number
+    # nobody could trace to a broker.
+    if kind in HEDGE_TRANSFER_KINDS and not hedge_account_id:
+        return _fail(f"{kind} must name a hedge account")
+    if hedge_account_id:
+        row = conn.execute("SELECT 1 FROM hedge_account WHERE hedge_account_id=?",
+                           (hedge_account_id,)).fetchone()
+        if row is None:
+            return _fail(f"no hedge account {hedge_account_id}")
 
     if firm_id is None and account_id:
         row = conn.execute("SELECT firm_id FROM prop_account WHERE account_id=?",
                            (account_id,)).fetchone()
         firm_id = row["firm_id"] if row else None
     conn.execute("""
-        INSERT INTO cash_flow (account_id, firm_id, kind, amount, currency,
-                               at_ts, reference, entered_by, note)
-        VALUES (?,?,?,?,?,?,?,?,?)
-    """, (account_id, firm_id, kind, signed, currency, at_ts or now(),
-          reference, actor, note))
+        INSERT INTO cash_flow (account_id, hedge_account_id, firm_id, kind,
+                               amount, currency, at_ts, reference, entered_by,
+                               note)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+    """, (account_id, hedge_account_id, firm_id, kind, signed, currency,
+          at_ts or now(), reference, actor, note))
+    if hedge_account_id:
+        _refresh_hedge_funded(conn, int(hedge_account_id))
     # `cash_add` writes no audit row -- it IS the record -- so the channel is
     # hooked here rather than through `safety.audit` like everything else.
     notify.push_cash(conn, kind, signed, account_id, firm_id, note, actor)
-    return _ok(kind=kind, amount=signed, account_id=account_id)
+    return _ok(kind=kind, amount=signed, account_id=account_id,
+               hedge_account_id=hedge_account_id)
+
+
+def _refresh_hedge_funded(conn: sqlite3.Connection, hedge_account_id: int) -> None:
+    """Re-derive `hedge_account.funded` from the ledger.
+
+    A cache, kept the way `prop_account.balance` is: the rows are the truth and
+    this is what every view reads. Recomputed from them rather than incremented,
+    so a correction to a funding row cannot leave the two disagreeing.
+
+    GROSS FUNDING, not net of what came back out. `funded` answers one
+    question -- how much capital did the operator put into this account -- and
+    withdrawals and fees are reported next to it rather than folded into it. An
+    account funded with 3,000 that has since paid out 3,000 of profit is still
+    an account funded with 3,000, and netting them would show it as 0 and make
+    the chart's opening line meaningless.
+
+    This has to agree with `factory._hedge_account_row`, which recomputes the
+    same figure for display: a cache that disagrees with the thing it caches is
+    worse than no cache.
+    """
+    total = conn.execute(
+        "SELECT COALESCE(SUM(-amount), 0) t FROM cash_flow "
+        "WHERE hedge_account_id=? AND kind='hedge_funding'",
+        (hedge_account_id,)).fetchone()["t"]
+    conn.execute("UPDATE hedge_account SET funded=? WHERE hedge_account_id=?",
+                 (round(float(total), 2), hedge_account_id))
 
 
 def bankroll(conn: sqlite3.Connection) -> dict:
@@ -1719,6 +1783,13 @@ RESET_TABLES: tuple[tuple[str, str, str], ...] = (
     ("notification", "moving", "what the channel announced"),
     ("payout_request", "money", "payouts asked for and received"),
     ("cash_flow", "money", "the bankroll: fees out, payouts in"),
+    # v25. MONEY, not moving. A hedge account is where the operator's own
+    # capital sits, and a reset that says nothing about the money has to leave
+    # it exactly as it leaves `cash_flow` -- the funding rows that explain it
+    # are in there. Classifying it as `moving` would wipe the registry and
+    # strand every one of those rows pointing at an account that no longer
+    # exists.
+    ("hedge_account", "money", "the accounts the hedges are placed on"),
     ("slave_trades", "moving", "the open-position cache each slave rewrites"),
     ("master_live_trades", "moving", "the master's open positions, as reported"),
     ("active_trades", "moving", "the master's live trade cache"),

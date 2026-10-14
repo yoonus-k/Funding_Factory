@@ -465,7 +465,7 @@
             color:#8a93a3; font-size:.78rem; padding:.5rem .2rem 0;
             border-top:1px solid rgba(255,255,255,.06);
         }
-        #journey-curve { width:100%; min-height:260px; }
+        #hedge-curve { width:100%; min-height:300px; }
 
         .hint { color:var(--text-dim,#8a93a3); font-size:.78rem; font-weight:400; }
         .section-title .hint { margin-left:.6rem; }
@@ -2074,13 +2074,19 @@
              NOW is first and default because it is the only urgent one. -->
         <div class="subtabbar" id="factory-subtabs">
             <button class="subtab active" data-sub="now">⚡ Now</button>
-            <button class="subtab" data-sub="preflight">✈ Preflight
-                <span class="badge" id="badge-preflight" style="display:none"></span></button>
-            <button class="subtab" data-sub="refusals">⛔ Refusals
-                <span class="badge" id="badge-refusals" style="display:none"></span></button>
+            <button class="subtab" data-sub="agents">🩺 Agents</button>
+            <button class="subtab" data-sub="hedge">💰 Hedge
+                <span class="badge" id="badge-hedge" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
             <button class="subtab" data-sub="economics">📊 Economics</button>
-            <button class="subtab" data-sub="agents">🩺 Agents</button>
+            <!-- LAST, and one badge for both things in it: a failing preflight
+                 row means the next trade will not be hedged, and a refusal on a
+                 prop position that is still open means one is unhedged right
+                 now. Either has to be visible from whichever sub-tab you are
+                 on, and two badges competing for the same glance is how both
+                 get ignored. -->
+            <button class="subtab" data-sub="log">📋 Log
+                <span class="badge" id="badge-log" style="display:none"></span></button>
         </div>
 
         <!-- ============== NOW: can the next prop trade be hedged ========== -->
@@ -2117,45 +2123,105 @@
         </div><!-- /fsub-now -->
 
         <!-- ============== PREFLIGHT: will the next trade be hedged ========= -->
-        <div class="sub-panel" id="fsub-preflight">
 
-        <!-- PREFLIGHT. One question, answered from the live system rather than
-             from a config file: will the next prop trade be hedged, and if not,
-             why not. Every row here is something that has actually broken, and
-             a failing row carries the fix rather than the symptom. -->
-        <div class="glass-panel panel">
+        <!-- ============== HEDGE: the account it is all paid for out of ===== -->
+        <div class="sub-panel" id="fsub-hedge">
+
+        <!-- THREE POTS, and the old page could only see one of them. `cash_flow`
+             is shared with the ladder -- a $3,500 deposit and five August fees
+             the hedge system never spent or earned -- and the factory's own
+             capital and earnings were recorded nowhere at all, so /bankroll
+             reported -536.24 available on a -100% ROI while two attempts had
+             netted +1.87 between them. -->
+        <div class="portfolio-grid" id="hedge-money" style="margin-bottom:1.5rem;"></div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
-                <span class="panel-title" id="factory-preflight-title">✈ Preflight</span>
-                <span class="hint" id="factory-preflight-note"></span>
-            </div>
-            <div style="padding:.4rem 1.1rem 1rem;" id="factory-preflight"></div>
-        </div>
-
-        </div><!-- /fsub-preflight -->
-
-        <!-- ============== REFUSALS: a prop trade that got no hedge ========= -->
-        <div class="sub-panel" id="fsub-refusals">
-
-        <!-- A refusal means A PROP TRADE IS RUNNING UNHEDGED. It was visible
-             only in a console window on the trading PC until now. -->
-        <div class="glass-panel panel" id="panel-factory-refusals">
-            <div class="panel-head">
-                <span class="panel-title">⛔ Refusals</span>
-                <span class="hint">the hedge declined — if the prop leg is still
-                    open, that position is unhedged right now</span>
+                <span class="panel-title">💰 Hedge accounts</span>
+                <!-- NOBODY TYPES ONE IN. The agent reports the login, balance,
+                     equity, free margin and currency on every heartbeat; an
+                     unknown login becomes a row by itself. The only thing a
+                     person has to say is where its money came from, because no
+                     API can know that. -->
+                <span class="hint">discovered from the agent — click a row to
+                    see its chart and its money</span>
+                <span class="spacer"></span>
+                <button class="icon-btn" id="btn-hedge-money"
+                        title="Record capital in, or profit out">💵</button>
+                <button class="icon-btn" id="btn-hedge-edit"
+                        title="Label it, or make it the active account">✎</button>
+                <button class="icon-btn danger" id="btn-hedge-retire"
+                        title="Retire this account's record">▼</button>
             </div>
             <div class="table-scroll">
                 <table class="data-table">
                     <thead><tr>
-                        <th>when</th><th>prop</th><th>why</th><th>prop leg</th>
+                        <th>account</th><th>status</th><th class="num">login</th>
+                        <th class="num">funded</th><th class="num">earned</th>
+                        <th class="num">paid out</th><th class="num">book</th>
+                        <th class="num">broker</th><th class="num">drift</th>
+                        <th>last seen</th>
                     </tr></thead>
-                    <tbody id="factory-refusals"></tbody>
+                    <tbody id="hedge-accounts"></tbody>
                 </table>
             </div>
-            <div class="panel-foot hint" id="factory-refusals-empty"></div>
+            <div class="panel-foot hint" id="hedge-accounts-empty"></div>
         </div>
 
-        </div><!-- /fsub-refusals -->
+        <div class="portfolio-grid" id="hedge-selected" style="margin-bottom:1.5rem;"></div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">📈 <span id="hedge-curve-title">The account</span></span>
+                <span class="hint">drag to pan, scroll to zoom. The dashed line
+                    is what it was funded with, so the shaded band is the profit
+                    — green dots are settled trades</span>
+            </div>
+            <div style="padding:1rem 1.1rem;" id="hedge-curve"></div>
+            <div class="panel-foot hint" id="hedge-curve-empty"></div>
+        </div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">💵 Its money</span>
+                <!-- The one thing about a hedge account no API can know: where
+                     the money came from and where it went. An UNRECORDED
+                     movement is indistinguishable from the ledger losing a
+                     pair's P&L -- which is exactly what cost attempt 13 its
+                     accuracy -- so recording is not optional even though
+                     withdrawing is. -->
+                <span class="hint">funding in, profit out, and the book after
+                    each one</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table ledger-table">
+                    <thead><tr><th>when</th><th>what</th><th>for</th>
+                        <th class="num">amount</th><th class="num">book after</th>
+                        <th>note</th></tr></thead>
+                    <tbody id="hedge-movements"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="hedge-movements-empty"></div>
+        </div>
+
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">🧾 What it carried</span>
+                <span class="hint">the attempts hedged on this account, and what
+                    each one earned it</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr><th>#</th><th>stage</th><th>outcome</th>
+                        <th class="num">pairs</th><th class="num">hedge P&amp;L</th>
+                        <th class="num">cost</th><th>ended</th></tr></thead>
+                    <tbody id="hedge-attempts"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="hedge-attempts-empty"></div>
+        </div>
+
+        </div><!-- /fsub-hedge -->
 
         <!-- ============== JOURNEY: every attempt, stage by stage =========== -->
         <div class="sub-panel" id="fsub-journey">
@@ -2175,24 +2241,6 @@
                 <span class="hint" id="journey-note"></span>
             </div>
             <div style="padding:.6rem 1.1rem 1rem;" id="journey-list"></div>
-        </div>
-
-        <div class="portfolio-grid" id="journey-account" style="margin-bottom:1.5rem;"></div>
-
-        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
-            <div class="panel-head">
-                <span class="panel-title">💰 The hedge account</span>
-                <!-- NOT `cash_flow`: that is the ladder's bankroll, a deposit
-                     and five evaluation fees this system never spent. The
-                     factory's money is the personal account the hedges are
-                     placed on, and every figure here comes off the hedge
-                     agent's own heartbeat. Nothing is typed in. -->
-                <span class="hint">equity as the hedge agent reports it. The
-                    dashed line is where this account started, so the shaded
-                    band is the profit — green dots are settled trades</span>
-            </div>
-            <div style="padding:1rem 1.1rem;" id="journey-curve"></div>
-            <div class="panel-foot hint" id="journey-curve-empty"></div>
         </div>
 
         <div class="glass-panel panel">
@@ -2262,6 +2310,66 @@
         </div>
 
         </div><!-- /fsub-agents -->
+
+        <!-- ============== LOG: everything that went wrong, in one place ==== -->
+        <div class="sub-panel" id="fsub-log">
+
+        <!-- PREFLIGHT. One question, answered from the live system rather than
+             from a config file: will the next prop trade be hedged, and if not,
+             why not. Every row here is something that has actually broken, and
+             a failing row carries the fix rather than the symptom. -->
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title" id="factory-preflight-title">✈ Preflight</span>
+                <span class="hint" id="factory-preflight-note"></span>
+            </div>
+            <div style="padding:.4rem 1.1rem 1rem;" id="factory-preflight"></div>
+        </div>
+
+        <!-- A refusal means A PROP TRADE IS RUNNING UNHEDGED. It was visible
+             only in a console window on the trading PC until now. -->
+        <div class="glass-panel panel" id="panel-factory-refusals">
+            <div class="panel-head">
+                <span class="panel-title">⛔ Refusals</span>
+                <span class="hint">the hedge declined — if the prop leg is still
+                    open, that position is unhedged right now</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>when</th><th>prop</th><th>why</th><th>prop leg</th>
+                    </tr></thead>
+                    <tbody id="factory-refusals"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="factory-refusals-empty"></div>
+        </div>
+
+        <!-- THE FACTORY'S OWN ALERTS, which had no home on this tab at all.
+             `hedge_foreign_close`, `hedge_unmeasured`, `hedge_ledger_drift`,
+             `hedge_account_new` and `factory_event_failed` were only visible on
+             the Safety tab, mixed in with the ladder's -- so the conditions
+             this system raises about itself were the ones hardest to find. -->
+        <div class="glass-panel panel" style="margin-top:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🔔 What the factory has raised</span>
+                <span class="hint">live first, then what cleared itself — a
+                    condition that resolved is also an answer</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>raised</th><th>what</th><th>about</th>
+                        <th class="num">seen</th><th>state</th><th>detail</th>
+                    </tr></thead>
+                    <tbody id="factory-alerts"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="factory-alerts-empty"></div>
+        </div>
+
+        </div><!-- /fsub-log -->
+
     </section><!-- /panel-factory -->
 
     <!-- ==================== MODALS ====================
@@ -5788,8 +5896,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                     ? (naked ? `${naked} of these is on a prop position that is still open`
                              : 'all of these have since closed')
                     : 'none — every prop trade got a hedge';
-            setBadge('badge-refusals', naked || refusals.length,
-                     naked ? 'bad' : 'warn');
+            setLogBadge('refusals', naked || refusals.length, naked > 0);
+
+            /* THE HEDGE BADGE, from the 4-second poll rather than the Hedge
+               tab's own fetch -- a warning that only shows up once you have
+               opened the panel it is about is not a warning. Red when the books
+               and the broker disagree about real money; amber when nothing has
+               said what an account was funded with, which means the
+               reconciliation has nothing to check against. */
+            const hb = d.hedge || {};
+            if (hb.checked && hb.agrees === false) {
+                setBadge('badge-hedge', 1, 'bad');
+            } else if (hb.funding_implied || (hb.accounts && !hb.checked)) {
+                setBadge('badge-hedge', 1, 'warn');
+            } else {
+                setBadge('badge-hedge', 0, 'warn');
+            }
 
             // -- header strip ------------------------------------------------
             document.getElementById('factory-ready-title').innerHTML =
@@ -5921,7 +6043,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                Journey sub-tab draws them WITH their stages, from
                /factory/journey. Two tables of the same attempts is half of why
                this tab had to be split up. */
-            maybeRenderJourney();
+            refreshFactorySubs();
         }
 
         // ---- factory sub-tabs ---------------------------------------------
@@ -5931,7 +6053,14 @@ reset ${reset.accounts} account(s) to eval1 and `
            operator who lives in Journey should not have to find it again. */
         let factorySub = localStorage.getItem('wwa_factory_sub') || 'now';
 
+        const FACTORY_SUBS = ['now', 'agents', 'hedge', 'journey', 'economics', 'log'];
         function showFactorySub(name) {
+            /* A NAME THAT NO LONGER EXISTS MUST NOT BLANK THE TAB. The choice
+               is remembered in localStorage, and 'preflight' and 'refusals'
+               were both real names until they merged into 'log' -- so every
+               browser that had one of them stored would have come back to a
+               factory tab with no panel showing at all and no way to tell why. */
+            if (!FACTORY_SUBS.includes(name)) name = 'now';
             factorySub = name;
             localStorage.setItem('wwa_factory_sub', name);
             document.querySelectorAll('#factory-subtabs .subtab').forEach(b =>
@@ -5939,6 +6068,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.querySelectorAll('#panel-factory .sub-panel').forEach(s =>
                 s.classList.toggle('active', s.id === 'fsub-' + name));
             if (name === 'journey') maybeRenderJourney(true);
+            if (name === 'hedge') maybeRenderHedge(true);
+            if (name === 'log') maybeRenderLog(true);
         }
         document.getElementById('factory-subtabs').addEventListener('click', (e) => {
             const b = e.target.closest('.subtab');
@@ -5959,12 +6090,365 @@ reset ${reset.accounts} account(s) to eval1 and `
             el.style.display = count ? '' : 'none';
         }
 
+        /* ONE BADGE FOR THE LOG TAB, fed from two renderers on two different
+           clocks: refusals come with the 4-second `/factory/state` poll and the
+           preflight rows with their own. So each side records its own count and
+           the badge is the sum, with red winning -- otherwise whichever
+           rendered last would wipe the other's number out.
+
+           Two badges competing for the same glance is how both get ignored. */
+        const logCounts = { refusals: 0, preflight: 0 };
+        let logBad = { refusals: false, preflight: false };
+        function setLogBadge(source, count, bad) {
+            logCounts[source] = count || 0;
+            logBad[source] = !!bad;
+            const total = logCounts.refusals + logCounts.preflight;
+            setBadge('badge-log', total,
+                     (logBad.refusals || logBad.preflight) ? 'bad' : 'warn');
+        }
+
+        // ---- what the factory has raised about itself ----------------------
+        let logAt = 0;
+        async function maybeRenderLog(force) {
+            if (factorySub !== 'log') return;
+            if (!force && Date.now() - logAt < 20000) return;
+            logAt = Date.now();
+            try {
+                const a = await getJSON('/alerts');
+                renderFactoryAlerts(a.alerts || a || []);
+            } catch (e) { console.error('factory alerts failed:', e); }
+        }
+
+        /* These had no home on this tab at all. `hedge_foreign_close`,
+           `hedge_unmeasured`, `hedge_ledger_drift`, `hedge_account_new` and
+           `factory_event_failed` are every one of them raised by this system
+           about its own books, and they were only visible on the Safety tab
+           mixed in with the ladder's -- so the conditions hardest to interpret
+           were also the hardest to find. */
+        const FACTORY_ALERT_KINDS = [
+            'hedge_refused', 'hedge_unmeasured', 'hedge_ledger_drift',
+            'hedge_foreign_close', 'hedge_account_new', 'hedge_basis',
+            'factory_event_failed', 'hedge_mandate_stale', 'hedge_agent_down'];
+
+        function renderFactoryAlerts(alerts) {
+            const mine = (alerts || []).filter(
+                a => FACTORY_ALERT_KINDS.includes(a.kind)
+                     || String(a.kind || '').startsWith('hedge_'));
+            /* Live first, then what cleared -- a condition that resolved is
+               also an answer, and the clear is the only way to stop watching. */
+            mine.sort((a, b) => (a.cleared_at ? 1 : 0) - (b.cleared_at ? 1 : 0)
+                             || String(b.raised_at).localeCompare(String(a.raised_at)));
+            const sev = { critical: 'bad', warn: 'warn', info: 'hint' };
+            document.getElementById('factory-alerts').innerHTML = mine.slice(0, 40)
+                .map(a => {
+                    let detail = a.detail;
+                    if (detail && typeof detail === 'object') {
+                        detail = Object.entries(detail)
+                            .filter(([k]) => k !== 'note')
+                            .map(([k, v]) => k + ' ' + v).join(' · ');
+                    }
+                    return '<tr' + (a.cleared_at ? ' class="dim"' : '') + '>'
+                         + '<td>' + ((fmtWhen(a.raised_at) || a.raised_at) || '—') + '</td>'
+                         + '<td class="' + (sev[a.severity] || '') + '">'
+                         + esc(a.kind) + '</td>'
+                         + '<td>' + (a.account_id ? 'attempt ' + a.account_id
+                                     : (a.node_id ? esc(a.node_id)
+                                        : '<span class="hint">—</span>')) + '</td>'
+                         + '<td class="num">' + (a.seen_count || 1) + '</td>'
+                         + '<td>' + (a.cleared_at
+                             ? '<span class="good">cleared</span>'
+                             : '<span class="' + (sev[a.severity] || '') + '">live</span>')
+                         + '</td>'
+                         + '<td class="hint">' + esc(a.summary || detail || '') + '</td>'
+                         + '</tr>';
+                }).join('');
+            document.getElementById('factory-alerts-empty').textContent =
+                mine.length ? '' : 'nothing raised — this is the quiet state, '
+                + 'not a missing feed';
+        }
+
+        // ---- the hedge accounts --------------------------------------------
+        /* Its own endpoint and its own clock. The hedge account is not part of
+           an attempt's journey -- it outlives every attempt and is the thing
+           they are all paid for out of -- and a chart that can be zoomed needs
+           more points than the 4-second poll can carry. */
+        let hedgeAt = 0;
+        let hedgePick = Number(localStorage.getItem('wwa_hedge_pick')) || null;
+
+        async function maybeRenderHedge(force) {
+            if (factorySub !== 'hedge') return;
+            if (!force && Date.now() - hedgeAt < 20000) return;
+            hedgeAt = Date.now();
+            try { await renderHedge(); }
+            catch (e) { console.error('hedge render failed:', e); }
+        }
+
+        const H_PILL = { active: 'running', discovered: 'warn', retired: 'gone' };
+
+        async function renderHedge() {
+            const d = await getJSON('/factory/hedge'
+                                    + (hedgePick ? '?hedge_account_id=' + hedgePick : ''));
+            if (!d) return;
+            const accounts = d.accounts || [], sel = d.selected, b = d.bankroll || {};
+
+            /* THE THREE POTS. Spendable cash, float at the broker, and the prop
+               accounts -- which are NOT here, because that money is the firm's
+               until a payout clears. */
+            document.getElementById('hedge-money').innerHTML =
+                  fCard('Available', fNum(b.available, 2),
+                        'cash you can spend — ' + fNum(b.deposited, 2)
+                        + ' in, ' + fNum(b.fees_from_bankroll, 2) + ' of fees out')
+                + fCard('In hedge accounts', fNum(b.in_hedge_accounts, 2),
+                        'float at the broker, carrying the hedges')
+                + fCard('Strategy result', fSigned(b.net),
+                        fSigned(b.hedge_pnl) + ' hedged against '
+                        + fNum(b.fees_paid, 2) + ' of fees'
+                        + (b.roi_pct === null ? '' : ' · ' + fNum(b.roi_pct, 1) + '%'))
+                + fCard('Total', fNum(b.total, 2),
+                        'spendable plus float — prop balances are the firm’s '
+                        + 'until a payout clears');
+
+            // -- the accounts ------------------------------------------------
+            const rows = accounts.map(a => {
+                const drift = a.drift === null ? '—'
+                    : (a.agrees ? '<span class="good">' + fSigned(a.drift) + '</span>'
+                                : '<span class="bad">' + fSigned(a.drift) + '</span>');
+                return '<tr class="clickable' + (sel && a.hedge_account_id === sel.hedge_account_id ? ' sel' : '')
+                     + '" data-hedge="' + a.hedge_account_id + '">'
+                     + '<td>' + esc(a.label) + '</td>'
+                     + '<td><span class="pill ' + (H_PILL[a.status] || 'gone') + '">'
+                     + a.status.toUpperCase() + '</span></td>'
+                     + '<td class="num">' + esc(a.broker_login || '—') + '</td>'
+                     + '<td class="num">' + (a.funded ? fNum(a.funded, 2)
+                         : '<span class="hint">' + fNum(a.first_balance, 2) + '?</span>') + '</td>'
+                     + '<td class="num">' + fSigned(a.hedge_pnl) + '</td>'
+                     + '<td class="num">' + (a.withdrawn || a.fees_paid
+                         ? fNum(a.withdrawn + a.fees_paid, 2) : '—') + '</td>'
+                     + '<td class="num">' + fNum(a.book, 2) + '</td>'
+                     + '<td class="num">' + (a.balance === null ? '—' : fNum(a.balance, 2)) + '</td>'
+                     + '<td class="num">' + drift + '</td>'
+                     + '<td>' + (ago(a.last_seen) || "never") + '</td></tr>';
+            }).join('');
+            document.getElementById('hedge-accounts').innerHTML = rows;
+            document.getElementById('hedge-accounts-empty').textContent =
+                accounts.length ? '' :
+                'no hedge account has reported yet. Start the hedge agent and it '
+                + 'registers itself — nothing here is typed in.';
+
+            if (!sel) {
+                ['hedge-selected', 'hedge-movements', 'hedge-attempts']
+                    .forEach(id => document.getElementById(id).innerHTML = '');
+                document.getElementById('hedge-curve').innerHTML = '';
+                return;
+            }
+
+            // -- the selected account ----------------------------------------
+            const rec = d.reconciliation || {};
+            const ccy = sel.currency || 'USD';
+            document.getElementById('hedge-selected').innerHTML =
+                  fCard('Funded with', fNum(sel.opening, 2),
+                        sel.funding_implied
+                            /* A GUESS, AND SAID SO. With no funding row the
+                               opening figure is whatever the account happened
+                               to be holding when the agent first looked -- on
+                               the real 474724154 that reading landed mid-trade
+                               and was 32.83 out. */
+                            ? '<span class="warn">assumed from the first balance '
+                              + 'seen — record the funding</span>'
+                            : ccy + ' put in by you')
+                + fCard('Broker says', sel.balance === null ? '—' : fNum(sel.balance, 2),
+                        'equity ' + fNum(sel.equity, 2) + ' · free margin '
+                        + fNum(sel.margin_free, 2))
+                + fCard('Profit', fSigned(sel.profit),
+                        sel.pairs + ' settled pair(s) · ' + fSigned(sel.hedge_gross)
+                        + ' gross less ' + fNum(sel.exec_cost, 2) + ' of cost')
+                /* BOOK vs BROKER. Every figure in the book is something an
+                   agent said over a wire; the balance is what a broker did.
+                   Attempt 13 had them 390 apart for two days and nothing
+                   compared them. */
+                + (rec.checked
+                   ? fCard('Book vs broker',
+                           rec.agrees
+                               ? '<span class="good">agrees</span>'
+                               : '<span class="bad">off by ' + fNum(rec.drift) + '</span>',
+                           'book ' + fNum(rec.book, 2) + ' · broker '
+                           + fNum(rec.broker_balance, 2)
+                           + (rec.pairs_at_zero
+                              ? ' · <span class="bad">' + rec.pairs_at_zero
+                                + ' pair(s) recorded at 0.00</span>' : ''))
+                   : fCard('Book vs broker', '—', rec.why || 'not checked'));
+
+            document.getElementById('hedge-curve-title').textContent = sel.label;
+            const box = document.getElementById('hedge-curve');
+            const empty = document.getElementById('hedge-curve-empty');
+            if (!d.curve_spec) {
+                box.innerHTML = '';
+                empty.textContent = 'no history kept for this account yet — the '
+                    + 'next heartbeat draws the first point';
+            } else if (typeof vegaEmbed === 'undefined') {
+                box.innerHTML = '';
+                empty.textContent = 'chart library unavailable (offline?)';
+            } else {
+                empty.textContent = '';
+                await vegaEmbed('#hedge-curve', d.curve_spec,
+                                { actions: false, renderer: 'canvas' });
+            }
+
+            // -- its money ---------------------------------------------------
+            const M_WHAT = { hedge_funding: 'funded', hedge_withdrawal: 'taken out',
+                             eval_fee: 'evaluation fee', chargeback: 'chargeback',
+                             payout: 'payout' };
+            document.getElementById('hedge-movements').innerHTML =
+                (d.movements || []).map(m =>
+                    '<tr><td>' + (fmtWhen(m.at_ts) || m.at_ts || "—") + '</td>'
+                  + '<td>' + (M_WHAT[m.kind] || m.kind) + '</td>'
+                  + '<td>' + (m.account_id
+                        ? 'attempt ' + m.account_id
+                          + (m.account_label ? ' · ' + esc(m.account_label) : '')
+                        : '<span class="hint">—</span>') + '</td>'
+                  + '<td class="num ' + (m.amount < 0 ? 'bad' : 'good') + '">'
+                  + fSigned(-m.amount) + '</td>'
+                  + '<td class="num">' + fNum(m.running, 2) + '</td>'
+                  + '<td>' + esc(m.note || '') + '</td></tr>').join('');
+            document.getElementById('hedge-movements-empty').textContent =
+                (d.movements || []).length ? '' :
+                'nothing recorded. Press 💵 to say what this account was funded '
+                + 'with — until then its opening balance is a guess and the '
+                + 'reconciliation cannot check anything.';
+
+            // -- what it carried ---------------------------------------------
+            document.getElementById('hedge-attempts').innerHTML =
+                (d.attempts || []).map(a =>
+                    '<tr><td>#' + a.account_id + '</td><td>' + a.stage + '</td>'
+                  + '<td>' + jPill(a.outcome === 'running' ? 'running'
+                                   : (a.close_reason || a.outcome)) + '</td>'
+                  + '<td class="num">' + a.pairs + '</td>'
+                  + '<td class="num">' + fSigned(a.hedge_pnl) + '</td>'
+                  + '<td class="num">' + fNum(a.exec_cost, 2) + '</td>'
+                  + '<td>' + (a.closed_at ? (fmtWhen(a.closed_at) || a.closed_at)
+                              : '<span class="hint">running</span>') + '</td></tr>'
+                ).join('');
+            document.getElementById('hedge-attempts-empty').textContent =
+                (d.attempts || []).length ? '' : 'no attempt has been hedged on '
+                + 'this account yet';
+        }
+
+        /* The one thing about a hedge account no API can know: where its money
+           came from and where it went. Everything else on this tab is read off
+           the agent's heartbeat. */
+        document.getElementById('btn-hedge-money').addEventListener('click', async () => {
+            const d = await getJSON('/factory/hedge'
+                                    + (hedgePick ? '?hedge_account_id=' + hedgePick : ''));
+            const a = d && d.selected;
+            if (!a) { toast('no hedge account to record against', 'warn'); return; }
+            const into = confirm(
+                'Money IN or OUT of ' + a.label + '?\n\n'
+                + 'OK  — funding it: capital from the bankroll to the broker\n'
+                + 'Cancel — taking money out: profit back to the bankroll\n\n'
+                + 'It holds ' + fNum(a.balance, 2) + ' and the books say '
+                + fNum(a.book, 2) + '.');
+            const kind = into ? 'funding' : 'withdrawal';
+            /* Prefilled with the obvious number, which is the one the operator
+               almost always means: the first balance for funding, and the
+               profit for a withdrawal -- "take it back to what I put in". */
+            const suggest = into
+                ? (a.funded ? '' : String(a.first_balance ?? ''))
+                : String(a.profit > 0 ? a.profit.toFixed(2) : '');
+            const amount = prompt(
+                (into ? 'How much was put into ' : 'How much came out of ')
+                + a.label + '?', suggest);
+            if (amount === null || !amount.trim()) return;
+            const note = prompt('A note, if it helps later:',
+                                into ? 'initial funding' : 'profit taken');
+            const r = await post('/factory/hedge/movement', {
+                hedge_account_id: a.hedge_account_id, kind: kind,
+                amount: Number(amount), note: note || null });
+            if (r) {
+                toast(kind + ' ' + fNum(r.amount, 2) + ' — book ' + fNum(r.book, 2)
+                      + (r.drift === null ? ''
+                         : ', ' + (Math.abs(r.drift) < 1 ? 'agrees with the broker'
+                                   : 'off by ' + fNum(r.drift, 2))),
+                      Math.abs(r.drift || 0) < 1 ? 'good' : 'warn');
+                hedgeAt = 0; maybeRenderHedge(true);
+            }
+        });
+
+        document.getElementById('btn-hedge-edit').addEventListener('click', async () => {
+            const d = await getJSON('/factory/hedge'
+                                    + (hedgePick ? '?hedge_account_id=' + hedgePick : ''));
+            const a = d && d.selected;
+            if (!a) { toast('no hedge account selected', 'warn'); return; }
+            const label = prompt('What to call ' + a.broker_login + '?',
+                                 a.label || '');
+            if (label === null) return;
+            const body = { hedge_account_id: a.hedge_account_id, label: label };
+            /* ONE ACTIVE ACCOUNT. Hedges are placed by one agent on one
+               terminal, so "which account is this system's" has exactly one
+               answer -- and it decides the chart, the reconciliation and the
+               default fee source. */
+            if (a.status !== 'active'
+                && confirm('Make this the ACTIVE hedge account?\n\n'
+                           + 'It becomes the one the chart, the reconciliation '
+                           + 'and the fee prompt all mean. Whichever is active '
+                           + 'now steps back.')) {
+                body.status = 'active';
+            }
+            const r = await post('/factory/hedge/account', body);
+            if (r) {
+                toast(r.changed ? 'saved' : 'nothing changed', 'good');
+                hedgeAt = 0; maybeRenderHedge(true);
+            }
+        });
+
+        document.getElementById('btn-hedge-retire').addEventListener('click', async () => {
+            const d = await getJSON('/factory/hedge'
+                                    + (hedgePick ? '?hedge_account_id=' + hedgePick : ''));
+            const a = d && d.selected;
+            if (!a) { toast('no hedge account selected', 'warn'); return; }
+            /* Retiring is NOT deleting. The attempts it carried are settled
+               against it and its funding rows are what explain the bankroll,
+               so the row stays and stops being the active one. */
+            if (!confirm('Retire ' + a.label + '?\n\n'
+                + 'It keeps its history — the attempts it hedged and the money '
+                + 'that went through it — and stops being the account this '
+                + 'system means. Closing balance ' + fNum(a.balance, 2) + '.')) return;
+            const r = await post('/factory/hedge/retire',
+                                 { hedge_account_id: a.hedge_account_id });
+            if (r) {
+                toast('retired at ' + fNum(r.closing_balance, 2), 'good');
+                hedgePick = null;
+                localStorage.removeItem('wwa_hedge_pick');
+                hedgeAt = 0; maybeRenderHedge(true);
+            }
+        });
+
+        /* Pick an account to look at, and remember which -- the 20s refresh
+           rebuilds this table and a rebuild that forgot would snap the view
+           back to the active account mid-read. */
+        document.getElementById('hedge-accounts').addEventListener('click', (e) => {
+            const row = e.target.closest('tr[data-hedge]');
+            if (!row) return;
+            hedgePick = Number(row.dataset.hedge);
+            localStorage.setItem('wwa_hedge_pick', String(hedgePick));
+            maybeRenderHedge(true);
+        });
+
         // ---- the journey ---------------------------------------------------
         /* NOT part of the 4-second poll. `/factory/state` describes the present
            and is polled; this reads every attempt and every stage and only
            changes when a stage does. Fetched when the sub-tab is opened, every
            20s while it is, and forced after any lifecycle action. */
         let journeyAt = 0;
+
+        /* Both of the sub-tabs with their own endpoints are refreshed from the
+           factory poll rather than a timer of their own, so there is one clock
+           to reason about and nothing keeps fetching for a panel nobody has
+           open. */
+        function refreshFactorySubs() {
+            maybeRenderJourney(false);
+            maybeRenderHedge(false);
+            maybeRenderLog(false);
+        }
 
         async function maybeRenderJourney(force) {
             if (factorySub !== 'journey') return;
@@ -6089,63 +6573,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                 + '<td class="num">' + fNum(ssum('exec_cost')) + '</td>'
                 + '<td colspan="2"></td></tr>' : '';
 
-            // -- the hedge account -------------------------------------------
-            /* Every number below comes off the hedge agent's heartbeat. It was
-               already arriving five seconds apart and being written over a
-               column that only ever held the present; `agent_equity` keeps it. */
-            const acc = d.hedge_account || {};
-            const rec = d.reconciliation || {};
-            const ccy = acc.currency || 'USD';
-            document.getElementById('journey-account').innerHTML = acc.reporting
-                ? fCard('Hedge account', fNum(acc.equity, 2),
-                        `equity · balance ${fNum(acc.balance, 2)} ${ccy}`
-                        + (acc.broker_login ? ` · login ${acc.broker_login}` : ''))
-                + fCard('Started at', fNum(acc.started_at_balance, 2),
-                        acc.started_at_balance
-                            ? `first reported ${ccy} on this account`
-                            : 'nothing recorded yet')
-                + fCard('Since then', fSigned((acc.equity ?? 0) - (acc.started_at_balance ?? acc.equity ?? 0)),
-                        'what hedging has done to the account')
-                + fCard('Free margin', fNum(acc.margin_free, 2),
-                        acc.stale
-                            ? `<span class="bad">as of ${fNum(acc.age_s, 0)}s ago — not reporting</span>`
-                            : 'reporting now')
-                /* LEDGER vs BROKER. Every figure in the ledger is something an
-                   agent said over a wire; the balance is what a broker did.
-                   Lineage 13 had them 390 apart for two days and nothing
-                   compared them. */
-                + (rec.checked
-                   ? fCard('Ledger vs account',
-                           rec.agrees
-                               ? '<span class="good">agrees</span>'
-                               : `<span class="bad">off by ${fNum(rec.drift)}</span>`,
-                           `account ${fSigned(rec.account_delta)} · ledger `
-                           + `${fSigned(rec.ledger_net)}`
-                           + (rec.pairs_at_zero
-                              ? ` · <span class="bad">${rec.pairs_at_zero} pair(s) `
-                                + `recorded at 0.00</span>` : ''))
-                   : fCard('Ledger vs account', '—', rec.why || 'not checked'))
-                : fCard('Hedge account', '—',
-                        'no hedge agent has reported yet — every figure here comes '
-                        + 'from its heartbeat');
-
-            const box = document.getElementById('journey-curve');
-            const empty = document.getElementById('journey-curve-empty');
-            if (!d.curve_spec) {
-                box.innerHTML = '';
-                empty.textContent = acc.reporting
-                    ? 'the agent is reporting but no history has been kept yet — '
-                      + 'the next heartbeat draws the first point'
-                    : 'nothing to draw: this is recorded from the hedge agent’s '
-                      + 'heartbeat, and no agent has reported';
-            } else if (typeof vegaEmbed === 'undefined') {
-                box.innerHTML = '';
-                empty.textContent = 'chart library unavailable (offline?)';
-            } else {
-                empty.textContent = '';
-                await vegaEmbed('#journey-curve', d.curve_spec,
-                                { actions: false, renderer: 'canvas' });
-            }
         }
 
         /* Open/close an attempt, and remember WHICH -- the poll rebuilds this
@@ -6179,7 +6606,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-preflight-title').textContent =
                 (pf.state === 'ok' ? '✅' : pf.state === 'warn' ? '🟡' : '🛑')
                 + ' Preflight';
-            setBadge('badge-preflight', bad || warn, bad ? 'bad' : 'warn');
+            setLogBadge('preflight', bad || warn, bad > 0);
 
             document.getElementById('factory-preflight-note').textContent =
                 bad ? `${bad} thing${bad > 1 ? 's' : ''} would stop the next trade being hedged`
@@ -6259,11 +6686,39 @@ reset ${reset.accounts} account(s) to eval1 and `
             const fee = prompt("Fee you actually PAID (blank = the firm's list price):");
             const body = { firm_id: firm.trim() };
             if (fee && fee.trim()) body.fee = Number(fee);
+
+            /* WHICH POT PAID FOR IT. Two real answers and they are not the same
+               money: by card from the bankroll, or withdrawn from the hedge
+               account, where the last attempt's profit is already sitting.
+               Booking it against both would show the same 600 leaving twice,
+               so it is asked rather than assumed.
+
+               The bankroll is the default because the float has to survive the
+               premium stream -- a full journey pays 2,355.56 in premiums, 79%
+               of a $3,000 account, all of it before any payout arrives. */
+            let float_ = null;
+            try {
+                const h = await getJSON('/factory/hedge');
+                float_ = h && h.selected;
+            } catch (e) { /* the question still has one sensible answer */ }
+            if (float_ && float_.balance !== null) {
+                const useFloat = confirm(
+                    'Pay this fee out of the hedge account?\n\n'
+                    + 'OK  — withdraw it from ' + float_.label
+                    + ' (holding ' + fNum(float_.balance, 2) + ')\n'
+                    + 'Cancel — pay it from the bankroll, by card\n\n'
+                    + 'Either is fine. The bankroll is the usual one: the hedge '
+                    + 'float has to carry the premiums.');
+                if (useFloat) body.paid_from = float_.hedge_account_id;
+            }
+
             const result = await post('/factory/lineage', body);
             if (result) {
-                toast(`lineage #${result.account_id} open, K ${result.k_per_percent.toFixed(2)}`, 'good');
+                toast(`lineage #${result.account_id} open, K ${result.k_per_percent.toFixed(2)}`
+                      + (body.paid_from ? ' — fee from the hedge account' : ''), 'good');
                 renderFactory();
                 journeyAt = 0; maybeRenderJourney(true);
+                hedgeAt = 0; maybeRenderHedge(true);
             }
         });
 
@@ -6440,6 +6895,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                 getJSON('/alerts'), getJSON('/reconciliation?limit=15')]);
 
             const rows = alerts.alerts || alerts || [];
+            // The factory's own conditions, on the factory's own tab. Rendered
+            // from the same fetch rather than a second one: it is the same
+            // table, asked for once.
+            renderFactoryAlerts(rows);
             // A drift alert is the one kind here with an operator answer that is
             // not "go and look at the terminal". Once the trade record has been
             // emptied our expected balance is short by exactly the profit whose

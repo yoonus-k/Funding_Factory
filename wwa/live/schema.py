@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 
 class SchemaVersionError(RuntimeError):
@@ -1424,6 +1424,157 @@ V24 = [
     "CREATE INDEX IF NOT EXISTS agent_equity_role ON agent_equity (role, at_ts)",
 ]
 
+# Where the hedging money actually lives, as a record rather than an inference.
+#
+# Before v25 there was no such record. `hedge_account()` answered "what is the
+# hedge account" with whatever the newest heartbeat happened to say, so:
+#
+#   * two accounts used in sequence (474741214, then 474724154) were
+#     indistinguishable from one account that jumped 627.89 and then 3,627.89
+#     -> 3,000.00;
+#   * the chart's start line was the first balance ever REPORTED, which on
+#     474724154 was a reading taken mid-churn and 32.83 off the real opening;
+#   * no attempt could be traced to the account that carried its hedges -- the
+#     two had to be told apart by comparing timestamps by hand;
+#   * and a deposit, a withdrawal or a transfer was invisible, so
+#     `reconcile()` could only ever compare a DELTA since a lineage opened and
+#     had to report every real movement as drift.
+#
+# `funded` is a cache of this account's funding rows in `cash_flow`, kept here
+# for the same reason `prop_account` caches `balance`: every view needs it.
+# `balance`/`equity` are the broker's own numbers, refreshed from the hedge
+# agent's heartbeat and never typed -- a new login is DISCOVERED (see
+# `factory._discover_hedge_account`), not entered.
+HEDGE_ACCOUNT_DDL = """
+CREATE TABLE IF NOT EXISTS hedge_account (
+    hedge_account_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label            TEXT,
+    broker           TEXT,
+    broker_login     TEXT NOT NULL,
+    broker_server    TEXT,
+    currency         TEXT NOT NULL DEFAULT 'USD',
+    funded           REAL NOT NULL DEFAULT 0,
+    balance          REAL,
+    equity           REAL,
+    margin_free      REAL,
+    -- The first balance this account was ever seen holding. A PROXY for the
+    -- opening deposit, not the deposit itself: it is whatever the agent read
+    -- first, which can land mid-trade. It seeds the funding prompt and is
+    -- never used as the baseline once a funding row exists.
+    first_balance    REAL,
+    first_seen       TEXT NOT NULL,
+    last_seen        TEXT,
+    -- discovered: seen on the wire, nobody has said where its money came from
+    -- active:     the account hedges are placed on now
+    -- retired:    kept for its history; no longer trading
+    status           TEXT NOT NULL DEFAULT 'discovered'
+                     CHECK (status IN ('discovered','active','retired')),
+    closed_at        TEXT,
+    closing_balance  REAL,
+    node_id          TEXT,
+    note             TEXT,
+    UNIQUE (broker_login, broker_server)
+)
+"""
+
+# v25. The hedge account registry, its money in `cash_flow`, and the link from
+#      a pair to the account that carried it.
+#
+# `cash_flow` is rebuilt rather than extended because SQLite cannot widen a
+# CHECK, exactly as V12 did for the same table and the same reason. Two kinds
+# join it:
+#
+#   hedge_funding     capital INTO a hedge account. Negative: it leaves the
+#                     bankroll. Spendable money becomes float at a broker.
+#   hedge_withdrawal  money OUT of a hedge account. Positive: it returns to
+#                     the bankroll, which is how a profit-take is recorded.
+#
+# And `hedge_account_id` makes one existing kind answer a question it could
+# not: an `eval_fee` with it set was PAID OUT OF THE HEDGE ACCOUNT, so it
+# leaves the float and never touches `available`. With it NULL the fee came
+# from the bankroll, which is the default and what a card payment is.
+V25 = [
+    HEDGE_ACCOUNT_DDL,
+    "CREATE INDEX IF NOT EXISTS hedge_account_login "
+    "ON hedge_account (broker_login)",
+    "PRAGMA foreign_keys=off",
+    """CREATE TABLE cash_flow_v25 (
+        flow_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER REFERENCES prop_account(account_id),
+        hedge_account_id INTEGER REFERENCES hedge_account(hedge_account_id),
+        firm_id    TEXT REFERENCES firm(firm_id),
+        kind       TEXT NOT NULL CHECK (kind IN
+                     ('deposit','withdrawal','eval_fee','fee_refund','payout',
+                      'chargeback','adjustment','hedge_funding',
+                      'hedge_withdrawal')),
+        amount     REAL NOT NULL,
+        currency   TEXT NOT NULL DEFAULT 'USD',
+        at_ts      TEXT NOT NULL,
+        reference  TEXT,
+        entered_by TEXT NOT NULL,
+        note       TEXT
+    )""",
+    """INSERT INTO cash_flow_v25 (flow_id, account_id, firm_id, kind, amount,
+                                  currency, at_ts, reference, entered_by, note)
+       SELECT flow_id, account_id, firm_id, kind, amount, currency, at_ts,
+              reference, entered_by, note FROM cash_flow""",
+    "DROP TABLE cash_flow",
+    "ALTER TABLE cash_flow_v25 RENAME TO cash_flow",
+    "CREATE INDEX IF NOT EXISTS ix_cash_account ON cash_flow(account_id, at_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_cash_kind ON cash_flow(kind, at_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_cash_hedge "
+    "ON cash_flow(hedge_account_id, at_ts)",
+    "PRAGMA foreign_keys=on",
+    "ALTER TABLE hedge_position ADD COLUMN hedge_account_id INTEGER "
+    "REFERENCES hedge_account(hedge_account_id)",
+    "ALTER TABLE hedge_stage ADD COLUMN hedge_account_id INTEGER "
+    "REFERENCES hedge_account(hedge_account_id)",
+    # SEED THE REGISTRY FROM WHAT THE AGENTS ALREADY SAID. Every hedge login
+    # that has ever reported a balance becomes a row, with its first and last
+    # readings. This is the same walk `factory._discover_hedge_account` does
+    # from here on; doing it once in the migration means the Hedge tab is
+    # populated on the first request after deploy rather than after the next
+    # heartbeat.
+    """INSERT INTO hedge_account (broker_login, currency, first_balance,
+                                  balance, equity, first_seen, last_seen,
+                                  status, note)
+         SELECT e.broker_login,
+                COALESCE(MAX(e.currency), 'USD'),
+                (SELECT balance FROM agent_equity x WHERE x.role='hedge'
+                  AND x.broker_login = e.broker_login ORDER BY x.id LIMIT 1),
+                (SELECT balance FROM agent_equity x WHERE x.role='hedge'
+                  AND x.broker_login = e.broker_login ORDER BY x.id DESC LIMIT 1),
+                (SELECT equity FROM agent_equity x WHERE x.role='hedge'
+                  AND x.broker_login = e.broker_login ORDER BY x.id DESC LIMIT 1),
+                MIN(e.at_ts), MAX(e.at_ts),
+                'discovered',
+                'discovered from the agent equity series at v25'
+           FROM agent_equity e
+          WHERE e.role='hedge' AND e.broker_login IS NOT NULL
+          GROUP BY e.broker_login""",
+    # The newest one is the one in use. Everything older is history.
+    """UPDATE hedge_account SET status='active'
+        WHERE hedge_account_id = (SELECT hedge_account_id FROM hedge_account
+                                   ORDER BY last_seen DESC LIMIT 1)""",
+    """UPDATE hedge_account SET status='retired', closed_at=last_seen,
+                                closing_balance=balance
+        WHERE status='discovered'""",
+    # Tie the pairs already on record to the account that carried them, by the
+    # window in which that account was the one reporting. This is exactly the
+    # timestamp comparison that had to be done by hand to work out that the
+    # +244.20 of 14 Oct belonged to an account attempt 14 never traded.
+    """UPDATE hedge_position SET hedge_account_id = (
+           SELECT h.hedge_account_id FROM hedge_account h
+            WHERE hedge_position.opened_at >= h.first_seen
+              AND (h.closed_at IS NULL OR hedge_position.opened_at <= h.closed_at)
+            ORDER BY h.first_seen DESC LIMIT 1)
+        WHERE opened_at IS NOT NULL""",
+    """UPDATE hedge_stage SET hedge_account_id = (
+           SELECT hp.hedge_account_id FROM hedge_position hp
+            WHERE hp.stage_id = hedge_stage.stage_id
+              AND hp.hedge_account_id IS NOT NULL LIMIT 1)""",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1448,6 +1599,7 @@ MIGRATIONS: dict[int, list[str]] = {
     22: V22,
     23: V23,
     24: V24,
+    25: V25,
 }
 
 

@@ -199,3 +199,57 @@ def policy_set(body: dict, actor: str = ACTOR):
     record of what the fleet was actually running at the time."""
     with get_db() as conn:
         return _apply(factory.set_policy(conn, body, actor=actor), conn)
+
+
+# ---------------------------------------------------------------------------
+# The hedge accounts: the money the whole thing is paid for out of
+# ---------------------------------------------------------------------------
+
+@router.get("/factory/hedge", dependencies=[DASHBOARD])
+def hedge(hedge_account_id: int | None = None):
+    """The accounts the hedges are placed on, and everything about one of them.
+
+    Its own endpoint rather than a corner of `/factory/journey`: the hedge
+    account is not part of an attempt's journey -- it outlives every attempt --
+    and a chart that can be zoomed needs more points than the 4-second poll can
+    carry. Fetched when the Hedge tab is opened.
+    """
+    with get_db() as conn:
+        return factory.hedge(conn, hedge_account_id)
+
+
+@router.post("/factory/hedge/account")
+def hedge_account_save(body: dict, actor: str = ACTOR):
+    """Label an account, or change which one is active.
+
+    It does NOT create one from nothing: a hedge account arrives by the agent
+    reporting a login this registry has not seen, which is the only source that
+    cannot be mistyped. What is editable here is what a human knows and a
+    broker API does not -- what to call it, and which one is in use.
+    """
+    with get_db() as conn:
+        return _apply(factory.hedge_account_save(conn, body, actor=actor), conn)
+
+
+@router.post("/factory/hedge/movement")
+def hedge_movement(body: dict, actor: str = ACTOR):
+    """Record capital going into a hedge account, or profit coming out.
+
+    The one thing about a hedge account that no API can know: where its money
+    came from, and where it went. Everything else on the Hedge tab is read off
+    the agent's heartbeat.
+    """
+    with get_db() as conn:
+        return _apply(factory.hedge_movement(conn, body, actor=actor), conn)
+
+
+@router.post("/factory/hedge/retire")
+def hedge_retire(body: dict, actor: str = ACTOR):
+    """Close an account's record, with the balance it finished on.
+
+    Retiring is not deleting. The attempts it carried are settled against it
+    and its funding rows are what explain the bankroll, so the row stays and
+    stops being the active one.
+    """
+    with get_db() as conn:
+        return _apply(factory.hedge_retire(conn, body, actor=actor), conn)

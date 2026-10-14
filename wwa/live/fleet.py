@@ -335,29 +335,75 @@ def trading_days(conn: sqlite3.Connection, account_id: int) -> int:
 # The bankroll
 # ---------------------------------------------------------------------------
 
-def bankroll(conn: sqlite3.Connection) -> dict:
+def bankroll(conn: sqlite3.Connection, firm_ids: tuple[str, ...] | None = None,
+             ) -> dict:
     """Fees out, payouts in, capital in, and what is left to spend.
 
     **`net` and `available` are two different questions and this used to answer
-    only half of one of them.** `net` is the STRATEGY's result -- payouts received
-    less fees paid -- and says nothing about whether you can afford the next
-    evaluation. `available` is the BUDGET: the capital you put in, less what you
-    took back out, plus what the strategy returned. An operator deciding whether
-    to buy another $100K account is asking the second question, and before v12
-    there was no deposit to ask it against.
+    only half of one of them.** `net` is the STRATEGY's result -- what the whole
+    thing earned less what it cost -- and says nothing about whether you can
+    afford the next evaluation. `available` is the BUDGET: the capital you put
+    in, less what you took back out, plus what the strategy returned. An
+    operator deciding whether to buy another $100K account is asking the second
+    question, and before v12 there was no deposit to ask it against.
+
+    THREE BALANCES, NOT ONE (v25). Money in this system sits in one of three
+    places and the old two-number answer could not tell them apart:
+
+      * `available`         -- cash you can spend, in the bank or on a card
+      * `in_hedge_accounts` -- capital sitting at the hedge broker as float
+      * the prop accounts   -- NOT HERE. That money is the firm's until a
+                               payout clears; counting it would report a
+                               fortune on evaluations that could all fail.
+
+    Before this, the factory's half of the ledger did not exist: the $3,000 that
+    capitalises a hedge account had never been recorded as going anywhere and
+    the $1,201.87 it earned was in `hedge_position` and nowhere else. This
+    endpoint reported **-536.24 available on a -100% ROI** while the factory's
+    two attempts had in fact netted +1.87.
+
+    So:
+
+        available         = deposits - withdrawals + payouts + refunds
+                            + hedge withdrawals - fees paid from the bankroll
+                            - hedge funding + adjustments
+        in_hedge_accounts = hedge funding - hedge withdrawals
+                            - fees paid out of a hedge account
+                            + realised hedge P&L
+        net               = payouts + refunds + hedge P&L - every fee
+
+    `in_hedge_accounts` is the one figure here that reads a table other than
+    `cash_flow`, because a hedge account's balance is funding plus what it
+    earned -- and what it earned is in `hedge_position`. It should equal the
+    sum of the brokers' own balances; `factory.reconcile` is what says whether
+    it does.
+
+    `firm_ids` scopes the whole answer to one experiment. The ladder and the
+    hedge factory have always shared this table -- five August fees and a
+    $3,500 deposit the hedge system never spent or earned -- so the Factory tab
+    asks for its own firms and the Money tab asks for everything.
 
     Deliberately not `net_equity`: the simulator's headline number double-counts
     each payout (it lands in the bankroll AND in the locked total) and is not a
-    cash figure. Both of these are.
-
-    Balances on the prop accounts themselves are NOT in here. That money is the
-    firm's until a payout clears -- counting it would report a fortune on five
-    evaluations that could all fail tomorrow.
+    cash figure. These are.
     """
+    where, args = "", []
+    if firm_ids:
+        marks = ",".join("?" * len(firm_ids))
+        # Capital movements carry no firm -- a deposit is not FOR anything --
+        # so a scoped view keeps them: they are what the fees were paid from.
+        where = (f" WHERE (firm_id IN ({marks}) OR (firm_id IS NULL AND kind IN "
+                 f"('deposit','withdrawal','adjustment','hedge_funding',"
+                 f"'hedge_withdrawal')))")
+        args = list(firm_ids)
     rows = conn.execute(
-        "SELECT kind, SUM(amount) AS total, COUNT(*) AS n FROM cash_flow GROUP BY kind"
-    ).fetchall()
-    by_kind = {r["kind"]: {"total": round(r["total"], 2), "count": r["n"]} for r in rows}
+        "SELECT kind, SUM(amount) AS total, COUNT(*) AS n, "
+        "       SUM(CASE WHEN hedge_account_id IS NOT NULL THEN amount ELSE 0 END)"
+        "         AS from_hedge "
+        f"FROM cash_flow{where} GROUP BY kind", args).fetchall()
+    by_kind = {r["kind"]: {"total": round(r["total"], 2), "count": r["n"]}
+               for r in rows}
+    hedge_side = {r["kind"]: round(r["from_hedge"] or 0.0, 2) for r in rows}
 
     def total_of(*kinds: str) -> float:
         return sum(v["total"] for k, v in by_kind.items() if k in kinds)
@@ -366,19 +412,64 @@ def bankroll(conn: sqlite3.Connection) -> dict:
     withdrawn = -total_of("withdrawal")
     # A chargeback is money taken back off you, so it spends like a fee.
     fees = -total_of("eval_fee", "chargeback")
+    # ...but a fee CHARGED TO A HEDGE ACCOUNT was paid out of the float, not out
+    # of the bankroll. It is still a fee -- it still counts against `net` -- and
+    # it must not be subtracted from `available` as well, or paying for an
+    # evaluation out of Exness would show up as money leaving twice.
+    fees_from_hedge = -(hedge_side.get("eval_fee", 0.0)
+                        + hedge_side.get("chargeback", 0.0)) or 0.0
+    fees_from_bankroll = round(fees - fees_from_hedge, 2)
     payouts = total_of("payout", "fee_refund")
     adjustments = total_of("adjustment")
-    available = deposited - withdrawn + payouts - fees + adjustments
+    hedge_funded = -total_of("hedge_funding")
+    hedge_withdrawn = total_of("hedge_withdrawal")
+
+    pnl_where, pnl_args = "", []
+    if firm_ids:
+        marks = ",".join("?" * len(firm_ids))
+        pnl_where = (" WHERE account_id IN (SELECT account_id FROM prop_account "
+                     f"WHERE firm_id IN ({marks}))")
+        pnl_args = list(firm_ids)
+    # ATTRIBUTABLE AND NOT. `in_hedge_accounts` is money sitting at a named
+    # broker account, so it can only count pairs that know which account
+    # carried them. Everything before the registry existed does not: the live
+    # box has one +5.28 pair from a lineage deleted in early October, on an
+    # account nothing was recording. It is real money and it stays in `net` --
+    # dropping it would quietly rewrite what the strategy earned -- but it is
+    # reported on its own rather than added to a float it cannot be in.
+    pnl = conn.execute(
+        "SELECT COALESCE(SUM(CASE WHEN hedge_account_id IS NOT NULL "
+        "            THEN realised_pnl - exec_cost END), 0) known, "
+        "       COALESCE(SUM(CASE WHEN hedge_account_id IS NULL "
+        "            THEN realised_pnl - exec_cost END), 0) unknown "
+        f"FROM hedge_position{pnl_where}", pnl_args).fetchone()
+    hedge_pnl = round(float(pnl["known"]), 2)
+    hedge_pnl_unattributed = round(float(pnl["unknown"]), 2)
+
+    available = (deposited - withdrawn + payouts + hedge_withdrawn
+                 - fees_from_bankroll - hedge_funded + adjustments)
+    in_hedge = hedge_funded - hedge_withdrawn - fees_from_hedge + hedge_pnl
+    net = payouts + hedge_pnl + hedge_pnl_unattributed - fees
     return {
-        "net": round(payouts - fees, 2),
+        "net": round(net, 2),
         "available": round(available, 2),
+        "in_hedge_accounts": round(in_hedge, 2),
+        # What the operator is worth inside this system: spendable plus float.
+        # Prop balances are excluded for the reason in the docstring.
+        "total": round(available + in_hedge + hedge_pnl_unattributed, 2),
         "deposited": round(deposited, 2),
         "withdrawn": round(withdrawn, 2),
         "fees_paid": round(fees, 2),
+        "fees_from_bankroll": fees_from_bankroll,
+        "fees_from_hedge": round(fees_from_hedge, 2),
         "received": round(payouts, 2),
+        "hedge_funded": round(hedge_funded, 2),
+        "hedge_withdrawn": round(hedge_withdrawn, 2),
+        "hedge_pnl": hedge_pnl,
+        "hedge_pnl_unattributed": hedge_pnl_unattributed,
         "adjustments": round(adjustments, 2),
         "fee_count": by_kind.get("eval_fee", {}).get("count", 0),
-        "roi_pct": round((payouts - fees) / fees * 100.0, 2) if fees else None,
+        "roi_pct": round(net / fees * 100.0, 2) if fees else None,
         "by_kind": by_kind,
     }
 
@@ -393,10 +484,13 @@ def cash_ledger(conn: sqlite3.Connection, limit: int = 200) -> list[dict]:
     the true balance at that moment, not a total of the rows that fit on screen.
     """
     rows = conn.execute("""
-        SELECT c.flow_id, c.account_id, c.firm_id, c.kind, c.amount, c.currency,
-               c.at_ts, c.reference, c.entered_by, c.note, a.label AS account_label
+        SELECT c.flow_id, c.account_id, c.hedge_account_id, c.firm_id, c.kind,
+               c.amount, c.currency, c.at_ts, c.reference, c.entered_by, c.note,
+               a.label AS account_label,
+               COALESCE(h.label, h.broker_login) AS hedge_label
           FROM cash_flow c
           LEFT JOIN prop_account a USING (account_id)
+          LEFT JOIN hedge_account h USING (hedge_account_id)
          ORDER BY c.at_ts DESC, c.flow_id DESC
          LIMIT ?
     """, (limit,)).fetchall()
@@ -405,7 +499,15 @@ def cash_ledger(conn: sqlite3.Connection, limit: int = 200) -> list[dict]:
     for row in rows:
         entry = dict(row)
         entry["running"] = round(running, 2)
-        running -= row["amount"]
+        # A FEE PAID OUT OF A HEDGE ACCOUNT NEVER TOUCHED `available`, so
+        # walking it back would leave every older row in this list wrong by the
+        # fee. The running figure answers "what could I spend after this", and
+        # money that left a broker's float was never in that number.
+        paid_from_float = (row["hedge_account_id"] is not None
+                           and row["kind"] in ("eval_fee", "chargeback"))
+        entry["paid_from_hedge"] = paid_from_float
+        if not paid_from_float:
+            running -= row["amount"]
         out.append(entry)
     return out
 

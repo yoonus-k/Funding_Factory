@@ -48,6 +48,10 @@ def _refuse(why: str, **extra) -> dict:
     return {"ok": False, "reason": why, **extra}
 
 
+def _ok(**extra) -> dict:
+    return {"ok": True, **extra}
+
+
 # ---------------------------------------------------------------------------
 # Lineage lifecycle
 # ---------------------------------------------------------------------------
@@ -92,6 +96,10 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     fee = abs(float(fee)) if fee is not None else abs(float(firm["eval_fee"] or 0))
     p1 = hedger.stage_params(conn, firm, "eval1")
 
+    paid_from, failure = _fee_source(conn, body.get("paid_from"), fee)
+    if failure:
+        return failure
+
     # `prop_account` is UNIQUE on (firm_id, broker_login, broker_server), and a
     # challenge is normally bought BEFORE its credentials arrive by email -- so a
     # blank login is the honest starting state, and two blanks would collide.
@@ -109,6 +117,7 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
         label=body.get("label") or "factory", phase="eval1",
         starting_balance=body.get("starting_balance"),
         charge_fee=True, fee=fee,
+        fee_from_hedge_account_id=paid_from,
         risk_pct=p1.risk_pct_points, actor=actor,
         note=body.get("note") or "funding factory lineage")
     if not added.get("ok", True):
@@ -118,10 +127,75 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # The fee IS the initial sunk cost: everything the hedge must recover starts
     # here. Workbook row 10, K = sunk / MLL%.
     started = hedger.start_stage(conn, account_id, "eval1", sunk_cost=fee)
+    if paid_from:
+        control._refresh_hedge_funded(conn, paid_from)
     safety.audit(conn, actor, "factory.open_lineage", "prop_account", account_id,
                  after={"fee": fee, "k_per_percent": started["k_per_percent"],
-                        "risk_pct": p1.risk_pct_points, "rr": p1.rr})
-    return {"ok": True, "account_id": account_id, "fee": fee, **started}
+                        "risk_pct": p1.risk_pct_points, "rr": p1.rr,
+                        "paid_from": paid_from or "bankroll"})
+    return {"ok": True, "account_id": account_id, "fee": fee,
+            "paid_from": paid_from or "bankroll", **started}
+
+
+def _fee_source(conn: sqlite3.Connection, asked, fee: float):
+    """Where this evaluation's fee is being paid from.
+
+    Two answers, and the operator picks per attempt:
+
+      * **the bankroll** (the default, and `paid_from` omitted or 'bankroll').
+        What a card payment is. The fee reduces what is left to spend and does
+        not touch the hedge float.
+      * **a hedge account** (`paid_from` = its id, or 'hedge' for the active
+        one). The money is withdrawn from the broker to buy the challenge, so
+        it leaves the float instead.
+
+    The default is the bankroll because the float has to survive the premium
+    stream: a full journey pays 2,355.56 in hedge premiums, 79% of a $3,000
+    account, all of it before the payout arrives. Taking fees out of the same
+    pot is allowed -- it is real, and the profit is sitting right there -- but
+    it is a choice, not a default.
+
+    A hedge account cannot pay a fee it is not holding. Refusing is the whole
+    value of asking: the alternative is a float whose book goes negative while
+    the broker's balance plainly did not, which reads as a reconciliation
+    failure a week later with no way left to tell what happened.
+    """
+    want = str(asked or "bankroll").strip().lower()
+    if want in ("", "bankroll"):
+        return None, None
+    row = None
+    if want in ("hedge", "active", "hedge_account"):
+        row = active_hedge_account(conn)
+        if row is None:
+            return None, _refuse(
+                "no hedge account has reported yet, so there is nothing to pay "
+                "the fee out of. Open it from the bankroll, or start the hedge "
+                "agent first.")
+    else:
+        try:
+            hid = int(want)
+        except ValueError:
+            return None, _refuse(
+                f"paid_from must be 'bankroll', 'hedge', or a hedge account id "
+                f"- not {asked!r}")
+        row = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
+                           (hid,)).fetchone()
+        if row is None:
+            return None, _refuse(f"no hedge account {hid}")
+    if row["closed_at"] is not None:
+        return None, _refuse(
+            f"hedge account {row['broker_login']} is retired; it cannot pay "
+            f"for anything.")
+    acct = _hedge_account_row(conn, row)
+    if acct["balance"] is None:
+        return None, _refuse(
+            f"{acct['label']} has not reported a balance, so there is no way "
+            f"to tell whether it can cover {fee:,.2f}")
+    if acct["balance"] + 1e-9 < fee:
+        return None, _refuse(
+            f"{acct['label']} holds {acct['balance']:,.2f} and the fee is "
+            f"{fee:,.2f}. Pay it from the bankroll, or fund the account first.")
+    return acct["hedge_account_id"], None
 
 
 def edit_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
@@ -713,6 +787,17 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                 conn.execute("UPDATE hedge_position SET k_at_open=? "
                              "WHERE prop_ticket=?",
                              (float(led["k_per_percent"]), ticket))
+        # WHICH PERSONAL ACCOUNT CARRIED THIS. The pair knows its prop lineage
+        # and never knew the account the money was actually at, so working out
+        # that the +244.20 of 14 Oct belonged to an account attempt 14 had
+        # never traded took a comparison of timestamps by hand. COALESCE: a
+        # pair keeps the account it was opened on even if the agent relogs.
+        home = active_hedge_account(conn)
+        if home is not None:
+            conn.execute("UPDATE hedge_position "
+                         "SET hedge_account_id=COALESCE(hedge_account_id, ?) "
+                         "WHERE prop_ticket=?",
+                         (int(home["hedge_account_id"]), ticket))
         _recompute_basis(conn, int(ticket))
 
     elif kind == "HEDGE_CLOSED" and ticket:
@@ -869,11 +954,19 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                            SET stage = COALESCE(stage, ?),
                                stage_id = COALESCE(stage_id, ?)
                          WHERE prop_ticket = ?""", (stage, stage_id, ticket))
+        # And the stage inherits the pair's account, so "which personal account
+        # earned eval1 of attempt 14" is a column rather than a reconstruction.
+        conn.execute("""UPDATE hedge_stage SET hedge_account_id = COALESCE(
+                            hedge_account_id,
+                            (SELECT hedge_account_id FROM hedge_position
+                              WHERE prop_ticket = ?))
+                         WHERE stage_id = ?""", (ticket, stage_id))
     if kind == "HEDGE_REFUSED" and account_id:
         hedger.bump_stage(conn, account_id, refusals=1)
 
 
-def reconcile(conn: sqlite3.Connection, account_id: int | None = None) -> dict:
+def reconcile(conn: sqlite3.Connection,
+              hedge_account_id: int | None = None) -> dict:
     """Does the ledger agree with the hedge account's own balance?
 
     THE CHECK THAT WOULD HAVE CAUGHT LINEAGE 13 THE MINUTE IT HAPPENED. Every
@@ -882,88 +975,77 @@ def reconcile(conn: sqlite3.Connection, account_id: int | None = None) -> dict:
     is read stale, or is lost entirely, those two stop agreeing -- and nothing
     compared them.
 
-    The comparison is only as good as its assumption: that nothing but hedging
-    moves this account. A deposit or a withdrawal to the personal account will
-    show here as a drift, which is why this reports rather than corrects.
+    THE WHOLE LIFE OF ONE ACCOUNT (v25), not a delta since an attempt opened.
+    The old shape could only subtract two balance readings, which meant:
 
-    ONE ACCOUNT, NOT ONE ROLE. The series is filtered by `broker_login` as well,
-    because `role='hedge'` alone spans every personal account the operator has
-    ever pointed the agent at. On 14 Oct that compared a new $3,000 account's
-    balance against the PREVIOUS one's closing 3,627.89 and reported a drift of
-    -627.89 -- the exact profit of the attempt before, arriving as a warning
-    about the attempt after.
+      * it spanned whatever accounts `role='hedge'` had ever reported, so a new
+        $3,000 account was measured against the previous one's closing 3,627.89
+        and reported a drift of -627.89 -- the previous attempt's profit,
+        arriving as a warning about the attempt after it;
+      * its baseline was a READING, so one taken mid-trade was 32.83 out;
+      * and a deposit or a withdrawal had to be reported as drift, because
+        there was nowhere to record one. Taking the profit off a hedge account
+        is a normal Tuesday, and it looked identical to the ledger losing a
+        pair.
+
+    Now both sides are built from records:
+
+        book  = funding - withdrawals - fees paid out of it + realised P&L
+        truth = what the broker says the balance is
+
+    Anything left over is drift with no innocent explanation, and the one
+    remaining assumption is named in the alert: that nothing but hedging, the
+    recorded movements and the recorded fees moves this account.
+
+    Still REPORTS rather than corrects. The broker is the authority on the
+    balance; which of our rows is wrong is not something this can know.
     """
-    account_id = account_id or _active_id(conn)
-    if not account_id:
-        return {"checked": False, "why": "no active lineage"}
-    opened = conn.execute(
-        "SELECT MIN(opened_at) o FROM hedge_stage WHERE account_id=?",
-        (account_id,)).fetchone()["o"]
-    if not opened:
-        return {"checked": False, "why": "the lineage has no recorded stage"}
-
-    latest = conn.execute(
-        "SELECT balance, at_ts, broker_login FROM agent_equity "
-        "WHERE role='hedge' ORDER BY id DESC LIMIT 1").fetchone()
-    if latest is None:
+    row = None
+    if hedge_account_id:
+        row = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
+                           (hedge_account_id,)).fetchone()
+        if row is None:
+            return {"checked": False, "why": f"no hedge account {hedge_account_id}"}
+    else:
+        row = active_hedge_account(conn)
+    if row is None:
         return {"checked": False,
-                "why": "the hedge agent has not reported a balance yet"}
-    login = latest["broker_login"]
+                "why": "no hedge account has reported yet"}
 
-    # The last reading of THIS account at or before the lineage opened, else its
-    # first reading ever -- a series that began mid-lineage can still be
-    # compared, from where it begins. `changed` says which, because a baseline
-    # taken after the first trade is a baseline that already includes it.
-    opening = conn.execute(
-        "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
-        "AND broker_login IS ? AND at_ts <= ? ORDER BY id DESC LIMIT 1",
-        (login, opened)).fetchone()
-    changed = opening is None
-    if changed:
-        opening = conn.execute(
-            "SELECT balance, at_ts FROM agent_equity WHERE role='hedge' "
-            "AND broker_login IS ? ORDER BY id LIMIT 1", (login,)).fetchone()
-    if opening is None:
-        return {"checked": False,
-                "why": f"no balance reported for hedge account {login}"}
+    acct = _hedge_account_row(conn, row)
+    if acct["balance"] is None:
+        return {"checked": False, "hedge_account_id": acct["hedge_account_id"],
+                "why": f"account {acct['broker_login']} has not reported a "
+                       f"balance yet"}
+    if acct["funding_implied"] and not acct["opening"]:
+        return {"checked": False, "hedge_account_id": acct["hedge_account_id"],
+                "why": f"nothing says what {acct['label']} was funded with"}
 
-    led = conn.execute("""
-        SELECT COALESCE(SUM(realised_pnl), 0) pnl,
-               COALESCE(SUM(exec_cost), 0) cost,
-               SUM(CASE WHEN state='closed' AND realised_pnl = 0 THEN 1 ELSE 0 END) zeros,
-               COUNT(*) n
-          FROM hedge_position
-         WHERE account_id=? AND state='closed'""", (account_id,)).fetchone()
-
-    account_delta = float(latest["balance"] or 0) - float(opening["balance"] or 0)
-    ledger_net = float(led["pnl"]) - float(led["cost"])
-    drift = account_delta - ledger_net
-    # A cent of rounding is not a drift; 2% of a real move, or a dollar, is.
-    tolerance = max(1.0, abs(account_delta) * 0.02)
+    drift = acct["drift"]
+    # A cent of rounding is not a drift. 0.2% of the book, or a dollar: tighter
+    # than the old 2%-of-a-delta, because both sides are now records rather
+    # than two readings of a moving number.
+    tolerance = max(1.0, abs(acct["book"]) * 0.002)
     return {
-        "checked": True, "account_id": account_id,
-        "hedge_login": login,
-        # True when the baseline is this account's FIRST reading rather than one
-        # taken before the lineage opened -- i.e. the personal account was
-        # changed or first seen mid-attempt, so anything that happened on it
-        # before that reading is outside the comparison.
-        "baseline_is_first_sight": changed,
-        "opening_balance": float(opening["balance"] or 0),
-        "opening_at": opening["at_ts"],
-        "current_balance": float(latest["balance"] or 0),
-        "current_at": latest["at_ts"],
-        "account_delta": account_delta,
-        "ledger_net": ledger_net,
-        "ledger_pnl": float(led["pnl"]), "ledger_cost": float(led["cost"]),
-        "pairs_closed": int(led["n"] or 0),
+        "checked": True,
+        "hedge_account_id": acct["hedge_account_id"],
+        "label": acct["label"], "broker_login": acct["broker_login"],
+        "funded": acct["funded"], "funding_implied": acct["funding_implied"],
+        "opening": acct["opening"],
+        "withdrawn": acct["withdrawn"], "fees_paid": acct["fees_paid"],
+        "hedge_pnl": acct["hedge_pnl"], "exec_cost": acct["exec_cost"],
+        "pairs_closed": acct["pairs"],
         # A closed pair recorded at exactly zero is the shape the bug took.
-        "pairs_at_zero": int(led["zeros"] or 0),
-        "drift": drift, "tolerance": tolerance,
+        "pairs_at_zero": acct["pairs_at_zero"],
+        "book": acct["book"], "broker_balance": acct["balance"],
+        "drift": drift, "tolerance": round(tolerance, 2),
         "agrees": abs(drift) <= tolerance,
+        "as_of": acct["last_seen"],
     }
 
 
-def _check_reconciliation(conn: sqlite3.Connection, account_id: int) -> None:
+def _check_reconciliation(conn: sqlite3.Connection,
+                          hedge_account_id: int | None = None) -> None:
     """Raise when the ledger and the account have parted company. Clear when
     they come back together.
 
@@ -979,26 +1061,28 @@ def _check_reconciliation(conn: sqlite3.Connection, account_id: int) -> None:
     arrival of the broker's own number is the moment to ask the question. It is
     also the moment the answer can be yes, which is why the clear lives here.
     """
-    r = reconcile(conn, account_id)
+    r = reconcile(conn, hedge_account_id)
     if not r.get("checked"):
         return
+    hid = r["hedge_account_id"]
     if r.get("agrees"):
-        safety.clear_alert(conn, f"hedge_ledger_drift:{account_id}")
+        safety.clear_alert(conn, f"hedge_ledger_drift:{hid}")
         return
     safety.raise_alert(
         conn, "hedge_ledger_drift", "warn",
-        f"the ledger and the hedge account disagree by "
-        f"{r['drift']:,.2f} on lineage {account_id}",
-        f"hedge_ledger_drift:{account_id}", account_id=account_id,
-        detail={"account_delta": r["account_delta"],
-                "ledger_net": r["ledger_net"],
+        f"{r['label']} holds {r['broker_balance']:,.2f}, the books say "
+        f"{r['book']:,.2f} - {r['drift']:+,.2f}",
+        f"hedge_ledger_drift:{hid}",
+        detail={"hedge_account_id": hid, "book": r["book"],
+                "broker_balance": r["broker_balance"],
+                "funded": r["funded"], "funding_implied": r["funding_implied"],
+                "withdrawn": r["withdrawn"], "fees_paid": r["fees_paid"],
+                "hedge_pnl": r["hedge_pnl"],
                 "pairs_at_zero": r["pairs_at_zero"],
-                "hedge_login": r["hedge_login"],
-                "baseline_is_first_sight": r["baseline_is_first_sight"],
                 "note": "the broker's balance is the truth. A pair recorded at "
-                        "0.00 is the usual cause; a deposit or withdrawal on "
-                        "the personal account is the usual false alarm, as is "
-                        "a baseline taken on first sight of the account."})
+                        "0.00 is one cause; money moved on this account "
+                        "without a record of it is the other -- record it on "
+                        "the Hedge tab and this clears itself."})
 
 
 def _recompute_basis(conn: sqlite3.Connection, ticket: int,
@@ -1089,8 +1173,191 @@ def heartbeat(conn: sqlite3.Connection, body: dict, *, node_id: str) -> dict:
           int(bool(body.get("session_alive"))), int(bool(body.get("execute"))),
           body.get("poll_interval_ms"), body.get("outbox_unsent"), now(),
           json.dumps(body)))
+    if (body.get("role") or "") == "hedge":
+        _discover_hedge_account(conn, node_id, body)
     _record_equity(conn, node_id, body)
     return {"ok": True}
+
+
+def _discover_hedge_account(conn: sqlite3.Connection, node_id: str,
+                            body: dict) -> int | None:
+    """Register the account the hedge agent is reporting, if it is new.
+
+    NOBODY TYPES AN ACCOUNT IN. The agent already reports the login, the
+    balance, the equity, the free margin and the currency on every heartbeat;
+    the only thing a human has to assert is where the money came from, which no
+    API can know. So a login this registry has not seen becomes a row with
+    status 'discovered', and the Hedge tab offers one action against it:
+    "funded with $X", prefilled from the first balance read.
+
+    This also turns the failure of 14 Oct into an event. The personal account
+    was switched between attempts and nothing anywhere noticed: the chart's
+    start line, the reconciliation baseline and the equity series all silently
+    moved to a different account. A new login now announces itself.
+    """
+    login = body.get("broker_login")
+    if login in (None, "", 0):
+        return None                 # a heartbeat sent before the terminal linked
+    login = str(login)
+    stamp = now()
+    row = conn.execute("SELECT hedge_account_id, status FROM hedge_account "
+                       "WHERE broker_login=?", (login,)).fetchone()
+    balance, equity = body.get("balance"), body.get("equity")
+    if row is not None:
+        conn.execute("""UPDATE hedge_account
+                           SET balance=COALESCE(?, balance),
+                               equity=COALESCE(?, equity),
+                               margin_free=COALESCE(?, margin_free),
+                               last_seen=?, node_id=?
+                         WHERE hedge_account_id=?""",
+                     (balance, equity, body.get("margin_free"), stamp, node_id,
+                      row["hedge_account_id"]))
+        return int(row["hedge_account_id"])
+
+    conn.execute("""INSERT INTO hedge_account (broker_login, currency,
+                        funded, balance, equity, margin_free, first_balance,
+                        first_seen, last_seen, status, node_id, note)
+                    VALUES (?,?,0,?,?,?,?,?,?,'discovered',?,?)""",
+                 (login, body.get("currency") or "USD", balance, equity,
+                  body.get("margin_free"), balance, stamp, stamp, node_id,
+                  "discovered from the hedge agent's heartbeat"))
+    new_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+    # Only the FIRST one is adopted automatically. A second new login while one
+    # is already active is the thing that went wrong in October, so it is
+    # reported and left for the operator rather than silently taking over.
+    others = conn.execute(
+        "SELECT COUNT(*) n FROM hedge_account WHERE status='active'"
+    ).fetchone()["n"]
+    if not others:
+        conn.execute("UPDATE hedge_account SET status='active' "
+                     "WHERE hedge_account_id=?", (new_id,))
+    safety.raise_alert(
+        conn, "hedge_account_new", "info",
+        f"new hedge account {login} seen holding "
+        f"{float(balance or 0):,.2f}" + ("" if not others else
+                                         " while another is still active"),
+        f"hedge_account_new:{login}", node_id=node_id,
+        detail={"hedge_account_id": new_id, "broker_login": login,
+                "first_balance": balance, "adopted": not others,
+                "note": "say where its money came from on the Hedge tab and "
+                        "the reconciliation can check it against the broker."})
+    return new_id
+
+
+def active_hedge_account(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    """The account hedges are placed on: the active one, else the newest seen."""
+    return conn.execute(
+        "SELECT * FROM hedge_account "
+        " ORDER BY status='active' DESC, last_seen DESC LIMIT 1").fetchone()
+
+
+def hedge_accounts(conn: sqlite3.Connection) -> list[dict]:
+    """Every account the hedges have ever been placed on, with its books.
+
+    `book` is what this system believes the broker is holding:
+
+        funding - withdrawals - fees paid out of it + realised hedge P&L
+
+    and `balance` is what the broker says. They are the same question asked of
+    two different authorities, which is the whole point of keeping the record.
+    """
+    out = []
+    for row in conn.execute("SELECT * FROM hedge_account "
+                            " ORDER BY status='active' DESC, first_seen DESC"):
+        out.append(_hedge_account_row(conn, row))
+    return out
+
+
+def _hedge_account_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
+    hid = int(row["hedge_account_id"])
+    cash = conn.execute("""
+        SELECT COALESCE(SUM(CASE WHEN kind='hedge_funding' THEN -amount END),0) funded,
+               COALESCE(SUM(CASE WHEN kind='hedge_withdrawal' THEN amount END),0) withdrawn,
+               COALESCE(SUM(CASE WHEN kind IN ('eval_fee','chargeback')
+                                 THEN -amount END),0) fees
+          FROM cash_flow WHERE hedge_account_id=?""", (hid,)).fetchone()
+    pnl = conn.execute("""
+        SELECT COALESCE(SUM(realised_pnl - exec_cost),0) net,
+               COALESCE(SUM(realised_pnl),0) gross,
+               COALESCE(SUM(exec_cost),0) cost,
+               COUNT(*) pairs,
+               SUM(CASE WHEN state='closed' AND realised_pnl = 0 THEN 1 ELSE 0 END) zeros
+          FROM hedge_position
+         WHERE hedge_account_id=? AND state='closed'""", (hid,)).fetchone()
+
+    funded = round(float(cash["funded"]), 2)
+    withdrawn = round(float(cash["withdrawn"]), 2)
+    fees = round(float(cash["fees"]), 2)
+    # NO FUNDING ROW YET, so the first balance the agent ever read stands in for
+    # the opening deposit. Said out loud rather than assumed: it is whatever the
+    # account happened to be holding when the agent first looked, and on
+    # 474724154 that reading landed mid-trade and was 32.83 out.
+    implied = not funded and row["first_balance"] is not None
+    opening = float(row["first_balance"] or 0.0) if implied else funded
+    book = round(opening - withdrawn - fees + float(pnl["net"]), 2)
+    balance = None if row["balance"] is None else float(row["balance"])
+    drift = None if balance is None else round(balance - book, 2)
+    return {
+        "hedge_account_id": hid,
+        "label": row["label"] or f"login {row['broker_login']}",
+        "broker": row["broker"], "broker_login": row["broker_login"],
+        "broker_server": row["broker_server"],
+        "currency": row["currency"], "status": row["status"],
+        "node_id": row["node_id"],
+        "funded": funded, "funding_implied": implied,
+        "opening": round(opening, 2),
+        "withdrawn": withdrawn, "fees_paid": fees,
+        "hedge_pnl": round(float(pnl["net"]), 2),
+        "hedge_gross": round(float(pnl["gross"]), 2),
+        "exec_cost": round(float(pnl["cost"]), 2),
+        "pairs": int(pnl["pairs"] or 0),
+        "pairs_at_zero": int(pnl["zeros"] or 0),
+        "book": book, "balance": balance,
+        "equity": None if row["equity"] is None else float(row["equity"]),
+        "margin_free": (None if row["margin_free"] is None
+                        else float(row["margin_free"])),
+        "first_balance": (None if row["first_balance"] is None
+                          else float(row["first_balance"])),
+        "profit": (None if balance is None else round(balance - opening, 2)),
+        "drift": drift,
+        "agrees": (None if drift is None
+                   else abs(drift) <= max(1.0, abs(book) * 0.002)),
+        "first_seen": row["first_seen"], "last_seen": row["last_seen"],
+        "closed_at": row["closed_at"],
+        "closing_balance": (None if row["closing_balance"] is None
+                            else float(row["closing_balance"])),
+        "note": row["note"],
+    }
+
+
+def hedge_movements(conn: sqlite3.Connection, hedge_account_id: int,
+                    limit: int = 100) -> list[dict]:
+    """This account's money, newest first, with the book after each movement.
+
+    The running figure walks BACKWARDS from the current book for the same reason
+    `fleet.cash_ledger` does: the oldest row shown has to carry the true figure
+    at that moment, not a total of the rows that fit on screen.
+    """
+    rows = conn.execute("""
+        SELECT c.flow_id, c.kind, c.amount, c.at_ts, c.note, c.reference,
+               c.entered_by, c.account_id, a.label AS account_label
+          FROM cash_flow c
+          LEFT JOIN prop_account a USING (account_id)
+         WHERE c.hedge_account_id=?
+         ORDER BY c.at_ts DESC, c.flow_id DESC LIMIT ?""",
+        (hedge_account_id, limit)).fetchall()
+    row = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
+                       (hedge_account_id,)).fetchone()
+    running = _hedge_account_row(conn, row)["book"] if row else 0.0
+    out = []
+    for r in rows:
+        entry = dict(r)
+        entry["running"] = round(running, 2)
+        # Funding is negative in the ledger (it leaves the bankroll) and
+        # POSITIVE to this account, so every sign flips on the way in here.
+        running += float(r["amount"])
+        out.append(entry)
+    return out
 
 
 # A heartbeat every five seconds is 17,280 a day per role, and an account that
@@ -1157,9 +1424,14 @@ def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
     # against -- so this, and not the close event, is where the question gets
     # asked. See `_check_reconciliation`.
     if banked and (body.get("role") or "") == "hedge":
-        active = _active_id(conn)
-        if active:
-            _check_reconciliation(conn, active)
+        # The account that just spoke, by its login -- not the active lineage,
+        # and not "whatever account is active". The balance that moved belongs
+        # to exactly one broker account and that is the one to check.
+        row = conn.execute("SELECT hedge_account_id FROM hedge_account "
+                           "WHERE broker_login=?",
+                           (None if login is None else str(login),)).fetchone()
+        if row is not None:
+            _check_reconciliation(conn, int(row["hedge_account_id"]))
 
 
 # ---------------------------------------------------------------------------
@@ -1591,10 +1863,26 @@ def state(conn: sqlite3.Connection) -> dict:
                     f"{threshold:.0f} pts, {eff['settled']} lineage(s) settled"),
     }
 
+    # A SUMMARY, not the Hedge tab's payload. The badge on that sub-tab has to
+    # be right while the operator is looking at a different one -- a warning
+    # that only appears once you have already opened the panel it is about is
+    # not a warning -- and this is the one number worth interrupting for: the
+    # books and the broker disagreeing about the money.
+    rec = reconcile(conn)
+    hedge_badge = {
+        "checked": bool(rec.get("checked")),
+        "label": rec.get("label"),
+        "agrees": rec.get("agrees"),
+        "drift": rec.get("drift"),
+        "funding_implied": rec.get("funding_implied"),
+        "why": rec.get("why"),
+        "accounts": conn.execute(
+            "SELECT COUNT(*) n FROM hedge_account").fetchone()["n"],
+    }
     return {"lineage": header, "pairs": pairs, "history": history,
             "roles": roles, "policy": pol, "effectiveness": eff,
-            "bankroll": fleet.bankroll(conn), "readiness": readiness,
-            "refusals": refusals,
+            "bankroll": _factory_bankroll(conn), "readiness": readiness,
+            "refusals": refusals, "hedge": hedge_badge,
             "latency": {"n": n_basis,
                         "avg_basis": float(stats["avg_b"] or 0.0),
                         "median_basis": median_basis,
@@ -1728,98 +2016,91 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
             "SELECT COUNT(*) n FROM audit_log "
             "WHERE action='factory.delete_lineage'").fetchone()["n"]),
     }
-    # NOT `cash_flow`: that is the ladder's bankroll -- a deposit and five
-    # evaluation fees that this system neither spent nor earned. The factory's
-    # bankroll is the personal account the hedges are placed on, and the only
-    # honest source for it is the agent that is logged into it.
-    account = hedge_account(conn)
-    # Thinned once, for both: the browser has no use for 1,576 readings it
-    # cannot draw, and this endpoint is fetched every 20 seconds.
-    curve = _chart_points(_equity_curve(conn, "hedge"))
-    return {"attempts": attempts, "totals": totals,
-            "hedge_account": account, "curve": curve,
-            "curve_spec": _equity_spec(curve, account.get("started_at_balance")),
-            "reconciliation": reconcile(conn)}
+    # THE HEDGE ACCOUNT IS NOT PART OF A JOURNEY. It outlives every attempt and
+    # is the thing they are all paid for out of, so it has its own tab and its
+    # own endpoint -- `factory.hedge` -- and this one is attempts and stages.
+    # That also took 80% of this payload with it, which is what lets the chart
+    # over there carry enough points to be worth zooming.
+    return {"attempts": attempts, "totals": totals}
 
 
 def hedge_account(conn: sqlite3.Connection) -> dict:
-    """The personal account the hedges are placed on, as the agent last saw it.
+    """The account the hedges are placed on now, as a record.
 
-    Straight off the hedge role's heartbeat. Nothing here is entered by hand,
-    which is the point: an account figure a person types is a figure that is
-    wrong by the time it is read.
+    Was an inference off the newest heartbeat; is now the active row of
+    `hedge_account`, which the agent keeps current and nobody types into. The
+    heartbeat freshness still comes from `factory_heartbeat`, because "the
+    balance is 3,573.98" and "we last heard that an hour ago" are different
+    facts and only one of them is in the registry.
     """
-    row = conn.execute(
-        "SELECT * FROM factory_heartbeat WHERE role='hedge' "
-        "ORDER BY last_ping DESC LIMIT 1").fetchone()
+    row = active_hedge_account(conn)
     if row is None:
         return {"reporting": False}
-    try:
-        facts = json.loads(row["facts"] or "{}")
-    except (ValueError, TypeError):
-        facts = {}
-    age = _age(row["last_ping"])
-    # THIS account's first reading, not the first reading ever. The operator
-    # opens a fresh personal account between attempts, and taking the earliest
-    # row of all of them put a previous account's opening balance under a chart
-    # of the current one -- so the start line, the profit band and the chart's
-    # own y-range were all measuring against an account that no longer exists.
-    login = facts.get("broker_login")
-    first = conn.execute(
-        "SELECT balance FROM agent_equity WHERE role='hedge' "
-        "AND broker_login IS ? ORDER BY id LIMIT 1",
-        (None if login is None else str(login),)).fetchone()
-    return {
+    acct = _hedge_account_row(conn, row)
+    hb = conn.execute("SELECT node_id, last_ping FROM factory_heartbeat "
+                      "WHERE role='hedge' ORDER BY last_ping DESC LIMIT 1"
+                      ).fetchone()
+    age = _age(hb["last_ping"]) if hb else None
+    acct.update({
         "reporting": True,
-        "node_id": row["node_id"],
-        "broker_login": login,
-        "balance": facts.get("balance"),
-        "equity": facts.get("equity"),
-        "margin_free": facts.get("margin_free"),
-        "currency": facts.get("currency") or "USD",
-        "trade_allowed": facts.get("trade_allowed"),
-        "last_ping": row["last_ping"],
+        "node_id": (hb["node_id"] if hb else None) or acct.get("node_id"),
+        "last_ping": hb["last_ping"] if hb else None,
         "age_s": age,
         # STALE, not absent: a balance from an agent that stopped reporting an
         # hour ago is a recording, and saying so is the difference between a
         # number and a claim about now.
         "stale": bool(age is not None and age >= AGENT_STALE_SECONDS),
-        "started_at_balance": (None if first is None
-                               else float(first["balance"] or 0.0)),
-    }
+        # The name the chart's start line is drawn at, and what it means.
+        "started_at_balance": acct["opening"],
+    })
+    return acct
 
 
-def _equity_curve(conn: sqlite3.Connection, role: str = "hedge",
-                  limit: int = 4000) -> list[dict]:
-    """The account's own equity over time, as its agent reported it.
+def _equity_curve(conn: sqlite3.Connection, hedge_account_id: int | None = None,
+                  role: str = "hedge", limit: int = 4000) -> list[dict]:
+    """One account's equity over time, as its agent reported it.
 
-    ONE account: the one reporting now. Across a change of personal account the
-    unfiltered series drew a vertical cliff between the old account's closing
-    balance and the new one's opening one, which `_chart_points` then dutifully
-    marked as a settled trade of -660.72.
+    BY ACCOUNT, not by role. The unfiltered series spanned every personal
+    account the agent had ever been pointed at and drew a vertical cliff
+    between the old account's closing balance and the new one's opening one,
+    which `_chart_points` then dutifully marked as a settled trade of -660.72.
     """
-    login = conn.execute(
-        "SELECT broker_login FROM agent_equity WHERE role=? "
-        "ORDER BY id DESC LIMIT 1", (role,)).fetchone()
-    if login is None:
-        return []
+    login = None
+    if hedge_account_id:
+        row = conn.execute("SELECT broker_login FROM hedge_account "
+                           "WHERE hedge_account_id=?",
+                           (hedge_account_id,)).fetchone()
+        if row is None:
+            return []
+        login = row["broker_login"]
+    else:
+        row = conn.execute("SELECT broker_login FROM agent_equity WHERE role=? "
+                           "ORDER BY id DESC LIMIT 1", (role,)).fetchone()
+        if row is None:
+            return []
+        login = row["broker_login"]
     rows = conn.execute(
         "SELECT at_ts, balance, equity FROM agent_equity WHERE role=? "
         "AND broker_login IS ? ORDER BY id DESC LIMIT ?",
-        (role, login["broker_login"], limit)).fetchall()
+        (role, login, limit)).fetchall()
     return [{"at": r["at_ts"],
              "balance": float(r["balance"] or 0.0),
              "equity": float(r["equity"] or 0.0)}
             for r in reversed(rows)]
 
 
-def _chart_points(points: list[dict], cap: int = 400) -> list[dict]:
+def _chart_points(points: list[dict], cap: int = 1500) -> list[dict]:
     """Enough points to show the shape, never more than can be drawn.
 
     A point where the BALANCE changed is a settled trade and is always kept --
     those are the only moments anything actually happened. The rest are an open
-    position breathing, and beyond a few hundred of them a line chart turns into
-    a smear.
+    position breathing, and beyond a few thousand of them a line chart turns
+    into a smear.
+
+    The cap was 400 while this rode on the 4-second `/factory/state` poll. It
+    now has its own endpoint, fetched when the Hedge tab is opened, so it can
+    afford the detail -- which it has to, because the chart can be zoomed and
+    zooming into a thinned series shows interpolation rather than data.
     """
     out = []
     prev_balance = None
@@ -1849,9 +2130,17 @@ def _equity_spec(points: list[dict], started: float | None) -> dict | None:
       * every point was drawn, including an equity reading every five seconds
         for as long as a hedge was open.
 
-    What it shows now: equity as the line, the account's starting balance as a
+    What it shows: equity as the line, the account's opening balance as a
     reference, the band between them -- which is the profit or the drawdown,
     read directly -- and a dot on each settled trade.
+
+    DRAG TO PAN, WHEEL TO ZOOM, on both axes. A fixed window is fine for a
+    two-day account and useless for a two-month one. The interval selection is
+    bound to the SCALES, which is what turns a selection into navigation, and
+    it has to live on a unit spec rather than the `layer` root -- a param
+    declared up here is not applied to the layers' own scales, and the chart
+    renders static with no error to say why. It sits on the line, which is the
+    layer whose x and y every other layer shares.
     """
     if not points:
         return None
@@ -1879,7 +2168,7 @@ def _equity_spec(points: list[dict], started: float | None) -> dict | None:
 
     return {
         "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
-        "background": "transparent", "width": "container", "height": 260,
+        "background": "transparent", "width": "container", "height": 300,
         "padding": {"top": 8, "right": 12, "bottom": 4, "left": 4},
         "data": {"values": values},
         "encoding": {"x": x},
@@ -1895,6 +2184,11 @@ def _equity_spec(points: list[dict], started: float | None) -> dict | None:
              "encoding": {"y": y, "y2": {"datum": round(base, 2)}}},
             {"mark": {"type": "line", "color": "#5e81f4", "strokeWidth": 2,
                       "interpolate": "monotone"},
+             # HERE, not at the top level. See the docstring.
+             "params": [{"name": "span",
+                         "select": {"type": "interval",
+                                    "encodings": ["x", "y"]},
+                         "bind": "scales"}],
              "encoding": {"y": y}},
             # One dot per settled trade -- the only moments anything happened.
             {"transform": [{"filter": "datum.trade"}],
@@ -1922,6 +2216,242 @@ def _equity_spec(points: list[dict], started: float | None) -> dict | None:
         "config": {"view": {"stroke": None},
                    "axis": {"labelFont": "inherit", "titleFont": "inherit"}},
     }
+
+
+def hedge(conn: sqlite3.Connection, hedge_account_id: int | None = None) -> dict:
+    """The Hedge tab: the accounts, and everything about one of them.
+
+    Its own endpoint rather than a corner of `/factory/journey`, for two
+    reasons. The hedge account is not part of an attempt's journey -- it
+    outlives every attempt and is the thing they are all paid for out of -- and
+    a chart that can be zoomed needs more points than a 4-second poll can
+    carry.
+    """
+    accounts = hedge_accounts(conn)
+    if not accounts:
+        return {"accounts": [], "selected": None, "bankroll": _factory_bankroll(conn)}
+    chosen = None
+    if hedge_account_id:
+        chosen = next((a for a in accounts
+                       if a["hedge_account_id"] == int(hedge_account_id)), None)
+    if chosen is None:
+        chosen = accounts[0]            # active first, by hedge_accounts' order
+    hid = chosen["hedge_account_id"]
+    curve = _equity_curve(conn, hid)
+    return {
+        "accounts": accounts,
+        "selected": chosen,
+        "curve": curve,
+        "curve_spec": _equity_spec(curve, chosen["opening"]),
+        "movements": hedge_movements(conn, hid),
+        "reconciliation": reconcile(conn, hid),
+        "bankroll": _factory_bankroll(conn),
+        # Which attempts this account carried, so "what did it earn, and on
+        # what" is one question rather than two tabs.
+        "attempts": [dict(r) for r in conn.execute("""
+            SELECT s.account_id, s.stage, s.outcome, s.hedge_pnl, s.exec_cost,
+                   s.pairs, s.opened_at, s.closed_at, a.close_reason
+              FROM hedge_stage s JOIN prop_account a USING (account_id)
+             WHERE s.hedge_account_id=?
+             ORDER BY s.stage_id DESC""", (hid,))],
+    }
+
+
+def hedge_account_save(conn: sqlite3.Connection, body: dict, *,
+                       actor: str) -> dict:
+    """Label an account, or hand the active flag to a different one.
+
+    Not a create. An account arrives by the agent reporting a login this
+    registry has not seen -- the one source that cannot be mistyped -- and what
+    a human knows that a broker API does not is what to call it and which one
+    is in use.
+    """
+    hid = body.get("hedge_account_id")
+    if not hid:
+        return _refuse("hedge_account_id is required")
+    row = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
+                       (hid,)).fetchone()
+    if row is None:
+        return _refuse(f"no hedge account {hid}")
+
+    before, after = {}, {}
+    for field in ("label", "broker", "broker_server", "note"):
+        if body.get(field) is None:
+            continue
+        value = str(body[field]).strip() or None
+        if value != row[field]:
+            before[field], after[field] = row[field], value
+            conn.execute(f"UPDATE hedge_account SET {field}=? "
+                         "WHERE hedge_account_id=?", (value, hid))
+
+    want = str(body.get("status") or "").strip().lower()
+    if want and want != row["status"]:
+        if want not in ("discovered", "active", "retired"):
+            return _refuse("status must be discovered, active or retired")
+        if want == "active":
+            if row["closed_at"] is not None:
+                return _refuse(
+                    f"{row['broker_login']} is retired. Reopen it by clearing "
+                    f"its closing balance first - a retired account that comes "
+                    f"back is a different thing from one that never left.")
+            # ONE ACTIVE ACCOUNT. Hedges are placed by one agent on one
+            # terminal, so two accounts marked active is a claim the system
+            # cannot honour -- and whichever one `active_hedge_account` picked
+            # would then be deciding the chart, the reconciliation and the
+            # default fee source.
+            conn.execute("UPDATE hedge_account SET status='discovered' "
+                         "WHERE status='active' AND hedge_account_id<>?", (hid,))
+        before["status"], after["status"] = row["status"], want
+        conn.execute("UPDATE hedge_account SET status=? WHERE hedge_account_id=?",
+                     (want, hid))
+
+    if not after:
+        return _ok(hedge_account_id=int(hid), changed=False)
+    safety.audit(conn, actor, "factory.hedge_account_save", "hedge_account",
+                 str(hid), before=before, after=after)
+    return _ok(hedge_account_id=int(hid), changed=True, **after)
+
+
+def hedge_movement(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Capital into a hedge account, or money out of it.
+
+    Two directions and they are not symmetrical in meaning:
+
+      * **funding** is the bankroll putting capital at a broker. It is not
+        spent -- it is the same money, somewhere it can carry a hedge.
+      * **a withdrawal** is that float coming back. Taking the profit off a
+        blown attempt is this: the account goes 3,573.98 -> 3,000.00 and the
+        bankroll gains 573.98, which is what pays for the next evaluation.
+
+    RECORDING IS NOT OPTIONAL, even though withdrawing is. An unrecorded
+    movement is indistinguishable from the ledger losing a pair's P&L, which is
+    exactly the failure that cost attempt 13 its accuracy -- and with the
+    movement on record the reconciliation clears itself instead of standing
+    there accusing the books of something the operator did on purpose.
+    """
+    hid = body.get("hedge_account_id")
+    if not hid:
+        row = active_hedge_account(conn)
+        if row is None:
+            return _refuse("no hedge account has reported yet")
+        hid = int(row["hedge_account_id"])
+    row = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
+                       (hid,)).fetchone()
+    if row is None:
+        return _refuse(f"no hedge account {hid}")
+
+    kind = str(body.get("kind") or "").strip().lower()
+    aliases = {"funding": "hedge_funding", "deposit": "hedge_funding",
+               "in": "hedge_funding", "hedge_funding": "hedge_funding",
+               "withdrawal": "hedge_withdrawal", "out": "hedge_withdrawal",
+               "profit": "hedge_withdrawal",
+               "hedge_withdrawal": "hedge_withdrawal"}
+    kind = aliases.get(kind, "")
+    if not kind:
+        return _refuse("kind must be 'funding' (money in) or 'withdrawal' "
+                       "(money out)")
+    try:
+        amount = abs(float(body.get("amount")))
+    except (TypeError, ValueError):
+        return _refuse(f"amount {body.get('amount')!r} is not a number")
+    if amount <= 0:
+        return _refuse("amount must be more than zero")
+
+    acct = _hedge_account_row(conn, row)
+    if kind == "hedge_withdrawal":
+        # The broker's balance is the ceiling, not the book: you cannot take out
+        # money that is not there, whatever the books say -- and if the two
+        # disagree, the reconciliation is the thing to look at first.
+        held = acct["balance"]
+        if held is not None and amount > held + 1e-9:
+            return _refuse(
+                f"{acct['label']} holds {held:,.2f}; {amount:,.2f} cannot come "
+                f"out of it.")
+
+    booked = control.cash_add(
+        conn, kind=kind, amount=amount, hedge_account_id=int(hid),
+        currency=row["currency"] or "USD", at_ts=body.get("at_ts"),
+        reference=body.get("reference"), note=body.get("note"), actor=actor)
+    if not booked.get("ok", True):
+        return booked
+
+    # The movement may be exactly what the drift was: ask again rather than
+    # leave a warning standing about money the operator has just explained.
+    _check_reconciliation(conn, int(hid))
+    safety.audit(conn, actor, "factory.hedge_movement", "hedge_account",
+                 str(hid), after={"kind": kind, "amount": amount,
+                                  "note": body.get("note")})
+    after = _hedge_account_row(conn, conn.execute(
+        "SELECT * FROM hedge_account WHERE hedge_account_id=?", (hid,)).fetchone())
+    return _ok(hedge_account_id=int(hid), kind=kind, amount=amount,
+               funded=after["funded"], book=after["book"],
+               balance=after["balance"], drift=after["drift"])
+
+
+def hedge_retire(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Close an account's record, with the balance it finished on.
+
+    Retiring is not deleting, and the row is not optional history: the attempts
+    it carried are settled against it, and its funding rows are what explain
+    where the bankroll went. What retiring does is stop it being the account
+    the chart, the reconciliation and the default fee source all mean.
+    """
+    hid = body.get("hedge_account_id")
+    if not hid:
+        return _refuse("hedge_account_id is required")
+    row = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
+                       (hid,)).fetchone()
+    if row is None:
+        return _refuse(f"no hedge account {hid}")
+    if row["closed_at"] is not None:
+        return _refuse(f"{row['broker_login']} is already retired")
+
+    open_pairs = conn.execute(
+        "SELECT COUNT(*) n FROM hedge_position "
+        "WHERE hedge_account_id=? AND state IN ('open','pending','held')",
+        (hid,)).fetchone()["n"]
+    if open_pairs and not body.get("force"):
+        return _refuse(
+            f"{row['broker_login']} still carries {open_pairs} live hedge "
+            f"pair(s). Retiring it would leave them attached to an account "
+            f"nothing is watching.")
+
+    acct = _hedge_account_row(conn, row)
+    closing = body.get("closing_balance")
+    closing = acct["balance"] if closing is None else abs(float(closing))
+    conn.execute("""UPDATE hedge_account
+                       SET status='retired', closed_at=?, closing_balance=?,
+                           note=COALESCE(?, note)
+                     WHERE hedge_account_id=?""",
+                 (now(), closing, body.get("note"), hid))
+    safety.clear_alert(conn, f"hedge_ledger_drift:{hid}")
+    safety.audit(conn, actor, "factory.hedge_retire", "hedge_account", str(hid),
+                 before={"status": row["status"]},
+                 after={"status": "retired", "closing_balance": closing,
+                        "book": acct["book"], "drift": acct["drift"]})
+    return _ok(hedge_account_id=int(hid), closing_balance=closing,
+               book=acct["book"], drift=acct["drift"])
+
+
+# The firms whose money is the factory's, as opposed to the ladder's. Read from
+# the attempts that have a hedge ledger rather than hardcoded, so adding a firm
+# needs no change here.
+def _factory_firms(conn: sqlite3.Connection) -> tuple[str, ...]:
+    return tuple(r["firm_id"] for r in conn.execute(
+        "SELECT DISTINCT a.firm_id FROM prop_account a "
+        "JOIN hedge_ledger l USING (account_id)"))
+
+
+def _factory_bankroll(conn: sqlite3.Connection) -> dict:
+    """The bankroll, the factory's half of it.
+
+    `cash_flow` has always been shared with the ladder -- a $3,500 deposit and
+    five August fees the hedge system never spent or earned -- so the unscoped
+    figure described a different experiment. With no factory firms yet the
+    answer is the whole table, which is correct: there is nothing to separate.
+    """
+    firms = _factory_firms(conn)
+    return fleet.bankroll(conn, firms or None)
 
 
 # ---------------------------------------------------------------------------

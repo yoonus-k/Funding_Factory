@@ -33,7 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wwa.live import control, factory, hedger, schema
+from wwa.live import control, factory, fleet, hedger, schema
 
 FAILURES: list[str] = []
 
@@ -89,10 +89,17 @@ def hedge_settled(conn, acct: int, pnl: float, cost: float = 0.0) -> None:
     # `closed_at` matters as much as the P&L: the bankroll walk selects settled
     # hedges by it, and a row without one is a trade that happened at no time.
     stamp = datetime.utcnow().isoformat()
+    # ...and `hedge_account_id`, which `HEDGE_PLACED` stamps in production. A
+    # pair without it is invisible to that account's book, so the broker's
+    # balance and the books part company by exactly the trade -- which is the
+    # drift this helper is used to test the absence of.
+    home = factory.active_hedge_account(conn)
     conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id, state,
-                        realised_pnl, exec_cost, opened_at, closed_at)
-                    VALUES (?,?,'closed',?,?,?,?)""",
-                 (_TICKET[0], acct, pnl, cost, stamp, stamp))
+                        realised_pnl, exec_cost, opened_at, closed_at,
+                        hedge_account_id)
+                    VALUES (?,?,'closed',?,?,?,?,?)""",
+                 (_TICKET[0], acct, pnl, cost, stamp, stamp,
+                  None if home is None else int(home["hedge_account_id"])))
     hedger.observe_trade(conn, acct, hedge_pnl=pnl, exec_cost=cost)
 
 
@@ -732,7 +739,7 @@ def test_a_pair_is_filed_under_the_stage_it_was_taken_in():
 
 
 def test_the_bankroll_is_the_hedge_account_and_nobody_types_it():
-    print("\n18. the bankroll is the hedge account, reported not entered")
+    print("\n18. the hedge account: discovered, not entered")
     conn = fresh()
     acct = open_one(conn)
 
@@ -741,17 +748,31 @@ def test_the_bankroll_is_the_hedge_account_and_nobody_types_it():
     # never spent, on an axis labelled "bankroll".
     control.cash_add(conn, kind="deposit", amount=3500.0, actor="check")
 
-    def beat(balance, equity, at=None):
+    def beat(balance, equity, login=474741214):
         factory.heartbeat(conn, {"role": "hedge", "lineage_id": str(acct),
                                  "session_alive": True, "execute": True,
-                                 "broker_login": 474741214, "currency": "USD",
+                                 "broker_login": login, "currency": "USD",
                                  "balance": balance, "equity": equity,
                                  "margin_free": balance}, node_id="hedge-pc-1")
 
+    # NOBODY TYPES AN ACCOUNT IN. One heartbeat is enough to register it.
     beat(3000.0, 3000.0)
+    accounts = factory.hedge_accounts(conn)
+    check("one heartbeat registers the account", len(accounts), 1)
+    check("...as discovered and adopted", accounts[0]["status"], "active")
+    check("...with the login it is actually on",
+          accounts[0]["broker_login"], "474741214")
+    check("...and the balance the agent read", accounts[0]["balance"], 3000.0)
+    check("...while nothing claims it was funded",
+          accounts[0]["funded"], 0.0)
+    check("...so the opening figure is flagged as a guess",
+          accounts[0]["funding_implied"], True)
+    check("...and it is announced", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_account_new'"
+    ).fetchone()["n"], 1)
+
     acc = factory.hedge_account(conn)
-    check("the account comes from the agent", acc["balance"], 3000.0)
-    check("...with the login it is actually on", acc["broker_login"], 474741214)
+    check("the active account is the one reporting", acc["balance"], 3000.0)
     check("...and where it started", acc["started_at_balance"], 3000.0)
 
     # A heartbeat every five seconds, on an account that has not moved, must not
@@ -760,19 +781,31 @@ def test_the_bankroll_is_the_hedge_account_and_nobody_types_it():
         beat(3000.0, 3000.0)
     n = conn.execute("SELECT COUNT(*) n FROM agent_equity").fetchone()["n"]
     check("a still account is not written 21 times", n, 1)
+    check("...nor registered 21 times", len(factory.hedge_accounts(conn)), 1)
 
     beat(3000.0, 2985.5)              # an open hedge moves equity, not balance
     beat(2985.5, 2985.5)              # it closes
-    j = factory.journey(conn)
-    curve = j["curve"]
+    h = factory.hedge(conn)
+    curve = h["curve"]
     check("every move is a point", len(curve), 3)
     check("the curve is the hedge account", curve[-1]["equity"], 2985.5)
     check("the ladder deposit is NOT in it",
           max(q["equity"] for q in curve), 3000.0)
     check("and the spec carries the same points",
-          len(j["curve_spec"]["data"]["values"]), 3)
+          len(h["curve_spec"]["data"]["values"]), 3)
     check("the spec marks where the account started",
-          j["curve_spec"]["layer"][0]["encoding"]["y"]["datum"], 3000.0)
+          h["curve_spec"]["layer"][0]["encoding"]["y"]["datum"], 3000.0)
+    # DRAGGABLE. The param has to be on a unit spec: declared on the layer
+    # root it is silently not applied and the chart renders static.
+    line = [L for L in h["curve_spec"]["layer"]
+            if L["mark"].get("type") == "line"][0]
+    check("the chart can be panned and zoomed",
+          line["params"][0]["bind"], "scales")
+
+    # The journey no longer carries any of it -- that was 80% of its payload.
+    j = factory.journey(conn)
+    check("the journey is attempts and stages only",
+          sorted(j.keys()), ["attempts", "totals"])
 
     # An agent that has stopped reporting must not have its last balance read as
     # the present tense.
@@ -785,7 +818,6 @@ def test_the_bankroll_is_the_hedge_account_and_nobody_types_it():
     role = [r for r in factory.state(conn)["roles"] if r["role"] == "hedge"][0]
     check("the roles table carries the login", role["broker_login"], 474741214)
     check("...and the equity", role["equity"], 2985.5)
-
 
 
 def test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broker():
@@ -819,11 +851,22 @@ def test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broke
         beat(balance_after)
 
     beat(3000.0)
+    # SAY WHERE THE MONEY CAME FROM. Until this row exists the opening figure is
+    # the first balance anyone happened to read, which is a guess -- and on the
+    # real 474724154 that reading landed mid-trade and was 32.83 out.
+    hid = factory.hedge_accounts(conn)[0]["hedge_account_id"]
+    funded = factory.hedge_movement(
+        conn, {"hedge_account_id": hid, "kind": "funding", "amount": 3000.0},
+        actor="check")
+    check("funding is recorded", funded["funded"], 3000.0)
+    check("...and the books now agree with the broker", funded["drift"], 0.0)
+
     # The pair that worked: measured from the settled deal.
     pair(2553822379, 254.37, 2.31, "deal", 3000.0 - 2.31 + 254.37)
-    r = factory.reconcile(conn, acct)
+    r = factory.reconcile(conn)
     check("a measured pair reconciles", r["agrees"], True)
-    check("...and the account is the reference", r["account_delta"], 252.06)
+    check("...the book is funding plus what it earned", r["book"], 3252.06)
+    check("...and the broker is the reference", r["broker_balance"], 3252.06)
 
     # The pair that did not: the read before the close found nothing, so the
     # agent reported 0.00 -- which used to be indistinguishable from breaking
@@ -838,9 +881,9 @@ def test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broke
         "SELECT note FROM hedge_position WHERE prop_ticket=2561815318")
         .fetchone()["note"] or ""), True)
 
-    r = factory.reconcile(conn, acct)
-    check("the account moved", r["account_delta"], 627.89)
-    check("the ledger did not follow", r["ledger_net"], 249.75)
+    r = factory.reconcile(conn)
+    check("the broker moved", r["broker_balance"], 3627.89)
+    check("the books did not follow", r["book"], 3249.75)
     check("so they do NOT agree", r["agrees"], False)
     check("and the drift is the missing pair", r["drift"], 378.14)
     check("a pair recorded at zero is counted", r["pairs_at_zero"], 1)
@@ -849,12 +892,10 @@ def test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broke
     ).fetchone()["n"] > 0, True)
 
     # A profit of exactly zero, honestly measured, is NOT a failure.
-    beat(627.89 + 3000.0)
-    pair(2561999999, 0.0, 0.0, "deal", 627.89 + 3000.0)
+    pair(2561999999, 0.0, 0.0, "deal", 3627.89)
     check("a genuine break-even does not raise", conn.execute(
         "SELECT COUNT(*) n FROM alert WHERE kind='hedge_unmeasured'"
     ).fetchone()["n"], after)
-
 
 
 def test_one_bad_event_does_not_wedge_the_pipeline():
@@ -992,11 +1033,45 @@ def test_reconciliation_compares_one_account_with_itself():
                           node_id="hedge-pc-1")
 
     beat(474741214, 3000.0)
+    old_id = factory.hedge_accounts(conn)[0]["hedge_account_id"]
+    factory.hedge_movement(conn, {"hedge_account_id": old_id,
+                                  "kind": "funding", "amount": 3000.0},
+                           actor="check")
     beat(474741214, 3627.89)                  # the first attempt's result
     factory.advance(conn, {"outcome": "blown"}, actor="check")
 
     second = open_one(conn)
-    beat(474724154, 3000.0)                   # a DIFFERENT personal account
+    # A DIFFERENT PERSONAL ACCOUNT. This is the moment nothing used to notice:
+    # the chart's start line, the reconciliation baseline and the equity series
+    # all silently moved, and the drift came out at -627.89 -- the PREVIOUS
+    # attempt's profit, arriving as a warning about the attempt after it.
+    beat(474724154, 3000.0)
+    accounts = factory.hedge_accounts(conn)
+    check("the new account is registered on its own", len(accounts), 2)
+    check("...and announced", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_account_new'"
+    ).fetchone()["n"], 2)
+    # NOT adopted automatically while another is active -- that is exactly the
+    # switch that went unnoticed, so it is reported and left to the operator.
+    fresh_acct = [a for a in accounts if a["broker_login"] == "474724154"][0]
+    check("...but it does not take over by itself",
+          fresh_acct["status"], "discovered")
+    check("...and the old one is still the active record",
+          [a for a in accounts if a["status"] == "active"][0]["broker_login"],
+          "474741214")
+
+    new_id = fresh_acct["hedge_account_id"]
+    moved = factory.hedge_account_save(
+        conn, {"hedge_account_id": fresh_acct["hedge_account_id"],
+               "status": "active", "label": "Exness raw 3k"}, actor="check")
+    check("the operator hands it the active flag", moved["ok"], True)
+    check("...and only one account is active", conn.execute(
+        "SELECT COUNT(*) n FROM hedge_account WHERE status='active'"
+    ).fetchone()["n"], 1)
+
+    factory.hedge_movement(conn, {"hedge_account_id": new_id,
+                                  "kind": "funding", "amount": 3000.0},
+                           actor="check")
     factory.ingest(conn, [{"key": "f1", "kind": "PROP_ORDER_FILLED",
                            "prop_ticket": 6001, "lineage_id": str(second),
                            "symbol": "XAUUSD", "side": "buy",
@@ -1006,6 +1081,9 @@ def test_reconciliation_compares_one_account_with_itself():
                            "lineage_id": str(second), "symbol": "XAUUSD",
                            "side": "sell", "volume": 0.34,
                            "price": 4088.09}], node_id="hedge")
+    check("the pair knows which account carried it", conn.execute(
+        "SELECT hedge_account_id FROM hedge_position WHERE prop_ticket=6001"
+    ).fetchone()["hedge_account_id"], new_id)
     factory.ingest(conn, [{"key": "c1", "kind": "HEDGE_CLOSED",
                            "prop_ticket": 6001, "hedge_ticket": 6002,
                            "lineage_id": str(second), "profit": 573.98,
@@ -1014,52 +1092,72 @@ def test_reconciliation_compares_one_account_with_itself():
                            "extra": {"pnl_source": "deal"}}], node_id="hedge")
     beat(474724154, 3573.98)
 
-    r = factory.reconcile(conn, second)
-    # `role='hedge'` alone took the baseline from the PREVIOUS account's closing
-    # 3,627.89 and reported -53.91 against a ledger of +573.98 -- a drift of
-    # -627.89, which is exactly the previous attempt's profit, arriving as a
-    # warning about the attempt after it.
-    check("the baseline is this account's own", r["opening_balance"], 3000.0)
-    check("...named, so a change is visible", str(r["hedge_login"]), "474724154")
-    check("...and first sight mid-attempt is said out loud",
-          r["baseline_is_first_sight"], True)
-    check("so the account and the ledger agree", r["agrees"], True)
-    check("...on the same number", r["account_delta"], 573.98)
-
-    # And the chart: the cliff between two accounts is not a settled trade.
-    acct = factory.hedge_account(conn)
-    check("the chart's start line is this account's",
-          acct["started_at_balance"], 3000.0)
-    pts = factory._equity_curve(conn)
-    check("...the series holds only this account",
-          min(p["balance"] for p in pts), 3000.0)
-    check("...so no phantom trade is drawn", sum(
-        1 for p in factory._chart_points(pts) if p["trade"]), 1)
-
-    # NO FALSE ALARM ON A CLEAN TRADE. The ledger moves on the close and the
-    # balance on the next heartbeat, so the question is asked where the broker's
-    # number arrives -- not on the close, which compared a ledger that had the
-    # trade against a balance that did not and raised a drift of exactly that
-    # trade, every time. Lineage 14 collected four of them.
+    r = factory.reconcile(conn)
+    check("the baseline is this account's own funding", r["opening"], 3000.0)
+    check("...named, so a change is visible", r["broker_login"], "474724154")
+    check("...and it is a record, not a first sighting",
+          r["funding_implied"], False)
+    check("so the books and the broker agree", r["agrees"], True)
+    check("...on the same number", r["book"], 3573.98)
     check("a clean trade raises no drift at all", conn.execute(
-        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_ledger_drift' "
-        "AND account_id=?", (second,)).fetchone()["n"], 0)
+        "SELECT COUNT(*) n FROM alert WHERE dedupe_key=? "
+        "AND cleared_at IS NULL", (f"hedge_ledger_drift:{new_id}",)
+    ).fetchone()["n"], 0)
+    # ...while the OTHER account's standing drift is untouched, because an
+    # alert per account is the whole point: 3,627.89 sitting on an account
+    # funded with 3,000 and credited with nothing is a real question.
+    check("...and each account carries its own", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE dedupe_key=? "
+        "AND cleared_at IS NULL", (f"hedge_ledger_drift:{old_id}",)
+    ).fetchone()["n"], 1)
 
-    # A WITHDRAWAL is the shape that SHOULD raise: the account moved and no
-    # trade explains it.
-    beat(474724154, 3073.98)
-    live = conn.execute(
-        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_ledger_drift' "
-        "AND account_id=? AND cleared_at IS NULL", (second,)).fetchone()["n"]
-    check("money leaving the account does raise", live, 1)
+    # The chart: the cliff between two accounts is not a settled trade.
+    h = factory.hedge(conn)
+    check("the chart's start line is this account's",
+          h["selected"]["opening"], 3000.0)
+    check("...the series holds only this account",
+          min(p["balance"] for p in h["curve"]), 3000.0)
+    check("...so no phantom trade is drawn", sum(
+        1 for p in factory._chart_points(h["curve"]) if p["trade"]), 1)
+    check("...and the old account keeps its own history",
+          factory.hedge(conn, old_id)["selected"]["closing_balance"]
+          or factory.hedge(conn, old_id)["selected"]["balance"], 3627.89)
 
-    # ...and the clear is also a message. Put it back and the alert closes
-    # itself, because an alert that can only ever get worse is one you cannot
-    # stop watching.
-    beat(474724154, 3573.98)
-    check("...and it clears when they agree again", conn.execute(
-        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_ledger_drift' "
-        "AND account_id=? AND cleared_at IS NULL", (second,)).fetchone()["n"], 0)
+    # TAKING THE PROFIT. The account goes back to 3,000 and the bankroll gains
+    # 573.98 -- and because it is recorded, the reconciliation does not accuse
+    # the books of something the operator did on purpose.
+    took = factory.hedge_movement(
+        conn, {"hedge_account_id": new_id, "kind": "withdrawal",
+               "amount": 573.98, "note": "profit taken"}, actor="check")
+    check("the withdrawal is booked", took["amount"], 573.98)
+    # ...and `funded` still says what was PUT IN. Netting the withdrawal out of
+    # it would read as an account funded with 2,426.02, which nobody ever did,
+    # and would move the chart's opening line every time profit was taken.
+    check("...without rewriting what the account was funded with",
+          took["funded"], 3000.0)
+    beat(474724154, 3000.0)
+    r = factory.reconcile(conn)
+    check("a RECORDED withdrawal is not drift", r["agrees"], True)
+    check("...and the book followed it down", r["book"], 3000.0)
+    check("...while what it earned is still on the record",
+          r["hedge_pnl"], 573.98)
+
+    # An UNRECORDED one still is. The check must not be weakened into always
+    # agreeing -- that is the whole point of having it.
+    beat(474724154, 2500.0)
+    r = factory.reconcile(conn)
+    check("an unrecorded movement still raises", r["agrees"], False)
+    check("...by what actually went missing", r["drift"], -500.0)
+    check("...loudly", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE dedupe_key=? "
+        "AND cleared_at IS NULL", (f"hedge_ledger_drift:{new_id}",)
+    ).fetchone()["n"], 1)
+    # ...and the clear is also a message.
+    beat(474724154, 3000.0)
+    check("...and it clears itself when they agree again", conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE dedupe_key=? "
+        "AND cleared_at IS NULL", (f"hedge_ledger_drift:{new_id}",)
+    ).fetchone()["n"], 0)
 
 
 def test_the_breach_line_is_the_line_k_is_sized_from():
@@ -1105,6 +1203,155 @@ def test_the_breach_line_is_the_line_k_is_sized_from():
           hedger.mandate(conn, acct)["max_loss_points"], 10.0)
 
 
+def test_the_money_adds_up_whichever_pot_pays():
+    print("\n24. three pots, and the fee can come out of either")
+    conn = fresh()
+
+    def beat(balance, login=474724154):
+        factory.heartbeat(conn, {"role": "hedge", "session_alive": True,
+                                 "execute": True, "broker_login": login,
+                                 "balance": balance, "equity": balance,
+                                 "margin_free": balance, "currency": "USD"},
+                          node_id="hedge-pc-1")
+
+    # The operator's capital arrives, and 3,000 of it goes to the broker.
+    control.cash_add(conn, kind="deposit", amount=5000.0, actor="check")
+    beat(3000.0)
+    hid = factory.hedge_accounts(conn)[0]["hedge_account_id"]
+    factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
+                                  "amount": 3000.0}, actor="check")
+
+    b = fleet.bankroll(conn)
+    check("funding is not spending", b["available"], 2000.0)
+    check("...it is float at a broker", b["in_hedge_accounts"], 3000.0)
+    check("...and the two are the whole of it", b["total"], 5000.0)
+    check("...while the strategy has earned nothing yet", b["net"], 0.0)
+
+    # ---- the default: the fee comes from the bankroll ---------------------
+    first = open_one(conn)
+    r = conn.execute("SELECT hedge_account_id FROM cash_flow WHERE account_id=? "
+                     "AND kind='eval_fee'", (first,)).fetchone()
+    check("by default the fee is not charged to the float",
+          r["hedge_account_id"], None)
+    b = fleet.bankroll(conn)
+    check("it leaves the spendable money", b["available"], 1400.0)
+    check("...and the float is untouched", b["in_hedge_accounts"], 3000.0)
+
+    # It blows, and the hedge returns the sunk cost.
+    hedge_settled(conn, first, 600.0)
+    beat(3600.0)
+    factory.advance(conn, {"outcome": "blown"}, actor="check")
+    b = fleet.bankroll(conn)
+    check("a blown attempt nets about zero", b["net"], 0.0)
+    check("...the earnings are in the float", b["in_hedge_accounts"], 3600.0)
+    check("...and nothing was lost overall", b["total"], 5000.0)
+
+    # ---- taking the profit, which is what pays for the next one -----------
+    factory.hedge_movement(conn, {"hedge_account_id": hid,
+                                  "kind": "withdrawal", "amount": 600.0,
+                                  "note": "profit taken"}, actor="check")
+    beat(3000.0)
+    b = fleet.bankroll(conn)
+    check("the profit comes back to the bankroll", b["available"], 2000.0)
+    check("...leaving the float at what it was funded with",
+          b["in_hedge_accounts"], 3000.0)
+    check("...and the account's book agrees with the broker",
+          factory.reconcile(conn)["agrees"], True)
+
+    # ---- the other option: pay the next fee out of the hedge account ------
+    opened = factory.open_lineage(conn, {"firm_id": "wb", "paid_from": "hedge"},
+                                  actor="check")
+    check("the fee can be paid from the float", opened["ok"], True)
+    check("...and says so", opened["paid_from"], hid)
+    second = int(opened["account_id"])
+    r = conn.execute("SELECT hedge_account_id FROM cash_flow WHERE account_id=? "
+                     "AND kind='eval_fee'", (second,)).fetchone()
+    check("...by tagging the fee with the account", r["hedge_account_id"], hid)
+
+    b = fleet.bankroll(conn)
+    # THE POINT OF TELLING THEM APART. A fee withdrawn from Exness to buy a
+    # challenge did not come out of the bank, and booking it against both would
+    # show the same 600 leaving twice.
+    check("the bankroll did NOT pay for it", b["available"], 2000.0)
+    check("...the float did", b["in_hedge_accounts"], 2400.0)
+    check("...it is still a fee against the strategy", b["net"], -600.0)
+    check("...and the total fell by exactly one fee", b["total"], 4400.0)
+    check("fees are split by where they came from",
+          (b["fees_from_bankroll"], b["fees_from_hedge"]), (600.0, 600.0))
+
+    # The broker has to actually hand it over, and the book follows.
+    beat(2400.0)
+    check("the account's book follows the fee out",
+          factory.reconcile(conn)["book"], 2400.0)
+    check("...and still agrees with the broker",
+          factory.reconcile(conn)["agrees"],
+          True)
+
+    # ---- and it cannot pay for what it is not holding ---------------------
+    hedge_settled(conn, second, 540.0)
+    factory.advance(conn, {"outcome": "blown"}, actor="check")
+    beat(100.0)
+    refused = factory.open_lineage(conn, {"firm_id": "wb", "paid_from": "hedge"},
+                                   actor="check")
+    check("a float that cannot cover the fee refuses", refused["ok"], False)
+    check("...and says what it holds", "100.00" in refused["reason"], True)
+
+
+def test_a_settled_attempt_moves_the_bankroll_by_its_own_result():
+    print("\n25. the two ledgers agree by construction")
+    conn = fresh()
+
+    def beat(balance):
+        factory.heartbeat(conn, {"role": "hedge", "session_alive": True,
+                                 "execute": True, "broker_login": 474724154,
+                                 "balance": balance, "equity": balance,
+                                 "margin_free": balance, "currency": "USD"},
+                          node_id="hedge-pc-1")
+
+    control.cash_add(conn, kind="deposit", amount=5000.0, actor="check")
+    beat(3000.0)
+    hid = factory.hedge_accounts(conn)[0]["hedge_account_id"]
+    factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
+                                  "amount": 3000.0}, actor="check")
+
+    # THE INVARIANT. Across a settled attempt the operator's total money moves
+    # by that attempt's own net result -- fee out, hedge earnings in -- however
+    # the fee was paid and whether or not the profit was withdrawn. If these
+    # two ever disagree, one of the two ledgers is wrong.
+    for paid_from, hedge_gain in (("bankroll", 600.0), ("hedge", 540.0)):
+        before = fleet.bankroll(conn)["total"]
+        r = factory.open_lineage(conn, {"firm_id": "wb",
+                                        "paid_from": paid_from}, actor="check")
+        assert r["ok"], r
+        acct = int(r["account_id"])
+        hedge_settled(conn, acct, hedge_gain)
+        beat(fleet.bankroll(conn)["in_hedge_accounts"])
+        factory.advance(conn, {"outcome": "blown"}, actor="check")
+
+        j = [a for a in factory.journey(conn)["attempts"]
+             if a["account_id"] == acct][0]
+        after = fleet.bankroll(conn)["total"]
+        check(f"{paid_from}: the total moved by the attempt's net result",
+              round(after - before, 2), round(j["net_result"], 2))
+
+    # And the headline is no longer the nonsense it was. Before v25 the factory
+    # had no capital and no earnings in this table, so two attempts that netted
+    # +1.87 between them reported -536.24 available on a -100% ROI.
+    b = fleet.bankroll(conn)
+    check("every fee is accounted for", b["fee_count"], 2)
+    check("...the earnings are too", b["hedge_pnl"], 1140.0)
+    check("...so the ROI is a real number", b["roi_pct"] is not None, True)
+    check("...and nothing has gone missing",
+          round(b["available"] + b["in_hedge_accounts"]
+                + b["hedge_pnl_unattributed"] - b["total"], 2), 0.0)
+    # A pair that does not know which account carried it cannot be counted as
+    # money AT that account -- the live box has one, +5.28 from a lineage
+    # deleted before the registry existed. It stays in `net`, and it is
+    # reported on its own rather than inflating a float it cannot be in.
+    check("...with unattributable P&L kept separate",
+          b["hedge_pnl_unattributed"], 0.0)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -1130,6 +1377,8 @@ def main() -> int:
     test_a_close_only_moves_the_books_of_the_lineage_that_owns_it()
     test_reconciliation_compares_one_account_with_itself()
     test_the_breach_line_is_the_line_k_is_sized_from()
+    test_the_money_adds_up_whichever_pot_pays()
+    test_a_settled_attempt_moves_the_bankroll_by_its_own_result()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")
