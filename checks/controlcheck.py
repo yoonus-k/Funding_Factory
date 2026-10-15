@@ -186,14 +186,24 @@ def check_dashboard_renders() -> None:
         print("  skip checks/pagerender.js is missing")
         return
 
+    # EVERY URL THE PAGE FETCHES. The list used to be the eight the factory
+    # renderers needed, which was fine while those were the only four
+    # renderers exercised -- but a renderer handed `{}` prints `undefined` and
+    # `$NaN`, and the junk assertion added below would then report the
+    # harness's own gap as a defect in the page. Taken from the page itself:
+    #     grep -o "getJSON('[^']*'" dashboard.html | sort -u
     urls = ["/factory/state", "/factory/journey", "/factory/hedge",
             "/factory/preflight", "/alerts", "/control/accounts",
-            "/control/firms", "/bankroll"]
+            "/control/firms", "/control/bankroll", "/control/cash",
+            "/control/news", "/control/nodes", "/control/notify",
+            "/control/overlap", "/control/payouts", "/control/policy",
+            "/control/trades?limit=25&offset=0", "/reconciliation?limit=15",
+            "/dashboard/data", "/live/version"]
     payloads = {}
     for url in urls:
         status, body = call(url, DASH)
         if status == 200:
-            payloads[url] = body
+            payloads[url.split("?")[0]] = body
 
     hedge = payloads.get("/factory/hedge") or {}
     spec = {
@@ -218,6 +228,14 @@ def check_dashboard_renders() -> None:
             ("hedge-attempts", bool(hedge.get("attempts"))),
             ("journey-list", bool((payloads.get("/factory/journey") or {})
                                   .get("attempts"))),
+            # The ladder's own panels, now that their renderers are actually
+            # run. Each is gated on its payload having something to draw, so a
+            # fresh database still passes.
+            ("fleet-tbody", bool((payloads.get("/control/accounts") or {})
+                                 .get("accounts"))),
+            ("bankroll-head", bool(payloads.get("/control/bankroll"))),
+            ("history-stats", bool(payloads.get("/control/trades"))),
+            ("overlap-metrics", bool(payloads.get("/control/overlap"))),
         ) if present},
     }
     scratch = DB.parent / "pagerender.json"

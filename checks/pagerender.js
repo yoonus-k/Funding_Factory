@@ -32,19 +32,49 @@ const ids = new Set([...html.matchAll(/\bid="([\w-]+)"/g)].map(m => m[1]));
 const missing = new Set();
 const cache = {};
 
-const makeEl = (id) => ({
-  id,
-  set innerHTML(v) { written[id] = String(v); },
-  get innerHTML() { return written[id] || ''; },
-  set textContent(v) { written[id] = String(v); },
-  get textContent() { return written[id] || ''; },
-  style: {},
-  classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
-  dataset: {}, addEventListener() {}, closest: () => null,
-  parentElement: null, appendChild() {}, remove() {}, focus() {},
-  showModal() {}, close() {}, querySelector: () => null,
-  querySelectorAll: () => [],
-});
+/* THE STUB HAS TO SURVIVE A RENDERER, not merely record one.
+ *
+ * `closest()` returned null, so `renderFleet`'s
+ * `tbody.closest('table').querySelectorAll('.firm-col')` -- the line that hides
+ * a column carrying no information -- threw TypeError, and the fleet renderer
+ * could not be exercised here at all. Nine of the page's thirteen renderers
+ * were unreachable for reasons of exactly that shape, which is why only the
+ * four factory ones were ever called.
+ *
+ * So the stub answers every traversal with another stub. It is still thin: it
+ * records what was WRITTEN and knows nothing about layout. A renderer that
+ * reads back geometry is out of scope here and belongs in a browser. */
+const makeEl = (id) => {
+  const el = {
+    id,
+    set innerHTML(v) { written[id] = String(v); },
+    get innerHTML() { return written[id] || ''; },
+    set textContent(v) { written[id] = String(v); },
+    get textContent() { return written[id] || ''; },
+    style: {}, value: '', checked: false, disabled: false, hidden: false,
+    classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+    // `renderChannel` asks whether the strip already holds a node before it
+    // rebuilds one; a stub without this throws before the panel is written.
+    contains: () => false,
+    dataset: {}, addEventListener() {}, removeEventListener() {},
+    appendChild() {}, removeChild() {}, remove() {}, focus() {}, blur() {},
+    setAttribute() {}, removeAttribute() {}, getAttribute: () => null,
+    showModal() {}, close() {}, scrollIntoView() {},
+    getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0,
+                                    width: 0, height: 0 }),
+    insertAdjacentHTML() {}, cloneNode: () => makeEl(id),
+  };
+  // Traversal lands on a stub of its own, under a derived id, so what a
+  // renderer writes THROUGH one of these is still recorded and still checked
+  // for `undefined` -- it simply is not the id an `expect` entry names.
+  el.closest = () => makeEl(id + ':closest');
+  el.querySelector = () => makeEl(id + ':q');
+  el.querySelectorAll = () => [];
+  el.parentElement = null;
+  el.firstChild = null;
+  el.options = [];
+  return el;
+};
 
 global.document = {
   getElementById(id) {
@@ -64,7 +94,16 @@ global.prompt = () => null;
 global.confirm = () => false;
 global.alert = () => {};
 global.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-global.fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
+/* THE PAGE BOOTS ITSELF: `pollDashboard()` runs at the bottom of the script,
+ * so `renderDashboard` is called once during the eval below, before this file
+ * calls anything. Answering that with `{}` made the boot throw into stderr on
+ * every run -- noise that would hide a real one. It gets the same payloads
+ * every other fetch does, which makes the page's own boot path a test too. */
+global.fetch = async (url) => {
+  const base = String(url).split('?')[0];
+  return { ok: true, status: 200,
+           json: async () => payloads[base] || {} };
+};
 global.setInterval = () => 0;
 global.setTimeout = () => 0;
 global.vegaEmbed = async () => ({});
@@ -81,7 +120,11 @@ try {
   // eslint-disable-next-line no-eval
   api = eval(src + `
     ;({ renderHedge, renderFactoryAlerts, renderJourney, renderFactory,
-        __setJSON: (f) => { getJSON = f; } })`);
+        renderFleet, renderHistory, renderPipeline, renderOverlap,
+        renderNews, renderChannel, renderMoney, renderSafety,
+        renderDashboard, renderSignalSource,
+        __setJSON: (f) => { getJSON = f; },
+        __setFetch: (f) => { api = f; } })`);
 } catch (error) {
   console.log(`FAIL the page script runs | ${error.name}: ${error.message}`);
   process.exit(1);
@@ -107,12 +150,55 @@ api.__setJSON(async (url) => {
     }
   };
 
-  await run('renderFactory', api.renderFactory);
-  await run('renderJourney', api.renderJourney);
-  await run('renderHedge', api.renderHedge);
+  /* EVERY RENDERER, not the four that happened to be exported.
+   *
+   * Nine of these had never been executed by anything but a browser. The gap
+   * is not theoretical and this file's own history says so: a renderer that
+   * throws on its first row leaves a panel empty under cards that already
+   * painted, and `node --check` passes on it all day. A renderer whose payload
+   * is absent is skipped and SAID so, rather than passing quietly. */
   const alerts = payloads['/alerts'] || {};
-  await run('renderFactoryAlerts', api.renderFactoryAlerts,
-            alerts.alerts || alerts || []);
+  const feed = [
+    ['renderFactory', api.renderFactory, []],
+    ['renderJourney', api.renderJourney, []],
+    ['renderHedge', api.renderHedge, []],
+    ['renderFactoryAlerts', api.renderFactoryAlerts, [alerts.alerts || alerts || []]],
+    ['renderFleet', api.renderFleet, []],
+    ['renderHistory', api.renderHistory, []],
+    ['renderPipeline', api.renderPipeline, [true]],
+    ['renderOverlap', api.renderOverlap, []],
+    ['renderNews', api.renderNews, []],
+    ['renderChannel', api.renderChannel, []],
+    ['renderMoney', api.renderMoney, []],
+    ['renderSafety', api.renderSafety, []],
+    ['renderDashboard', api.renderDashboard, [payloads['/dashboard/data']]],
+  ];
+  for (const [name, fn, args] of feed) {
+    if (typeof fn !== 'function') { console.log(`note ${name} is not exported`); continue; }
+    if (name === 'renderDashboard' && !payloads['/dashboard/data']) {
+      console.log('note renderDashboard skipped -- no /dashboard/data payload');
+      continue;
+    }
+    await run(name, fn, ...args);
+  }
+
+  /* 'NON-EMPTY' IS A WEAK ASSERTION -- a card reading `-undefined` is
+   * non-empty, and this file has said so in a comment since the day it was
+   * written without ever acting on it. These four strings are what a template
+   * literal prints when a field it names is missing, a number is NaN, or an
+   * object reached the page instead of one of its fields. None of them is ever
+   * a thing a person should read. */
+  const JUNK = ['undefined', 'NaN', '[object Object]', 'null%'];
+  for (const [id, markup] of Object.entries(written)) {
+    const found = JUNK.filter(j => String(markup).includes(j));
+    if (!found.length) continue;
+    // One line of context, so the fix does not start with a search.
+    const where = String(markup);
+    const at = where.indexOf(found[0]);
+    failures++;
+    console.log(`FAIL ${id} renders no placeholder text | ${found.join(', ')}`
+      + ` -- "${where.slice(Math.max(0, at - 60), at + 40).replace(/\s+/g, ' ')}"`);
+  }
 
   for (const [id, mustFill] of Object.entries(expect)) {
     const value = written[id];
