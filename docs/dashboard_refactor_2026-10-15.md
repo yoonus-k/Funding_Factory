@@ -1,72 +1,65 @@
-# Six changes to the control centre
+# The control centre: six changes you asked for, and ten the sweep found
 
-*Written 2026-10-15, against `ecc8774`. Read it, then say go.*
+*Written 2026-10-15, against `ecc8774`. Revised after a full sweep of the page,
+the API and the live database. Read it, then say go.*
 
-Five of these are layout. **One is a real bug**, and it is item 2 — the copier's
-router has been enumerating the Funding Factory's prop accounts as candidates to
-send trades to. Nothing was ever sent, for a reason that is one word wide. That
-item is written first in the work plan even though the user listed it second.
+Your four answers are taken as given: **delete** the phantom row, the merged tab
+is **🛡 Guardrails**, the overlap threshold and the badge are mine to choose.
 
----
+The sweep changed the shape of this document. Your item 2 — *"why does a13 have
+a record in the trade history"* — turned out to be the visible corner of
+something larger, and it is now **Part I, item 2** at full size. Nine other
+findings follow it in Part II. Three things I found are **not mine to decide**
+and are in Part III.
 
-## 0. What is wrong today, in one page
-
-| # | Ask | What the code actually does | Verdict |
-|---|-----|------------------------------|---------|
-| 1 | Pipeline: kill the three bottom cards, fold them into the toolbar | `renderOverlap()` writes three full `metric-card`s under a section title; the chart's own settings already live as chips in the panel head | **Do it.** Three chips, same row as the policy chips |
-| 2 | Why does `a13 — factory` have a BUY LIMIT in the trades history? | `router.evaluate` selects **every** row of `prop_account`. Factory lineages live in that table. a13 got a `skip / node_unbound` on signal 30 | **A real defect.** Fix in one SQL clause |
-| 3 | Merge Safety + News + Channel into one tab with sub-tabs | Three top-level tabs, three panels, three renderers; the sub-tab machinery exists but is hard-wired to `#panel-factory` | **Do it.** Generalise `showFactorySub` first |
-| 4 | Terminals: fold the Master_VPS card into the slaves table; balances first | The master is a bespoke `.signal-source` panel above three balance cards above the slaves table | **Do it, with one carve-out** (below) |
-| 5 | The 🏭 Funding Factory action row is static across all six sub-tabs | It is markup *outside* `.subtabbar`, deliberately — the comment at `dashboard.html:405` says so | **Partly right.** Split the row: status is global, lifecycle is Now's |
-| 6 | Move the static cards to Economics, Agents into Now, declutter Hedge, account detail into a modal | Now carries 12 cards over three rows; Hedge carries 8 cards + 4 panels for a **single** account | **Do it.** This is the biggest change here |
+**Nothing here is broken in a way that has cost money.** Two things could.
 
 ---
 
-## 1. Pipeline — three cards become three chips
+# Part I — the six you asked for
 
-**Now.** `dashboard.html:1671` is a section title `🔀 Is the fleet actually
-revolving?` over `#overlap-metrics`, which `renderOverlap()` (line 5377) fills
-with Pairwise overlap, Effective accounts and Signals. Three full-height glass
-cards, ~140px of page, for three scalars — and they sit *below* the chart that
-is the only reason to open the tab.
+## 1. Pipeline: three cards become three chips
 
-**The space they are moving into** is the panel head of 🪜 The rotation
-calendar, which already carries `#policy-chips` — `every level · 5 seats · rung
-1 · 4 on / 1 off` and `5 seated` — plus ⚙ 🎲 ↺.
+**Now.** `dashboard.html:1671` — a section title `🔀 Is the fleet actually
+revolving?` over `#overlap-metrics`, which `renderOverlap()` (5377) fills with
+Pairwise overlap, Effective accounts and Signals. Three full glass cards, ~140px,
+for three scalars, *below* the chart that is the only reason to open the tab.
 
-**Change**
-- `renderOverlap()` stops writing cards and appends three chips to the same row,
-  after the seated chip and before the buttons: `overlap **0.7711**`,
-  `**2.14** effective`, `**30** signals`.
-- The sentence each card carried is not lost, it becomes the chip's `title=`
-  tooltip — *"the number this whole architecture exists to hold down"* is worth
-  keeping, but it is worth keeping on hover, once, not in 11px grey forever.
-- The overlap chip takes a tone: it is the number the architecture exists to
-  hold **down**, so ≥0.80 should read amber. That threshold is a judgement I
-  am making, not one in the code today; say if you want a different line.
-- Delete the section title and `#overlap-metrics` from the markup.
-- `renderPipeline` writes `#policy-chips` and `renderOverlap` writes the
-  overlap chips, on the same 4s poll, so they must write **separate spans**
-  (`#policy-chips` and `#overlap-chips` inside one `.chips` container) or each
-  will erase the other. This is the same trick row 1 of the Now tab already
-  uses with two `display:contents` wrappers.
-
----
-
-## 2. THE BUG — `a13 — factory` in the copier's trade history
-
-### What you are looking at
-
-The row is real and the BUY LIMIT is **correct**. Signal 30 is a genuine
-pending order from the master EA:
+**Change.** They join the policy chips in the calendar's panel head:
 
 ```
-signal_id 30 · origin master_ea · master_node Master_VPS
-master_ticket 10946938208 · kind pending · order_type 2  (= ORDER_TYPE_BUY_LIMIT)
-XAUUSD 0.33 @ 4006.00  SL 3976.00  TP 4316.00   received 2026-10-14T12:46:40
+every level · 5 seats · rung 1 · 4 on / 1 off   5 seated   overlap 0.7711   2.14 effective   30 signals   ⚙ 🎲 ↺
 ```
 
-`order_type 2` is MT5's buy limit. Nothing wrong there.
+- Each card's sentence becomes the chip's `title=` tooltip. *"the number this
+  whole architecture exists to hold down"* is worth keeping — on hover, once,
+  not in 11px grey forever.
+- **Tone on the overlap chip.** It is the number the architecture exists to hold
+  *down*, so it should be able to go amber. Your answer was "do the best", so:
+  green under 0.60, **amber 0.60–0.80, red above 0.80**. That is not arbitrary —
+  `effective_accounts` is `n / (1 + (n-1)·ρ)`, and on five accounts ρ=0.80 gives
+  2.0 effective, i.e. *half the fleet is decoration*. Red is the right word for
+  that. At the measured 0.7711 the chip will read amber today, which is honest:
+  2.14 of 5 is not what this design is for.
+- Delete the section title and `#overlap-metrics`.
+- `renderPipeline` and `renderOverlap` both write that row on the same 4s poll,
+  so they get **separate spans** (`#policy-chips`, `#overlap-chips`) inside one
+  `.chips` container, or each erases the other. Same trick row 1 of the Now tab
+  already uses.
+
+---
+
+## 2. THE BUG — and it is bigger than the row you saw
+
+### 2a. The row itself
+
+The BUY LIMIT is **correct**. Signal 30 is a real pending order from the master:
+
+```
+signal 30 · origin master_ea · Master_VPS · master_ticket 10946938208
+kind pending · order_type 2 (= ORDER_TYPE_BUY_LIMIT) · XAUUSD 0.33
+@ 4006.00  SL 3976.00  TP 4316.00  ·  2026-10-14T12:46:40
+```
 
 What is wrong is **which accounts were asked about it**:
 
@@ -74,30 +67,19 @@ What is wrong is **which accounts were asked about it**:
 decision 152 | signal 30 | account 13 | node (none) | skip | node_unbound
 decision 151 | signal 30 | account  5 | Slave_03    | skip | resting
 decision 150 | signal 30 | account  4 | Slave_02    | copy | on_duty
-...
 ```
 
 Account 13 is a Funding Factory lineage — `broker_login 'pending-6'`, firm
-`FTMO-100k-Hedge`, status `failed`. It has never had a terminal and never
-will have a *slave* terminal. It should not have been asked.
+`FTMO-100k-Hedge`, status `failed`. It has never had a terminal. It should never
+have been asked.
 
-### Why it happened
+### 2b. Why
 
-`router.evaluate` (`wwa/live/router.py:418`) opens with:
-
-```sql
-SELECT a.*, f.…, o.…, n.node_id, n.last_ping
-  FROM prop_account a
-  JOIN firm f USING (firm_id)
-  LEFT JOIN occupancy o ON o.account_id = a.account_id AND o.to_seq IS NULL
-  LEFT JOIN node n      ON n.account_id = a.account_id AND n.role = 'slave'
- ORDER BY a.account_id
-```
-
-No ownership filter. `prop_account` is **shared** between the ladder and the
-factory — `factory.open_lineage` creates its account through
-`control.account_add`, the same call the ladder uses. So every factory lineage
-is a routing candidate.
+`router.evaluate` (`wwa/live/router.py:418`) opens with `FROM prop_account a
+JOIN firm f USING (firm_id)` and **no ownership filter**. `prop_account` is
+shared between the ladder and the factory — `factory.open_lineage` creates its
+account through `control.account_add`, the same call the ladder uses — so every
+factory lineage is a routing candidate.
 
 `factory.active_lineage` already knows the discriminator and says so in its own
 docstring (`factory.py:59`):
@@ -106,325 +88,569 @@ docstring (`factory.py:59`):
 > join matters: the ladder's own funded accounts are in this table too and must
 > never be picked up as something to hedge.*
 
-The rule was written for the factory's direction of travel and never mirrored
-in the router's.
+The rule was written for the factory's direction of travel and never mirrored in
+the router's.
 
-### How bad is it
+### 2c. What it has cost so far
 
-**Nothing was ever sent to a prop account.** The `LEFT JOIN node` is
-`AND n.role = 'slave'`, and the prop agent registers as role `prop`, so
-`node_id` comes back NULL and the verdict is `skip / node_unbound` before a
-single sizing rule runs. The read-only constraint held — *by one word in a join
-condition*. That is the thing to fix: the safety of the prop side should not
-depend on a role string in a `LEFT JOIN`, it should be that the account is not
-in the candidate set at all.
+Nothing was sent. The join is `LEFT JOIN node n ON … AND n.role = 'slave'`, and
+the prop agent registers as role `prop`, so `node_id` came back NULL and the
+verdict was `skip / node_unbound` before a single sizing rule ran.
 
-What it *did* cost:
+- **One phantom row** in the trades history (the `a13 — factory` filter entry).
+- **A permanent amber on the ladder.** `⚠ 3× no terminal bound` on your Pipeline
+  screenshot is accounts 13, 14 and 15. The forecast tallies faults over every
+  decided account, not the seated ones. Only a13 has a *row* today because 14
+  and 15 did not exist when signal 30 arrived — **the next signal writes three.**
+  A warning that is always on is a warning nobody reads.
 
-1. **One phantom row in the trades history** (`a13 — factory` in the account
-   filter), which is what you saw.
-2. **A permanent amber on the ladder's ghost key.** The forecast counts faults
-   over every decided account, not just the seated ones, so
-   `⚠ 3× no terminal bound` on your screenshot is accounts 13, 14 and 15 —
-   three phantom faults on a healthy fleet. A warning that is always on is a
-   warning nobody reads.
-3. Only a13 has a row today because 14 and 15 did not exist when signal 30
-   arrived. **The next signal writes three.**
+### 2d. The part that matters — the factory's account is a LADDER account to every control in the app
 
-### The fix
+This is what the sweep found, and it is the reason this item got longer.
 
-One clause in `router.evaluate`, with the comment that says why:
+`/control/accounts` returns **six** accounts, and account 15 — the live,
+hedged, currently-breached lineage — is one of them, sorted first, above a1:
 
-```sql
-          FROM prop_account a
-          JOIN firm f USING (firm_id)
-          ...
-         WHERE a.account_id NOT IN (SELECT account_id FROM hedge_ledger)
+```
+15  factory             eval1  seat None  node None
+1   FTMO 100K #1        eval1  …
 ```
 
-`evaluate` is the single definition of a routing decision — `route`, `forecast`
-and `rehearse` all go through it — so this one clause fixes the live routing,
-the ghost key, the rehearsal and the history filter together. That is exactly
-why it goes there and not in four callers.
+So it is a row in the 🏦 Fleet table, with the same `⋯` menu as the others.
+`actionMenuItems` (`dashboard.html:4369`) offers it:
 
-**Plus**, because the record should not keep a decision that should never have
-been made: a one-off `tools/` script that deletes `routing_decision` rows for
-factory-owned accounts, backs the DB up first, prints what it will delete,
-rehearses, and only applies with `--apply` — the same shape as
-`migrate_daily_2026-10-15.py`. One row today. **Tell me if you would rather
-keep it as a historical record**; I will keep it and only fix forward.
+| Offered on account 15 | What it would do |
+|---|---|
+| 🪑 **Seat it** | puts the factory's prop account in the ladder's rotation |
+| 🔗 **bind** (terminal column) | `control.node_bind` refuses only the **master** role — any slave terminal binds to any prop account |
+| ⬆ **Record a pass** | changes the phase outside `factory.record_pass`, the call that books what the hedge paid and **freezes a new K** |
+| 🚫 **Close the evaluation** / 🗑 **Delete permanently** | on an account with a live hedge ledger and open hedge positions |
 
-**Tests** (`checks/factorycheck.py`, new group): a lineage account is never in
-`evaluate`'s verdicts; a ladder account with no hedge ledger still is; a
-settled/closed factory account is still excluded; the forecast's fault tally
-drops to zero on a fleet whose only unbound accounts are factory ones.
+**Bind a slave terminal and seat it — two clicks, both offered, no warning — and
+the copier routes live trades onto the hedged prop account.** The hedge agent
+knows nothing about those trades and will not mirror them, so they are naked
+prop exposure, and they move the daily-loss and max-loss arithmetic the whole
+factory is sized against.
+
+Your standing rule is *"the prop side is always read-only; the factory never
+sends an order to a prop account."* Right now that rule is held up by **one word
+in a `LEFT JOIN` condition** — `'slave'`. That is not where a rule like this
+should live.
+
+### 2e. The fix
+
+One predicate, in one place, used everywhere:
+
+```python
+# factory.py
+FACTORY_OWNED = "account_id IN (SELECT account_id FROM hedge_ledger)"
+
+def is_factory_account(conn, account_id) -> bool: ...
+```
+
+1. **`router.evaluate`** adds `WHERE a.account_id NOT IN (SELECT account_id FROM
+   hedge_ledger)`. `evaluate` is the single definition of a routing decision —
+   `route`, `forecast` and `rehearse` all go through it — so this one clause
+   fixes live routing, the ghost key, the rehearsal and the history filter
+   together. That is why it goes there and not in four callers.
+2. **`control.seat`, `control.node_bind`, `control.promote`** refuse a factory
+   account with a message that points at the right door: *"account 15 belongs to
+   the Funding Factory. Record its pass with ▲ on the Factory tab — that is the
+   call that freezes a new K."*
+3. **`control.account_close` / `account_delete`** refuse while a hedge ledger is
+   open; the factory's ▼ blown and 🗑 are the doors that settle the books.
+4. **The Fleet table keeps the row** — it *is* a prop account with a target and a
+   fail line, and hiding it would be worse — but it carries a `FACTORY` pill, its
+   `⋯` menu is reduced to *Edit details · Broker credentials · **Open in
+   Factory***, and its `seat` cell reads `— factory` rather than an unbound 🔗.
+
+**Plus the cleanup you approved:** `tools/clean_factory_decisions.py` deletes
+`routing_decision` rows for factory-owned accounts. Backs the DB up, prints what
+it will delete, rehearses on a copy, applies only with `--apply`, rolls back
+unless every check holds — same shape as `migrate_daily_2026-10-15.py`. One row
+today (decision 152).
+
+**Tests** (`checks/factorycheck.py`, new group): a lineage account never appears
+in `evaluate`'s verdicts; a ladder account with no hedge ledger still does; a
+*settled* factory account is still excluded; the forecast's fault tally goes to
+zero; and `seat`, `node_bind` and `promote` each refuse a factory account and
+say where to go instead.
 
 ---
 
-## 3. Safety + News + Channel → one tab
+## 3. Safety + News + Channel → 🛡 Guardrails
 
-Three tabs that answer three halves of one question: *what has already gone
-wrong*, *what is about to stop us trading*, and *who gets told*.
+Three tabs, three halves of one question: *what has already gone wrong*, *what
+is about to stop us trading*, *who gets told*.
 
-**Name.** `🛡 Guardrails`, sub-tabs `🛡 Alerts` · `📅 News` · `🔔 Channel`.
-(Rejected: "Risk" — the Factory already owns risk vocabulary and it would read
-as the daily-loss line; "Watch" — too vague; "Safety" — keeping one of the
-three names makes the other two feel demoted.)
+**The machinery does not exist in reusable form.** `showFactorySub()` (6231)
+hard-codes `#factory-subtabs`, `#panel-factory .sub-panel`, `fsub-` and the
+`wwa_factory_sub` key. So:
 
-**The machinery does not exist in reusable form yet.** `showFactorySub()`
-(line 6231) hard-codes `#factory-subtabs`, `#panel-factory .sub-panel`,
-`fsub-` and the `wwa_factory_sub` storage key. So:
+1. Generalise to `showSub(panelId, name, names)`, keeping the
+   *unknown-name-falls-back* rule its comment was written for — a stored
+   `'preflight'` must not blank a tab.
+2. `showFactorySub` becomes one line into it; the factory's lazy-render hooks
+   (`journey`/`hedge`/`log`) keep working unchanged.
+3. `#panel-safety|news|channel` → `#gsub-alerts|news|channel` inside
+   `#panel-guardrails`. The three renderers are **untouched** — they address
+   elements by id and every id survives the move.
+4. The poll dispatcher (7941) switches on `activeTab === 'guardrails'` plus the
+   active sub, preserving News's deliberate *not-version-gated* exemption.
+5. **`localStorage['wwa_tab']` may hold `'safety'`, `'news'` or `'channel'`
+   right now** — `showTab` maps those three to `guardrails` + the matching sub,
+   or you come back to a blank page. Same class of bug the factory comment warns
+   about.
 
-1. Generalise it to `showSub(panelId, name, names)` keyed off
-   `#<panelId>-subtabs`, `#<panelId> .sub-panel` and
-   `localStorage['wwa_sub_' + panelId]`, keeping the *unknown-name-falls-back*
-   rule the comment there was written for — a stored `'preflight'` must not
-   blank a tab.
-2. `showFactorySub` becomes a one-line call into it, so the factory's existing
-   `journey`/`hedge`/`log` lazy-render hooks keep working unchanged.
-3. `#panel-safety`, `#panel-news`, `#panel-channel` become
-   `#gsub-alerts`, `#gsub-news`, `#gsub-channel` inside `#panel-guardrails`.
-   The three renderers are untouched — they address elements by id and every id
-   survives the move.
-4. The poll dispatcher (line ~7924, `if (activeTab === 'news') …`) switches on
-   `activeTab === 'guardrails'` and the active sub, so the News tab's own
-   render cadence is preserved and nothing polls three panels at once.
-5. `localStorage['wwa_tab']` may hold `'safety'`, `'news'` or `'channel'` in
-   your browser right now — `showTab` must map those three to `guardrails`
-   (+ the matching sub) or you come back to a blank page. Same class of bug
-   as the one the factory comment warns about.
+**The badge** (you said do the best): a count on the Guardrails tab itself —
+open alerts, **red if any is critical, amber otherwise, hidden at zero**,
+following the rule already written at `dashboard.html:6259` (*"a badge reading 0
+teaches you to stop reading badges"*). This is the reason the merge is safe:
+burying Safety one click deeper is only acceptable if the thing that would have
+pulled you there still does.
 
-**A badge on the Guardrails tab itself**, not just inside: open critical alerts
-is the single number that should pull you there, and today it is only visible
-once you have opened the tab it is about. Count = open alerts; red if any are
-critical. (This is me adding something you did not ask for — it is small, and
-it is the reason the merge is safe to do at all. Say no and I will drop it.)
-
-**UI inside each sub-tab, what is worth improving:**
-- *Alerts*: the reconciliation table and the alert list are both here with a
-  wall of hint text at the bottom. The hint paragraph moves to a `title=` on
-  the section heading. No other change — it is a list of things that are wrong,
-  and it is fine.
-- *News*: already the most finished page in the app. Leave it.
-- *Channel*: leave the structure, it is one list and one form.
+Inside: *News* is the most finished page in the app, leave it. *Channel* is one
+list and one form, leave it. *Alerts* loses its wall of closing hint text to a
+`title=` on the heading.
 
 ---
 
 ## 4. Terminals & Trades — one Terminals table, balances first
 
-**Now.** `.signal-source` panel (master) → three balance cards → `Slave
-terminals` table → `The Trades Linker` table.
-
-**After.**
+**After:**
 
 ```
-  Fleet Balance      Fleet Equity      Fleet Floating P&L      ← first
-  ───────────────────────────────────────────────────────────
+  Fleet Balance      Fleet Equity      Fleet Floating P&L     ← first
+  ──────────────────────────────────────────────────────────
   🖥 Terminals
-     MASTER — signal source
-       Master_VPS    4s ago   Exness  …balance… …equity… …open…
+     MASTER — signal source · last signal #30 · XAUUSD · 2h ago
+       Master_VPS   4s ago   Exness   —      …balance… …equity… …open…
      SLAVES — copying it
-       Slave_01      2s ago   …
-       Slave_02      …
-  ───────────────────────────────────────────────────────────
+       Slave_01     2s ago   Exness   100,000  …
+  ──────────────────────────────────────────────────────────
   The Trades Linker
 ```
 
-One `.data-table` with two group header rows, not two tables — the point of
-the change is that these are all terminals and the comparison runs down one
-column of figures. Columns are the slaves' existing ten; the master simply has
-no `initial`, which prints `—`, and its last-signal line goes in the group
-header row where it belongs (`MASTER — signal source · last signal #30 ·
-XAUUSD · 2h ago`).
+One `.data-table` with two group-header rows, not two tables — the point is that
+these are all terminals and the comparison runs down one column of figures. The
+master has no `initial`, which prints `—`; its last-signal fact goes in the group
+header where it belongs.
 
-**The one carve-out.** The `.signal-source` panel exists for a failure mode the
-comment at `dashboard.html:1988` names exactly: *every slave can hold a
-balance, ping green and trade nothing at all, and this panel is the only place
-that says so.* A row in a table cannot shout. So:
+**The one carve-out.** The `.signal-source` panel exists for a failure the
+comment at `dashboard.html:1988` names exactly: *every slave can hold a balance,
+ping green and trade nothing at all, and this panel is the only place that says
+so.* A table row cannot shout. So:
 
-- **Healthy master** → just a row in the table. No banner.
-- **No master, or master stale** → the banner comes back, full width, above the
-  balance cards, with its red border and its `Trade_M.mq5` setup instructions
-  intact.
+- **Healthy master** → a row in the table, no banner.
+- **No master, or master stale** → the banner returns, full width, above the
+  balance cards, red border and `Trade_M.mq5` instructions intact.
 
-That keeps the alarm and removes the furniture. The `renderSignalSource`
-function keeps its "absent" branch verbatim and loses its "healthy" branch to
-the table renderer.
-
-The ✕ *forget this terminal* button (offered only on a non-online node) moves
-into the table row's actions cell under the same condition.
+`renderSignalSource` keeps its *absent* branch verbatim and loses its *healthy*
+branch to the table. The ✕ *forget this terminal* button (offered only on a
+non-online node) moves into the row under the same condition.
 
 ---
 
-## 5. The 🏭 Funding Factory row — you are right, but only about half of it
+## 5. The 🏭 Funding Factory row — right about half of it
 
 That row holds two different kinds of thing:
 
-| | What it is | Scope |
+| | What | Scope |
 |---|---|---|
-| `🟡 Funding Factory` + `shadow until all three hold: …` | readiness of the whole experiment | **tab-wide** — true on every sub-tab |
-| `⚙` | hedge ratio, execution mode, N per stage, symbol map | **tab-wide** — calibration of the machine |
-| `✎ 🗑` | edit / delete *this lineage* | **the attempt** |
-| `▲ ▼ 💰 ＋` | passed / blown / payout / buy | **the attempt** |
+| `🟡 Funding Factory` + readiness note | state of the experiment | **tab-wide** |
+| `⚙` | hedge ratio, execution mode, N per stage, symbol map | **tab-wide** |
+| `✎ 🗑 ▲ ▼ 💰 ＋` | edit / delete / passed / blown / payout / buy | **this attempt** |
 
 The comment at `dashboard.html:405` defends the current arrangement — *"wanting
-to record a pass does not depend on which view you happen to be reading"* —
-and that argument is honest but it lost: six buttons about one attempt, pinned
-above a page that might be showing you the Journey of ten other attempts, is
-noise five sub-tabs out of six.
+to record a pass does not depend on which view you happen to be reading"* — an
+honest argument that loses: six buttons about one attempt, pinned above a page
+that may be showing the Journey of ten others, is noise on five sub-tabs of six.
 
-**Change.** Split the row.
+**Split it.** Title + readiness + `⚙` stay global and slim — a status bar.
+`✎ 🗑 ▲ ▼ 💰 ＋` move into `⚡ Now`, on a panel head reading **`⚡ The attempt on
+the line`** — which is exactly the pattern `💰 Hedge accounts` already uses for
+its own object's buttons, and is what your second screenshot was pointing at.
+One rule for both: **an object's actions sit on the panel that shows the
+object.**
 
-- **Stays global, slimmed:** the title, the readiness note, and `⚙`. One line,
-  no separators, no action buttons. It is a status bar.
-- **Moves into `⚡ Now`:** `✎ 🗑 ▲ ▼ 💰 ＋`, in a panel head above row 1 reading
-  `⚡ The attempt on the line` — which is precisely the pattern `💰 Hedge
-  accounts` already uses for *its* object's buttons, and is what your second
-  screenshot was pointing at. The two toolbars then follow one rule: **an
-  object's actions sit on the panel that shows the object.**
-- `＋ buy a challenge` is the one that is arguably global (you might want to
-  open a lineage from anywhere). It is also the action for *"Nothing on the
-  line"*, which is a Now-tab state. It goes to Now with the rest.
+`＋ buy a challenge` goes to Now with the rest: it is the action for the
+*"Nothing on the line"* state, which is a Now-tab state.
 
-**"there is no button to the hedge accounts?"** — correct, there is not, and
-after this change there should not be: Fund / Withdraw / ✎ / ▼ live on the
-Hedge sub-tab's own panel head, which is where they already are and where they
-belong. The inconsistency you spotted is being resolved in favour of *their*
-arrangement, not the factory row's.
+**"there is no button to the hedge accounts?"** — correct, and after this there
+should not be. Fund / Withdraw / ✎ / ▼ live on the Hedge sub-tab's own panel
+head. The inconsistency you spotted resolves in favour of *theirs*.
 
 ---
 
 ## 6. Factory internals
 
-### 6a. Now → Economics: the four static cards
-
-Moving, exactly as you said:
+### 6a. Now → Economics
 
 | Card | From | Why it is not a "now" fact |
 |---|---|---|
-| `K — hedge $/1%` | Now row 2 | frozen at stage start; cannot change until the stage ends |
-| `Hedge ratio` | Now row 3 | a setting you typed |
-| `Pairs observed` | Now row 3 | cumulative sample size |
-| `Median basis` | Now row 3 | cumulative measurement |
+| `K — hedge $/1%` | row 2 | frozen at stage start; cannot move until the stage ends |
+| `Hedge ratio` | row 3 | a setting you typed |
+| `Pairs observed` | row 3 | cumulative sample size |
+| `Median basis` | row 3 | cumulative measurement |
 
-**Staying in Now:** `Open pairs` — it is the only card on that row that can
-change in the next second and the only one that means money is exposed right
-now. Row 3 therefore collapses from four cards to one, so it stops being a row:
-`Open pairs` joins row 2.
-
-**Now becomes:**
+**`Open pairs` stays** — the only card on that row that can change in the next
+second, and the only one that means money is exposed right now. Row 3 collapses
+to nothing; `Open pairs` joins row 2.
 
 ```
-row 1   Live · Account #15 · Equity · Today's loss          (unchanged)
+row 1   Live · Account #15 · Equity · Today's loss        (unchanged)
 row 2   Sunk cost · Recovered if it fails now · NET if it fails now · Open pairs
-        🩺 Agents            ← the table, moved up from its sub-tab
+        🩺 Agents          ← moved up
         ⚖ Live pairs
 ```
 
-### 6b. Agents table into Now
+### 6b. Agents into Now
 
-Above `⚖ Live pairs`, as asked. Rationale it earns on its own: *can the next
-trade be hedged* is answered by the agent being up and the terminal being
-linked, and that was one click away on a tab nobody opens when things are fine.
+Above `⚖ Live pairs`. It earns the place: *can the next trade be hedged* is
+answered by the agent being up and the terminal being linked, and that was one
+click away on a tab nobody opens when things are fine.
 
-**Consequence:** `🩺 Agents` becomes an empty sub-tab. It is removed, and
-`FACTORY_SUBS` drops to five — which means `showFactorySub`'s
-unknown-name fallback has to catch a stored `'agents'`, exactly as it already
-catches `'preflight'`. (The generalised `showSub` from item 3 gets this for
-free.)
+**Consequence:** `🩺 Agents` becomes empty and is removed; `FACTORY_SUBS` drops
+to five, so a stored `'agents'` must fall back — which the generalised `showSub`
+from item 3 already does.
 
 ### 6c. Hedge → decluttered
 
-You are right that the four bankroll cards do not belong there. `Available`,
-`In hedge accounts`, `Settled result`, `Total` describe **the factory's whole
-bankroll**, not the hedge account you are looking at — `Available` is cash that
-is *not* in any hedge account at all.
-
-They move to **Economics**, which becomes the money page. To stop Economics
-from turning into the dumping ground, it gets section titles — it is 19 cards
-otherwise:
+`Available`, `In hedge accounts`, `Settled result`, `Total` describe the
+factory's **whole bankroll**, not the account you are looking at — `Available`
+is cash that is in *no* hedge account at all. They move to **Economics**, which
+becomes the money page, with section titles so it does not become a dumping
+ground:
 
 ```
-💰 The bankroll          Available · In hedge accounts · Settled result · Total
-⚙ The instrument         Hedge ratio · K — hedge $/1% · Pairs observed · Median basis   (tight)
-🔬 Friction and latency   Λ · λ exec · λ basis · This stage · Latency p50 · p95 · Mandate
-⚖ Is the insurance worth it   Settled lineages · Pass rate · Net with hedge · Cost
+💰 The bankroll            Available · In hedge accounts · Settled result · Total
+⚙ The instrument           Hedge ratio · K — hedge $/1% · Pairs observed · Median basis   (tight)
+🔬 Friction and latency     Λ · λ exec · λ basis · This stage · Latency p50 · p95 · Mandate
+⚖ Is the insurance worth it  Settled lineages · Pass rate · Net with hedge · Cost
 📊 Verdict
 ```
 
-*Not* the 💵 Money tab: that tab is the **ladder's** bankroll off `cash_flow`,
-and two different "Available" figures under one heading is how attempt 13 lost
-its accuracy in the first place.
+**Not the 💵 Money tab:** that is the *ladder's* bankroll off `cash_flow`, and
+two different "Available" figures under one heading is how attempt 13 lost its
+accuracy in the first place.
 
-### 6d. Hedge accounts — column order and the modal
+### 6d. Hedge accounts — order, and the modal
 
-**Column order.** Today: `account · status · login · funded · earned · paid out
-· book · broker · drift · last seen`. The identity of the thing and its health
-are split by six money columns, so "is it alive" is read at the far right.
-
-Proposed: **identity and health first, then the money story left-to-right in
-the order the money moves, then the check.**
+**Column order.** Today identity and health are split by six money columns, so
+*"is it alive"* is read at the far right. Proposed — identity, then the money in
+the order it moves, then the check:
 
 ```
 account · status · last seen │ login · funded → earned → paid out → book │ broker · drift
 ```
 
-**The modal.** `💵 Its money` and `🧾 What it carried` are two full tables for
-one account, below a chart, below four more cards — on a page listing exactly
-one account. Click the row:
+**The modal.** 💵 Its money and 🧾 What it carried are two full tables under a
+chart under four cards, on a page listing one account. Click the row:
 
 ```
-┌─ 💰 Exness hedge float ────────────────────── ACTIVE ─┐
-│  Funded with   Broker says   Profit   Book vs broker  │   ← the 4 cards
-│  📈 the equity curve                                   │
-│  💵 Its money        (table)                           │
-│  🧾 What it carried  (table)                           │
-└────────────────────────────────────────────────────────┘
+┌─ 💰 Exness hedge float ──────────────── ACTIVE ─┐
+│ Funded with · Broker says · Profit · Book vs broker │
+│ 📈 the equity curve                                 │
+│ 💵 Its money       (table)                          │
+│ 🧾 What it carried (table)                          │
+└──────────────────────────────────────────────────┘
 ```
 
-Same pattern as the trades-history modal: a native `<dialog>`, ESC / ✕ /
-backdrop all close it, and — the rule that one already follows — **the 4s poll
-must not rebuild a dialog you have open**, so the modal re-fills from the cache
-and only redraws the Vega curve when its spec changes. `/factory/hedge` already
-takes `?hedge_account_id=`, so this is a fetch, not a new endpoint.
+Native `<dialog>`, same as the trades-history modal — ESC / ✕ / backdrop close
+it, and the rule that one already follows applies: **the 4s poll must not
+rebuild a dialog you have open**, so it re-fills from cache and redraws the Vega
+curve only when the spec changes. `/factory/hedge` already takes
+`?hedge_account_id=`, so this is a fetch, not a new endpoint.
 
-The Hedge sub-tab is then **one panel**: the accounts table with its Fund /
-Withdraw / ✎ / ▼ buttons. Clean, as asked.
+The Hedge sub-tab becomes **one panel**: the accounts table with its buttons.
 
-**One trade-off, stated plainly:** with exactly one hedge account today, you
-lose the at-a-glance `Book vs broker · agrees`. I will keep that one fact on
-the table row — it is already there as the `drift` column, coloured — so the
-reconciliation verdict is still visible without the click. Everything else is
-detail and earns a click.
+**Trade-off, stated:** with one hedge account you lose the at-a-glance
+`Book vs broker · agrees`. The `drift` column already carries that verdict,
+coloured, and it stays on the row — so the reconciliation is still visible
+without the click. Everything else earns one.
 
 ---
 
-## Work plan
+# Part II — what the sweep found
 
-| Phase | What | Files | Risk |
+Ordered by what it would cost to leave alone.
+
+## 7. `raise_alert` writes to the live database ten times a second
+
+```
+alert 154 | news_calendar_stale | critical | seen_count 1,140,521
+raised 2026-10-14T12:40 · last_seen 2026-10-15T20:30
+```
+
+**1.14 million sightings in 32 hours — about 10 a second.** `safety.raise_alert`
+(`safety.py:92`) runs an `UPDATE alert SET last_seen=?, seen_count=?, detail=?`
+on **every** sighting, and `news.observe` is on the fleet's poll path, which
+`api.py:457` describes precisely: *"five terminals asking every 500 ms is ten
+calls a second"*. Each one is an UPDATE plus a commit on the same SQLite file
+that carries the live trade record. The WAL on the VPS is **8 MB** against a
+24 MB database.
+
+The docstring assumes a 5-second cadence — *"a condition that persists for an
+hour is one alert seen 720 times"*. It is seen **36,000** times. The sibling
+call one line away, `notify.push_news`, is explicitly deduped *"so the poll path
+can reach this ten times a second and it posts once."* `raise_alert` never got
+the same treatment.
+
+**Fix.** Re-sighting an open alert writes at most **once every 30 seconds**:
+skip the UPDATE when `last_seen` is newer than that. `seen_count` then means
+"times re-confirmed", which is what the page already shows it as. 1.14M → ~3,800,
+and the write rate falls from 10/s to 0.03/s. The `notified_at is None` branch
+is untouched — a never-announced alert still announces on its next sighting.
+
+## 8. An alert's severity is frozen at its first sighting
+
+`raise_alert`'s existing-row branch updates `last_seen`, `seen_count` and
+`detail` — **not `severity`, not the summary.** And `news._staleness_alert`
+(`news.py:545`) deliberately shares **one** dedupe key across a `critical`
+branch and a `warn` branch. So whichever fires first owns the severity for the
+life of the alert, and the Safety page, the Telegram floor and `/health` all
+read the stale one.
+
+**Fix.** Update `severity` and the summary on re-sighting; when the severity
+*rises*, clear `notified_at` so it re-announces at the new level. (An alert that
+quietly goes from warn to critical and never re-announces is the failure the
+channel exists to prevent.)
+
+## 9. `news_calendar_stale` is critical for an entirely normal condition
+
+This is why `/health` has read `"degraded"` for 32 hours. It is **not** a broken
+fetch — `meta.news_last_refresh_status = ok` at 20:30:07 today, and the calendar
+holds 931 events out to 18 Oct. The guard filters to `restriction=1` **and**
+`instrument = 'USD + US Indices + XAUUSD + DXY'`, and there are exactly 12 such
+events in the whole database:
+
+```
+2026-08-19  FOMC Meeting Minutes          2026-09-16  Federal Funds Rate / FOMC Statement
+2026-09-04  Non-Farm Employment Change    2026-10-02  Non-Farm Employment Change
+2026-09-11  Core CPI / CPI m/m / CPI y/y  2026-10-07  FOMC Meeting Minutes
+                                          2026-10-14  Core CPI / CPI m/m / CPI y/y
+```
+
+The feed publishes them about **five days ahead** (`first_seen` on each row
+proves it). Between CPI, NFP and FOMC there are legitimately none scheduled —
+which is most of the month. The message says *"nothing will black out"*, which
+reads as a fault and is in fact the correct state of a quiet week.
+
+**Fix.** The two conditions are already distinguishable and should be:
+
+- **critical** — the calendar is empty ahead **and** the refresh is failing or
+  stale (`news_last_refresh_status != 'ok'`, or older than
+  `news_calendar_max_age_minutes`). *That* means the guard is blind.
+- **warn** — empty ahead with a healthy refresh. Worded for what it is: *"no
+  restricted USD release is scheduled in the next N days — the next one usually
+  appears about five days out."*
+
+Combined with item 8, the alert then moves between the two by itself.
+
+## 10. The header says "● Live Sync" while half the page is frozen
+
+There are **two poll loops**: `pollDashboard` every 2s (`/dashboard/data`) and
+`pollControl` every 4s (everything else). Only the first one sets the header
+badge (`setStatus`, 3565). `pollControl` ends in:
+
+```js
+} catch (error) { console.error('control refresh failed:', error); }
+```
+
+So if `/factory/state` starts failing — a 500 on one bad row is enough — the
+Factory tab keeps showing the **last good snapshot**, the equity figure stops
+moving, the daily-loss card freezes at whatever it last said, and the header
+stays **green**. On a page whose entire job is to notice things, that is the
+same failure the daily-loss work was about: *nothing noticed.*
+
+**Fix.** One shared health state fed by both loops. The badge goes amber on a
+failed control poll and names the endpoint; every panel strip carries a quiet
+`updated 4s ago` that turns amber past 15s. Cheap, and it is the difference
+between "I am showing you the system" and "I am showing you a picture of it".
+
+## 11. The hidden half of the page polls anyway
+
+`pollDashboard` runs every 2 seconds **regardless of the active tab**, fetching
+`/dashboard/data` and rendering into a hidden `#panel-terminals`. The other loop
+explicitly refuses to do this — *"Only the visible panel is rendered. Four tabs'
+worth of fetches on every tick would make the poll the slowest thing on the
+page, and three of them would be invisible."* One loop follows the rule and the
+other does not. Neither pauses on `document.hidden`, so a backgrounded browser
+tab polls forever.
+
+**Fix.** `pollDashboard` renders only when `terminals` is active (it must still
+*fetch*, because the master-down banner and the balance cards are needed — so:
+fetch always, render the tables only when visible), and both loops back off to
+30s when `document.hidden`.
+
+## 12. Twenty `prompt()` calls, sixteen `confirm()`
+
+In an app with a dozen styled `<dialog>` forms, the leftovers are the ones that
+matter most:
+
+```js
+prompt('Seat at which level? eval1 / eval2 / funded', 'eval1')   // free text for an enum
+prompt('Promote to? eval2 / funded', 'eval2')                    // free text for an enum
+prompt('Close reason: blown / passed / paid_out / retired')      // free text for an enum
+prompt('firm_id for this challenge?' + known)                    // free text for a FOREIGN KEY
+prompt('Payout NET actually received (after the split):')        // free text for MONEY
+prompt("Fee you actually PAID (blank = the firm's list price):") // free text for MONEY
+```
+
+The server validates (`control.promote` refuses anything but `eval2`/`funded`),
+so a typo gives an error toast rather than corruption — **the server is sound;
+the UI is the weak part.** But:
+
+- `Number(net).toFixed(2)` on junk input makes the confirm read **"Bank NaN and
+  RETIRE account 15"**, and `JSON.stringify(NaN)` is `null`, so the payout POST
+  carries `net: null`.
+- `prompt` is unstylable, cannot show the firm's list price next to the field,
+  and is blocked outright in some embedded browsers.
+
+**Fix.** The six that take an enum, a foreign key or money become small
+`<dialog>` forms with `<select>`s and `type="number"` — the firm picker lists
+the firms that exist, the fee field pre-fills the list price, the payout field
+shows the split. The remaining `confirm()`s on irreversible lineage actions stay
+as they are: they already print the figure they are about to book, which is the
+part that matters.
+
+## 13. `.toFixed()` on nullable fields, in the panel whose job is to shout
+
+```js
+dashboard.html:3466   ${m.margin_level.toFixed(2)}%      // signal-source panel
+dashboard.html:3729   ${Number(s.margin_level || 0).toFixed(2)}%   // slaves table — guarded
+```
+
+Same field, two lines, one guarded. A master that reports no margin level throws
+a `TypeError` inside `renderSignalSource` and **blanks the only panel that says
+"nothing is being copied"**. Same unguarded pattern at 3770, 3805, 3841 on
+`volume`.
+
+**Fix.** Route them all through the existing `fNum()`, which already returns `—`
+for null. Item 4 rewrites this renderer anyway.
+
+## 14. The render harness covers four renderers out of thirteen
+
+`checks/pagerender.js` runs `renderFactory`, `renderJourney`, `renderHedge` and
+`renderFactoryAlerts`. It does not run `renderFleet`, `renderHistory`,
+`renderPipeline`, `renderOverlap`, `renderNews`, `renderChannel`, `renderMoney`,
+`renderSafety` or `renderDashboard` — which is nine renderers, and **items 1, 3,
+4 and 12 rewrite most of them.**
+
+Its own comment names the second gap: *"'Non-empty' is a weak assertion — a card
+reading '-undefined' is non-empty."* The assertion was never written.
+
+**Fix, and it is the test strategy for this whole piece of work:**
+1. Export and exercise every renderer, with a DOM stub complete enough for
+   `closest()` and `querySelectorAll()` (today they return null and the fleet
+   renderer dies in the harness for a reason that is not a real defect).
+2. Assert no panel renders the literal `undefined`, `NaN`, `null` or
+   `[object Object]`.
+3. Run it against the **live** payloads, as the deploy check already does.
+
+## 15. Two heading patterns, and 36 dead ids
+
+14 `.section-title` against 17 `.panel-head` for the same job — Channel uses
+`.section-title` *inside* a `.glass-panel panel`, which nothing else does. And 36
+ids exist in the markup that nothing references (`fp-alpha`, `fp-ratio`,
+`policy-buffer-note`, `account-cost-section`, …), left behind when those forms
+moved to `name=`-based serialisation.
+
+**Fix.** One heading pattern (`.panel-head` inside a panel, `.section-title` only
+for a bare group of cards), and delete the dead ids. Cosmetic, but these are the
+files the next change gets made in.
+
+## 16. 470 MB of August backups on the VPS
+
+```
+tradesync.db.pre-v14  pre-v15  pre-v16  pre-v17  pre-edit
+pre-renumber  pre-cash-restore  pre-rebaseline  pre-v19        (14–30 Aug)
+```
+
+Nine files, 66 MB each, next to a 24 MB live database. Disk is fine (63 GB free),
+so this is housekeeping, not a risk — but they predate four schema versions and
+none of them can be restored into the current code. **I will not delete these
+without you saying so**; say the word and they go, or they get gzipped to one
+archive.
+
+---
+
+# Part III — found, and not mine to decide
+
+These change **trading behaviour** or the **strategy model**, so they are
+written down and left alone.
+
+## A. `checks/doctrine.py` has 10 failures, and three describe the live ladder
+
+Pre-existing, unrelated to this work. They compare the simulator's
+`defaults.yaml` against the strategy PDF:
+
+```
+FAIL funded_lock_pct                           5.0  vs  3.0
+FAIL funded_fail_pct                           9.0  vs  6.0
+FAIL payout per lock on a $100K account     5000.0  vs  3000.0
+FAIL evals funded by one lock                   10  vs  6
+FAIL eval risk in the 4-4.5% band            False  vs  True
+FAIL eval1/eval2/funded: ladder rung is at least one duty period   False  vs  True
+FAIL bleeder win rate / R per trade
+```
+
+The last group is the one that touches the fleet you are running: the live
+policy is **rung 1 with 4 on / 1 off**, so a seat is activated every trade while
+a duty period is five — doctrine Rule 10/p3 says the rung should be at least one
+duty period. The fleet is laddering five times faster than the document.
+
+That may well be deliberate. **I am not changing it.** Tell me which is right —
+the config or the PDF — and I will make one match the other.
+
+## B. `checks/livecheck.py`: `cells were produced: 0 cells`
+
+Environmental. The local `tradesync.db` has no signals, so the calendar renders
+nothing to check. Not a defect; worth a skip-with-reason so it stops reading as
+a failure.
+
+## C. Account 15 is still breached, and the day rolls tonight
+
+`hedge_daily_breach:15:2026-10-15` is open and correct. At **21:00 UTC = 00:00
+Riyadh** the window rolls, the card returns to green with a fresh 5,000, and the
+alert stops being re-sighted. The row stays as the record of today. Nothing to
+do — noting it so tonight's change on the page is expected rather than alarming.
+
+---
+
+# Work plan
+
+| Phase | What | Files | Ships |
 |---|---|---|---|
-| **1** | **The router fix** + tests + the one-off cleanup script | `router.py`, `checks/factorycheck.py`, `tools/` | low, isolated, ships on its own |
-| 2 | Generalise `showSub`; merge Safety/News/Channel; `wwa_tab` migration | `dashboard.html` | low |
-| 3 | Pipeline chips | `dashboard.html` | low |
-| 4 | Terminals table + conditional master banner | `dashboard.html` | medium — two renderers become one |
-| 5 | Factory: split the toolbar, Now/Economics card moves, Agents up, sub-tab removal | `dashboard.html` | medium |
-| 6 | Hedge modal | `dashboard.html` | medium — new dialog, poll interaction |
-| 7 | `checks/controlcheck.py` id expectations; render every panel through `pagerender.js` against live payloads; `factorycheck`; deploy via `push.ps1`; verify the served page | `checks/`, VPS | — |
+| **1** | **Item 2** — the router clause, the four control refusals, the Fleet pill + reduced menu, the cleanup script, tests | `router.py`, `control.py`, `factory.py`, `dashboard.html`, `checks/factorycheck.py`, `tools/` | **own commit, own deploy** |
+| **2** | Items 7, 8, 9 — the alert write throttle, severity refresh, news severity split | `safety.py`, `news.py`, `checks/` | own commit |
+| 3 | Item 14 — extend `pagerender.js` *first*, so phases 4–7 are checked as they land | `checks/pagerender.js`, `checks/controlcheck.py` | — |
+| 4 | Items 3, 1 — `showSub`, Guardrails merge, `wwa_tab` migration, badge, pipeline chips | `dashboard.html` | |
+| 5 | Items 4, 13, 11 — Terminals table, conditional master banner, null guards, poll gating | `dashboard.html` | |
+| 6 | Items 5, 6a, 6b, 6c — factory toolbar split, card moves, Agents up, Economics sections | `dashboard.html` | |
+| 7 | Items 6d, 12 — hedge modal, the six `prompt()` replacements | `dashboard.html` | |
+| 8 | Item 15 — heading pass, dead ids. Then: full check suite, `push.ps1`, re-render the **served** page against live payloads | all | |
 
-Phase 1 is a server change and wants its own commit and its own deploy. Phases
-2–6 are all `dashboard.html` and go together.
+**Phase 1 and phase 2 are server changes** and each gets its own commit and
+deploy — a routing change and an alerting change should not land inside a
+1,500-line page refactor.
 
 **No schema change.** Nothing here adds a column or a migration.
 
+**Phase 3 before 4.** Nine renderers are about to be rewritten and four of them
+have never been executed by a test. Extending the harness first is the only
+thing that makes phases 4–8 verifiable at all.
+
 ---
 
-## What I need from you
+# What I still need from you
 
-1. **Phase 1, the a13 row:** delete the phantom `routing_decision`, or keep it
-   as the historical record of what the router did? (Default if you do not say:
-   **delete**, with a backup.)
-2. **`🛡 Guardrails`** as the merged tab's name — or your own.
-3. The overlap chip turning amber at **≥0.80** — my number, not the code's.
-4. The **alert-count badge** on the Guardrails tab: in or out?
+Only two, and neither blocks phase 1:
+
+1. **The nine August backups on the VPS** (item 16) — delete, gzip to one
+   archive, or leave?
+2. **Doctrine (Part III A)** — the config or the PDF? Not part of this work, but
+   while three of those failures describe the ladder you are running live, it is
+   worth an answer.
 
 Everything else I will do as written.
