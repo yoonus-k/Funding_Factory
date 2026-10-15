@@ -114,7 +114,12 @@ WATCH_INTERVAL_SECONDS = 60
 # `critical` is never dropped, whatever the depth.
 QUEUE_LIMIT = 500
 
-_RANK = {"info": 0, "warn": 1, "critical": 2}
+# HOW SEVERE IS SEVERE, once. `safety.raise_alert` needs the same order to
+# decide whether a re-sighting has ESCALATED -- and a second copy of three
+# numbers is still a second copy, with the same failure mode as every other
+# duplicated model in this repository: one of them changes.
+SEVERITY_RANK = {"info": 0, "warn": 1, "critical": 2}
+_RANK = SEVERITY_RANK                      # the name this module already used
 
 
 # The settings, and they live on `fleet_policy` rather than in `defaults.yaml`
@@ -305,7 +310,7 @@ def enqueue(conn: sqlite3.Connection, kind: str, dedupe_key: str, topic: str,
         state = "queued" if _would_send(cfg, topic, severity) else "dropped"
 
         row = conn.execute(
-            "SELECT notification_id, state, message_id FROM notification "
+            "SELECT notification_id, state, message_id, severity FROM notification "
             "WHERE dedupe_key=?", (dedupe_key,)).fetchone()
         if row is not None:
             # An edit. A row that has already been given up on stays given up
@@ -313,11 +318,24 @@ def enqueue(conn: sqlite3.Connection, kind: str, dedupe_key: str, topic: str,
             # removed bot turns into a retry storm.
             if row["state"] == "failed":
                 return row["notification_id"]
+            # **A DROP IS NOT PERMANENT ONCE THE SEVERITY RISES.** A `dropped`
+            # row stayed dropped unconditionally, which is right for a body
+            # that merely changed -- the floor already said no to this topic at
+            # this level -- and wrong for the one case the floor exists to let
+            # through. `safety.raise_alert` re-announces an alert that has
+            # ESCALATED, and with the channel set to `critical only` the warn
+            # that preceded it was dropped: the condition then reached critical
+            # and nothing was ever sent, because the row the escalation edits
+            # was the dropped one. Ask the floor again at the new severity.
+            # `state` is the floor's answer AT THIS SEVERITY, which is the
+            # only thing that should decide it. The old expression pinned a
+            # `dropped` row to `dropped` whatever the new answer was, and every
+            # other row to `state` -- so the special case did nothing except in
+            # the one situation it got wrong.
             conn.execute(
-                "UPDATE notification SET body=?, queued_at=?, state=?, error=NULL "
-                "WHERE notification_id=?",
-                (body, stamp, state if row["state"] != "dropped" else row["state"],
-                 row["notification_id"]))
+                "UPDATE notification SET body=?, queued_at=?, state=?, "
+                "severity=?, error=NULL WHERE notification_id=?",
+                (body, stamp, state, severity, row["notification_id"]))
             return row["notification_id"]
 
         escalate_at = None

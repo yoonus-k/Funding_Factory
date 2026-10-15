@@ -1783,6 +1783,9 @@ try:
     rules.row_factory = sqlite3.Row
     rules.execute(schema_mod.NEWS_EVENT_DDL)
     rules.execute(schema_mod.META_DDL)
+    # `_staleness_alert` writes one, and the severity split below is the whole
+    # reason this connection now needs it.
+    rules.execute(schema_mod.ALERT_DDL)
     release = datetime(2026, 8, 19, 18, 0, 0)
     fixture = [
         {"title": "FOMC Meeting Minutes", "impact": "high", "restriction": True,
@@ -1825,6 +1828,48 @@ try:
 
     def at(minutes: float):
         return news_mod.guard(rules, guard_cfg, release + timedelta(minutes=minutes))
+
+    # ---- an empty calendar is not automatically a fault --------------------
+    # The guard filters to `restriction=1` on the configured instrument, and on
+    # this fleet that is the dozen big USD releases: CPI, NFP, FOMC. The feed
+    # publishes each about five days out, so BETWEEN them the calendar
+    # legitimately holds nothing ahead -- most of the month. Raising that
+    # critical had `/health` reporting `degraded` for 32 hours over 14-15 Oct
+    # 2026 with the fetch succeeding the whole time, which is how a health
+    # endpoint stops being read.
+    def staleness(**meta):
+        rules.execute("DELETE FROM alert WHERE dedupe_key='news_calendar_stale'")
+        for key, value in meta.items():
+            rules.execute("INSERT INTO meta (key, value) VALUES (?,?) "
+                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (key, value))
+        # Well past every event in the fixture, so nothing is ahead.
+        guard_ = news_mod.guard(rules, guard_cfg, release + timedelta(days=400))
+        news_mod._staleness_alert(rules, guard_)
+        rules.commit()
+        row = rules.execute("SELECT severity FROM alert WHERE "
+                            "dedupe_key='news_calendar_stale' AND cleared_at IS NULL"
+                            ).fetchone()
+        return row["severity"] if row else None
+
+    fresh_stamp = (release + timedelta(days=400)).replace(microsecond=0).isoformat()
+    ok("a quiet calendar with a healthy feed warns, it does not shout",
+       staleness(news_last_refresh=fresh_stamp,
+                 news_last_refresh_status="ok") == "warn",
+       "no restricted release scheduled is a quiet week, not a broken guard")
+    ok("...and the SAME condition with a failing fetch is critical",
+       staleness(news_last_refresh=fresh_stamp,
+                 news_last_refresh_status="error: HTTP 503") == "critical",
+       "empty ahead AND blind is the state worth waking somebody for")
+    ok("...and a stale-but-ok fetch is critical too",
+       staleness(news_last_refresh="2020-01-01T00:00:00",
+                 news_last_refresh_status="ok") == "critical",
+       "a refresh hours overdue cannot vouch for an empty calendar")
+    rules.execute("DELETE FROM alert WHERE dedupe_key='news_calendar_stale'")
+    rules.execute("INSERT INTO meta (key, value) VALUES "
+                  "('news_last_refresh_status','ok') "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    rules.commit()
 
     windows = at(-30).windows()
     ok("two releases two minutes apart are ONE window, not two",
@@ -2837,6 +2882,87 @@ try:
            conn.execute("SELECT COUNT(*) FROM notification "
                         "WHERE dedupe_key='alert:chk:old'").fetchone()[0] == 1,
            "97,671 sightings must not be 97,671 messages")
+
+        # ---- a persisting condition is not a write loop --------------------
+        # `news.observe` calls `raise_alert` from the fleet's own poll path,
+        # and `api._routed_or_503` says what that is: "five terminals asking
+        # every 500 ms is ten calls a second". Every sighting was an UPDATE
+        # plus a commit on the file carrying the live trade record. Measured on
+        # 15 Oct 2026: `news_calendar_stale` seen 1,140,521 times in 32 hours,
+        # with an 8 MB WAL against a 24 MB database.
+        poke("DELETE FROM alert WHERE dedupe_key='chk:spin'")
+        _safety2.raise_alert(conn, "recon_drift", "warn", "a persisting thing",
+                             dedupe_key="chk:spin")
+        conn.commit()
+        first = conn.execute("SELECT seen_count, last_seen FROM alert "
+                             "WHERE dedupe_key='chk:spin'").fetchone()
+        for _ in range(50):
+            _safety2.raise_alert(conn, "recon_drift", "warn", "a persisting thing",
+                                 dedupe_key="chk:spin")
+        conn.commit()
+        spun = conn.execute("SELECT seen_count, last_seen FROM alert "
+                            "WHERE dedupe_key='chk:spin'").fetchone()
+        ok("fifty sightings inside the throttle write once",
+           spun["seen_count"] == first["seen_count"]
+           and spun["last_seen"] == first["last_seen"],
+           f"seen_count {first['seen_count']} -> {spun['seen_count']}; "
+           "a poll path at 10/s must not be 10 writes/s")
+
+        # ...and the clock still moves it on. Backdated rather than slept: the
+        # throttle is 30 seconds and a check that waits for it is a check
+        # nobody runs.
+        poke("UPDATE alert SET last_seen=datetime('now','-5 minutes') "
+             "WHERE dedupe_key='chk:spin'")
+        _safety2.raise_alert(conn, "recon_drift", "warn", "a persisting thing",
+                             dedupe_key="chk:spin")
+        conn.commit()
+        moved = read("SELECT seen_count FROM alert WHERE dedupe_key='chk:spin'")[0]
+        ok("...and a sighting past the throttle is recorded",
+           moved == first["seen_count"] + 1,
+           "`seen_count` still answers 'is this still happening'")
+
+        # ---- an alert's severity is not frozen at its first sighting --------
+        # The update carried `last_seen`, `seen_count` and `detail` and nothing
+        # else, so whichever branch raised an alert first owned its severity
+        # for the life of that alert -- and `news._staleness_alert` has a
+        # `critical` branch and a `warn` branch sharing ONE dedupe key.
+        poke("DELETE FROM alert WHERE dedupe_key='chk:rise'")
+        poke("DELETE FROM notification WHERE dedupe_key='alert:chk:rise'")
+        _safety2.raise_alert(conn, "recon_drift", "warn", "it is drifting",
+                             dedupe_key="chk:rise")
+        conn.commit()
+        ok("an alert starts at the severity it was raised with",
+           read("SELECT severity FROM alert WHERE dedupe_key='chk:rise'")[0] == "warn")
+        _safety2.raise_alert(conn, "recon_drift", "critical", "it is much worse",
+                             dedupe_key="chk:rise")
+        conn.commit()
+        ok("...and follows the condition up",
+           read("SELECT severity FROM alert WHERE dedupe_key='chk:rise'")[0] == "critical",
+           "a warn that becomes a critical must stop reading `warn` on the "
+           "Safety page, in the Telegram floor and in /health")
+        # The channel keeps ONE message per condition and EDITS it, which is
+        # the right shape -- a thread that posts "still broken" every half
+        # minute is a thread nobody reads. So an escalation is an edit carrying
+        # the new severity, not a second row.
+        note = conn.execute(
+            "SELECT severity, state, body FROM notification "
+            "WHERE dedupe_key='alert:chk:rise'").fetchone()
+        ok("...and the ESCALATION reaches the channel",
+           note is not None and note["severity"] == "critical",
+           f"the outbox row still reads {note['severity'] if note else 'nothing'}")
+        ok("...even though the warn before it was below the floor",
+           note is not None and note["state"] != "dropped",
+           "a `dropped` row stayed dropped unconditionally, so a condition "
+           "that started as a warn under `critical only` and then escalated "
+           "was never sent at all")
+        # Down again, and quietly: a condition easing is not news.
+        _safety2.raise_alert(conn, "recon_drift", "warn", "easing off",
+                             dedupe_key="chk:rise")
+        conn.commit()
+        ok("...while easing back down raises nothing new",
+           read("SELECT severity FROM alert WHERE dedupe_key='chk:rise'")[0] == "warn"
+           and conn.execute("SELECT COUNT(*) FROM notification "
+                            "WHERE dedupe_key='alert:chk:rise'").fetchone()[0] == 1)
 
         # ---- a bounded failure is bounded ---------------------------------
         def forbidden(method, payload):

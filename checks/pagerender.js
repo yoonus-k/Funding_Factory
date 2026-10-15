@@ -90,6 +90,9 @@ global.window = {
   matchMedia: () => ({ matches: false, addEventListener() {} }),
   prompt: () => null, confirm: () => false, alert: () => {},
 };
+// The page reads bare `location.origin` (not `window.location`) when it
+// prints the master EA's setup line, so a bare global is needed too.
+global.location = { origin: 'https://check.invalid', search: '', href: '' };
 global.prompt = () => null;
 global.confirm = () => false;
 global.alert = () => {};

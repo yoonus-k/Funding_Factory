@@ -243,13 +243,20 @@ class Guard:
     """
 
     def __init__(self, cfg: dict, events, at: datetime, next_event=None,
-                 last_refresh: str | None = None, stale: bool = False):
+                 last_refresh: str | None = None, stale: bool = False,
+                 refresh_ok: bool = True):
         self.cfg = cfg
         self.events = events
         self.at = at
         self.next_event = next_event
         self.last_refresh = last_refresh
         self.stale = stale
+        # WHETHER THE LAST FETCH SUCCEEDED, which is a different question from
+        # whether it was recent. `stale` is about the clock; this is about the
+        # feed. "No event ahead" means something completely different under
+        # each: with a healthy fetch it means a quiet week, and with a failing
+        # one it means we cannot see.
+        self.refresh_ok = refresh_ok
         self.enabled = bool(cfg["news_guard_enabled"])
         self._cache: dict[int, list[dict]] = {}
 
@@ -351,6 +358,7 @@ class Guard:
             "window": window,
             "next": nxt,
             "stale": self.stale,
+            "refresh_ok": self.refresh_ok,
             "last_refresh": self.last_refresh,
             # The parsed filter travels alongside the raw column, because the
             # page and the checks both want the list and neither should be
@@ -392,7 +400,10 @@ def guard(conn: sqlite3.Connection, policy, at: datetime | None = None) -> Guard
     refreshed = _parse(last_refresh)
     stale = bool(cfg["news_guard_enabled"]) and (
         refreshed is None or (at - refreshed) > timedelta(minutes=age_limit))
-    return Guard(cfg, events, at, nxt, last_refresh, stale)
+    status = conn.execute(
+        "SELECT value FROM meta WHERE key='news_last_refresh_status'").fetchone()
+    refresh_ok = bool(status) and str(status["value"]) == "ok"
+    return Guard(cfg, events, at, nxt, last_refresh, stale, refresh_ok)
 
 
 def upcoming(conn: sqlite3.Connection, policy, days: int = FEED_MAX_DAYS,
@@ -548,28 +559,65 @@ def _staleness_alert(conn: sqlite3.Connection, guard_: Guard) -> None:
     Stored events do not decay -- Friday's payrolls are still Friday's payrolls.
     What staleness risks is an event ADDED or MOVED upstream since the last pull.
     Failing closed on that would let one flaky outbound request stop a working
-    fleet, which is a worse trade than the one it prevents. Holding NO future
-    event at all is the different thing, and that is critical: it means the guard
-    is enabled and guarding nothing.
+    fleet, which is a worse trade than the one it prevents.
 
     "Nothing ahead" is only alarming while nothing is happening. Inside a window
     the guard is demonstrably working on the event it is standing in, and
     shouting that the calendar is empty at exactly that moment would put a
     critical alert on the page precisely when it is doing its job.
+
+    **AND "NOTHING AHEAD" IS NOT A FAULT BY ITSELF.** This used to be flatly
+    critical, and it was wrong often enough to be worthless: the guard filters
+    to `restriction=1` on the configured instrument, and on this fleet that is
+    the dozen big USD releases -- CPI, NFP, FOMC. The feed publishes each about
+    five days out. BETWEEN them the calendar legitimately holds nothing ahead,
+    which is most of the month, and the alert said "nothing will black out" as
+    though the system were broken. It sat critical for 32 hours over 14-15 Oct
+    2026 with `news_last_refresh_status` reading `ok` the whole time, and
+    `/health` reported `degraded` throughout -- which is how a health endpoint
+    stops being read.
+
+    The two states are distinguishable and the Guard now carries both:
+
+      * empty ahead AND the feed is failing or overdue -> **critical**. The
+        guard is enabled and genuinely blind.
+      * empty ahead with a healthy, recent fetch -> **warn**, worded as what it
+        is: a quiet stretch, with the next release due to appear shortly.
+
+    `safety.raise_alert` writes a severity change through immediately, so one
+    dedupe key moves between the two by itself as the feed recovers or fails.
     """
     key = "news_calendar_stale"
+    blind = guard_.stale or not guard_.refresh_ok
     if guard_.next_event is None and guard_.window_at() is None:
-        safety.raise_alert(
-            conn, key, "critical",
-            "the news guard is on and the calendar holds no future event -- "
-            "nothing will black out. Run `fleetctl.py news refresh`.",
-            dedupe_key=key)
+        if blind:
+            safety.raise_alert(
+                conn, key, "critical",
+                "the news guard is on, the calendar holds no future event AND "
+                f"the last refresh {'failed' if not guard_.refresh_ok else 'is overdue'} "
+                f"({guard_.last_refresh or 'never'}) -- nothing will black out "
+                "and we cannot see why. Run `fleetctl.py news refresh`.",
+                dedupe_key=key,
+                detail={"stale": guard_.stale, "refresh_ok": guard_.refresh_ok,
+                        "last_refresh": guard_.last_refresh})
+        else:
+            safety.raise_alert(
+                conn, key, "warn",
+                "no restricted release is scheduled ahead. The feed is healthy "
+                f"(refreshed {guard_.last_refresh}) -- it publishes the big "
+                "ones about five days out, so this is a quiet stretch rather "
+                "than a fault. Nothing will black out until one appears.",
+                dedupe_key=key,
+                detail={"stale": False, "refresh_ok": True,
+                        "last_refresh": guard_.last_refresh})
     elif guard_.stale:
         safety.raise_alert(
             conn, key, "warn",
             f"the news calendar was last refreshed {guard_.last_refresh or 'never'} "
             "-- an event added or moved since then is not known here",
-            dedupe_key=key)
+            dedupe_key=key,
+            detail={"stale": True, "refresh_ok": guard_.refresh_ok,
+                    "last_refresh": guard_.last_refresh})
     else:
         safety.clear_alert(conn, key)
 

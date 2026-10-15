@@ -73,26 +73,76 @@ def _utcnow() -> datetime:
 # Alerts
 # ---------------------------------------------------------------------------
 
+# HOW OFTEN A PERSISTING ALERT IS WRITTEN DOWN.
+#
+# The docstring below used to assume a 5-second cadence -- "one alert seen 720
+# times" in an hour. It is not. `news.observe` calls `raise_alert` from the
+# fleet's own poll path, and `api._routed_or_503` says what that is: *"five
+# terminals asking every 500 ms is ten calls a second"*. So a condition that
+# holds for a day was 864,000 UPDATEs plus 864,000 commits on the same SQLite
+# file that carries the live trade record. Measured on 15 Oct 2026:
+# `news_calendar_stale` had `seen_count` 1,140,521 in 32 hours and the WAL was
+# 8 MB against a 24 MB database.
+#
+# `notify.push_news`, called one line away from it, is explicitly deduped "so
+# the poll path can reach this ten times a second and it posts once".
+# `raise_alert` never got the same treatment.
+#
+# 30 seconds, because `seen_count` is read by a person as "is this still
+# happening" and nothing computes from it. A SEVERITY CHANGE is never
+# throttled: that is new information, and the whole point of the next commit.
+RESIGHT_EVERY_SECONDS = 30
+
+
 def raise_alert(conn: sqlite3.Connection, kind: str, severity: str, summary: str,
                 dedupe_key: str, account_id: int | None = None,
                 node_id: str | None = None, detail: dict | None = None) -> int:
     """Raise or refresh an alert. Returns its id.
 
     Deduplicated on `dedupe_key` while it is live, so a condition that persists
-    for an hour is one alert seen 720 times rather than 720 alerts. Only the
-    first sighting is pushed -- re-notifying every five seconds is how a real
-    alert gets muted.
+    is one alert re-sighted rather than thousands of alerts. Only the first
+    sighting is pushed -- re-notifying every five seconds is how a real alert
+    gets muted -- and a re-sighting is written to disk at most every
+    `RESIGHT_EVERY_SECONDS`.
+
+    **The severity CAN change, and it is written through immediately.** It used
+    not to be: the update carried `last_seen`, `seen_count` and `detail` and
+    nothing else, so whichever branch raised an alert first owned its severity
+    for the life of that alert. `news._staleness_alert` has a `critical` branch
+    and a `warn` branch sharing one dedupe key, which made that a real wrong
+    number on the Safety page, in the Telegram floor and in `/health`. An alert
+    that ESCALATES also clears `notified_at`, so the channel says so: one
+    message followed by silence is indistinguishable from a condition that
+    fixed itself.
     """
     stamp = now()
     payload = json.dumps(detail or {}, default=str)
     existing = conn.execute(
-        "SELECT alert_id, seen_count, notified_at FROM alert WHERE dedupe_key=? AND cleared_at IS NULL",
+        "SELECT alert_id, seen_count, notified_at, severity, last_seen "
+        "FROM alert WHERE dedupe_key=? AND cleared_at IS NULL",
         (dedupe_key,)).fetchone()
 
     if existing:
-        conn.execute(
-            "UPDATE alert SET last_seen=?, seen_count=?, detail=? WHERE alert_id=?",
-            (stamp, existing["seen_count"] + 1, payload, existing["alert_id"]))
+        rank = notify.SEVERITY_RANK
+        escalated = rank.get(severity, 0) > rank.get(existing["severity"], 0)
+        changed = severity != existing["severity"]
+        since = _parse(existing["last_seen"])
+        due = (since is None
+               or (_utcnow() - since).total_seconds() >= RESIGHT_EVERY_SECONDS)
+
+        if changed or due:
+            conn.execute(
+                "UPDATE alert SET last_seen=?, seen_count=?, detail=?, "
+                "severity=? WHERE alert_id=?",
+                (stamp, existing["seen_count"] + 1, payload, severity,
+                 existing["alert_id"]))
+        if escalated:
+            # It was announced at the lower severity, if at all. Forget that,
+            # so the branch below re-announces it at the one it has reached.
+            conn.execute("UPDATE alert SET notified_at=NULL WHERE alert_id=?",
+                         (existing["alert_id"],))
+            print(f"[alert] {severity.upper()} {kind} (was "
+                  f"{existing['severity']}): {summary}", flush=True)
         # AN ALERT THAT HAS NEVER BEEN ANNOUNCED IS ANNOUNCED ON ITS NEXT
         # SIGHTING, and this branch is the only place that can do it. Dedupe
         # returns early here, so a condition raised BEFORE the channel existed
@@ -102,7 +152,7 @@ def raise_alert(conn: sqlite3.Connection, kind: str, severity: str, summary: str
         # channel was built for. The outbox is the record of what was PUSHED,
         # so "no row" means "never pushed"; `enqueue` dedupes on the same key,
         # so this writes once however often the condition is re-sighted.
-        if existing["notified_at"] is None:
+        if existing["notified_at"] is None or escalated:
             _announce(conn, kind, severity, summary, dedupe_key,
                       account_id, node_id, detail, stamp, existing["alert_id"])
         return existing["alert_id"]
