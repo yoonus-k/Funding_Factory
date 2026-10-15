@@ -2341,18 +2341,47 @@
             </div>
             <div class="table-scroll">
                 <table class="data-table">
+                    <!-- IDENTITY AND HEALTH, THEN THE MONEY IN THE ORDER IT
+                         MOVES, THEN THE CHECK. `last seen` was at the far
+                         right, six money columns away from `status`, so "is
+                         this thing alive" was the last question the row
+                         answered instead of the second. The money reads
+                         left to right as it happens: funded in, earned on top,
+                         paid out, and what the book says is left. -->
                     <thead><tr>
-                        <th>account</th><th>status</th><th class="num">login</th>
+                        <th>account</th><th>status</th><th>last seen</th>
+                        <th class="num">login</th>
                         <th class="num">funded</th><th class="num">earned</th>
                         <th class="num">paid out</th><th class="num">book</th>
                         <th class="num">broker</th><th class="num">drift</th>
-                        <th>last seen</th>
                     </tr></thead>
                     <tbody id="hedge-accounts"></tbody>
                 </table>
             </div>
             <div class="panel-foot hint" id="hedge-accounts-empty"></div>
         </div>
+
+        </div><!-- /fsub-hedge -->
+
+        <!-- ONE ACCOUNT'S DETAIL, IN A DIALOG. Four cards, a chart and two
+             full tables, for a page that lists one account -- so everything
+             below the row moved behind the row. Same pattern as the trades
+             history: click it to open, ESC / ✕ / backdrop to close, and the
+             4-second poll does not rebuild a dialog you have open.
+
+             The reconciliation verdict does NOT move: it is the `drift`
+             column, coloured, on the row itself. "Do the books agree with the
+             broker" should not cost a click. -->
+        <dialog class="modal trade" id="dlg-hedge">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title" id="hedge-modal-title">Hedge account</div>
+                    <div class="modal-sub" id="hedge-modal-sub"></div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
 
         <div class="portfolio-grid" id="hedge-selected" style="margin-bottom:1.5rem;"></div>
 
@@ -2407,7 +2436,9 @@
             <div class="panel-foot hint" id="hedge-attempts-empty"></div>
         </div>
 
-        </div><!-- /fsub-hedge -->
+            </div>
+        </div>
+        </dialog>
 
         <!-- ============== JOURNEY: every attempt, stage by stage =========== -->
         <div class="sub-panel" id="fsub-journey">
@@ -3334,6 +3365,33 @@
          is open, so an open position's floating P&L moves here exactly as it
          does in the table behind it -- a modal showing a frozen number would
          be worse than no modal, because nothing on it says it is stale. -->
+    <!-- ONE ASK DIALOG, BUILT PER QUESTION.
+         The six prompts it replaces took an ENUM as free text ("Promote to?
+         eval2 / funded"), a FOREIGN KEY as free text ("firm_id for this
+         challenge?") and MONEY as free text ("Payout NET actually received").
+         The server validates all of them, so a typo was an error toast rather
+         than corruption -- the server is sound and the page was the weak part
+         -- but `prompt` cannot show the firm's list price beside the field it
+         is asking for, cannot offer the firms that exist, is unstylable, and
+         is blocked outright in some embedded browsers.
+
+         Deliberately NOT a replacement for the `confirm()`s on the
+         irreversible lineage actions. Those already print the figure they are
+         about to book, which is the part that matters. -->
+    <dialog class="modal form-modal" id="dlg-ask">
+        <form class="modal-card" id="form-ask" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title" id="ask-title">?</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body" id="ask-body"></div>
+            <div class="modal-foot">
+                <button type="button" class="btn ghost" data-close>Cancel</button>
+                <button type="submit" class="btn" id="ask-ok">OK</button>
+            </div>
+        </form>
+    </dialog>
+
     <dialog class="modal trade" id="dlg-trade">
         <div class="modal-card">
             <div class="modal-head">
@@ -4317,6 +4375,76 @@
             const el = dlg(id);
             if (el.open) el.close();
         }
+
+        /* ASK, PROPERLY. `ask(title, fields, ok)` resolves to an object of the
+           answers, or to null if it was dismissed -- the same shape `prompt`
+           gave, with the typing `prompt` could not.
+
+           A field is {name, label, type, options, value, hint, required}.
+           `type` is 'select' (options: [[value, label], ...]), 'number', or
+           anything an <input type> understands. A number comes back as a
+           Number and is rejected before it is returned if it is not finite,
+           which is the specific hole that let a payout be posted as `null`. */
+        let askResolve = null;
+
+        function ask(title, fields, okLabel) {
+            document.getElementById('ask-title').textContent = title;
+            document.getElementById('ask-ok').textContent = okLabel || 'OK';
+            document.getElementById('ask-body').innerHTML = fields.map(f => {
+                const id = 'ask-f-' + f.name;
+                const hint = f.hint ? `<span class="hint">${f.hint}</span>` : '';
+                const need = f.required ? ' required' : '';
+                if (f.type === 'select') {
+                    return `<label>${escapeHtml(f.label)}${hint}
+                        <select name="${f.name}" id="${id}"${need}>${
+                            (f.options || []).map(([v, t]) =>
+                                `<option value="${escapeHtml(String(v))}"${
+                                    String(v) === String(f.value ?? '') ? ' selected' : ''
+                                }>${escapeHtml(String(t))}</option>`).join('')
+                        }</select></label>`;
+                }
+                const step = f.type === 'number' ? ' step="any"' : '';
+                return `<label>${escapeHtml(f.label)}${hint}
+                    <input type="${f.type || 'text'}" name="${f.name}" id="${id}"
+                           value="${escapeHtml(String(f.value ?? ''))}"
+                           ${f.placeholder ? `placeholder="${escapeHtml(f.placeholder)}"` : ''}
+                           ${step}${need}></label>`;
+            }).join('');
+
+            openModal('dlg-ask');
+            const first = document.querySelector('#ask-body input, #ask-body select');
+            if (first && first.focus) first.focus();
+            return new Promise(resolve => { askResolve = resolve; });
+        }
+
+        document.getElementById('form-ask').addEventListener('submit', (event) => {
+            event.preventDefault();
+            const out = {};
+            let bad = null;
+            document.querySelectorAll('#ask-body input, #ask-body select').forEach(el => {
+                if (el.type === 'number') {
+                    // Blank is "not given", which some callers allow; a
+                    // non-number is a mistake and must not travel as `null`.
+                    if (String(el.value).trim() === '') { out[el.name] = null; return; }
+                    const n = Number(el.value);
+                    if (!Number.isFinite(n)) bad = bad || el.name;
+                    out[el.name] = n;
+                } else {
+                    out[el.name] = String(el.value).trim();
+                }
+            });
+            if (bad) { toast(`"${bad}" is not a number`, 'bad'); return; }
+            closeModal('dlg-ask');
+            const done = askResolve; askResolve = null;
+            if (done) done(out);
+        });
+
+        // Dismissed by ESC, the ✕ or Cancel -- all three end here, so the
+        // waiting caller is answered once and in one place.
+        dlg('dlg-ask').addEventListener('close', () => {
+            const done = askResolve; askResolve = null;
+            if (done) done(null);
+        });
         document.addEventListener('click', (event) => {
             const button = event.target.closest('[data-close]');
             if (button) closeModal(button.closest('dialog').id);
@@ -4835,8 +4963,17 @@
                 return;
             }
             if (button.dataset.act === 'seat') {
-                const phase = prompt('Seat at which level? eval1 / eval2 / funded', 'eval1');
-                if (!phase) return;
+                const acc = accountsCache.find(a => String(a.account_id) === String(id));
+                const got = await ask('🪑 Seat this account', [
+                    { name: 'phase', label: 'At which level', type: 'select',
+                      value: (acc && acc.phase) || 'eval1',
+                      hint: 'the ladder band it joins — which seat, and which '
+                            + 'trade it starts on, are the router’s to decide',
+                      options: [['eval1', 'eval1'], ['eval2', 'eval2'],
+                                ['funded', 'funded']] },
+                ], 'Seat it');
+                if (!got) return;
+                const phase = got.phase;
                 const result = await post(`/control/accounts/${id}/seat`, { phase });
                 if (result) toast(`account ${id} → ${phase} seat ${seatName(result.seat_index)}, `
                                   + `first trade at seq ${result.start_seq}`, 'good');
@@ -4862,16 +4999,29 @@
                 if (result) toast(`account ${id} unseated — ${where} is free, and nothing `
                                   + 'is routed there until you seat something in it', 'good');
             } else if (button.dataset.act === 'promote') {
-                const to = prompt('Promote to? eval2 / funded', 'eval2');
-                if (!to) return;
-                const evidence = prompt('Evidence (the firm\'s email id, a statement) — optional') || null;
+                // THREE PROMPTS IN A ROW BECAME ONE FORM. They are one
+                // decision -- the firm says you passed -- and asking for them
+                // one modal at a time meant cancelling the third left the
+                // first two answered and nothing recorded.
+                const got = await ask('⬆ Record a pass', [
+                    { name: 'to_phase', label: 'Promote to', type: 'select',
+                      value: 'eval2',
+                      options: [['eval2', 'eval2'], ['funded', 'funded']] },
+                    { name: 'login', label: 'The NEW broker login the firm issued',
+                      hint: 'a pass does not hand back the same account — the firm '
+                            + 'issues a new one. Blank if the email has not arrived.' },
+                    { name: 'evidence', label: 'Evidence',
+                      hint: 'the firm’s email id, a statement — optional' },
+                ], 'Record it');
+                if (!got) return;
+                const to = got.to_phase;
+                const evidence = got.evidence || null;
                 // A pass does not hand back the same account at a higher level:
                 // the firm issues a NEW one. Ours keeps its id — that is what
                 // carries the seat, the tenancy history and the balance curve —
                 // so only the broker login moves, and it has to be recorded or
                 // the terminal on that seat reports books we no longer trade.
-                const login = prompt('The NEW broker login the firm issued — '
-                                     + 'leave blank if the email has not arrived yet') || null;
+                const login = got.login || null;
                 const result = await post(`/control/accounts/${id}/promote`,
                                           { to_phase: to, evidence, login });
                 if (result) toast(`account ${id}: ${result.from_phase} → ${to}, `
@@ -4899,13 +5049,15 @@
             } else if (button.dataset.act === 'risk') {
                 const account = accountsCache.find(a => String(a.account_id) === String(id));
                 const current = account && account.risk_pct != null ? account.risk_pct : 1;
-                const entered = prompt('Percent of balance ONE trade may lose on this '
-                                       + 'account. Applies to the next signal — open '
-                                       + 'positions keep the size they opened at.',
-                                       String(current));
-                if (!entered) return;
+                const got = await ask('◎ Risk per trade', [
+                    { name: 'risk_pct', label: 'Percent of balance ONE trade may lose',
+                      type: 'number', value: current, required: true,
+                      hint: 'applies to the next signal — open positions keep the '
+                            + 'size they opened at' },
+                ], 'Set it');
+                if (!got || got.risk_pct === null) return;
                 const result = await post(`/control/accounts/${id}/risk`,
-                                          { risk_pct: Number(entered) });
+                                          { risk_pct: got.risk_pct });
                 if (result) toast(`account ${id}: risk ${result.previous.toFixed(2)}% → `
                                   + `${result.risk_pct.toFixed(2)}% per trade`, 'good');
             } else if (button.dataset.act === 'login') {
@@ -4919,8 +5071,18 @@
                 if (result) toast(`account ${id} now trades login ${result.login} `
                                   + `on ${result.server}`, 'good');
             } else if (button.dataset.act === 'close') {
-                const reason = prompt('Close reason: blown / passed / paid_out / retired', 'blown');
-                if (!reason) return;
+                const got = await ask('🚫 Close this evaluation', [
+                    { name: 'reason', label: 'Why it ended', type: 'select',
+                      value: 'blown',
+                      hint: 'it keeps its trades, its fee and its history — only '
+                            + 'the seat is freed. This is not Delete.',
+                      options: [['blown', 'blown — it hit the fail line'],
+                                ['passed', 'passed — cleared this stage'],
+                                ['paid_out', 'paid_out — a payout cleared'],
+                                ['retired', 'retired — stood down by choice']] },
+                ], 'Close it');
+                if (!got) return;
+                const reason = got.reason;
                 const result = await post(`/control/accounts/${id}/close`, { reason });
                 if (result) toast(`account ${id} closed (${reason}); its seat is free`, 'good');
             } else if (button.dataset.act === 'delete') {
@@ -6715,6 +6877,12 @@ reset ${reset.accounts} account(s) to eval1 and `
            more points than the 4-second poll can carry. */
         let hedgeAt = 0;
         let hedgePick = Number(localStorage.getItem('wwa_hedge_pick')) || null;
+        // Whether the detail dialog is up. The Vega chart inside it is the
+        // expensive part and re-embedding it under the operator's cursor is
+        // the thing the open-dialog rule exists to prevent, so the curve is
+        // redrawn only when its spec actually changes.
+        let hedgeOpen = false;
+        let hedgeCurveStamp = null;
 
         async function maybeRenderHedge(force) {
             // TWO SUB-TABS DRAW FROM `/factory/hedge` now: Hedge draws the
@@ -6777,6 +6945,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                      + '<td>' + escapeHtml(a.label) + '</td>'
                      + '<td><span class="pill ' + (H_PILL[a.status] || 'gone') + '">'
                      + a.status.toUpperCase() + '</span></td>'
+                     + '<td>' + (ago(a.last_seen) || "never") + '</td>'
                      + '<td class="num">' + escapeHtml(a.broker_login || '—') + '</td>'
                      + '<td class="num">' + (a.funded ? fNum(a.funded, 2)
                          : '<span class="hint">' + fNum(a.first_balance, 2) + '?</span>') + '</td>'
@@ -6785,13 +6954,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                          ? fNum(a.withdrawn + a.fees_paid, 2) : '—') + '</td>'
                      + '<td class="num">' + fNum(a.book, 2) + '</td>'
                      + '<td class="num">' + (a.balance === null ? '—' : fNum(a.balance, 2)) + '</td>'
-                     + '<td class="num">' + drift + '</td>'
-                     + '<td>' + (ago(a.last_seen) || "never") + '</td></tr>';
+                     + '<td class="num">' + drift + '</td></tr>';
             }).join('');
             document.getElementById('hedge-accounts').innerHTML = rows;
             document.getElementById('hedge-accounts-empty').textContent =
-                accounts.length ? '' :
-                'no hedge account has reported yet. Start the hedge agent and it '
+                accounts.length
+                ? 'Click a row for its chart, its money and what it carried.'
+                : 'no hedge account has reported yet. Start the hedge agent and it '
                 + 'registers itself — nothing here is typed in.';
 
             if (!sel) {
@@ -6838,17 +7007,32 @@ reset ${reset.accounts} account(s) to eval1 and `
                    : fCard('Book vs broker', '—', rec.why || 'not checked'));
 
             document.getElementById('hedge-curve-title').textContent = sel.label;
+            document.getElementById('hedge-modal-title').textContent =
+                '💰 ' + sel.label;
+            document.getElementById('hedge-modal-sub').innerHTML =
+                '<span class="pill ' + (H_PILL[sel.status] || 'gone') + '">'
+                + String(sel.status || '').toUpperCase() + '</span>'
+                + ' · ' + escapeHtml(sel.broker_login || 'no login on file')
+                + ' · last seen ' + (ago(sel.last_seen) || 'never');
+
             const box = document.getElementById('hedge-curve');
             const empty = document.getElementById('hedge-curve-empty');
+            // ONE EMBED PER SPEC. `vegaEmbed` tears the canvas down and builds
+            // it again, so running it on every 20s refresh re-rendered a chart
+            // somebody was panning. The spec is the identity of the drawing;
+            // if it has not moved, neither has the chart.
+            const stamp = d.curve_spec ? JSON.stringify(d.curve_spec) : null;
             if (!d.curve_spec) {
                 box.innerHTML = '';
+                hedgeCurveStamp = null;
                 empty.textContent = 'no history kept for this account yet — the '
                     + 'next heartbeat draws the first point';
             } else if (typeof vegaEmbed === 'undefined') {
                 box.innerHTML = '';
                 empty.textContent = 'chart library unavailable (offline?)';
-            } else {
+            } else if (stamp !== hedgeCurveStamp) {
                 empty.textContent = '';
+                hedgeCurveStamp = stamp;
                 await vegaEmbed('#hedge-curve', d.curve_spec,
                                 { actions: false, renderer: 'canvas' });
             }
@@ -6923,15 +7107,22 @@ reset ${reset.accounts} account(s) to eval1 and `
             /* Prefilled with the first balance when nothing has been recorded
                yet, because "what was it holding when we first saw it" is the
                answer almost every time. */
-            const amount = prompt(
-                'Capital INTO ' + a.label + '\n\n'
-                + 'It holds ' + fNum(a.balance, 2) + ' and the books say '
-                + fNum(a.book, 2) + '. This moves money from the bankroll to '
-                + 'the broker — it is not spent, it becomes float.',
-                a.funded ? '' : String(a.first_balance ?? ''));
-            if (amount === null || !amount.trim()) return;
-            const note = prompt('A note, if it helps later:',
-                                a.funded ? 'more capital' : 'initial funding');
+            // ONE FORM, NOT TWO PROMPTS. Cancelling the note used to leave
+            // the amount answered and nothing recorded, and `recordMovement`
+            // took the amount as a STRING -- a typo travelled as NaN into a
+            // ledger entry about real money.
+            const got = await ask('💵 Fund ' + a.label, [
+                { name: 'amount', label: 'Capital IN', type: 'number',
+                  required: true,
+                  value: a.funded ? '' : (a.first_balance ?? ''),
+                  hint: 'it holds ' + fNum(a.balance, 2) + ' and the books say '
+                        + fNum(a.book, 2) + '. This moves money from the bankroll '
+                        + 'to the broker — it is not spent, it becomes float.' },
+                { name: 'note', label: 'A note, if it helps later',
+                  value: a.funded ? 'more capital' : 'initial funding' },
+            ], 'Record it');
+            if (!got || got.amount === null) return;
+            const amount = got.amount, note = got.note;
             await recordMovement('funding', a, amount, note);
         });
 
@@ -6943,20 +7134,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                tedious to work out by hand. Anything else can be typed over it. */
             const profit = (a.balance !== null && a.opening !== null)
                 ? Math.round((a.balance - a.opening) * 100) / 100 : 0;
-            const amount = prompt(
-                'Money OUT of ' + a.label + '\n\n'
-                + 'It holds ' + fNum(a.balance, 2)
-                + (profit > 0
-                    ? ', which is ' + fNum(profit, 2) + ' above the '
-                      + fNum(a.opening, 2) + ' it was funded with.'
-                    : '.')
-                + '\nThis goes back to the bankroll, where it can pay for the '
-                + 'next challenge.',
-                profit > 0 ? profit.toFixed(2) : '');
-            if (amount === null || !amount.trim()) return;
-            const note = prompt('A note, if it helps later:',
-                                profit > 0 && Math.abs(Number(amount) - profit) < 0.01
-                                    ? 'profit taken' : '');
+            const got = await ask('🏧 Withdraw from ' + a.label, [
+                { name: 'amount', label: 'Money OUT', type: 'number',
+                  required: true,
+                  value: profit > 0 ? profit.toFixed(2) : '',
+                  hint: 'it holds ' + fNum(a.balance, 2)
+                        + (profit > 0
+                            ? ', which is ' + fNum(profit, 2) + ' above the '
+                              + fNum(a.opening, 2) + ' it was funded with'
+                            : '')
+                        + '. This goes back to the bankroll, where it can pay '
+                        + 'for the next challenge.' },
+                { name: 'note', label: 'A note, if it helps later',
+                  value: profit > 0 ? 'profit taken' : '' },
+            ], 'Record it');
+            if (!got || got.amount === null) return;
+            const amount = got.amount, note = got.note;
             await recordMovement('withdrawal', a, amount, note);
         });
 
@@ -7017,8 +7210,18 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (!row) return;
             hedgePick = Number(row.dataset.hedge);
             localStorage.setItem('wwa_hedge_pick', String(hedgePick));
+            hedgeOpen = true;
+            openModal('dlg-hedge');
             maybeRenderHedge(true);
         });
+
+        /* THE DIALOG'S OWN BUSINESS -- ESC, the ✕ and the backdrop all end up
+           here -- so the flag is cleared on `close` rather than by each of the
+           three paths separately. Same shape as the trades-history modal.
+           `hedgePick` SURVIVES the close: the 20s refresh still fetches that
+           account's detail, so reopening is instant and the Fund / Withdraw
+           buttons keep acting on the row you last looked at. */
+        dlg('dlg-hedge').addEventListener('close', () => { hedgeOpen = false; });
 
         // ---- the journey ---------------------------------------------------
         /* NOT part of the 4-second poll. `/factory/state` describes the present
@@ -7246,16 +7449,19 @@ reset ${reset.accounts} account(s) to eval1 and `
                 toast(`account is at ${L.stage} — only a funded account pays out`, 'bad');
                 return;
             }
-            const net = prompt('Payout NET actually received (after the split):');
-            if (net === null || net.trim() === '') return;
-            // `Number('abc')` is NaN, `NaN.toFixed(2)` is the STRING "NaN", and
-            // `JSON.stringify(NaN)` is `null` -- so a typo here read "Bank NaN
-            // and RETIRE account 15" and then posted a payout of nothing.
-            const banked = Number(net);
-            if (!Number.isFinite(banked)) {
-                toast(`"${net}" is not a number`, 'bad');
-                return;
-            }
+            // MONEY, AS A NUMBER FIELD. `Number('abc')` is NaN,
+            // `NaN.toFixed(2)` is the STRING "NaN" and `JSON.stringify(NaN)`
+            // is `null`, so a typo read "Bank NaN and RETIRE account 15" and
+            // then posted a payout of nothing. `ask` rejects a non-number
+            // before it ever returns one.
+            const paid = await ask('💰 Bank the first payout', [
+                { name: 'net', label: 'NET actually received', type: 'number',
+                  required: true,
+                  hint: 'after the firm’s split and any wire fee — what '
+                        + 'landed, not what was requested' },
+            ], 'Bank it');
+            if (!paid || paid.net === null) return;
+            const banked = paid.net;
             if (!confirm(`Bank ${fNum(banked, 2)} and RETIRE account ${L.account_id}.\n\n`
                 + `It becomes risk-free capital and leaves the factory: hedging stops `
                 + `and the mandate is revoked. Seat it on the ladder when you are ready.`)) return;
@@ -7271,16 +7477,36 @@ reset ${reset.accounts} account(s) to eval1 and `
             // The firm is the only thing that cannot be defaulted -- its numbers
             // ARE the stage parameters, so a wrong row reads healthy right up
             // until the account is closed. Offer the ones that exist.
-            let known = '';
+            // A FOREIGN KEY AND A PRICE, BOTH TYPED AS FREE TEXT. The
+            // firm_id was asked for with the valid ones listed inside the
+            // prompt's own body, which is a dropdown with extra steps -- and
+            // the list price, the number the fee field should default to,
+            // could only be read back off that same string. Both come off
+            // `/control/firms` now: one as the options, one as the placeholder.
+            let firms = [];
             try {
                 const f = await getJSON('/control/firms');
-                known = '\n\nknown: ' + (f.firms || []).map(x => x.firm_id).join(', ');
-            } catch (e) { /* the prompt still works without the list */ }
-            const firm = prompt('firm_id for this challenge?' + known);
-            if (!firm) return;
-            const fee = prompt("Fee you actually PAID (blank = the firm's list price):");
-            const body = { firm_id: firm.trim() };
-            if (fee && fee.trim()) body.fee = Number(fee);
+                firms = f.firms || [];
+            } catch (e) { /* reported below */ }
+            if (!firms.length) {
+                toast('no firms on file — add one on the Fleet tab first', 'bad');
+                return;
+            }
+            const got = await ask('＋ Buy a challenge', [
+                { name: 'firm_id', label: 'Which firm', type: 'select',
+                  value: firms[0].firm_id, required: true,
+                  hint: 'its numbers ARE the stage parameters — the target, the '
+                        + 'fail line, the daily limit and K all read off this row',
+                  options: firms.map(x => [x.firm_id,
+                      x.firm_id + (x.eval_fee ? ' — list ' + fNum(x.eval_fee, 2) : '')]) },
+                { name: 'fee', label: 'Fee you actually PAID', type: 'number',
+                  hint: "blank takes the firm's list price. This is the sunk cost "
+                        + 'K is derived from, so a wrong price is a wrong hedge '
+                        + 'size for the whole lineage.' },
+            ], 'Buy it');
+            if (!got) return;
+            const body = { firm_id: got.firm_id };
+            if (got.fee !== null) body.fee = got.fee;
 
             /* WHICH POT PAID FOR IT. Two real answers and they are not the same
                money: by card from the bankroll, or withdrawn from the hedge
@@ -8031,13 +8257,23 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (!button) return;
             if (button.dataset.pay) {
                 const id = button.dataset.pay;
-                const amount = prompt('Amount that actually arrived (blank = the full request)');
-                if (amount === null) return;
-                const fee = prompt('Firm/wire fee, if any') || null;
-                const reference = prompt('Reference (wire id)') || null;
+                // THREE PROMPTS FOR ONE ARRIVAL, two of them money. The
+                // last could be cancelled after the first two were answered,
+                // and `Number('')` is 0 rather than null -- so a blank fee
+                // booked a zero where "not stated" was meant.
+                const got = await ask('💰 Payout received', [
+                    { name: 'amount', label: 'Amount that actually arrived',
+                      type: 'number',
+                      hint: 'blank books the full request' },
+                    { name: 'fee', label: 'Firm or wire fee, if any',
+                      type: 'number', hint: 'blank means none was charged' },
+                    { name: 'reference', label: 'Reference',
+                      hint: 'the wire id, so the bank statement and this agree' },
+                ], 'Book it');
+                if (!got) return;
+                const reference = got.reference || null;
                 const result = await post(`/control/payouts/${id}/receive`, {
-                    amount: amount ? Number(amount) : null,
-                    fee: fee ? Number(fee) : null, reference });
+                    amount: got.amount, fee: got.fee, reference });
                 if (result) { toast(`payout ${id} ${result.status} — it is in the bankroll now`, 'good'); renderMoney(); }
             } else if (button.dataset.deny) {
                 const id = button.dataset.deny;
