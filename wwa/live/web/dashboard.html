@@ -158,6 +158,16 @@
         .metric-card.tone-danger { border-left:3px solid #e08484;
                                    background:rgba(224,132,132,.09); }
         .metric-card.tone-stale  { border-left:3px solid #8a93a3; opacity:.8; }
+        /* THE BOTTOM ROW IS NOT THE HEADLINE. Same card, two thirds of the
+           type: a hedge ratio set once a month should not be the biggest
+           number on a page about an account that is live right now. */
+        .portfolio-grid.tight { grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+                                gap:1rem; }
+        .portfolio-grid.tight .glass-panel { padding:1rem 1.15rem; }
+        .portfolio-grid.tight .metric-value { font-size:1.5rem; letter-spacing:-.5px; }
+        .portfolio-grid.tight .metric-title { font-size:.72rem; }
+        .portfolio-grid.tight .hint { font-size:.72rem; }
+
         .metric-card .good { color:#5fd6a4; }
         .metric-card .bad  { color:#e08484; }
         .metric-card.tone-warn   .metric-value { color:#ffb300; }
@@ -166,14 +176,8 @@
         /* Today's loss. One card, because "how much is gone" and "how much is
            left" are one question and splitting them across four cards means
            only one of them can turn red. */
-        .daily-row { display:flex; flex-wrap:wrap; align-items:flex-end;
-                     gap:1.6rem; margin:.1rem 0 .2rem; }
-        .daily-of  { display:flex; flex-direction:column; gap:.15rem;
-                     font-size:.9rem; color:var(--text-muted); }
-        .daily-of b { font-size:1.2rem; font-weight:600; color:#fff;
-                      letter-spacing:-.3px; }
-        .daily-bar { height:6px; border-radius:3px; overflow:hidden;
-                     background:rgba(255,255,255,.08); }
+        .daily-bar { height:5px; border-radius:3px; overflow:hidden;
+                     background:rgba(255,255,255,.08); margin:.15rem 0 .1rem; }
         .daily-bar span { display:block; height:100%; background:#5fd6a4;
                           transition:width .4s ease; }
         .tone-warn   .daily-bar span { background:#ffb300; }
@@ -2132,18 +2136,35 @@
         <!-- ============== NOW: can the next prop trade be hedged ========== -->
         <div class="sub-panel active" id="fsub-now">
 
-        <div class="portfolio-grid" id="factory-ready" style="margin-bottom:1.5rem;"></div>
+        <!-- THREE STRIPS, IN THE ORDER THEY GET READ.
 
-        <!-- TODAY. The daily loss limit is the third way an attempt can die and
-             the only one that resets overnight -- closer than the max loss,
-             measured from the day's own opening balance rather than from the
-             starting balance, and until now drawn nowhere at all. On 15 Oct
-             attempt 15 spent a 5% allowance nearly twice over while this tab
-             reported "2.98% to max loss". -->
-        <div class="portfolio-grid" id="factory-daily" style="margin-bottom:1.5rem;"></div>
+             This tab used to open with the hedge ratio and the median basis --
+             machine settings and a sample size -- then a full-width daily
+             banner, and only then the account. The first thing on the page was
+             the thing you look at last.
 
-        <!-- On the line: the account, and what the hedge would return today. -->
+               1. ON THE LINE: is it running, what is it, where is its equity,
+                  and how much of today is left. Four cards, one row.
+               2. WHAT THIS ATTEMPT COSTS AND RETURNS: the money.
+               3. THE INSTRUMENT: settings and sample size, in small cards at
+                  the bottom, because you only read them when something above
+                  looks wrong.
+
+             Row 1 is ONE grid holding two `display:contents` wrappers, so the
+             three cards and the daily card -- written by different renderers,
+             off different payloads, on different clocks -- land in the same
+             four-column row without either one knowing about the other. -->
+        <div class="portfolio-grid" id="factory-line" style="margin-bottom:1.5rem;">
+            <div id="factory-now" style="display:contents"></div>
+            <div id="factory-daily" style="display:contents"></div>
+        </div>
+
+        <!-- What the hedge would return if this attempt died today. -->
         <div class="portfolio-grid" id="factory-header" style="margin-bottom:1.5rem;"></div>
+
+        <!-- The instrument: how it is set up and whether there is enough of a
+             sample to believe any of it yet. -->
+        <div class="portfolio-grid tight" id="factory-ready" style="margin-bottom:1.5rem;"></div>
 
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
@@ -5977,26 +5998,26 @@ reset ${reset.accounts} account(s) to eval1 and `
                 ? 'basis is tight enough and the ledger agrees — ready to leave shadow mode'
                 : 'shadow until all three hold: ' + (r.why_not || '');
 
-            document.getElementById('factory-ready').innerHTML =
-                fCard('Mode', pol.execute
+            // -- row 1: what is on the line, right now -------------------------
+            const live = pairs_open(d.pairs);
+            document.getElementById('factory-now').innerHTML =
+                fCard('Live', pol.execute
                         ? '<span class="bad">LIVE</span>'
                         : '<span class="good">shadow</span>',
                       pol.require_confirm ? 'every hedge waits for a click'
                                           : 'sends automatically')
-                + fCard('Hedge ratio', fNum(pol.hedge_ratio, 2),
-                        '1.0 = full cover; linear on both cost and cover')
-                + fCard('Pairs observed', `${r.pairs_observed ?? 0} / ${r.pairs_needed ?? 20}`,
-                        'fewer is not a sample')
-                + fCard('Median basis', `${fNum(r.median_basis, 0)} pts`,
-                        `threshold ${fNum(r.basis_threshold, 0)} — the number that decides everything`);
+                + (L ? fCard(`Account #${L.account_id}`, L.stage,
+                        `${L.firm_id} · target ${fNum(L.target_pct, 1)}%`
+                        + ` · risk ${fNum(L.risk_pct_points, 2)}% · RR ${fNum(L.rr, 2)}`)
+                     + fCard('Equity', fNum(L.equity, 0),
+                        `of ${fNum(L.starting_balance, 0)} · ${fNum(L.to_target_pct, 2)}%`
+                        + ` to target · ${fNum(L.to_max_loss_pct, 2)}% to max loss`)
+                     : fCard('Nothing on the line', '—',
+                             'press ＋ to buy a challenge and freeze K for Phase 1'));
 
-            // -- on the line ---------------------------------------------------
+            // -- row 2: what it costs, and what it returns ---------------------
             document.getElementById('factory-header').innerHTML = L ? (
-                  fCard(`Account #${L.account_id}`, L.stage,
-                        `${L.firm_id} · target ${fNum(L.target_pct, 1)}% · risk ${fNum(L.risk_pct_points, 2)}% · RR ${fNum(L.rr, 2)}`)
-                + fCard('Equity', fNum(L.equity, 0),
-                        `of ${fNum(L.starting_balance, 0)} · ${fNum(L.to_target_pct, 2)}% to target · ${fNum(L.to_max_loss_pct, 2)}% to max loss`)
-                + fCard('Sunk cost', fNum(L.sunk_cost),
+                  fCard('Sunk cost', fNum(L.sunk_cost),
                         'fee + what each passed stage actually cost the hedge')
                 + fCard('K — hedge $/1%', fNum(L.k_per_percent),
                         `Hedge/Trade ${fNum(L.hedge_per_trade)} · frozen for this stage`)
@@ -6004,8 +6025,19 @@ reset ${reset.accounts} account(s) to eval1 and `
                         `K × ${fNum(L.to_max_loss_pct, 2)}% of room left`)
                 + fCard('NET if it fails now', fSigned(L.net_if_it_fails_now),
                         'the number the whole design is about — should read ~0')
-            ) : fCard('Nothing on the line', '—',
-                      'press ＋ to buy a challenge and freeze K for Phase 1');
+            ) : '';
+
+            // -- row 3: the instrument -----------------------------------------
+            document.getElementById('factory-ready').innerHTML =
+                  fCard('Hedge ratio', fNum(pol.hedge_ratio, 2),
+                        '1.0 = full cover; linear on both cost and cover')
+                + fCard('Pairs observed', `${r.pairs_observed ?? 0} / ${r.pairs_needed ?? 20}`,
+                        'fewer is not a sample')
+                + fCard('Median basis', `${fNum(r.median_basis, 0)} pts`,
+                        `threshold ${fNum(r.basis_threshold, 0)} — the number that decides everything`)
+                + fCard('Open pairs', live.open,
+                        live.waiting ? `<span class="bad">${live.waiting} not yet mirrored</span>`
+                                     : 'every live prop position has its mirror');
 
             // -- live pairs ----------------------------------------------------
             const pairs = d.pairs || [];
@@ -6112,6 +6144,20 @@ reset ${reset.accounts} account(s) to eval1 and `
            rule turns amber at 2.5% and red at 3.5%, and a firm with a different
            rule moves both lines with it. Nothing here is hardcoded except the
            words. */
+        /* HELD AND PENDING ARE NOT HEDGED YET. `state` carries five live values
+           and only three of them mean a mirror actually exists, so "open pairs"
+           counts those and names the rest as what they are: a prop position
+           whose hedge has not been placed. */
+        function pairs_open(rows) {
+            const live = (rows || []);
+            return {
+                open: live.filter(q => ['confirmed', 'open', 'closing']
+                                        .includes(q.state)).length,
+                waiting: live.filter(q => ['pending', 'held']
+                                        .includes(q.state)).length,
+            };
+        }
+
         /* A loss is printed with its sign, and nothing is printed as "−0.00". */
         const neg = (v) => (v > 0.004 ? '−' : '') + fNum(v, 2);
 
@@ -6144,37 +6190,32 @@ reset ${reset.accounts} account(s) to eval1 and `
             const used = Math.max(0, Math.min(1, q.used_share || 0));
             const worstUsed = q.allowance
                 ? Math.max(0, Math.min(1, (q.worst_lost || 0) / q.allowance)) : 0;
+            /* ONE CARD, not a banner. Everything the wide strip carried is
+               still here -- it is two hint lines and a bar instead of five
+               columns across the page. */
             el.innerHTML = `
-              <div class="glass-panel metric-card daily-card tone-${tone}"
-                   style="grid-column:1/-1">
-                <div class="metric-title">🗓 Today's loss
-                    <span class="metric-note">${q.day} · resets ${q.reset_label}
-                        in ${hhmm(q.seconds_to_reset)}${
-                        q.breached ? ' · <span class="daily-flag">LIMIT BREACHED</span>' : ''}</span>
+              <div class="glass-panel metric-card daily-card tone-${tone}">
+                <div class="metric-title">Today's loss
+                    <span class="metric-note">${q.breached
+                        ? '<span class="daily-flag">LIMIT BREACHED</span> · '
+                        : ''}resets ${q.reset_label} in ${hhmm(q.seconds_to_reset)}</span>
                 </div>
-                <div class="daily-row">
-                    <div class="metric-value">${neg(q.lost)}</div>
-                    <div class="daily-of"><b>${fNum(q.lost_pct, 2)}%</b>
-                        of the day's opening ${fNum(q.anchor, 0)}</div>
-                    <div class="daily-of"><b>${fNum(q.allowance, 2)}</b>
-                        allowed — the firm's ${q.rule_pct}% rule</div>
-                    <div class="daily-of"><b>${fNum(q.left, 2)}</b>
-                        left today (${fNum(q.left_pct, 2)}%)</div>
-                    <div class="daily-of"><b>${neg(q.worst_lost)}</b>
-                        worst point today (${fNum(q.worst_pct, 2)}%)</div>
-                    ${q.net_if_daily_kills_now === null
-                      || q.net_if_daily_kills_now === undefined ? '' : `
-                    <div class="daily-of"><b>${fSigned(q.net_if_daily_kills_now)}</b>
-                        net if the daily line kills it now</div>`}
-                </div>
+                <div class="metric-value">${neg(q.lost)}</div>
                 <!-- Two marks on one bar: where the day stands, and how far it
                      went. The worst point is the figure the firm judges. -->
                 <div class="daily-bar" title="${(used * 100).toFixed(0)}% of today's allowance spent; worst ${(worstUsed * 100).toFixed(0)}%">
                     <span style="width:${(Math.max(used, worstUsed) * 100).toFixed(1)}%"></span>
                 </div>
-                <div class="hint">${q.why}${
+                <div class="hint"><b>${fNum(q.left, 2)}</b> left of
+                    ${fNum(q.allowance, 2)} — the firm's ${q.rule_pct}% of
+                    ${fNum(q.anchor, 0)}</div>
+                <div class="hint">worst today ${neg(q.worst_lost)}
+                    (${fNum(q.worst_pct, 2)}%)${
+                    q.net_if_daily_kills_now === null
+                    || q.net_if_daily_kills_now === undefined ? ''
+                    : ` · ${fSigned(q.net_if_daily_kills_now)} if it dies here`}${
                     q.stale_seconds !== null && q.stale_seconds > 30
-                    ? ` · the prop agent last reported ${Math.round(q.stale_seconds)}s ago`
+                    ? ` · agent last reported ${Math.round(q.stale_seconds)}s ago`
                     : ''}</div>
               </div>`;
         }
