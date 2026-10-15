@@ -1,3 +1,10 @@
+> **STATUS 2026-10-16: all eight phases are built, tested and deployed.**
+> `26e1217` routing · `240aa3f`+`d5bde64` alerting · `a137a0f` the harness ·
+> `74c09d6` Guardrails + chips · `3a24a71` terminals · `1207730` factory ·
+> `8c4c335` hedge modal + forms · `7ddbb8a` ids.
+> The served page is byte-identical to the checkout; `/health` reads `ok` with
+> 0 critical alerts. What is left is in **Part III**, and it is yours to decide.
+
 # The control centre: six changes you asked for, and ten the sweep found
 
 *Written 2026-10-15, against `ecc8774`. Revised after a full sweep of the page,
@@ -580,7 +587,74 @@ archive.
 These change **trading behaviour** or the **strategy model**, so they are
 written down and left alone.
 
-## A. `checks/doctrine.py` has 10 failures, and three describe the live ladder
+## A. `checks/doctrine.py` has 10 failures — the recommendation you asked for
+
+**Nothing changed. Here is why, and what I would do.**
+
+These compare the SIMULATOR's config against the strategy document. They do not
+touch live trading: the fleet reads its rules from the `firm` table, not from
+YAML. They split into three kinds, and only one of them is a question.
+
+### 1. Six are the firms' own published terms, and must not move
+
+```
+funded_lock_pct       5.0  vs  3.0      funded_fail_pct   9.0  vs  6.0
+payout per lock    5000.0  vs  3000.0   evals per lock     10  vs  6
+```
+
+FTMO really does lock at 5%. FundedNext's Phase 1 target really is 8%. The
+live `firm` rows carry what the firms publish, and the Fleet table's own
+comment says why that matters: *"an account filed under the wrong one is
+measured against rules it is not held to."* Editing a firm's rule to agree
+with a strategy document would be writing a preference into a row that is
+supposed to hold a fact. **Leave them.**
+
+The three derived failures (payout per lock, evals funded by one lock, eval
+risk band) are arithmetic on those same numbers, so they move by themselves if
+the inputs ever do.
+
+### 2. Two are the model's own archetype, and are cosmetic
+
+```
+bleeder win rate   0.327  vs  0.43      bleeder R per trade  0.482  vs  -0.12
+```
+
+A generator's sample statistics drifting from the figures quoted in the guide.
+It changes what a backtest prints and nothing else.
+
+### 3. ONE is a live trading decision, and it is the one worth your attention
+
+```
+eval1 / eval2 / funded: ladder rung is at least one duty period   False  vs  True
+```
+
+`defaults.yaml` sets `stagger_trades: 1` at all three levels, and the live
+fleet policy agrees — **rung 1, 4 on / 1 off**, which is what the Pipeline
+chips read today. The check's own comment spells out the consequence:
+
+> *A rung of 1 satisfied the first and failed the second — it put a colliding
+> entrant one trade behind, which is less than the duty cycle was already
+> giving it, and the whole opening ramp was over by trade 4.*
+
+One duty period is `4 + 1 = 5` trades. At a rung of 1, five seats are all live
+by trade 4, so the ladder — the thing that is supposed to stop accounts
+entering together — buys less separation than the rotation already provides.
+
+**This is the lever on the number that just went amber.** Pairwise overlap is
+0.7711 and the chip is amber from 0.60; `effective_accounts` is 2.14 of 5.
+Accounts that ramp in together take the same trades, and the rung is the
+setting that decides how far apart they start.
+
+**My recommendation:** do not change the live fleet on my say-so — it would
+alter which accounts take the next trade. Instead let me **run the simulator at
+rung 1 against rung 5** on this fleet's shape and show you what each does to
+overlap, to effective accounts and to the pass rate. That is a measurement, it
+costs nothing live, and then the change is a decision with a number behind it
+rather than a document citation. Say the word and I will run it.
+
+---
+
+## A-OLD. (the original note, kept for the record)
 
 Pre-existing, unrelated to this work. They compare the simulator's
 `defaults.yaml` against the strategy PDF:
