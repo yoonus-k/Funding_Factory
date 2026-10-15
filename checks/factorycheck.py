@@ -1459,6 +1459,227 @@ def test_a_settled_attempt_authorises_nothing():
           "auto" in (rows["mandate"]["fix"] or ""), True)
 
 
+def _touch(conn, aid, balance, equity, stamp):
+    fleet.touch_account(conn, aid, balance, equity, stamp)
+    return conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                        (aid,)).fetchone()
+
+
+def _as_today(conn, aid, **cols):
+    """Put the account on the CURRENT window, then set whatever is asked.
+
+    `daily_room` reads the clock, and the rest of this group is about arithmetic
+    rather than about time, so the day key is made to match and the figures are
+    written directly. The roll itself is tested above, on explicit stamps.
+    """
+    hour = conn.execute(
+        "SELECT f.daily_reset_hour_utc h FROM prop_account a "
+        "JOIN firm f USING (firm_id) WHERE a.account_id=?", (aid,)).fetchone()["h"]
+    cols["day_rollover_date"] = fleet.trading_day(factory.now(), hour or 0)
+    sets = ",".join(f"{k}=?" for k in cols)
+    conn.execute(f"UPDATE prop_account SET {sets} WHERE account_id=?",
+                 (*cols.values(), aid))
+    return conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                        (aid,)).fetchone()
+
+
+def test_the_day_is_the_firms_day():
+    print("\n27a. the day turns over at the firm's hour, carrying its low")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    aid = open_one(conn)
+
+    # 20:59 UTC on the 15th is still the day that BEGAN at 21:00 on the 14th,
+    # which `trading_day` labels by its starting date.
+    row = _touch(conn, aid, 100_000.0, 100_000.0, "2026-10-15T20:59:00")
+    check("the day is labelled by the hour it started",
+          row["day_rollover_date"], "2026-10-14")
+    check("...and anchored where it opened", row["daily_start_balance"], 100_000.0)
+
+    # Down 3,000 and back up. The anchor must not follow, and the low must not
+    # be forgotten -- the firm judges the worst point, not the last one.
+    row = _touch(conn, aid, 97_000.0, 96_500.0, "2026-10-15T20:59:30")
+    row = _touch(conn, aid, 97_000.0, 99_500.0, "2026-10-15T20:59:40")
+    check("the anchor does not move inside the day",
+          row["daily_start_balance"], 100_000.0)
+    check("the day remembers its worst equity", row["day_low_equity"], 96_500.0)
+    check("...and its worst balance", row["day_low_balance"], 97_000.0)
+
+    # 21:00 is a new day: new key, new anchor, and the low starts again.
+    row = _touch(conn, aid, 97_000.0, 99_500.0, "2026-10-15T21:00:01")
+    check("the next hour is the next day", row["day_rollover_date"], "2026-10-15")
+    # THE ANCHOR IS THE WORSE CASE FOR THE TRADER: 99,500 of floating profit on
+    # a 97,000 balance anchors at 99,500, so the day's allowance is measured
+    # from the higher figure. Anchoring on balance alone would have handed back
+    # the 2,500 of floating profit as extra room the firm never granted.
+    check("a new day anchors on the HIGHER of balance and equity",
+          row["daily_start_balance"], 99_500.0)
+    check("a new day has no low but its own first tick",
+          row["day_low_equity"], 99_500.0)
+
+    # A zero equity is a missing reading, not a wipeout.
+    row = _touch(conn, aid, 97_000.0, 0.0, "2026-10-15T21:00:05")
+    check("a zero equity does not become the day's low",
+          row["day_low_equity"], 97_000.0)
+
+
+def test_todays_room_comes_from_the_firm():
+    print("\n27b. how much is gone, how much is left, and who decides")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    aid = open_one(conn)
+    acc = _as_today(conn, aid, daily_start_balance=100_000.0,
+                    balance=97_000.0, equity=101_000.0,
+                    day_low_balance=97_000.0, day_low_equity=97_000.0)
+
+    room = factory.daily_room(conn, acc)
+    check("the rule is the firm's, not ours", room["rule_pct"], 5.0)
+    check("the allowance is that percent of the day's opening",
+          room["allowance"], 5_000.0)
+    # FLOATING PROFIT DOES NOT BUY BACK WHAT THE DAY HAS SPENT. 101,000 of
+    # equity on a 97,000 balance is still 3,000 of the day's allowance gone.
+    check("the mark is the WORSE of balance and equity", room["mark"], 97_000.0)
+    check("lost today is measured from the day's opening", room["lost"], 3_000.0)
+    check("...as a percent of it", room["lost_pct"], 3.0)
+    check("left is what the allowance has not spent", room["left"], 2_000.0)
+    check("...and that as a percent", room["left_pct"], 2.0)
+    check("60% of the day is gone", room["used_share"], 0.60)
+    check("which is amber, not red", room["status"], "warn")
+
+    # Floating LOSS spends it immediately, which is the direction that matters.
+    acc = _as_today(conn, aid, balance=100_000.0, equity=96_000.0,
+                    day_low_balance=100_000.0, day_low_equity=96_000.0)
+    check("a floating loss spends the allowance before it settles",
+          factory.daily_room(conn, acc)["lost"], 4_000.0)
+
+    # THE LINES MOVE WITH THE FIRM'S RULE. Same 3,000 lost, a 4% firm: now
+    # 75% of the allowance is gone and the card is red rather than amber. This
+    # is the whole reason the thresholds are shares and not percentages.
+    conn.execute("UPDATE firm SET daily_loss_pct=4 WHERE firm_id='wb'")
+    acc = _as_today(conn, aid, balance=97_000.0, equity=101_000.0,
+                    day_low_balance=97_000.0, day_low_equity=97_000.0)
+    room = factory.daily_room(conn, acc)
+    check("a tighter firm rule tightens the allowance", room["allowance"], 4_000.0)
+    check("...and the same loss is now red", room["status"], "danger")
+    check("...without anyone editing a threshold", room["danger_share"], 0.70)
+
+    # A firm that publishes no daily rule has no daily room, and None is not
+    # zero: drawing 0 of 0 here reads as "no allowance left".
+    conn.execute("UPDATE firm SET daily_loss_pct=NULL WHERE firm_id='wb'")
+    room = factory.daily_room(conn, acc)
+    check("no rule means no room reported", room["rule_pct"], None)
+    check("...and nothing to draw", room["lost"], None)
+    check("...said in words", room["status"], "none")
+
+
+def test_the_worst_point_is_what_failed_it():
+    print("\n27c. a day that was breached at noon is breached at six")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    aid = open_one(conn)
+
+    # Attempt 15's own day, to the cent: opened at 100,000, equity reached
+    # 91,741 at midday, back to 96,984 by the evening. Nothing on the page said
+    # a word, and the firm had already failed it.
+    acc = _as_today(conn, aid, daily_start_balance=100_000.0,
+                    balance=96_984.0, equity=100_077.0,
+                    day_low_balance=96_080.5, day_low_equity=91_741.0)
+    room = factory.daily_room(conn, acc)
+    check("the current figure alone looks survivable", room["lost"], 3_016.0)
+    check("the day's worst point does not", room["worst_lost"], 8_259.0)
+    check("...which is 8.26% of the day's opening", room["worst_pct"], 8.259)
+    check("so the day is breached", room["breached"], True)
+    check("...and the card is red whatever the current figure says",
+          room["status"], "breached")
+
+    # The alert is raised on the snapshot, and it does NOT act.
+    factory._check_daily(conn, aid)
+    row = conn.execute(
+        "SELECT * FROM alert WHERE kind='hedge_daily_breach' "
+        "AND cleared_at IS NULL").fetchone()
+    check("a breach raises an alert", row is not None, True)
+    check("...keyed to the day, so each breached day is its own record",
+          row["dedupe_key"].endswith(room["day"]), True)
+    factory._check_daily(conn, aid)
+    factory._check_daily(conn, aid)
+    check("...once, however often the snapshot repeats it",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       "WHERE kind='hedge_daily_breach'").fetchone()["n"], 1)
+    # MONITORING ONLY. `safety.check_limits` would lock the account here; the
+    # prop side of this system is read-only by construction and a daily breach
+    # is the firm's verdict, not ours.
+    acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (aid,)).fetchone()
+    check("nothing is locked", acc["routing_locked"], 0)
+    check("nothing is closed", acc["closed_at"], None)
+    check("the lineage is still the live one",
+          factory.active_lineage(conn)["account_id"], aid)
+
+    # And what it costs: K x the drawdown so far, less what is sunk. The whole
+    # point of the card -- a kill at the daily line returns less than a kill at
+    # the max loss, because K was sized for the max loss.
+    led = hedger.read_ledger(conn, aid)
+    acc = _as_today(conn, aid, daily_start_balance=100_000.0,
+                    balance=95_000.0, equity=95_000.0,
+                    day_low_balance=95_000.0, day_low_equity=95_000.0)
+    room = factory.daily_room(conn, acc, led=led)
+    check("net if the daily line kills it now",
+          room["net_if_daily_kills_now"],
+          round(float(led["k_per_percent"]) * 5.0 - float(led["sunk_cost"]), 2))
+    check("...which is a loss, where a max-loss failure is not",
+          room["net_if_daily_kills_now"] < 0, True)
+
+
+def test_an_anchor_from_yesterday_is_not_an_answer():
+    print("\n27d. the agent was down over midnight")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    aid = open_one(conn)
+    # Yesterday's key, yesterday's anchor. Subtracting from it would invent a
+    # loss of 4,000 on a day that has not reported a single tick.
+    conn.execute("""UPDATE prop_account SET daily_start_balance=101000.0,
+                        day_rollover_date='1999-01-01', balance=97000.0,
+                        equity=97000.0 WHERE account_id=?""", (aid,))
+    acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (aid,)).fetchone()
+    room = factory.daily_room(conn, acc)
+    check("an anchor from another day is not today's", room["status"], "stale")
+    check("...and invents no loss", room["lost"], None)
+    check("...and says why", "no snapshot has arrived" in room["why"], True)
+    factory._check_daily(conn, aid)
+    check("a stale anchor raises nothing",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       "WHERE kind='hedge_daily_breach'").fetchone()["n"], 0)
+
+
+def test_the_clock_is_printed_in_riyadh():
+    print("\n27e. 21:00 UTC is midnight in Riyadh")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    aid = open_one(conn)
+    acc = _as_today(conn, aid, daily_start_balance=100_000.0,
+                    balance=100_000.0, equity=100_000.0)
+    room = factory.daily_room(conn, acc)
+    check("the reset is labelled in the operator's own clock",
+          room["reset_label"], "00:00 Riyadh")
+    # THE KEY IS NOT THE CALENDAR DATE. A day that begins at 21:00 UTC is
+    # labelled by its starting date, so the window the operator calls the 15th
+    # is keyed the 14th -- printing the key would read a day behind their phone.
+    check("...and the day is the Riyadh calendar date, not the window key",
+          room["day"] != room["day_key"], True)
+    check("the window is 24 hours long",
+          round((datetime.fromisoformat(room["resets_at"])
+                 - datetime.fromisoformat(room["window_start"]))
+                .total_seconds() / 3600.0), 24)
+
+    # A firm left on the default hour is reported honestly rather than silently
+    # relabelled: its day really does roll at 3AM Riyadh.
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=0 WHERE firm_id='wb'")
+    acc = _as_today(conn, aid, daily_start_balance=100_000.0)
+    check("a firm still on UTC midnight says so",
+          factory.daily_room(conn, acc)["reset_label"], "03:00 Riyadh")
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -1487,6 +1708,11 @@ def main() -> int:
     test_the_money_adds_up_whichever_pot_pays()
     test_a_settled_attempt_moves_the_bankroll_by_its_own_result()
     test_a_settled_attempt_authorises_nothing()
+    test_the_day_is_the_firms_day()
+    test_todays_room_comes_from_the_firm()
+    test_the_worst_point_is_what_failed_it()
+    test_an_anchor_from_yesterday_is_not_an_answer()
+    test_the_clock_is_printed_in_riyadh()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

@@ -166,20 +166,48 @@ def touch_account(conn: sqlite3.Connection, account_id: int, balance: float,
     the boundary the day was wrong in both directions: a loss taken at 23:00 UTC
     counted against yesterday's allowance for a firm whose day had already
     started, and the fresh allowance arrived hours late.
+
+    THE ANCHOR IS THE WORSE CASE FOR THE TRADER, which is the higher of balance
+    and equity at the roll. A position carried across the boundary makes those
+    two differ, and the firms word the rule on the figure that gives the trader
+    the LEAST room: FundedNext measures the day from balance or equity,
+    whichever is higher. Anchoring on balance alone while equity sat above it
+    quietly handed back the floating profit as extra daily allowance -- room the
+    firm never granted, on the one line that fails an account in a single
+    session.
+
+    AND IT KEEPS THE DAY'S LOW WATER MARK. `balance` and `equity` are the last
+    tick; the daily limit is breached by the WORST tick, and once that has
+    passed nothing else on the row remembers it. The pair below is rolled by
+    this same code at this same hour, so there is exactly one definition of when
+    the day turns over.
     """
     row = conn.execute(
         "SELECT a.starting_balance, a.peak_balance, a.trough_balance, "
         "       a.daily_start_balance, a.day_rollover_date, a.max_drawdown_pct, "
+        "       a.day_low_balance, a.day_low_equity, "
         "       f.daily_reset_hour_utc "
         "  FROM prop_account a JOIN firm f USING (firm_id) WHERE a.account_id=?",
         (account_id,)).fetchone()
     if row is None:
         return
 
+    # A NON-POSITIVE EQUITY IS A MISSING READING, not a real state -- the same
+    # rule `headroom` applies. The column is nullable, telemetry fills it, and a
+    # zero arriving from a half-built payload would otherwise set a low of 0 and
+    # read as a total wipeout for the rest of the day.
+    mark = balance if not equity or equity <= 0 else equity
+
     today = trading_day(stamp, row["daily_reset_hour_utc"])
+    rolled = row["day_rollover_date"] != today
     daily_start = row["daily_start_balance"]
-    if row["day_rollover_date"] != today or daily_start is None:
-        daily_start = balance
+    low_bal, low_eq = row["day_low_balance"], row["day_low_equity"]
+    if rolled or daily_start is None:
+        daily_start = max(balance, mark)
+        low_bal, low_eq = None, None        # a new day has no low yet
+
+    low_bal = balance if low_bal is None else min(low_bal, balance)
+    low_eq = mark if low_eq is None else min(low_eq, mark)
 
     peak = max(row["peak_balance"] or balance, balance)
     trough = min(row["trough_balance"] or balance, balance)
@@ -189,10 +217,11 @@ def touch_account(conn: sqlite3.Connection, account_id: int, balance: float,
         UPDATE prop_account
            SET balance=?, broker_balance=?, equity=?, peak_balance=?, trough_balance=?,
                daily_start_balance=?, day_rollover_date=?,
+               day_low_balance=?, day_low_equity=?,
                max_drawdown_pct=MAX(max_drawdown_pct, ?), updated_at=?
          WHERE account_id=?
     """, (balance, balance, equity, peak, trough, daily_start, today,
-          max(0.0, drawdown), stamp, account_id))
+          low_bal, low_eq, max(0.0, drawdown), stamp, account_id))
 
 
 def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:

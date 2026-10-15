@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 
 class SchemaVersionError(RuntimeError):
@@ -257,10 +257,17 @@ CREATE TABLE IF NOT EXISTS prop_account (
     starting_balance REAL    NOT NULL,
     peak_balance     REAL,
     trough_balance   REAL,
-    -- Rolled at the UTC date change. Phase 4 replaces this with the firm's own
-    -- rollover hour, which is what the daily loss limit is actually measured on.
+    -- THE DAILY LOSS LIMIT, which is measured from the day's opening figure and
+    -- not from `starting_balance`. Rolled by `fleet.touch_account` at the FIRM's
+    -- own hour (`firm.daily_reset_hour_utc`) -- 21:00 UTC is midnight in Riyadh.
+    -- The two lows are the worst the day ever got, kept because `balance` and
+    -- `equity` are only the last tick and the limit is breached by the worst
+    -- one: an account can be 8% down at noon and square by the evening, and the
+    -- firm will have failed it regardless.
     daily_start_balance REAL,
     day_rollover_date   TEXT,
+    day_low_balance     REAL,
+    day_low_equity      REAL,
     max_drawdown_pct REAL    NOT NULL DEFAULT 0,
     -- What ONE trade on this account may lose, as a percent of its balance.
     -- Per account and not per phase: two accounts can sit at the same level on
@@ -1575,6 +1582,39 @@ V25 = [
               AND hp.hedge_account_id IS NOT NULL LIMIT 1)""",
 ]
 
+# The day's low water mark, and the two lines that colour it.
+#
+# A DAILY LOSS LIMIT IS THE ONE LINE THAT COULD KILL AN ATTEMPT UNSEEN. The
+# distance to it was computable all along -- `firm.daily_loss_pct`,
+# `prop_account.daily_start_balance` and `fleet.headroom` have carried it since
+# v4 -- but nothing on the Factory tab asked, and `safety.check_limits` only
+# runs on the copier's sync path, never on the factory's heartbeat. On 15 Oct
+# attempt 15's equity reached 91,741 against a day that opened at 100,000: a
+# 5% allowance spent nearly twice over, with the page showing "2.98% to max
+# loss" as though the only line that mattered were the 9% one.
+#
+# `balance` and `equity` on `prop_account` are the LAST tick, so by the time
+# anyone looks the worst point of the day is gone -- and it is the worst point,
+# not the current one, that says whether the line has already been crossed. The
+# chart series in `agent_equity` is thinned at 0.25% of balance (EQUITY_MIN_MOVE)
+# precisely so it does not grow a row every five seconds, which makes it the
+# wrong place to read a limit from: on a $100k account that is a $250 blind
+# spot on a $5,000 allowance. So the extreme is folded into the account row on
+# every snapshot, beside the anchor it is measured against, and rolled by the
+# same code at the same hour -- one definition of when the day turns over.
+#
+# The two shares are POLICY, not firm data, and they are shares rather than
+# percentages on purpose: the amber and red lines are 50% and 70% OF THE FIRM'S
+# OWN ALLOWANCE, so a firm with a 4% daily rule warns at 2.0/2.8 and one with
+# 6% warns at 3.0/4.2 without anyone editing anything. A hardcoded "3.5%" is
+# only ever right for one firm.
+V26 = [
+    "ALTER TABLE prop_account ADD COLUMN day_low_balance REAL",
+    "ALTER TABLE prop_account ADD COLUMN day_low_equity  REAL",
+    "ALTER TABLE factory_policy ADD COLUMN daily_warn_share   REAL",
+    "ALTER TABLE factory_policy ADD COLUMN daily_danger_share REAL",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1600,6 +1640,7 @@ MIGRATIONS: dict[int, list[str]] = {
     23: V23,
     24: V24,
     25: V25,
+    26: V26,
 }
 
 

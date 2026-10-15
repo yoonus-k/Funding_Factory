@@ -945,6 +945,11 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         if bal is not None:
             fleet.touch_account(conn, account_id, float(bal),
                                 float(eq if eq is not None else bal), now())
+            # The snapshot that rolls the day is also the one that can breach
+            # it, so the question gets asked here -- on a write, five seconds
+            # apart -- and not in a read path where it would depend on somebody
+            # having the page open.
+            _check_daily(conn, account_id)
 
     # Stamp the stage ONCE, here, rather than in each of the four inserts above:
     # COALESCE means a pair keeps the stage it was opened in, so a HEDGE_CLOSED
@@ -1464,6 +1469,203 @@ def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# The day
+# ---------------------------------------------------------------------------
+
+#  Asia/Riyadh is UTC+03:00 all year round -- no daylight saving to track, which
+#  is why this is a constant and not a timezone database lookup. It converts the
+#  firm's rollover hour into the clock the operator actually reads, and nothing
+#  else: every stored stamp stays naive UTC, as `db.now()` requires.
+RIYADH_UTC_OFFSET = 3
+
+
+def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
+               led=None) -> dict | None:
+    """How much of today's loss allowance is left, and what it would cost.
+
+    THE LINE NOBODY WAS WATCHING. An attempt has three ways to die and the page
+    only ever drew one of them: the max loss (9%), the target, and the firm's
+    DAILY limit -- which is closer than the other two, resets every night, and
+    is measured from the day's own opening figure rather than from the starting
+    balance. On 15 Oct 2026 attempt 15's equity reached 91,741 against a day
+    that opened at 100,000, nearly twice through a 5% allowance, while the Now
+    tab reported "2.98% to max loss" and said nothing else.
+
+    It costs real money and not just the account. K is sized so that failing AT
+    THE MAX LOSS returns the sunk cost -- `K = sunk / (MLL% - lambda)` -- so an
+    account killed at a 5% drawdown has only recovered `K x 5`, and one killed
+    while in profit has recovered nothing at all. `net_if_daily_kills_now` is
+    that number, beside the one the design is actually about.
+
+    Every figure comes from the firm's own row. `daily_loss_pct` is the rule,
+    `daily_reset_hour_utc` is when the day turns over (21:00 UTC is midnight in
+    Riyadh), and both are editable per firm -- nothing here is a constant except
+    the Riyadh offset used to label the clock.
+
+    `None` means there is no attempt. `rule_pct: None` means the firm declares
+    no daily rule, which is not the same as no room left and must not render as
+    zero.
+    """
+    if account is None:
+        return None
+    pol = pol or hedger.policy(conn)
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (account["firm_id"],)).fetchone()
+    rule = None if firm is None else firm["daily_loss_pct"]
+    hour = int(((firm["daily_reset_hour_utc"] if firm is not None else 0) or 0))
+
+    # The window this moment falls in, from the firm's hour. `fleet.trading_day`
+    # labels it by its STARTING date, which is the key on the account row; the
+    # operator's calendar date is that start moved into Riyadh, and the two
+    # differ for any firm whose day starts in the evening UTC. Printing the key
+    # would have shown "14 Oct" all through the 15th.
+    try:
+        t_now = datetime.fromisoformat(now())
+    except ValueError:                                  # pragma: no cover
+        t_now = datetime.utcnow()
+    start = t_now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if start > t_now:
+        start -= timedelta(days=1)
+    resets_at = start + timedelta(days=1)
+    key = fleet.trading_day(now(), hour)
+    beat = _hb(conn, "prop")
+
+    out = {
+        "rule_pct": None if rule is None else float(rule),
+        "reset_hour_utc": hour,
+        "reset_label": f"{(hour + RIYADH_UTC_OFFSET) % 24:02d}:00 Riyadh",
+        "day": (start + timedelta(hours=RIYADH_UTC_OFFSET)).date().isoformat(),
+        "day_key": key,
+        "window_start": start.isoformat(),
+        "resets_at": resets_at.isoformat(),
+        "seconds_to_reset": max(0.0, (resets_at - t_now).total_seconds()),
+        "warn_share": float(pol.get("daily_warn_share") or 0.0),
+        "danger_share": float(pol.get("daily_danger_share") or 0.0),
+        "anchor": None, "balance": None, "equity": None, "mark": None,
+        "lost": None, "lost_pct": None, "allowance": None,
+        "left": None, "left_pct": None, "used_share": None,
+        "worst_mark": None, "worst_lost": None, "worst_pct": None,
+        "breached": False, "net_if_daily_kills_now": None,
+        "stale_seconds": _age(beat["last_ping"] if beat else None),
+        "status": "none",
+        "why": "this firm declares no daily loss limit",
+    }
+    if rule is None or float(rule) <= 0:
+        return out
+
+    anchor = float(account["daily_start_balance"] or 0)
+    balance = float(account["balance"] or 0)
+    equity = account["equity"]
+    equity = None if equity is None or float(equity) <= 0 else float(equity)
+
+    # THE ANCHOR MUST BELONG TO TODAY. It is rolled by `fleet.touch_account` on
+    # the next snapshot after the hour, so if the agent was down across the
+    # boundary the row still carries YESTERDAY's opening figure -- and
+    # subtracting from that would invent a loss, or hide one. Say so instead.
+    if account["day_rollover_date"] != key or anchor <= 0:
+        out["status"] = "stale"
+        out["why"] = ("the day turned over at "
+                      f"{out['reset_label']} and no snapshot has arrived since"
+                      " — today's opening balance is not known yet")
+        return out
+
+    # The worse of the two, which is how every firm publishing a daily rule
+    # counts it: floating LOSS spends the allowance the moment it exists, and
+    # floating PROFIT does not buy back what the day has already spent.
+    mark = balance if equity is None else min(balance, equity)
+    allowance = anchor * float(rule) / 100.0
+    lost = max(0.0, anchor - mark)
+    left = allowance - lost
+
+    # The worst the day ever got, which is what the firm actually judges. An
+    # account can be 8% down at noon and square by the evening; it is still
+    # failed. `fleet.touch_account` keeps these on every 5s snapshot.
+    lows = [v for v in (account["day_low_balance"], account["day_low_equity"])
+            if v is not None]
+    worst_mark = min([mark] + [float(v) for v in lows])
+    worst_lost = max(0.0, anchor - worst_mark)
+
+    # What a kill right now would cost, as opposed to a kill at the max loss.
+    # The hedge has earned about `K x drawdown`, and the fee is already spent.
+    net_if = None
+    if led is not None:
+        start_bal = float(account["starting_balance"] or 0)
+        here = balance if equity is None else equity
+        drawdown = ((start_bal - here) / start_bal * 100.0) if start_bal else 0.0
+        net_if = (float(led["k_per_percent"]) * max(0.0, drawdown)
+                  - float(led["sunk_cost"]))
+
+    used = (lost / allowance) if allowance else 0.0
+    breached = worst_lost >= allowance - 1e-9
+    stale = out["stale_seconds"] is not None and out["stale_seconds"] > AGENT_STALE_SECONDS
+
+    if breached:
+        status = "breached"
+    elif stale:
+        status = "stale"
+    elif used >= out["danger_share"]:
+        status = "danger"
+    elif used >= out["warn_share"]:
+        status = "warn"
+    else:
+        status = "ok"
+
+    whys = {
+        "breached": (f"the day's worst point was {worst_lost:,.2f} down, past the "
+                     f"{float(rule):g}% line — the firm counts this day as failed"),
+        "stale": "these figures are as stale as the prop agent's last heartbeat",
+        "danger": f"{used * 100:,.0f}% of today's allowance is gone",
+        "warn": f"{used * 100:,.0f}% of today's allowance is gone",
+        "ok": f"{left:,.2f} of today's {allowance:,.2f} still available",
+    }
+    out.update({
+        "anchor": anchor, "balance": balance, "equity": equity, "mark": mark,
+        "lost": round(lost, 2), "lost_pct": round(lost / anchor * 100.0, 4),
+        "allowance": round(allowance, 2), "left": round(left, 2),
+        "left_pct": round(left / anchor * 100.0, 4),
+        "used_share": round(used, 4),
+        "worst_mark": worst_mark, "worst_lost": round(worst_lost, 2),
+        "worst_pct": round(worst_lost / anchor * 100.0, 4),
+        "breached": breached,
+        "net_if_daily_kills_now": None if net_if is None else round(net_if, 2),
+        "status": status, "why": whys[status],
+    })
+    return out
+
+
+def _check_daily(conn: sqlite3.Connection, account_id: int) -> None:
+    """Raise -- and clear -- the daily-limit alert. IT DOES NOT ACT.
+
+    `safety.check_limits` would also LOCK the account, and it is called from the
+    copier's sync path, never from the factory's heartbeat, which is why a
+    -8.26% day passed in silence. This is the monitoring half only: the prop
+    side of this system is read-only by construction and a daily breach is a
+    number the FIRM confirms, not one to close an account on.
+
+    Keyed per day, so each breached day is one alert that survives the rollover
+    as the record of it, rather than a single row that quietly clears itself at
+    midnight.
+    """
+    acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (account_id,)).fetchone()
+    if acc is None:
+        return
+    room = daily_room(conn, acc)
+    if room is None or room["rule_pct"] is None:
+        return
+    key = f"hedge_daily_breach:{account_id}:{room['day']}"
+    if room["status"] == "breached":
+        safety.raise_alert(
+            conn, "hedge_daily_breach", "critical",
+            f"account #{account_id} is past its {room['rule_pct']:g}% daily "
+            f"loss limit for {room['day']}: worst point {room['worst_lost']:,.2f} "
+            f"below the day's opening {room['anchor']:,.2f}",
+            key, account_id=account_id, detail=room)
+    else:
+        safety.clear_alert(conn, key)
+
+
+# ---------------------------------------------------------------------------
 # Readiness
 # ---------------------------------------------------------------------------
 
@@ -1910,6 +2112,11 @@ def state(conn: sqlite3.Connection) -> dict:
     }
     return {"lineage": header, "pairs": pairs, "history": history,
             "roles": roles, "policy": pol, "effectiveness": eff,
+            # TODAY, on the same 4-second poll. No new endpoint and no second
+            # clock: the daily limit is part of "what is on the line", and a
+            # card fetched separately is a card that disagrees with the one
+            # beside it for four seconds at a time.
+            "daily": daily_room(conn, account, pol, led),
             "bankroll": _factory_bankroll(conn), "readiness": readiness,
             "refusals": refusals, "hedge": hedge_badge,
             "latency": {"n": n_basis,

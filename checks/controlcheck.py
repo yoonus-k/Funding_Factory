@@ -205,6 +205,11 @@ def check_dashboard_renders() -> None:
         # says there IS something to draw, so a fresh database does not fail.
         "expect": {k: True for k, present in (
             ("hedge-money", True),
+            # The daily card is drawn whenever there is an attempt on the line.
+            # It renders a grey "no daily rule" card for a firm without one, so
+            # the only state in which it is legitimately blank is no attempt.
+            ("factory-daily", bool((payloads.get("/factory/state") or {})
+                                   .get("daily"))),
             ("hedge-accounts", bool(hedge.get("accounts"))),
             ("hedge-selected", bool(hedge.get("selected"))),
             ("hedge-attempts", bool(hedge.get("attempts"))),

@@ -127,6 +127,15 @@ api.__setJSON(async (url) => {
     }
   }
 
+  /* `DUMP=<id>` prints what a panel actually rendered. "Non-empty" is a weak
+     assertion -- a card reading "-undefined" is non-empty -- and this is how
+     the markup gets read without a browser. */
+  if (process.env.DUMP && written[process.env.DUMP] !== undefined) {
+    console.log(`---- ${process.env.DUMP} ----`);
+    console.log(written[process.env.DUMP]);
+    console.log('---- end ----');
+  }
+
   if (missing.size) {
     failures++;
     console.log(`FAIL every element the script writes exists | `

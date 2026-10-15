@@ -148,6 +148,38 @@
             letter-spacing: -1px;
         }
 
+        /* A CARD THAT CHANGES COLOUR WHEN SOMETHING IS WRONG. The tone comes
+           from the server with the number -- there is one definition of "near
+           the daily limit" and it is not in the browser -- and it is a class so
+           that the bar, the headline and the border all move together. */
+        .metric-card.tone-ok     { border-left:3px solid #5fd6a4; }
+        .metric-card.tone-warn   { border-left:3px solid #ffb300;
+                                   background:rgba(255,179,0,.07); }
+        .metric-card.tone-danger { border-left:3px solid #e08484;
+                                   background:rgba(224,132,132,.09); }
+        .metric-card.tone-stale  { border-left:3px solid #8a93a3; opacity:.8; }
+        .metric-card .good { color:#5fd6a4; }
+        .metric-card .bad  { color:#e08484; }
+        .metric-card.tone-warn   .metric-value { color:#ffb300; }
+        .metric-card.tone-danger .metric-value { color:#e08484; }
+
+        /* Today's loss. One card, because "how much is gone" and "how much is
+           left" are one question and splitting them across four cards means
+           only one of them can turn red. */
+        .daily-row { display:flex; flex-wrap:wrap; align-items:flex-end;
+                     gap:1.6rem; margin:.1rem 0 .2rem; }
+        .daily-of  { display:flex; flex-direction:column; gap:.15rem;
+                     font-size:.9rem; color:var(--text-muted); }
+        .daily-of b { font-size:1.2rem; font-weight:600; color:#fff;
+                      letter-spacing:-.3px; }
+        .daily-bar { height:6px; border-radius:3px; overflow:hidden;
+                     background:rgba(255,255,255,.08); }
+        .daily-bar span { display:block; height:100%; background:#5fd6a4;
+                          transition:width .4s ease; }
+        .tone-warn   .daily-bar span { background:#ffb300; }
+        .tone-danger .daily-bar span { background:#e08484; }
+        .daily-flag { font-weight:700; color:#e08484; letter-spacing:.5px; }
+
         .profit-pos { color: var(--accent-green); text-shadow: 0 0 12px var(--accent-green-glow); }
         .profit-neg { color: var(--accent-red); text-shadow: 0 0 12px var(--accent-red-glow); }
 
@@ -2101,6 +2133,14 @@
         <div class="sub-panel active" id="fsub-now">
 
         <div class="portfolio-grid" id="factory-ready" style="margin-bottom:1.5rem;"></div>
+
+        <!-- TODAY. The daily loss limit is the third way an attempt can die and
+             the only one that resets overnight -- closer than the max loss,
+             measured from the day's own opening balance rather than from the
+             starting balance, and until now drawn nowhere at all. On 15 Oct
+             attempt 15 spent a 5% allowance nearly twice over while this tab
+             reported "2.98% to max loss". -->
+        <div class="portfolio-grid" id="factory-daily" style="margin-bottom:1.5rem;"></div>
 
         <!-- On the line: the account, and what the hedge would return today. -->
         <div class="portfolio-grid" id="factory-header" style="margin-bottom:1.5rem;"></div>
@@ -5868,7 +5908,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         // The house tile, identical to the one `renderOverlap` and the history
         // stats use. An earlier version invented `.stat` classes that this
         // stylesheet has never had, so every tile rendered unstyled.
-        const fCard = (title, value, note) => `<div class="glass-panel metric-card">
+        const fCard = (title, value, note, tone) => `<div class="glass-panel metric-card${tone ? ' tone-' + tone : ''}">
             <div class="metric-title">${title}</div>
             <div class="metric-value">${value}</div>
             <div class="hint">${note || ''}</div></div>`;
@@ -5927,6 +5967,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             } else {
                 setBadge('badge-hedge', 0, 'warn');
             }
+
+            renderDaily(d.daily);
 
             // -- header strip ------------------------------------------------
             document.getElementById('factory-ready-title').innerHTML =
@@ -6061,6 +6103,82 @@ reset ${reset.accounts} account(s) to eval1 and `
             refreshFactorySubs();
         }
 
+        /* TODAY'S LOSS AGAINST THE FIRM'S OWN DAILY LIMIT.
+
+           Every number here is computed by `factory.daily_room` -- including
+           the tone, because "near the daily limit" has to mean the same thing
+           in the alert, in the log and on this card. The thresholds are shares
+           of the FIRM's allowance (0.50 amber, 0.70 red by default), so a 5%
+           rule turns amber at 2.5% and red at 3.5%, and a firm with a different
+           rule moves both lines with it. Nothing here is hardcoded except the
+           words. */
+        /* A loss is printed with its sign, and nothing is printed as "−0.00". */
+        const neg = (v) => (v > 0.004 ? '−' : '') + fNum(v, 2);
+
+        function hhmm(seconds) {
+            const s = Math.max(0, Math.round(seconds || 0));
+            const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+            return h ? `${h}h ${m}m` : `${m}m`;
+        }
+
+        function renderDaily(q) {
+            const el = document.getElementById('factory-daily');
+            if (!el) return;
+            if (!q) { el.innerHTML = ''; return; }   // nothing on the line
+            const tone = q.status === 'breached' ? 'danger'
+                       : q.status === 'none' ? 'stale' : q.status;
+
+            /* NO RULE IS NOT ZERO ROOM. A firm that publishes no daily limit
+               gets one grey card saying so -- drawing 0 / 0 here would read as
+               "no allowance left" on an account that has no daily rule at
+               all. */
+            if (q.rule_pct === null || q.rule_pct === undefined
+                    || q.lost === null || q.lost === undefined) {
+                el.innerHTML = fCard(
+                    `🗓 Today — ${q.day || '—'}`,
+                    q.status === 'none' ? 'no daily rule' : 'not known yet',
+                    q.why || '', tone);
+                return;
+            }
+
+            const used = Math.max(0, Math.min(1, q.used_share || 0));
+            const worstUsed = q.allowance
+                ? Math.max(0, Math.min(1, (q.worst_lost || 0) / q.allowance)) : 0;
+            el.innerHTML = `
+              <div class="glass-panel metric-card daily-card tone-${tone}"
+                   style="grid-column:1/-1">
+                <div class="metric-title">🗓 Today's loss
+                    <span class="metric-note">${q.day} · resets ${q.reset_label}
+                        in ${hhmm(q.seconds_to_reset)}${
+                        q.breached ? ' · <span class="daily-flag">LIMIT BREACHED</span>' : ''}</span>
+                </div>
+                <div class="daily-row">
+                    <div class="metric-value">${neg(q.lost)}</div>
+                    <div class="daily-of"><b>${fNum(q.lost_pct, 2)}%</b>
+                        of the day's opening ${fNum(q.anchor, 0)}</div>
+                    <div class="daily-of"><b>${fNum(q.allowance, 2)}</b>
+                        allowed — the firm's ${q.rule_pct}% rule</div>
+                    <div class="daily-of"><b>${fNum(q.left, 2)}</b>
+                        left today (${fNum(q.left_pct, 2)}%)</div>
+                    <div class="daily-of"><b>${neg(q.worst_lost)}</b>
+                        worst point today (${fNum(q.worst_pct, 2)}%)</div>
+                    ${q.net_if_daily_kills_now === null
+                      || q.net_if_daily_kills_now === undefined ? '' : `
+                    <div class="daily-of"><b>${fSigned(q.net_if_daily_kills_now)}</b>
+                        net if the daily line kills it now</div>`}
+                </div>
+                <!-- Two marks on one bar: where the day stands, and how far it
+                     went. The worst point is the figure the firm judges. -->
+                <div class="daily-bar" title="${(used * 100).toFixed(0)}% of today's allowance spent; worst ${(worstUsed * 100).toFixed(0)}%">
+                    <span style="width:${(Math.max(used, worstUsed) * 100).toFixed(1)}%"></span>
+                </div>
+                <div class="hint">${q.why}${
+                    q.stale_seconds !== null && q.stale_seconds > 30
+                    ? ` · the prop agent last reported ${Math.round(q.stale_seconds)}s ago`
+                    : ''}</div>
+              </div>`;
+        }
+
         // ---- factory sub-tabs ---------------------------------------------
         /* The tab answered four questions in one scroll and the urgent one was
            at the bottom. Same mechanics as the top-level tabs -- a button and a
@@ -6142,6 +6260,7 @@ reset ${reset.accounts} account(s) to eval1 and `
            were also the hardest to find. */
         const FACTORY_ALERT_KINDS = [
             'hedge_refused', 'hedge_unmeasured', 'hedge_ledger_drift',
+            'hedge_daily_breach',
             'hedge_foreign_close', 'hedge_account_new', 'hedge_basis',
             'factory_event_failed', 'hedge_mandate_stale', 'hedge_agent_down'];
 

@@ -77,6 +77,14 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "n_eval1": 3,
     "n_eval2": 3,
     "n_funded": 5,
+    # WHERE THE DAILY CARD TURNS AMBER AND RED, as shares of the firm's OWN
+    # daily allowance rather than as percentages of the balance. 0.50 and 0.70
+    # of a 5% rule are the 2.5% and 3.5% asked for -- and a firm with a 4% rule
+    # warns at 2.0 and 2.8 without anyone editing anything. A hardcoded 3.5%
+    # is only ever right for one firm, and the firm is the one that sets the
+    # line: see `firm.daily_loss_pct`.
+    "daily_warn_share": 0.50,
+    "daily_danger_share": 0.70,
 }
 
 # Stage ordering, and the firm columns each stage reads its numbers from.
