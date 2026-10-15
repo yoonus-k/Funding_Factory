@@ -40,12 +40,16 @@ otherwise -- so the series is matched by TIME: role 'prop', inside the window,
 and not before this account was bought.
 """
 import os
+import pathlib
 import shutil
 import sqlite3
 import sys
 from datetime import datetime, timedelta
 
+# The deployed tree on the VPS, and the checkout this file lives in -- so the
+# same script rehearses against a downloaded snapshot on a laptop.
 sys.path.insert(0, "/opt/tradesync")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 os.environ.setdefault("WWA_TRADESYNC_DB", "/opt/tradesync/tradesync.db")
 
 DB = sys.argv[1]
