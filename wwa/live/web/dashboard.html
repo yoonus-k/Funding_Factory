@@ -2155,29 +2155,17 @@
                 <span class="panel-title" id="factory-ready-title">🏭 Funding Factory</span>
                 <span class="hint" id="factory-ready-note"></span>
                 <span class="spacer"></span>
-                <!-- The lineage's whole lifecycle, where you are already looking
-                     at the numbers that decide it. Each is irreversible, so each
-                     confirms with the figure it is about to book. -->
+                <!-- WHAT IS LEFT HERE IS TAB-WIDE, and that is the whole test.
+                     The readiness line beside it is true on every sub-tab, and
+                     ⚙ calibrates the machine rather than this attempt. The six
+                     lifecycle buttons that used to sit here are about ONE
+                     lineage, so they moved onto the panel that shows it -- the
+                     rule 💰 Hedge accounts already follows for its own object's
+                     buttons. Six buttons about one attempt, pinned above a page
+                     that might be showing the Journey of ten others, is noise
+                     on five sub-tabs out of six. -->
                 <button class="icon-btn" id="btn-factory-settings"
                         title="Hedge ratio, execution mode, N per stage, symbol map — everything the factory can be calibrated with">⚙</button>
-                <span class="act-sep"></span>
-                <!-- Correct and erase, kept apart from the lifecycle above them.
-                     Editing fixes what was typed wrong at purchase; deleting says
-                     the lineage was never real. Neither is an OUTCOME, and only
-                     outcomes belong in the pass rate. -->
-                <button class="act" id="btn-factory-edit"
-                        title="EDIT — fee, label or broker login. The fee re-derives K, so a wrong price is a wrong hedge size for the whole lineage">✎</button>
-                <button class="act danger" id="btn-factory-delete"
-                        title="DELETE — erase a lineage opened by mistake. Not the same as blown, which records a real loss and counts in the pass rate">🗑</button>
-                <span class="act-sep"></span>
-                <button class="act" id="btn-factory-passed"
-                        title="PASSED this stage — book what the hedge actually paid into the sunk cost and freeze a new K">▲</button>
-                <button class="act warn" id="btn-factory-blown"
-                        title="BLOWN — settle the lineage. The model says it should land at about $0">▼</button>
-                <button class="act" id="btn-factory-graduate"
-                        title="PAYOUT — bank the first withdrawal; the account leaves the factory for the ladder">💰</button>
-                <button class="icon-btn plus" id="btn-factory-open"
-                        title="Buy a challenge and freeze K for Phase 1">＋</button>
             </div>
         </div>
 
@@ -2185,7 +2173,6 @@
              NOW is first and default because it is the only urgent one. -->
         <div class="subtabbar" id="factory-subtabs">
             <button class="subtab active" data-sub="now">⚡ Now</button>
-            <button class="subtab" data-sub="agents">🩺 Agents</button>
             <button class="subtab" data-sub="hedge">💰 Hedge
                 <span class="badge" id="badge-hedge" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
@@ -2221,17 +2208,73 @@
              three cards and the daily card -- written by different renderers,
              off different payloads, on different clocks -- land in the same
              four-column row without either one knowing about the other. -->
+        <!-- AN OBJECT'S ACTIONS SIT ON THE PANEL THAT SHOWS THE OBJECT.
+             Each is irreversible, so each confirms with the figure it is about
+             to book -- which is why they belong next to the figures rather
+             than above a tab bar. -->
+        <div class="panel-head" style="margin-bottom:.6rem;">
+            <span class="panel-title">⚡ The attempt on the line</span>
+            <span class="hint" id="factory-attempt-note"></span>
+            <span class="spacer"></span>
+            <!-- Correct and erase, kept apart from the lifecycle beside them.
+                 Editing fixes what was typed wrong at purchase; deleting says
+                 the lineage was never real. Neither is an OUTCOME, and only
+                 outcomes belong in the pass rate. -->
+            <button class="act" id="btn-factory-edit"
+                    title="EDIT — fee, label or broker login. The fee re-derives K, so a wrong price is a wrong hedge size for the whole lineage">✎</button>
+            <button class="act danger" id="btn-factory-delete"
+                    title="DELETE — erase a lineage opened by mistake. Not the same as blown, which records a real loss and counts in the pass rate">🗑</button>
+            <span class="act-sep"></span>
+            <button class="act" id="btn-factory-passed"
+                    title="PASSED this stage — book what the hedge actually paid into the sunk cost and freeze a new K">▲</button>
+            <button class="act warn" id="btn-factory-blown"
+                    title="BLOWN — settle the lineage. The model says it should land at about $0">▼</button>
+            <button class="act" id="btn-factory-graduate"
+                    title="PAYOUT — bank the first withdrawal; the account leaves the factory for the ladder">💰</button>
+            <button class="icon-btn plus" id="btn-factory-open"
+                    title="Buy a challenge and freeze K for Phase 1">＋</button>
+        </div>
+
         <div class="portfolio-grid" id="factory-line" style="margin-bottom:1.5rem;">
             <div id="factory-now" style="display:contents"></div>
             <div id="factory-daily" style="display:contents"></div>
         </div>
 
-        <!-- What the hedge would return if this attempt died today. -->
+        <!-- What this attempt costs, what it returns, and the one thing on
+             the page that means money is exposed RIGHT NOW. The instrument --
+             hedge ratio, K, the sample size, the median basis -- used to sit
+             under this in a third row, and none of it can change while you are
+             looking at it: K is frozen for the stage and the rest is a
+             cumulative measurement. It reads on Economics now, where the
+             question is "is this worth it" rather than "what is happening". -->
         <div class="portfolio-grid" id="factory-header" style="margin-bottom:1.5rem;"></div>
 
-        <!-- The instrument: how it is set up and whether there is enough of a
-             sample to believe any of it yet. -->
-        <div class="portfolio-grid tight" id="factory-ready" style="margin-bottom:1.5rem;"></div>
+
+        <!-- ABOVE THE PAIRS, because "can the next prop trade be hedged" is
+             answered by the agent being up and its terminal being LINKED
+             before it is answered by anything in the table below. It had a
+             sub-tab of its own, which is to say it was one click away on a
+             page nobody opens while things are fine. -->
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🩺 Agents</span>
+                <span class="hint">process health and TERMINAL health are different
+                    failures — a role heartbeating through a dead MT5 link looks
+                    fine while hedging nothing</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>node</th><th>role</th><th>process</th><th>terminal</th>
+                        <th>mode</th><th class="num">login</th>
+                        <th class="num">balance</th><th class="num">equity</th>
+                        <th class="num">poll</th>
+                        <th class="num">unsent</th><th>last ping</th>
+                    </tr></thead>
+                    <tbody id="factory-roles"></tbody>
+                </table>
+            </div>
+        </div>
 
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
@@ -2263,13 +2306,13 @@
         <!-- ============== HEDGE: the account it is all paid for out of ===== -->
         <div class="sub-panel" id="fsub-hedge">
 
-        <!-- THREE POTS, and the old page could only see one of them. `cash_flow`
-             is shared with the ladder -- a $3,500 deposit and five August fees
-             the hedge system never spent or earned -- and the factory's own
-             capital and earnings were recorded nowhere at all, so /bankroll
-             reported -536.24 available on a -100% ROI while two attempts had
-             netted +1.87 between them. -->
-        <div class="portfolio-grid" id="hedge-money" style="margin-bottom:1.5rem;"></div>
+        <!-- THE THREE POTS MOVED TO ECONOMICS. They describe the factory's
+             whole bankroll, not the account below them -- `Available` is cash
+             that is in NO hedge account at all -- so reading them at the top
+             of a page listing one broker account invited exactly the wrong
+             subtraction. They are not on the 💵 Money tab either: that is the
+             LADDER's bankroll off `cash_flow`, and two different "Available"
+             figures under one heading is how attempt 13 lost its accuracy. -->
 
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
@@ -2416,43 +2459,41 @@
         <!-- ============== ECONOMICS: is the insurance worth it ============= -->
         <div class="sub-panel" id="fsub-economics">
 
+        <!-- FOUR QUESTIONS, EACH WITH A HEADING. This tab collected the
+             bankroll cards off the Hedge tab and the instrument cards off Now,
+             and nineteen cards in three unlabelled strips is a wall. The money
+             the factory HAS, the machine's settings, what friction costs, and
+             the verdict -- in that order, because the first is the one you can
+             act on. -->
+        <div class="section-title">💰 The bankroll
+            <span class="hint">what the factory has and what it has made —
+                prop balances are the firm's until a payout clears</span>
+        </div>
+        <div class="portfolio-grid" id="hedge-money" style="margin-bottom:1.5rem;"></div>
+
+        <div class="section-title">⚙ The instrument
+            <span class="hint">how the hedge is set up, and whether there is
+                enough of a sample to believe any of it yet</span>
+        </div>
+        <div class="portfolio-grid tight" id="factory-ready" style="margin-bottom:1.5rem;"></div>
+
         <!-- Ledger and friction: K is frozen for the stage; lambda is measured
              live and grosses K up so a FAIL still returns the sunk cost NET. -->
+        <div class="section-title">🔬 Friction and latency
+            <span class="hint">what the cover actually costs to run</span>
+        </div>
         <div class="portfolio-grid" id="factory-ledger" style="margin-bottom:1.5rem;"></div>
-
 
         <!-- Was the insurance worth it? Measured against the counterfactual of
              not hedging at all, on this fleet's own rows. -->
+        <div class="section-title">⚖ Is the insurance worth it
+            <span class="hint">against the counterfactual of not hedging at
+                all, on this fleet's own rows</span>
+        </div>
         <div class="portfolio-grid" id="factory-effectiveness" style="margin-bottom:1.5rem;"></div>
         <div class="glass-panel panel" id="factory-verdict"></div>
 
         </div><!-- /fsub-economics -->
-
-        <!-- ============== AGENTS: process health and terminal health ======= -->
-        <div class="sub-panel" id="fsub-agents">
-
-        <div class="glass-panel panel">
-            <div class="panel-head">
-                <span class="panel-title">🩺 Agents</span>
-                <span class="hint">process health and TERMINAL health are different
-                    failures — a role heartbeating through a dead MT5 link looks
-                    fine while hedging nothing</span>
-            </div>
-            <div class="table-scroll">
-                <table class="data-table">
-                    <thead><tr>
-                        <th>node</th><th>role</th><th>process</th><th>terminal</th>
-                        <th>mode</th><th class="num">login</th>
-                        <th class="num">balance</th><th class="num">equity</th>
-                        <th class="num">poll</th>
-                        <th class="num">unsent</th><th>last ping</th>
-                    </tr></thead>
-                    <tbody id="factory-roles"></tbody>
-                </table>
-            </div>
-        </div>
-
-        </div><!-- /fsub-agents -->
 
         <!-- ============== LOG: everything that went wrong, in one place ==== -->
         <div class="sub-panel" id="fsub-log">
@@ -6270,6 +6311,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             // -- header strip ------------------------------------------------
             document.getElementById('factory-ready-title').innerHTML =
                 `${r.ready ? '🟢' : '🟡'} Funding Factory`;
+            document.getElementById('factory-attempt-note').textContent = L
+                ? `#${L.account_id} · ${L.firm_id} · ${L.stage}`
+                : 'nothing on the line';
             document.getElementById('factory-ready-note').textContent = r.ready
                 ? 'basis is tight enough and the ledger agrees — ready to leave shadow mode'
                 : 'shadow until all three hold: ' + (r.why_not || '');
@@ -6291,29 +6335,36 @@ reset ${reset.accounts} account(s) to eval1 and `
                      : fCard('Nothing on the line', '—',
                              'press ＋ to buy a challenge and freeze K for Phase 1'));
 
-            // -- row 2: what it costs, and what it returns ---------------------
+            // -- row 2: what it costs, what it returns, what is exposed --------
+            // `Open pairs` joins them because it is the only one of the four
+            // that can change in the next second, and the only one that means
+            // money is at risk right now. `K` left for Economics with the rest
+            // of the instrument: it is frozen for the stage and cannot move
+            // while you are looking at it.
             document.getElementById('factory-header').innerHTML = L ? (
                   fCard('Sunk cost', fNum(L.sunk_cost),
                         'fee + what each passed stage actually cost the hedge')
-                + fCard('K — hedge $/1%', fNum(L.k_per_percent),
-                        `Hedge/Trade ${fNum(L.hedge_per_trade)} · frozen for this stage`)
                 + fCard('Recovered if it fails now', fNum(L.recovered_if_it_fails_now),
-                        `K × ${fNum(L.to_max_loss_pct, 2)}% of room left`)
+                        `K ${fNum(L.k_per_percent)} × ${fNum(L.to_max_loss_pct, 2)}% of room left`)
                 + fCard('NET if it fails now', fSigned(L.net_if_it_fails_now),
                         'the number the whole design is about — should read ~0')
+                + fCard('Open pairs', live.open,
+                        live.waiting ? `<span class="bad">${live.waiting} not yet mirrored</span>`
+                                     : 'every live prop position has its mirror',
+                        live.waiting ? 'danger' : null)
             ) : '';
 
-            // -- row 3: the instrument -----------------------------------------
+            // -- the instrument, on ECONOMICS ----------------------------------
             document.getElementById('factory-ready').innerHTML =
                   fCard('Hedge ratio', fNum(pol.hedge_ratio, 2),
                         '1.0 = full cover; linear on both cost and cover')
+                + fCard('K — hedge $/1%', L ? fNum(L.k_per_percent) : '—',
+                        L ? `Hedge/Trade ${fNum(L.hedge_per_trade)} · frozen for this stage`
+                          : 'frozen when a challenge is bought')
                 + fCard('Pairs observed', `${r.pairs_observed ?? 0} / ${r.pairs_needed ?? 20}`,
                         'fewer is not a sample')
                 + fCard('Median basis', `${fNum(r.median_basis, 0)} pts`,
-                        `threshold ${fNum(r.basis_threshold, 0)} — the number that decides everything`)
-                + fCard('Open pairs', live.open,
-                        live.waiting ? `<span class="bad">${live.waiting} not yet mirrored</span>`
-                                     : 'every live prop position has its mirror');
+                        `threshold ${fNum(r.basis_threshold, 0)} — the number that decides everything`);
 
             // -- live pairs ----------------------------------------------------
             const pairs = d.pairs || [];
@@ -6534,11 +6585,18 @@ reset ${reset.accounts} account(s) to eval1 and `
             });
         }
 
-        const FACTORY_SUBS = ['now', 'agents', 'hedge', 'journey', 'economics', 'log'];
+        // 'agents' retired here when its table moved into Now; a browser
+        // holding it falls back to 'now' rather than to a blank tab, which
+        // is the rule `showSub` exists to apply.
+        const FACTORY_SUBS = ['now', 'hedge', 'journey', 'economics', 'log'];
         function showFactorySub(name) {
             factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
                 if (picked === 'journey') maybeRenderJourney(true);
-                if (picked === 'hedge') maybeRenderHedge(true);
+                // ECONOMICS NEEDS IT TOO, now that the bankroll cards live
+                // there: `renderHedge` is what writes `#hedge-money`, and
+                // without this the strip was blank until you had visited the
+                // Hedge tab in the same session.
+                if (picked === 'hedge' || picked === 'economics') maybeRenderHedge(true);
                 if (picked === 'log') maybeRenderLog(true);
             });
             // The old key, kept writing so a browser mid-upgrade is not thrown
@@ -6659,7 +6717,11 @@ reset ${reset.accounts} account(s) to eval1 and `
         let hedgePick = Number(localStorage.getItem('wwa_hedge_pick')) || null;
 
         async function maybeRenderHedge(force) {
-            if (factorySub !== 'hedge') return;
+            // TWO SUB-TABS DRAW FROM `/factory/hedge` now: Hedge draws the
+            // accounts, Economics draws the bankroll cards off the same
+            // payload. One fetch answers both; gating on 'hedge' alone left
+            // the bankroll strip blank on a first visit to Economics.
+            if (factorySub !== 'hedge' && factorySub !== 'economics') return;
             if (!force && Date.now() - hedgeAt < 20000) return;
             hedgeAt = Date.now();
             try { await renderHedge(); }
