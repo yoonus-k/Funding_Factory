@@ -130,6 +130,10 @@ try {
         __setFetch: (f) => { api = f; } })`);
 } catch (error) {
   console.log(`FAIL the page script runs | ${error.name}: ${error.message}`);
+  // The line number is in the stack and nowhere else, and "null.addEventListener"
+  // names neither the element nor the call site without it.
+  console.log(String(error.stack || '').split('\n').slice(0, 4).join('\n'));
+  if (missing.size) console.log(`note ids not in the page: ${[...missing].join(', ')}`);
   process.exit(1);
 }
 

@@ -235,7 +235,7 @@ def check_dashboard_renders() -> None:
                                  .get("accounts"))),
             ("bankroll-head", bool(payloads.get("/control/bankroll"))),
             ("history-stats", bool(payloads.get("/control/trades"))),
-            ("overlap-metrics", bool(payloads.get("/control/overlap"))),
+            ("overlap-chips", bool(payloads.get("/control/overlap"))),
         ) if present},
     }
     scratch = DB.parent / "pagerender.json"

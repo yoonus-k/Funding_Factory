@@ -678,6 +678,21 @@
             color:var(--text-muted); white-space:nowrap;
         }
         .chip strong { color:#fff; font-weight:600; }
+        /* A CHIP THAT CAN GO AMBER. Pairwise overlap is the number this whole
+           architecture exists to hold DOWN, so it is the one chip here that
+           carries a verdict rather than a reading. `effective = n / (1 + (n-1)p)`
+           -- on five accounts p=0.80 gives 2.0 effective, which is to say half
+           the fleet is decoration. Red is the honest word for that. */
+        .chip.warn {
+            background:rgba(240,200,120,.14); border-color:rgba(240,200,120,.34);
+            color:#f0c878;
+        }
+        .chip.warn strong { color:#f7d89a; }
+        .chip.bad {
+            background:rgba(224,132,132,.16); border-color:rgba(224,132,132,.38);
+            color:#e08484;
+        }
+        .chip.bad strong { color:#f0a8a8; }
 
         /* The ghost column's key. Sits above the chart, in the chart's own
            gutter, so it reads as part of the calendar rather than as a caption
@@ -1519,9 +1534,12 @@
         <button class="tab active" data-tab="fleet">🏦 Fleet</button>
         <button class="tab" data-tab="pipeline">🪜 Pipeline &amp; Ladder</button>
         <button class="tab" data-tab="history">📜 Trades History</button>
-        <button class="tab" data-tab="safety">🛡 Safety</button>
-        <button class="tab" data-tab="news">📅 News</button>
-        <button class="tab" data-tab="channel">🔔 Channel</button>
+        <!-- THREE TABS THAT WERE THREE HALVES OF ONE QUESTION: what has
+             already gone wrong, what is about to stop us trading, and who gets
+             told. The badge is what makes burying Safety one click deeper safe
+             -- an open critical has to pull you here from wherever you are. -->
+        <button class="tab" data-tab="guardrails">🛡 Guardrails
+            <span class="badge" id="badge-guardrails" style="display:none"></span></button>
         <button class="tab" data-tab="money">💵 Money</button>
         <button class="tab" data-tab="terminals">🖥 Terminals &amp; Trades</button>
         <button class="tab" data-tab="factory">🏭 Factory</button>
@@ -1633,7 +1651,15 @@
                 <span class="panel-title">🪜 The rotation calendar</span>
                 <span class="hint">one row per seat · one cell per trade · three level bands</span>
                 <span class="spacer"></span>
-                <div class="chips" id="policy-chips"></div>
+                <!-- TWO RENDERERS, ONE ROW, SEPARATE SPANS. `renderPipeline`
+                     writes the policy chips and `renderOverlap` the measured
+                     ones, both on the same 4s tick -- into one element each
+                     would erase the other on alternate frames. Same trick row
+                     1 of the factory's Now tab uses. -->
+                <div class="chips">
+                    <span class="chips" id="policy-chips"></span>
+                    <span class="chips" id="overlap-chips"></span>
+                </div>
                 <button class="icon-btn" id="btn-policy-open"
                         title="Seats, ladder rung and duty cycle">⚙</button>
                 <button class="icon-btn" id="btn-rehearse-open"
@@ -1668,8 +1694,6 @@
             </div>
         </div>
 
-        <div class="section-title" style="margin-top:1.5rem;">🔀 Is the fleet actually revolving?</div>
-        <div class="portfolio-grid" id="overlap-metrics"></div>
     </section>
 
     <!-- ==================== TRADES HISTORY ====================
@@ -1718,8 +1742,23 @@
         </div>
     </section>
 
-    <!-- ==================== SAFETY ==================== -->
-    <section class="tab-panel" id="panel-safety">
+    <!-- ==================== GUARDRAILS ====================
+         Alerts, News and Channel, which were three top-level tabs. They are
+         three halves of one question -- what has already gone wrong, what is
+         about to stop us trading, and who gets told -- and keeping them apart
+         meant the Channel page, which decides whether an alert reaches a
+         phone, was two tabs away from the alerts it carries. -->
+    <section class="tab-panel" id="panel-guardrails">
+
+        <div class="subtabbar" id="guardrails-subtabs">
+            <button class="subtab active" data-sub="alerts">🛡 Alerts
+                <span class="badge" id="badge-alerts" style="display:none"></span></button>
+            <button class="subtab" data-sub="news">📅 News</button>
+            <button class="subtab" data-sub="channel">🔔 Channel</button>
+        </div>
+
+        <!-- ============== ALERTS: what has already gone wrong ============= -->
+        <div class="sub-panel active" id="gsub-alerts">
         <div class="section-title">🛡 Open alerts</div>
         <div id="alerts-list"></div>
         <div class="section-title" style="margin-top:2rem;">🔍 Reconciliation — broker versus our record</div>
@@ -1738,7 +1777,7 @@
            the brokers keep their balances through a reset, ours do not — is answered
            with <strong>✔ known</strong> on the alert, which measures drift from here
            on without touching the profit target or the fail line.</p>
-    </section>
+        </div><!-- /gsub-alerts -->
 
     <!-- ==================== NEWS ====================
          Every firm here forbids trading a restricted release, and XAUUSD sits
@@ -1748,7 +1787,8 @@
 
          It is not the kill switch. A halt is a decision somebody made about the
          world and only they can undo it; a news window lets go by itself. -->
-    <section class="tab-panel" id="panel-news">
+        <!-- ============== NEWS: what is about to stop us trading ========= -->
+        <div class="sub-panel" id="gsub-news">
         <div class="news-strip" id="news-strip">
             <div class="news-phase" id="news-phase">—</div>
             <div class="news-detail" id="news-detail"></div>
@@ -1821,7 +1861,7 @@
                post-news price against a stop computed for a pre-news structure. The
                master's next signal routes normally.</p>
         </div>
-    </section>
+        </div><!-- /gsub-news -->
 
 
     <!-- ==================== CHANNEL ====================
@@ -1835,7 +1875,8 @@
          form that could write them would put a credential surface behind the
          weakest auth model in the system. "Is it set" is the question this
          page answers. -->
-    <section class="tab-panel" id="panel-channel">
+        <!-- ============== CHANNEL: who gets told ========================= -->
+        <div class="sub-panel" id="gsub-channel">
         <div class="news-strip" id="chan-strip">
             <div class="news-phase" id="chan-phase">—</div>
             <div class="news-detail" id="chan-detail"></div>
@@ -1917,7 +1958,9 @@
                 </table>
             </div>
         </div>
-    </section>
+        </div><!-- /gsub-channel -->
+
+    </section><!-- /panel-guardrails -->
 
     <!-- ==================== MONEY ====================
          Two headline figures, and they answer two different questions. AVAILABLE
@@ -4102,15 +4145,31 @@
             ? '<span class="unset">—</span>' : `S${Number(index) + 1}`;
 
         // ---- tabs ---------------------------------------------------------
+        /* THREE TAB NAMES RETIRED INTO ONE, and a browser remembers the one
+           it was last on. Without this map, anybody whose last tab was Safety,
+           News or Channel comes back to a page with every panel hidden and no
+           way to tell why -- the same failure the factory's sub-tab fallback
+           was written for, one level up. The sub is set too, so they land on
+           the page they actually left. */
+        const RETIRED_TABS = { safety: 'alerts', news: 'news', channel: 'channel' };
         let activeTab = localStorage.getItem('wwa_tab') || 'fleet';
+        if (RETIRED_TABS[activeTab]) {
+            localStorage.setItem('wwa_sub_guardrails', RETIRED_TABS[activeTab]);
+            activeTab = 'guardrails';
+        }
 
         function showTab(name) {
+            if (RETIRED_TABS[name]) {
+                localStorage.setItem('wwa_sub_guardrails', RETIRED_TABS[name]);
+                name = 'guardrails';
+            }
             activeTab = name;
             localStorage.setItem('wwa_tab', name);
             document.querySelectorAll('.tab').forEach(b =>
                 b.classList.toggle('active', b.dataset.tab === name));
             document.querySelectorAll('.tab-panel').forEach(p =>
                 p.classList.toggle('active', p.id === 'panel-' + name));
+            if (name === 'guardrails') showGuardSub(guardSub);
             refreshFleet(true);
         }
         document.getElementById('tabbar').addEventListener('click', (event) => {
@@ -5418,20 +5477,35 @@ reset ${reset.accounts} account(s) to eval1 and `
             refreshFleet(true);
         });
 
+        /* THREE SCALARS DO NOT NEED THREE GLASS CARDS. They were a titled
+           strip of full-height cards BELOW the chart -- 140px of page, for
+           three numbers, under the only thing anybody opens this tab to see.
+           They are chips in the chart's own panel head now, beside the
+           settings the chart was drawn under, and the sentence each card
+           carried is on the chip as a tooltip: worth keeping, on hover, once,
+           rather than in 11px grey for ever. */
+        const OVERLAP_WARN = 0.60, OVERLAP_BAD = 0.80;
+
         async function renderOverlap() {
             const stats = await getJSON('/control/overlap');
-            const card = (title, value, hint) => `<div class="glass-panel metric-card">
-                <div class="metric-title">${title}</div>
-                <div class="metric-value">${value}</div>
-                <div class="hint">${hint || ''}</div></div>`;
-            document.getElementById('overlap-metrics').innerHTML =
-                card('Pairwise overlap',
-                     stats.avg_pairwise_overlap === null ? '—' : stats.avg_pairwise_overlap,
-                     'the number this whole architecture exists to hold down')
-                + card('Effective accounts', stats.effective_accounts ?? '—',
-                       'how many independent accounts you really have')
-                + card('Signals', stats.signals ?? 0,
-                       'each one routed per account — copy-all measures ~23%');
+            const chip = (text, why, tone) =>
+                `<span class="chip${tone ? ' ' + tone : ''}" title="${why}">${text}</span>`;
+            const p = stats.avg_pairwise_overlap;
+            const tone = (p === null || p === undefined) ? ''
+                : (p >= OVERLAP_BAD ? 'bad' : (p >= OVERLAP_WARN ? 'warn' : ''));
+            document.getElementById('overlap-chips').innerHTML =
+                chip(`overlap <strong>${p === null || p === undefined ? '—' : p}</strong>`,
+                     'The share of trades the average PAIR of accounts takes together — '
+                     + 'the number this whole architecture exists to hold down. '
+                     + `Amber from ${OVERLAP_WARN}, red from ${OVERLAP_BAD}: at 0.80 on five `
+                     + 'accounts you have 2.0 independent ones, so half the fleet is decoration.',
+                     tone)
+                + chip(`<strong>${stats.effective_accounts ?? '—'}</strong> effective`,
+                       'How many independent accounts you really have, after the overlap: '
+                       + 'n / (1 + (n-1) × overlap).')
+                + chip(`<strong>${stats.signals ?? 0}</strong> signals`,
+                       'Master trades the fleet has decided on. Each is routed per account — '
+                       + 'copy-all would measure about 23% overlap on this shape.');
         }
 
         // ---- trades history -------------------------------------------------
@@ -6269,30 +6343,62 @@ reset ${reset.accounts} account(s) to eval1 and `
            at the bottom. Same mechanics as the top-level tabs -- a button and a
            section, no framework -- and the choice is remembered, because an
            operator who lives in Journey should not have to find it again. */
-        let factorySub = localStorage.getItem('wwa_factory_sub') || 'now';
+        let factorySub = localStorage.getItem('wwa_sub_factory')
+                      || localStorage.getItem('wwa_factory_sub') || 'now';
+
+        /* ONE SUB-TAB IMPLEMENTATION, TWO PANELS USING IT.
+           The factory's was hard-wired to `#factory-subtabs`, `fsub-` and the
+           `wwa_factory_sub` key, so Guardrails could not have sub-tabs without
+           a second copy of it -- and a second copy is how the two would come
+           to disagree about what happens to an unknown name.
+
+           A NAME THAT NO LONGER EXISTS MUST NOT BLANK THE TAB. The choice is
+           remembered in localStorage, and 'preflight' and 'refusals' were both
+           real names until they merged into 'log' -- so a browser holding one
+           of them would come back to a tab with no panel showing and no way to
+           tell why. Same rule now protects 'agents', which is about to stop
+           existing when its table moves into Now. */
+        function showSub(panel, prefix, names, name, after) {
+            if (!names.includes(name)) name = names[0];
+            localStorage.setItem('wwa_sub_' + panel, name);
+            document.querySelectorAll('#' + panel + '-subtabs .subtab').forEach(b =>
+                b.classList.toggle('active', b.dataset.sub === name));
+            document.querySelectorAll('#panel-' + panel + ' .sub-panel').forEach(s =>
+                s.classList.toggle('active', s.id === prefix + name));
+            if (after) after(name);
+            return name;
+        }
+
+        function wireSubtabs(panel, onPick) {
+            document.getElementById(panel + '-subtabs').addEventListener('click', (e) => {
+                const b = e.target.closest('.subtab');
+                if (b) onPick(b.dataset.sub);
+            });
+        }
 
         const FACTORY_SUBS = ['now', 'agents', 'hedge', 'journey', 'economics', 'log'];
         function showFactorySub(name) {
-            /* A NAME THAT NO LONGER EXISTS MUST NOT BLANK THE TAB. The choice
-               is remembered in localStorage, and 'preflight' and 'refusals'
-               were both real names until they merged into 'log' -- so every
-               browser that had one of them stored would have come back to a
-               factory tab with no panel showing at all and no way to tell why. */
-            if (!FACTORY_SUBS.includes(name)) name = 'now';
-            factorySub = name;
-            localStorage.setItem('wwa_factory_sub', name);
-            document.querySelectorAll('#factory-subtabs .subtab').forEach(b =>
-                b.classList.toggle('active', b.dataset.sub === name));
-            document.querySelectorAll('#panel-factory .sub-panel').forEach(s =>
-                s.classList.toggle('active', s.id === 'fsub-' + name));
-            if (name === 'journey') maybeRenderJourney(true);
-            if (name === 'hedge') maybeRenderHedge(true);
-            if (name === 'log') maybeRenderLog(true);
+            factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
+                if (picked === 'journey') maybeRenderJourney(true);
+                if (picked === 'hedge') maybeRenderHedge(true);
+                if (picked === 'log') maybeRenderLog(true);
+            });
+            // The old key, kept writing so a browser mid-upgrade is not thrown
+            // back to Now once. Read below, in the boot.
+            localStorage.setItem('wwa_factory_sub', factorySub);
         }
-        document.getElementById('factory-subtabs').addEventListener('click', (e) => {
-            const b = e.target.closest('.subtab');
-            if (b) showFactorySub(b.dataset.sub);
-        });
+        wireSubtabs('factory', showFactorySub);
+
+        /* GUARDRAILS. Each sub renders on its own clock -- see `refreshFleet`,
+           where News is deliberately exempt from the version gate because its
+           countdown moves when nothing else does. */
+        const GUARD_SUBS = ['alerts', 'news', 'channel'];
+        let guardSub = localStorage.getItem('wwa_sub_guardrails') || 'alerts';
+        function showGuardSub(name) {
+            guardSub = showSub('guardrails', 'gsub-', GUARD_SUBS, name, () => {});
+            refreshFleet(true);
+        }
+        wireSubtabs('guardrails', showGuardSub);
 
         /* A count on the sub-tab, because a panel that is one click away is a
            panel nobody is looking at. These two are the exceptions on this tab:
@@ -7537,7 +7643,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                 : '<tr><td colspan="5" class="unset">nothing has been taken back</td></tr>';
         }
 
-        document.getElementById('panel-news').addEventListener('click', async (event) => {
+        // Delegated from the SUB-PANEL the news tables live in now. It was
+        // `#panel-news`, which stopped existing when the tab merged into
+        // Guardrails -- and a null here throws during the page's own eval,
+        // taking every renderer below it with it.
+        document.getElementById('gsub-news').addEventListener('click', async (event) => {
             const button = event.target.closest('button');
             if (!button) return;
             if (button.dataset.newsIgnore) {
@@ -7904,7 +8014,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             // fleet table's action menu and the news dialog already follow —
             // a four-second poll that overwrites a half-typed number is worse
             // than a stale one.
-            if (!document.getElementById('panel-channel')
+            if (!document.getElementById('gsub-channel')
                     .contains(document.activeElement)) {
                 renderChanSettings(view);
             }
@@ -7958,15 +8068,36 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         async function refreshFleet(force) {
             try {
-                // THE NEWS TAB IS NOT VERSION-GATED, and it cannot be. Those
-                // counters move on signals, executions, closes and alerts —
-                // none of which happen as a release approaches. Cached against
-                // them, the countdown would freeze at exactly the moment you
-                // are staring at it, and the strip would still say CLEAR while
-                // routing had already stopped. Same reasoning as
-                // 'views._forecast_key' folding the verdicts into its own key.
-                if (activeTab === 'news') { await renderNews(); return; }
-                if (activeTab === 'channel') { await renderChannel(); return; }
+                // THE BADGE FIRST, because the two early returns below skip
+                // the version fetch and the badge has to be right on EVERY
+                // tab -- that is the entire reason it exists. One scalar on an
+                // endpoint already polled every 4 seconds; a second fetch for
+                // it would be a second fetch on every tick of every tab.
+                let version = null;
+                try {
+                    version = await getJSON('/live/version');
+                    const sev = version.alerts_critical ? 'bad' : 'warn';
+                    setBadge('badge-guardrails', version.alerts || 0, sev);
+                    setBadge('badge-alerts', version.alerts || 0, sev);
+                } catch (error) { /* reported by the catch below */ }
+
+                // GUARDRAILS IS NOT VERSION-GATED, and News is the reason it
+                // cannot be. Those counters move on signals, executions,
+                // closes and alerts — none of which happen as a release
+                // approaches. Cached against them the countdown would freeze
+                // at exactly the moment you are staring at it, and the strip
+                // would still say CLEAR while routing had already stopped.
+                // Same reasoning as 'views._forecast_key' folding the verdicts
+                // into its own key.
+                // Only the VISIBLE sub renders: three renderers on one tick
+                // would make the poll the slowest thing on the page, and two
+                // of them would be invisible.
+                if (activeTab === 'guardrails') {
+                    if (guardSub === 'news') await renderNews();
+                    else if (guardSub === 'channel') await renderChannel();
+                    else await renderSafety();
+                    return;
+                }
                 // Same exemption, same reason: the factory's numbers move when a
                 // hedge agent reports or a lineage advances, and neither of those
                 // bumps the signal/execution stamp below. Cached against it, the
@@ -7974,7 +8105,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 // it shipped.
                 if (activeTab === 'factory') { await renderFactory(); return; }
 
-                const version = await getJSON('/live/version');
+                if (version === null) version = await getJSON('/live/version');
                 const stamp = `${version.signals}:${version.execution}:${version.closes}:${version.alerts}`;
                 if (!force && stamp === calendarVersion) return;
                 calendarVersion = stamp;
@@ -7985,9 +8116,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (activeTab === 'fleet') { await renderFleet(); await renderPickers(); }
                 else if (activeTab === 'pipeline') { await renderPipeline(force); await renderOverlap(); }
                 else if (activeTab === 'history') await renderHistory();
-                else if (activeTab === 'safety') await renderSafety();
-                else if (activeTab === 'news') await renderNews();
-                else if (activeTab === 'channel') await renderChannel();
                 else if (activeTab === 'money') await renderMoney();
             } catch (error) {
                 console.error('control refresh failed:', error);

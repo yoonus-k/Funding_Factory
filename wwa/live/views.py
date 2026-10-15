@@ -69,6 +69,15 @@ def version(conn: sqlite3.Connection) -> dict:
         "execution": scalar("SELECT COUNT(*) FROM execution"),
         "closes": scalar("SELECT COUNT(*) FROM execution_close"),
         "alerts": scalar("SELECT COUNT(*) FROM alert WHERE cleared_at IS NULL"),
+        # THE BADGE ON THE GUARDRAILS TAB. Alerts moved one click deeper when
+        # Safety, News and Channel merged, which is only safe if an open
+        # critical still pulls you there from wherever you are. This endpoint
+        # is already polled on every tab every 4 seconds, and the count is one
+        # more scalar over the same rows the line above counts -- a second
+        # fetch for it would be a second fetch on every tick of every tab.
+        "alerts_critical": scalar(
+            "SELECT COUNT(*) FROM alert "
+            "WHERE cleared_at IS NULL AND severity='critical'"),
     }
 
 
