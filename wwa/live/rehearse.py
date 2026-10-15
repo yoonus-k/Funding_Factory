@@ -227,10 +227,16 @@ def ensure_terminals(conn: sqlite3.Connection) -> list[str]:
     executions that reference it.
     """
     created = []
-    unbound = conn.execute("""
+    # The FACTORY's lineages are excluded, and not merely because `bind_node`
+    # would now refuse them: a rehearsal replays the LADDER, and a hedged
+    # lineage is not on it. Giving one a virtual terminal would put it in the
+    # verdict list of a rehearsal whose whole purpose is to show which seats
+    # take the next trade.
+    unbound = conn.execute(f"""
         SELECT a.account_id FROM prop_account a
         LEFT JOIN node n ON n.account_id = a.account_id
         WHERE a.closed_at IS NULL AND n.node_id IS NULL
+          AND a.account_id NOT IN ({fleet.FACTORY_OWNED_IDS})
     """).fetchall()
     for row in unbound:
         node_id = f"rehearsal-{row['account_id']}"

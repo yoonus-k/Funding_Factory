@@ -44,6 +44,58 @@ LIVE_ONLY_FIRM_FIELDS = (
     "max_funded_accounts", "terms_url", "terms_reviewed_at", "notes",
 )
 
+# ---------------------------------------------------------------------------
+# WHO OWNS AN ACCOUNT
+#
+# `prop_account` is SHARED. The ladder's evaluations and the Funding Factory's
+# hedged lineages are rows in one table, because `factory.open_lineage` buys its
+# challenge through `control.account_add` -- the same call the ladder uses, and
+# deliberately so: an account is an account, and a second table would be a
+# second set of headroom arithmetic free to disagree with this one.
+#
+# What differs is WHO DRIVES IT. A factory lineage is driven by the prop agent
+# and mirrored by the hedge agent; the copier must never send it a trade, never
+# seat it, and never change its phase behind the factory's back -- the pass is
+# what re-freezes K, and a phase changed anywhere else leaves the hedge sized
+# for a stage the account has already left.
+#
+# `factory.active_lineage` has always known the discriminator and says so in its
+# own docstring: **a factory lineage is an account with a hedge ledger.** That
+# rule was written for the factory's direction of travel and was never mirrored
+# in the other one, so until v26 the ONLY thing standing between the copier and
+# a hedged prop account was `role = 'slave'` in one LEFT JOIN -- the prop agent
+# registers as `prop`, so the account came back unbound and was skipped. It
+# worked. It is not where a rule like this belongs.
+#
+# It lives HERE because `router`, `control` and `factory` all import this module
+# and it imports none of them. Putting it in `factory` would make
+# router -> factory -> control -> router, and this repository has already paid
+# once for a cycle broken by a deferred import.
+# ---------------------------------------------------------------------------
+
+#: A SQL fragment, for the queries that must exclude these rows wholesale.
+#: Correlate it against whatever the surrounding query calls the account, e.g.
+#: ``f"WHERE a.account_id NOT IN ({FACTORY_OWNED_IDS})"``.
+FACTORY_OWNED_IDS = "SELECT account_id FROM hedge_ledger"
+
+
+def is_factory_account(conn: sqlite3.Connection, account_id: int) -> bool:
+    """Is this account a Funding Factory lineage rather than a ladder seat?
+
+    True for a lineage at any point in its life -- running, blown or graduated.
+    A SETTLED lineage must answer True too: its hedge ledger is the record of
+    what the hedge paid, and the account is retired, not available for seating.
+    """
+    return conn.execute(
+        f"SELECT 1 FROM ({FACTORY_OWNED_IDS}) WHERE account_id=?",
+        (account_id,)).fetchone() is not None
+
+
+def factory_account_ids(conn: sqlite3.Connection) -> set[int]:
+    """Every account the factory owns, for a caller annotating a whole list."""
+    return {int(r[0]) for r in conn.execute(FACTORY_OWNED_IDS)}
+
+
 # No ping for this long and the node is not somewhere to send a trade.
 STALE_AFTER_SECONDS = 30
 
@@ -96,6 +148,24 @@ def bind_node(conn: sqlite3.Connection, node_id: str, account_id: int) -> dict:
             f"{node_id} is the master -- the signal source, not a prop account. "
             "It is where trades are placed, not where they are copied, so it "
             "holds no seat and no phase. Bind the slaves instead.")
+
+    # **AND A FACTORY LINEAGE CANNOT BE BOUND EITHER, for the sharper version of
+    # the same reason.** The master refusal above stops a signal SOURCE being
+    # mistaken for a destination. This one stops a destination the copier must
+    # never reach being handed to it: a factory lineage is driven by the prop
+    # agent, which registers as role `prop`, and `evaluate`'s LEFT JOIN wants
+    # `slave`. Bind a slave here and that join matches -- seat it, and the
+    # copier trades the hedged prop account. The hedge agent is not watching
+    # those trades and will not mirror them, so they are naked prop exposure
+    # moving the very drawdown arithmetic the hedge is sized against.
+    #
+    # Here rather than only in `control.node_bind`, because the rule belongs
+    # next to the write it protects: `rehearse` reaches this function directly.
+    if is_factory_account(conn, account_id):
+        raise ValueError(
+            f"account {account_id} belongs to the Funding Factory. Its prop "
+            "terminal reports as role 'prop' and is read-only by design -- the "
+            "copier must never send it an order. Bind a ladder account instead.")
 
     conn.execute("UPDATE node SET account_id=? WHERE node_id=?", (account_id, node_id))
     executions = conn.execute(
@@ -617,6 +687,12 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
     next_seq = int(conn.execute(
         "SELECT COALESCE(MAX(seq), -1) + 1 FROM signal").fetchone()[0])
 
+    # ONE QUERY, NOT ONE PER ROW. The page needs to know which of these the
+    # ladder may operate and which belong to the factory, because the answer
+    # changes the row's actions -- and a per-row `is_factory_account` would be
+    # N queries to learn a fact that is one small set.
+    owned = factory_account_ids(conn)
+
     accounts = []
     for row in rows:
         room = headroom(row, row)
@@ -674,6 +750,14 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
             # matching the reason string in the browser, so the one place that
             # knows what a target lock looks like is `safety`.
             "awaiting_pass": row["routing_lock_reason"] == safety.TARGET_LOCK_REASON,
+            # WHOSE ACCOUNT IS THIS. The row stays on the fleet table -- it IS a
+            # prop account with a target and a fail line, and hiding it would
+            # make the one account carrying a hedge the one account you cannot
+            # see -- but the ladder's verbs do not apply to it. The page reads
+            # this to mark the row and to drop seat, bind, promote, close and
+            # delete from its menu; the server refuses all five regardless, so
+            # this flag is for clarity, never for safety.
+            "factory": row["account_id"] in owned,
         })
 
     # A master is never bound, so it would sit in `unbound_nodes` forever

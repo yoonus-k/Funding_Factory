@@ -373,7 +373,8 @@ def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
             account_id=int(account_id), payout=preview["payout"])
 
     result = control.account_delete(conn, int(account_id),
-                                    confirm=body.get("confirm"), actor=actor)
+                                    confirm=body.get("confirm"), actor=actor,
+                                    allow_factory=True)
     if not result.get("ok", True):
         return result
     safety.audit(conn, actor, "factory.delete_lineage", "prop_account", account_id,
@@ -411,7 +412,8 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
 
     if outcome == "blown":
         closed = control.account_close(conn, int(account_id), "blown", actor=actor,
-                                       at_seq=body.get("at_seq"))
+                                       at_seq=body.get("at_seq"),
+                                       allow_factory=True)
         if not closed.get("ok", True):
             return closed
         hedger.revoke(conn, int(account_id), "lineage blown")
@@ -510,7 +512,8 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     hedger.revoke(conn, int(account_id), "graduated: first payout taken")
 
     closed = control.account_close(conn, int(account_id), "paid_out", actor=actor,
-                                  at_seq=body.get("at_seq"))
+                                  at_seq=body.get("at_seq"),
+                                  allow_factory=True)
     if not closed.get("ok", True):
         return closed
 

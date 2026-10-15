@@ -184,6 +184,19 @@ def seat_account(conn: sqlite3.Connection, account_id: int, phase: str,
     `stand_account` first; `promote`, `reseat_all` and `reset_fleet` all already
     do, which is why none of them ever hit this.
     """
+    # THE BACKSTOP FOR THE CLAUSE IN `evaluate`. Excluding a factory lineage
+    # from the candidate set stops a signal reaching it; it does not stop
+    # somebody giving it a seat, and a seated account with a slave terminal
+    # bound to it is one `role` string away from being traded by the copier.
+    # Here rather than only in `control.seat`, because `promote` and
+    # `reseat_all` reach this function without coming through there.
+    if fleet.is_factory_account(conn, account_id):
+        return {"seated": False,
+                "error": f"account {account_id} belongs to the Funding Factory. "
+                         "It is driven by the prop agent and mirrored by the "
+                         "hedge agent -- the ladder must not route to it. Use "
+                         "the Factory tab."}
+
     held = conn.execute(
         "SELECT phase, seat_index FROM occupancy "
         "WHERE account_id=? AND to_seq IS NULL ORDER BY occupancy_id DESC LIMIT 1",
@@ -415,7 +428,22 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
     two different instants. It is built here when a caller does not supply one,
     which keeps every existing call site working.
     """
-    rows = conn.execute("""
+    # **THE FUNDING FACTORY'S LINEAGES ARE NOT ROUTING CANDIDATES.**
+    #
+    # `prop_account` is shared with the factory -- see `fleet.FACTORY_OWNED_IDS`
+    # for why -- and without this clause every hedged lineage was offered every
+    # signal. Nothing was ever sent, because the prop agent registers as role
+    # `prop` and the LEFT JOIN below wants `slave`, so each one came back
+    # unbound and drew a `node_unbound` skip. That is a safety rule resting on a
+    # join condition. It belongs in the candidate set.
+    #
+    # It goes in THIS query and not in the four callers because `evaluate` is
+    # the single definition of a routing decision: `route` writes from it,
+    # `forecast` draws the ghost column from it, and `rehearse` replays it. One
+    # clause here fixes the live routing, the calendar's fault tally -- which
+    # had been reporting a permanent `3x no terminal bound` on a healthy fleet
+    # -- the rehearsal and the trades-history account filter together.
+    rows = conn.execute(f"""
         SELECT a.*, f.daily_loss_pct, f.drawdown_is_trailing,
                f.eval_p1_target_pct, f.eval_p2_target_pct, f.eval_fail_pct,
                f.funded_lock_pct, f.funded_fail_pct, f.daily_reset_hour_utc,
@@ -427,6 +455,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
           LEFT JOIN occupancy o
                  ON o.account_id = a.account_id AND o.to_seq IS NULL
           LEFT JOIN node n ON n.account_id = a.account_id AND n.role = 'slave'
+         WHERE a.account_id NOT IN ({fleet.FACTORY_OWNED_IDS})
          ORDER BY a.account_id
     """).fetchall()
     if guard is None:

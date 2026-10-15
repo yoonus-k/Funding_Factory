@@ -21,6 +21,9 @@ What it asserts, in the order the money moves:
      heartbeat -- not `cash_flow`, which is the ladder's money.
  11. A hedge nobody could measure is LOUD, not booked as zero, and the ledger
      is reconciled against the broker's own balance every time a pair settles.
+ 12. The LADDER cannot reach a factory lineage: not to route to it, seat it,
+     bind a terminal to it, pass it, close it or delete it -- while the
+     factory's own doors onto the same functions stay open.
 """
 
 from __future__ import annotations
@@ -33,7 +36,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wwa.live import control, factory, fleet, hedger, schema
+from wwa.live import control, factory, fleet, hedger, router, schema
+from wwa.live.db import init_risk, now as now_iso
 
 FAILURES: list[str] = []
 
@@ -1680,6 +1684,115 @@ def test_the_clock_is_printed_in_riyadh():
           factory.daily_room(conn, acc)["reset_label"], "03:00 Riyadh")
 
 
+def test_the_ladder_cannot_reach_the_factorys_account():
+    print(chr(10) + "32. The ladder's controls do not operate the factory's account")
+    conn = fresh()
+
+    # A LADDER account and a FACTORY account, in the same table, under the same
+    # firm -- which is the whole situation. The ladder's is added the way the
+    # fleet page adds one; the factory's is bought through `open_lineage`, so
+    # the only thing that distinguishes them is the hedge ledger.
+    ladder = control.account_add(conn, firm_id="wb", login="L-1", server="s",
+                                 label="ladder", phase="eval1", actor="check")
+    assert ladder.get("ok", True), ladder
+    lad = int(ladder["account_id"])
+    fac = open_one(conn)
+
+    check("the factory's account is recognised as its own",
+          fleet.is_factory_account(conn, fac), True)
+    check("...and the ladder's is not",
+          fleet.is_factory_account(conn, lad), False)
+
+    # -- routing ----------------------------------------------------------
+    # A policy, because `evaluate` needs one. One seat per level keeps the
+    # arithmetic trivial: whoever is seated is the whole fleet.
+    pol = control.policy_set(conn, {
+        "eval1_seats": 1, "eval1_stagger_trades": 1,
+        "eval1_rotation_on_trades": 1, "eval1_rotation_off_trades": 0,
+        "eval2_seats": 1, "eval2_stagger_trades": 1,
+        "eval2_rotation_on_trades": 1, "eval2_rotation_off_trades": 0,
+        "funded_seats": 1, "funded_stagger_trades": 1,
+        "funded_rotation_on_trades": 1, "funded_rotation_off_trades": 0,
+        "eval_p1_risk_pct": 1.0, "eval_p2_risk_pct": 1.0, "funded_risk_pct": 1.0,
+        "loss_risk_multiplier": 1.0, "max_risk_pct": 2.0,
+    }, actor="check")
+    assert pol.get("ok", True), pol
+
+    seen = {v["account_id"] for v in router.evaluate(
+        conn, 0, router.current_policy(conn), False, None)}
+    check("the ladder's account is a routing candidate", lad in seen, True)
+    check("THE FACTORY'S IS NOT", fac in seen, False)
+
+    # The ghost column is the same function, so the calendar's fault tally
+    # cannot disagree with what was just asserted.
+    # `forecast` reads the halt flag, which lives outside `schema.ensure`.
+    init_risk(conn)
+    check("...and the forecast the calendar draws never mentions it",
+          fac in {v["account_id"] for v in router.forecast(conn)["verdicts"]},
+          False)
+
+    # -- the five verbs ---------------------------------------------------
+    # Each refusal names the door that IS correct. The assertion is on the
+    # refusal, not on its wording, but the wording is why this is usable.
+    seated = control.seat(conn, fac, "eval1", actor="check")
+    check("seat it -> refused", seated.get("ok"), False)
+    check("...and the refusal names the Factory tab",
+          "Factory tab" in str(seated.get("error", "")), True)
+
+    fleet.register_node(conn, "slave-x", "slave", "test", now_iso())
+    bound = control.node_bind(conn, "slave-x", fac, actor="check")
+    check("bind a slave terminal to it -> refused", bound.get("ok"), False)
+
+    moved = control.promote(conn, fac, "eval2", actor="check")
+    check("record a pass on it -> refused", moved.get("ok"), False)
+    check("...and it points at the call that re-freezes K",
+          "freezes a new K" in str(moved.get("error", "")), True)
+    check("...so its phase did not move",
+          conn.execute("SELECT phase FROM prop_account WHERE account_id=?",
+                       (fac,)).fetchone()["phase"], "eval1")
+
+    shut = control.account_close(conn, fac, "blown", actor="check")
+    check("close the evaluation -> refused", shut.get("ok"), False)
+    gone = control.account_delete(conn, fac, confirm=str(fac), actor="check")
+    check("delete it permanently -> refused", gone.get("ok"), False)
+    check("...and the hedge ledger is still there",
+          conn.execute("SELECT COUNT(*) n FROM hedge_ledger WHERE account_id=?",
+                       (fac,)).fetchone()["n"], 1)
+
+    # -- and the ladder still works, which is the other half of the rule ---
+    ok_seat = control.seat(conn, lad, "eval1", actor="check")
+    check("the ladder's account still seats", ok_seat.get("ok"), True)
+    ok_bind = control.node_bind(conn, "slave-x", lad, actor="check")
+    check("...and still binds a terminal", ok_bind.get("ok"), True)
+
+    # AND NOW THE NUMBER THE OPERATOR ACTUALLY SEES. With the ladder bound,
+    # every seated account has a terminal, so a healthy fleet must forecast
+    # ZERO `no terminal bound` faults. On the live fleet this read a permanent
+    # amber `3x no terminal bound` -- accounts 13, 14 and 15, none of which the
+    # copier was ever going to reach. A warning that is always on is a warning
+    # nobody reads.
+    faults = {f["reason"] for f in router.forecast(conn)["verdicts"]
+              if f["decision"] == "skip"}
+    check("a healthy fleet forecasts no `node_unbound` at all",
+          router.SKIP_NODE_UNBOUND in faults, False)
+
+    # -- the factory's OWN doors are not locked ---------------------------
+    # `advance` settles the lineage and then closes it through the very
+    # function that just refused. If `allow_factory` were missing anywhere,
+    # this is where it would show up.
+    hedge_settled(conn, fac, 0.0)
+    blown = factory.advance(conn, {"outcome": "blown"}, actor="check")
+    check("the factory can still settle its own lineage", blown.get("ok"), True)
+    check("...and the account is closed",
+          conn.execute("SELECT closed_at IS NOT NULL c FROM prop_account "
+                       "WHERE account_id=?", (fac,)).fetchone()["c"], 1)
+
+    # A SETTLED lineage is still the factory's. Its hedge ledger is the record
+    # of what the hedge paid, and the account is retired -- not a free seat.
+    check("a settled lineage is still not seatable",
+          control.seat(conn, fac, "eval1", actor="check").get("ok"), False)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -1713,6 +1826,7 @@ def main() -> int:
     test_the_worst_point_is_what_failed_it()
     test_an_anchor_from_yesterday_is_not_an_answer()
     test_the_clock_is_printed_in_riyadh()
+    test_the_ladder_cannot_reach_the_factorys_account()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

@@ -449,6 +449,24 @@ def account_list(conn: sqlite3.Connection, include_closed: bool = False) -> dict
     return fleet.fleet_view(conn, include_closed=include_closed)
 
 
+# THE LADDER'S CONTROLS DO NOT OPERATE THE FACTORY'S ACCOUNTS.
+#
+# `prop_account` is shared (see `fleet.FACTORY_OWNED_IDS`), so every function on
+# this surface was reachable on a hedged lineage: the Fleet table offered one
+# the same `...` menu as any other row. Seating it and binding a slave terminal
+# -- two clicks, both offered, no warning -- would have put the copier on the
+# account the hedge is sized against.
+#
+# Each refusal names the door that IS correct, because "no" without "go there
+# instead" is how an operator ends up editing the database by hand.
+def _not_the_factorys(conn: sqlite3.Connection, account_id: int,
+                      instead: str) -> dict | None:
+    """`_fail(...)` if this account belongs to the factory, else None."""
+    if not fleet.is_factory_account(conn, account_id):
+        return None
+    return _fail(f"account {account_id} belongs to the Funding Factory. {instead}")
+
+
 def account_credentials(conn: sqlite3.Connection, account_id: int,
                         login: str | None = None, server: str | None = None,
                         actor: str = "operator") -> dict:
@@ -659,14 +677,29 @@ def account_rebaseline(conn: sqlite3.Connection, account_id: int,
 
 
 def account_close(conn: sqlite3.Connection, account_id: int, reason: str,
-                  actor: str = "operator", at_seq: int | None = None) -> dict:
+                  actor: str = "operator", at_seq: int | None = None,
+                  allow_factory: bool = False) -> dict:
     """Close an account and free its seat.
 
     `at_seq` is the signal it died on, inclusive -- the ✕ on the calendar is
     drawn at the tenancy's `to_seq`, so the same off-by-one that moved a
     promotion also moved a blow-up onto the trade after the one that killed it.
     Defaults to the last signal that has happened.
+
+    **`allow_factory` is the factory's own key to this door.** `factory.advance`
+    and `factory.graduate` settle a lineage and then close it here, which is
+    correct -- closing is closing. What is not correct is the Fleet table
+    closing one directly, because the settlement is what pays the hedge back
+    into the sunk cost and ends the mandate; without it the lineage is shut
+    while the hedge agent is still carrying its pairs.
     """
+    if not allow_factory and (refusal := _not_the_factorys(
+            conn, account_id,
+            "Settle it from the Factory tab -- ▼ blown or 💰 payout -- which "
+            "books what the hedge returned and revokes the agent's mandate. "
+            "Closing it here would leave the hedge carrying open pairs for an "
+            "account that no longer exists.")):
+        return refusal
     if reason not in CLOSE_REASONS:
         return _fail(f"reason must be one of {', '.join(CLOSE_REASONS)}")
     stamp = now()
@@ -765,7 +798,8 @@ def account_delete_preview(conn: sqlite3.Connection, account_id: int) -> dict:
 
 
 def account_delete(conn: sqlite3.Connection, account_id: int,
-                   confirm: str | None = None, actor: str = "operator") -> dict:
+                   confirm: str | None = None, actor: str = "operator",
+                   allow_factory: bool = False) -> dict:
     """Erase an account and everything that ever referenced it.
 
     **This is not `account_close`, and the difference is the whole point.**
@@ -786,6 +820,17 @@ def account_delete(conn: sqlite3.Connection, account_id: int,
                        (account_id,)).fetchone()
     if row is None:
         return _fail(f"no account {account_id}")
+    # `hedge_ledger` IS in `ACCOUNT_TABLES`, so a delete reached from the Fleet
+    # table would take the frozen K, the sunk cost and the friction history with
+    # it -- silently, and for an account the hedge agent may still be mirroring.
+    # `factory.delete_lineage` passes `allow_factory` because it checks the
+    # lineage is not carrying pairs first; this door has no such check.
+    if not allow_factory and (refusal := _not_the_factorys(
+            conn, account_id,
+            "Erase it with the 🗑 on the Factory tab, which refuses while the "
+            "hedge still holds pairs against it. Deleting here would take the "
+            "frozen K and the sunk cost with it.")):
+        return refusal
     if str(confirm or "").strip() != str(account_id):
         return _fail(f"type the account id ({account_id}) to confirm the delete")
 
@@ -1003,11 +1048,12 @@ def node_bind(conn: sqlite3.Connection, node_id: str, account_id: int,
         return _fail(f"account {account_id} is already bound to {taken['node_id']!r}. "
                      "Two terminals on one account double every trade.",
                      needs_force=True, bound_to=taken["node_id"])
-    # The master is refused in `fleet.bind_node` -- the rule belongs next to the
-    # write it protects, since the API and the rehearsal reach that function
-    # without coming through here. This turns the exception into the same
-    # `{ok: False, error: ...}` shape every other refusal on this surface has,
-    # so the CLI, the control API and the fleet table all report it identically.
+    # The master AND the factory's lineages are refused in `fleet.bind_node` --
+    # the rule belongs next to the write it protects, since the API and the
+    # rehearsal reach that function without coming through here. This turns the
+    # exception into the same `{ok: False, error: ...}` shape every other
+    # refusal on this surface has, so the CLI, the control API and the fleet
+    # table all report it identically.
     try:
         result = fleet.bind_node(conn, node_id, account_id)
     except ValueError as error:
@@ -1548,6 +1594,15 @@ def news_blackout_clear(conn: sqlite3.Connection, news_id: int,
 
 def seat(conn: sqlite3.Connection, account_id: int, phase: str,
          actor: str = "operator") -> dict:
+    # `router.seat_account` refuses this too -- it has to, because `promote` and
+    # `reseat_all` reach it without coming through here -- but the message an
+    # operator gets should name the tab, and the router has no opinion about
+    # tabs.
+    if (refusal := _not_the_factorys(
+            conn, account_id,
+            "It runs on its own, hedged, and the ladder begins AFTER it "
+            "graduates. Watch it on the Factory tab.")):
+        return refusal
     try:
         result = router.seat_account(conn, account_id, phase)
     except router.NoPolicy as error:
@@ -1622,6 +1677,16 @@ def promote(conn: sqlite3.Connection, account_id: int, to_phase: str,
                        (account_id,)).fetchone()
     if row is None:
         return _fail(f"no account {account_id}")
+    # BEFORE `stand_account` below, which would otherwise unseat on the way to a
+    # refusal. `factory.record_pass` is the only correct door: it books what the
+    # hedge actually paid into the sunk cost and FREEZES A NEW K for the next
+    # stage. A phase changed here leaves the hedge sized for a stage the account
+    # has already left, which is a wrong number nothing downstream can detect.
+    if (refusal := _not_the_factorys(
+            conn, account_id,
+            "Record its pass with the ▲ button on the Factory tab -- that is "
+            "the call that books what the hedge paid and freezes a new K.")):
+        return refusal
     if to_phase not in ("eval2", "funded"):
         return _fail("promote to eval2 or funded")
 

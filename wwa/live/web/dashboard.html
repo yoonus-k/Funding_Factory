@@ -4149,8 +4149,14 @@
                 // page and `eval1 · 0` on another, and the fleet appeared to be
                 // numbered from zero. The index in the database stays 0-based --
                 // it indexes an array -- and is never shown.
-                const seat = a.seat === null || a.seat === undefined
-                    ? '<span class="unset">unseated</span>' : seatName(a.seat);
+                // A FACTORY LINEAGE IS NOT UNSEATED, IT IS UNSEATABLE, and
+                // "unseated" invites the fix that is refused. The server owns
+                // the distinction -- `fleet.fleet_view` sets `factory` off the
+                // hedge ledger -- and this only draws it.
+                const seat = a.factory
+                    ? '<span class="pill running" title="A Funding Factory lineage: it runs on its own, hedged, and the ladder begins only after it graduates. The copier never routes to it.">FACTORY</span>'
+                    : (a.seat === null || a.seat === undefined
+                        ? '<span class="unset">unseated</span>' : seatName(a.seat));
                 const days = a.min_trading_days
                     ? ` <span class="hint">days ${a.trading_days}/${a.min_trading_days}</span>` : '';
                 // TWO LOCKS THAT MEAN OPPOSITE THINGS, and one red "LOCKED"
@@ -4175,7 +4181,9 @@
                 // ladder working. It is the third way a healthy-looking row can
                 // be silent, after unseated and locked, and the only one that
                 // fixes itself.
-                const state = !a.routing_locked
+                const state = a.factory
+                    ? `<span class="state idle" title="Driven by the prop agent and mirrored by the hedge agent. Its pass, its settlement and its hedge are all on the Factory tab.">🏭 RUN BY THE FACTORY</span>`
+                    : !a.routing_locked
                     ? ((a.seat === null || a.seat === undefined)
                         ? `<span class="state idle" title="It holds no seat, so no signal is routed to it. Give it one with the 🪑 button — its trades, its fee and its history are all still here.">⏸ UNSEATED · not trading</span>`
                         : a.awaiting_rung
@@ -4254,7 +4262,9 @@
                             ? 'This firm has no daily loss limit on file — the guard is not running for this account.'
                             : `How much more today can lose before the daily limit breaches, on the worse of balance and equity. The share is against today's opening balance, so it compares directly to the firm's ${room.daily_rule_pct || '?'}% rule. Rolls at ${room.daily_basis}.`}"
                         >${withShare(money(room.daily), room.daily_pct)}</td>
-                    <td>${a.node
+                    <td>${a.factory
+                        ? `<span class="unset" title="The factory's prop terminal reports as role 'prop' and is read-only by design. Binding a slave terminal here is refused: the copier must never send this account an order.">— prop agent</span>`
+                        : a.node
                         ? `<button class="linkbtn" data-act="bind" data-id="${a.account_id}"
                                    title="Traded by ${a.node} — click to bind a different terminal"
                                    >🔗 ${a.node}</button>`
@@ -4367,6 +4377,31 @@
         }
 
         function actionMenuItems(a) {
+            /* A FACTORY LINEAGE GETS A DIFFERENT MENU, because five of the
+               eight verbs below are refused on it by the server, and a menu of
+               things that do not work is worse than a short menu. What stays is
+               what genuinely belongs to this page -- correcting what was typed
+               -- plus the one item that answers "then where?".
+
+               The server refuses all five whatever this builds: `control.seat`,
+               `fleet.bind_node`, `control.promote`, `control.account_close` and
+               `control.account_delete` each check `fleet.is_factory_account`
+               themselves. This menu is for clarity, never for safety -- a page
+               is not a permission system. */
+            if (a.factory) {
+                return [
+                    { group: 'What you typed' },
+                    { act: 'edit', icon: '✎', label: 'Edit details',
+                      value: a.firm_label || a.firm_id },
+                    { act: 'login', icon: '🔑', label: 'Broker credentials',
+                      value: a.broker_login || 'none on file' },
+                    { rule: true },
+                    { group: 'Where it is run from' },
+                    { act: 'open-factory', icon: '🏭',
+                      label: 'Open in the Factory',
+                      value: 'pass, settle, hedge' },
+                ];
+            }
             const seated = a.seat !== null && a.seat !== undefined;
             const items = [
                 { group: 'What you typed' },
@@ -4516,6 +4551,15 @@
         // `data-act`/`data-id` pair the buttons always carried.
         async function handleFleetAction(button) {
             const id = button.dataset.id;
+            // The only item on a factory row's menu that is not an edit: it
+            // answers the question the other five used to answer wrongly.
+            if (button.dataset.act === 'open-factory') {
+                closeActionMenu();
+                showTab('factory');
+                showFactorySub('now');
+                renderFactory().catch(e => console.error('factory render failed:', e));
+                return;
+            }
             if (button.dataset.act === 'bind') {
                 // The account is decided by the row that was clicked, so the
                 // dialog asks the one question left: which terminal. The picker
