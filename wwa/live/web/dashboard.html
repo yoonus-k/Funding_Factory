@@ -20,6 +20,11 @@
             --accent-green-glow: rgba(0, 230, 118, 0.2);
             --accent-red: #FF1744;
             --accent-red-glow: rgba(255, 23, 68, 0.2);
+            /* The third sync state: the box is up and one of the two poll
+               loops is not. Amber, because the page is still showing real
+               numbers -- just not current ones. Same hue the news strip and
+               the ghost key already warn in. */
+            --accent-amber: #FFAB00;
             --accent-blue: #2979FF;
             --accent-blue-glow: rgba(41, 121, 255, 0.2);
             --accent-purple: #7C4DFF;
@@ -529,6 +534,20 @@
         /* A dash is not a zero. An unset firm rule means "no such rule", and
            rendering it as 0 would read as "no room left". */
         .data-table .unset { color:#5b6373; }
+        /* A GROUP HEADER INSIDE THE BODY. The master and the slaves are all
+           terminals and the question this table answers is a COMPARISON down
+           one column of figures -- which is why they are one table and not two
+           stacked ones with two sets of headings between them. What they are
+           not is interchangeable, so each run of rows is introduced. */
+        .data-table tr.tgroup td {
+            padding:.85rem .75rem .3rem; border-bottom:none;
+            font-size:.7rem; letter-spacing:.09em; text-transform:uppercase;
+            color:var(--text-dim,#9aa3b2); font-weight:600;
+        }
+        .data-table tr.tgroup:first-child td { padding-top:.2rem; }
+        .data-table tr.tgroup td .what { color:#5b6373; text-transform:none;
+            letter-spacing:0; font-weight:400; margin-left:.5rem; }
+        .data-table tr.tgroup:hover td { background:none; }
         .data-table .lead { font-weight:600; }
         /* The `hint` inside a numeric cell is the percent riding along with the
            dollar figure, so it sits on the same line rather than under it. */
@@ -2028,11 +2047,16 @@
     <!-- ==================== TERMINALS (the original page) ==================== -->
     <section class="tab-panel" id="panel-terminals">
 
-    <!-- FIRST on the page, above the money. Everything below this describes
-         terminals copying a master, and with no master they are copying
-         nothing while still reporting balances, equity and green pings -- the
-         one failure this page could previously show as perfect health. -->
-    <div class="glass-panel signal-source" id="signal-source">
+    <!-- THE ALARM, AND ONLY WHEN IT IS RINGING.
+         This panel exists for one failure: every slave can hold a balance,
+         ping green and copy nothing at all, and with no master connected
+         nothing else on this page says so. A table row cannot shout, so the
+         banner stays -- but a healthy master is not an alarm, and a permanent
+         red-bordered panel at the top of a working page is how you learn to
+         scroll past it. `renderSignalSource` hides this when the master is
+         online and the master becomes a ROW in the table below, under its own
+         group header. Absent or stale, it comes back, full width, first. -->
+    <div class="glass-panel signal-source" id="signal-source" style="display:none">
         <div class="ss-head">
             <span class="ss-dot warn"></span>
             <span class="ss-title">Signal source</span>
@@ -2057,7 +2081,7 @@
 
     <div class="section-title">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
-        Slave terminals
+        Terminals
     </div>
     <!-- A TABLE, because the question this panel answers is a COMPARISON.
          Five cards put every terminal's balance at a different height on the
@@ -3300,6 +3324,22 @@
                 `${fmtClock(new Date())} ${DISPLAY_TZ_LABEL}`;
         }, 1000);
 
+        /* NUMBERS, FOR EVERY RENDERER ON THE PAGE.
+           These were declared beside `renderFactory`, two thousand lines below
+           the first renderer that now wants them -- and a `const` is in its
+           temporal dead zone until its own line runs. `pollDashboard()` is
+           called at the bottom of the terminals section, so `renderDashboard`
+           reaching `fNum` worked only because the `await` in front of the
+           fetch deferred the continuation past the declaration. That is not a
+           thing anybody should have to reason about to add a column, so the
+           shared formatters sit above everything that uses them. */
+        const fNum = (v, dp = 2) => (v === null || v === undefined)
+            ? '—'
+            : Number(v).toLocaleString(undefined,
+                { minimumFractionDigits: dp, maximumFractionDigits: dp });
+        const fSigned = (v, dp = 2) => (v === null || v === undefined) ? '—'
+            : `<span class="${v > 0.005 ? 'good' : v < -0.005 ? 'bad' : ''}">${fNum(v, dp)}</span>`;
+
         function formatMoney(amount) {
             return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
         }
@@ -3440,6 +3480,16 @@
         // it means in the fleet table. The last signal is reported but never
         // drives the colour: a master can be perfectly connected and quiet for
         // a week, because that is a trader who has not traded.
+        /* THE BANNER IS AN ALARM, so it is drawn only when it is ringing.
+           Returns TRUE when it took the page -- `renderDashboard` then leaves
+           the master out of the terminals table, because the same terminal
+           described twice on one screen is how you stop reading either.
+
+           A healthy master is a row in that table. This panel exists for the
+           one failure nothing else on the page can show: every slave holding a
+           balance, pinging green and copying nothing because there is no
+           master. A permanent red-bordered panel above a working fleet is how
+           that alarm stops being read. */
         function renderSignalSource(data) {
             const panel = document.getElementById('signal-source');
             const masters = data.master_accounts || [];
@@ -3447,6 +3497,13 @@
             const signalLine = last
                 ? `#${last.seq} · ${last.symbol} · ${ago(last.received_at) || last.received_at}`
                 : 'none yet';
+
+            // ...and a master that is merely OFFLINE is still a failure: its
+            // trades are not arriving. Only "every master online" is quiet.
+            const loud = masters.length === 0
+                      || masters.some(m => m.status !== 'online');
+            panel.style.display = loud ? '' : 'none';
+            if (!loud) { panel.innerHTML = ''; return false; }
 
             if (masters.length === 0) {
                 panel.className = 'glass-panel signal-source absent';
@@ -3465,7 +3522,7 @@
                        <code>MASTER_KEY</code> set to <code>WWA_MASTER_KEY</code> from the
                        server's <code>tradesync.env</code>, and add that URL to that terminal's
                        WebRequest allowlist.</p>`;
-                return;
+                return true;
             }
 
             const openByMaster = {};
@@ -3506,7 +3563,7 @@
                         <div class="ss-field"><span class="k">Broker</span><span class="v">${m.broker}</span></div>
                         <div class="ss-field"><span class="k">Balance</span><span class="v">${formatMoney(m.balance)}</span></div>
                         <div class="ss-field"><span class="k">Equity</span><span class="v">${formatMoney(m.equity)}</span></div>
-                        <div class="ss-field"><span class="k">Margin level</span><span class="v">${m.margin_level.toFixed(2)}%</span></div>
+                        <div class="ss-field"><span class="k">Margin level</span><span class="v">${fNum(m.margin_level, 2)}%</span></div>
                         <div class="ss-field"><span class="k">Open positions</span><span class="v">${openByMaster[m.master_id] || 0}</span></div>
                         <div class="ss-field"><span class="k">Last signal</span><span class="v">${signalLine}</span></div>
                     </div>
@@ -3515,6 +3572,7 @@
                 <p class="ss-note">Not part of the fleet: no seat, no ladder rung, no phase and no
                    drawdown limit. Its balance is not fleet money and its lot size is not copied —
                    each slave sizes from its own risk %, applied to the master's entry and stop.</p>`;
+            return true;
         }
 
         // FORGETTING A TERMINAL IS NOT DELETING ITS HISTORY, and the dialog has
@@ -3605,11 +3663,45 @@
             location.reload();
         }
 
+        /* ONE BADGE, TWO LOOPS, AND IT ONLY EVER LISTENED TO ONE.
+           `setStatus` was called from `fetchDashboardData` alone.
+           `pollControl` -- which fetches /factory/state, /control/accounts,
+           /control/trades and the rest -- ended in
+           `catch { console.error(...) }`, so if any of those started failing
+           the panels kept showing their LAST GOOD snapshot, the equity figure
+           stopped moving, the daily-loss card froze at whatever it last said,
+           and the header went on reading a green "Live Sync".
+
+           On a page whose entire job is to notice things, that is the failure
+           the daily-loss guard was built for, one level up: nothing noticed.
+           So the badge is the WORSE of the two loops, and it names which one
+           broke -- "Control stale" is a different fix from "Offline". */
+        const syncHealth = { data: true, control: true, why: '' };
+
         function setStatus(text, colorVar) {
             const statusEl = document.getElementById('sync-status');
             statusEl.innerHTML = '<div class="pulse-dot" style="background:var(' + colorVar +
                                  ');box-shadow:0 0 8px var(' + colorVar + ')"></div> ' + text;
             statusEl.style.color = 'var(' + colorVar + ')';
+        }
+
+        function syncStatus(which, ok, why) {
+            syncHealth[which] = ok;
+            if (!ok) syncHealth.why = why || '';
+            if (!syncHealth.data) {
+                setStatus('Offline', '--accent-red');
+            } else if (!syncHealth.control) {
+                // The fast loop is answering, so the box is up and the terminals
+                // panel is honest. Everything the slower loop draws is not.
+                setStatus('Control stale', '--accent-amber');
+            } else {
+                setStatus('Live Sync', '--accent-green');
+            }
+            const el = document.getElementById('sync-status');
+            if (el) el.title = (syncHealth.data && syncHealth.control)
+                ? 'Both polls are answering.'
+                : ('The page is showing the last good values for whatever this '
+                   + 'loop draws. ' + (syncHealth.why || ''));
         }
 
         async function fetchDashboardData() {
@@ -3629,11 +3721,11 @@
                 if (!response.ok) throw new Error('HTTP ' + response.status);
 
                 const data = await response.json();
-                setStatus('Live Sync', '--accent-green');
+                syncStatus('data', true);
                 renderDashboard(data);
             } catch (error) {
                 console.error("Dashboard Sync Failed:", error);
-                setStatus('Offline', '--accent-red');
+                syncStatus('data', false, '/dashboard/data: ' + error.message);
             }
         }
 
@@ -3706,11 +3798,10 @@
             const accGrid = document.getElementById('accounts-container');
             let accHtml = '';
 
-            // The master is drawn ONCE, in the signal-source panel above. It
-            // used to be a card in this grid, which said the opposite of what
-            // the architecture does: a demo terminal with no seat, no phase and
-            // no drawdown limit sat beside five prop accounts as their equal.
-            renderSignalSource(data);
+            // The banner only when something is wrong with the master; when
+            // it is healthy it is a ROW in the table below. Returns whether it
+            // took the banner, so this renderer knows not to draw the row too.
+            const masterIsLoud = renderSignalSource(data);
 
             const slaves = data.slave_accounts || [];
 
@@ -3736,6 +3827,51 @@
                   + `Floating P&amp;L moves with the market; balance only changes when a
                      position closes.`
                 : '';
+
+            /* THE MASTER, AS A ROW. Same columns, because the question is a
+               comparison: it simply has no `initial` -- it is not an
+               evaluation, holds no seat and has no drawdown limit -- which
+               prints as a dash rather than as a number that would invite
+               being read alongside the prop accounts'. The facts it has and
+               they do not (margin level, the last signal) go in its group
+               header, which is where a fact about THE MASTER belongs. */
+            const masters = data.master_accounts || [];
+            const openByMaster = {};
+            (data.master_live_trades || []).forEach(t => {
+                openByMaster[t.master_id] = (openByMaster[t.master_id] || 0) + 1;
+            });
+            const last = data.last_signal;
+            if (masters.length && !masterIsLoud) {
+                accHtml += `<tr class="tgroup"><td colspan="10">Master — signal source
+                    <span class="what">where the trades are placed · last signal ${last
+                        ? `#${last.seq} ${last.symbol} ${ago(last.received_at) || ''}`
+                        : 'none yet'}</span></td></tr>`;
+                masters.forEach(m => {
+                    const live = m.status === 'online';
+                    const seen = ago(m.last_ping);
+                    const open = openByMaster[m.master_id] || 0;
+                    accHtml += `
+                    <tr>
+                        <td class="lead">${m.master_id}</td>
+                        <td class="${live ? 'hint' : 'seen-bad'}"
+                            title="${fmtWhen(m.last_ping) || 'never reported'}">
+                            ${live ? '' : '⚠ '}${seen || 'never'}</td>
+                        <td class="broker-col hint">${m.broker || '—'}</td>
+                        <td class="num unset" title="The master is not an evaluation: no seat, no phase, no drawdown limit, and its lot size is not copied.">—</td>
+                        <td class="num">${formatMoney(m.balance)}</td>
+                        <td class="num">${formatMoney(m.equity)}</td>
+                        <td class="num ${open ? '' : 'unset'}">${open || '—'}</td>
+                        <td class="num unset">—</td>
+                        <td class="num unset">—</td>
+                        <td class="num hint">${fNum(m.margin_level, 2)}%</td>
+                    </tr>`;
+                });
+            }
+            if (slaves.length) {
+                accHtml += `<tr class="tgroup"><td colspan="10">Slaves — copying it
+                    <span class="what">${slaves.length} terminal${slaves.length === 1 ? '' : 's'},
+                    one per prop account</span></td></tr>`;
+            }
 
             slaves.forEach(s => {
                 const initial = Number.isFinite(s.initial_balance) && s.initial_balance > 0
@@ -3769,12 +3905,12 @@
                         <td class="num ${pnlCls}">${Number.isFinite(pnl)
                             ? withShare(formatMoney(pnl), pct, 2, true)
                             : '<span class="unset">—</span>'}</td>
-                        <td class="num hint">${Number(s.margin_level || 0).toFixed(2)}%</td>
+                        <td class="num hint">${fNum(s.margin_level, 2)}%</td>
                     </tr>
                 `;
             });
             accGrid.innerHTML = accHtml
-                || '<tr><td colspan="10" class="hint">No slave terminal has reported yet.</td></tr>';
+                || '<tr><td colspan="10" class="hint">No terminal has reported yet.</td></tr>';
 
             // 3. Render Trades Linker
             const tbody = document.getElementById('trades-tbody');
@@ -3898,11 +4034,37 @@
             tbody.innerHTML = tradesHtml;
         }
 
-        // Boot
+        /* TWO LOOPS, AND ONLY ONE OF THEM FOLLOWED THE RULE.
+           `pollControl` says it plainly -- "Only the visible panel is
+           rendered. Four tabs' worth of fetches on every tick would make the
+           poll the slowest thing on the page, and three of them would be
+           invisible." This one fetched and rendered the terminals tab every
+           two seconds whatever you were looking at, into hidden DOM.
+
+           It still FETCHES on every tick wherever you are, because two things
+           it carries are not about this tab: the master-down banner and the
+           fleet balance cards. What it no longer does is rebuild three tables
+           nobody can see.
+
+           And neither loop stopped for a backgrounded window. A browser tab
+           left open overnight polled all night; `document.hidden` backs both
+           off to 30 seconds, and `visibilitychange` brings them straight back
+           so returning to the page does not mean waiting half a minute for a
+           number. */
+        const POLL_FAST_MS = 2000, POLL_SLOW_MS = 4000, POLL_HIDDEN_MS = 30000;
+        function pollEvery(normal) {
+            return (typeof document !== 'undefined' && document.hidden)
+                ? POLL_HIDDEN_MS : normal;
+        }
+
         async function pollDashboard() {
             await fetchDashboardData();
-            setTimeout(pollDashboard, 2000);
+            setTimeout(pollDashboard, pollEvery(POLL_FAST_MS));
         }
+
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) { pollDashboard(); refreshFleet(true); }
+        });
 
         pollDashboard();
 
@@ -6052,12 +6214,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             <div class="metric-value">${value}</div>
             <div class="hint">${note || ''}</div></div>`;
 
-        const fNum = (v, dp = 2) => (v === null || v === undefined)
-            ? '—'
-            : Number(v).toLocaleString(undefined,
-                { minimumFractionDigits: dp, maximumFractionDigits: dp });
-        const fSigned = (v, dp = 2) => (v === null || v === undefined) ? '—'
-            : `<span class="${v > 0.005 ? 'good' : v < -0.005 ? 'bad' : ''}">${fNum(v, dp)}</span>`;
+        // `fNum` and `fSigned` live with the other shared formatters, above
+        // every renderer -- see the note there.
 
         async function renderFactory() {
             if (actionMenuFor) return;            // same rule as the fleet table
@@ -7028,10 +7186,18 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
             const net = prompt('Payout NET actually received (after the split):');
             if (net === null || net.trim() === '') return;
-            if (!confirm(`Bank ${Number(net).toFixed(2)} and RETIRE account ${L.account_id}.\n\n`
+            // `Number('abc')` is NaN, `NaN.toFixed(2)` is the STRING "NaN", and
+            // `JSON.stringify(NaN)` is `null` -- so a typo here read "Bank NaN
+            // and RETIRE account 15" and then posted a payout of nothing.
+            const banked = Number(net);
+            if (!Number.isFinite(banked)) {
+                toast(`"${net}" is not a number`, 'bad');
+                return;
+            }
+            if (!confirm(`Bank ${fNum(banked, 2)} and RETIRE account ${L.account_id}.\n\n`
                 + `It becomes risk-free capital and leaves the factory: hedging stops `
                 + `and the mandate is revoked. Seat it on the ladder when you are ready.`)) return;
-            const result = await post('/factory/graduate', { net: Number(net) });
+            const result = await post('/factory/graduate', { net: banked });
             if (result) {
                 toast(`graduated — lineage net ${result.net_result.toFixed(2)}`, 'good');
                 renderFactory();
@@ -8117,14 +8283,18 @@ reset ${reset.accounts} account(s) to eval1 and `
                 else if (activeTab === 'pipeline') { await renderPipeline(force); await renderOverlap(); }
                 else if (activeTab === 'history') await renderHistory();
                 else if (activeTab === 'money') await renderMoney();
+                syncStatus('control', true);
             } catch (error) {
+                // NOT console-only. This is the loop that draws the factory,
+                // the fleet, the money and the alerts.
                 console.error('control refresh failed:', error);
+                syncStatus('control', false, 'the control poll: ' + error.message);
             }
         }
 
         async function pollControl() {
             await refreshFleet(false);
-            setTimeout(pollControl, 4000);
+            setTimeout(pollControl, pollEvery(POLL_SLOW_MS));
         }
 
         showTab(activeTab);
