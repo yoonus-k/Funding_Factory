@@ -1633,6 +1633,42 @@ def test_the_worst_point_is_what_failed_it():
     check("...which is a loss, where a max-loss failure is not",
           room["net_if_daily_kills_now"] < 0, True)
 
+    # ---- and when the window rolls, yesterday's breach is OVER -------------
+    # Leaving it open was the first version. An open critical makes `/health`
+    # read `degraded` for ever, and `notify`'s escalation re-pushes an
+    # uncleared critical on a schedule -- so a day that ended hours ago goes on
+    # buzzing the channel. The row is still the record; it just has an end.
+    breach_key = conn.execute(
+        "SELECT dedupe_key FROM alert WHERE kind='hedge_daily_breach'"
+        ).fetchone()["dedupe_key"]
+    # A fresh window: today's key, anchored at the current balance, nothing lost.
+    _as_today(conn, aid, daily_start_balance=95_000.0, balance=95_000.0,
+              equity=95_000.0, day_low_balance=95_000.0, day_low_equity=95_000.0)
+    conn.execute("UPDATE alert SET dedupe_key=? WHERE dedupe_key=?",
+                 (f"hedge_daily_breach:{aid}:1999-01-01", breach_key))
+    factory._check_daily(conn, aid)
+    closed = conn.execute(
+        "SELECT cleared_at, seen_count, raised_at FROM alert "
+        "WHERE dedupe_key=?", (f"hedge_daily_breach:{aid}:1999-01-01",)).fetchone()
+    check("a breach from a day that has rolled is cleared",
+          closed["cleared_at"] is not None, True)
+    check("...and the row survives as the record of it",
+          closed["raised_at"] is not None and closed["seen_count"] >= 1, True)
+    check("...leaving no open critical behind",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE "
+                       "kind='hedge_daily_breach' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 0)
+
+    # A breach TODAY is still raised while yesterday's is being cleared -- the
+    # loop must not take the live one with it.
+    _as_today(conn, aid, daily_start_balance=100_000.0, balance=94_000.0,
+              equity=94_000.0, day_low_balance=94_000.0, day_low_equity=94_000.0)
+    factory._check_daily(conn, aid)
+    check("...while a breach on the CURRENT day stays open",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE "
+                       "kind='hedge_daily_breach' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 1)
+
 
 def test_an_anchor_from_yesterday_is_not_an_answer():
     print("\n27d. the agent was down over midnight")

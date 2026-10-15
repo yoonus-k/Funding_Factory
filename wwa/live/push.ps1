@@ -164,7 +164,22 @@ try {
         "$($env_prefix.Trim()) bash wwa/live/deploy.sh"
     ) -join "; "
 
-    & ssh @ssh $remote
+    # **DEPLOY.SH WRITES TO STDERR AND THAT IS NOT AN ERROR.** apt says
+    # "WARNING: apt does not have a stable CLI interface" twice, pip chatters,
+    # and Windows PowerShell 5.1 wraps every stderr line from a native exe in
+    # an ErrorRecord -- which under the default ErrorActionPreference ends the
+    # whole script at this line, AFTER the tarball has been extracted and
+    # deleted. The deploy then had to be finished by hand, twice, before this
+    # was spotted: the push reported a failure while the box sat holding a
+    # correct, unused staging tree.
+    #
+    # The exit code is the only thing that says whether it worked, so that is
+    # what is read. `$ErrorActionPreference` is set around the call rather than
+    # at the top of the file so nothing else loses its error handling.
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try   { & ssh @ssh $remote }
+    finally { $ErrorActionPreference = $prevEAP }
     $deployCode = $LASTEXITCODE
 
     # --- 4. Verify from HERE ------------------------------------------------

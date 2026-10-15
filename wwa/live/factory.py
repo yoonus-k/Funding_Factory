@@ -1645,9 +1645,22 @@ def _check_daily(conn: sqlite3.Connection, account_id: int) -> None:
     side of this system is read-only by construction and a daily breach is a
     number the FIRM confirms, not one to close an account on.
 
-    Keyed per day, so each breached day is one alert that survives the rollover
-    as the record of it, rather than a single row that quietly clears itself at
-    midnight.
+    Keyed per day, so each breached day is ONE alert rather than a single row
+    that flickers; and when the window rolls, yesterday's is CLEARED rather
+    than left open.
+
+    **Left open was the first version, and it was wrong in two ways that only
+    showed up the next morning.** An open critical makes `/health` report
+    `degraded` for ever -- the endpoint stops meaning anything -- and
+    `notify.enqueue(escalate=True)` re-pushes an uncleared critical on a
+    schedule, so a day that ended hours ago would go on buzzing the channel
+    indefinitely. The record of a breached day does not need an alert to stay
+    open: the row keeps its `raised_at`, its detail and its seen count with
+    `cleared_at` filled in, which is what every other condition in this file
+    means by over, and the day's real evidence is in `prop_account.day_low_*`
+    and the ledger besides.
+
+    The firm's counter resets at the window; so does this.
     """
     acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
                        (account_id,)).fetchone()
@@ -1657,6 +1670,15 @@ def _check_daily(conn: sqlite3.Connection, account_id: int) -> None:
     if room is None or room["rule_pct"] is None:
         return
     key = f"hedge_daily_breach:{account_id}:{room['day']}"
+    # Every breach this account raised on a day that is no longer the current
+    # one. The window has rolled, the allowance is fresh, and the condition is
+    # over whatever today happens to be doing.
+    for stale in conn.execute(
+            "SELECT dedupe_key FROM alert WHERE kind='hedge_daily_breach' "
+            "AND account_id=? AND cleared_at IS NULL AND dedupe_key<>?",
+            (account_id, key)).fetchall():
+        safety.clear_alert(conn, stale["dedupe_key"])
+
     if room["status"] == "breached":
         safety.raise_alert(
             conn, "hedge_daily_breach", "critical",
