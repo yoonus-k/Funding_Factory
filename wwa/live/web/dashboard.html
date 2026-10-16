@@ -697,6 +697,47 @@
             color:var(--text-muted); white-space:nowrap;
         }
         .chip strong { color:#fff; font-weight:600; }
+
+        /* ---- bilingual -------------------------------------------------
+           The switch, and what changes under it. Arabic is written
+           right-to-left, so the whole page flips via `dir` on <html> rather
+           than by overriding a hundred margins -- the browser mirrors the box
+           model, the tables and the scrollbars for free, and what is left is
+           the handful of places that hard-coded a side. */
+        .lang-switch {
+            background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.12);
+            color:var(--text-muted); border-radius:999px;
+            padding:.25rem .7rem; font-size:.78rem; cursor:pointer;
+            font-family:inherit; transition:all .15s ease;
+        }
+        .lang-switch:hover { background:rgba(255,255,255,.1); color:#fff; }
+
+        /* NUMBERS DO NOT FLIP. A figure is read left-to-right in Arabic too,
+           and `dir=rtl` would otherwise drag a minus sign to the far side of
+           the digits. `.num` cells and every money field are pinned LTR and
+           keep their right alignment, which is what makes a column of figures
+           comparable down the page in either language. */
+        html[dir="rtl"] .num,
+        html[dir="rtl"] .metric-value,
+        html[dir="rtl"] .money-value,
+        html[dir="rtl"] .flow-value,
+        html[dir="rtl"] input[type="number"] {
+            direction:ltr; text-align:right;
+        }
+        html[dir="rtl"] .metric-value,
+        html[dir="rtl"] .money-value { text-align:start; }
+        /* Latin identifiers -- logins, tickets, node ids, symbols -- are LTR
+           tokens wherever they sit. */
+        html[dir="rtl"] code, html[dir="rtl"] .mono { direction:ltr; unicode-bidi:isolate; }
+        /* The chart library measures and draws in its own coordinates; an RTL
+           container mirrors its axis labels into nonsense. */
+        html[dir="rtl"] #calendar, html[dir="rtl"] #hedge-curve { direction:ltr; }
+        html[dir="rtl"] .ghost-key { direction:rtl; }
+        /* A few hard-coded sides. */
+        html[dir="rtl"] .data-table .num .hint { margin-left:0; margin-right:.35rem; }
+        html[dir="rtl"] .ghost-key-note { margin-left:0; margin-right:.3rem; }
+        html[dir="rtl"] .act-menu-head .where { text-align:right; }
+        html[dir="ltr"] .ar-only, html[dir="rtl"] .en-only { display:none; }
         /* A CHIP THAT CAN GO AMBER. Pairwise overlap is the number this whole
            architecture exists to hold DOWN, so it is the one chip here that
            carries a verdict rather than a reading. `effective = n / (1 + (n-1)p)`
@@ -1513,6 +1554,10 @@
             <h1>Trade Sync Command Center</h1>
         </div>
         <div class="status-wrapper">
+            <!-- TWO LETTERS, NOT A DROPDOWN. There are two languages and the
+                 one you are not in is the only thing worth offering. -->
+            <button class="lang-switch" id="lang-switch" type="button"
+                    title="Switch between English and Arabic">العربية</button>
             <!-- The zone is NAMED, because every other time on this page is now
                  converted into it and a converted timestamp you cannot audit is
                  worse than a raw one you can. -->
@@ -4170,6 +4215,12 @@
 
         async function pollDashboard() {
             await fetchDashboardData();
+            // EVERY RENDER WRITES ENGLISH. The renderers build their panels
+            // from template literals and know nothing about language, which is
+            // deliberate -- one place decides, and it is here. Re-walking a
+            // just-rebuilt panel is the cost of not threading `t()` through
+            // four hundred string concatenations.
+            if (lang === 'ar') translateTree(document.body);
             setTimeout(pollDashboard, pollEvery(POLL_FAST_MS));
         }
 
@@ -4220,6 +4271,10 @@
         }
 
         function toast(message, kind) {
+            // Short, fixed phrases, so the dictionary reaches them directly
+            // rather than through the walker -- a toast is gone before the
+            // next poll would have caught it.
+            if (typeof t === 'function') message = t(message);
             const el = document.createElement('div');
             el.className = 'toast ' + (kind || '');
             el.textContent = message;
@@ -4423,6 +4478,8 @@
                            ${step}${need}></label>`;
             }).join('');
 
+            // Built on demand, so the poll's walk would not reach it in time.
+            if (lang === 'ar') translateTree(dlg('dlg-ask'));
             openModal('dlg-ask');
             const first = document.querySelector('#ask-body input, #ask-body select');
             if (first && first.focus) first.focus();
@@ -4486,6 +4543,271 @@
         // read as `S1` on the calendar and `eval1 · 0` three inches below it.
         const seatName = (index) => index === null || index === undefined
             ? '<span class="unset">—</span>' : `S${Number(index) + 1}`;
+
+        /* ================= BILINGUAL =================================
+           English is the SOURCE, and an English string is its own key. That
+           one decision is what makes a partial dictionary safe: anything not
+           translated yet renders in English instead of as a missing-key
+           placeholder, so this can be filled in a panel at a time without the
+           page ever showing `factory.tab.now` to anybody.
+
+           Translation happens by walking the DOM after each render rather
+           than by tagging several hundred elements with `data-i18n`. The
+           renderers rebuild their panels from template literals on a 4-second
+           poll, so an attribute-based scheme would need every one of them
+           edited and re-edited; a walk needs none, and re-runs for free.
+
+           WHAT IT WILL NOT TOUCH, and these are the guards that keep an
+           account named "Fleet" from being translated into a tab name:
+
+             * only exact, whole-string matches against the dictionary;
+             * never inside <td> (data), <script>, <style>, <input>;
+             * never a node holding a digit, because every figure on this page
+               is data and none of it is a phrase.
+
+           The scope of this pass is the INTERFACE -- navigation, headings,
+           column headers, buttons, statuses, form labels, toasts. The long
+           explanatory prose in `.hint` blocks is deliberately still English:
+           it is the part that carries the reasoning, and a machine-quality
+           Arabic rendering of "the number this whole architecture exists to
+           hold down" would be worse than the English. Adding them later is
+           adding dictionary entries and nothing else. */
+        const AR = {
+            // -- chrome ------------------------------------------------
+            "Trade Sync Command Center": "مركز التحكم بمزامنة التداول",
+            "Live Sync": "متصل", "Offline": "غير متصل",
+            "Control stale": "لوحة التحكم متأخرة", "Auth failed": "فشل التوثيق",
+            "STOP": "إيقاف", "RESUME": "استئناف", "checking…": "جارٍ الفحص…",
+
+            // -- tabs --------------------------------------------------
+            "🏦 Fleet": "🏦 الأسطول",
+            "🪜 Pipeline & Ladder": "🪜 المسار والسلّم",
+            "📜 Trades History": "📜 سجل الصفقات",
+            "🛡 Guardrails": "🛡 الحمايات",
+            "💵 Money": "💵 المال",
+            "🖥 Terminals & Trades": "🖥 المنصات والصفقات",
+            "🏭 Factory": "🏭 المصنع",
+            "🛡 Alerts": "🛡 التنبيهات", "📅 News": "📅 الأخبار",
+            "🔔 Channel": "🔔 القناة",
+            "⚡ Now": "⚡ الآن", "💰 Hedge": "💰 التحوّط",
+            "🧭 Journey": "🧭 الرحلة", "📊 Economics": "📊 الاقتصاد",
+            "📋 Log": "📋 السجل",
+
+            // -- panel and section headings -----------------------------
+            "🏦 Prop accounts": "🏦 حسابات الشركات",
+            "🏛 Firms": "🏛 الشركات",
+            "🪜 The rotation calendar": "🪜 تقويم التناوب",
+            "📜 Trades history": "📜 سجل الصفقات",
+            "🛡 Open alerts": "🛡 التنبيهات المفتوحة",
+            "🔍 Reconciliation — broker versus our record":
+                "🔍 المطابقة — الوسيط مقابل سجلّنا",
+            "🔔 The channel": "🔔 القناة", "⚙ Settings": "⚙ الإعدادات",
+            "📤 The outbox": "📤 صندوق الإرسال",
+            "💵 Bankroll": "💵 رأس المال", "🏷 Payouts": "🏷 السحوبات",
+            "📜 Cash ledger": "📜 دفتر النقد",
+            "Terminals": "المنصات", "The Trades Linker": "رابط الصفقات",
+            "🏭 Funding Factory": "🏭 مصنع التمويل",
+            "⚡ The attempt on the line": "⚡ المحاولة الجارية",
+            "🩺 Agents": "🩺 الوكلاء", "⚖ Live pairs": "⚖ الأزواج الحيّة",
+            "💰 Hedge accounts": "💰 حسابات التحوّط",
+            "💵 Its money": "💵 أمواله", "🧾 What it carried": "🧾 ما حمله",
+            "🧭 The journey": "🧭 الرحلة",
+            "📋 Every stage, flat": "📋 كل المراحل، مسطّحة",
+            "💰 The bankroll": "💰 رأس المال",
+            "⚙ The instrument": "⚙ الأداة",
+            "🔬 Friction and latency": "🔬 الاحتكاك والتأخير",
+            "⚖ Is the insurance worth it": "⚖ هل يستحق التأمين؟",
+            "📊 Verdict": "📊 الحكم", "✈ Preflight": "✈ ما قبل التشغيل",
+            "⛔ Refusals": "⛔ الرفضات",
+            "🔔 What the factory has raised": "🔔 ما رفعه المصنع",
+            "📈 The account": "📈 الحساب",
+            "Master — signal source": "الرئيسي — مصدر الإشارة",
+            "Slaves — copying it": "التابعون — ينسخون منه",
+
+            // -- table headers -----------------------------------------
+            "id": "المعرّف", "label": "الاسم", "firm": "الشركة",
+            "login": "رقم الحساب", "phase": "المرحلة", "seat": "المقعد",
+            "risk": "المخاطرة", "balance": "الرصيد", "equity": "حقوق الملكية",
+            "to target": "إلى الهدف", "to fail": "إلى الفشل",
+            "to daily": "إلى الحد اليومي", "terminal": "المنصة",
+            "status": "الحالة", "actions": "إجراءات", "account": "الحساب",
+            "when": "التاريخ", "what": "النوع", "for": "لأجل",
+            "amount": "المبلغ", "note": "ملاحظة", "reference": "المرجع",
+            "symbol": "الرمز", "type": "النوع", "price": "السعر",
+            "state": "الحالة", "copied": "مُنسوخ", "skipped": "متروك",
+            "filled": "مُنفّذ", "net P&L": "صافي الربح والخسارة",
+            "seq": "التسلسل", "ticket": "التذكرة",
+            "master lots": "عقود الرئيسي", "last seen": "آخر ظهور",
+            "broker": "الوسيط", "initial": "الابتدائي", "open": "مفتوح",
+            "floating": "عائم", "margin": "الهامش", "funded": "مُموّل",
+            "earned": "مُكتسب", "paid out": "مدفوع", "book": "الدفاتر",
+            "drift": "الانحراف", "node": "العقدة", "role": "الدور",
+            "process": "العملية", "mode": "الوضع", "poll": "الاستعلام",
+            "unsent": "غير مُرسل", "last ping": "آخر نبضة",
+            "prop": "الشركة", "hedge": "التحوّط", "side": "الاتجاه",
+            "lots": "العقود", "prop in": "دخول الشركة",
+            "hedge in": "دخول التحوّط", "basis": "الفارق",
+            "stage": "المرحلة", "outcome": "النتيجة", "pairs": "الأزواج",
+            "hedge P&L": "ربح التحوّط", "cost": "التكلفة",
+            "ended": "انتهى", "refused": "مرفوض", "sunk in": "داخل غارق",
+            "sunk out": "خارج غارق", "lots/lot": "عقود/عقد",
+            "acct": "الحساب", "ours": "سجلّنا", "delta": "الفرق",
+            "orphans": "يتيمة", "verdict": "الحكم", "topic": "الموضوع",
+            "severity": "الخطورة", "tries": "المحاولات",
+            "requested": "مطلوب", "received": "مستلم",
+            "available after": "المتاح بعدها", "book after": "الدفاتر بعدها",
+            "eval start": "بداية التقييم", "fail": "الفشل",
+            "funded start": "بداية التمويل", "lock": "القفل",
+            "split": "الحصة", "daily": "يومي",
+            "min days": "أقل أيام", "list fee": "السعر المعلن",
+            "accounts": "الحسابات", "P1": "المرحلة ١", "P2": "المرحلة ٢",
+            "SL": "وقف الخسارة", "TP": "جني الأرباح", "K": "ك",
+
+            // -- metric card titles ------------------------------------
+            "Live": "مباشر", "Equity": "حقوق الملكية",
+            "Today's loss": "خسارة اليوم", "Sunk cost": "التكلفة الغارقة",
+            "Recovered if it fails now": "المُسترد إذا فشل الآن",
+            "NET if it fails now": "الصافي إذا فشل الآن",
+            "Open pairs": "الأزواج المفتوحة", "Hedge ratio": "نسبة التحوّط",
+            "K — hedge $/1%": "ك — تحوّط $/١٪",
+            "Pairs observed": "الأزواج المرصودة",
+            "Median basis": "وسيط الفارق", "Available": "المتاح",
+            "In hedge accounts": "في حسابات التحوّط",
+            "Settled result": "النتيجة المسوّاة", "Total": "الإجمالي",
+            "Funded with": "مُموّل بـ", "Broker says": "الوسيط يقول",
+            "Profit": "الربح", "Book vs broker": "الدفاتر مقابل الوسيط",
+            "Master trades": "صفقات الرئيسي", "Copied": "مُنسوخة",
+            "Filled": "مُنفّذة", "Net P&L": "صافي الربح والخسارة",
+            "Win rate": "نسبة الربح", "Average R": "متوسط R",
+            "Fleet Balance": "رصيد الأسطول", "Fleet Equity": "حقوق الأسطول",
+            "Fleet Floating P&L": "أرباح الأسطول العائمة",
+            "Net result": "النتيجة الصافية", "ROI": "العائد",
+            "Capital in": "رأس مال داخل", "Fees paid": "رسوم مدفوعة",
+            "Received": "مستلم", "Taken back": "مُسترجع",
+            "Adjustments": "تسويات", "Settled lineages": "المحاولات المسوّاة",
+            "Pass rate": "نسبة النجاح", "Net with hedge": "الصافي مع التحوّط",
+            "Cost of the insurance": "تكلفة التأمين",
+            "Friction allowance Λ": "مخصص الاحتكاك Λ",
+            "This stage": "هذه المرحلة", "Mandate": "التفويض",
+            "Latency p50": "التأخير p50", "Latency p95": "التأخير p95",
+            "Pairwise overlap": "التداخل الثنائي",
+            "Effective accounts": "الحسابات الفعّالة", "Signals": "الإشارات",
+            "Signal source": "مصدر الإشارة",
+            "Nothing on the line": "لا شيء جارٍ",
+            "No master connected": "لا يوجد رئيسي متصل",
+            "Balance": "الرصيد", "Margin level": "مستوى الهامش",
+            "Open positions": "الصفقات المفتوحة",
+            "Last signal": "آخر إشارة",
+
+            // -- buttons and verbs -------------------------------------
+            "Fund": "تمويل", "💵 Fund": "💵 تمويل",
+            "Withdraw": "سحب", "🏧 Withdraw": "🏧 سحب",
+            "save": "حفظ", "retry failed": "إعادة المحاولة",
+            "Cancel": "إلغاء", "OK": "موافق", "Add it": "أضفه",
+            "Seat it": "ضعه في مقعد", "Record it": "سجّله",
+            "Set it": "اضبطه", "Close it": "أغلقه", "Buy it": "اشترِه",
+            "Bank it": "أودعه", "Book it": "قيّده",
+            "Edit details": "تعديل التفاصيل",
+            "Risk per trade": "المخاطرة لكل صفقة",
+            "Broker credentials": "بيانات الوسيط",
+            "Unseat it": "أخرجه من المقعد",
+            "Record a pass": "سجّل اجتيازًا",
+            "Resume routing": "استئناف التوجيه",
+            "Close the evaluation": "إغلاق التقييم",
+            "Delete permanently": "حذف نهائي",
+            "Open in the Factory": "افتح في المصنع",
+            "What you typed": "ما أدخلته",
+            "What it trades": "ما يتداوله", "Ending it": "إنهاؤه",
+            "Where it is run from": "من أين يُدار",
+
+            // -- statuses and short states ------------------------------
+            "shadow": "ظل", "LIVE": "مباشر", "ACTIVE": "نشط",
+            "DISCOVERED": "مُكتشف", "RETIRED": "متقاعد",
+            "UNCLAIMED": "غير مُطالَب به", "never": "أبدًا",
+            "online": "متصل", "offline": "غير متصل", "stale": "قديم",
+            "linked": "مرتبط", "NO MT5 LINK": "لا اتصال بـ MT5",
+            "agrees": "متطابق", "running": "جارٍ",
+            "LIMIT BREACHED": "تم تجاوز الحد",
+            "🏭 RUN BY THE FACTORY": "🏭 يُدار بواسطة المصنع",
+            "FACTORY": "المصنع", "— prop agent": "— وكيل الشركة",
+            "unseated": "بلا مقعد",
+            "every account": "كل الحسابات", "every symbol": "كل الرموز",
+            "any state": "أي حالة", "closed": "مغلق",
+            "cancelled": "ملغى", "expired": "منتهٍ",
+            "no live pairs": "لا توجد أزواج حيّة",
+            "No open alerts.": "لا توجد تنبيهات مفتوحة.",
+        };
+
+        const LANGS = { en: { dir: "ltr", label: "العربية" },
+                        ar: { dir: "rtl", label: "English" } };
+        let lang = localStorage.getItem("wwa_lang") === "ar" ? "ar" : "en";
+
+        /** One phrase, in the active language. Falls through to English. */
+        function t(s) {
+            if (lang !== "ar") return s;
+            const key = String(s == null ? "" : s).trim();
+            return AR[key] || s;
+        }
+
+        const NO_TRANSLATE = new Set(["SCRIPT", "STYLE", "TEXTAREA", "INPUT",
+                                      "CODE", "TD", "PRE"]);
+
+        /* Walk and replace. Whole-string matches only, never inside a data
+           cell, and never a node carrying a digit -- every figure on this page
+           is data, and none of it is a phrase. */
+        function translateTree(root) {
+            if (lang !== "ar" || !root) return;
+            const walker = document.createTreeWalker(
+                root, NodeFilter.SHOW_TEXT, {
+                    acceptNode(node) {
+                        const owner = node.parentElement;
+                        if (!owner || NO_TRANSLATE.has(owner.tagName))
+                            return NodeFilter.FILTER_REJECT;
+                        if (owner.closest("td, script, style"))
+                            return NodeFilter.FILTER_REJECT;
+                        const text = node.nodeValue.trim();
+                        if (!text || /\d/.test(text))
+                            return NodeFilter.FILTER_REJECT;
+                        return AR[text] ? NodeFilter.FILTER_ACCEPT
+                                        : NodeFilter.FILTER_REJECT;
+                    },
+                });
+            const hits = [];
+            while (walker.nextNode()) hits.push(walker.currentNode);
+            for (const node of hits) {
+                node.nodeValue = node.nodeValue.replace(
+                    node.nodeValue.trim(), AR[node.nodeValue.trim()]);
+            }
+            // Placeholders and the option text of a <select> are not text
+            // nodes the walker can reach.
+            root.querySelectorAll("[placeholder]").forEach(el => {
+                const v = AR[String(el.placeholder).trim()];
+                if (v) el.placeholder = v;
+            });
+            root.querySelectorAll("option").forEach(el => {
+                const v = AR[String(el.textContent).trim()];
+                if (v) el.textContent = v;
+            });
+        }
+
+        function applyLang() {
+            const meta = LANGS[lang];
+            document.documentElement.lang = lang;
+            document.documentElement.dir = meta.dir;
+            const button = document.getElementById("lang-switch");
+            if (button) button.textContent = meta.label;
+            translateTree(document.body);
+        }
+
+        document.getElementById("lang-switch").addEventListener("click", () => {
+            // A RELOAD, DELIBERATELY. Translation is one-way -- the English
+            // source has been replaced in the DOM -- so going back to English
+            // means rebuilding the page rather than untranslating it, and
+            // every panel is rebuilt from its payload within one poll anyway.
+            lang = lang === "ar" ? "en" : "ar";
+            localStorage.setItem("wwa_lang", lang);
+            location.reload();
+        });
 
         // ---- tabs ---------------------------------------------------------
         /* THREE TAB NAMES RETIRED INTO ONE, and a browser remembers the one
@@ -8709,10 +9031,12 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         async function pollControl() {
             await refreshFleet(false);
+            if (lang === 'ar') translateTree(document.body);
             setTimeout(pollControl, pollEvery(POLL_SLOW_MS));
         }
 
         showTab(activeTab);
+        applyLang();
         pollControl();
     </script>
 </body>

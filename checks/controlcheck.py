@@ -240,27 +240,34 @@ def check_dashboard_renders() -> None:
     }
     scratch = DB.parent / "pagerender.json"
     scratch.write_text(json.dumps(spec, default=str), encoding="utf-8")
+    # TWICE: once in English, once in Arabic. The second run is not a
+    # formality -- booting in Arabic is the only path that reaches `applyLang`
+    # and the DOM walk behind it, and a renderer that throws there would blank
+    # the page for anybody who left the switch on.
+    runs = [("", {}), (" (Arabic)", {"WWA_LANG": "ar"})]
+    saw = False
     try:
-        done = subprocess.run(["node", str(probe), str(page), str(scratch)],
-                              capture_output=True, text=True, timeout=120)
+        for suffix, extra in runs:
+            done = subprocess.run(
+                ["node", str(probe), str(page), str(scratch)],
+                capture_output=True, text=True, timeout=120,
+                env={**os.environ, **extra})
+            for line in done.stdout.splitlines():
+                if line.startswith(("PASS ", "FAIL ")):
+                    saw = True
+                    good = line.startswith("PASS ")
+                    label, _, detail = line[5:].partition(" | ")
+                    ok(label + suffix, good, detail)
+                elif line.startswith("note "):
+                    print(f"  {line}")
+            if not saw:
+                ok("the dashboard renderers run" + suffix, False,
+                   (done.stderr or done.stdout or "no output")[:300])
     except (FileNotFoundError, OSError):
         print("  skip node not installed -- the dashboard is parsed, not run")
         return
     finally:
         scratch.unlink(missing_ok=True)
-
-    saw = False
-    for line in done.stdout.splitlines():
-        if line.startswith(("PASS ", "FAIL ")):
-            saw = True
-            good = line.startswith("PASS ")
-            label, _, detail = line[5:].partition(" | ")
-            ok(label, good, detail)
-        elif line.startswith("note "):
-            print(f"  {line}")
-    if not saw:
-        ok("the dashboard renderers run", False,
-           (done.stderr or done.stdout or "no output")[:300])
 
 
 

@@ -77,6 +77,7 @@ const makeEl = (id) => {
 };
 
 global.document = {
+  createTreeWalker: () => ({ nextNode: () => null, currentNode: null }),
   getElementById(id) {
     if (!ids.has(id)) { missing.add(id); return null; }
     return (cache[id] = cache[id] || makeEl(id));
@@ -96,7 +97,19 @@ global.location = { origin: 'https://check.invalid', search: '', href: '' };
 global.prompt = () => null;
 global.confirm = () => false;
 global.alert = () => {};
-global.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+/* `WWA_LANG=ar` boots the page in Arabic, which is the only way to reach
+ * `applyLang` and the DOM walk behind it from here. Everything else reads a
+ * null store, which is a first visit. */
+const stored = { wwa_lang: process.env.WWA_LANG || null };
+global.localStorage = {
+  getItem: (k) => (k in stored ? stored[k] : null),
+  setItem(k, v) { stored[k] = String(v); }, removeItem(k) { delete stored[k]; },
+};
+
+// Enough of a TreeWalker for `translateTree` to run its filter and find
+// nothing: the stub DOM holds no text nodes, so this proves the walk is
+// reached and does not throw, not that it translates.
+global.NodeFilter = { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 };
 /* THE PAGE BOOTS ITSELF: `pollDashboard()` runs at the bottom of the script,
  * so `renderDashboard` is called once during the eval below, before this file
  * calls anything. Answering that with `{}` made the boot throw into stderr on
@@ -144,7 +157,7 @@ let api;
 try {
   // eslint-disable-next-line no-eval
   api = eval(src + `
-    ;({ renderHedge, renderFactoryAlerts, renderJourney, renderFactory,
+    ;({ AR, t, lang, renderHedge, renderFactoryAlerts, renderJourney, renderFactory,
         renderFleet, renderHistory, renderPipeline, renderOverlap,
         renderNews, renderChannel, renderMoney, renderSafety,
         renderDashboard, renderSignalSource,
@@ -209,6 +222,38 @@ api.__setJSON(async (url) => {
       continue;
     }
     await run(name, fn, ...args);
+  }
+
+  /* THE DICTIONARY, CHECKED AS DATA. English strings are their own keys, so
+   * the failure mode is not a missing key -- it is an entry that quietly does
+   * nothing (translates to itself), or one left empty, which renders as a
+   * blank label rather than as English. Neither is visible by reading it. */
+  if (api.AR) {
+    const same = Object.entries(api.AR).filter(([k, v]) => k === v);
+    const blank = Object.entries(api.AR).filter(([, v]) => !String(v).trim());
+    const latin = Object.entries(api.AR).filter(
+      ([, v]) => !/[؀-ۿ]/.test(String(v)));
+    const n = Object.keys(api.AR).length;
+    if (same.length || blank.length) {
+      failures++;
+      console.log('FAIL the Arabic dictionary translates something | '
+        + `${same.length} map to themselves, ${blank.length} are empty`);
+    } else {
+      console.log(`PASS the Arabic dictionary translates something | ${n} entries`);
+    }
+    // An entry with no Arabic letters at all is almost always a key copied
+    // into the value slot. Reported, not failed: a few are legitimately
+    // symbols or Latin abbreviations.
+    if (latin.length) {
+      console.log(`note ${latin.length} entries carry no Arabic letters: `
+        + latin.slice(0, 5).map(([k]) => k).join(', '));
+    }
+    if (process.env.WWA_LANG === 'ar') {
+      const sample = api.t('🏭 Factory');
+      console.log(sample !== '🏭 Factory'
+        ? 'PASS the page boots in Arabic'
+        : (failures++, 'FAIL the page boots in Arabic | t() returned English'));
+    }
   }
 
   if (embeds.length) {
