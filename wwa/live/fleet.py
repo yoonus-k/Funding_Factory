@@ -334,6 +334,15 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     # decision to send another one gets made. The other two lines stay on
     # balance: a target is claimed on a close, and the fail line is the firm's
     # own static/trailing rule off `starting_balance` or the peak.
+    #
+    # AND IT IS A DISTANCE TO A FIXED PRICE. The floor is set when the day
+    # opens and does not move, so an account that has banked a closed gain
+    # today is further from it than the firm's percentage -- 4% banked against
+    # a 5% rule is 9% of room, and `daily_pct` will read 9 beside a
+    # `daily_rule_pct` of 5. That is not a bug in the share; it is the room the
+    # day earned. `factory.daily_room` computes the same floor and reports the
+    # same figure, which it did not always: it reported `allowance - lost`, and
+    # the two halves of the page disagreed.
     daily = None
     if firm["daily_loss_pct"] is not None and account["daily_start_balance"]:
         daily_floor = account["daily_start_balance"] * (1 - firm["daily_loss_pct"] / 100.0)

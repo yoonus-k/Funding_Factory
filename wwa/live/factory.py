@@ -1542,6 +1542,11 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
     Riyadh), and both are editable per firm -- nothing here is a constant except
     the Riyadh offset used to label the clock.
 
+    ROOM IS MEASURED DOWN TO THE FLOOR, not out of the allowance. The firm
+    fails the day when the account falls through `day_open - allowance`, and
+    that price is fixed the moment the day opens. A day that has banked 4% on a
+    5% rule therefore has 9% of room, not 5% -- see `left` and `limit` below.
+
     `None` means there is no attempt. `rule_pct: None` means the firm declares
     no daily rule, which is not the same as no room left and must not render as
     zero.
@@ -1582,7 +1587,9 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
         "warn_share": float(pol.get("daily_warn_share") or 0.0),
         "danger_share": float(pol.get("daily_danger_share") or 0.0),
         "anchor": None, "balance": None, "equity": None, "mark": None,
-        "lost": None, "lost_pct": None, "allowance": None,
+        "floor": None, "lost": None, "lost_pct": None,
+        "banked": None, "banked_pct": None, "allowance": None,
+        "limit": None, "limit_pct": None,
         "left": None, "left_pct": None, "used_share": None,
         "worst_mark": None, "worst_lost": None, "worst_pct": None,
         "breached": False, "net_if_daily_kills_now": None,
@@ -1614,8 +1621,32 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
     # floating PROFIT does not buy back what the day has already spent.
     mark = balance if equity is None else min(balance, equity)
     allowance = anchor * float(rule) / 100.0
+
+    # **THE LINE IS A PRICE, NOT A DISTANCE.** The firm fails the day when the
+    # account falls through `anchor - allowance`, and that price is fixed the
+    # moment the day opens -- nothing the day does afterwards moves it. So the
+    # room left is measured DOWN TO THE FLOOR from wherever the account now
+    # stands. `allowance - lost` was only ever the same number by accident: it
+    # is, exactly while the account is at or below where it opened.
+    #
+    # Bank 4% today and the floor is still 5% below the opening, so 104,000 of
+    # equity over a 95,000 floor is 9,000 of room -- the 5% the firm granted
+    # plus the 4% the day earned. The card said 5,000 while the fleet table's
+    # `to daily` said 9,000, because `fleet.headroom` has measured from the
+    # floor all along. Two halves of one page disagreeing about the one line
+    # that can kill an account inside a single session, and the half in front
+    # of the operator was the wrong one.
+    #
+    # A FLOATING profit still buys nothing, because `mark` is already the worse
+    # of balance and equity: only a CLOSED gain lifts both, and so only a
+    # closed gain lifts the mark. That is the firms' own arithmetic and it is
+    # also the conservative reading -- unrealised profit can evaporate before
+    # it is ever room.
+    floor = anchor - allowance
     lost = max(0.0, anchor - mark)
-    left = allowance - lost
+    banked = max(0.0, mark - anchor)        # closed and settled, today
+    limit = allowance + banked              # what today may lose in total
+    left = mark - floor                     # == limit - lost, by construction
 
     # The worst the day ever got, which is what the firm actually judges. An
     # account can be 8% down at noon and square by the evening; it is still
@@ -1635,6 +1666,11 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
         net_if = (float(led["k_per_percent"]) * max(0.0, drawdown)
                   - float(led["sunk_cost"]))
 
+    # Against the firm's allowance and NOT against `limit`, deliberately. The
+    # bar answers "how much of what the firm granted is gone", and banked
+    # profit is a cushion sitting above that line rather than a reason to call
+    # a day that has spent 4 of its 5 anything other than nearly over. The two
+    # agree wherever it matters: below the opening, `left == allowance - lost`.
     used = (lost / allowance) if allowance else 0.0
     breached = worst_lost >= allowance - 1e-9
     stale = out["stale_seconds"] is not None and out["stale_seconds"] > AGENT_STALE_SECONDS
@@ -1656,12 +1692,19 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
         "stale": "these figures are as stale as the prop agent's last heartbeat",
         "danger": f"{used * 100:,.0f}% of today's allowance is gone",
         "warn": f"{used * 100:,.0f}% of today's allowance is gone",
-        "ok": f"{left:,.2f} of today's {allowance:,.2f} still available",
+        "ok": (f"{left:,.2f} of room left before {floor:,.2f} fails the day"
+               + (f" — the firm's {allowance:,.2f} plus {banked:,.2f} banked "
+                  f"today" if banked > 0.005 else "")),
     }
     out.update({
         "anchor": anchor, "balance": balance, "equity": equity, "mark": mark,
+        "floor": round(floor, 2),
         "lost": round(lost, 2), "lost_pct": round(lost / anchor * 100.0, 4),
-        "allowance": round(allowance, 2), "left": round(left, 2),
+        "banked": round(banked, 2),
+        "banked_pct": round(banked / anchor * 100.0, 4),
+        "allowance": round(allowance, 2),
+        "limit": round(limit, 2), "limit_pct": round(limit / anchor * 100.0, 4),
+        "left": round(left, 2),
         "left_pct": round(left / anchor * 100.0, 4),
         "used_share": round(used, 4),
         "worst_mark": worst_mark, "worst_lost": round(worst_lost, 2),

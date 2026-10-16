@@ -4665,7 +4665,7 @@
 
             // -- metric card titles ------------------------------------
             "Live": "مباشر", "Equity": "حقوق الملكية",
-            "Today's loss": "خسارة اليوم", "Sunk cost": "التكلفة الغارقة",
+            "Today's loss": "خسارة اليوم", "Today's gain": "ربح اليوم", "Sunk cost": "التكلفة الغارقة",
             "Recovered if it fails now": "المُسترد إذا فشل الآن",
             "NET if it fails now": "الصافي إذا فشل الآن",
             "Open pairs": "الأزواج المفتوحة", "Hedge ratio": "نسبة التحوّط",
@@ -4984,7 +4984,12 @@
                             && room.daily <= 0 ? 'bad' : ''}"
                         title="${room.daily === null || room.daily === undefined
                             ? 'This firm has no daily loss limit on file — the guard is not running for this account.'
-                            : `How much more today can lose before the daily limit breaches, on the worse of balance and equity. The share is against today's opening balance, so it compares directly to the firm's ${room.daily_rule_pct || '?'}% rule. Rolls at ${room.daily_basis}.`}"
+                            : `How much more today can lose before the daily limit breaches, on the worse of balance and equity — measured down to the floor, which sits ${room.daily_rule_pct || '?'}% below where the day opened and does not move afterwards. The share is against today's opening balance${
+                              room.daily_pct !== null && room.daily_pct !== undefined
+                              && room.daily_rule_pct
+                              && room.daily_pct > room.daily_rule_pct + 0.005
+                              ? `, and it reads ABOVE the firm's ${room.daily_rule_pct}% because ${fNum(room.daily_pct - room.daily_rule_pct, 2)}% was banked today — a closed gain has to be lost before the line is reached`
+                              : `, so it compares directly to the firm's ${room.daily_rule_pct || '?'}% rule`}. Rolls at ${room.daily_basis}.`}"
                         >${withShare(money(room.daily), room.daily_pct)}</td>
                     <td>${a.factory
                         ? `<span class="unset" title="The factory's prop terminal reports as role 'prop' and is read-only by design. Binding a slave terminal here is refused: the copier must never send this account an order.">— prop agent</span>`
@@ -7013,25 +7018,43 @@ reset ${reset.accounts} account(s) to eval1 and `
             const used = Math.max(0, Math.min(1, q.used_share || 0));
             const worstUsed = q.allowance
                 ? Math.max(0, Math.min(1, (q.worst_lost || 0) / q.allowance)) : 0;
+            /* TODAY'S LINE IS NOT ALWAYS THE FIRM'S PERCENTAGE. The floor sits
+               `allowance` below where the day OPENED and does not move, so a
+               day that has banked a closed gain has that much further to fall:
+               4% banked against a 5% rule is 9% of room. The card used to
+               print the firm's 5% here while the fleet table's `to daily`
+               printed the true 9% from the same two numbers.
+               `banked` is zero unless the gain is CLOSED -- the server's mark
+               is the worse of balance and equity, so floating profit is never
+               counted as room. */
+            const banked = (q.banked || 0) > 0.005;
             /* ONE CARD, not a banner. Everything the wide strip carried is
                still here -- it is two hint lines and a bar instead of five
                columns across the page. */
             el.innerHTML = `
               <div class="glass-panel metric-card daily-card tone-${tone}">
-                <div class="metric-title">Today's loss
+                <div class="metric-title">${banked ? "Today's gain" : "Today's loss"}
                     <span class="metric-note">${q.breached
                         ? '<span class="daily-flag">LIMIT BREACHED</span> · '
                         : ''}resets ${q.reset_label} in ${hhmm(q.seconds_to_reset)}</span>
                 </div>
-                <div class="metric-value">${neg(q.lost)}</div>
+                <div class="metric-value">${banked
+                    ? '+' + fNum(q.banked, 2) : neg(q.lost)}</div>
                 <!-- Two marks on one bar: where the day stands, and how far it
                      went. The worst point is the figure the firm judges. -->
                 <div class="daily-bar" title="${(used * 100).toFixed(0)}% of today's allowance spent; worst ${(worstUsed * 100).toFixed(0)}%">
                     <span style="width:${(Math.max(used, worstUsed) * 100).toFixed(1)}%"></span>
                 </div>
-                <div class="hint"><b>${fNum(q.left, 2)}</b> left of
-                    ${fNum(q.allowance, 2)} — the firm's ${q.rule_pct}% of
-                    ${fNum(q.anchor, 0)}</div>
+                <div class="hint" title="The day fails below
+                    ${fNum(q.floor, 2)} — ${fNum(q.anchor, 2)} at the open,
+                    less the firm's ${q.rule_pct}%. That price is fixed when
+                    the day opens, so a gain closed today is room on top of
+                    it."><b>${fNum(q.left, 2)}</b> of room — ${banked
+                    ? `today's limit is <b>${fNum(q.limit_pct, 2)}%</b>, the
+                       firm's ${q.rule_pct}% plus ${fNum(q.banked_pct, 2)}%
+                       banked today`
+                    : `the firm's ${q.rule_pct}% of ${fNum(q.anchor, 0)}`}
+                    · fails below <b>${fNum(q.floor, 2)}</b></div>
                 <div class="hint">worst today ${neg(q.worst_lost)}
                     (${fNum(q.worst_pct, 2)}%)${
                     q.net_if_daily_kills_now === null

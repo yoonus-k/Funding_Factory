@@ -246,8 +246,10 @@ for p in plan:
     check(f"#{aid} allowance = the firm's percent of the anchor",
           room["allowance"],
           round(room["anchor"] * room["rule_pct"] / 100.0, 2))
-    check(f"#{aid} left = allowance - lost",
-          room["left"], round(room["allowance"] - room["lost"], 2))
+    check(f"#{aid} the floor is the anchor less the allowance",
+          room["floor"], round(room["anchor"] - room["allowance"], 2))
+    check(f"#{aid} left = the distance down to that floor",
+          room["left"], round(hand_mark - room["floor"], 2))
     check(f"#{aid} the worst point is no better than the current one",
           room["worst_lost"] >= room["lost"] - 1e-9)
 

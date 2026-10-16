@@ -1592,6 +1592,75 @@ def test_todays_room_comes_from_the_firm():
     check("...said in words", room["status"], "none")
 
 
+def test_a_banked_gain_is_room_the_day_earned():
+    print("\n27b-ii. 4% banked on a 5% rule is 9% of room")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    aid = open_one(conn)
+
+    # The operator's own case: a day that opened at 100,000 and closed a trade
+    # for +4%. The firm's floor is 95,000 and it was set at the open -- so the
+    # account can lose the 5% granted PLUS the 4% it banked before the day
+    # fails. The card used to say 5,000 here.
+    acc = _as_today(conn, aid, daily_start_balance=100_000.0,
+                    balance=104_000.0, equity=104_000.0,
+                    day_low_balance=100_000.0, day_low_equity=100_000.0)
+    room = factory.daily_room(conn, acc)
+    check("the firm's allowance is still its 5%", room["allowance"], 5_000.0)
+    check("the floor is where the day opened, less that", room["floor"], 95_000.0)
+    check("the gain is banked", room["banked"], 4_000.0)
+    check("...and it is room", room["left"], 9_000.0)
+    check("...which is 9% of the day's opening", room["left_pct"], 9.0)
+    check("today's limit is the rule plus the gain", room["limit"], 9_000.0)
+    check("...as a percent", room["limit_pct"], 9.0)
+    check("nothing has been lost", room["lost"], 0.0)
+    check("...so none of the firm's allowance is spent", room["used_share"], 0.0)
+    check("and the day is fine", room["status"], "ok")
+    check("...said in money, with the floor named",
+          "95,000.00 fails the day" in room["why"], True)
+
+    # THE TWO HALVES OF THE PAGE MUST AGREE. `fleet.headroom` feeds the fleet
+    # table's `to daily` and has measured from the floor all along; this is the
+    # assertion that the card now does too.
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id='wb'").fetchone()
+    check("the fleet table and the card report the same room",
+          fleet.headroom(acc, firm)["daily"], room["left"])
+    check("...and the same share of the opening",
+          fleet.headroom(acc, firm)["daily_pct"], room["left_pct"])
+
+    # A FLOATING gain buys nothing. The mark is the worse of balance and
+    # equity, so 104,000 of equity on a 100,000 balance is still a day with
+    # exactly the firm's 5% of room -- unrealised profit can evaporate before
+    # it is ever room, and the firms do not grant it either.
+    acc = _as_today(conn, aid, balance=100_000.0, equity=104_000.0,
+                    day_low_balance=100_000.0, day_low_equity=100_000.0)
+    room = factory.daily_room(conn, acc)
+    check("a floating gain banks nothing", room["banked"], 0.0)
+    check("...and the room is the firm's rule", room["left"], 5_000.0)
+
+    # Give it back and the floor has not moved: 104,000 down to 96,000 is
+    # 4,000 of the allowance gone, not a day still 9,000 clear.
+    acc = _as_today(conn, aid, balance=96_000.0, equity=96_000.0,
+                    day_low_balance=96_000.0, day_low_equity=96_000.0)
+    room = factory.daily_room(conn, acc)
+    check("giving a banked gain back spends the allowance", room["lost"], 4_000.0)
+    check("...the floor has not moved", room["floor"], 95_000.0)
+    check("...and the room left is to it", room["left"], 1_000.0)
+    check("...which is 80% of the firm's allowance gone",
+          room["used_share"], 0.80)
+    check("...and red", room["status"], "danger")
+
+    # And through it: a day that banked 4% and then lost 6% from the OPENING
+    # is failed, however good the morning was.
+    acc = _as_today(conn, aid, balance=94_000.0, equity=94_000.0,
+                    day_low_balance=94_000.0, day_low_equity=94_000.0)
+    room = factory.daily_room(conn, acc)
+    check("a banked gain does not save a day that falls through the floor",
+          room["breached"], True)
+    check("...and the room left is negative, not clamped",
+          room["left"], -1_000.0)
+
+
 def test_the_worst_point_is_what_failed_it():
     print("\n27c. a day that was breached at noon is breached at six")
     conn = fresh()
@@ -1949,6 +2018,7 @@ def main() -> int:
     test_a_settled_attempt_authorises_nothing()
     test_the_day_is_the_firms_day()
     test_todays_room_comes_from_the_firm()
+    test_a_banked_gain_is_room_the_day_earned()
     test_the_worst_point_is_what_failed_it()
     test_an_anchor_from_yesterday_is_not_an_answer()
     test_the_clock_is_printed_in_riyadh()
