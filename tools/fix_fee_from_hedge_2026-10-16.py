@@ -45,7 +45,6 @@ RISE by it until it agrees with the broker again.
 """
 import os
 import pathlib
-import shutil
 import sqlite3
 import sys
 
@@ -68,7 +67,16 @@ if not APPLY:
             os.remove(target + suffix)
         except FileNotFoundError:
             pass
-    shutil.copy(DB, target)
+    # `shutil.copy` takes the main file and leaves the -wal behind, so the
+    # rehearsal ran against a database missing every write since the last
+    # checkpoint -- including, once, the schema migration the fix depends on.
+    # `Connection.backup` reads through the WAL, which is the whole point of it.
+    src = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    dst = sqlite3.connect(target)
+    with dst:
+        src.backup(dst)
+    dst.close()
+    src.close()
     DB = target
 
 from wwa.live import factory, fleet                           # noqa: E402

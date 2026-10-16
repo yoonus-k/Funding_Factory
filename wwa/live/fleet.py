@@ -287,6 +287,12 @@ def touch_account(conn: sqlite3.Connection, account_id: int, balance: float,
     if (row["books_opened_at"] and row["books"] is not None
             and abs(balance - float(row["books"])) > 0.005
             and books_are_unproven(conn, account_id, row["books_opened_at"])):
+        # SAY WHAT IS BEING IGNORED. A freeze nobody can see is indistinguish-
+        # able from an account that is simply fine, and an agent pointed at the
+        # wrong terminal would sit behind a healthy-looking card for ever. This
+        # is the one fact the operator can act on.
+        conn.execute("UPDATE prop_account SET unproven_reading=?, updated_at=? "
+                     "WHERE account_id=?", (balance, stamp, account_id))
         return
 
     # A NON-POSITIVE EQUITY IS A MISSING READING, not a real state -- the same
@@ -314,7 +320,7 @@ def touch_account(conn: sqlite3.Connection, account_id: int, balance: float,
         UPDATE prop_account
            SET balance=?, broker_balance=?, equity=?, peak_balance=?, trough_balance=?,
                daily_start_balance=?, day_rollover_date=?,
-               day_low_balance=?, day_low_equity=?,
+               day_low_balance=?, day_low_equity=?, unproven_reading=NULL,
                max_drawdown_pct=MAX(max_drawdown_pct, ?), updated_at=?
          WHERE account_id=?
     """, (balance, balance, equity, peak, trough, daily_start, today,
@@ -358,8 +364,8 @@ def open_a_fresh_day(conn: sqlite3.Connection, account_id: int,
     # that contradicts them is how all three of the bugs above happened.
     conn.execute(
         "UPDATE prop_account SET daily_start_balance=?, day_rollover_date=?, "
-        "day_low_balance=?, day_low_equity=?, books_opened_at=?, updated_at=? "
-        "WHERE account_id=?",
+        "day_low_balance=?, day_low_equity=?, books_opened_at=?, "
+        "unproven_reading=NULL, updated_at=? WHERE account_id=?",
         (balance, trading_day(stamp, row["daily_reset_hour_utc"]),
          balance, balance, stamp, stamp, account_id))
 

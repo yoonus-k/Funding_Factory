@@ -33,8 +33,9 @@ nulling the date and hoping. This repairs the rows that predate it.
 WHAT IT CHANGES, AND ON WHICH ROWS
 
 A stage that has not traded since it began has no high-water mark but its own
-opening. So: every OPEN account whose latest phase transition is more recent
-than its latest trade -- no pair, no execution since the pass -- has
+opening. So: every OPEN account whose books were last stated more recently than
+its latest trade -- no pair, no execution since the pass, or since the account
+was bought if it has never been advanced -- has
 
     daily_start_balance, day_low_balance, day_low_equity, peak_balance,
     trough_balance  ->  balance
@@ -63,7 +64,6 @@ script must never do.
 """
 import os
 import pathlib
-import shutil
 import sqlite3
 import sys
 
@@ -86,7 +86,16 @@ if not APPLY:
             os.remove(target + suffix)
         except FileNotFoundError:
             pass
-    shutil.copy(DB, target)
+    # `shutil.copy` takes the main file and leaves the -wal behind, so the
+    # rehearsal ran against a database missing every write since the last
+    # checkpoint -- including, once, the schema migration the fix depends on.
+    # `Connection.backup` reads through the WAL, which is the whole point of it.
+    src = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    dst = sqlite3.connect(target)
+    with dst:
+        src.backup(dst)
+    dst.close()
+    src.close()
     DB = target
 
 from wwa.live import factory, fleet, safety                      # noqa: E402
@@ -103,14 +112,14 @@ rows = conn.execute("""
            a.peak_balance, a.trough_balance, a.max_drawdown_pct,
            a.daily_start_balance, a.day_rollover_date,
            a.day_low_balance, a.day_low_equity,
-           t.passed_at,
+           COALESCE(t.passed_at, a.created_at) AS passed_at,
            COALESCE((SELECT MAX(opened_at) FROM hedge_position h
                       WHERE h.account_id = a.account_id), '') AS last_pair,
            COALESCE((SELECT MAX(opened_at) FROM execution e
                       WHERE e.account_id = a.account_id), '') AS last_exec
       FROM prop_account a
-      JOIN (SELECT account_id, MAX(at_ts) AS passed_at
-              FROM phase_transition GROUP BY account_id) t USING (account_id)
+      LEFT JOIN (SELECT account_id, MAX(at_ts) AS passed_at
+                   FROM phase_transition GROUP BY account_id) t USING (account_id)
      WHERE a.closed_at IS NULL
      ORDER BY a.account_id""").fetchall()
 

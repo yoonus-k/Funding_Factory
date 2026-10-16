@@ -1915,13 +1915,19 @@ def test_a_balance_cannot_move_without_a_trade():
     room = factory.daily_room(conn, row)
     check("nothing has been lost", room["lost"], 0.0)
     check("...and nothing banked", room["banked"], 0.0)
-    check("the card says it is showing books, not a reading",
+    check("the card says the terminal is showing something else",
           room["awaiting_broker"], True)
+    check("...and names the figure, which is the one actionable fact",
+          room["unproven_reading"], 91_058.0)
 
     # The demo comes back to 100,000. That AGREES with the books, so it is an
     # ordinary tick and everything proceeds -- no freeze, no special case.
     row = _touch(conn, aid, start, start, now_iso())
     check("a tick that agrees with the books is folded in", row["balance"], start)
+    check("...and nothing is being ignored any more",
+          row["unproven_reading"], None)
+    check("...so the card stops shouting",
+          factory.daily_room(conn, row)["awaiting_broker"], False)
     check("...and the day is still anchored where it opened",
           row["daily_start_balance"], start)
 

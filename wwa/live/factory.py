@@ -1598,14 +1598,15 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
         "worst_mark": None, "worst_lost": None, "worst_pct": None,
         "breached": False, "net_if_daily_kills_now": None,
         "stale_seconds": _age(beat["last_ping"] if beat else None),
-        # THESE FIGURES ARE THE OPENING BOOKS, NOT A READING. True between
-        # stating an account's books and the first trade that could have moved
-        # them, while the terminal is still showing the previous account --
-        # `fleet.touch_account` is ignoring those snapshots on purpose, and the
-        # operator is entitled to know that is what they are looking at.
-        "awaiting_broker": fleet.books_are_unproven(
-            conn, int(account["account_id"]),
-            fleet.column(account, "books_opened_at")),
+        # THE TERMINAL IS SHOWING SOMETHING ELSE. Set only while a reading
+        # is actually being IGNORED -- `fleet.touch_account` writes the figure
+        # it refused, because the books are freshly stated and nothing has
+        # traded to move them, which means that reading is the previous
+        # account's. A terminal already switched over agrees with the books and
+        # nothing is flagged, which is the ordinary case.
+        "unproven_reading": fleet.column(account, "unproven_reading"),
+        "awaiting_broker":
+            fleet.column(account, "unproven_reading") is not None,
         "status": "none",
         "why": "this firm declares no daily loss limit",
     }

@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 
 class SchemaVersionError(RuntimeError):
@@ -1639,6 +1639,23 @@ V27 = [
     "ALTER TABLE prop_account ADD COLUMN books_opened_at TEXT",
 ]
 
+# WHAT THE TERMINAL IS SAYING WHILE WE ARE NOT LISTENING.
+#
+# v27 made `touch_account` ignore a snapshot that contradicts freshly-stated
+# books, which is right -- and silent, which is not. A freeze nobody can see is
+# indistinguishable from an account that is simply fine, so a misconfigured
+# agent pointed at the wrong terminal would sit behind a healthy-looking card
+# for ever.
+#
+# This is the last reading that was ignored, so the operator is told the one
+# thing they can act on: "the terminal is showing 91,058.00 -- that is the
+# previous account". Null means nothing is being ignored, which is the ordinary
+# case: a terminal that has already been switched over agrees with the books
+# and its ticks land normally.
+V28 = [
+    "ALTER TABLE prop_account ADD COLUMN unproven_reading REAL",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1666,6 +1683,7 @@ MIGRATIONS: dict[int, list[str]] = {
     25: V25,
     26: V26,
     27: V27,
+    28: V28,
 }
 
 
