@@ -782,6 +782,22 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
     elif kind == "PROP_CLOSED" and ticket:
         conn.execute("UPDATE hedge_position SET prop_exit=? WHERE prop_ticket=?",
                      (ev.get("close_price"), ticket))
+        # AND THE REFUSAL IS OVER. `hedge_refused` is critical because a prop
+        # trade is running UNHEDGED -- that is the whole exposure it describes,
+        # and it ends when the prop trade ends. Nothing cleared it: a refused
+        # pair never receives a HEDGE_CLOSED, because there is no hedge to
+        # close, so the alert stayed open for ever. 16 Oct 2026: the hedge
+        # terminal dropped its IPC link at 12:16, the operator closed the prop
+        # position at 12:19, and the critical was still ringing four hours
+        # later -- which makes `/health` read `degraded` permanently and gives
+        # `notify.enqueue(escalate=True)` something to re-push on a schedule.
+        # Same lesson as `_check_daily`, one table over.
+        #
+        # The pair's STATE is deliberately left at 'refused'. The refusal
+        # happened, `hedge_stage.refused` counts these rows, and rewriting the
+        # state to make an alarm shut up would destroy the record of why the
+        # alarm was right.
+        safety.clear_alert(conn, f"hedge_refused:{ticket}")
 
     elif kind == "PROP_ACCOUNT_DISABLED" and account_id:
         safety.raise_alert(
@@ -832,6 +848,11 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                          "WHERE prop_ticket=?",
                          (int(home["hedge_account_id"]), ticket))
         _recompute_basis(conn, int(ticket))
+        # A hedge that arrived late is a refusal that is over. The agent drains
+        # its queue and retries, so a `send failed` followed by a successful
+        # HEDGE_PLACED on the same ticket is an ordinary sequence -- and the
+        # pair is hedged now, whatever it was three seconds ago.
+        safety.clear_alert(conn, f"hedge_refused:{ticket}")
 
     elif kind == "HEDGE_CLOSED" and ticket:
         pnl = float(ev.get("profit") or 0.0)

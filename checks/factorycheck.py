@@ -36,7 +36,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wwa.live import control, factory, fleet, hedger, router, schema
+from wwa.live import (control, factory, fleet, hedger, router, safety,
+                      schema)
 from wwa.live.db import init_risk, now as now_iso
 
 FAILURES: list[str] = []
@@ -1805,6 +1806,87 @@ def test_the_clock_is_printed_in_riyadh():
           factory.daily_room(conn, acc)["reset_label"], "03:00 Riyadh")
 
 
+def test_an_alert_does_not_outlive_its_condition():
+    print(chr(10) + "34. A refusal ends, and a closed account raises nothing")
+    conn = fresh()
+    aid = open_one(conn)
+
+    def open_keys():
+        return {r["dedupe_key"] for r in conn.execute(
+            "SELECT dedupe_key FROM alert WHERE cleared_at IS NULL").fetchall()}
+
+    # -- the refusal that ends because the prop trade ends ----------------
+    # 16 Oct 2026: the hedge terminal dropped its IPC link mid-send, the prop
+    # position was closed three minutes later, and the critical was still
+    # ringing four hours after that -- because a refused pair never receives a
+    # HEDGE_CLOSED. There is no hedge to close.
+    factory.ingest(conn, [{"kind": "HEDGE_REFUSED", "prop_ticket": 777,
+                          "lineage_id": str(aid), "source_role": "hedge",
+                          "reason": "send failed: IPC recv failed",
+                          "key": "HEDGE_REFUSED:777"}], node_id="hedge-1")
+    check("a refusal is critical, because the prop trade is unhedged",
+          "hedge_refused:777" in open_keys(), True)
+
+    factory.ingest(conn, [{"kind": "PROP_CLOSED", "prop_ticket": 777,
+                          "lineage_id": str(aid), "source_role": "prop",
+                          "key": "PROP_CLOSED:777"}], node_id="prop-1")
+    check("the prop trade closing ends the exposure",
+          "hedge_refused:777" in open_keys(), False)
+    row = conn.execute("SELECT * FROM alert WHERE dedupe_key='hedge_refused:777'"
+                       ).fetchone()
+    check("...and the row survives as the record of it",
+          row["cleared_at"] is not None and row["raised_at"] is not None, True)
+    # THE PAIR KEEPS ITS STATE. `hedge_stage.refused` counts these rows, so
+    # rewriting the state to quieten an alarm would destroy the evidence that
+    # the alarm was right.
+    check("the pair is still on the books as refused",
+          conn.execute("SELECT state FROM hedge_position WHERE prop_ticket=777"
+                       ).fetchone()["state"], "refused")
+
+    # -- or because the retry lands ---------------------------------------
+    # The agent drains its queue: a `send failed` followed by a HEDGE_PLACED on
+    # the same ticket is an ordinary sequence, not a contradiction.
+    factory.ingest(conn, [{"kind": "HEDGE_REFUSED", "prop_ticket": 778,
+                          "lineage_id": str(aid), "source_role": "hedge",
+                          "reason": "send failed", "key": "HEDGE_REFUSED:778"}],
+                   node_id="hedge-1")
+    check("a second refusal is raised on its own ticket",
+          "hedge_refused:778" in open_keys(), True)
+    factory.ingest(conn, [{"kind": "HEDGE_PLACED", "prop_ticket": 778,
+                          "lineage_id": str(aid), "source_role": "hedge",
+                          "hedge_ticket": 9001, "symbol": "XAUUSD",
+                          "side": "buy", "volume": 0.1, "price": 4000.0,
+                          "key": "HEDGE_PLACED:778"}], node_id="hedge-1")
+    check("a hedge that lands late ends the refusal",
+          "hedge_refused:778" in open_keys(), False)
+    check("...and the pair is open", conn.execute(
+        "SELECT state FROM hedge_position WHERE prop_ticket=778"
+        ).fetchone()["state"], "open")
+
+    # -- and a closed account raises nothing at all -----------------------
+    # `factory_breach` is keyed per account and was cleared by nothing, so a
+    # lineage settled and replaced days ago went on holding `/health` at
+    # `degraded` and feeding the channel's escalation.
+    factory.ingest(conn, [{"kind": "PROP_ACCOUNT_DISABLED", "lineage_id": str(aid),
+                          "source_role": "prop", "reason": "max loss",
+                          "key": "DISABLED:1"}], node_id="prop-1")
+    factory.ingest(conn, [{"kind": "HEDGE_REFUSED", "prop_ticket": 779,
+                          "lineage_id": str(aid), "source_role": "hedge",
+                          "reason": "send failed", "key": "HEDGE_REFUSED:779"}],
+                   node_id="hedge-1")
+    check("a breach and a live refusal are both open",
+          {f"factory_breach:{aid}", "hedge_refused:779"} <= open_keys(), True)
+
+    settled = factory.advance(conn, {"outcome": "blown"}, actor="check")
+    check("the lineage settles", settled.get("ok"), True)
+    check("...and the closed account has no open condition left",
+          [k for k in open_keys() if k.endswith(f":{aid}")
+           or k == "hedge_refused:779"], [])
+    check("...so health is not permanently degraded",
+          [a for a in safety.open_alerts(conn, "critical")
+           if a["account_id"] == aid], [])
+
+
 def test_the_ladder_cannot_reach_the_factorys_account():
     print(chr(10) + "32. The ladder's controls do not operate the factory's account")
     conn = fresh()
@@ -2022,6 +2104,7 @@ def main() -> int:
     test_the_worst_point_is_what_failed_it()
     test_an_anchor_from_yesterday_is_not_an_answer()
     test_the_clock_is_printed_in_riyadh()
+    test_an_alert_does_not_outlive_its_condition()
     test_the_ladder_cannot_reach_the_factorys_account()
     test_a_hand_written_hedge_account_cannot_be_hedged_on()
     print()

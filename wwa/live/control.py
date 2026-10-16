@@ -724,6 +724,24 @@ def account_close(conn: sqlite3.Connection, account_id: int, reason: str,
     # the account behind it in the buffer is waiting for exactly this.
     router.stand_account(conn, account_id, reason,
                          (router.current_seq(conn) - 1) if at_seq is None else int(at_seq))
+    # AND IT RAISES NO MORE CONDITIONS. Every open alert on an account is about
+    # something a RUNNING account is doing -- a breach, a drift, a refusal, a
+    # target reached -- and none of those questions survives the account.
+    # `factory_breach` was the one that showed it: raised on a max-loss breach,
+    # keyed per account, cleared by nothing, so a lineage that had been settled,
+    # closed and replaced days ago went on holding `/health` at `degraded` and
+    # feeding the channel's escalation. The row survives with `cleared_at` set,
+    # which is what every other condition in this codebase means by over, and
+    # the closure itself is in `phase_transition` and the audit log besides.
+    #
+    # Cleared one key at a time rather than with one UPDATE, because clearing
+    # is also a message: `safety.clear_alert` posts the resolution line under
+    # the original and stops the escalation, and a bulk UPDATE would leave
+    # `notify` escalating a condition the table says is finished.
+    for live in conn.execute(
+            "SELECT dedupe_key FROM alert WHERE account_id=? "
+            "AND cleared_at IS NULL", (account_id,)).fetchall():
+        safety.clear_alert(conn, live["dedupe_key"])
     safety.audit(conn, actor, "account_close", "account", str(account_id),
                  after={"reason": reason})
     return _ok(account_id=account_id, reason=reason)
