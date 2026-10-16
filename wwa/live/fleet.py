@@ -294,6 +294,45 @@ def touch_account(conn: sqlite3.Connection, account_id: int, balance: float,
           low_bal, low_eq, max(0.0, drawdown), stamp, account_id))
 
 
+def open_a_fresh_day(conn: sqlite3.Connection, account_id: int,
+                     balance: float, *, stamp: str | None = None) -> None:
+    """Start the daily window again at `balance`. For reset books, not a new day.
+
+    **A PHASE RESET IS NOT A LOSS, and it was being reported as one.** When a
+    lineage passes a stage, `factory.advance` writes the next stage's starting
+    balance over the books and the daily anchor with it -- then set
+    `day_rollover_date = NULL` to have `touch_account` re-anchor on the next
+    snapshot. The trouble is WHOSE snapshot that is: the broker account has not
+    been reset yet, so the first tick after the advance carries the OLD stage's
+    closing balance, and `touch_account` dutifully anchored the fresh stage's
+    day to it.
+
+    16 Oct 2026, account 16: eval1 passed at 110,188 and was advanced at
+    13:43:24. The next tick anchored the day at 110,188; the operator then put
+    the demo back to 100,000 for eval2; and the guard read 10,188 gone, 9.25% of
+    the day, past a 5% line -- a critical, on a brand-new stage that had not
+    placed a trade. `/health` went to `degraded` on it.
+
+    So the caller that KNOWS the figure states it, rather than nulling the date
+    and hoping the next tick agrees. `day_low_*` go with it: they are the day's
+    worst point, `touch_account` only resets them when the date rolls, and a low
+    carried over from the stage before is a loss attributed to an account that
+    has not traded. The day's key comes from the firm's own rollover hour --
+    there is one definition of when a day starts and this is not a second one.
+    """
+    stamp = stamp or now()
+    row = conn.execute(
+        "SELECT f.daily_reset_hour_utc FROM prop_account a JOIN firm f "
+        "USING (firm_id) WHERE a.account_id=?", (account_id,)).fetchone()
+    if row is None:
+        return
+    conn.execute(
+        "UPDATE prop_account SET daily_start_balance=?, day_rollover_date=?, "
+        "day_low_balance=?, day_low_equity=?, updated_at=? WHERE account_id=?",
+        (balance, trading_day(stamp, row["daily_reset_hour_utc"]),
+         balance, balance, stamp, account_id))
+
+
 def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     """How far this account is from each line that matters, from the firm's numbers.
 

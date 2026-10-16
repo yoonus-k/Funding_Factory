@@ -1804,6 +1804,12 @@ def reset_fleet(conn: sqlite3.Connection, *, reseat: bool = False) -> dict:
                    routing_locked=0, routing_lock_reason=NULL, updated_at=?
              WHERE account_id=?
         """, (start, start, start, start, start, start, stamp, row["account_id"]))
+        # The day starts again too. This one got the anchor right and left
+        # `day_low_balance` / `day_low_equity` alone, so a fleet reset carried
+        # the morning's worst point onto books that had just been zeroed --
+        # `factory.daily_room` reads the lows for `worst_lost`, and the firm
+        # judges the day on its worst point.
+        fleet.open_a_fresh_day(conn, int(row["account_id"]), start, stamp=stamp)
 
     # Seats are rebuilt rather than edited: `start_step_for` reads the seats
     # that are already claimed, so re-seating on top of stale rows would push

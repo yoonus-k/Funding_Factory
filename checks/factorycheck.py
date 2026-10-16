@@ -1806,6 +1806,86 @@ def test_the_clock_is_printed_in_riyadh():
           factory.daily_room(conn, acc)["reset_label"], "03:00 Riyadh")
 
 
+def test_a_phase_reset_is_not_a_loss():
+    print(chr(10) + "27f. passing a stage does not fail the day")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    aid = open_one(conn)
+
+    # eval1 passes at 110,188, which is where the real account 16 was.
+    _as_today(conn, aid, daily_start_balance=100_000.0, balance=110_188.0,
+              equity=110_188.0, day_low_balance=97_475.0,
+              day_low_equity=97_475.0)
+    conn.execute("UPDATE prop_account SET peak_balance=110188.0, "
+                 "max_drawdown_pct=0.0924 WHERE account_id=?", (aid,))
+    hedge_settled(conn, aid, 1000.0)
+    r = factory.advance(conn, {"outcome": "passed"}, actor="check")
+    check("the stage is advanced", r.get("ok"), True)
+
+    acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (aid,)).fetchone()
+    start = float(acc["starting_balance"])
+    check("the books start again at the stage's opening balance",
+          acc["balance"], start)
+    check("...equity with them", acc["equity"], start)
+    check("...the peak too", acc["peak_balance"], start)
+    check("...and the drawdown eval1 ran up is not a fact about eval2",
+          acc["max_drawdown_pct"], 0.0)
+
+    # THE ANCHOR. It used to be nulled so the next snapshot would set it -- and
+    # the next snapshot is the OLD account's, because the broker has not been
+    # reset yet. 16 Oct 2026: it anchored eval2's day at eval1's closing
+    # 110,188, the operator put the demo back to 100,000, and the guard called
+    # a brand-new stage's day failed by 9.25%.
+    check("the day is anchored where the stage opens",
+          acc["daily_start_balance"], start)
+    check("...and stamped, so a tick cannot re-anchor it",
+          acc["day_rollover_date"], fleet.trading_day(now_iso(), 21))
+    check("...and the day's worst point is not the last stage's",
+          (acc["day_low_balance"], acc["day_low_equity"]), (start, start))
+
+    room = factory.daily_room(conn, acc)
+    check("so nothing has been lost today", room["lost"], 0.0)
+    check("...nothing is the worst point either", room["worst_lost"], 0.0)
+    check("...the day is not breached", room["breached"], False)
+    check("...and the whole allowance is there", room["left"],
+          round(start * 5.0 / 100.0, 2))
+    factory._check_daily(conn, aid)
+    check("...so a pass raises no breach",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE "
+                       "kind='hedge_daily_breach'").fetchone()["n"], 0)
+
+    # The stale tick that follows: the broker still reports eval1's balance for
+    # a few seconds. It must not read as a loss -- the anchor is BELOW it.
+    _touch(conn, aid, 110_188.0, 110_188.0, now_iso())
+    acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (aid,)).fetchone()
+    check("a tick from the old account does not move the anchor",
+          acc["daily_start_balance"], start)
+    factory._check_daily(conn, aid)
+    check("...and raises no breach either",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE "
+                       "kind='hedge_daily_breach'").fetchone()["n"], 0)
+
+    # -- and the ladder's reset does the same -----------------------------
+    lad = control.account_add(conn, firm_id="wb", login="L-9", server="s",
+                              label="ladder", phase="eval1", actor="check")
+    assert lad.get("ok", True), lad
+    lid = int(lad["account_id"])
+    _as_today(conn, lid, daily_start_balance=100_000.0, balance=96_000.0,
+              equity=96_000.0, day_low_balance=93_000.0, day_low_equity=93_000.0)
+    control.reset_fleet(conn)
+    acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (lid,)).fetchone()
+    check("a fleet reset does not carry the morning's worst point over",
+          (acc["day_low_balance"], acc["day_low_equity"]),
+          (acc["balance"], acc["balance"]))
+    check("...and anchors the day where the books now start",
+          acc["daily_start_balance"], acc["balance"])
+    check("...so the day's worst loss is nothing",
+          factory.daily_room(conn, acc)["worst_lost"], 0.0)
+
+
 def test_an_alert_does_not_outlive_its_condition():
     print(chr(10) + "34. A refusal ends, and a closed account raises nothing")
     conn = fresh()
@@ -2104,6 +2184,7 @@ def main() -> int:
     test_the_worst_point_is_what_failed_it()
     test_an_anchor_from_yesterday_is_not_an_answer()
     test_the_clock_is_printed_in_riyadh()
+    test_a_phase_reset_is_not_a_loss()
     test_an_alert_does_not_outlive_its_condition()
     test_the_ladder_cannot_reach_the_factorys_account()
     test_a_hand_written_hedge_account_cannot_be_hedged_on()

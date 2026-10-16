@@ -470,11 +470,19 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # issued them.
     stamp = now()
     start = float(account["starting_balance"] or 0)
+    # EVERY FIGURE THE OLD STAGE LEFT BEHIND. `equity` and `max_drawdown_pct`
+    # were missing: the first read eval1's floating P&L on an account whose
+    # books had just been zeroed, and the second is a MAX accumulator, so the
+    # drawdown eval1 ran up was carried into eval2 as a fact about eval2.
     conn.execute("""UPDATE prop_account SET phase=?, status=?, balance=?,
-                        peak_balance=?, trough_balance=?, daily_start_balance=?,
-                        day_rollover_date=NULL, activated_at=?, updated_at=?
+                        equity=?, peak_balance=?, trough_balance=?,
+                        max_drawdown_pct=0, activated_at=?, updated_at=?
                     WHERE account_id=?""",
                  (nxt, nxt, start, start, start, start, stamp, stamp, account_id))
+    # And the daily window starts again HERE, at the stage's own opening
+    # balance, rather than wherever the next tick happens to land. See
+    # `fleet.open_a_fresh_day`: the next tick is the OLD account's.
+    fleet.open_a_fresh_day(conn, int(account_id), start, stamp=stamp)
     if body.get("login") or body.get("server"):
         conn.execute("UPDATE prop_account SET broker_login=COALESCE(?,broker_login), "
                      "broker_server=COALESCE(?,broker_server), updated_at=? "
