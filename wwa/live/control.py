@@ -365,7 +365,6 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
                 external_ref: str | None = None, purchased_at: str | None = None,
                 note: str | None = None, reference: str | None = None,
                 charge_fee: bool = False, fee: float | None = None,
-                fee_from_hedge_account_id: int | None = None,
                 risk_pct: float = DEFAULT_RISK_PCT,
                 actor: str = "operator") -> dict:
     """Record an evaluation you have bought.
@@ -424,24 +423,35 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
     booked = None
     if fee:
         booked = -fee
-        # `fee_from_hedge_account_id` says the fee was WITHDRAWN FROM THE HEDGE
-        # ACCOUNT to pay for this evaluation, rather than paid from the bankroll
-        # by card. It is still a fee either way -- it counts against the
-        # strategy's result -- but it leaves a different pot, and booking it
-        # against both would show the money leaving twice. See
-        # `fleet.bankroll`.
+        # **A FEE IS ALWAYS A BANKROLL EXPENSE**, so `hedge_account_id` is
+        # NULL here and this function no longer takes an argument that could
+        # make it anything else.
+        #
+        # It used to: `fee_from_hedge_account_id` wrote the fee against a hedge
+        # account, and `fleet.bankroll` then counted it out of the float and
+        # never out of the bankroll. The trouble is that nothing moved at the
+        # broker. Measured on 16 Oct 2026: attempt 16 was bought that way, the
+        # books said the float held 2,400.00, the broker held 3,000.00, and the
+        # reconciliation reported a 600 drift it could not explain -- while the
+        # operator had already withdrawn the money to the bankroll by hand
+        # sixteen minutes earlier, which is the honest version of the same
+        # intent.
+        #
+        # Money coming out of the float to buy a challenge is a WITHDRAWAL,
+        # recorded as its own movement, and then this. Two rows, each true on
+        # its own, and the broker's balance agrees with both.
+        # `factory.open_lineage` does it in that order.
         conn.execute("""
             INSERT INTO cash_flow (account_id, hedge_account_id, firm_id, kind,
                                    amount, currency, at_ts, reference,
                                    entered_by)
-            VALUES (?,?,?,'eval_fee',?,?,?,?,?)
-        """, (account_id, fee_from_hedge_account_id, firm_id, booked, currency,
+            VALUES (?,NULL,?,'eval_fee',?,?,?,?,?)
+        """, (account_id, firm_id, booked, currency,
               purchased_at or stamp, reference, actor))
     safety.audit(conn, actor, "account_add", "account", str(account_id),
                  after={"firm": firm_id, "login": login, "phase": phase,
                         "risk_pct": float(risk_pct), "fee": fee})
     return _ok(account_id=account_id, starting_balance=start, fee_booked=booked,
-               fee_from_hedge_account_id=fee_from_hedge_account_id,
                risk_pct=float(risk_pct))
 
 

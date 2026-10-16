@@ -112,12 +112,28 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                            "FROM prop_account").fetchone()["n"]
         login, server = f"pending-{seq}", server or "pending"
 
+    # STEP ONE, AND ONLY IF THE MONEY IS COMING OUT OF THE FLOAT: the float
+    # comes back to the bankroll. A real movement, booked before the purchase,
+    # because that is the order it happens in -- the broker's balance drops,
+    # and the reconciliation expects it to. Recording it as part of the fee
+    # instead is what left the books 600 short of the broker on 16 Oct 2026.
+    if paid_from:
+        pulled = hedge_movement(
+            conn, {"hedge_account_id": paid_from, "kind": "withdrawal",
+                   "amount": fee,
+                   "note": f"to the bankroll, to buy a {firm_id} challenge"},
+            actor=actor)
+        if not pulled.get("ok", True):
+            return pulled
+
+    # STEP TWO: the fee, against the BANKROLL, whatever paid for it. No
+    # `fee_from_hedge_account_id` -- that argument is what made a fee leave two
+    # pots at once, and `control.account_add` no longer takes it.
     added = control.account_add(
         conn, firm_id=firm_id, login=login, server=server,
         label=body.get("label") or "factory", phase="eval1",
         starting_balance=body.get("starting_balance"),
         charge_fee=True, fee=fee,
-        fee_from_hedge_account_id=paid_from,
         risk_pct=p1.risk_pct_points, actor=actor,
         note=body.get("note") or "funding factory lineage")
     if not added.get("ok", True):
@@ -127,38 +143,51 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # The fee IS the initial sunk cost: everything the hedge must recover starts
     # here. Workbook row 10, K = sunk / MLL%.
     started = hedger.start_stage(conn, account_id, "eval1", sunk_cost=fee)
-    if paid_from:
-        control._refresh_hedge_funded(conn, paid_from)
     safety.audit(conn, actor, "factory.open_lineage", "prop_account", account_id,
                  after={"fee": fee, "k_per_percent": started["k_per_percent"],
                         "risk_pct": p1.risk_pct_points, "rr": p1.rr,
                         "paid_from": paid_from or "bankroll"})
     return {"ok": True, "account_id": account_id, "fee": fee,
-            "paid_from": paid_from or "bankroll", **started}
+            # What actually happened, in the words the ledger now uses: the
+            # fee always came out of the bankroll, and `withdrew_from` says
+            # where the bankroll got it from first.
+            "paid_from": "bankroll", "withdrew_from": paid_from, **started}
 
 
 def _fee_source(conn: sqlite3.Connection, asked, fee: float):
-    """Where this evaluation's fee is being paid from.
+    """Which hedge account to WITHDRAW the fee from first, if any.
 
-    Two answers, and the operator picks per attempt:
+    **A FEE IS ALWAYS A BANKROLL EXPENSE.** That is the correction this
+    function carries, and it is not bookkeeping pedantry. A prop firm is paid
+    by card, out of your own money; the hedge float is money sitting at a
+    broker so it can carry a position. Those are two pots and the money moves
+    between them in a step of its own.
 
-      * **the bankroll** (the default, and `paid_from` omitted or 'bankroll').
-        What a card payment is. The fee reduces what is left to spend and does
-        not touch the hedge float.
-      * **a hedge account** (`paid_from` = its id, or 'hedge' for the active
-        one). The money is withdrawn from the broker to buy the challenge, so
-        it leaves the float instead.
+    It used to book the fee straight against the hedge account --
+    `cash_flow.hedge_account_id` set, so `fleet.bankroll` counted it out of the
+    float and never out of the bankroll. Measured on 16 Oct 2026: attempt 16
+    was bought that way, the books said the float held 2,400.00 and the broker
+    plainly held 3,000.00, and the reconciliation stood there reporting a 600
+    drift it could not explain -- **because no money had actually left the
+    broker.** The operator had already withdrawn 568.44 to the bankroll
+    sixteen minutes earlier, which is the honest version of the same intent,
+    and the purchase then debited the float a second time.
 
-    The default is the bankroll because the float has to survive the premium
-    stream: a full journey pays 2,355.56 in hedge premiums, 79% of a $3,000
-    account, all of it before the payout arrives. Taking fees out of the same
-    pot is allowed -- it is real, and the profit is sitting right there -- but
-    it is a choice, not a default.
+    So the flow is the one the money really takes, in two movements that are
+    each true on their own:
 
-    A hedge account cannot pay a fee it is not holding. Refusing is the whole
-    value of asking: the alternative is a float whose book goes negative while
-    the broker's balance plainly did not, which reads as a reconciliation
-    failure a week later with no way left to tell what happened.
+      1. `hedge_withdrawal` -- the float comes back to the bankroll. The
+         broker's balance drops; the reconciliation expects it to.
+      2. `eval_fee` against the BANKROLL. Always. Whatever paid for it.
+
+    `paid_from` therefore no longer means "charge this account". It means
+    "take the fee out of this float first", and the caller records both rows.
+    Omitted or 'bankroll' means the money is already in the bankroll and only
+    step 2 happens.
+
+    A hedge account cannot hand over money it is not holding. Refusing is the
+    whole value of asking: the alternative is a float whose book goes negative
+    while the broker's balance plainly did not, which is the failure above.
     """
     want = str(asked or "bankroll").strip().lower()
     if want in ("", "bankroll"):
@@ -194,7 +223,8 @@ def _fee_source(conn: sqlite3.Connection, asked, fee: float):
     if acct["balance"] + 1e-9 < fee:
         return None, _refuse(
             f"{acct['label']} holds {acct['balance']:,.2f} and the fee is "
-            f"{fee:,.2f}. Pay it from the bankroll, or fund the account first.")
+            f"{fee:,.2f}. Withdraw less, pay from the bankroll, or fund the "
+            f"account first.")
     return acct["hedge_account_id"], None
 
 

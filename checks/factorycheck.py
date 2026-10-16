@@ -1283,43 +1283,59 @@ def test_the_money_adds_up_whichever_pot_pays():
     check("...and the account's book agrees with the broker",
           factory.reconcile(conn)["agrees"], True)
 
-    # ---- the other option: pay the next fee out of the hedge account ------
+    # ---- taking the fee out of the float: TWO movements, not one tag -----
+    # A fee is always a bankroll expense -- a prop firm is paid by card, out of
+    # your own money. Money coming out of the float to afford it is a
+    # WITHDRAWAL, and it is its own row. Booking the fee against the hedge
+    # account instead left the books 600 short of a broker that had plainly
+    # not moved: measured live on 16 Oct 2026, book 2,400.00 against a broker
+    # holding 3,000.00, with a reconciliation standing there unable to say why.
     opened = factory.open_lineage(conn, {"firm_id": "wb", "paid_from": "hedge"},
                                   actor="check")
-    check("the fee can be paid from the float", opened["ok"], True)
-    check("...and says so", opened["paid_from"], hid)
+    check("the fee can be funded out of the float", opened["ok"], True)
+    check("...and the fee itself came from the bankroll",
+          opened["paid_from"], "bankroll")
+    check("...having withdrawn it from the float first",
+          opened["withdrew_from"], hid)
     second = int(opened["account_id"])
+
     r = conn.execute("SELECT hedge_account_id FROM cash_flow WHERE account_id=? "
                      "AND kind='eval_fee'", (second,)).fetchone()
-    check("...by tagging the fee with the account", r["hedge_account_id"], hid)
+    check("the fee is NOT tagged to a hedge account", r["hedge_account_id"], None)
+    w = conn.execute("""SELECT amount, note FROM cash_flow
+                         WHERE hedge_account_id=? AND kind='hedge_withdrawal'
+                         ORDER BY flow_id DESC LIMIT 1""", (hid,)).fetchone()
+    check("...and a withdrawal of exactly the fee was recorded", w["amount"], 600.0)
+    check("...saying what it was for", "challenge" in (w["note"] or ""), True)
 
     b = fleet.bankroll(conn)
-    # THE POINT OF TELLING THEM APART. A fee withdrawn from Exness to buy a
-    # challenge did not come out of the bank, and booking it against both would
-    # show the same 600 leaving twice.
-    check("the bankroll did NOT pay for it", b["available"], 2000.0)
-    check("...the float did", b["in_hedge_accounts"], 2400.0)
+    check("the bankroll paid for it", b["available"], 2000.0)
+    check("...the float handed over the cash", b["in_hedge_accounts"], 2400.0)
     check("...it is still a fee against the strategy", b["net"], -600.0)
     check("...and the total fell by exactly one fee", b["total"], 4400.0)
-    check("fees are split by where they came from",
-          (b["fees_from_bankroll"], b["fees_from_hedge"]), (600.0, 600.0))
+    # No fee is a "hedge fee" any more. The split survives for rows written
+    # before this changed; nothing new lands on that side.
+    check("every fee is a bankroll fee",
+          (b["fees_from_bankroll"], b["fees_from_hedge"]), (1200.0, 0.0))
 
-    # The broker has to actually hand it over, and the book follows.
+    # THE WHOLE POINT: the broker really does hand it over, and because the
+    # withdrawal is on record the reconciliation EXPECTS the balance to drop.
     beat(2400.0)
-    check("the account's book follows the fee out",
+    check("the account's book follows the money out",
           factory.reconcile(conn)["book"], 2400.0)
-    check("...and still agrees with the broker",
-          factory.reconcile(conn)["agrees"],
-          True)
+    check("...and agrees with the broker", factory.reconcile(conn)["agrees"], True)
 
-    # ---- and it cannot pay for what it is not holding ---------------------
+    # ---- and it cannot hand over what it is not holding -------------------
     hedge_settled(conn, second, 540.0)
     factory.advance(conn, {"outcome": "blown"}, actor="check")
     beat(100.0)
     refused = factory.open_lineage(conn, {"firm_id": "wb", "paid_from": "hedge"},
                                    actor="check")
     check("a float that cannot cover the fee refuses", refused["ok"], False)
-    check("...and says what it holds", "100.00" in refused["reason"], True)
+    check("...and says what it holds", "100.00" in str(refused.get("reason", "")), True)
+    check("...having written nothing down",
+          conn.execute("SELECT COUNT(*) n FROM cash_flow WHERE kind='eval_fee'"
+                       ).fetchone()["n"], 2)
 
 
 def test_a_settled_attempt_moves_the_bankroll_by_its_own_result():

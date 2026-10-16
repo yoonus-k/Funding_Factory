@@ -7610,35 +7610,50 @@ reset ${reset.accounts} account(s) to eval1 and `
             const body = { firm_id: got.firm_id };
             if (got.fee !== null) body.fee = got.fee;
 
-            /* WHICH POT PAID FOR IT. Two real answers and they are not the same
-               money: by card from the bankroll, or withdrawn from the hedge
-               account, where the last attempt's profit is already sitting.
-               Booking it against both would show the same 600 leaving twice,
-               so it is asked rather than assumed.
+            /* WHERE THE BANKROLL GETS THE MONEY, not which pot is charged.
+               The fee is ALWAYS a bankroll expense now -- a prop firm is paid
+               by card, out of your own money -- and the only question is
+               whether the bankroll needs topping up from the float first.
 
-               The bankroll is the default because the float has to survive the
-               premium stream -- a full journey pays 2,355.56 in premiums, 79%
-               of a $3,000 account, all of it before any payout arrives. */
-            let float_ = null;
+               It used to be "which pot pays", which booked the fee straight
+               against the hedge account. Nothing moved at the broker, so the
+               books read 2,400.00 against a broker holding 3,000.00 and the
+               reconciliation stood there reporting a 600 drift. Saying yes
+               below records a WITHDRAWAL and then the fee: two movements, each
+               true on its own, and the broker's balance agrees with both. */
+            let float_ = null, bank = null;
             try {
                 const h = await getJSON('/factory/hedge');
                 float_ = h && h.selected;
+                bank = h && h.bankroll;
             } catch (e) { /* the question still has one sensible answer */ }
+
+            const price = got.fee !== null ? got.fee : null;
             if (float_ && float_.balance !== null) {
-                const useFloat = confirm(
-                    'Pay this fee out of the hedge account?\n\n'
+                const have = bank && bank.available !== undefined
+                    ? bank.available : null;
+                const short = have !== null && price !== null && have < price;
+                const pull = confirm(
+                    'Take the fee out of the hedge float first?'
+                    + '\n\n'
+                    + (have === null ? ''
+                       : ('The bankroll has ' + fNum(have, 2)
+                          + (short ? ' — not enough for this fee.' : '.') + '\n'))
                     + 'OK  — withdraw it from ' + float_.label
-                    + ' (holding ' + fNum(float_.balance, 2) + ')\n'
-                    + 'Cancel — pay it from the bankroll, by card\n\n'
-                    + 'Either is fine. The bankroll is the usual one: the hedge '
-                    + 'float has to carry the premiums.');
-                if (useFloat) body.paid_from = float_.hedge_account_id;
+                    + ' (holding ' + fNum(float_.balance, 2)
+                    + '), then buy from the bankroll' + '\n'
+                    + 'Cancel — buy from the bankroll as it stands'
+                    + '\n\n'
+                    + 'Either way the FEE is booked against the bankroll. This '
+                    + 'only decides whether a withdrawal is recorded first.');
+                if (pull) body.paid_from = float_.hedge_account_id;
             }
 
             const result = await post('/factory/lineage', body);
             if (result) {
-                toast(`lineage #${result.account_id} open, K ${result.k_per_percent.toFixed(2)}`
-                      + (body.paid_from ? ' — fee from the hedge account' : ''), 'good');
+                toast(`lineage #${result.account_id} open, K ${fNum(result.k_per_percent, 2)}`
+                      + (result.withdrew_from
+                         ? ' — withdrew the fee from the float first' : ''), 'good');
                 renderFactory();
                 journeyAt = 0; maybeRenderJourney(true);
                 hedgeAt = 0; maybeRenderHedge(true);
