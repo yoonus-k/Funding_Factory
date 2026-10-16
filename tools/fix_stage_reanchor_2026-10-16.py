@@ -49,6 +49,17 @@ It also clears any `hedge_daily_breach` the bad anchor raised, which is sound
 because `factory._check_daily` would clear it on the next snapshot anyway once
 the anchor is right; doing it here means the channel gets the resolution line
 rather than silence.
+
+AND THE REFUSALS THAT OUTLIVED THEIR PROP TRADE
+
+Same incident, second alarm. `hedge_refused` is critical because a prop trade
+is running UNHEDGED, and nothing ever cleared it -- a refused pair never
+receives a HEDGE_CLOSED, because there is no hedge to close. `_apply_event`
+now clears it on the PROP_CLOSED for that ticket; the rows below are the ones
+whose PROP_CLOSED had already gone by. That event is the evidence, and it is
+REQUIRED to exist before anything here is cleared: without it the trade may
+still be running unhedged, and quietening that alarm is the one thing this
+script must never do.
 """
 import os
 import pathlib
@@ -125,11 +136,15 @@ for r in rows:
     if not traded_since and off:
         candidates.append((r, off))
 
-if not candidates:
-    print("\nnothing to do -- every untraded stage's marks sit at its opening.")
+refusals_open = [a for a in safety.open_alerts(conn)
+                 if a["kind"] == "hedge_refused"]
+if not candidates and not refusals_open:
+    print("\nnothing to do -- every untraded stage's marks sit at its "
+          "opening, and no refusal is open.")
     raise SystemExit(0)
 
-print(f"\nTO REPAIR: {', '.join('#' + str(r['account_id']) for r, _ in candidates)}")
+print(f"\nTO REPAIR: "
+      f"{', '.join('#' + str(r['account_id']) for r, _ in candidates) or 'no marks'}")
 
 before = {r["account_id"]: factory.daily_room(
     conn, conn.execute("SELECT * FROM prop_account WHERE account_id=?",
@@ -167,7 +182,42 @@ for aid, room in after.items():
           f"worst {room['worst_lost'] or 0:,.2f}  left {room['left'] or 0:,.2f}"
           f"  status {room['status']}")
 
+# ---- the refusals whose prop trade has already closed --------------------
+stale_refusals = []
+for live in safety.open_alerts(conn):
+    if live["kind"] != "hedge_refused":
+        continue
+    ticket = live["dedupe_key"].rsplit(":", 1)[-1]
+    closed = conn.execute(
+        "SELECT at_ts FROM factory_event WHERE kind='PROP_CLOSED' "
+        "AND prop_ticket=? ORDER BY at_ts LIMIT 1", (ticket,)).fetchone()
+    if closed is None:
+        print(f"\n  LEFT OPEN  {live['dedupe_key']} -- no PROP_CLOSED for "
+              f"ticket {ticket}; that trade may still be unhedged.")
+        continue
+    stale_refusals.append((live["dedupe_key"], ticket, closed["at_ts"]))
+
+for key, ticket, at in stale_refusals:
+    print(f"\n  CLEARING   {key} -- prop ticket {ticket} closed {at[:19]}")
+    safety.clear_alert(conn, key)
+
 checks = [
+    ("every cleared refusal had a PROP_CLOSED behind it",
+     all(conn.execute("SELECT 1 FROM factory_event WHERE kind='PROP_CLOSED' "
+                      "AND prop_ticket=?", (tk,)).fetchone() is not None
+         for _, tk, _ in stale_refusals)),
+    ("no refusal is left open whose prop trade has closed",
+     not [a for a in safety.open_alerts(conn) if a["kind"] == "hedge_refused"
+          and conn.execute("SELECT 1 FROM factory_event WHERE "
+                           "kind='PROP_CLOSED' AND prop_ticket=?",
+                           (a["dedupe_key"].rsplit(":", 1)[-1],)).fetchone()]),
+    # THE PAIRS KEEP THEIR STATE. `hedge_stage.refused` counts these rows, and
+    # rewriting one to quieten an alarm would destroy the evidence that the
+    # alarm was right.
+    ("the refused pairs are still on the books", all(
+        conn.execute("SELECT state FROM hedge_position WHERE prop_ticket=?",
+                     (tk,)).fetchone()["state"] == "refused"
+        for _, tk, _ in stale_refusals)),
     ("the anchor is where the books stand", all(
         round(float(conn.execute(
             "SELECT daily_start_balance d FROM prop_account WHERE account_id=?",
@@ -209,7 +259,9 @@ if not all(held for _, held in checks):
 
 if APPLY:
     conn.execute("COMMIT")
-    print(f"\napplied: {len(candidates)} stage(s) re-anchored.")
+    print(f"\napplied: {len(candidates)} stage(s) re-anchored, "
+          f"{len(stale_refusals)} spent refusal(s) cleared.")
 else:
     conn.execute("ROLLBACK")
-    print(f"\nrehearsed: would re-anchor {len(candidates)}. Re-run with --apply.")
+    print(f"\nrehearsed: would re-anchor {len(candidates)} and clear "
+          f"{len(stale_refusals)} refusal(s). Re-run with --apply.")
