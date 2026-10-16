@@ -109,7 +109,29 @@ global.fetch = async (url) => {
 };
 global.setInterval = () => 0;
 global.setTimeout = () => 0;
-global.vegaEmbed = async () => ({});
+/* A CHART DRAWN INTO SOMETHING THAT IS NOT DISPLAYED IS NOT DRAWN.
+ * Vega-Lite's `width: "container"` measures the parent, and the hedge curve's
+ * parent is inside a `<dialog>`: embedding while that dialog is shut produced
+ * a canvas of zero width AND marked the spec as already drawn, so opening the
+ * dialog skipped the embed and the panel came up blank.
+ *
+ * Only targets that actually sit inside a `<dialog>` count -- the rotation
+ * calendar is a chart in an ordinary panel and embedding that is exactly
+ * right. The set is read out of the markup rather than listed here, so a
+ * chart moved into a dialog later is covered without anybody remembering. */
+const inDialog = new Set();
+// `<dialog` must carry attributes to count: the stylesheet's own comment
+// says "A native <dialog>: it comes with a backdrop", and a bare tag in
+// prose matched, swallowing the header and the calendar with it.
+for (const block of html.match(/<dialog\s+[^>]*>[\s\S]*?<\/dialog>/g) || []) {
+  for (const m of block.matchAll(/\bid="([\w-]+)"/g)) inDialog.add(m[1]);
+}
+let embeds = [];
+global.vegaEmbed = async (target) => {
+  const id = String(target).replace(/^#/, '');
+  if (inDialog.has(id)) embeds.push(String(target));
+  return {};
+};
 // `navigator` is a getter-only global on newer node, so it is defined
 // rather than assigned.
 if (!global.navigator || !global.navigator.clipboard) {
@@ -187,6 +209,14 @@ api.__setJSON(async (url) => {
       continue;
     }
     await run(name, fn, ...args);
+  }
+
+  if (embeds.length) {
+    failures++;
+    console.log('FAIL no chart is embedded into a closed dialog | '
+      + `vegaEmbed called for ${embeds.join(', ')} with nothing open`);
+  } else {
+    console.log('PASS no chart is embedded into a closed dialog');
   }
 
   /* 'NON-EMPTY' IS A WEAK ASSERTION -- a card reading `-undefined` is

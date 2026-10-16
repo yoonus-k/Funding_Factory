@@ -2317,13 +2317,21 @@
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
                 <span class="panel-title">💰 Hedge accounts</span>
-                <!-- NOBODY TYPES ONE IN. The agent reports the login, balance,
-                     equity, free margin and currency on every heartbeat; an
-                     unknown login becomes a row by itself. The only thing a
-                     person has to say is where its money came from, because no
-                     API can know that. -->
-                <span class="hint">discovered from the agent — click a row to
-                    see its chart and its money</span>
+                <!-- NO ＋ ON THIS PANEL, AND THAT IS THE DESIGN. The agent
+                     reports the login, balance, equity, free margin and
+                     currency on every heartbeat, and an unknown login becomes
+                     a row by itself -- the one source that cannot be mistyped.
+                     `factory.hedge_account_save` refuses to create: a hedge
+                     account typed in by hand is a row the books believe in and
+                     no agent can place an order on, which is worse than not
+                     having it.
+
+                     The hint says so OUT LOUD now. "Discovered from the agent"
+                     was accurate and read as decoration, so the absence of the
+                     button looked like an oversight rather than an answer. -->
+                <span class="hint" title="Start a hedge agent against the new broker login and it registers itself on its first heartbeat — usually within a few seconds. There is no form because a hedge account nothing can trade is worse than no row at all.">they
+                    add themselves — run a hedge agent against a login and it
+                    appears here · click a row for its chart and its money</span>
                 <span class="spacer"></span>
                 <!-- TWO BUTTONS, NOT ONE THAT ASKS WHICH WAY. A confirm
                      dialog whose OK means "money in" and whose Cancel means
@@ -6959,7 +6967,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('hedge-accounts').innerHTML = rows;
             document.getElementById('hedge-accounts-empty').textContent =
                 accounts.length
-                ? 'Click a row for its chart, its money and what it carried.'
+                ? 'Click a row for its chart, its money and what it carried. '
+                  + 'To add another: point a hedge agent at the new broker login '
+                  + 'and it registers itself on its first heartbeat.'
                 : 'no hedge account has reported yet. Start the hedge agent and it '
                 + 'registers itself — nothing here is typed in.';
 
@@ -7017,10 +7027,21 @@ reset ${reset.accounts} account(s) to eval1 and `
 
             const box = document.getElementById('hedge-curve');
             const empty = document.getElementById('hedge-curve-empty');
-            // ONE EMBED PER SPEC. `vegaEmbed` tears the canvas down and builds
-            // it again, so running it on every 20s refresh re-rendered a chart
-            // somebody was panning. The spec is the identity of the drawing;
-            // if it has not moved, neither has the chart.
+            /* ONE EMBED PER SPEC, AND ONLY WHILE THE DIALOG IS OPEN.
+               `vegaEmbed` tears the canvas down and builds it again, so running
+               it on every 20s refresh re-rendered a chart somebody was panning
+               -- the spec is the identity of the drawing, and if it has not
+               moved neither has the chart.
+
+               But the container now lives inside a `<dialog>`, and this
+               renderer also runs from the Hedge sub-tab's own poll while that
+               dialog is SHUT. Vega measured a closed dialog, drew into a box
+               of zero width, and set the stamp -- so when the dialog was then
+               opened the spec had not changed, the embed was skipped, and the
+               panel was blank. A chart cannot be drawn into something that is
+               not being displayed, so it is not attempted: the stamp is
+               cleared when the dialog opens, which makes the first visible
+               render always draw. */
             const stamp = d.curve_spec ? JSON.stringify(d.curve_spec) : null;
             if (!d.curve_spec) {
                 box.innerHTML = '';
@@ -7030,6 +7051,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             } else if (typeof vegaEmbed === 'undefined') {
                 box.innerHTML = '';
                 empty.textContent = 'chart library unavailable (offline?)';
+            } else if (!hedgeOpen) {
+                // Deliberately nothing: no embed, no stamp. The open handler
+                // draws it, at a size that exists.
             } else if (stamp !== hedgeCurveStamp) {
                 empty.textContent = '';
                 hedgeCurveStamp = stamp;
@@ -7211,6 +7235,12 @@ reset ${reset.accounts} account(s) to eval1 and `
             hedgePick = Number(row.dataset.hedge);
             localStorage.setItem('wwa_hedge_pick', String(hedgePick));
             hedgeOpen = true;
+            // A FRESH DRAW EVERY TIME IT OPENS. The box had no width until
+            // this instant, and it may be a different account from the last
+            // one -- so whatever was stamped describes a chart that is not on
+            // screen any more.
+            hedgeCurveStamp = null;
+            document.getElementById('hedge-curve').innerHTML = '';
             openModal('dlg-hedge');
             maybeRenderHedge(true);
         });
@@ -7221,7 +7251,12 @@ reset ${reset.accounts} account(s) to eval1 and `
            `hedgePick` SURVIVES the close: the 20s refresh still fetches that
            account's detail, so reopening is instant and the Fund / Withdraw
            buttons keep acting on the row you last looked at. */
-        dlg('dlg-hedge').addEventListener('close', () => { hedgeOpen = false; });
+        dlg('dlg-hedge').addEventListener('close', () => {
+            hedgeOpen = false;
+            // The canvas inside a shut dialog is measured at zero on the next
+            // open, so it is dropped rather than left to be reused.
+            hedgeCurveStamp = null;
+        });
 
         // ---- the journey ---------------------------------------------------
         /* NOT part of the 4-second poll. `/factory/state` describes the present
