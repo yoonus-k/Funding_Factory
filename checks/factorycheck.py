@@ -1567,11 +1567,27 @@ def _as_today(conn, aid, **cols):
                         (aid,)).fetchone()
 
 
+def _traded(conn, aid, ticket=8000):
+    """One fill, so this account's telemetry is believable.
+
+    `fleet.touch_account` ignores a snapshot that contradicts freshly-stated
+    books until the account trades -- a balance cannot move without a trade,
+    and before one the reading is the terminal's previous account. Every test
+    below that moves a balance has to say that a trade happened first, because
+    in the world it describes one did.
+    """
+    factory.ingest(conn, [{"key": f"fill{ticket}", "kind": "PROP_ORDER_FILLED",
+                           "prop_ticket": ticket, "lineage_id": str(aid),
+                           "symbol": "XAUUSD", "side": "buy",
+                           "price": 4000.0, "sl": 3950.0}], node_id="prop")
+
+
 def test_the_day_is_the_firms_day():
     print("\n27a. the day turns over at the firm's hour, carrying its low")
     conn = fresh()
     conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
     aid = open_one(conn)
+    _traded(conn, aid)
 
     # 20:59 UTC on the 15th is still the day that BEGAN at 21:00 on the 14th,
     # which `trading_day` labels by its starting date.
@@ -1867,6 +1883,87 @@ def test_the_clock_is_printed_in_riyadh():
     acc = _as_today(conn, aid, daily_start_balance=100_000.0)
     check("a firm still on UTC midnight says so",
           factory.daily_room(conn, acc)["reset_label"], "03:00 Riyadh")
+
+
+def test_a_balance_cannot_move_without_a_trade():
+    print(chr(10) + "27g. the terminal is still showing the last account")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+
+    # The operator's own sequence, 16 Oct 2026. A lineage is bought while the
+    # terminal still holds the previous attempt's 91,058 -- the demo has not
+    # been reset yet, and the agent reports every five seconds regardless.
+    aid = open_one(conn)
+    acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (aid,)).fetchone()
+    start = float(acc["starting_balance"])
+    check("a bought lineage starts at its starting balance", acc["balance"], start)
+    check("...with the day anchored there", acc["daily_start_balance"], start)
+    check("...and the moment the books were stated written down",
+          acc["books_opened_at"] is not None, True)
+    check("...which is what makes the next snapshot answerable",
+          fleet.books_are_unproven(conn, aid, acc["books_opened_at"]), True)
+
+    row = _touch(conn, aid, 91_058.0, 91_058.0, now_iso())
+    check("the previous account's balance is not this account's",
+          row["balance"], start)
+    check("...it did not move the day's anchor",
+          row["daily_start_balance"], start)
+    check("...it did not become the day's low",
+          row["day_low_balance"], start)
+    check("...and it did not become the peak either", row["peak_balance"], start)
+    room = factory.daily_room(conn, row)
+    check("nothing has been lost", room["lost"], 0.0)
+    check("...and nothing banked", room["banked"], 0.0)
+    check("the card says it is showing books, not a reading",
+          room["awaiting_broker"], True)
+
+    # The demo comes back to 100,000. That AGREES with the books, so it is an
+    # ordinary tick and everything proceeds -- no freeze, no special case.
+    row = _touch(conn, aid, start, start, now_iso())
+    check("a tick that agrees with the books is folded in", row["balance"], start)
+    check("...and the day is still anchored where it opened",
+          row["daily_start_balance"], start)
+
+    # ---- and the freeze lifts the moment the account trades -------------
+    # A trade is the only thing that can move a balance, so a trade is what
+    # makes a reported balance believable.
+    factory.ingest(conn, [{"key": "f8801", "kind": "PROP_ORDER_FILLED",
+                           "prop_ticket": 8801, "lineage_id": str(aid),
+                           "symbol": "XAUUSD", "side": "buy",
+                           "price": 4000.0, "sl": 3950.0}], node_id="prop")
+    check("a fill proves the terminal is on this account",
+          fleet.books_are_unproven(conn, aid, acc["books_opened_at"]), False)
+    row = _touch(conn, aid, 97_000.0, 96_000.0, now_iso())
+    check("so a real loss lands", row["balance"], 97_000.0)
+    check("...and spends the day's allowance",
+          factory.daily_room(conn, row)["lost"], 4_000.0)
+    check("...and the card stops waiting",
+          factory.daily_room(conn, row)["awaiting_broker"], False)
+
+    # ---- the same guard after a PASS, where the stale figure is a GAIN --
+    # The pass case anchored at 110,188 and then read a 9.25% loss once the
+    # demo came back, which raised a critical against a stage that had never
+    # placed a trade. Here the stale tick is simply ignored.
+    _touch(conn, aid, 110_188.0, 110_188.0, now_iso())
+    hedge_settled(conn, aid, 1000.0)
+    assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+    stale = _touch(conn, aid, 110_188.0, 110_188.0, now_iso())
+    check("after a pass the old stage's balance is ignored too",
+          stale["balance"], start)
+    check("...so the new stage has its whole allowance",
+          factory.daily_room(conn, stale)["left"], round(start * 0.05, 2))
+    factory._check_daily(conn, aid)
+    check("...and no breach is raised on a stage that has not traded",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE "
+                       "kind='hedge_daily_breach'").fetchone()["n"], 0)
+    # The previous stage's pairs do NOT count as proof: `books_are_unproven`
+    # asks whether anything has happened SINCE the books were reopened.
+    fresh_books = conn.execute(
+        "SELECT books_opened_at FROM prop_account WHERE account_id=?",
+        (aid,)).fetchone()["books_opened_at"]
+    check("a pair from the stage before is not proof of this one",
+          fleet.books_are_unproven(conn, aid, fresh_books), True)
 
 
 def test_a_phase_reset_is_not_a_loss():
@@ -2247,6 +2344,7 @@ def main() -> int:
     test_the_worst_point_is_what_failed_it()
     test_an_anchor_from_yesterday_is_not_an_answer()
     test_the_clock_is_printed_in_riyadh()
+    test_a_balance_cannot_move_without_a_trade()
     test_a_phase_reset_is_not_a_loss()
     test_an_alert_does_not_outlive_its_condition()
     test_the_ladder_cannot_reach_the_factorys_account()

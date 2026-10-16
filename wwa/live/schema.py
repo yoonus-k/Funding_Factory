@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 
 class SchemaVersionError(RuntimeError):
@@ -1615,6 +1615,30 @@ V26 = [
     "ALTER TABLE factory_policy ADD COLUMN daily_danger_share REAL",
 ]
 
+# WHEN THESE BOOKS WERE SET, AND WHY THAT HAS TO BE WRITTEN DOWN.
+#
+# A freshly-bought challenge is at its starting balance. That is not a guess,
+# it is what "starting balance" means -- and the corollary is that a balance
+# CANNOT move away from it without a trade. The prop agent does not know any of
+# this: it reports whatever terminal it is attached to, every five seconds, and
+# for the minutes between buying a challenge and resetting the demo (or logging
+# into the new account) what it is attached to is the PREVIOUS account.
+#
+# 16 Oct 2026, three times in one day. A new eval was opened while the terminal
+# still held the blown attempt's 91,058, `fleet.touch_account` anchored the new
+# day there, the operator then reset Exness to 100,000 -- and the card read
+# "TODAY'S GAIN +8,942.00, today's limit is 14.82%". The same sequence after a
+# phase pass anchored at 110,188 and then read a 9.25% loss, which raised a
+# critical saying the firm had failed a stage that had never placed a trade.
+#
+# `books_opened_at` is the moment the books were last stated. Until this account
+# trades after it, a snapshot that contradicts them is not about this account,
+# and `touch_account` ignores it rather than averaging two different accounts
+# into one row. See `fleet.open_a_fresh_day` and `fleet.books_are_unproven`.
+V27 = [
+    "ALTER TABLE prop_account ADD COLUMN books_opened_at TEXT",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1641,6 +1665,7 @@ MIGRATIONS: dict[int, list[str]] = {
     24: V24,
     25: V25,
     26: V26,
+    27: V27,
 }
 
 

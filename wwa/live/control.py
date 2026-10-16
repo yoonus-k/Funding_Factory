@@ -419,6 +419,13 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
     except sqlite3.Error as error:
         return _fail(f"could not add: {error}")
     account_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    # THE DAY OPENS WHERE THE ACCOUNT DOES. Leaving `daily_start_balance` null
+    # for `fleet.touch_account` to fill meant the day was anchored by the first
+    # snapshot to arrive -- and for a factory lineage that snapshot is the
+    # PREVIOUS account's, because the terminal has not been switched over yet.
+    # It is the same mistake `factory.advance` made with a null rollover date,
+    # and it is the same cure.
+    fleet.open_a_fresh_day(conn, int(account_id), float(start), stamp=stamp)
 
     booked = None
     if fee:

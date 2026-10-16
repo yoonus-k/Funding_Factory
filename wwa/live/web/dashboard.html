@@ -7055,6 +7055,14 @@ reset ${reset.accounts} account(s) to eval1 and `
                        banked today`
                     : `the firm's ${q.rule_pct}% of ${fNum(q.anchor, 0)}`}
                     · fails below <b>${fNum(q.floor, 2)}</b></div>
+                ${q.awaiting_broker ? `<div class="hint" style="color:var(--accent-amber)"
+                    title="A balance cannot move without a trade, so a snapshot
+                    that disagrees with freshly-stated books is the terminal
+                    still showing the PREVIOUS account. Those snapshots are
+                    ignored until this account trades — otherwise the day gets
+                    anchored on the old account's balance."
+                    >⏳ waiting for the broker — these are the account's opening
+                    books, not a reading</div>` : ''}
                 <div class="hint">worst today ${neg(q.worst_lost)}
                     (${fNum(q.worst_pct, 2)}%)${
                     q.net_if_daily_kills_now === null

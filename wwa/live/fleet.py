@@ -182,6 +182,14 @@ def bind_node(conn: sqlite3.Connection, node_id: str, account_id: int) -> dict:
         "SELECT balance, equity, ts FROM account_snapshot WHERE node_id=? "
         "ORDER BY ts DESC LIMIT 1", (node_id,)).fetchone()
     if latest:
+        # AND BINDING IS THE PROOF THE FREEZE WAS WAITING FOR. `touch_account`
+        # ignores a snapshot that contradicts freshly-stated books until the
+        # account trades, because on the factory's path that snapshot is the
+        # previous account's. Here the operator has just said, in as many
+        # words, that this terminal IS this account -- so its telemetry is
+        # about this account, whatever it reads, and the seed below must land.
+        conn.execute("UPDATE prop_account SET books_opened_at=NULL "
+                     "WHERE account_id=?", (account_id,))
         touch_account(conn, account_id, latest["balance"], latest["equity"], latest["ts"])
 
     conn.commit()
@@ -255,11 +263,30 @@ def touch_account(conn: sqlite3.Connection, account_id: int, balance: float,
     row = conn.execute(
         "SELECT a.starting_balance, a.peak_balance, a.trough_balance, "
         "       a.daily_start_balance, a.day_rollover_date, a.max_drawdown_pct, "
-        "       a.day_low_balance, a.day_low_equity, "
+        "       a.day_low_balance, a.day_low_equity, a.balance AS books, "
+        "       a.books_opened_at, "
         "       f.daily_reset_hour_utc "
         "  FROM prop_account a JOIN firm f USING (firm_id) WHERE a.account_id=?",
         (account_id,)).fetchone()
     if row is None:
+        return
+
+    # **A BALANCE CANNOT MOVE WITHOUT A TRADE.** A snapshot that disagrees with
+    # books nothing could have changed is not about this account -- it is the
+    # terminal still showing the previous one, in the minutes between buying a
+    # challenge and resetting the demo. Folding it in is how a new eval1 got
+    # its day anchored at the blown attempt's 91,058 and then read "TODAY'S
+    # GAIN +8,942.00, today's limit 14.82%" once the demo came back to 100,000.
+    #
+    # Ignored ENTIRELY, not just for the anchor: the peak and the day's low are
+    # MAX/MIN accumulators, so one tick from the wrong account is permanent.
+    # The heartbeat is a separate row, so an ignored snapshot does not make the
+    # agent look dead; `factory.daily_room` reports `awaiting_broker` so the
+    # operator can see that the figures on screen are the opening books rather
+    # than a reading.
+    if (row["books_opened_at"] and row["books"] is not None
+            and abs(balance - float(row["books"])) > 0.005
+            and books_are_unproven(conn, account_id, row["books_opened_at"])):
         return
 
     # A NON-POSITIVE EQUITY IS A MISSING READING, not a real state -- the same
@@ -326,11 +353,43 @@ def open_a_fresh_day(conn: sqlite3.Connection, account_id: int,
         "USING (firm_id) WHERE a.account_id=?", (account_id,)).fetchone()
     if row is None:
         return
+    # `books_opened_at` is what makes the next snapshot answerable: see
+    # `books_are_unproven`. Stating the books and then believing the first tick
+    # that contradicts them is how all three of the bugs above happened.
     conn.execute(
         "UPDATE prop_account SET daily_start_balance=?, day_rollover_date=?, "
-        "day_low_balance=?, day_low_equity=?, updated_at=? WHERE account_id=?",
+        "day_low_balance=?, day_low_equity=?, books_opened_at=?, updated_at=? "
+        "WHERE account_id=?",
         (balance, trading_day(stamp, row["daily_reset_hour_utc"]),
-         balance, balance, stamp, account_id))
+         balance, balance, stamp, stamp, account_id))
+
+
+def books_are_unproven(conn: sqlite3.Connection, account_id: int,
+                       books_opened_at: str | None) -> bool:
+    """True while nothing has happened that could have moved these books.
+
+    A trade is the only thing that moves a balance, so a trade is what makes a
+    reported balance believable. `opened_at > books_opened_at` and not simply
+    "has this account ever traded", because `factory.advance` reopens the books
+    on an account that has a whole stage of pairs behind it.
+
+    Both tables, because the factory and the ladder record a fill in different
+    places: the factory writes a `hedge_position` for every prop fill it sees
+    (pending, held and refused included -- any of them means an order reached
+    the market), and the copier writes an `execution`.
+    """
+    if not books_opened_at:
+        return False
+    for table in ("hedge_position", "execution"):
+        try:
+            hit = conn.execute(
+                f"SELECT 1 FROM {table} WHERE account_id=? AND opened_at > ? "
+                f"LIMIT 1", (account_id, books_opened_at)).fetchone()
+        except sqlite3.OperationalError:        # a build without that table
+            continue
+        if hit:
+            return False
+    return True
 
 
 def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
@@ -391,7 +450,7 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
         # payload would otherwise read as a total wipeout and lock a healthy
         # account through `safety.check_limits`. Falling back to balance is the
         # safe direction: the fail line still catches a genuinely dead account.
-        equity = _column(account, "equity")
+        equity = column(account, "equity")
         mark = balance if not equity or equity <= 0 else min(balance, equity)
         daily = mark - daily_floor
 
@@ -429,10 +488,10 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
         "daily": daily,
         "target_pct": share(target, base),
         "fail_pct": share(fail, fail_from),
-        "daily_pct": share(daily, _column(account, "daily_start_balance")),
+        "daily_pct": share(daily, column(account, "daily_start_balance")),
         "target_rule_pct": target_pct,
         "fail_rule_pct": fail_pct,
-        "daily_rule_pct": _column(firm, "daily_loss_pct"),
+        "daily_rule_pct": column(firm, "daily_loss_pct"),
         # Where the account IS, rather than how far it has to fall. The one
         # figure here that is not a distance to a line.
         "balance_pct": share(balance - base, base),
@@ -442,8 +501,11 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     }
 
 
-def _column(row, name: str, default=None):
+def column(row, name: str, default=None):
     """Read a column that a given query may or may not have selected.
+
+    Public, because `factory.daily_room` is handed the same rows from the same
+    four places and needs the same answer.
 
     `headroom` is called with rows from four different SELECTs -- `fleet_view`,
     the router's join, `safety.check_limits` and the account list -- and a
@@ -460,7 +522,7 @@ def _column(row, name: str, default=None):
 
 
 def _daily_basis(firm) -> str:
-    hour = int(_column(firm, "daily_reset_hour_utc", 0) or 0)
+    hour = int(column(firm, "daily_reset_hour_utc", 0) or 0)
     return "utc_midnight" if hour == 0 else f"utc_{hour:02d}00"
 
 
