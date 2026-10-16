@@ -2329,9 +2329,9 @@
                      The hint says so OUT LOUD now. "Discovered from the agent"
                      was accurate and read as decoration, so the absence of the
                      button looked like an oversight rather than an answer. -->
-                <span class="hint" title="Start a hedge agent against the new broker login and it registers itself on its first heartbeat — usually within a few seconds. There is no form because a hedge account nothing can trade is worse than no row at all.">they
-                    add themselves — run a hedge agent against a login and it
-                    appears here · click a row for its chart and its money</span>
+                <span class="hint" title="A running hedge agent registers its own login on its first heartbeat, with the balance and currency read off the terminal that will place the orders. ＋ is for the case where the agent is not running yet and you need the row now — it writes an UNCLAIMED account that cannot be hedged on.">they
+                    add themselves — run a hedge agent and it appears here ·
+                    click a row for its chart and its money</span>
                 <span class="spacer"></span>
                 <!-- TWO BUTTONS, NOT ONE THAT ASKS WHICH WAY. A confirm
                      dialog whose OK means "money in" and whose Cancel means
@@ -2346,6 +2346,10 @@
                         title="Label it, or make it the active account">✎</button>
                 <button class="icon-btn danger" id="btn-hedge-retire"
                         title="Retire this account's record">▼</button>
+                <!-- LAST, and deliberately the least prominent thing here: the
+                     agent is the way in, and this is the exception. -->
+                <button class="icon-btn plus" id="btn-hedge-add"
+                        title="Add an account by hand — for one whose agent is not running yet. It cannot be hedged on until an agent claims the login.">＋</button>
             </div>
             <div class="table-scroll">
                 <table class="data-table">
@@ -6953,7 +6957,19 @@ reset ${reset.accounts} account(s) to eval1 and `
                      + '<td>' + escapeHtml(a.label) + '</td>'
                      + '<td><span class="pill ' + (H_PILL[a.status] || 'gone') + '">'
                      + a.status.toUpperCase() + '</span></td>'
-                     + '<td>' + (ago(a.last_seen) || "never") + '</td>'
+                     /* A WARNING AT CREATION TIME IS A WARNING THAT EXPIRES.
+                        The one thing that makes a hand-written row different
+                        -- that nothing can place a hedge on it -- is invisible
+                        the moment the dialog closes, and `last seen` reading a
+                        quiet "never" is exactly how a row with no terminal
+                        behind it passes for a healthy one. So the cell says
+                        what the silence MEANS. It clears itself: the first
+                        heartbeat that names this login stamps `node_id`, and
+                        `unclaimed` is derived from that rather than from a
+                        flag somebody has to remember to clear. */
+                     + '<td>' + (a.unclaimed
+                         ? '<span class="bad" title="No agent has ever reported this login, so nothing can place a hedge here. Start the hedge agent against it and this clears by itself.">UNCLAIMED</span>'
+                         : (ago(a.last_seen) || '<span class="bad">never</span>')) + '</td>'
                      + '<td class="num">' + escapeHtml(a.broker_login || '—') + '</td>'
                      + '<td class="num">' + (a.funded ? fNum(a.funded, 2)
                          : '<span class="hint">' + fNum(a.first_balance, 2) + '?</span>') + '</td>'
@@ -7200,6 +7216,57 @@ reset ${reset.accounts} account(s) to eval1 and `
             const r = await post('/factory/hedge/account', body);
             if (r) {
                 toast(r.changed ? 'saved' : 'nothing changed', 'good');
+                hedgeAt = 0; maybeRenderHedge(true);
+            }
+        });
+
+        /* ADDING ONE BY HAND, with the warning that makes it honest.
+           The agent is still the way in: its heartbeat carries the login, the
+           balance and the currency read off the terminal that will place the
+           orders, which cannot be mistyped and which proves something can
+           trade there. This is for the gap that leaves -- an account whose
+           agent is not running that you need in the books now, usually to
+           record what it was funded with before the figure is forgotten.
+
+           The confirm is not ceremony. The row it writes looks like every
+           other row, and the one thing that distinguishes it -- that no hedge
+           can be placed on it -- is invisible until you go looking. So it is
+           said before the row exists, not after. */
+        document.getElementById('btn-hedge-add').addEventListener('click', async () => {
+            const got = await ask('＋ Add a hedge account by hand', [
+                { name: 'broker_login', label: 'Broker login', required: true,
+                  hint: 'the number the agent will report. This row is matched '
+                        + 'on it, so an agent starting later adopts this one '
+                        + 'rather than making a second.' },
+                { name: 'label', label: 'What to call it',
+                  hint: 'how it reads on this page — blank uses the login' },
+                { name: 'broker', label: 'Broker', hint: 'optional' },
+                { name: 'broker_server', label: 'Server', hint: 'optional' },
+                { name: 'currency', label: 'Currency', value: 'USD' },
+            ], 'Add it');
+            if (!got || !got.broker_login) return;
+
+            if (!confirm(
+                'Add ' + (got.label || got.broker_login) + ' with NO agent behind it.'
+                + '\n\n'
+                + 'NOTHING CAN BE HEDGED ON THIS ACCOUNT. A hedge is placed by an '
+                + 'agent on a terminal, and no agent has reported this login — so '
+                + 'until one does, this row is bookkeeping only: you can record '
+                + 'what it was funded with, and that is all.'
+                + '\n\n'
+                + 'It also cannot be made the ACTIVE account, because active is '
+                + 'where hedges are sent.'
+                + '\n\n'
+                + 'Start the hedge agent against ' + got.broker_login + ' and it '
+                + 'claims this row on its first heartbeat — balance, equity and '
+                + 'terminal filled in, no second row, nothing to merge.')) return;
+
+            const result = await post('/factory/hedge/account/new', got);
+            if (result) {
+                toast('added ' + (got.label || got.broker_login)
+                      + ' — unclaimed until an agent reports it', 'warn');
+                hedgePick = result.hedge_account_id;
+                localStorage.setItem('wwa_hedge_pick', String(hedgePick));
                 hedgeAt = 0; maybeRenderHedge(true);
             }
         });

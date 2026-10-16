@@ -1829,6 +1829,80 @@ def test_the_ladder_cannot_reach_the_factorys_account():
           control.seat(conn, fac, "eval1", actor="check").get("ok"), False)
 
 
+def test_a_hand_written_hedge_account_cannot_be_hedged_on():
+    print(chr(10) + "33. a hedge account written down before its agent exists")
+    conn = fresh()
+    acct = open_one(conn)
+
+    r = factory.hedge_account_create(
+        conn, {"broker_login": "9001", "label": "Second float",
+               "broker": "Exness", "currency": "usd"}, actor="check")
+    check("it can be written down", r["ok"], True)
+    hid = int(r["hedge_account_id"])
+
+    row = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
+                       (hid,)).fetchone()
+    check("...as DISCOVERED, never active", row["status"], "discovered")
+    check("...with no terminal behind it", row["node_id"], None)
+    check("...and no heartbeat behind it", row["last_seen"], None)
+    check("...currency is normalised", row["currency"], "USD")
+
+    view = next(a for a in factory.hedge(conn)["accounts"]
+                if a["hedge_account_id"] == hid)
+    check("the page is told it is unclaimed", view["unclaimed"], True)
+
+    # THE GUARD THAT MATTERS. Active is where hedges are SENT, so pointing it
+    # at a login no agent holds would leave every prop position after it
+    # unmirrored while the page showed a healthy active account.
+    made = factory.hedge_account_save(
+        conn, {"hedge_account_id": hid, "status": "active"}, actor="check")
+    check("it cannot be made the ACTIVE account", made.get("ok"), False)
+    check("...and the refusal says what to do",
+          "hedge agent" in str(made.get("reason", "")), True)
+    check("...so it is still discovered",
+          conn.execute("SELECT status FROM hedge_account WHERE hedge_account_id=?",
+                       (hid,)).fetchone()["status"], "discovered")
+
+    # Labelling it is fine -- that is the half a human knows.
+    named = factory.hedge_account_save(
+        conn, {"hedge_account_id": hid, "label": "Float B"}, actor="check")
+    check("but it can still be labelled", named.get("ok"), True)
+
+    # One login, one row. The whole point of matching on the login is that an
+    # agent starting later ADOPTS this row rather than making a second.
+    again = factory.hedge_account_create(
+        conn, {"broker_login": "9001"}, actor="check")
+    check("the same login is refused a second row", again.get("ok"), False)
+
+    factory.heartbeat(conn, {"role": "hedge", "lineage_id": str(acct),
+                             "session_alive": True, "execute": True,
+                             "broker_login": "9001", "currency": "USD",
+                             "balance": 2500.0, "equity": 2500.0,
+                             "margin_free": 2500.0}, node_id="hedge-pc-2")
+    check("one hedge account, not two",
+          conn.execute("SELECT COUNT(*) n FROM hedge_account "
+                       "WHERE broker_login='9001'").fetchone()["n"], 1)
+    claimed = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
+                           (hid,)).fetchone()
+    check("...the agent ADOPTED the row that was written by hand",
+          claimed["node_id"], "hedge-pc-2")
+    check("...carrying the balance it read off the terminal",
+          claimed["balance"], 2500.0)
+    check("...and the label a person gave it survives", claimed["label"], "Float B")
+    view = next(a for a in factory.hedge(conn)["accounts"]
+                if a["hedge_account_id"] == hid)
+    check("...so it is no longer unclaimed", view["unclaimed"], False)
+
+    # ...and NOW it may be the one hedges are sent to.
+    check("a claimed account can be made active",
+          factory.hedge_account_save(
+              conn, {"hedge_account_id": hid, "status": "active"},
+              actor="check").get("ok"), True)
+
+    check("a create with no login is refused",
+          factory.hedge_account_create(conn, {}, actor="check").get("ok"), False)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -1863,6 +1937,7 @@ def main() -> int:
     test_an_anchor_from_yesterday_is_not_an_answer()
     test_the_clock_is_printed_in_riyadh()
     test_the_ladder_cannot_reach_the_factorys_account()
+    test_a_hand_written_hedge_account_cannot_be_hedged_on()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

@@ -222,13 +222,31 @@ def hedge(hedge_account_id: int | None = None):
 def hedge_account_save(body: dict, actor: str = ACTOR):
     """Label an account, or change which one is active.
 
-    It does NOT create one from nothing: a hedge account arrives by the agent
-    reporting a login this registry has not seen, which is the only source that
-    cannot be mistyped. What is editable here is what a human knows and a
-    broker API does not -- what to call it, and which one is in use.
+    It does NOT create one: that is `/factory/hedge/account/new`, kept separate
+    so this path cannot conjure a row by being handed an id that does not
+    exist. What is editable here is what a human knows and a broker API does
+    not -- what to call it, and which one is in use.
     """
     with get_db() as conn:
         return _apply(factory.hedge_account_save(conn, body, actor=actor), conn)
+
+
+@router.post("/factory/hedge/account/new")
+def hedge_account_create(body: dict, actor: str = ACTOR):
+    """Write a hedge account down before any agent has reported it.
+
+    The ordinary way in is still the agent: a heartbeat carries the login, the
+    balance and the currency read off the terminal that will place the orders,
+    which is the one source that cannot be mistyped AND the one that proves
+    something can trade there. This exists for the gap that leaves -- an
+    account whose agent is not running that you need in the books now, usually
+    to record what it was funded with before the figure is forgotten.
+
+    The row is UNCLAIMED until a heartbeat names its login, and cannot be made
+    the active account until then.
+    """
+    with get_db() as conn:
+        return _apply(factory.hedge_account_create(conn, body, actor=actor), conn)
 
 
 @router.post("/factory/hedge/movement")

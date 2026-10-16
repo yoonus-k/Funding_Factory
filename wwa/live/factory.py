@@ -1339,6 +1339,13 @@ def _hedge_account_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "agrees": (None if drift is None
                    else abs(drift) <= max(1.0, abs(book) * 0.002)),
         "first_seen": row["first_seen"], "last_seen": row["last_seen"],
+        # UNCLAIMED: a row that exists because somebody typed it, and that no
+        # agent has ever reported. It is a real distinction and not cosmetic --
+        # an unclaimed account cannot be hedged on, so its `funded` is capital
+        # the books believe in and nothing can trade. `node_id` is stamped by
+        # the first heartbeat that names this login, so its absence IS the
+        # answer; there is no flag column to get out of step with the fact.
+        "unclaimed": row["node_id"] is None and row["last_seen"] is None,
         "closed_at": row["closed_at"],
         "closing_balance": (None if row["closing_balance"] is None
                             else float(row["closing_balance"])),
@@ -2585,14 +2592,77 @@ def hedge(conn: sqlite3.Connection, hedge_account_id: int | None = None) -> dict
     }
 
 
+def hedge_account_create(conn: sqlite3.Connection, body: dict, *,
+                         actor: str) -> dict:
+    """Write a hedge account down before any agent has reported it.
+
+    **THE NORMAL WAY IN IS STILL THE AGENT**, and this is deliberately the
+    lesser path. A heartbeat carries the login, the balance, the equity, the
+    free margin and the currency, all read off the terminal that will place the
+    orders -- the one source that cannot be mistyped, and the one that proves
+    something can actually trade there. `hedge_account_save` has refused to
+    create since the registry existed, for a reason that has not gone away.
+
+    What this is for is the gap that reason leaves: an account whose agent is
+    not running, that you nevertheless need in the books now -- most often to
+    record what it was funded with before the money is forgotten.
+
+    **The row it writes is UNCLAIMED and the whole system can see it.**
+    `node_id` and `last_seen` stay NULL until a heartbeat names this login, so
+    `unclaimed` is derived from the fact rather than from a flag that could go
+    stale. The status is `discovered`, never `active`: the active account is
+    where hedges are SENT, and sending to a login no agent holds is the failure
+    this guard exists to prevent. `hedge_account_save` can promote it once an
+    agent has claimed it.
+
+    When the agent does start, it reports this same login, `_hedge_account_for`
+    matches on it, and the row is adopted -- balance, equity and `node_id`
+    filled in on the first heartbeat. There is no second row and no merge.
+    """
+    login = str(body.get("broker_login") or "").strip()
+    if not login:
+        return _refuse("broker_login is required -- it is what the agent will "
+                       "report, and what this row is matched on when it does")
+
+    existing = conn.execute(
+        "SELECT hedge_account_id, label, status, node_id FROM hedge_account "
+        "WHERE broker_login=?", (login,)).fetchone()
+    if existing is not None:
+        return _refuse(
+            f"login {login} is already here as "
+            f"{existing['label'] or 'hedge account ' + str(existing['hedge_account_id'])}"
+            + (" and an agent is reporting it" if existing["node_id"] else ""),
+            hedge_account_id=existing["hedge_account_id"])
+
+    stamp = now()
+    conn.execute("""INSERT INTO hedge_account (label, broker, broker_login,
+                        broker_server, currency, first_seen, status, note)
+                    VALUES (?,?,?,?,?,?, 'discovered', ?)""",
+                 (str(body.get("label") or "").strip() or None,
+                  str(body.get("broker") or "").strip() or None,
+                  login,
+                  str(body.get("broker_server") or "").strip() or None,
+                  (str(body.get("currency") or "").strip() or "USD").upper(),
+                  stamp,
+                  str(body.get("note") or "").strip()
+                  or "added by hand; no agent has reported this login yet"))
+    hid = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+    safety.audit(conn, actor, "factory.hedge_account_create", "hedge_account",
+                 hid, after={"broker_login": login, "status": "discovered",
+                             "unclaimed": True})
+    return _ok(hedge_account_id=hid, broker_login=login, unclaimed=True)
+
+
 def hedge_account_save(conn: sqlite3.Connection, body: dict, *,
                        actor: str) -> dict:
     """Label an account, or hand the active flag to a different one.
 
-    Not a create. An account arrives by the agent reporting a login this
-    registry has not seen -- the one source that cannot be mistyped -- and what
-    a human knows that a broker API does not is what to call it and which one
-    is in use.
+    Not a create -- `hedge_account_create` is, and it is deliberately separate
+    so that the ordinary edit path cannot conjure a row by being handed an id
+    that does not exist. An account normally arrives by the agent reporting a
+    login this registry has not seen, which is the one source that cannot be
+    mistyped, and what a human knows that a broker API does not is what to call
+    it and which one is in use.
     """
     hid = body.get("hedge_account_id")
     if not hid:
@@ -2622,6 +2692,19 @@ def hedge_account_save(conn: sqlite3.Connection, body: dict, *,
                     f"{row['broker_login']} is retired. Reopen it by clearing "
                     f"its closing balance first - a retired account that comes "
                     f"back is a different thing from one that never left.")
+            # **ACTIVE IS WHERE HEDGES ARE SENT.** A row written by hand that
+            # no heartbeat has ever claimed has no terminal behind it, so
+            # making it active would point the mandate at a login nothing can
+            # place an order on -- and every prop position opened after that
+            # would go unmirrored while the page showed a healthy active
+            # account. `hedge_account_create` can write the row; only an agent
+            # can make it the one in use.
+            if row["node_id"] is None and row["last_seen"] is None:
+                return _refuse(
+                    f"no agent has ever reported {row['broker_login']}, so "
+                    f"nothing can place a hedge there. Start the hedge agent "
+                    f"against that login - it claims this row on its first "
+                    f"heartbeat, and then it can be made active.")
             # ONE ACTIVE ACCOUNT. Hedges are placed by one agent on one
             # terminal, so two accounts marked active is a claim the system
             # cannot honour -- and whichever one `active_hedge_account` picked
