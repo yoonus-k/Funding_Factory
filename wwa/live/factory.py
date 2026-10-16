@@ -96,9 +96,29 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     fee = abs(float(fee)) if fee is not None else abs(float(firm["eval_fee"] or 0))
     p1 = hedger.stage_params(conn, firm, "eval1")
 
-    paid_from, failure = _fee_source(conn, body.get("paid_from"), fee)
-    if failure:
-        return failure
+    # **THERE IS NO SECOND ANSWER TO "WHAT PAID FOR THIS".** A prop firm is
+    # paid by card, out of your own money. The hedge float is money sitting at
+    # a broker so it can carry a position, and moving it to the bankroll is a
+    # REAL act the operator performs at the broker -- so it is recorded when
+    # they say they did it, from the Hedge tab's withdraw button, and never as
+    # a side effect of a purchase.
+    #
+    # The side effect is what went wrong twice in one day. 16 Oct 2026: the
+    # first version booked the fee straight against the float, so the books
+    # read 2,400 against a broker holding 3,000. The second version recorded a
+    # withdrawal first -- correct bookkeeping, and still wrong, because nothing
+    # moved at the broker either: buying attempt 17 wrote a 600 withdrawal that
+    # never happened, the attempt was then deleted, and the bankroll was left
+    # 600 richer than it was with the float's book 600 short of Exness.
+    #
+    # One action, one meaning. The operator asked for exactly this.
+    if str(body.get("paid_from") or "bankroll").strip().lower() \
+            not in ("", "bankroll"):
+        return _refuse(
+            "a challenge fee is always a bankroll expense. To move money out "
+            "of a hedge float, record the withdrawal itself from the Hedge tab "
+            "-- that is a real transfer at the broker and it belongs on its own "
+            "row.")
 
     # `prop_account` is UNIQUE on (firm_id, broker_login, broker_server), and a
     # challenge is normally bought BEFORE its credentials arrive by email -- so a
@@ -112,23 +132,12 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                            "FROM prop_account").fetchone()["n"]
         login, server = f"pending-{seq}", server or "pending"
 
-    # STEP ONE, AND ONLY IF THE MONEY IS COMING OUT OF THE FLOAT: the float
-    # comes back to the bankroll. A real movement, booked before the purchase,
-    # because that is the order it happens in -- the broker's balance drops,
-    # and the reconciliation expects it to. Recording it as part of the fee
-    # instead is what left the books 600 short of the broker on 16 Oct 2026.
-    if paid_from:
-        pulled = hedge_movement(
-            conn, {"hedge_account_id": paid_from, "kind": "withdrawal",
-                   "amount": fee,
-                   "note": f"to the bankroll, to buy a {firm_id} challenge"},
-            actor=actor)
-        if not pulled.get("ok", True):
-            return pulled
-
-    # STEP TWO: the fee, against the BANKROLL, whatever paid for it. No
-    # `fee_from_hedge_account_id` -- that argument is what made a fee leave two
-    # pots at once, and `control.account_add` no longer takes it.
+    # The fee, against the BANKROLL. One row, and it is NOT refused when the
+    # bankroll is short: a fee larger than the cash on hand is a true thing to
+    # record, and the operator's instruction was explicit -- it shows as a
+    # negative `available` until a withdrawal or a deposit covers it. Refusing
+    # here would mean the books could not describe something that had already
+    # happened, which is the one failure a ledger cannot recover from.
     added = control.account_add(
         conn, firm_id=firm_id, login=login, server=server,
         label=body.get("label") or "factory", phase="eval1",
@@ -146,86 +155,9 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     safety.audit(conn, actor, "factory.open_lineage", "prop_account", account_id,
                  after={"fee": fee, "k_per_percent": started["k_per_percent"],
                         "risk_pct": p1.risk_pct_points, "rr": p1.rr,
-                        "paid_from": paid_from or "bankroll"})
+                        "paid_from": "bankroll"})
     return {"ok": True, "account_id": account_id, "fee": fee,
-            # What actually happened, in the words the ledger now uses: the
-            # fee always came out of the bankroll, and `withdrew_from` says
-            # where the bankroll got it from first.
-            "paid_from": "bankroll", "withdrew_from": paid_from, **started}
-
-
-def _fee_source(conn: sqlite3.Connection, asked, fee: float):
-    """Which hedge account to WITHDRAW the fee from first, if any.
-
-    **A FEE IS ALWAYS A BANKROLL EXPENSE.** That is the correction this
-    function carries, and it is not bookkeeping pedantry. A prop firm is paid
-    by card, out of your own money; the hedge float is money sitting at a
-    broker so it can carry a position. Those are two pots and the money moves
-    between them in a step of its own.
-
-    It used to book the fee straight against the hedge account --
-    `cash_flow.hedge_account_id` set, so `fleet.bankroll` counted it out of the
-    float and never out of the bankroll. Measured on 16 Oct 2026: attempt 16
-    was bought that way, the books said the float held 2,400.00 and the broker
-    plainly held 3,000.00, and the reconciliation stood there reporting a 600
-    drift it could not explain -- **because no money had actually left the
-    broker.** The operator had already withdrawn 568.44 to the bankroll
-    sixteen minutes earlier, which is the honest version of the same intent,
-    and the purchase then debited the float a second time.
-
-    So the flow is the one the money really takes, in two movements that are
-    each true on their own:
-
-      1. `hedge_withdrawal` -- the float comes back to the bankroll. The
-         broker's balance drops; the reconciliation expects it to.
-      2. `eval_fee` against the BANKROLL. Always. Whatever paid for it.
-
-    `paid_from` therefore no longer means "charge this account". It means
-    "take the fee out of this float first", and the caller records both rows.
-    Omitted or 'bankroll' means the money is already in the bankroll and only
-    step 2 happens.
-
-    A hedge account cannot hand over money it is not holding. Refusing is the
-    whole value of asking: the alternative is a float whose book goes negative
-    while the broker's balance plainly did not, which is the failure above.
-    """
-    want = str(asked or "bankroll").strip().lower()
-    if want in ("", "bankroll"):
-        return None, None
-    row = None
-    if want in ("hedge", "active", "hedge_account"):
-        row = active_hedge_account(conn)
-        if row is None:
-            return None, _refuse(
-                "no hedge account has reported yet, so there is nothing to pay "
-                "the fee out of. Open it from the bankroll, or start the hedge "
-                "agent first.")
-    else:
-        try:
-            hid = int(want)
-        except ValueError:
-            return None, _refuse(
-                f"paid_from must be 'bankroll', 'hedge', or a hedge account id "
-                f"- not {asked!r}")
-        row = conn.execute("SELECT * FROM hedge_account WHERE hedge_account_id=?",
-                           (hid,)).fetchone()
-        if row is None:
-            return None, _refuse(f"no hedge account {hid}")
-    if row["closed_at"] is not None:
-        return None, _refuse(
-            f"hedge account {row['broker_login']} is retired; it cannot pay "
-            f"for anything.")
-    acct = _hedge_account_row(conn, row)
-    if acct["balance"] is None:
-        return None, _refuse(
-            f"{acct['label']} has not reported a balance, so there is no way "
-            f"to tell whether it can cover {fee:,.2f}")
-    if acct["balance"] + 1e-9 < fee:
-        return None, _refuse(
-            f"{acct['label']} holds {acct['balance']:,.2f} and the fee is "
-            f"{fee:,.2f}. Withdraw less, pay from the bankroll, or fund the "
-            f"account first.")
-    return acct["hedge_account_id"], None
+            "paid_from": "bankroll", **started}
 
 
 def edit_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
@@ -364,9 +296,18 @@ def delete_lineage_preview(conn: sqlite3.Connection,
     row = conn.execute("""
         SELECT (SELECT COALESCE(SUM(amount),0) FROM cash_flow
                  WHERE account_id=? AND kind='payout') AS payout,
-               (SELECT COUNT(*) FROM hedge_position WHERE account_id=?) AS pairs
-    """, (account_id, account_id)).fetchone()
+               (SELECT COALESCE(SUM(ABS(amount)),0) FROM cash_flow
+                 WHERE account_id=? AND kind='eval_fee') AS fee,
+               (SELECT COUNT(*) FROM hedge_position WHERE account_id=?) AS pairs,
+               (SELECT firm_id FROM prop_account WHERE account_id=?) AS firm_id
+    """, (account_id, account_id, account_id, account_id)).fetchone()
     preview["payout"] = float(row["payout"])
+    # WHAT THIS WOULD HAND BACK. `control.account_delete` destroys the
+    # account's `cash_flow` rows, the fee among them -- so the bankroll's
+    # `available` RISES by it, and whether that is right is a question only the
+    # operator can answer. See `delete_lineage`'s `keep_fee`.
+    preview["fee"] = float(row["fee"])
+    preview["firm_id"] = row["firm_id"]
     preview["hedge_pairs"] = int(row["pairs"])
     preview["net_result"] = _lineage_net(conn, int(account_id))
     return preview
@@ -387,6 +328,23 @@ def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     own rule, kept rather than re-invented), and a lineage that has received a
     PAYOUT is refused outright -- at that point real money moved, and the record
     of it is worth more than the tidiness.
+
+    **AND THE FEE SURVIVES BY DEFAULT.** `control.account_delete` destroys the
+    account's `cash_flow` rows, and until now the `eval_fee` went with them --
+    so erasing an attempt handed its fee back to the bankroll. 16 Oct 2026:
+    attempt 17 was bought and deleted minutes later, and `available` rose by
+    600 for money that had genuinely left. Deleting the RECORD of a purchase
+    does not un-pay a prop firm.
+
+    So the fee is detached rather than destroyed: `account_id -> NULL` with a
+    note naming the attempt it belonged to. `fleet.bankroll` sums `eval_fee` by
+    kind, so the expense still counts; what is lost is the attribution to an
+    account that no longer exists, which is exactly what deleting it means.
+
+    `keep_fee=False` is the other answer, and it is a real one -- a lineage
+    opened against the wrong firm, as a rehearsal, or at a fee that was never
+    actually charged. Only the operator knows whether money moved, so the
+    dashboard asks, and the default is the one that cannot invent money.
     """
     account_id = body.get("account_id") or _active_id(conn)
     if not account_id:
@@ -402,6 +360,21 @@ def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
             "pass force to delete it anyway.".format(account_id, preview["payout"]),
             account_id=int(account_id), payout=preview["payout"])
 
+    # BEFORE the delete, because the delete is what would take it. A detached
+    # fee is no longer selected by `account_id=?`, so it simply survives.
+    kept = 0.0
+    if body.get("keep_fee", True) and preview["fee"] > 0:
+        kept = preview["fee"]
+        conn.execute(
+            """UPDATE cash_flow
+                   SET account_id = NULL,
+                       note = COALESCE(NULLIF(note,'') || ' — ', '')
+                              || 'fee for attempt #' || ? || ' ('
+                              || COALESCE(?, 'unknown firm')
+                              || '), erased ' || ?
+                 WHERE account_id = ? AND kind = 'eval_fee'""",
+            (int(account_id), preview.get("firm_id"), now()[:10], int(account_id)))
+
     result = control.account_delete(conn, int(account_id),
                                     confirm=body.get("confirm"), actor=actor,
                                     allow_factory=True)
@@ -410,9 +383,11 @@ def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     safety.audit(conn, actor, "factory.delete_lineage", "prop_account", account_id,
                  before={"hedge_pairs": preview["hedge_pairs"],
                          "net_result": preview["net_result"],
-                         "stage": preview.get("phase")},
-                 after={"deleted": result.get("deleted")})
+                         "stage": preview.get("phase"),
+                         "fee": preview["fee"]},
+                 after={"deleted": result.get("deleted"), "fee_kept": kept})
     result["hedge_pairs"] = preview["hedge_pairs"]
+    result["fee_kept"] = kept
     return result
 
 

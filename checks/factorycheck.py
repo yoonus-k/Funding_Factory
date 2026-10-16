@@ -1230,7 +1230,7 @@ def test_the_breach_line_is_the_line_k_is_sized_from():
 
 
 def test_the_money_adds_up_whichever_pot_pays():
-    print("\n24. three pots, and the fee can come out of either")
+    print("\n24. three pots, and the fee only ever comes out of one")
     conn = fresh()
 
     def beat(balance, login=474724154):
@@ -1284,59 +1284,122 @@ def test_the_money_adds_up_whichever_pot_pays():
     check("...and the account's book agrees with the broker",
           factory.reconcile(conn)["agrees"], True)
 
-    # ---- taking the fee out of the float: TWO movements, not one tag -----
+    # ---- THE FLOAT IS NEVER ASKED TO PAY FOR A CHALLENGE -----------------
     # A fee is always a bankroll expense -- a prop firm is paid by card, out of
-    # your own money. Money coming out of the float to afford it is a
-    # WITHDRAWAL, and it is its own row. Booking the fee against the hedge
-    # account instead left the books 600 short of a broker that had plainly
-    # not moved: measured live on 16 Oct 2026, book 2,400.00 against a broker
-    # holding 3,000.00, with a reconciliation standing there unable to say why.
-    opened = factory.open_lineage(conn, {"firm_id": "wb", "paid_from": "hedge"},
-                                  actor="check")
-    check("the fee can be funded out of the float", opened["ok"], True)
-    check("...and the fee itself came from the bankroll",
+    # your own money -- and moving the float to the bankroll is a REAL act at
+    # the broker. So it is recorded when the operator says they did it, from
+    # the Hedge tab, and never as a side effect of a purchase.
+    #
+    # Both of the other designs failed on the same day. Booking the fee against
+    # the float left the books 600 short of a broker that had plainly not moved
+    # (16 Oct 2026: book 2,400.00 against 3,000.00). Recording a withdrawal
+    # FIRST was correct bookkeeping and still wrong, because nothing moved at
+    # the broker either -- attempt 17 was bought that way and deleted minutes
+    # later, and the bankroll came out 600 richer with the float 600 short.
+    withdrawals = lambda: conn.execute(                            # noqa: E731
+        "SELECT COUNT(*) n FROM cash_flow WHERE kind='hedge_withdrawal'"
+        ).fetchone()["n"]
+    before_w = withdrawals()
+    refused = factory.open_lineage(conn, {"firm_id": "wb", "paid_from": "hedge"},
+                                   actor="check")
+    check("a purchase cannot be charged to the float", refused["ok"], False)
+    check("...and it names the door that is right",
+          "Hedge tab" in str(refused.get("reason", "")), True)
+    check("...having written nothing down",
+          conn.execute("SELECT COUNT(*) n FROM cash_flow WHERE kind='eval_fee'"
+                       ).fetchone()["n"], 1)
+
+    opened = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
+    check("the bankroll buys it", opened["ok"], True)
+    check("...and that is the only answer it gives",
           opened["paid_from"], "bankroll")
-    check("...having withdrawn it from the float first",
-          opened["withdrew_from"], hid)
     second = int(opened["account_id"])
 
     r = conn.execute("SELECT hedge_account_id FROM cash_flow WHERE account_id=? "
                      "AND kind='eval_fee'", (second,)).fetchone()
     check("the fee is NOT tagged to a hedge account", r["hedge_account_id"], None)
-    w = conn.execute("""SELECT amount, note FROM cash_flow
-                         WHERE hedge_account_id=? AND kind='hedge_withdrawal'
-                         ORDER BY flow_id DESC LIMIT 1""", (hid,)).fetchone()
-    check("...and a withdrawal of exactly the fee was recorded", w["amount"], 600.0)
-    check("...saying what it was for", "challenge" in (w["note"] or ""), True)
+    check("...and no withdrawal was invented alongside it",
+          withdrawals(), before_w)
 
     b = fleet.bankroll(conn)
-    check("the bankroll paid for it", b["available"], 2000.0)
-    check("...the float handed over the cash", b["in_hedge_accounts"], 2400.0)
-    check("...it is still a fee against the strategy", b["net"], -600.0)
+    check("the bankroll paid for it", b["available"], 1400.0)
+    check("...the float is untouched", b["in_hedge_accounts"], 3000.0)
+    check("...it is a fee against the strategy", b["net"], -600.0)
     check("...and the total fell by exactly one fee", b["total"], 4400.0)
     # No fee is a "hedge fee" any more. The split survives for rows written
     # before this changed; nothing new lands on that side.
     check("every fee is a bankroll fee",
           (b["fees_from_bankroll"], b["fees_from_hedge"]), (1200.0, 0.0))
+    # AND THE BROKER IS STILL WHERE IT WAS, which is the whole proof: the
+    # purchase did not assert a movement that nobody made.
+    check("the float's book still agrees with the broker",
+          factory.reconcile(conn)["agrees"], True)
+    check("...at the figure it was funded with",
+          factory.reconcile(conn)["book"], 3000.0)
 
-    # THE WHOLE POINT: the broker really does hand it over, and because the
-    # withdrawal is on record the reconciliation EXPECTS the balance to drop.
-    beat(2400.0)
-    check("the account's book follows the money out",
-          factory.reconcile(conn)["book"], 2400.0)
-    check("...and agrees with the broker", factory.reconcile(conn)["agrees"], True)
-
-    # ---- and it cannot hand over what it is not holding -------------------
+    # ---- A SHORT BANKROLL IS NOT A REFUSAL -------------------------------
+    # The operator's instruction, in their words: "should take only from the
+    # bankroll even if the fee > bankroll, it will be minus in the bankroll in
+    # the end". A fee larger than the cash on hand is a true thing to record,
+    # and a ledger that cannot describe what already happened is worse than a
+    # negative number.
     hedge_settled(conn, second, 540.0)
+    beat(3540.0)
     factory.advance(conn, {"outcome": "blown"}, actor="check")
-    beat(100.0)
-    refused = factory.open_lineage(conn, {"firm_id": "wb", "paid_from": "hedge"},
-                                   actor="check")
-    check("a float that cannot cover the fee refuses", refused["ok"], False)
-    check("...and says what it holds", "100.00" in str(refused.get("reason", "")), True)
-    check("...having written nothing down",
-          conn.execute("SELECT COUNT(*) n FROM cash_flow WHERE kind='eval_fee'"
-                       ).fetchone()["n"], 2)
+    factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
+                                  "amount": 1200.0,
+                                  "note": "all but 200 into the float"},
+                           actor="check")
+    beat(4740.0)
+    check("the bankroll is down to its last 200",
+          fleet.bankroll(conn)["available"], 200.0)
+    poor = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
+    check("a 600 fee on a 200 bankroll still goes through", poor["ok"], True)
+    b = fleet.bankroll(conn)
+    check("...and the bankroll goes negative, which is the truth",
+          b["available"], -400.0)
+    check("...the float was NOT raided to avoid that",
+          b["in_hedge_accounts"], 4740.0)
+    check("...and the broker still agrees",
+          factory.reconcile(conn)["agrees"], True)
+
+    # ---- AND ERASING AN ATTEMPT REFUNDS NOTHING BY DEFAULT ---------------
+    # `control.account_delete` destroys the account's cash_flow rows, the fee
+    # among them, so `available` RISES by it. 16 Oct 2026: attempt 17 was
+    # bought and deleted minutes later and the bankroll gained 600 for money
+    # that had genuinely left. Deleting the RECORD of a purchase does not
+    # un-pay a prop firm.
+    third = int(poor["account_id"])
+    pv = factory.delete_lineage_preview(conn, third)
+    check("the preview says what the delete would hand back", pv["fee"], 600.0)
+    gone = factory.delete_lineage(conn, {"account_id": third,
+                                         "confirm": str(third)}, actor="check")
+    check("the attempt is erased", gone["ok"], True)
+    check("...and the fee stayed spent", gone["fee_kept"], 600.0)
+    b = fleet.bankroll(conn)
+    check("...so the bankroll did not get it back", b["available"], -400.0)
+    kept = conn.execute("SELECT account_id, note FROM cash_flow "
+                        "WHERE kind='eval_fee' ORDER BY flow_id DESC LIMIT 1"
+                        ).fetchone()
+    check("the fee is detached rather than destroyed", kept["account_id"], None)
+    check("...and says which attempt it was for",
+          f"#{third}" in (kept["note"] or ""), True)
+    check("...and it still counts as a fee", b["fee_count"], 3)
+
+    # The other answer is real: a lineage opened against the wrong firm, or as
+    # a rehearsal, never cost anything. Only the operator knows, so the default
+    # is the one that cannot invent money and `keep_fee=False` is the override.
+    mistake = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
+    assert mistake["ok"], mistake
+    mid = int(mistake["account_id"])
+    check("a fresh fee is charged", fleet.bankroll(conn)["available"], -1000.0)
+    undone = factory.delete_lineage(conn, {"account_id": mid, "confirm": str(mid),
+                                           "keep_fee": False}, actor="check")
+    check("a purchase that never cost anything can be undone",
+          undone["ok"], True)
+    check("...taking its fee with it", undone["fee_kept"], 0.0)
+    check("...and the bankroll is back where it was",
+          fleet.bankroll(conn)["available"], -400.0)
 
 
 def test_a_settled_attempt_moves_the_bankroll_by_its_own_result():
@@ -1357,13 +1420,13 @@ def test_a_settled_attempt_moves_the_bankroll_by_its_own_result():
                                   "amount": 3000.0}, actor="check")
 
     # THE INVARIANT. Across a settled attempt the operator's total money moves
-    # by that attempt's own net result -- fee out, hedge earnings in -- however
-    # the fee was paid and whether or not the profit was withdrawn. If these
-    # two ever disagree, one of the two ledgers is wrong.
-    for paid_from, hedge_gain in (("bankroll", 600.0), ("hedge", 540.0)):
+    # by that attempt's own net result -- fee out, hedge earnings in -- whether
+    # or not the profit was withdrawn in between. If these two ever disagree,
+    # one of the two ledgers is wrong. Run twice, because the second attempt
+    # starts from a float that the first one's earnings are sitting in.
+    for label, hedge_gain in (("first", 600.0), ("second", 540.0)):
         before = fleet.bankroll(conn)["total"]
-        r = factory.open_lineage(conn, {"firm_id": "wb",
-                                        "paid_from": paid_from}, actor="check")
+        r = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
         assert r["ok"], r
         acct = int(r["account_id"])
         hedge_settled(conn, acct, hedge_gain)
@@ -1373,7 +1436,7 @@ def test_a_settled_attempt_moves_the_bankroll_by_its_own_result():
         j = [a for a in factory.journey(conn)["attempts"]
              if a["account_id"] == acct][0]
         after = fleet.bankroll(conn)["total"]
-        check(f"{paid_from}: the total moved by the attempt's net result",
+        check(f"{label}: the total moved by the attempt's net result",
               round(after - before, 2), round(j["net_result"], 2))
 
     # And the headline is no longer the nonsense it was. Before v25 the factory

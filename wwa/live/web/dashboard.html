@@ -7939,6 +7939,19 @@ reset ${reset.accounts} account(s) to eval1 and `
                 toast('no firms on file — add one on the Fleet tab first', 'bad');
                 return;
             }
+            /* WHAT THE BANKROLL HOLDS, read BEFORE the dialog so the
+               figure is in the dialog rather than in a second box after it.
+               A fee larger than the cash on hand is not refused — it shows as
+               a negative `available` until a withdrawal or a deposit covers
+               it, which is what the operator asked for. */
+            let bank = null;
+            try {
+                const h = await getJSON('/factory/hedge');
+                bank = h && h.bankroll;
+            } catch (e) { /* the purchase does not depend on knowing */ }
+            const have = bank && bank.available !== undefined && bank.available !== null
+                ? bank.available : null;
+
             const got = await ask('＋ Buy a challenge', [
                 { name: 'firm_id', label: 'Which firm', type: 'select',
                   value: firms[0].firm_id, required: true,
@@ -7949,56 +7962,35 @@ reset ${reset.accounts} account(s) to eval1 and `
                 { name: 'fee', label: 'Fee you actually PAID', type: 'number',
                   hint: "blank takes the firm's list price. This is the sunk cost "
                         + 'K is derived from, so a wrong price is a wrong hedge '
-                        + 'size for the whole lineage.' },
+                        + 'size for the whole lineage.'
+                        + (have === null ? ''
+                           : ' The bankroll holds ' + fNum(have, 2)
+                             + ' — the fee is charged against it whatever it '
+                             + 'holds, and goes negative if it is short. To '
+                             + 'move money out of a hedge float, record that '
+                             + 'withdrawal on the Hedge tab: it is a real '
+                             + 'transfer at the broker.') },
             ], 'Buy it');
             if (!got) return;
             const body = { firm_id: got.firm_id };
             if (got.fee !== null) body.fee = got.fee;
 
-            /* WHERE THE BANKROLL GETS THE MONEY, not which pot is charged.
-               The fee is ALWAYS a bankroll expense now -- a prop firm is paid
-               by card, out of your own money -- and the only question is
-               whether the bankroll needs topping up from the float first.
+            /* AND NOTHING IS ASKED ABOUT THE FLOAT. The fee is a bankroll
+               expense, full stop: a prop firm is paid by card, out of your own
+               money, and moving the float to the bankroll is a real act at the
+               broker that belongs on its own row.
 
-               It used to be "which pot pays", which booked the fee straight
-               against the hedge account. Nothing moved at the broker, so the
-               books read 2,400.00 against a broker holding 3,000.00 and the
-               reconciliation stood there reporting a 600 drift. Saying yes
-               below records a WITHDRAWAL and then the fee: two movements, each
-               true on its own, and the broker's balance agrees with both. */
-            let float_ = null, bank = null;
-            try {
-                const h = await getJSON('/factory/hedge');
-                float_ = h && h.selected;
-                bank = h && h.bankroll;
-            } catch (e) { /* the question still has one sensible answer */ }
-
-            const price = got.fee !== null ? got.fee : null;
-            if (float_ && float_.balance !== null) {
-                const have = bank && bank.available !== undefined
-                    ? bank.available : null;
-                const short = have !== null && price !== null && have < price;
-                const pull = confirm(
-                    'Take the fee out of the hedge float first?'
-                    + '\n\n'
-                    + (have === null ? ''
-                       : ('The bankroll has ' + fNum(have, 2)
-                          + (short ? ' — not enough for this fee.' : '.') + '\n'))
-                    + 'OK  — withdraw it from ' + float_.label
-                    + ' (holding ' + fNum(float_.balance, 2)
-                    + '), then buy from the bankroll' + '\n'
-                    + 'Cancel — buy from the bankroll as it stands'
-                    + '\n\n'
-                    + 'Either way the FEE is booked against the bankroll. This '
-                    + 'only decides whether a withdrawal is recorded first.');
-                if (pull) body.paid_from = float_.hedge_account_id;
-            }
-
+               Both of the other designs failed on the same day. Booking the
+               fee against the float left the books reading 2,400 against a
+               broker holding 3,000. Recording a withdrawal first was correct
+               bookkeeping and still wrong, because nothing moved at the broker
+               either: buying attempt 17 wrote a 600 withdrawal that never
+               happened, the attempt was deleted minutes later, and the
+               bankroll came out 600 richer with the float's book 600 short. */
             const result = await post('/factory/lineage', body);
             if (result) {
-                toast(`lineage #${result.account_id} open, K ${fNum(result.k_per_percent, 2)}`
-                      + (result.withdrew_from
-                         ? ' — withdrew the fee from the float first' : ''), 'good');
+                toast(`lineage #${result.account_id} open, K ${fNum(result.k_per_percent, 2)}`,
+                      'good');
                 renderFactory();
                 journeyAt = 0; maybeRenderJourney(true);
                 hedgeAt = 0; maybeRenderHedge(true);
@@ -8083,17 +8075,46 @@ reset ${reset.accounts} account(s) to eval1 and `
                 + `hedge pairs ${pv.hedge_pairs} · net ${pv.net_result.toFixed(2)}\n\n`
                 + `Cannot be undone.`)) return;
 
-            // The id typed back, which is control.account_delete's own rule for
-            // the one destructive action that cannot be undone.
-            const typed = prompt(`Type ${pv.account_id} to confirm:`);
-            if (typed === null || typed.trim() !== String(pv.account_id)) {
-                if (typed !== null) toast('that is not the account id — nothing deleted', 'bad');
+            /* THE ID TYPED BACK, and the one question only the operator can
+               answer. Deleting the account destroys its cash_flow rows, the
+               fee among them — so `available` RISES by it. On 16 Oct 2026
+               attempt 17 was bought and deleted minutes later and the bankroll
+               gained 600 for money that had genuinely left: deleting the
+               RECORD of a purchase does not un-pay a prop firm.
+
+               The default keeps the expense, because that is the answer that
+               cannot invent money. `No` is a real answer too — a lineage
+               opened against the wrong firm, or as a rehearsal, never cost
+               anything. */
+            const fields = [
+                { name: 'confirm', label: `Type ${pv.account_id} to confirm`,
+                  required: true,
+                  hint: 'the id, typed back — this cannot be undone' },
+            ];
+            if (pv.fee > 0) fields.push(
+                { name: 'keep_fee', label: `Was the ${fNum(pv.fee, 2)} fee actually paid?`,
+                  type: 'select', value: 'yes',
+                  options: [['yes', 'Yes — keep it as a bankroll expense'],
+                            ['no', 'No — remove it too, nothing left my pocket']],
+                  hint: 'keeping it erases the attempt and leaves the money '
+                        + 'spent. Removing it hands ' + fNum(pv.fee, 2)
+                        + ' back to the bankroll.' });
+
+            const answer = await ask(`🗑 Delete account ${pv.account_id}`, fields,
+                                     'Delete it');
+            if (!answer) return;
+            if (String(answer.confirm).trim() !== String(pv.account_id)) {
+                toast('that is not the account id — nothing deleted', 'bad');
                 return;
             }
             const result = await post('/factory/lineage/delete',
-                                      { account_id: pv.account_id, confirm: typed.trim() });
+                                      { account_id: pv.account_id,
+                                        confirm: String(answer.confirm).trim(),
+                                        keep_fee: answer.keep_fee !== 'no' });
             if (result) {
-                toast(`account ${result.account_id} deleted (${result.rows_deleted} rows)`,
+                toast(`account ${result.account_id} deleted (${result.rows_deleted} rows)`
+                      + (result.fee_kept
+                         ? ` — the ${fNum(result.fee_kept, 2)} fee stays spent` : ''),
                       'good');
                 renderFactory();
                 journeyAt = 0; maybeRenderJourney(true);
