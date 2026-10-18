@@ -1,5 +1,11 @@
 # Rewriting the money record, so the hedge system can be read on its own
 
+> **STATUS 2026-10-18: applied.** The ledger of §3 is what the live box holds —
+> the August deposit rewritten to 2,836.24 ("the five August fees exactly") and
+> a separate 3,600.00 tagged to the hedging system. Verified by walking every
+> `cash_flow` row by hand against `fleet.bankroll`; they agree to the cent. The
+> sentence below is kept as it was written, and is no longer true.
+
 Migration plan for review. Nothing in this document has been applied.
 
 Live state read 2026-10-14. Attempts 13 and 14 both settled blown; hedge

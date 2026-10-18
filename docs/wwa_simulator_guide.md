@@ -1,6 +1,17 @@
 # WWA Strategy Simulator Guide
 
-This document explains the purpose, mechanics, assumptions, parameters, outputs, and practical interpretation of the simulator implemented in [scripts/simulate_wwa_strategy.py](../../scripts/simulate_wwa_strategy.py).
+> **STATUS 2026-10-18: the concepts are current, the entry point is not what it
+> was.** `scripts/simulate_wwa_strategy.py` became
+> [`simulate.py`](../simulate.py) at the repository root, and the profile names
+> it documents were superseded — `declining`, `breakeven`, `profitable` are now
+> the field guide's archetypes (`bleeder`, `flatline`, `grinder`, `climber`,
+> `rocket`), with the originals kept loadable as `v1_declining` and friends so
+> stored runs still open. The command lines below have been corrected; the
+> parameter reference in §8 is generated from nothing and may lag `simulate.py
+> --help`, which is authoritative. For the architecture rather than the model,
+> read [`../README.md`](../README.md) and [`../CLAUDE.md`](../CLAUDE.md).
+
+This document explains the purpose, mechanics, assumptions, parameters, outputs, and practical interpretation of the simulator implemented in [`simulate.py`](../simulate.py).
 
 The simulator is intended to validate the WWA prop-firm architecture as a research model, not to guarantee live performance. It is a scenario engine for studying how the structure behaves under different trader profiles, payout rules, and parameter combinations.
 
@@ -166,7 +177,7 @@ These assumptions are good enough for architecture testing, but not enough for l
 Run the default breakeven profile:
 
 ```bash
-python scripts/simulate_wwa_strategy.py
+python simulate.py
 ```
 
 ### 7.2 Losing Profile Over 10 Cycles
@@ -174,7 +185,7 @@ python scripts/simulate_wwa_strategy.py
 Run the declining profile for more than 10 cycles:
 
 ```bash
-python scripts/simulate_wwa_strategy.py --profile declining --cycles 12 --no-sweep --monte-carlo-runs 50 --monte-carlo-trades 144 --output-dir artifacts/wwa_declining_12cyc
+python simulate.py --profile bleeder --cycles 12 --no-sweep --monte-carlo-runs 50 --output-dir artifacts/wwa_bleeder_12cyc
 ```
 
 ### 7.3 Heavier Validation Run
@@ -182,7 +193,7 @@ python scripts/simulate_wwa_strategy.py --profile declining --cycles 12 --no-swe
 Increase the horizon and keep the sweep enabled:
 
 ```bash
-python scripts/simulate_wwa_strategy.py --profile breakeven --cycles 24 --monte-carlo-runs 500 --output-dir artifacts/wwa_full_run
+python simulate.py --profile flatline --cycles 24 --monte-carlo-runs 500 --output-dir artifacts/wwa_full_run
 ```
 
 ## 8. CLI Parameter Reference
@@ -323,11 +334,9 @@ These control the grid used for sensitivity testing.
 1. `--monte-carlo-runs`
    - Number of Monte Carlo replications.
 
-2. `--monte-carlo-trades`
-   - Trade horizon used for Monte Carlo validation.
-
-3. `--monte-carlo-accounts`
-   - Included for future scaling scenarios.
+2. ~~`--monte-carlo-trades`~~ and ~~`--monte-carlo-accounts`~~
+   - Gone. The horizon is `--cycles × --trades-per-cycle`, which is the same
+     quantity stated once instead of twice.
 
 ## 9. How The Simulation Works Internally
 

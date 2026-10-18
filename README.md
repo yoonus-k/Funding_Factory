@@ -8,8 +8,13 @@ probability model, because the question is not "does this trader make money" but
 **"can the structure extract payouts from a trader who doesn't?"**
 
 The specification is the *Revolving Door Strategy* field guide in [docs/](docs/).
-`checks/doctrine.py` measures the model against its published numbers; when the
-two disagree, the guide is right and the code is wrong.
+`checks/doctrine.py` measures the model against its published numbers **on the
+guide's own terms** — `checks.common.DOCTRINE_BASELINE` — because the shipped
+defaults have moved away from them on purpose (145424c: a 1-trade rung, a 5%/9%
+funded band, an 80% split). Asserting the guide's figures against the shipped
+values made that suite fail every run for two months, which told nobody
+anything. The question it asks now is whether this model can still reproduce
+the doctrine when given the doctrine.
 
 ## Run it
 
@@ -31,9 +36,17 @@ signal's sequence number *is* the simulator's `step`, so the seating rules are
 loaded from `wwa/` by file path and run live unmodified — one implementation of
 the ladder and the duty cycle, not two.
 
+`wwa/live/` also carries the **Funding Factory**, which shares this database
+and nothing else: it buys prop-firm challenges one at a time and mirrors every
+prop trade onto a personal account, inverted and scaled, so that failing a
+challenge returns the fee instead of costing it. The ladder manufactures
+decorrelation; the factory manufactures funded accounts to put on it.
+
 | you want to | read |
 |---|---|
 | deploy it, and operate it day to day | [wwa/live/README.md](wwa/live/README.md) — setup Steps 0–7, then *Running it day to day* |
+| understand the hedge factory, its money and its invariants | [docs/funding_factory_reference.md](docs/funding_factory_reference.md) — verified against the live box |
+| press its buttons | `Prop_Hedge/docs/factory_operating_guide.md`, in the agent's repo |
 | know why it is built this way | [docs/production_plan.md](docs/production_plan.md) — the design record, 6 phases, 18 tables |
 | draw the real fleet | the dashboard's **💾 Runs → 📡 Live fleet** — same charts, via `wwa/store/live.py` |
 | simulate *yourself* instead of an archetype | `python tools/calibrate_live.py --write` |
@@ -97,8 +110,9 @@ wwa/store    the SQLite run ledger (one schema for simulated and live rows)
 wwa/app      Streamlit: the settings page (controls.py) and the page shell (dashboard.py)
 wwa/cli      argparse and batch orchestration
 wwa/config   defaults.yaml, regimes.yaml, profiles/*.yaml, firms/*.yaml
-checks/      invariants — there is no pytest here on purpose
-tools/       calibrate_profiles.py — solves the archetypes, rewrites their YAML
+checks/      invariants — there is no pytest here on purpose. `run_all.py` is all nine
+tools/       calibrate_profiles.py solves the archetypes; fix_*/seed_* repair live data,
+             each rehearsing on a copy and committing nothing unless its checks hold
 ```
 
 Parameters live in `wwa/config/*.yaml`, not in Python literals. Adding a trader

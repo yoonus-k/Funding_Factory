@@ -1,5 +1,15 @@
 # The daily loss card — plan
 
+> **STATUS 2026-10-18: built, and twice corrected since.** The card ships, and
+> two things in this document were subsequently found to be wrong about it:
+> the daily line is a fixed PRICE (`day_open − allowance`), so a banked gain is
+> extra room rather than a smaller allowance (`16e7fe0`); and a freshly stated
+> set of books cannot move without a trade, so a snapshot that disagrees with
+> them is the terminal still showing the previous account and is ignored
+> (`8ff0979`, `266ac0b`). Read
+> [`funding_factory_reference.md`](funding_factory_reference.md) §4 for what it
+> actually does; this is the record of why it exists.
+
 *Written 15 Oct 2026, for review before any code is written.*
 
 ## 1. What was asked

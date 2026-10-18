@@ -1870,6 +1870,54 @@ worse than an archetype that admits what it is:
 - **`net_equity = bankroll + locked_payout_total` double-counts each payout**, since the payout was already added to `bankroll`. Both drivers do this consistently so cross-run comparisons stay valid, but the headline number is not a real cash figure. Don't "fix" this without checking downstream metrics (`roi_pct`, the MC distributions, the equity plots).
 - **Reproducibility.** The CLI seeds off `--seed`; Monte Carlo uses `seed_offset=10_000 + run_idx` and the sweep derives offsets from the grid point. The dashboard's reset deliberately uses `random.randint(1, 999999)`, so interactive runs are *not* reproducible — only its "Run Multi-Sim" path uses the deterministic `seed_base + i`.
 
+## The Funding Factory (`wwa/live/hedger.py`, `factory.py`)
+
+The other half of `wwa/live/`, sharing this database and nothing else. Its full
+reference, verified against the live box, is
+[`docs/funding_factory_reference.md`](docs/funding_factory_reference.md). The
+parts that bite:
+
+**K is frozen for a stage, and it is the server's.** `K = sunk / (MLL% −
+friction allowance)`, recomputed only at a stage boundary. The agent applies
+`lots_per_prop_lot = K × 100 / starting_balance` and never derives a size. Over-
+hedging is the dangerous direction: a full max-loss would then pay out MORE
+than was sunk, which makes failing the challenge profitable.
+
+**The friction allowance is measured from the OUTCOME, not from the parts.**
+`lambda_exec` is commission and swap; `lambda_basis` is the gap between the two
+ENTRY fills. Neither prices the exit, which crosses the spread again. Measured
+over six live stages the parts model allowed 0.23 points of the 9 and the hedge
+paid 0.53 — a 94% recovery of an arithmetic that promises 100%, and −478.88 of
+real money. `Friction.observe_stage_result` now asks what a settled stage
+actually returned against what K promised, and `per_unit_k` takes the larger of
+the two estimates. A stage with a REFUSAL is inadmissible: unhedged prop
+movement sits in the denominator.
+
+**`hedge_stage.hedge_pnl` is GROSS.** `exec_cost` is a separate column on the
+same row. `fleet.bankroll` and `hedge_position` work in NET (`realised_pnl −
+exec_cost`). Mixing the two conventions is a silent few percent.
+
+**A fee is a bankroll expense, always.** Never the float, never refused for
+being short, never refunded by deleting the lineage — a delete DETACHES the fee
+rather than destroying it.
+
+**The daily line is a price, not a distance.** The floor is `day_open −
+allowance`, fixed when the day opens, so room is `mark − floor` and a banked
+gain is extra room. `mark = min(balance, equity)`: a floating gain buys nothing.
+
+**A balance cannot move without a trade.** `books_opened_at` plus
+`fleet.books_are_unproven`: a snapshot that disagrees with freshly stated books
+is the terminal still showing the PREVIOUS account, and the whole tick is
+ignored — not just the anchor, because `peak_balance` and `max_drawdown_pct`
+are MAX accumulators.
+
+**An alert does not outlive its condition.** `hedge_ledger_drift` is RAISED only
+when the hedge balance moved (the ledger/balance race fires any other trigger
+on every settled trade) but CLEARED on any heartbeat, because the race can make
+the two disagree and never agree.
+
+---
+
 ## Known path debt
 
 - **Streamlit version pin.** The installed Streamlit is 1.44.1, where `st.dataframe`/`st.plotly_chart` take `width` as an **integer pixel count**. Passing `width='stretch'` (1.49+ syntax) raises `TypeError: 'str' object cannot be interpreted as an integer`. Use `use_container_width=True` on this version.
