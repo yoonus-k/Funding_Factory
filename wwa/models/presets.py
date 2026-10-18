@@ -16,7 +16,7 @@ typo in a key fails loudly at startup rather than silently defaulting.
 
 from __future__ import annotations
 
-from dataclasses import MISSING, dataclass, fields
+from dataclasses import MISSING, dataclass, fields, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -84,6 +84,32 @@ class TraderProfile:
     target_win_rate: float | None = None
     target_net_return_pct: float | None = None
     target_rd_locked: float | None = None
+
+    # --- And the parameters that were MEASURED to hit them ----------------
+    # `win_prob` and `rr_mean` above are whatever this fleet is running, which
+    # is not always the calibrated pair: the bleeder has been on a working
+    # 0.3 x 4R since 145424c while still declaring `calibrated: true`, with
+    # the real pair in a YAML comment where nothing could read it and nothing
+    # could tell when it drifted.
+    #
+    # A claim nobody can check is not a claim. These hold the pair
+    # `tools/calibrate_profiles.py` found, so `checks/doctrine.py` can ask
+    # whether the MODEL still reproduces the archetype even when the fleet is
+    # deliberately running something else. Null means the two are the same.
+    calibrated_win_prob: float | None = None
+    calibrated_rr_mean: float | None = None
+
+    @property
+    def as_calibrated(self) -> "TraderProfile":
+        """This profile with the calibrated pair in force, if it has one."""
+        if self.calibrated_win_prob is None and self.calibrated_rr_mean is None:
+            return self
+        return replace(
+            self,
+            win_prob=(self.win_prob if self.calibrated_win_prob is None
+                      else self.calibrated_win_prob),
+            rr_mean=(self.rr_mean if self.calibrated_rr_mean is None
+                     else self.calibrated_rr_mean))
 
     # Set from the directory, not the file: anything under profiles/legacy/ is
     # superseded but still loadable, so stored runs referencing it still open.

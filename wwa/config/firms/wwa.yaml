@@ -18,12 +18,17 @@ eval_p2_target_pct: 5.0         # profit needed to clear Phase 2
 eval_fail_pct: 10.0             # drawdown that kills an evaluation
 
 funded_start_balance: 100000.0
-funded_lock_pct: 5.0            # rule 01: "lock at 3%, the efficient sweet spot"
-funded_fail_pct: 9.0            # rule 02: "bin losers at -6%. No recovery attempts."
+# NOT THE GUIDE'S NUMBERS, DELIBERATELY. The field guide's rule 01 is "lock at
+# 3%" and rule 02 is "bin losers at -6%"; these are the band the live fleet
+# actually runs, set in 145424c and kept. `checks/doctrine.py` asserts the
+# guide's figures against `checks/common.DOCTRINE_BASELINE`, which holds them,
+# so the two can disagree without either going unchecked.
+funded_lock_pct: 5.0            # guide: 3.0
+funded_fail_pct: 9.0            # guide: 6.0
 # Share of locked profit the trader keeps. Real firms pay 80-90%; the guide's
-# payout figures ($3,000 per 3% lock on $100K) are gross, so 100 reproduces them.
-# Set to 80-90 to see what the architecture yields net of the split.
-funded_profit_split_pct: 80.0
+# payout figures ($3,000 per 3% lock on $100K) are gross, so 100 reproduces
+# them and DOCTRINE_BASELINE sets it back to 100 for that reason.
+funded_profit_split_pct: 80.0   # guide: 100.0 (its figures are gross)
 
 # --- Rules the live system found and the model was missing -------------------
 # Phase 6 of docs/production_plan.md. All three are OFF here, so every figure in

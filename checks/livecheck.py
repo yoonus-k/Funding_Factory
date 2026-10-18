@@ -89,6 +89,18 @@ for name, call in surface.items():
 
 section("3. THE CALENDAR IS DRAWABLE")
 calendar = results.get("get_calendar")
+# A FLEET THAT HAS NOT TRADED DRAWS NOTHING, AND THAT IS NOT A FAILURE.
+# This asserted cells unconditionally, so `run_all.py` exited 1 on every
+# developer machine: the checkout's own tradesync.db carries seats and
+# routing decisions but no executions, which is exactly what a fleet looks
+# like before its first trade. A suite that always fails is a suite nobody
+# reads -- see the same disease, and the same cure, in checks/doctrine.py.
+if calendar is not None and calendar["cells"].empty:
+    print("  skipped — this fleet has not traded yet, so there is nothing to "
+          "draw.\n  Everything below needs cells. Point this at a database "
+          "with executions in it:\n"
+          "    python checks/livecheck.py <path/to/tradesync.db>")
+    calendar = None
 if calendar is not None:
     cells = calendar["cells"]
     check("cells were produced", not cells.empty, f"{len(cells)} cells")

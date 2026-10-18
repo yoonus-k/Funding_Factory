@@ -26,6 +26,13 @@ SUITES = [
     # remember to run is a suite that stops being run.
     ("livecheck", "a live fleet renders through the simulator's own derivations"),
     ("controlcheck", "the control centre, end to end -- every button, over HTTP"),
+    # BOTH OF THESE WERE MISSING, which is the exact failure the comment above
+    # names: "a suite you have to remember to run is a suite that stops being
+    # run". They cover the half of the system that handles real money -- the
+    # hedge factory's ledger, K, the daily line, the alert lifecycle -- and
+    # neither was in this list.
+    ("factorycheck", "the hedge factory: the ledger, K, the daily line, alerts"),
+    ("hedgeparity", "the live ledger and the agent agree with the workbook"),
 ]
 
 results = []

@@ -17,7 +17,7 @@
 # trades, and the duty cycle is measured in trades. `trades_per_day` survives
 # only for day-stamped accounting on the event log.
 cycles: 10                      # blocks of trades
-trades_per_cycle: 10            # trades per block -> 250 trades total
+trades_per_cycle: 10            # trades per block -> 100 trades total
 trades_per_day: 2
 seed: 41
 

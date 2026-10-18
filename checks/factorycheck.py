@@ -2052,6 +2052,138 @@ def test_a_phase_reset_is_not_a_loss():
           factory.daily_room(conn, acc)["worst_lost"], 0.0)
 
 
+def _blow_a_stage(conn, acct, *, lost_pct: float, recovered: float,
+                  cost: float = 0.0, refusals: int = 0):
+    """One whole stage: the prop loses `lost_pct`, the hedge returns what it
+    returns, and the stage settles. Everything `observe_stage_result` reads."""
+    start = float(conn.execute(
+        "SELECT starting_balance FROM prop_account WHERE account_id=?",
+        (acct,)).fetchone()[0])
+    hedge_settled(conn, acct, recovered, cost=cost)
+    if refusals:
+        conn.execute("UPDATE hedge_stage SET refusals=? WHERE account_id=? "
+                     "AND closed_at IS NULL", (refusals, acct))
+    conn.execute("UPDATE prop_account SET balance=?, equity=? WHERE account_id=?",
+                 (start * (1 - lost_pct / 100.0),
+                  start * (1 - lost_pct / 100.0), acct))
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+
+def test_a_drift_clears_when_the_books_catch_up():
+    print(chr(10) + "36. agreeing is a state, not an event")
+    conn = fresh()
+    acct = open_one(conn)
+
+    def beat(balance):
+        factory.heartbeat(conn, {"role": "hedge", "lineage_id": str(acct),
+                                 "session_alive": True, "execute": True,
+                                 "broker_login": 474741214, "currency": "USD",
+                                 "balance": balance, "equity": balance,
+                                 "margin_free": balance}, node_id="hedge-pc-1")
+
+    def drifting():
+        return conn.execute(
+            "SELECT COUNT(*) n FROM alert WHERE kind='hedge_ledger_drift' "
+            "AND cleared_at IS NULL").fetchone()["n"]
+
+    # One heartbeat registers the float; the funding row is what turns its
+    # opening figure from a guess into a record.
+    beat(3000.0)
+    hid = int(factory.hedge_accounts(conn)[0]["hedge_account_id"])
+    factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
+                                  "amount": 3000.0}, actor="check")
+    beat(3000.0)
+    check("a freshly funded float agrees with its book", drifting(), 0)
+
+    # The broker reports money the books cannot account for. This is the one
+    # thing the alert is for, and it needs the balance to have MOVED -- the
+    # ledger/balance race makes any other trigger fire on every settled trade.
+    beat(3500.0)
+    check("money the books cannot explain is raised", drifting(), 1)
+
+    # Now the books catch up: the pair that explains it is ingested. The
+    # BALANCE does not move again -- there is nothing left to settle -- so
+    # under the old trigger this alert could never be retired, and alert 173
+    # on the live box sat open for two days saying so.
+    hedge_settled(conn, acct, 500.0)
+    beat(3500.0)
+    check("...and retired the moment the books explain it", drifting(), 0)
+
+    # A heartbeat with nothing open must not go looking.
+    beat(3500.0)
+    check("a quiet fleet stays quiet", drifting(), 0)
+
+
+def test_k_learns_what_the_hedge_actually_paid():
+    print(chr(10) + "35. the parts list is not the bill")
+    # 12-16 Oct 2026. Six settled stages returned 2,902.54 against the
+    # 3,135.24 K promised -- 94% of an arithmetic that promises 100%, and
+    # -478.88 of real money. `lam` prices commission; `lam_basis` prices the
+    # gap between the two ENTRY fills. Neither priced the exit, which crosses
+    # the spread again, nor either leg filling away from its quote.
+    conn = fresh(cost_aware_sizing=True)
+    fr = hedger.Friction.load(conn)
+    check("a fleet with no history allows nothing, exactly as before",
+          fr.per_unit_k(hedger.stage_params(
+              conn, conn.execute("SELECT * FROM firm").fetchone(), "eval1"),
+              cost_aware=True, include_basis=True, max_share=0.5), 0.0)
+
+    # A stage that lost its whole 10% and returned 94% of the promise.
+    acct = open_one(conn)
+    led = hedger.read_ledger(conn, acct)
+    k0 = float(led["k_per_percent"])
+    check("the first K knows nothing of friction", k0, 60.0)
+    _blow_a_stage(conn, acct, lost_pct=10.0, recovered=k0 * 10.0 * 0.94)
+
+    fr = hedger.Friction.load(conn)
+    check("the outcome was measured", fr.shortfall_samples, 1)
+    check("...at what it actually cost", fr.shortfall, 0.06, tol=0.001)
+
+    # And the next attempt is sized to cover it. a = phi x MLL = 0.6 points,
+    # so K = 600/(10 - 0.6) = 63.83 -- and 63.83 x 10 x 0.94 = 600.00, which
+    # is the whole point: a full max-loss returns the sunk cost exactly.
+    second = open_one(conn)
+    led2 = hedger.read_ledger(conn, second)
+    k1 = float(led2["k_per_percent"])
+    check("the next K covers it", k1, 600.0 / (10.0 - 0.6), tol=0.01)
+    check("...so a full max-loss now returns the fee, not 94% of it",
+          k1 * 10.0 * 0.94, 600.0, tol=0.5)
+    check("and the allowance is the measured one, not the parts one",
+          float(led2["friction_allowance"]), 0.6, tol=0.01)
+
+    # -- a refusal makes the stage unreadable, not merely noisy -------------
+    # Live stage 5: one prop trade went unhedged, so the prop balance moved
+    # with nothing opposite it. The ratio that falls out is about the refusal.
+    before = hedger.Friction.load(conn).shortfall
+    _blow_a_stage(conn, second, lost_pct=10.0, recovered=k1 * 10.0 * 0.5,
+                  refusals=1)
+    check("a stage with a refusal teaches nothing",
+          hedger.Friction.load(conn).shortfall, before, tol=1e-9)
+
+    # -- and a stage that barely moved is not a measurement ----------------
+    third = open_one(conn)
+    k2 = float(hedger.read_ledger(conn, third)["k_per_percent"])
+    before = hedger.Friction.load(conn).shortfall
+    _blow_a_stage(conn, third, lost_pct=0.2, recovered=k2 * 0.2 * 0.5)
+    check("a stage that hardly moved is too small a denominator to divide by",
+          hedger.Friction.load(conn).shortfall, before, tol=1e-9)
+
+    # -- the cap still holds -----------------------------------------------
+    fr = hedger.Friction.load(conn)
+    fr.shortfall, fr.shortfall_samples = 0.95, 9
+    p = hedger.stage_params(conn, conn.execute("SELECT * FROM firm").fetchone(),
+                            "eval1")
+    check("an absurd estimate is still capped at half the max-loss line",
+          fr.per_unit_k(p, cost_aware=True, include_basis=True, max_share=0.5),
+          5.0)
+    # Favourable slippage must be allowed to pull it DOWN, or every reading
+    # biases upward -- but it can never make the allowance negative.
+    fr.shortfall, fr.shortfall_samples = -0.05, 9
+    check("...and a lucky fleet is allowed nothing rather than less than nothing",
+          fr.per_unit_k(p, cost_aware=True, include_basis=True, max_share=0.5),
+          0.0)
+
+
 def test_an_alert_does_not_outlive_its_condition():
     print(chr(10) + "34. A refusal ends, and a closed account raises nothing")
     conn = fresh()
@@ -2352,6 +2484,8 @@ def main() -> int:
     test_the_clock_is_printed_in_riyadh()
     test_a_balance_cannot_move_without_a_trade()
     test_a_phase_reset_is_not_a_loss()
+    test_k_learns_what_the_hedge_actually_paid()
+    test_a_drift_clears_when_the_books_catch_up()
     test_an_alert_does_not_outlive_its_condition()
     test_the_ladder_cannot_reach_the_factorys_account()
     test_a_hand_written_hedge_account_cannot_be_hedged_on()

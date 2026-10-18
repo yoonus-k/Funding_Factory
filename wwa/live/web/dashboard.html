@@ -6903,6 +6903,21 @@ reset ${reset.accounts} account(s) to eval1 and `
                         'spread + slippage + commission, per round turn — measured, not configured')
                 + fCard('λ basis', `${fNum(L.lambda_basis * 100, 2)}%`,
                         'entry slippage, folded into the same sizing')
+                /* The two lambdas above are a parts list. This is the bill:
+                   what settled stages actually failed to return, which
+                   includes the exit spread and the slippage neither lambda
+                   can see. It OVERRIDES them in the allowance once it exists,
+                   so it has to be readable next to them. */
+                + fCard('Measured shortfall',
+                        L.shortfall_samples
+                            ? `${fNum(L.shortfall * 100, 2)}%`
+                            : '—',
+                        L.shortfall_samples
+                            ? `what ${L.shortfall_samples} settled stage(s) `
+                              + `actually failed to return of what K promised `
+                              + `— the allowance is built from this`
+                            : 'no settled stage has measured it yet; '
+                              + 'the allowance comes from λ alone')
                 + fCard('This stage', `${L.stage_trades} trades`,
                         `hedge P&L ${fNum(L.stage_hedge_pnl)} · friction ${fNum(L.friction_accrued)}`)
                 /* p50 AND p95. The average hid the thing that cost money:

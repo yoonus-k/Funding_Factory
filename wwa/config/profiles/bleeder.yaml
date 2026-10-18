@@ -9,13 +9,24 @@ label: The Bleeder
 description: Overall downtrend with profitable windows. The Revolving Door captured those windows.
 source: "Revolving Door Strategy field guide, p4 (five equity archetypes)"
 
-# win_prob: 0.4068
-# rr_mean: 0.7594
+# THESE ARE NOT THE CALIBRATED VALUES. `calibrated_win_prob` and
+# `calibrated_rr_mean` below are what `tools/calibrate_profiles.py` found
+# reproduces the guide's archetype -- 43% wins at -0.12 R per trade -- and the
+# pair in force is a working set from 145424c. They are a different trader:
+# 0.3 x 4R is +0.5 R per trade, which WINS, and the bleeder is the losing
+# archetype the whole thesis rests on. `checks/doctrine.py` measures the
+# calibrated pair; everything else runs on the pair in force.
+#
 win_prob: 0.3
 rr_mean: 4
+# What calibration actually found, in a field rather than a comment, so
+# checks/doctrine.py can measure the claim `calibrated: true` is making.
+calibrated_win_prob: 0.4068
+calibrated_rr_mean: 0.7594
 rr_std: 0.75
 trade_acceptance: 1.0    # the trader takes every valid setup; nothing is skipped
 
+# ...of the commented pair above, NOT of the one in force.
 calibrated: true
 realized_r_per_trade: -0.1200
 target_win_rate: 0.43

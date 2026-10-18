@@ -222,6 +222,11 @@ class Friction:
     lam_sum: float = 0.0
     lam_basis: float = 0.0
     basis_samples: int = 0
+    # WHAT A SETTLED STAGE ACTUALLY PAID, as a fraction of what K promised it
+    # would return. The two lambdas above are a parts list and a parts list is
+    # never the whole bill -- see `observe_stage_result`.
+    shortfall: float = 0.0
+    shortfall_samples: int = 0
     trades_per_stage: dict[str, float] = field(default_factory=dict)
     stage_samples: dict[str, int] = field(default_factory=dict)
     alpha: float = 0.20
@@ -246,6 +251,8 @@ class Friction:
         f.lam_samples = int(st.get("lam_samples", 0))
         f.lam_sum = float(st.get("lam_sum", 0.0))
         f.basis_samples = int(st.get("basis_samples", 0))
+        f.shortfall = float(st.get("shortfall", 0.0))
+        f.shortfall_samples = int(st.get("shortfall_samples", 0))
         f.trades_per_stage = {k: float(v) for k, v
                               in (st.get("trades_per_stage") or {}).items()}
         f.stage_samples = {k: int(v) for k, v
@@ -263,6 +270,8 @@ class Friction:
                            "lam_samples": self.lam_samples,
                            "lam_sum": self.lam_sum,
                            "basis_samples": self.basis_samples,
+                           "shortfall": self.shortfall,
+                           "shortfall_samples": self.shortfall_samples,
                            "trades_per_stage": self.trades_per_stage,
                            "stage_samples": self.stage_samples})
 
@@ -294,6 +303,59 @@ class Friction:
         self.lam_basis = obs if self.basis_samples == 1 else (
             (1 - self.alpha) * self.lam_basis + self.alpha * obs)
 
+    def observe_stage_result(self, *, k: float, mll_points: float,
+                             moved_points: float, hedge_pnl: float,
+                             exec_cost: float, refusals: int) -> None:
+        """What a settled stage actually returned, against what K promised.
+
+        **A PARTS LIST IS NOT THE BILL.** `lam` is commission and swap, read
+        off `exec_cost`. `lam_basis` is the gap between the two ENTRY fills,
+        read off `basis_points`. Neither knows about the exit, which crosses
+        the spread a second time, and neither knows about either leg filling
+        away from the quote it was sized against.
+
+        Measured over the first six settled stages of the live factory, 12-16
+        Oct 2026: the model allowed 0.23 points of the 9 and the hedge in fact
+        paid 0.53. K was therefore ~3% too small on every stage, and it showed
+        up as real money -- 3,600.00 of fees against 3,121.12 returned, a 94%
+        recovery of an arithmetic that promises exactly 100%.
+
+        So ask the OUTCOME instead. `promised = -moved% x K` is the model's one
+        claim, in dollars; `hedge_pnl - exec_cost` is what came back. The gap
+        between them is every cost there is, measured whether or not anybody
+        could itemise it, as a fraction of what the stage was for.
+
+        Both outcomes count. Friction per point of prop movement does not
+        depend on how many trades the movement took -- a trade's friction
+        scales with its own size -- so a short winning stage and a long losing
+        one measure the same quantity. On a PASS the promise is negative and
+        friction makes the hedge lose more than promised, which is why the
+        divisor is `abs`.
+
+        A stage with a REFUSAL is not admissible. A prop trade that was never
+        hedged moved the balance in the denominator with nothing in the
+        numerator, so the ratio is about the refusal and not about friction.
+        Live stage 5 is the proof: 1.003 where every neighbour measured 0.95.
+        """
+        if refusals or k <= 0 or mll_points <= 0:
+            return
+        promised = -moved_points * k
+        # A stage that barely moved is a denominator too small to divide by:
+        # a few dollars of spread against a twenty dollar promise reads as 30%
+        # friction. A quarter of a full recovery is enough to be a measurement.
+        if abs(promised) < max(25.0, k * mll_points * 0.25):
+            return
+        obs = (promised - (hedge_pnl - exec_cost)) / abs(promised)
+        # Favourable slippage is real and must be allowed to pull the estimate
+        # DOWN -- clamping it at zero would bias every reading upward -- but a
+        # stage that came back 10% better or 50% worse than promised is not
+        # telling us about friction, it is telling us something is wrong.
+        if not -0.10 <= obs <= 0.50:
+            return
+        self.shortfall_samples += 1
+        self.shortfall = obs if self.shortfall_samples == 1 else (
+            (1 - self.alpha) * self.shortfall + self.alpha * obs)
+
     def observe_stage_end(self, stage: str, trades: int, *, failed: bool) -> None:
         if not failed or trades <= 0:
             return
@@ -310,13 +372,28 @@ class Friction:
 
     def per_unit_k(self, p: StageParams, *, cost_aware: bool,
                    include_basis: bool, max_share: float) -> float:
-        """Lambda for the stage about to start, in the same units as MLL%."""
-        if not cost_aware or self.lam_samples <= 0:
+        """Lambda for the stage about to start, in the same units as MLL%.
+
+        TWO ESTIMATES, AND THE LARGER WINS. The parts estimate is available
+        from the first closed pair and covers what can be itemised. The
+        measured one needs a settled stage and covers everything, including
+        the exit spread and the slippage that no field records -- see
+        `observe_stage_result`. Taking the max means a fleet with no stage
+        history behaves exactly as it did before, and one with history is
+        never sized below what it has actually been charged.
+        """
+        if not cost_aware or (self.lam_samples <= 0
+                              and self.shortfall_samples <= 0):
             return 0.0
         t = self.trades_per_stage.get(p.stage) or float(p.trades_to_fail)
         t = max(1.0, t)
-        lam = t * self.lam_total(include_basis=include_basis) * p.risk_pct_points
-        return min(lam, p.mll_points * max_share)
+        parts = t * self.lam_total(include_basis=include_basis) * p.risk_pct_points
+        # `shortfall x MLL` is the allowance that makes a full max-loss return
+        # the sunk cost exactly: K = sunk/(MLL - a) returns K x MLL x (1 - phi),
+        # and setting a = phi x MLL makes that sunk, whatever phi is.
+        measured = (max(0.0, self.shortfall) * p.mll_points
+                    if self.shortfall_samples else 0.0)
+        return min(max(parts, measured), p.mll_points * max_share)
 
 
 # ---------------------------------------------------------------------------
@@ -588,6 +665,24 @@ def close_stage(conn: sqlite3.Connection, account_id: int, *,
     fr.observe_stage_end(led["stage"], int(led["stage_trades"] or 0),
                          failed=(outcome == "blown"))
 
+    # READ BEFORE THE SAVE, AND BEFORE `advance` ZEROES THE ACCUMULATORS. This
+    # is the one moment the whole question can be asked: the stage is over, the
+    # prop's balance is final, and what the hedge returned against what K said
+    # it would return is a subtraction. See `Friction.observe_stage_result`.
+    stage_row = open_stage(conn, account_id)
+    if stage_row is not None:
+        start = float(account["starting_balance"] or 0.0)
+        bal_in = float(stage_row["prop_balance_in"] or 0.0)
+        bal_out = float(account["balance"] or 0.0)
+        if start > 0 and bal_in > 0 and bal_out > 0:
+            fr.observe_stage_result(
+                k=float(stage_row["k_per_percent"] or 0.0),
+                mll_points=p.mll_points,
+                moved_points=(bal_out - bal_in) / start * 100.0,
+                hedge_pnl=float(stage_row["hedge_pnl"] or 0.0),
+                exec_cost=float(stage_row["exec_cost"] or 0.0),
+                refusals=int(stage_row["refusals"] or 0))
+
     sunk = float(led["sunk_cost"])
     booked = 0.0
     if outcome == "passed":
@@ -608,7 +703,6 @@ def close_stage(conn: sqlite3.Connection, account_id: int, *,
     # `advance` then calls `start_stage`, whose ON CONFLICT zeroes the
     # accumulators this read depends on -- the same ordering the caller's own
     # comment warns about.
-    stage_row = open_stage(conn, account_id)
     if stage_row is not None:
         conn.execute("""UPDATE hedge_stage SET outcome=?, booked_pass_cost=?,
                             sunk_at_exit=?, prop_balance_out=?, closed_at=?

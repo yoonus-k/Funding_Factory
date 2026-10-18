@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from wwa.engine import WWASimulator  # noqa: E402
+from wwa.models import presets  # noqa: E402
 from wwa.models.config import SimulationConfig  # noqa: E402
 
 ARTIFACTS = ROOT / "artifacts"
@@ -52,6 +53,35 @@ LEGACY_BASELINE = dict(
 )
 
 
+# THE FIELD GUIDE'S OWN NUMBERS, which the shipped defaults no longer are.
+#
+# 145424c moved three sets of values away from the doctrine on purpose and said
+# so: a 1-trade ladder rung, a 5%/9% funded band, an 80% split, and a bleeder
+# re-pointed to 0.3 x 4R. Every one is a working value the live fleet uses.
+#
+# The cost was `checks/doctrine.py`, which asserts the guide's published figures
+# against whatever `cfg()` returns -- so from 11 Aug 2026 it failed ten checks
+# on every run, `run_all.py` exited 1 every time, and a suite that always fails
+# is a suite nobody reads. It stopped being able to tell a deliberate
+# divergence from a broken model, which is the only thing it was for.
+#
+# So the question it asks is now the right one: not "are the defaults the
+# guide's numbers", which they are deliberately not, but **"can this model
+# still reproduce the guide when given the guide's terms"**. Same split as
+# `LEGACY_BASELINE` above, same reason.
+DOCTRINE_BASELINE = dict(
+    # Rules 01 and 02: lock at 3%, bin at -6%.
+    funded_lock_pct=3.0, funded_fail_pct=6.0,
+    # The guide's payout figures are gross of any split.
+    funded_profit_split_pct=100.0,
+    # Rules 06/07: aggressive on evaluations, conservative when funded.
+    eval_p1_risk_pct=4.0, eval_p2_risk_pct=4.0, funded_risk_pct=1.0,
+    # Rule 10: one entrant per rung, and a rung at least one duty period wide
+    # so the separation it buys outlives a single rest.
+    eval1_stagger_trades=5, eval2_stagger_trades=5, funded_stagger_trades=5,
+)
+
+
 def cfg(seed: int, profile: str = "bleeder", firm: str = "wwa",
         **overrides) -> SimulationConfig:
     """The shipped defaults at a given seed -- the field guide's architecture.
@@ -76,6 +106,22 @@ def run_legacy(seed: int, **overrides) -> WWASimulator:
     sim = WWASimulator(cfg(seed, **{**LEGACY_BASELINE, **overrides}))
     sim.run_all()
     return sim
+
+
+def doctrine_cfg(seed: int, profile: str = "bleeder",
+                 **overrides) -> SimulationConfig:
+    """The field guide's terms, whatever the shipped defaults have moved to.
+
+    Including the archetype's CALIBRATED parameters, which are a property of
+    the profile and so cannot live in the flat baseline above -- the bleeder's
+    pair would be imposed on the climber and every archetype would measure as
+    the same trader.
+    """
+    trader = presets.profile(profile).as_calibrated
+    return cfg(seed, profile=profile,
+               **{**DOCTRINE_BASELINE,
+                  "win_prob": trader.win_prob, "rr_mean": trader.rr_mean,
+                  **overrides})
 
 
 def section(title: str, width: int = 78) -> None:

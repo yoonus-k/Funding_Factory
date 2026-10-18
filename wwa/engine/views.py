@@ -59,6 +59,25 @@ class DerivedViews:
     # ------------------------------------------------------------------
     # The funnel
     # ------------------------------------------------------------------
+    def phase_passes(self) -> tuple[set[int], set[int]]:
+        """Who cleared Phase 1, and who cleared Phase 2.
+
+        In the simulator a pass IS a trade outcome -- the trade that takes the
+        balance over the target carries `Reason.P1_PASSED` -- so the trade
+        stream is the record and reading it is right.
+
+        **It is not right anywhere else, which is why this is a method.**
+        A live fleet's passes are the firm's decisions, recorded when the
+        firm's email arrives, and the factory's lineages are not on the signal
+        grid at all. Overridden in `LiveView`; see the bug in its own
+        docstring.
+        """
+        frame = self._trade_frame()
+        if frame.empty:
+            return set(), set()
+        return (set(frame.loc[frame["reason"] == Reason.P1_PASSED, "account_id"]),
+                set(frame.loc[frame["reason"] == Reason.P2_PASSED, "account_id"]))
+
     def get_funnel(self) -> Dict[str, Any]:
         """Cumulative account funnel with explicit failure sinks.
 
@@ -67,13 +86,7 @@ class DerivedViews:
         that ever goes False the funnel chart is lying and should not ship.
         """
         accounts = self.all_accounts()
-        frame = self._trade_frame()
-
-        passed_p1: set[int] = set()
-        passed_p2: set[int] = set()
-        if not frame.empty:
-            passed_p1 = set(frame.loc[frame["reason"] == Reason.P1_PASSED, "account_id"])
-            passed_p2 = set(frame.loc[frame["reason"] == Reason.P2_PASSED, "account_id"])
+        passed_p1, passed_p2 = self.phase_passes()
 
         def died_in(phase: str) -> int:
             return sum(1 for a in accounts if a.status == Status.FAILED and a.phase == phase)

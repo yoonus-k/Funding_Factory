@@ -1087,11 +1087,12 @@ def reconcile(conn: sqlite3.Connection,
 
 
 def _check_reconciliation(conn: sqlite3.Connection,
-                          hedge_account_id: int | None = None) -> None:
+                          hedge_account_id: int | None = None, *,
+                          may_raise: bool = True) -> None:
     """Raise when the ledger and the account have parted company. Clear when
     they come back together.
 
-    CALLED FROM THE HEARTBEAT, NOT FROM THE CLOSE. Both numbers move on a
+    RAISED FROM THE HEARTBEAT, NOT FROM THE CLOSE. Both numbers move on a
     settled trade, but they do not move at the same instant: the ledger moves
     when the HEDGE_CLOSED is ingested and the balance moves when the hedge
     agent next reports it, a few seconds behind. Checking on the close
@@ -1100,15 +1101,35 @@ def _check_reconciliation(conn: sqlite3.Connection,
     pair settled. Lineage 14 collected four of them, each spurious.
 
     An alert that fires on every trade is an alert that gets ignored, so the
-    arrival of the broker's own number is the moment to ask the question. It is
-    also the moment the answer can be yes, which is why the clear lives here.
+    arrival of the broker's own number is the moment to ask the question.
+
+    **BUT CLEARING IS NOT THE SAME QUESTION.** It used to live behind the same
+    trigger, which made "the books agree" sayable only on a settled trade --
+    and the drift this exists to catch is most often resolved by the LEDGER
+    catching up, not by the balance moving again. Alert 173 on the live box
+    was raised 16 Oct 16:47 in exactly the race described above, resolved
+    within seconds, and was still open two days later announcing a book of
+    3,262.38 against an account that agreed to the cent: the fleet had simply
+    not settled another trade.
+
+    So `may_raise=False` asks only whether an open drift can be retired. The
+    race cannot produce a false CLEAR -- it makes the two sides disagree while
+    the ledger is ahead, never agree -- so this direction is safe on every
+    heartbeat. It costs nothing when there is no alert, which is almost
+    always: the lookup below returns first.
     """
+    if not may_raise and conn.execute(
+            "SELECT 1 FROM alert WHERE kind='hedge_ledger_drift' "
+            "AND cleared_at IS NULL LIMIT 1").fetchone() is None:
+        return                      # nothing to retire; do not go looking
     r = reconcile(conn, hedge_account_id)
     if not r.get("checked"):
         return
     hid = r["hedge_account_id"]
     if r.get("agrees"):
         safety.clear_alert(conn, f"hedge_ledger_drift:{hid}")
+        return
+    if not may_raise:
         return
     safety.raise_alert(
         conn, "hedge_ledger_drift", "warn",
@@ -1482,8 +1503,32 @@ def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
         step = max(1.0, abs(float(balance or 0)) * EQUITY_MIN_MOVE)
         drifted = abs(float(last["equity"] or 0) - float(equity or 0)) >= step
         age = _age(last["at_ts"])
-        if not banked and not drifted and (age is None or age < EQUITY_EVERY_SECONDS):
-            return
+        thin = (not banked and not drifted
+                and (age is None or age < EQUITY_EVERY_SECONDS))
+    else:
+        thin = False
+
+    # ASKED BEFORE THE THINNING, because the thinning is about what is worth
+    # STORING and this is about what is worth SAYING. A fleet holding nothing
+    # open reports the same balance every five seconds for hours, every one of
+    # those heartbeats is dropped here -- and every one of them is also a
+    # moment at which an open drift could be retired. That is why alert 173
+    # sat open for two days on a float that agreed to the cent.
+    if (body.get("role") or "") == "hedge":
+        # The account that just spoke, BY ITS LOGIN -- not the active lineage,
+        # and not "whatever account is active". The balance belongs to exactly
+        # one broker account and that is the one to check.
+        row = conn.execute("SELECT hedge_account_id FROM hedge_account "
+                           "WHERE broker_login=?", (login,)).fetchone()
+        if row is not None:
+            # A drift is RAISED only when the balance moved -- see the race in
+            # `_check_reconciliation`. Retiring one needs no such trigger, and
+            # costs one indexed lookup when there is nothing to retire.
+            _check_reconciliation(conn, int(row["hedge_account_id"]),
+                                  may_raise=banked)
+    if thin:
+        return
+
     conn.execute("""INSERT INTO agent_equity (node_id, role, broker_login,
                         balance, equity, margin_free, currency, at_ts)
                     VALUES (?,?,?,?,?,?,?,?)""",
@@ -1496,20 +1541,6 @@ def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
         cutoff = datetime.utcnow() - timedelta(days=EQUITY_KEEP_DAYS)
         conn.execute("DELETE FROM agent_equity WHERE at_ts < ?",
                      (cutoff.isoformat(),))
-
-    # THE BROKER HAS JUST SPOKEN. A balance that moved is a settled trade as the
-    # broker booked it, and that is the only number the ledger can be checked
-    # against -- so this, and not the close event, is where the question gets
-    # asked. See `_check_reconciliation`.
-    if banked and (body.get("role") or "") == "hedge":
-        # The account that just spoke, by its login -- not the active lineage,
-        # and not "whatever account is active". The balance that moved belongs
-        # to exactly one broker account and that is the one to check.
-        row = conn.execute("SELECT hedge_account_id FROM hedge_account "
-                           "WHERE broker_login=?",
-                           (None if login is None else str(login),)).fetchone()
-        if row is not None:
-            _check_reconciliation(conn, int(row["hedge_account_id"]))
 
 
 # ---------------------------------------------------------------------------
@@ -2066,6 +2097,10 @@ def state(conn: sqlite3.Connection) -> dict:
         firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
                             (account["firm_id"],)).fetchone()
         p = hedger.stage_params(conn, firm, account["phase"])
+        # Fleet-wide, not per ledger: friction is a property of the broker and
+        # the strategy, so the measured shortfall below is read from the one
+        # place that holds it. See `hedger.Friction`.
+        fr = hedger.Friction.load(conn)
         start = float(account["starting_balance"] or 0)
         equity = float(account["equity"] or account["balance"] or start)
         drawdown_points = ((start - equity) / start * 100.0) if start else 0.0
@@ -2104,6 +2139,14 @@ def state(conn: sqlite3.Connection) -> dict:
             "friction_accrued": float(led["friction_accrued"]) if led else 0.0,
             "lambda_exec": float(led["lambda_exec"]) if led else 0.0,
             "lambda_basis": float(led["lambda_basis"]) if led else 0.0,
+            # THE TWO LAMBDAS ARE A PARTS LIST AND THIS IS THE BILL. The
+            # fraction of what K promised that settled stages have actually
+            # failed to return -- every cost there is, including the exit
+            # spread and the slippage neither lambda can see. It is what the
+            # allowance is built from once there is any stage history, so it
+            # belongs next to them. See `hedger.Friction.observe_stage_result`.
+            "shortfall": round(fr.shortfall, 6),
+            "shortfall_samples": fr.shortfall_samples,
             "hedge_ratio": float(led["hedge_ratio"]) if led else pol["hedge_ratio"],
             "mandate_version": int(led["mandate_version"]) if led else 0,
             "revoked": bool(led["revoked"]) if led else False,

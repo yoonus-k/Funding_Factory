@@ -154,7 +154,48 @@ class LiveView(RunView):
         }
         view = cls(config, meta, accounts, trades, cash, equity, occupancies)
         view.source = "live"
+        view._pass_sets = cls._passes(conn)
         return view
+
+    @staticmethod
+    def _passes(conn) -> tuple[set[int], set[int]]:
+        """Who cleared a phase, from the fleet's own record of it.
+
+        **A PASS IS NOT A TRADE OUTCOME HERE.** `RunView.phase_passes` reads
+        the trade stream, because in the simulator the trade that clears the
+        target carries `P1_PASSED`. Live, the firm decides and somebody
+        records it, and the only trade-shaped trace of that is a calendar
+        MARKER -- which `_trades` can only draw where the transition carries
+        an `at_seq`.
+
+        The factory's lineages never do. They are not signal-driven: nothing
+        routes them, so `factory.advance` has no sequence to stamp. Account 16
+        passed eval1 on 16 Oct 2026 at 110,188 and then blew eval2, and the
+        live funnel read `passed_p1: 0` with `pass_rate_p1: 0%` -- so the
+        account that blew Phase 2 had arrived from nowhere, the inflow did not
+        match the outflow, and the page carried its "this chart is lying"
+        banner permanently.
+
+        `phase_transition` is the record, with or without a sequence.
+        """
+        p1: set[int] = set()
+        p2: set[int] = set()
+        for r in conn.execute(
+                "SELECT account_id, to_phase FROM phase_transition "
+                "WHERE reason = 'passed'"):
+            (p2 if r["to_phase"] == Phase.FUNDED else p1).add(int(r["account_id"]))
+        # Clearing Phase 2 means having cleared Phase 1, whether or not the
+        # earlier transition was ever written down -- an account seeded
+        # straight into eval2 is a real thing the dashboard allows.
+        return p1 | p2, p2
+
+    #: Filled by `_build`. Empty is the honest answer for a fleet with no
+    #: recorded transition, not a reason to fall back to the trade stream --
+    #: the trade stream cannot answer this question here at all.
+    _pass_sets: tuple[set[int], set[int]] = (frozenset(), frozenset())
+
+    def phase_passes(self) -> tuple[set[int], set[int]]:
+        return (set(self._pass_sets[0]), set(self._pass_sets[1]))
 
     @staticmethod
     def _config(conn) -> tuple[SimulationConfig, sqlite3.Row | None, sqlite3.Row | None]:

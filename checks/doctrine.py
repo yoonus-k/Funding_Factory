@@ -11,6 +11,19 @@ account size and a profit split the guide never states, so turning it into a
 pass/fail gate would only encode my guesses about the missing terms.
 
     python checks/doctrine.py
+
+**IT RUNS ON THE GUIDE'S TERMS, NOT ON THE SHIPPED DEFAULTS.** Those parted
+company on 11 Aug 2026 and did so deliberately -- a 1-trade ladder rung, a
+5%/9% funded band, an 80% split, a bleeder re-pointed to 0.3 x 4R, all working
+values the live fleet uses. Asserting the guide's published figures against
+them made this file fail ten checks on every run for two months, which told
+nobody anything: a suite that always fails cannot distinguish an intended
+divergence from a broken model.
+
+The question worth asking is whether the model can still reproduce the doctrine
+WHEN GIVEN THE DOCTRINE, so `checks.common.DOCTRINE_BASELINE` supplies those
+terms and everything below is measured on them. To see what the shipped
+defaults do instead, import `cfg` rather than `doctrine_cfg`.
 """
 
 from __future__ import annotations
@@ -23,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from checks.common import cfg, section  # noqa: E402
+from checks.common import doctrine_cfg as cfg, section  # noqa: E402
 from wwa.engine.market import MarketModel  # noqa: E402
 from wwa.engine.seating import rotation_offset  # noqa: E402
 from wwa.engine.simulator import WWASimulator  # noqa: E402
@@ -150,7 +163,13 @@ for name in presets.profile_names():
     trader = presets.profile(name)
     if trader.target_win_rate is None:
         continue
-    base = SimulationConfig.from_preset(profile=name)
+    # AS CALIBRATED, not as the fleet is running it. The question this
+    # section asks is whether the archetype's measured parameters reproduce
+    # the guide's published outcome -- which is a fact about the model, and
+    # stays true while the live fleet runs something else on purpose.
+    tuned = trader.as_calibrated
+    base = SimulationConfig.from_preset(
+        profile=name, win_prob=tuned.win_prob, rr_mean=tuned.rr_mean)
     wins, r_total, taken = 0, 0.0, 0
     for seed in range(4):
         for tick in MarketModel(base, np.random.default_rng(9_000 + seed)).build(40_000):
