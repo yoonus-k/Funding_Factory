@@ -7456,6 +7456,23 @@ reset ${reset.accounts} account(s) to eval1 and `
                 await vegaEmbed('#hedge-curve', d.curve_spec,
                                 { actions: false, renderer: 'canvas' });
             }
+            /* MONEY THE TABLE BELOW LISTS AND THE CHART COULD NOT DRAW.
+               The two are different records of the same money -- the chart
+               from what the agent reported, the table from `cash_flow` --
+               and when they disagree the page says which rows rather than
+               leaving the reader to count them and find three where there
+               are five. Empty is the ordinary answer. */
+            const lost = d.curve_unplaced || [];
+            if (lost.length) {
+                empty.innerHTML = '<span class="warn">⚠ ' + lost.length
+                    + ' recorded movement(s) are not on this chart</span> — '
+                    + lost.map(m => fSigned(-m.amount) + ' on '
+                        + (fmtWhen(m.at) || m.at || '?')).join(', ')
+                    + '. The chart is drawn from what the agent reported, so '
+                    + 'a movement whose balance step predates the telemetry, '
+                    + 'or that the broker never actually moved, has nowhere '
+                    + 'to sit. The table below is the record.';
+            }
 
             // -- its money ---------------------------------------------------
             const M_WHAT = { hedge_funding: 'funded', hedge_withdrawal: 'taken out',

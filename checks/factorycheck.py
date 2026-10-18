@@ -1206,6 +1206,26 @@ def test_reconciliation_compares_one_account_with_itself():
           {str(L["encoding"]["color"].get("scale")) for L in spec["layer"]
            if "color" in L.get("encoding", {})}, {"None"})
 
+    # THE CHART AND THE MONEY TABLE ARE ABOUT THE SAME MONEY. They are
+    # different records of it -- the chart from what the agent reported, the
+    # table from `cash_flow` -- and the chart used to take only the newest
+    # 4,000 readings. The live account had 8,026, so the oldest 4,026 went,
+    # and with them the funding and two withdrawals: the table listed five
+    # and the chart drew three.
+    recorded = [m for m in h["movements"]
+                if m["kind"] in ("hedge_funding", "hedge_withdrawal")]
+    on_chart = [e for e in spec["data"]["values"]
+                if e["kind"] in ("funding", "withdrawal")]
+    check("every recorded movement is on the chart",
+          len(on_chart), len(recorded))
+    check("...and the page is told when one is not",
+          h["curve_unplaced"], [])
+    # The FUNDING has no step to be drawn as -- nothing preceded it -- so it
+    # is the first point, and calling that "first reading" lost the one
+    # movement a person most expects to find.
+    check("the opening deposit is the first point, named",
+          spec["data"]["values"][0]["kind"], "funding")
+
     check("...and the rest claim no more than a balance change",
           sorted({q["note"] for q in steps if not q["transfer"]}),
           ["balance change"])

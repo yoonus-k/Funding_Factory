@@ -2472,13 +2472,29 @@ def hedge_account(conn: sqlite3.Connection) -> dict:
 
 
 def _equity_curve(conn: sqlite3.Connection, hedge_account_id: int | None = None,
-                  role: str = "hedge", limit: int = 4000) -> list[dict]:
+                  role: str = "hedge", limit: int = 200_000) -> list[dict]:
     """One account's equity over time, as its agent reported it.
 
     BY ACCOUNT, not by role. The unfiltered series spanned every personal
     account the agent had ever been pointed at and drew a vertical cliff
     between the old account's closing balance and the new one's opening one,
     which `_chart_points` then dutifully marked as a settled trade of -660.72.
+
+    **THE WHOLE LIFE OF THE ACCOUNT, NOT ITS LAST N READINGS.** The limit was
+    4,000, taken from the newest end, from a time when the chart drew every
+    reading and 4,000 of them was already more than a line could show. The
+    account had 8,026, so the oldest 4,026 were dropped -- and with them the
+    12 Oct funding and the 14 Oct withdrawals. The money table reads
+    `cash_flow`, which is never pruned, so it listed five withdrawals against
+    the chart's three and the two disagreed about the same money.
+
+    The chart now draws EVENTS, of which 8,026 readings yield about forty, so
+    there is nothing to be gained by truncating the readings and a whole
+    history to be lost. `_record_equity` already thins on the way in -- a
+    balance move, an equity move worth a pixel, or a five-minute keepalive --
+    and `EQUITY_KEEP_DAYS` bounds it at 180 days. What is left here is a
+    runaway guard, set above anything that retention can produce; if it ever
+    bites, `hedge()` says so rather than quietly drawing half an account.
     """
     login = None
     if hedge_account_id:
@@ -2642,8 +2658,54 @@ def _chart_events(points: list[dict], movements: list[dict] | None,
     # mark, not as a reading every five seconds for as long as a hedge runs.
     tail = out[-1]
     tail["floating"] = round(tail["equity"] - tail["balance"], 2)
+
+    # THE FIRST READING IS USUALLY THE FUNDING, and calling it "first reading"
+    # loses the one movement a person most expects to find. A deposit has no
+    # step to be drawn as -- nothing preceded it -- so `_chart_points` cannot
+    # see it, and the money table listed a funding the chart did not show.
+    # Matched on the AMOUNT, exactly as every other movement is.
+    opening = next((m for m in (movements or [])
+                    if m["kind"] == "hedge_funding"
+                    and abs(-float(m["amount"]) - out[0]["balance"]) < 0.01), None)
+    if opening is not None and out[0]["kind"] == "first":
+        out[0].update(kind="funding", what="money in",
+                      delta=round(-float(opening["amount"]), 2))
+
     for e in out:
         e["colour"] = EVENT_COLOUR.get(e["kind"], "#5e81f4")
+    return out
+
+
+def _unplaced_movements(events: list[dict],
+                        movements: list[dict] | None) -> list[dict]:
+    """Recorded money the chart could not draw, which must never be silent.
+
+    The chart is built from what the AGENT reported and the money table from
+    `cash_flow`, and the two are different records of the same money. They
+    agree when every funding and withdrawal lands on a balance step the agent
+    saw -- and when one does not, the honest thing is to name it, not to leave
+    the reader counting rows and finding three where there are five.
+
+    A movement goes unplaced when its step is older than the telemetry, when
+    the operator recorded a figure the broker never moved, or when two
+    movements of the same amount landed on one step.
+    """
+    placed: dict[float, int] = {}
+    for e in events:
+        if e["kind"] in ("funding", "withdrawal") and e["delta"] is not None:
+            amount = round(float(e["delta"]), 2)
+            placed[amount] = placed.get(amount, 0) + 1
+    out = []
+    for m in (movements or []):
+        if m["kind"] not in ("hedge_funding", "hedge_withdrawal"):
+            continue
+        amount = round(-float(m["amount"]), 2)
+        if placed.get(amount):
+            placed[amount] -= 1
+        else:
+            out.append({"at": m["at_ts"], "kind": m["kind"],
+                        "amount": round(float(m["amount"]), 2),
+                        "note": m.get("note")})
     return out
 
 
@@ -2899,6 +2961,11 @@ def hedge(conn: sqlite3.Connection, hedge_account_id: int | None = None) -> dict
         "selected": chosen,
         "curve": curve,
         "curve_spec": _equity_spec(curve, chosen["opening"], movements),
+        # MONEY THE MONEY TABLE LISTS AND THE CHART COULD NOT DRAW. Empty is
+        # the ordinary answer and the one worth asserting; anything else is
+        # the two records disagreeing, and the page says which rows.
+        "curve_unplaced": _unplaced_movements(
+            _chart_events(curve, movements, chosen["opening"]), movements),
         "movements": movements,
         "reconciliation": reconcile(conn, hid),
         "bankroll": _factory_bankroll(conn),
