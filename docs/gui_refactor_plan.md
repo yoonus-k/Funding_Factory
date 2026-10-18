@@ -1,5 +1,11 @@
 # The setup window, rebuilt
 
+> **STATUS: shipped.** The window is `prop_hedge/gui/`, and
+> `tests/test_setup_gui.py` builds the real thing offscreen. Two later fixes
+> are not in this document: the log view trimmed its 4,000-line buffer one
+> line at a time, which cost a full redraw per line and is what froze the
+> window on 18 Oct, and the drain had no per-pass cap.
+
 *2026-10-09*
 
 The window works. Every button does what it says and the hard parts — probing a

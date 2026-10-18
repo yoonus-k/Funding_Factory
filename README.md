@@ -124,6 +124,26 @@ receives every event — only the hot path changes.
 
 ---
 
+## When the market is shut
+
+A hedge the broker will not close is **waited out, not escalated**. The pair
+stays in `closing` -- which survives a restart -- `PairGuard` spaces the retry
+out from a floor to a minute, and the hedge closes itself the moment the venue
+takes it. You will see one amber `WAITING` line and a reminder every five
+minutes, not a wall of criticals.
+
+This is the general rule everywhere in the agent, and it is
+[`prop_hedge/standing.py`](prop_hedge/standing.py): **a line that repeats is a
+condition, not news.** Both roles poll 20 times a second in local mode, so a
+condition that simply holds -- a shut venue, a terminal that will not answer, a
+tick that raises -- would otherwise be twenty events a second. On 18 Oct one
+of them produced 288,000 identical ERROR lines in four hours, buried every
+other line in the log, and left the window in Not Responding.
+
+What reaches the control host is never throttled.
+
+---
+
 ## Check it is actually working
 
 Cockpit's verdict, refreshed every 6 s (**F5** to force), is the whole answer.
@@ -147,7 +167,7 @@ Two rows are worth understanding because they are how this system fails quietly:
 
 ```powershell
 pip install -r requirements-dev.txt
-python -m pytest -q        # 172 passed
+python -m pytest -q        # 221 passed
 ```
 
 No terminal and no MT5 install needed — everything runs against
@@ -165,6 +185,7 @@ prop_hedge/
   events.py        the one event shape, whatever the transport
   mandate.py       the sizing authority: cached, versioned PER LINEAGE
   sizing.py        hedge_lots = prop_lots x lots_per_prop_lot
+  standing.py      say a standing condition once, not twenty times a second
   supervisor.py    process + terminal health, heartbeat, role facts
   store.py         SQLite outbox; survives a restart mid-trade
   bus/             http (control host), direct (loopback), base (local)

@@ -1,5 +1,9 @@
 # Tracking the factory in Notion — plan
 
+> **STATUS: not built.** Nothing in this document has shipped. The dashboard's
+> Factory and Money tabs answer the same questions today; this exists so the
+> reasoning survives if the Notion side is ever wanted.
+
 *2026-10-12*
 
 What this answers: where the **money** is, what each **challenge attempt** cost

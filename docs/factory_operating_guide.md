@@ -1,6 +1,6 @@
 # Running the factory — the operating guide
 
-*2026-10-12*
+*2026-10-12, with §3 re-measured 2026-10-18*
 
 How a challenge goes from bought to paid out, what each button does to the
 money, and how to rehearse the whole thing on the two Exness accounts you
@@ -98,6 +98,10 @@ of prop drawdown, and it is recomputed only when a stage changes.
 `FTMO-100k-Hedge`: $600 fee, $100k, +10% / +5% targets, −9% eval max loss,
 −10% funded max loss, 80% split. Policy N = 3/3/5, hedge ratio 1.0.
 
+**These are the FRICTIONLESS figures** — K = sunk ÷ max-loss%, with nothing
+subtracted for what the hedge costs to run. Read them first, because they are
+the shape of the design; §3a has what the broker actually charges.
+
 | stage | sunk | **K** | lots per prop lot | target | max loss | risk/trade | RR | hedge per trade | **a FAIL returns** | a PASS costs |
 |---|---|---|---|---|---|---|---|---|---|---|
 | eval1 | 600.00 | 66.67 | 0.0667 | +10% | −9% | 3.00% | 3.33 | 200.00 | **600.00** | 666.67 |
@@ -113,6 +117,52 @@ a blown lineage settles at $0 instead of at −$600:
 | eval1 | 600.00 | 600.00 | **0.00** |
 | eval2 | 1,266.67 | 1,266.67 | **0.00** |
 | funded | 1,970.37 | 1,970.37 | **0.00** |
+
+---
+
+## 3a. What it actually cost — six settled stages, measured
+
+The table above is true with zero friction, and friction is not zero. Every
+hedge pays a spread to get in, **another to get out**, commission, swap, and
+whatever the fill gives up to the quote it was sized against. Over the six
+stages settled 12–16 Oct 2026:
+
+| stage | acct | prop move | K | K × move | the hedge returned | ratio |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 13 | −9.83% | 66.67 | 655.27 | 627.89 | 0.965 |
+| 3 | 14 | −9.16% | 68.79 | 630.23 | 573.98 | 0.926 |
+| 4 | 15 | −8.90% | 68.58 | 610.01 | 568.44 | 0.947 |
+| 5 | 16 | +10.19% | 68.42 | −697.05 | −703.91 | 1.003 |
+| 6 | 16 | −8.94% | 148.20 | 1325.22 | 1247.56 | 0.949 |
+| 8 | 18 | −8.94% | 68.38 | 611.56 | 588.58 | 0.970 |
+| | | | | **3,135.24** | **2,902.54** | **0.940** |
+
+**94% of a promise of 100%.** Five fees of 600 went out and 3,121.12 came back:
+**−478.88**, about **−20 an attempt** where the design says zero. It was on the
+Economics tab the whole time as `mean blown hedged −19.49`; nothing connected
+that number to K.
+
+The cause: K's friction allowance priced the commission and the **entry**
+spread, and nothing else. It allowed 0.23 points of the 9; the real cost was
+0.53. Since 18 Oct the control host measures it from the **outcome** instead —
+what a settled stage returned against what K promised — so it covers every cost
+there is, including the ones no field records. Live today:
+
+```
+measured shortfall  5.21%   (5 clean stages)
+allowance           0.1987 → 0.4685 points of the 9
+K at eval1          68.03  → 70.33          lots per prop lot 0.0703
+a full max-loss     returns 600.00 against 600.00 sunk
+```
+
+It is self-correcting from here: every settled stage without a refusal teaches
+it, and the figure is on the Factory tab as **Measured shortfall**, next to the
+two λs it supersedes.
+
+> **A stage with a refusal teaches it nothing.** Stage 5 above is the reason —
+> one prop trade went unhedged, so the prop balance moved with nothing opposite
+> it, and the 1.003 is a measurement of the refusal rather than of friction.
+> This is one more reason a red badge on the **Refusals** sub-tab matters.
 
 And the winning path: payout gross $5,000 → net $4,000 after the 80% split,
 minus the $600 fee and the premiums the hedge paid along the way.
@@ -281,6 +331,12 @@ failing would be profitable, which breaks the model in the dangerous direction.
 **Do this one at least twice before trading real money.** It is the only test
 that proves the thing the system exists to do.
 
+Expect it to read a few dollars either side of zero rather than exactly zero —
+friction is measured, not predicted, and the estimate moves as stages settle.
+A consistent drift in one direction across several attempts is the signal: look
+at **Economics → Measured shortfall**, which is what K's denominator is built
+from.
+
 ### When you are done rehearsing
 
 Delete the rehearsal lineages with 🗑, not ▼. They were never real losses, and
@@ -296,7 +352,7 @@ the pass rate is measured off these rows.
 | **Preflight** | *will the next prop trade be hedged?* — the only pre-trade question. A red badge means no |
 | **Refusals** | a prop trade that got **no** hedge. A red badge means a position is unhedged **right now** |
 | **Journey** | every attempt, stage by stage, and the hedge account's equity |
-| **Economics** | K, friction, latency, and whether the insurance is paying for itself |
+| **Economics** | K, friction, latency, and whether the insurance is paying for itself. **`mean blown hedged` is the number this whole system is judged by — it should read ≈ 0** |
 | **Agents** | both agents' process health, terminal health, login, balance and equity |
 
 The one habit worth forming: **look at Preflight before you place a prop
@@ -319,3 +375,19 @@ fills, closes, latency. Four things it cannot know, and will never guess:
 
 Everything else — account balances, trade mirroring, sizing, pair state, the
 journey, the equity curve — happens without anyone typing anything.
+
+---
+
+## 10. When something is wrong
+
+| What you see | What it means | What to do |
+|---|---|---|
+| one amber **WAITING** line, repeating every 5 min | the broker will not close a hedge — a shut market, a session break. The pair is still `closing` and will settle itself when the venue reopens | nothing. It is not a fault |
+| a red badge on **Refusals** | a prop trade has **no** hedge right now | close the prop position by hand. The factory may not touch it |
+| **Preflight** red before you trade | the next prop trade will not be hedged | fix the named row first. Do not place the trade |
+| `mandate lineage` ≠ the live one | the hedge is the wrong size. **Over-hedging is the dangerous direction** — a full max-loss would then pay out more than was sunk, which makes failing profitable | set the lineage to `auto` on the Control host page |
+| the daily card shows ⏳ and a figure | the terminal is still on the previous account; that reading is being ignored on purpose | switch the terminal over. It takes over by itself |
+| `/health` degraded | an open critical alert. The Safety tab names it | — |
+
+The deeper reference, including every invariant and the full audit:
+[`wwa_simulator/docs/funding_factory_reference.md`](../../wwa_simulator/docs/funding_factory_reference.md).

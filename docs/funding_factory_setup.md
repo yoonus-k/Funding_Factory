@@ -1,5 +1,9 @@
 # Funding Factory — setup runbook
 
+> **STILL THE RUNBOOK, but the schema version below is from the first deploy.**
+> The live box is on **v28** as of 2026-10-18; everything else here holds. The
+> steps are what you follow on a fresh machine.
+
 > **DEPLOYED 2026-10-05.** `sync.trading2030.online` (31.97.125.105) is on schema
 > **v20** with the factory code live, the ladder untouched (5 accounts, 7 nodes,
 > 102 executions, 26 signals all intact), and factory policy **v1** written in

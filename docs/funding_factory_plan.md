@@ -1,5 +1,13 @@
 # Funding Factory — implementation plan
 
+> **STATUS 2026-10-18: BUILT AND RUNNING.** Six challenge attempts have been
+> bought, hedged and settled on the live box; the design record below is kept
+> for the reasoning, not as a to-do list, and the **[DECIDE]** markers were all
+> answered by building it. For what it does now — the architecture, the money
+> model with measured figures, and the invariants — read
+> [`wwa_simulator/docs/funding_factory_reference.md`](../../wwa_simulator/docs/funding_factory_reference.md).
+> For the buttons, [`factory_operating_guide.md`](factory_operating_guide.md).
+
 > **Status: DRAFT v4, for review.** Open decisions are marked **[DECIDE]**.
 > Companion to `wwa_simulator/docs/production_plan.md`, same conventions.
 >

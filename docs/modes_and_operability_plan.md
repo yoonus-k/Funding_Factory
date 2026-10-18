@@ -1,5 +1,11 @@
 # Local mode, and making the thing operable
 
+> **STATUS 2026-10-18: Part 1 shipped, Part 2 half shipped.** Local mode is
+> live — `bus: direct` is what the agents run, and the fill path is ~80ms
+> instead of ~700ms. Of Part 2, the readiness panel (§2.2) and refusals
+> reaching the dashboard (§2.3) are built; **§2.4 (the setup window) and §2.5
+> (the dashboard) are not.**
+
 **Status:** plan, not implemented. Written 2026-10-09.
 
 Two separate pieces of work that meet in one place — the setup window. Part 1 is
