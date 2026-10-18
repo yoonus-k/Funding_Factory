@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 
 from .events import Event, Kind
 from .mt5.session import SessionError
+from .standing import Standing
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +78,12 @@ class Supervisor:
         self._backoff = 1.0
         self._hb = Clock(cfg.heartbeat_seconds)
         self._drain = Clock(cfg.drain_seconds)
+        # A FAILURE THAT REPEATS EVERY POLL IS ONE FAILURE. Both handlers below
+        # sit inside the loop, so a tick that raises every time wrote twenty
+        # tracebacks a second -- the same traceback, for as long as the cause
+        # lasted. A minute is short enough that a dead agent cannot look quiet
+        # and long enough that the log stays readable.
+        self._quiet = Standing(remind_seconds=60.0)
 
     # ------------------------------------------------------------------ #
     def install_signals(self) -> None:
@@ -107,15 +114,32 @@ class Supervisor:
 
             try:
                 self.on_tick(_now())
+                # It worked. If any of this comes back it is news again --
+                # by prefix, because the keys below carry the exception text
+                # and the point is to forget whichever one we were holding.
+                self._quiet.forget(("tick", self.label))
+                self._quiet.forget(("session", self.label))
             except SessionError as exc:
                 # The terminal went away mid-tick. Drop the connection flag so
                 # the next pass re-adopts rather than continuing on stale state.
-                log.warning("%s: session error, will reconnect: %s", self.label, exc)
+                if (more := self._quiet.due(
+                        ("session", self.label, str(exc)))) is not None:
+                    log.warning("%s: session error, will reconnect: %s%s",
+                                self.label, exc, more)
                 self._connected = False
-            except Exception:
+            except Exception as exc:
                 # Never let one bad tick kill the process: a crashed hedge role
                 # leaves live positions with nothing watching them.
-                log.exception("%s: tick failed", self.label)
+                #
+                # And never let a tick that fails EVERY time print the same
+                # traceback at the poll rate. The first one is the evidence;
+                # the ten-thousandth is what makes the first impossible to
+                # find. The key carries the exception, so a DIFFERENT failure
+                # is never swallowed by the one before it.
+                if (more := self._quiet.due(
+                        ("tick", self.label, type(exc).__name__,
+                         str(exc)))) is not None:
+                    log.exception("%s: tick failed%s", self.label, more)
 
             now = time.monotonic()
             if self._drain.due(now):

@@ -30,8 +30,10 @@ directional position, strictly worse than never having hedged at all.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from time import monotonic
 
 from ..events import Event, Kind, OrderType, Side
 from ..mandate import Mandate
@@ -52,7 +54,8 @@ def _now() -> datetime:
 class Action:
     """Something the role did or refused to do, for the ledger and the alert feed."""
 
-    kind: str                      # placed | closed | cancelled | refused | orphan | naked
+    # placed | closed | cancelled | refused | orphan | naked | waiting
+    kind: str
     prop_ticket: int | None = None
     hedge_ticket: int | None = None
     detail: str = ""
@@ -501,6 +504,17 @@ class HedgeRole:
                             if pair.state == "pending"
                             else self.session.close(pair.hedge_ticket))
         if not res.ok:
+            if res.venue_shut:
+                # NOT A FAULT. The venue is shut -- a weekend, a session break,
+                # a halt -- and nobody can close a position into a shut market,
+                # including the operator this would be shouting at. The pair
+                # stays `closing`, so this settles itself the moment the market
+                # takes it, and `PairGuard` spaces out the attempts until then.
+                return [Action("waiting", pair.prop_ticket, pair.hedge_ticket,
+                               detail=(f"hedge {pair.hedge_ticket} stays open "
+                                       f"until the market reopens ({why}): "
+                                       f"{res.comment}"),
+                               severity="warning")]
             return [Action("orphan", pair.prop_ticket, pair.hedge_ticket,
                            detail=f"could not close hedge ({why}): {res.comment}",
                            severity="critical")]
@@ -607,10 +621,22 @@ class PairGuard:
     Deliberately idempotent -- `close()` on an already-closed ticket succeeds in
     both the real session and the fake, so retrying every poll is free and a
     transient failure simply resolves on the next pass.
+
+    Free only while it SUCCEEDS, though. See `_attempt_close`.
     """
 
     role: HedgeRole
     deadman_seconds: float = 1800.0
+    # How long to wait before trying a refused close again. Doubling from a
+    # floor that depends on WHY it was refused: a requote may clear within the
+    # second, a shut market will not. See `_attempt_close`.
+    retry_soon_seconds: float = 0.25
+    retry_shut_seconds: float = 5.0
+    retry_max_seconds: float = 60.0
+    # Injectable so a test can prove the spacing without sleeping through it.
+    clock: Callable[[], float] = monotonic
+    _retry_at: dict[int, float] = field(default_factory=dict)
+    _retry_in: dict[int, float] = field(default_factory=dict)
 
     def sweep(self, *, prop_open_tickets: set[int] | None,
               prop_seen_at: datetime | None,
@@ -638,9 +664,12 @@ class PairGuard:
         for pair in store.live_pairs():
             hedge_alive = pair.hedge_ticket in on_broker if pair.hedge_ticket else False
 
-            # 1. Retry anything we already decided must go.
+            # 1. Retry anything we already decided must go -- when the
+            #    back-off says it is due, not on every single poll.
             if pair.state == "closing":
-                actions += self.role._close_hedge(pair, pair.note or "retry close")
+                if self.clock() < self._retry_at.get(pair.prop_ticket, 0.0):
+                    continue
+                actions += self._attempt_close(pair, pair.note or "retry close")
                 continue
 
             # 2. The hedge leg vanished on its own -- its SL/TP, margin, or a
@@ -672,7 +701,7 @@ class PairGuard:
             #    seconds -- the hedge was gone and the prop trade ran naked.
             if (prop_live is not None and pair.prop_ticket not in prop_live
                     and self._snapshot_covers(pair, prop_seen_at)):
-                actions += self.role._close_hedge(
+                actions += self._attempt_close(
                     pair, "prop leg gone (found by reconciliation, no event)")
                 continue
 
@@ -680,7 +709,7 @@ class PairGuard:
             #    the hedge will still exit where the prop trade would have, so
             #    this is a backstop and the timeout is generous on purpose.
             if stale and hedge_alive:
-                actions += self.role._close_hedge(
+                actions += self._attempt_close(
                     pair, f"dead-man: no prop heartbeat for "
                           f"{self.deadman_seconds:.0f}s")
 
@@ -694,6 +723,53 @@ class PairGuard:
                     detail=(f"hedge terminal holds {ticket} with no pair record "
                             f"- not closing it automatically")))
         return actions
+
+    def _attempt_close(self, pair: Pair, why: str) -> list[Action]:
+        """Close it -- and if the broker would not take it, space out the retry.
+
+        The class docstring calls retrying every poll free. It is free only
+        while the close succeeds. A refused close leaves the pair in `closing`,
+        so branch 1 picks it up on the next sweep, and at the hedge agent's
+        50ms poll that is **twenty order requests a second** for as long as the
+        condition lasts.
+
+        18 Oct 2026, a Sunday. A dead-man close fired on a pair whose prop side
+        had stopped reporting; Exness answered "Market closed" to every attempt;
+        the pair sat in `closing` emitting twenty identical critical lines a
+        second for hours. The broker was being hammered with a request it had
+        already refused, the log held nothing but that one line, and the window
+        went to Not Responding.
+
+        Nothing about the INTENT changes: the pair stays `closing`, which is
+        durable across a restart, and the hedge closes the moment the venue
+        takes it. Only the hammering stops.
+        """
+        ticket = pair.prop_ticket
+        try:
+            acts = self.role._close_hedge(pair, why)
+        except Exception as exc:
+            # ONE PAIR MUST NOT TAKE THE SWEEP DOWN WITH IT. Raising from here
+            # abandoned the whole loop, so every OTHER pair went unexamined
+            # until somebody fixed whatever broke this one -- and a guard
+            # silently doing nothing is the exact failure it exists to
+            # prevent. `_close_hedge` marks the pair `closing` before it
+            # touches the broker, so the intent survives this; treat it as a
+            # refused close, report it, back off, come back to it.
+            acts = [Action("orphan", ticket, pair.hedge_ticket,
+                           detail=f"close raised ({why}): {exc!r}",
+                           severity="critical")]
+        stuck = next((a for a in acts if a.kind in ("orphan", "waiting")), None)
+        if stuck is None:
+            self._retry_at.pop(ticket, None)
+            self._retry_in.pop(ticket, None)
+            return acts
+        base = (self.retry_shut_seconds if stuck.kind == "waiting"
+                else self.retry_soon_seconds)
+        wait = min(max(self._retry_in.get(ticket, 0.0) * 2.0, base),
+                   self.retry_max_seconds)
+        self._retry_in[ticket] = wait
+        self._retry_at[ticket] = self.clock() + wait
+        return acts
 
     @staticmethod
     def _snapshot_covers(pair, seen_at: datetime | None) -> bool:

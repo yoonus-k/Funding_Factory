@@ -410,6 +410,12 @@ class LogView(tk.Frame):
     """
 
     MAX_LINES = 4000
+    #: Overshoot before trimming. Trimming to the line costs a full redraw PER
+    #: LINE once the buffer is full -- four thousand Text inserts to add one.
+    #: At twenty lines a second that is eighty thousand inserts a second, and
+    #: on 18 Oct it is what turned a noisy agent into a frozen window. Trimming
+    #: in blocks makes the redraw amortised: one per TRIM, not one per line.
+    TRIM = 500
 
     def __init__(self, parent: tk.Misc):
         super().__init__(parent, bg=BG)
@@ -461,12 +467,30 @@ class LogView(tk.Frame):
     # -- api ---------------------------------------------------------------
     def append(self, role: str, line: str) -> None:
         self._buffer.append((role, line))
-        if len(self._buffer) > self.MAX_LINES:
+        if len(self._buffer) > self.MAX_LINES + self.TRIM:
             del self._buffer[:len(self._buffer) - self.MAX_LINES]
             self.redraw()
             return
         if self._shows(role, line):
             self._write(role, line)
+
+    def extend(self, lines) -> None:
+        """A batch of lines, scrolled once.
+
+        `append` moves the view to the end after every line, which makes Tk
+        recompute it. One line at a time that is invisible; five hundred of
+        them inside a single UI callback, with no repaint in between, is a
+        window that stops answering. Written with following off, moved once
+        at the end.
+        """
+        was, self.follow = self.follow, False
+        try:
+            for role, line in lines:
+                self.append(role, line)
+        finally:
+            self.follow = was
+        if self.follow:
+            self.text.see("end")
 
     def clear(self) -> None:
         self._buffer.clear()

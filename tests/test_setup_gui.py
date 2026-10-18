@@ -392,9 +392,35 @@ def test_the_log_filter_and_search_narrow_it(app):
 
 def test_the_log_buffer_is_bounded(app):
     app.logview.MAX_LINES = 50
+    app.logview.TRIM = 10
     for i in range(300):
         app.logview.append("prop", f"line {i}")
-    assert len(app.logview._buffer) <= 50
+    assert len(app.logview._buffer) <= 60
+    assert app.logview._buffer[-1] == ("prop", "line 299")
+
+
+def test_a_full_log_does_not_redraw_itself_once_per_line(app):
+    """What froze the window on 18 Oct.
+
+    Trimming to the line meant every line after the buffer filled threw the
+    whole Text away and re-inserted MAX_LINES of it -- four thousand inserts
+    to add one line, twenty times a second. Trimming in blocks makes that
+    amortised, which is the difference between a noisy log and a dead UI.
+    """
+    app.logview.MAX_LINES = 50
+    app.logview.TRIM = 10
+    redraws = [0]
+    real = app.logview.redraw
+
+    def counted():
+        redraws[0] += 1
+        real()
+
+    app.logview.redraw = counted
+    for i in range(300):
+        app.logview.append("prop", f"line {i}")
+    # 300 lines past a 50-line buffer: 25 trims, not 250 redraws.
+    assert redraws[0] <= 30
 
 
 def _text_of(result_list) -> str:

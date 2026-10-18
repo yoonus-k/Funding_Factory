@@ -111,13 +111,39 @@ class OrderResult:
 
     @property
     def retryable(self) -> bool:
-        """Whether sending the same order again is sane.
+        """Whether sending the same order again, NOW, is sane.
 
         Requotes, price-off and busy-server are transient. Invalid volume or no
         money are not -- retrying those just burns the window during which the
         hedge still would have been useful.
         """
         return self.retcode in _RETRYABLE
+
+    @property
+    def venue_shut(self) -> bool:
+        """The request was fine. The market will not take it yet.
+
+        A weekend, a session break, a halt, or a terminal with algo trading
+        switched off. This is a THIRD answer, and the code only had two: an
+        order that worked and an order that failed. A shut market is neither.
+        There is nothing to resend in the next quarter second, nothing an
+        operator can do, and nothing wrong with the system -- so a caller that
+        retries should space its attempts out, and a caller that alerts should
+        say it once.
+
+        The code had no way to ask, so `PairGuard` read "Market closed" as a
+        failed close, left the pair in `closing`, and retried on the next poll:
+        twenty rejected orders a second, each one an ERROR, for as long as the
+        weekend lasted. See `PairGuard._attempt_close`.
+
+        The comment is checked as well as the retcode because not every broker
+        bothers with 10018 -- Exness answers the text, and the text is the only
+        thing some gateways pass through.
+        """
+        if self.retcode in _VENUE_SHUT:
+            return True
+        low = self.comment.lower()
+        return "market closed" in low or "market is closed" in low
 
 
 # MT5 TRADE_RETCODE_* values. Named here rather than imported so this module
@@ -128,8 +154,19 @@ _RETRYABLE = {
     10006,  # REJECT
     10008,  # PLACED but unconfirmed
     10010,  # DONE_PARTIAL
-    10027,  # too many requests
+    # 10024, not 10027. 10027 is CLIENT_DISABLES_AT -- the terminal's own Algo
+    # Trading button -- which resending cannot fix and which belongs below.
+    10024,  # TOO_MANY_REQUESTS
     10031,  # connection lost
+}
+
+#: Not a rejection: a closed door. Wait, do not escalate, do not hammer.
+_VENUE_SHUT = {
+    10017,  # TRADE_DISABLED     - trading disabled for this account
+    10018,  # MARKET_CLOSED      - the weekend, or a session break
+    10026,  # SERVER_DISABLES_AT - the broker switched algo trading off
+    10027,  # CLIENT_DISABLES_AT - the terminal's own Algo Trading button
+    10029,  # FROZEN             - inside the broker's freeze level
 }
 RETCODE_DONE = 10009
 

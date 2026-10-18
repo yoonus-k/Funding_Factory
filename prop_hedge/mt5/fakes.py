@@ -67,6 +67,11 @@ class FakeSession:
         self.sent: list[tuple[str, dict]] = []
         self.closed: list[tuple[int, float]] = []
         self.fail_next: OrderResult | None = None
+        # A STANDING failure, which the fake had no way to express. Every
+        # refusal it could model cleared itself on the next call, so no test
+        # could describe a market that stays shut -- which is the condition
+        # that brought the hedge agent down on 18 Oct.
+        self.fail_every: OrderResult | None = None
         self.slippage_points: float = 0.0
         # Commission + swap per round turn, as a COST. Zero by default so every
         # existing expectation holds; a test that cares sets it.
@@ -172,7 +177,7 @@ class FakeSession:
     # -- Session writes ---------------------------------------------------
     def _maybe_fail(self) -> OrderResult | None:
         r, self.fail_next = self.fail_next, None
-        return r
+        return r or self.fail_every
 
     def place_market(self, *, symbol, side, lots, sl, tp, comment) -> OrderResult:
         self.sent.append(("market", dict(symbol=symbol, side=side, lots=lots,

@@ -239,6 +239,56 @@ class TestPairGuard:
                            prop_seen_at=NOW() - timedelta(seconds=300))
         assert not any("dead-man" in a.detail for a in acts)
 
+    def test_a_shut_venue_is_a_third_answer(self, role, store):
+        """`ok` and `retryable` were the only two, and neither fits."""
+        from prop_hedge.mt5.session import OrderResult
+        shut = OrderResult(ok=False, retcode=10018, comment="Market closed")
+        assert shut.venue_shut and not shut.retryable
+        # Some gateways pass the text through without the retcode.
+        assert OrderResult(ok=False, retcode=10006,
+                           comment="Market is closed").venue_shut
+        # A real rejection stays a real rejection.
+        assert not OrderResult(ok=False, retcode=10014,
+                               comment="Invalid volume").venue_shut
+        # 10027 is the terminal's Algo Trading button, not "too many requests".
+        # Resending cannot fix it; waiting for someone to switch it on can.
+        off = OrderResult(ok=False, retcode=10027, comment="AutoTrading off")
+        assert off.venue_shut and not off.retryable
+        assert OrderResult(ok=False, retcode=10024, comment="busy").retryable
+
+    def test_one_pair_that_raises_does_not_abandon_the_others(self, role, store):
+        """The guard going quiet is the failure it exists to prevent.
+
+        `session.close()` reads a tick before it sends, and a terminal can
+        raise on either. That exception came straight out of `sweep`, so every
+        pair after the broken one went unchecked -- for as long as the cause
+        lasted.
+        """
+        role.handle(prop_market_fill())
+        role.handle(prop_market_fill(ticket=5002))
+        t = [1000.0]
+        guard = PairGuard(role=role, clock=lambda: t[0])
+
+        boom, real = [2], role.session.close
+
+        def flaky(ticket, *, lots=None):
+            if boom[0]:
+                boom[0] -= 1
+                raise RuntimeError("terminal went away mid-close")
+            return real(ticket, lots=lots)
+
+        role.session.close = flaky
+        acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
+
+        # Both were attempted, and both were reported -- not one, then silence.
+        assert len([a for a in acts if a.kind == "orphan"]) == 2
+        assert store.get_pair(5001).state == "closing"
+        assert store.get_pair(5002).state == "closing"
+
+        t[0] += 5.0
+        guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
+        assert role.session.positions() == []
+
     def test_unknown_broker_position_is_reported_never_closed(self, role, store):
         """It might be someone else's trade. Reporting is correct; closing is not."""
         role.session.inject_position(side=Side.BUY, volume=0.5, price_open=2650.0)
@@ -421,8 +471,14 @@ class TestPairGuard:
         assert role.session.positions() == []
 
     def test_closing_state_is_retried_until_it_lands(self, role, store):
+        """And on a back-off, not on every single poll.
+
+        The retry was unconditional, which is free while it succeeds and
+        twenty rejected orders a second while it does not.
+        """
         role.handle(prop_market_fill())
-        guard = PairGuard(role=role)
+        t = [1000.0]
+        guard = PairGuard(role=role, clock=lambda: t[0])
 
         from prop_hedge.mt5.session import OrderResult
         role.session.fail_next = OrderResult(ok=False, retcode=10031,
@@ -431,9 +487,88 @@ class TestPairGuard:
         assert any(a.kind == "orphan" for a in acts)
         assert store.get_pair(5001).state == "closing"       # not lost
 
+        # The very next poll, 50ms later. Nothing is sent: the broker said no
+        # 50ms ago and nothing has changed since.
+        t[0] += 0.05
+        before = len(role.session.closed)
+        assert guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW()) == []
+        assert len(role.session.closed) == before
+
+        # Once the back-off is up it goes, and the intent survived the wait.
+        t[0] += 1.0
         acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
         assert any(a.kind == "closed" for a in acts)
         assert role.session.positions() == []
+
+    def test_a_shut_market_is_waited_out_not_shouted_about(self, role, store):
+        """18 Oct 2026, a Sunday.
+
+        A dead-man close fired on a pair whose prop side had stopped
+        reporting. Exness answered "Market closed" to every attempt, the pair
+        stayed in `closing`, and branch 1 retried it on the next poll -- 50ms
+        later, and the one after that. Twenty rejected orders a second, each
+        logged as a critical, for hours: the broker hammered with a request it
+        had already refused, a log holding one line and nothing else, and a
+        window that stopped responding.
+        """
+        role.handle(prop_market_fill())
+        t = [1000.0]
+        guard = PairGuard(role=role, deadman_seconds=60.0, clock=lambda: t[0])
+
+        from prop_hedge.mt5.session import OrderResult
+        role.session.fail_every = OrderResult(ok=False, retcode=10018,
+                                              comment="Market closed")
+
+        stale = NOW() - timedelta(seconds=120)
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=stale)
+        waiting = [a for a in acts if a.kind == "waiting"]
+        assert len(waiting) == 1
+        assert "until the market reopens" in waiting[0].detail
+        # Not a critical. Nobody can close into a shut market, including the
+        # operator this would be waking up.
+        assert waiting[0].severity == "warning"
+        assert waiting[0].kind != "orphan"
+        # The INTENT survives: this closes itself the moment the venue takes it.
+        assert store.get_pair(5001).state == "closing"
+
+        # Two further seconds of polling at 50ms -- forty sweeps, which is what
+        # produced forty critical lines and forty rejected orders.
+        sent = len(role.session.closed)
+        said = 0
+        for _ in range(40):
+            t[0] += 0.05
+            said += len(guard.sweep(prop_open_tickets={5001},
+                                    prop_seen_at=stale))
+        assert said == 0
+        assert len(role.session.closed) == sent
+
+        # And when the market opens, nobody has to do anything.
+        t[0] += 10.0
+        role.session.fail_every = None
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=stale)
+        assert any(a.kind == "closed" for a in acts)
+        assert role.session.positions() == []
+
+    def test_the_back_off_stretches_rather_than_pinning_at_the_floor(
+            self, role, store):
+        """A condition that lasts an hour should not be asked about 3600 times."""
+        role.handle(prop_market_fill())
+        t = [1000.0]
+        guard = PairGuard(role=role, deadman_seconds=60.0, clock=lambda: t[0])
+
+        from prop_hedge.mt5.session import OrderResult
+        role.session.fail_every = OrderResult(ok=False, retcode=10018,
+                                              comment="Market closed")
+        stale = NOW() - timedelta(seconds=120)
+
+        attempts = 0
+        for _ in range(60 * 60 * 20):          # an hour at a 50ms poll
+            t[0] += 0.05
+            attempts += len(guard.sweep(prop_open_tickets={5001},
+                                        prop_seen_at=stale))
+        # 72,000 polls. Unbounded this was 72,000 orders and 72,000 criticals.
+        assert attempts <= 70
+        assert guard.retry_max_seconds == 60.0
 
     def test_survives_a_restart_because_the_pair_map_is_on_disk(
             self, tmp_path, mandate):

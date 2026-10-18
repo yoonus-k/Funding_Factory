@@ -999,13 +999,24 @@ class App(tk.Tk):
     # ------------------------------------------------------------------
     # Loops
     # ------------------------------------------------------------------
+    #: Log lines accepted per pass. The window redraws between passes, so an
+    #: agent that has gone wrong and is printing as fast as it can cannot hold
+    #: this callback -- and therefore the whole UI thread -- indefinitely. At
+    #: 120ms a pass this still carries four thousand lines a second, which is
+    #: far more than any healthy agent produces; the rest simply waits in the
+    #: queue and arrives next pass. Nothing is dropped: the log is the only
+    #: evidence when something goes wrong.
+    LOG_PER_PASS = 500
+
     def _drain(self) -> None:
-        while True:
+        batch = []
+        for _ in range(self.LOG_PER_PASS):
             try:
-                role, line = self.logq.get_nowait()
+                batch.append(self.logq.get_nowait())
             except queue.Empty:
                 break
-            self.logview.append(role, line)
+        if batch:
+            self.logview.extend(batch)
         while True:
             try:
                 then, result, was_busy = self.jobq.get_nowait()

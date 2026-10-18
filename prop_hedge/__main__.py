@@ -21,6 +21,7 @@ from .mandate import MandateCache
 from .mt5.session import Mt5Session, ReadOnly
 from .roles.hedge import HedgeRole, PairGuard
 from .roles.prop import PropRole
+from .standing import Standing
 from .store import Store
 from .supervisor import Supervisor
 
@@ -277,11 +278,26 @@ def run_hedge(cfg) -> int:
                       label="hedge", facts=facts).run()
 
 
+#: AN ACTION THAT REPEATS IS A CONDITION, NOT NEWS. `PairGuard` runs on every
+#: poll -- twenty times a second at the hedge agent's 50ms interval -- and
+#: several of the things it finds describe a STATE rather than an event: a
+#: position on the broker with no pair record, a terminal it cannot read, a
+#: close the venue will not take. Each re-announced itself on every sweep, and
+#: on 18 Oct one of them buried the whole log. Keyed on the exact text, so a
+#: line whose wording changes goes straight through: it is describing
+#: something that changed. See `prop_hedge.standing`.
+_SAID = Standing(remind_seconds=300.0)
+
+
 def _report(bus, act) -> None:
     level = {"critical": logging.ERROR, "warning": logging.WARNING}.get(
         act.severity, logging.INFO)
-    log.log(level, "%s prop=%s hedge=%s %s", act.kind.upper(), act.prop_ticket,
-            act.hedge_ticket, act.detail)
+    key = (act.kind, act.prop_ticket, act.hedge_ticket, act.detail)
+    if (suffix := _SAID.due(key)) is not None:
+        log.log(level, "%s prop=%s hedge=%s %s%s", act.kind.upper(),
+                act.prop_ticket, act.hedge_ticket, act.detail, suffix)
+    # THE PUBLISH IS NEVER THROTTLED. How the log reads is not allowed to
+    # decide what the control host is told.
     if act.event is not None:
         bus.publish(act.event)
 
