@@ -796,10 +796,28 @@ def test_the_bankroll_is_the_hedge_account_and_nobody_types_it():
     check("the curve is the hedge account", curve[-1]["equity"], 2985.5)
     check("the ladder deposit is NOT in it",
           max(q["equity"] for q in curve), 3000.0)
-    check("and the spec carries the same points",
-          len(h["curve_spec"]["data"]["values"]), 3)
+    # THE SPEC IS EVENTS, NOT READINGS. Three readings here, of which one
+    # moved the balance -- so the chart is the opening and that one step. The
+    # live account had 1,353 readings and 24 events, drawn against wall-clock
+    # time with two overnight voids in it.
+    drawn = h["curve_spec"]["data"]["values"]
+    check("the spec draws the moments, not the readings", len(drawn), 2)
+    check("...starting where the record starts", drawn[0]["kind"], "first")
+    check("...and stepping on the one thing that happened",
+          [d["kind"] for d in drawn[1:]], ["down"])
+    check("...laid out one per step, so a quiet weekend is not a void",
+          [d["i"] for d in drawn], [0, 1])
     check("the spec marks where the account started",
           h["curve_spec"]["layer"][0]["encoding"]["y"]["datum"], 3000.0)
+    # A REFERENCE LINE NEEDS `x: null`, EXPLICITLY. Inheriting the top-level
+    # x FIELD turns one horizontal rule into one VERTICAL rule per row: on the
+    # live account that was 1,353 dashed white verticals from the funding line
+    # down to the axis, which is what the chart actually looked like.
+    check("...as one horizontal rule and not one per point",
+          h["curve_spec"]["layer"][0]["encoding"]["x"], None)
+    check("...and the balance is stepped, never interpolated",
+          {L["mark"].get("interpolate") for L in h["curve_spec"]["layer"]
+           if L["mark"]["type"] in ("line", "area")}, {"step-after"})
     # DRAGGABLE. The param has to be on a unit spec: declared on the layer
     # root it is silently not applied and the chart renders static.
     line = [L for L in h["curve_spec"]["layer"]
@@ -1161,6 +1179,33 @@ def test_reconciliation_compares_one_account_with_itself():
     # hedge and the commission on the next one are the same event to a broker
     # -- six pairs made eleven steps on the live account -- so the label does
     # not claim to tell them apart. The AMOUNT on each is exact.
+    # AND THE CHART SAYS SO IN COLOUR, not merely in a marker beside the
+    # drop. A withdrawal is the largest move this account ever makes -- 573.98
+    # against trades of a few hundred -- so drawn like a trade it is the
+    # worst-looking loss on the chart, and it is not a loss at all.
+    spec = h["curve_spec"]
+    ev = {e["kind"]: e for e in spec["data"]["values"]}
+    check("the withdrawal is its own kind of event", "withdrawal" in ev, True)
+    check("...in amber, not in the red a losing trade gets",
+          ev["withdrawal"]["colour"], "#e0b341")
+    check("...carrying the balance it stepped down FROM, so the step itself "
+          "can be drawn in that colour",
+          round(ev["withdrawal"]["before"] - ev["withdrawal"]["balance"], 2),
+          573.98)
+    check("...while a settled trade that gained is green",
+          ev["up"]["colour"], "#5fd6a4")
+    check("...and one that lost is red", factory._chart_events(
+        [{"at": "2026-10-16T10:00:00", "balance": 100.0, "equity": 100.0},
+         {"at": "2026-10-16T10:01:00", "balance": 90.0, "equity": 90.0}],
+        None, 100.0)[1]["colour"], "#e5556e")
+    # EVERY COLOUR IS A LITERAL. Vega-Lite merges scales across layers, so two
+    # layers each declaring their own two-value colour domain were unioned
+    # into one four-value domain against a two-value range -- and every dot on
+    # the chart came out the wrong colour.
+    check("...with no colour SCALE anywhere for Vega to merge",
+          {str(L["encoding"]["color"].get("scale")) for L in spec["layer"]
+           if "color" in L.get("encoding", {})}, {"None"})
+
     check("...and the rest claim no more than a balance change",
           sorted({q["note"] for q in steps if not q["transfer"]}),
           ["balance change"])
@@ -1670,6 +1715,78 @@ def test_todays_room_comes_from_the_firm():
     check("no rule means no room reported", room["rule_pct"], None)
     check("...and nothing to draw", room["lost"], None)
     check("...said in words", room["status"], "none")
+
+
+def test_the_allowance_is_a_share_of_what_the_account_started_with():
+    print(chr(10) + "27h. the daily allowance is a percent of the INITIAL balance")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    aid = open_one(conn)
+
+    # A DAY THAT DOES NOT OPEN WHERE THE ACCOUNT STARTED is the only case that
+    # can tell the two readings apart, and the live fleet has never had one --
+    # which is exactly why this was wrong for weeks without showing. A funded
+    # account 10% up opens its day at 110,000 on a 100,000 start:
+    #
+    #   a percent of the DAY's opening:  110,000 x 5% = 5,500
+    #   a percent of the INITIAL:        100,000 x 5% = 5,000   <- the firm's
+    #
+    # The difference is 500 of room the firm does not grant, on the one line
+    # that can kill an account inside a single session.
+    acc = _as_today(conn, aid, daily_start_balance=110_000.0,
+                    balance=110_000.0, equity=110_000.0,
+                    day_low_balance=110_000.0, day_low_equity=110_000.0)
+    room = factory.daily_room(conn, acc)
+    check("the allowance is 5% of the 100,000 it started with",
+          room["allowance"], 5_000.0)
+    check("...not 5% of the 110,000 the day opened at", room["allowance"] == 5_500.0,
+          False)
+    check("the floor is the day's opening less that allowance",
+          room["floor"], 105_000.0)
+    check("...so the room is the allowance, the day having gained nothing yet",
+          room["left"], 5_000.0)
+
+    # And the fleet table's `to daily` is the same number, computed by the
+    # same helper, because it was the third place this arithmetic lived.
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id='wb'").fetchone()
+    check("the fleet table agrees", fleet.headroom(acc, firm)["daily"], 5_000.0)
+    check("and there is ONE definition of it",
+          fleet.daily_allowance(100_000.0, 5.0), 5_000.0)
+    check("...which answers nothing when the firm declares no rule",
+          fleet.daily_allowance(100_000.0, None), None)
+
+    # Banking a gain still earns room, on top of the firm's fixed grant: the
+    # floor does not move once the day has opened.
+    acc = _as_today(conn, aid, daily_start_balance=110_000.0,
+                    balance=112_000.0, equity=112_000.0,
+                    day_low_balance=110_000.0, day_low_equity=110_000.0)
+    room = factory.daily_room(conn, acc)
+    check("a banked gain is still room on top", room["left"], 7_000.0)
+    check("...and the allowance is untouched by it", room["allowance"], 5_000.0)
+
+    # AND EVERY PERCENT IS A SHARE OF THE STARTING BALANCE, which is the unit
+    # the firm publishes its rule in and now the unit the allowance is
+    # computed in. Against the day's opening instead, a 5,000 allowance on a
+    # day that opened at 110,000 reads 4.55%, and the card's own sentence --
+    # "the firm's 5% plus what was banked" -- stops adding up.
+    check("the limit is the rule plus what was banked, in the firm's unit",
+          room["limit_pct"], 7.0)
+    check("...which is exactly the rule plus the banked share",
+          round(5.0 + room["banked_pct"], 4), room["limit_pct"])
+    check("...and the room left is that, less what today has lost",
+          round(room["limit_pct"] - room["lost_pct"], 4), room["left_pct"])
+
+    # AND EVERY PERCENT IS A SHARE OF THE STARTING BALANCE, which is the unit
+    # the firm publishes its rule in. Against the day's opening instead, a
+    # 5,000 allowance on a day that opened at 110,000 reads 4.55%, and the
+    # card's own sentence -- "the firm's 5% plus what was banked" -- stops
+    # adding up.
+    check("the limit is the rule plus what was banked, in the firm's unit",
+          room["limit_pct"], 7.0)
+    check("...which is exactly the rule plus the banked share",
+          round(5.0 + room["banked_pct"], 4), room["limit_pct"])
+    check("...and the room left is that, less what today has lost",
+          round(room["limit_pct"] - room["lost_pct"], 4), room["left_pct"])
 
 
 def test_a_banked_gain_is_room_the_day_earned():
@@ -2478,6 +2595,7 @@ def main() -> int:
     test_a_settled_attempt_authorises_nothing()
     test_the_day_is_the_firms_day()
     test_todays_room_comes_from_the_firm()
+    test_the_allowance_is_a_share_of_what_the_account_started_with()
     test_a_banked_gain_is_room_the_day_earned()
     test_the_worst_point_is_what_failed_it()
     test_an_anchor_from_yesterday_is_not_an_answer()

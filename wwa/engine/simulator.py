@@ -350,8 +350,14 @@ class WWASimulator(DerivedViews):
         # smaller loss than the total drawdown does, so an account that trips
         # both on one trade died of the daily one -- and telling them apart is
         # most of what "why do my evaluations fail" means.
+        # A PERCENT OF THE INITIAL BALANCE, measured down from the day's
+        # opening one. The firms publish it that way and the live side agrees
+        # -- see `wwa.live.fleet.daily_allowance`. Taking the percent of the
+        # day's opening instead grants a winning account more room every day
+        # it is up, which no firm does.
         daily_pct = self.config.daily_loss_pct
-        daily_floor = (account.day_start_balance * (1.0 - float(daily_pct) / 100.0)
+        daily_floor = (account.day_start_balance
+                       - account.starting_balance * float(daily_pct) / 100.0
                        if daily_pct else None)
         floor = 1.0 - self.config.fail_pct_for(account.phase) / 100.0
 

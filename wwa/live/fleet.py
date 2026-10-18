@@ -449,7 +449,10 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     # the two halves of the page disagreed.
     daily = None
     if firm["daily_loss_pct"] is not None and account["daily_start_balance"]:
-        daily_floor = account["daily_start_balance"] * (1 - firm["daily_loss_pct"] / 100.0)
+        # The allowance is a percent of the INITIAL balance; the day's opening
+        # balance is the level it is measured down from. See `daily_allowance`.
+        daily_floor = account["daily_start_balance"] - (daily_allowance(
+            column(account, "starting_balance"), firm["daily_loss_pct"]) or 0.0)
         # A non-positive equity is a MISSING reading, not a real state. The
         # column is nullable and only telemetry fills it, so an account that has
         # never synced carries None -- and a zero arriving from a half-built
@@ -549,6 +552,33 @@ def trading_days(conn: sqlite3.Connection, account_id: int) -> int:
 # ---------------------------------------------------------------------------
 # The bankroll
 # ---------------------------------------------------------------------------
+
+def daily_allowance(starting_balance: float | None,
+                    pct: float | None) -> float | None:
+    """What a day may lose, in money. **A PERCENT OF THE INITIAL BALANCE.**
+
+    Not of the day's opening balance, which is what this used to compute in
+    three separate places. The two agree whenever a day opens exactly at the
+    starting balance -- which is every day the live fleet has had so far, and
+    is why it went unnoticed -- and they diverge the moment one does not:
+
+        a funded account whose day opens at 110,000
+          ours, before:  110,000 x 5%  =  5,500
+          FTMO's:        100,000 x 5%  =  5,000
+
+    500 of room reported that the firm does not grant, on the one line that
+    can kill an account inside a single session. The firm publishes it as a
+    percent of the initial balance with the day's opening balance as the
+    reference LEVEL only, and the level is `floor = day_open - allowance`,
+    which is unchanged.
+
+    Here, and not in each caller, because it was in three callers and a fourth
+    in the simulator, and three of them would have been fixed.
+    """
+    if not starting_balance or pct is None:
+        return None
+    return float(starting_balance) * float(pct) / 100.0
+
 
 def bankroll(conn: sqlite3.Connection, firm_ids: tuple[str, ...] | None = None,
              ) -> dict:

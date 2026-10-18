@@ -2445,9 +2445,17 @@
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
                 <span class="panel-title">📈 <span id="hedge-curve-title">The account</span></span>
-                <span class="hint">drag to pan, scroll to zoom. The dashed line
-                    is what it was funded with, so the shaded band is the profit
-                    — green dots are settled trades</span>
+                <span class="hint">one step per event, not one point per
+                    reading — the flat weekends are gone because nothing
+                    happened in them. Drag to pan, scroll to zoom.
+                    <span style="color:#5fd6a4">●</span> the balance rose ·
+                    <span style="color:#e5556e">●</span> it fell ·
+                    <span style="color:#e0b341">◆</span> money out ·
+                    <span style="color:#4fc3a1">◆</span> money in.
+                    The dashed line is what the account was funded with; once
+                    profit has been taken out the band is the balance against
+                    that, not the profit — the cards above are where that is
+                    read.</span>
             </div>
             <div style="padding:1rem 1.1rem;" id="hedge-curve"></div>
             <div class="panel-foot hint" id="hedge-curve-empty"></div>

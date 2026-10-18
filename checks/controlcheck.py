@@ -322,17 +322,29 @@ def check_headroom_shares() -> None:
        f"{trailing['fail']:,.0f} of 108,000 -> {trailing['fail_pct']}% "
        f"(8.80% would mean it used the base)")
 
-    # The daily share is against the DAY's opening balance, which is neither the
-    # starting balance nor last night's close once a phase reset has landed.
+    # TWO DIFFERENT BASES, AND THEY ARE BOTH RIGHT. The ALLOWANCE is a
+    # percent of the INITIAL balance -- the firms publish it that way, and
+    # taking it off the day's opening instead grants a winning account more
+    # room every day it is up. The SHARE is then expressed against the day's
+    # opening, which is where the room is measured down from.
+    #
+    # Started at 100,000, the day opened at 104,000, equity is 103,000:
+    #   allowance  100,000 x 5%            = 5,000   (not 104,000 x 5%)
+    #   floor      104,000 - 5,000         = 99,000
+    #   room       103,000 - 99,000        = 4,000
+    #   share      4,000 / 104,000         = 3.846%
     daily = fleet.headroom(
         account(balance=106_000.0, equity=103_000.0, daily_start_balance=104_000.0),
         firm(daily_loss_pct=5.0))
-    ok("the daily share divides by the day's opening balance",
-       near(daily["daily_pct"], 4.038),
-       f"{daily['daily']:,.0f} of 104,000 -> {daily['daily_pct']}% "
-       f"(4.20% would mean it used the base)")
+    ok("the daily allowance is a share of the INITIAL balance",
+       near(daily["daily"], 4_000.0),
+       f"{daily['daily']:,.0f} left (4,200 would mean the allowance came off "
+       f"the day's 104,000 instead of the 100,000 it started with)")
+    ok("...and the share divides by the day's opening balance",
+       near(daily["daily_pct"], 3.846),
+       f"{daily['daily']:,.0f} of 104,000 -> {daily['daily_pct']}%")
     ok("...measured on the WORSE of balance and equity, as the gate is",
-       near(daily["daily"], 4_200.0), f"{daily['daily']:,.0f}")
+       near(daily["daily"], 103_000.0 - 99_000.0), f"{daily['daily']:,.0f}")
 
     # A RULE THE FIRM HAS NOT DECLARED IS NOT ZERO. The cell prints an em-dash
     # and no bracket; a 0 there would read as "no room left today".

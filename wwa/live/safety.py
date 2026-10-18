@@ -608,8 +608,10 @@ def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
         lock_account(conn, account_id, "daily loss limit breached")
         raise_alert(
             conn, DAILY_BREACH, "critical",
-            f"daily loss limit breached (-{firm['daily_loss_pct']}% from "
-            f"{account['daily_start_balance']:,.2f}). Routing LOCKED.",
+            f"daily loss limit breached (-{firm['daily_loss_pct']}% of the "
+            f"{account['starting_balance']:,.2f} it started with, measured "
+            f"from today's {account['daily_start_balance']:,.2f}). "
+            "Routing LOCKED.",
             dedupe_key=f"{DAILY_BREACH}:{account_id}", account_id=account_id,
             detail={"balance": account["balance"], "headroom": headroom})
     else:

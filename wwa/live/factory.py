@@ -1664,7 +1664,11 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
     # counts it: floating LOSS spends the allowance the moment it exists, and
     # floating PROFIT does not buy back what the day has already spent.
     mark = balance if equity is None else min(balance, equity)
-    allowance = anchor * float(rule) / 100.0
+    # A PERCENT OF THE INITIAL BALANCE, not of the day's opening one. See
+    # `fleet.daily_allowance`: the two agree only while a day opens exactly
+    # where the account started, and this one reports room the firm grants.
+    allowance = fleet.daily_allowance(
+        fleet.column(account, "starting_balance"), rule) or 0.0
 
     # **THE LINE IS A PRICE, NOT A DISTANCE.** The firm fails the day when the
     # account falls through `anchor - allowance`, and that price is fixed the
@@ -1740,19 +1744,33 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
                + (f" — the firm's {allowance:,.2f} plus {banked:,.2f} banked "
                   f"today" if banked > 0.005 else "")),
     }
+    # **EVERY PERCENT ON THIS CARD IS A SHARE OF THE STARTING BALANCE**, which
+    # is the unit the firm publishes its rule in and now the unit the
+    # allowance is computed in. They were shares of the DAY's opening, and the
+    # moment the allowance stopped being a percent of that, the card began
+    # contradicting itself: a 5,000 allowance against a day that opened at
+    # 96,513.50 is 5.18% of it, so the card read "today's limit is 5.18%, the
+    # firm's 5% plus 0.00% banked today".
+    #
+    # In this unit the sentence is an identity: `limit_pct = rule + banked_pct`
+    # and `left_pct = limit_pct - lost_pct`, always, whatever the day opened
+    # at. The DISTANCES (`left`, `lost`, `banked`) are unchanged -- they are
+    # money, measured from the floor, and the floor is still the day's opening
+    # less the allowance.
+    span = float(account["starting_balance"] or 0) or anchor
     out.update({
         "anchor": anchor, "balance": balance, "equity": equity, "mark": mark,
         "floor": round(floor, 2),
-        "lost": round(lost, 2), "lost_pct": round(lost / anchor * 100.0, 4),
+        "lost": round(lost, 2), "lost_pct": round(lost / span * 100.0, 4),
         "banked": round(banked, 2),
-        "banked_pct": round(banked / anchor * 100.0, 4),
+        "banked_pct": round(banked / span * 100.0, 4),
         "allowance": round(allowance, 2),
-        "limit": round(limit, 2), "limit_pct": round(limit / anchor * 100.0, 4),
+        "limit": round(limit, 2), "limit_pct": round(limit / span * 100.0, 4),
         "left": round(left, 2),
-        "left_pct": round(left / anchor * 100.0, 4),
+        "left_pct": round(left / span * 100.0, 4),
         "used_share": round(used, 4),
         "worst_mark": worst_mark, "worst_lost": round(worst_lost, 2),
-        "worst_pct": round(worst_lost / anchor * 100.0, 4),
+        "worst_pct": round(worst_lost / span * 100.0, 4),
         "breached": breached,
         "net_if_daily_kills_now": None if net_if is None else round(net_if, 2),
         "status": status, "why": whys[status],
@@ -2553,120 +2571,302 @@ def _chart_points(points: list[dict], cap: int = 1500,
     return kept
 
 
+#: What each kind of event looks like. ON THE ROW, not in a Vega scale:
+#: Vega-Lite merges colour scales across layers, so two layers each declaring
+#: their own two-value domain -- up/down on the trades, withdrawal/funding on
+#: the transfers -- were unioned into one four-value domain against a
+#: two-value range, and every dot on the chart came out the wrong colour. A
+#: literal cannot be merged with anything.
+EVENT_COLOUR = {"up": "#5fd6a4", "down": "#e5556e",
+                "withdrawal": "#e0b341", "funding": "#4fc3a1",
+                "first": "#8a93a3", "now": "#5e81f4"}
+
+
+def _chart_events(points: list[dict], movements: list[dict] | None,
+                  opening: float | None) -> list[dict]:
+    """The readings, reduced to the moments something HAPPENED.
+
+    `_chart_points` keeps every reading and marks the ones where the balance
+    moved. That is the right series to reason about and the wrong one to draw:
+    1,353 points, of which **24** were events and the rest an open position
+    breathing at five-second intervals. Drawn against wall-clock time it was a
+    smear with two overnight voids in it, and the two things worth seeing --
+    what each settled trade did, and where money was taken out -- were four
+    pixels wide.
+
+    So the chart's series is the events, laid out one per step. There is no
+    information in the gaps: nothing happened in them, by definition.
+
+    Each row carries what it took to get there (`before` -> `balance`), so the
+    step can be drawn in its own colour, and what KIND of thing it was, which
+    is the distinction the old chart could not make visible: a withdrawal is
+    the biggest drop on this account's history and it is not a loss.
+    """
+    series = _chart_points(points, movements=movements)
+    if not series:
+        return []
+
+    out: list[dict] = []
+    first = series[0]
+    out.append({"i": 0, "at": first["at"], "balance": round(first["balance"], 2),
+                "before": round(first["balance"], 2), "equity": round(first["equity"], 2),
+                "delta": None, "kind": "first", "what": "first reading"})
+    for q in series:
+        if not q.get("moved"):
+            continue
+        prev = out[-1]["balance"]
+        if q.get("transfer"):
+            kind = "funding" if (q.get("delta") or 0) > 0 else "withdrawal"
+            what = "money in" if kind == "funding" else "money out"
+        else:
+            kind = "up" if (q.get("delta") or 0) > 0 else "down"
+            what = "balance change"
+        out.append({"i": len(out), "at": q["at"],
+                    "balance": round(q["balance"], 2), "before": round(prev, 2),
+                    "equity": round(q["equity"], 2),
+                    "delta": q.get("delta"), "kind": kind, "what": what})
+
+    # WHERE IT IS NOW, so the line reaches the right-hand edge instead of
+    # stopping at the last trade -- and so an open position is visible as the
+    # one place equity and balance disagree.
+    last = series[-1]
+    if last["at"] != out[-1]["at"]:
+        out.append({"i": len(out), "at": last["at"],
+                    "balance": round(last["balance"], 2),
+                    "before": out[-1]["balance"],
+                    "equity": round(last["equity"], 2),
+                    "delta": None, "kind": "now", "what": "now"})
+    # WHAT IS OPEN RIGHT NOW, which is the one thing dropping the equity
+    # series loses. It is a single number -- the gap between the balance and
+    # the equity on the latest reading -- and it belongs on the chart as one
+    # mark, not as a reading every five seconds for as long as a hedge runs.
+    tail = out[-1]
+    tail["floating"] = round(tail["equity"] - tail["balance"], 2)
+    for e in out:
+        e["colour"] = EVENT_COLOUR.get(e["kind"], "#5e81f4")
+    return out
+
+
+def _day_ticks(events: list[dict]) -> list[dict]:
+    """One label per calendar day, at the index the day starts on.
+
+    The x axis is an event counter, so it has no dates of its own. These are
+    what stop a compressed series becoming unreadable: the reader still needs
+    to know that the left half is Thursday.
+    """
+    ticks, seen = [], None
+    for e in events:
+        day = str(e["at"])[:10]
+        if day == seen:
+            continue
+        seen = day
+        try:
+            when = datetime.fromisoformat(str(e["at"]))
+        except ValueError:
+            continue
+        ticks.append({"i": e["i"], "label": when.strftime("%a %d %b")})
+    return ticks
+
+
 def _equity_spec(points: list[dict], started: float | None,
                  movements: list[dict] | None = None) -> dict | None:
-    """The hedge account, as a Vega-Lite spec built here.
+    """The hedge account's history, as a Vega-Lite spec built here.
 
-    Three things the first version got wrong, all of which made it unreadable:
+    **ONE STEP PER EVENT, NOT ONE POINT PER READING.** See `_chart_events`.
+    The x axis is therefore an event counter and not a clock: a weekend with
+    no trades in it is not two days of flat line, it is nothing, because
+    nothing happened. Day labels keep it legible; every tooltip carries the
+    real timestamp.
 
-      * the y axis started at ZERO, so a $3,000 account moving to $3,628 lived
-        in the top tenth of the plot and the rest was a blue slab;
-      * the balance was a DASHED step line over 1,576 points, which renders as
-        vertical hatching rather than a line;
-      * every point was drawn, including an equity reading every five seconds
-        for as long as a hedge was open.
+    What it shows:
 
-    What it shows: equity as the line, the account's opening balance as a
-    reference, the band between them -- which is the profit or the drawdown,
-    read directly -- and a dot on each settled trade.
+      * the balance as a **step** line -- which is what a balance does. It
+        holds a value and then jumps; drawing it as a smooth curve implied a
+        continuous quantity that does not exist.
+      * the dashed line is what the account was FUNDED with, so the band
+        between them is the balance against the capital put in. It is not the
+        profit once money has been taken out -- the Money cards above are
+        where that is read -- and the hint says so rather than claiming it.
+      * **a withdrawal is drawn in amber and a funding in teal**, as the
+        coloured step itself and not merely a marker. It is the largest move
+        on this account's history (-588.58 against trades of a few hundred)
+        and drawn like a trade it is the worst-looking loss on the chart,
+        which it is not: that money went to the bankroll on purpose.
+      * trades are green up and red down, which the old all-green dot could
+        not say.
 
-    DRAG TO PAN, WHEEL TO ZOOM, on both axes. A fixed window is fine for a
-    two-day account and useless for a two-month one. The interval selection is
-    bound to the SCALES, which is what turns a selection into navigation, and
-    it has to live on a unit spec rather than the `layer` root -- a param
-    declared up here is not applied to the layers' own scales, and the chart
-    renders static with no error to say why. It sits on the line, which is the
-    layer whose x and y every other layer shares.
+    Three bugs it also fixes, all of them visible in the screenshot that
+    prompted the rewrite:
+
+      * the opening-balance `rule` inherited the top-level `x` FIELD, so Vega
+        drew **one vertical dashed rule per data point** -- 1,353 of them,
+        from the funding line down to the axis. That is the white hatching.
+        A reference line needs `"x": null`, explicitly.
+      * `interpolate: monotone` on a step series overshoots every corner and
+        invents balances the account never held.
+      * the y axis was equity, so an open hedge's floating loss dragged the
+        line to 2,400 and back twice an hour.
+
+    DRAG TO PAN, WHEEL TO ZOOM. The interval selection must live on a unit
+    spec rather than the `layer` root -- a param declared up there is not
+    applied to the layers' own scales and the chart renders static with no
+    error to say why.
     """
-    if not points:
+    events = _chart_events(points, movements, started)
+    if not events:
         return None
-    values = [{"at": q["at"], "equity": round(q["equity"], 2),
-               "balance": round(q["balance"], 2),
-               "trade": bool(q.get("trade")),
-               "transfer": bool(q.get("transfer")),
-               "note": q.get("note"), "delta": q.get("delta")}
-              for q in _chart_points(points, movements=movements)]
-    base = float(started or values[0]["equity"])
+    base = float(started or events[0]["balance"])
+    ticks = _day_ticks(events)
 
     grid = "rgba(255,255,255,.05)"
     dim = "#8a93a3"
-    x = {"field": "at", "type": "temporal", "title": None,
-         "axis": {"labelColor": dim, "titleColor": dim, "grid": False,
+    blue = "#5e81f4"
+    # Every colour encoding below says `"scale": None` and reads `colour`
+    # off the row. See `EVENT_COLOUR`.
+
+    # THE ACCOUNT'S OWN RANGE, with a margin, rather than whatever `nice`
+    # rounds outward to. A series living between 2,296 and 3,588 was given an
+    # axis from 2,000, so a sixth of the plot was empty.
+    levels = [e["balance"] for e in events] + [base]
+    lo, hi = min(levels), max(levels)
+    margin = max(1.0, (hi - lo) * 0.09)
+
+    label_expr = ""
+    if ticks:
+        label_expr = (json.dumps([t["label"] for t in ticks])
+                      + "[indexof(" + json.dumps([t["i"] for t in ticks])
+                      + ", datum.value)]")
+    x = {"field": "i", "type": "quantitative", "title": None,
+         "scale": {"zero": False, "nice": False, "padding": 18},
+         "axis": {"labelColor": dim, "titleColor": dim,
+                  # The day separators and their labels are the same
+                  # mechanism, so they cannot drift apart.
+                  "grid": True, "gridColor": "rgba(255,255,255,.07)",
+                  "gridDash": [2, 4],
                   "domainColor": "rgba(255,255,255,.12)",
-                  "tickColor": "rgba(255,255,255,.12)",
-                  # Six or so labels, not one every half hour.
-                  "tickCount": 6, "labelAngle": 0, "format": "%a %H:%M",
-                  "labelFontSize": 11}}
-    y = {"field": "equity", "type": "quantitative", "title": None,
-         # THE FIX: the account's range, not zero to the account's range.
-         "scale": {"zero": False, "nice": True, "padding": 18},
+                  "tickColor": "transparent", "labelAngle": 0,
+                  # The first and last labels sit ON the plot edges, so
+                  # without this they hang off both sides of it.
+                  "labelFlush": True,
+                  "labelFontSize": 11, "labelPadding": 6}}
+    if ticks:
+        # Only when there ARE days to mark. `"values": None` is not the same
+        # as leaving it out, and an empty axis is not the same as a default.
+        x["axis"]["values"] = [t["i"] for t in ticks]
+        x["axis"]["labelExpr"] = label_expr
+    else:
+        x["axis"]["labels"] = False
+    y = {"field": "balance", "type": "quantitative", "title": None,
+         "scale": {"zero": False, "nice": False,
+                   "domain": [round(lo - margin, 2), round(hi + margin, 2)]},
          "axis": {"labelColor": dim, "titleColor": dim, "gridColor": grid,
                   "domainColor": "transparent", "tickColor": "transparent",
                   "labelFontSize": 11, "format": ",.0f", "tickCount": 5}}
+    tip = [{"field": "what", "type": "nominal", "title": "what"},
+           {"field": "delta", "type": "quantitative", "title": "amount",
+            "format": "+,.2f"},
+           {"field": "balance", "type": "quantitative", "title": "balance",
+            "format": ",.2f"},
+           {"field": "at", "type": "temporal", "title": "when",
+            "format": "%a %d %b %H:%M"}]
 
     return {
         "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
         "background": "transparent", "width": "container", "height": 300,
-        "padding": {"top": 8, "right": 12, "bottom": 4, "left": 4},
-        "data": {"values": values},
+        "padding": {"top": 10, "right": 14, "bottom": 4, "left": 4},
+        "data": {"values": events},
         "encoding": {"x": x},
         "layer": [
-            # Where the account started. Everything above this line is profit.
-            {"mark": {"type": "rule", "color": "rgba(255,255,255,.22)",
-                      "strokeDash": [5, 5]},
-             "encoding": {"y": {"datum": round(base, 2)}}},
-            # The band between the start and equity IS the result, so it is
-            # drawn rather than left to be worked out from two lines.
-            {"mark": {"type": "area", "color": "#5e81f4", "opacity": 0.14,
-                      "interpolate": "monotone"},
+            # WHAT IT WAS FUNDED WITH. `"x": null` is the whole point: without
+            # it this rule inherits the x field and becomes one vertical line
+            # per row. See the docstring.
+            {"mark": {"type": "rule", "color": "rgba(255,255,255,.18)",
+                      "strokeDash": [4, 6], "strokeWidth": 1},
+             "encoding": {"x": None, "y": {"datum": round(base, 2)}}},
+            {"mark": {"type": "area", "color": blue, "opacity": 0.13,
+                      "interpolate": "step-after", "line": False},
              "encoding": {"y": y, "y2": {"datum": round(base, 2)}}},
-            {"mark": {"type": "line", "color": "#5e81f4", "strokeWidth": 2,
-                      "interpolate": "monotone"},
+            {"mark": {"type": "line", "color": blue, "strokeWidth": 2,
+                      "interpolate": "step-after",
+                      "strokeJoin": "round", "strokeCap": "round"},
              # HERE, not at the top level. See the docstring.
              "params": [{"name": "span",
                          "select": {"type": "interval",
                                     "encodings": ["x", "y"]},
                          "bind": "scales"}],
              "encoding": {"y": y}},
-            # One dot per settled trade -- the only moments anything happened.
-            {"transform": [{"filter": "datum.trade"}],
-             "mark": {"type": "point", "filled": True, "size": 70,
-                      "color": "#5fd6a4", "stroke": "#0d1117",
-                      "strokeWidth": 1.5},
-             "encoding": {"y": {"field": "balance", "type": "quantitative"},
-                          "tooltip": [
-                              {"field": "delta", "type": "quantitative",
-                               "title": "trade", "format": "+,.2f"},
-                              {"field": "balance", "type": "quantitative",
-                               "title": "balance after", "format": ",.2f"},
-                              {"field": "at", "type": "temporal",
-                               "title": "when", "format": "%a %d %b %H:%M"}]}},
-            # MONEY MOVING IN OR OUT, which is not a trade and must not be
-            # drawn as one. A withdrawal is the biggest step on the chart and
-            # would otherwise be its worst-looking loss.
-            {"transform": [{"filter": "datum.transfer"}],
-             "mark": {"type": "point", "filled": True, "size": 90,
-                      "shape": "diamond", "color": "#e0b341",
+            # THE MOVE ITSELF, IN THE COLOUR OF WHAT CAUSED IT. Drawn over the
+            # step the line already made, so the jump is the thing that
+            # carries the meaning rather than a marker beside it.
+            {"transform": [{"filter": "datum.kind === 'withdrawal' "
+                                      "|| datum.kind === 'funding'"}],
+             "mark": {"type": "rule", "strokeWidth": 3, "strokeCap": "round"},
+             "encoding": {"y": {"field": "before", "type": "quantitative"},
+                          "y2": {"field": "balance"},
+                          "color": {"field": "colour", "type": "nominal",
+                                    "scale": None, "legend": None},
+                          "tooltip": tip}},
+            # The balance rose, or it fell. Green and red say only that --
+            # which is all the readings support, because a broker folds a
+            # settled hedge and the commission on the next one into the same
+            # move. The tooltip gives the exact amount and calls it what it
+            # is: a balance change.
+            {"transform": [{"filter": "datum.kind === 'up' "
+                                      "|| datum.kind === 'down'"}],
+             "mark": {"type": "point", "filled": True, "size": 60,
                       "stroke": "#0d1117", "strokeWidth": 1.5},
              "encoding": {"y": {"field": "balance", "type": "quantitative"},
+                          "color": {"field": "colour", "type": "nominal",
+                                    "scale": None, "legend": None},
+                          "tooltip": tip}},
+            {"transform": [{"filter": "datum.kind === 'withdrawal' "
+                                      "|| datum.kind === 'funding'"}],
+             "mark": {"type": "point", "filled": True, "size": 110,
+                      "shape": "diamond", "stroke": "#0d1117",
+                      "strokeWidth": 1.5},
+             "encoding": {"y": {"field": "balance", "type": "quantitative"},
+                          "color": {"field": "colour", "type": "nominal",
+                                    "scale": None, "legend": None},
+                          "tooltip": tip}},
+            # WHERE IT IS RIGHT NOW, hollow, because nothing has settled it.
+            # If a hedge is open its equity is somewhere else, and this is the
+            # only place on the chart those two numbers differ.
+            {"transform": [{"filter": "datum.kind === 'now'"}],
+             "mark": {"type": "point", "filled": False, "size": 80,
+                      "stroke": blue, "strokeWidth": 2},
+             "encoding": {"y": {"field": "balance", "type": "quantitative"},
                           "tooltip": [
-                              {"field": "note", "type": "nominal",
-                               "title": "money"},
-                              {"field": "delta", "type": "quantitative",
-                               "title": "amount", "format": "+,.2f"},
                               {"field": "balance", "type": "quantitative",
-                               "title": "balance after", "format": ",.2f"},
+                               "title": "balance", "format": ",.2f"},
+                              {"field": "equity", "type": "quantitative",
+                               "title": "equity now", "format": ",.2f"},
                               {"field": "at", "type": "temporal",
-                               "title": "when", "format": "%a %d %b %H:%M"}]}},
-            # An invisible wide target so the hover works anywhere on the line.
-            {"mark": {"type": "point", "opacity": 0, "size": 200},
-             "encoding": {"y": y, "tooltip": [
-                 {"field": "equity", "type": "quantitative", "title": "equity",
-                  "format": ",.2f"},
-                 {"field": "balance", "type": "quantitative",
-                  "title": "balance", "format": ",.2f"},
-                 {"field": "at", "type": "temporal", "title": "when",
-                  "format": "%a %d %b %H:%M"}]}},
+                               "title": "as of", "format": "%a %d %b %H:%M"}]}},
+            # AND WHAT IS OPEN RIGHT NOW: a dotted reach from the settled
+            # balance to where equity actually is. Drawn only when they
+            # differ, which is only when a hedge is running.
+            {"transform": [{"filter": "datum.kind === 'now' "
+                                      "&& abs(datum.floating) > 0.01"}],
+             "mark": {"type": "rule", "color": "rgba(94,129,244,.55)",
+                      "strokeDash": [2, 3], "strokeWidth": 1.5},
+             "encoding": {"y": {"field": "balance", "type": "quantitative"},
+                          "y2": {"field": "equity"}}},
+            {"transform": [{"filter": "datum.kind === 'now' "
+                                      "&& abs(datum.floating) > 0.01"}],
+             "mark": {"type": "point", "filled": False, "size": 55,
+                      "stroke": "rgba(94,129,244,.8)", "strokeWidth": 1.5,
+                      "strokeDash": [2, 2]},
+             "encoding": {"y": {"field": "equity", "type": "quantitative"},
+                          "tooltip": [
+                              {"field": "floating", "type": "quantitative",
+                               "title": "open right now", "format": "+,.2f"},
+                              {"field": "equity", "type": "quantitative",
+                               "title": "equity", "format": ",.2f"},
+                              {"field": "balance", "type": "quantitative",
+                               "title": "settled balance", "format": ",.2f"}]}},
+            # An invisible wide target, so the hover works between the dots.
+            {"mark": {"type": "point", "opacity": 0, "size": 400},
+             "encoding": {"y": y, "tooltip": tip}},
         ],
         "config": {"view": {"stroke": None},
                    "axis": {"labelFont": "inherit", "titleFont": "inherit"}},

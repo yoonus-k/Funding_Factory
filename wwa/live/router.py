@@ -318,8 +318,12 @@ def daily_floor(account: sqlite3.Row, policy: sqlite3.Row, base: float,
     Returned as a distance the caller compares with `<=`, so a firm limit of
     exactly one trade's risk stops rather than squeaking through.
     """
-    allowance = float(account["daily_start_balance"] or 0.0) * (
-        float(account["daily_loss_pct"] or 0.0) / 100.0)
+    # The INITIAL balance, not the day's opening one -- see
+    # `fleet.daily_allowance`. The guard sizes its proximity from the firm's
+    # grant, and the firm grants a percent of what the account started at.
+    # `base` IS that figure, already read by the caller, so this neither
+    # re-reads the row nor requires a column of it.
+    allowance = fleet.daily_allowance(base, account["daily_loss_pct"]) or 0.0
     proximity = allowance * (float(policy["daily_proximity_pct"] or 0.0) / 100.0)
     cushion = base * (float(_policy_get(policy, "daily_buffer_pct", 0.2) or 0.0) / 100.0)
     return max(proximity, risk_amount + cushion)
