@@ -500,6 +500,105 @@ class TestPairGuard:
         assert any(a.kind == "closed" for a in acts)
         assert role.session.positions() == []
 
+    def test_the_prop_side_coming_back_withdraws_the_dead_man(self, role, store):
+        """The one that would have un-hedged a live prop position.
+
+        18 Oct 2026. The prop agent went quiet for half an hour on the 16th,
+        the dead-man fired on a pair whose prop position was open throughout,
+        and the broker refused every close because the weekend had begun. The
+        prop agent came back four hours later and reported that ticket OPEN,
+        every five seconds, for two days -- and the guard went on trying to
+        close its hedge, because nothing re-examines a dead-man. The only
+        thing between that and a naked prop position was the market being
+        shut. It would have closed on the Monday open.
+        """
+        role.handle(prop_market_fill())
+        t = [1000.0]
+        guard = PairGuard(role=role, deadman_seconds=60.0, clock=lambda: t[0])
+
+        from prop_hedge.mt5.session import OrderResult
+        role.session.fail_every = OrderResult(ok=False, retcode=10018,
+                                              comment="Market closed")
+
+        # The prop side goes quiet. The dead-man fires -- correctly: it cannot
+        # see whether the trade is still there, and a hedge whose prop leg may
+        # have gone is a naked directional position.
+        acts = guard.sweep(prop_open_tickets={5001},
+                           prop_seen_at=NOW() - timedelta(seconds=120))
+        assert [a.kind for a in acts] == ["waiting"]
+        assert store.get_pair(5001).state == "closing"
+
+        # ...and now it comes back, reporting the trade still open.
+        t[0] += 600.0
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+
+        resumed = [a for a in acts if a.kind == "resumed"]
+        assert len(resumed) == 1
+        assert "still open" in resumed[0].detail
+        assert store.get_pair(5001).state == "open"
+        assert "dead-man withdrawn" in store.get_pair(5001).note
+
+        # THE PROOF: the market opens, and the hedge is NOT closed.
+        role.session.fail_every = None
+        t[0] += 1000.0
+        before = len(role.session.closed)
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+        assert [a for a in acts if a.kind == "closed"] == []
+        assert len(role.session.closed) == before
+        assert len(role.session.positions()) == 1
+
+    def test_a_dead_man_still_stands_when_the_trade_really_went(self, role, store):
+        """The other half: withdrawing it must not make the guard decorative.
+
+        A prop side that comes back and does NOT report the ticket is
+        evidence the trade is gone, which is the case the dead-man exists
+        for. The hedge goes.
+        """
+        role.handle(prop_market_fill())
+        t = [1000.0]
+        guard = PairGuard(role=role, deadman_seconds=60.0, clock=lambda: t[0])
+
+        # The market is shut, so the dead-man's close is deferred rather than
+        # landing -- which is the only way a pair sits in `closing` long
+        # enough for the prop side to come back and be reconsidered at all.
+        from prop_hedge.mt5.session import OrderResult
+        role.session.fail_every = OrderResult(ok=False, retcode=10018,
+                                              comment="Market closed")
+        guard.sweep(prop_open_tickets={5001},
+                    prop_seen_at=NOW() - timedelta(seconds=120))
+        assert store.get_pair(5001).state == "closing"
+
+        t[0] += 600.0
+        role.session.fail_every = None
+        acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
+        assert any(a.kind == "closed" for a in acts)
+        assert role.session.positions() == []
+
+    def test_a_close_the_prop_side_asked_for_is_never_withdrawn(self, role, store):
+        """Only the dead-man is provisional.
+
+        An explicit PROP_CLOSED, or an absence from a covering snapshot, is
+        evidence that the prop leg has GONE -- and a closed ticket does not
+        reopen. A snapshot that still lists it is then stale or wrong, and
+        acting on it would hold a naked hedge open.
+        """
+        role.handle(prop_market_fill())
+        t = [1000.0]
+        guard = PairGuard(role=role, deadman_seconds=1800.0, clock=lambda: t[0])
+
+        from prop_hedge.mt5.session import OrderResult
+        role.session.fail_every = OrderResult(ok=False, retcode=10018,
+                                              comment="Market closed")
+        # The prop role says the trade closed, and the close is refused.
+        role.handle(Event(kind=Kind.PROP_CLOSED, source_role="prop",
+                          prop_ticket=5001, lineage_id="L1"))
+        assert store.get_pair(5001).state == "closing"
+
+        t[0] += 600.0
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+        assert [a for a in acts if a.kind == "resumed"] == []
+        assert store.get_pair(5001).state == "closing"
+
     def test_a_shut_market_is_waited_out_not_shouted_about(self, role, store):
         """18 Oct 2026, a Sunday.
 
@@ -566,8 +665,13 @@ class TestPairGuard:
             t[0] += 0.05
             attempts += len(guard.sweep(prop_open_tickets={5001},
                                         prop_seen_at=stale))
-        # 72,000 polls. Unbounded this was 72,000 orders and 72,000 criticals.
-        assert attempts <= 70
+        # 72,000 polls. Unbounded this was 72,000 orders and 72,000
+        # criticals. A SHUT MARKET gets the wider ceiling, because it reopens
+        # on a timetable and not in the next minute: asking a closed venue
+        # sixty times an hour all weekend is 1,440 rejected orders to learn
+        # something a calendar already knows.
+        assert attempts == 11
+        assert guard.retry_shut_max_seconds == 900.0
         assert guard.retry_max_seconds == 60.0
 
     def test_survives_a_restart_because_the_pair_map_is_on_disk(

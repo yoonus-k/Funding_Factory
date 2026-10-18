@@ -42,25 +42,53 @@ class TestStanding:
             assert s.due(("a",)) is None
 
     def test_but_it_does_not_go_silent_for_ever(self):
-        """A hedge stuck for three hours has to keep saying so."""
+        """A hedge stuck for hours has to keep saying so -- less and less."""
         clock = Tick()
-        s = Standing(remind_seconds=60.0, clock=clock)
+        s = Standing(remind_seconds=60.0, max_remind_seconds=600.0, clock=clock)
         s.due(("a",))
-        swallowed, reminders = 0, []
-        for i in range(20 * 60 * 3):        # three minutes at a 50ms poll
-            # Set, not increment: 3,600 additions of 0.05 land short of 180
-            # and the last reminder falls outside the window by a rounding
-            # error, which says nothing about the code under test.
+        swallowed, at = 0, []
+        for i in range(20 * 3600):          # an hour at a 50ms poll
+            # Set, not increment: 72,000 additions of 0.05 drift, and a
+            # reminder falling outside its window by a rounding error says
+            # nothing about the code under test.
             clock.t = 1000.0 + (i + 1) / 20.0
             if (said := s.due(("a",))) is None:
                 swallowed += 1
             else:
-                reminders.append(said)
-        # Three minutes, a reminder a minute -- out of 3,600 occurrences.
-        assert len(reminders) == 3
-        assert swallowed == 3_600 - 3
-        assert "identical line(s) not shown" in reminders[-1]
-        assert sum(int(r.split("; ")[1].split()[0]) for r in reminders) == swallowed
+                at.append(round(clock.t - 1000.0))
+        # EACH REMINDER DOUBLES THE NEXT INTERVAL, to the ceiling. A flat
+        # five minutes is right for the first half hour and wrong for a
+        # weekend: 288 identical lines by Monday, which reads as a crash.
+        assert at == [60, 180, 420, 900, 1500, 2100, 2700, 3300]
+        # Eight lines for an hour of a condition holding, out of 72,000
+        # occurrences of it. Flat, that hour would have been sixty.
+        assert swallowed == 20 * 3600 - len(at)
+
+    def test_the_reminder_says_how_long_and_when_the_next_one_is(self):
+        """The duration belongs in the SUFFIX, not in the caller's text.
+
+        A duration inside the message makes every repeat a different string,
+        and a different string is news -- the throttle keyed on it would
+        print every single time, which is the flood it exists to stop.
+        """
+        clock = Tick()
+        s = Standing(remind_seconds=60.0, max_remind_seconds=600.0, clock=clock)
+        assert s.due(("a",)) == ""
+        clock.t += 61.0
+        first = s.due(("a",))
+        assert "still true 1m on" in first and "next in 2m" in first
+        clock.t += 121.0
+        second = s.due(("a",))
+        assert "still true 3m on" in second and "next in 4m" in second
+
+    def test_the_interval_is_capped(self):
+        clock = Tick()
+        s = Standing(remind_seconds=60.0, max_remind_seconds=240.0, clock=clock)
+        s.due(("a",))
+        for _ in range(8):
+            clock.t += 10_000.0
+            said = s.due(("a",))
+        assert "next in 4m" in said
 
     def test_a_line_whose_wording_changed_is_news(self):
         """Because something it is describing changed."""

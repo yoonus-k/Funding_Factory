@@ -50,11 +50,18 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+#: How a dead-man close records itself, so the guard can recognise its own
+#: provisional decision later. Written in exactly one place and tested in
+#: exactly one place -- see `PairGuard.sweep` branch 0.
+DEADMAN_NOTE = "dead-man: no prop heartbeat"
+
+
 @dataclass(slots=True)
 class Action:
     """Something the role did or refused to do, for the ledger and the alert feed."""
 
-    # placed | closed | cancelled | refused | orphan | naked | waiting
+    # placed | closed | cancelled | refused | orphan | naked | waiting |
+    # resumed
     kind: str
     prop_ticket: int | None = None
     hedge_ticket: int | None = None
@@ -633,6 +640,11 @@ class PairGuard:
     retry_soon_seconds: float = 0.25
     retry_shut_seconds: float = 5.0
     retry_max_seconds: float = 60.0
+    # A SHUT MARKET REOPENS ON A TIMETABLE, NOT IN THE NEXT MINUTE. Asking a
+    # closed venue sixty times an hour all weekend is 1,440 rejected orders
+    # to learn something a calendar already knows. The pair still settles on
+    # the first attempt after the open, within this interval.
+    retry_shut_max_seconds: float = 900.0
     # Injectable so a test can prove the spacing without sleeping through it.
     clock: Callable[[], float] = monotonic
     _retry_at: dict[int, float] = field(default_factory=dict)
@@ -663,6 +675,46 @@ class PairGuard:
 
         for pair in store.live_pairs():
             hedge_alive = pair.hedge_ticket in on_broker if pair.hedge_ticket else False
+
+            # 0. **A DEAD-MAN IS A DECISION TAKEN ON MISSING INFORMATION, AND
+            #    THE INFORMATION CAN COME BACK.** Branch 4 closes a hedge
+            #    because the prop side has stopped reporting -- not because
+            #    the prop trade is gone, which is precisely what it cannot
+            #    see. Nothing re-examined that once the prop side returned.
+            #
+            #    16 Oct 2026: the prop agent went quiet for half an hour, the
+            #    dead-man fired on a pair whose prop position was open the
+            #    whole time, the broker refused every close because the
+            #    weekend had started -- and the prop agent came back four
+            #    hours later and reported that ticket open, every five
+            #    seconds, for two days, while the guard went on trying to
+            #    close its hedge. The only thing standing between that and a
+            #    live prop position running completely unhedged was that the
+            #    market had not opened yet.
+            #
+            #    So: a snapshot that is CURRENT and still carries this pair's
+            #    prop ticket withdraws the decision. The other two reasons a
+            #    pair reaches `closing` are evidence of a prop leg that has
+            #    GONE -- an explicit PROP_CLOSED, or an absence from a
+            #    covering snapshot -- and a closed ticket does not reopen, so
+            #    neither of those is provisional and neither is touched here.
+            if (pair.state == "closing" and hedge_alive
+                    and (pair.note or "").startswith(DEADMAN_NOTE)
+                    and prop_live is not None and not stale
+                    and pair.prop_ticket in prop_live):
+                back = "pending" if pair.hedge_ticket in live_pending else "open"
+                store.set_state(pair.prop_ticket, back,
+                                "the prop side came back and this trade is "
+                                "still open - dead-man withdrawn")
+                self._retry_at.pop(pair.prop_ticket, None)
+                self._retry_in.pop(pair.prop_ticket, None)
+                actions.append(Action(
+                    "resumed", pair.prop_ticket, pair.hedge_ticket,
+                    severity="warning",
+                    detail=("the prop side is reporting again and this trade "
+                            "is still open - the dead-man close is withdrawn "
+                            "and the pair is hedged again")))
+                continue
 
             # 1. Retry anything we already decided must go -- when the
             #    back-off says it is due, not on every single poll.
@@ -710,8 +762,7 @@ class PairGuard:
             #    this is a backstop and the timeout is generous on purpose.
             if stale and hedge_alive:
                 actions += self._attempt_close(
-                    pair, f"dead-man: no prop heartbeat for "
-                          f"{self.deadman_seconds:.0f}s")
+                    pair, f"{DEADMAN_NOTE} for {self.deadman_seconds:.0f}s")
 
         # 5. A hedge on the broker that we have no record of. Never ours to
         #    assume -- report it rather than close someone else's position.
@@ -763,10 +814,10 @@ class PairGuard:
             self._retry_at.pop(ticket, None)
             self._retry_in.pop(ticket, None)
             return acts
-        base = (self.retry_shut_seconds if stuck.kind == "waiting"
-                else self.retry_soon_seconds)
-        wait = min(max(self._retry_in.get(ticket, 0.0) * 2.0, base),
-                   self.retry_max_seconds)
+        shut = stuck.kind == "waiting"
+        base = self.retry_shut_seconds if shut else self.retry_soon_seconds
+        ceiling = self.retry_shut_max_seconds if shut else self.retry_max_seconds
+        wait = min(max(self._retry_in.get(ticket, 0.0) * 2.0, base), ceiling)
         self._retry_in[ticket] = wait
         self._retry_at[ticket] = self.clock() + wait
         return acts

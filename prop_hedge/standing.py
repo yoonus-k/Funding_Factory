@@ -26,6 +26,18 @@ from __future__ import annotations
 from time import monotonic
 
 
+def _how_long(seconds: float) -> str:
+    """A duration a person reads at a glance. Not a float of seconds."""
+    s = int(max(0.0, seconds))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h {(s % 3600) // 60:02d}m"
+    return f"{s // 86400}d {(s % 86400) // 3600}h"
+
+
 class Standing:
     """Collapses repeats of the same message. Single-threaded, like its callers.
 
@@ -34,31 +46,50 @@ class Standing:
     is describing a condition that changed, and that is news.
     """
 
-    def __init__(self, *, remind_seconds: float = 300.0, keep: int = 512,
+    def __init__(self, *, remind_seconds: float = 300.0,
+                 max_remind_seconds: float = 3600.0, keep: int = 512,
                  clock=monotonic) -> None:
         self.remind_seconds = remind_seconds
+        # AND IT BACKS OFF. A five-minute reminder is right for the first
+        # half hour and wrong for a weekend: a shut market on a Sunday
+        # produced 288 identical lines before Monday, and an operator reading
+        # that reasonably concluded the program was in a crash loop. Each
+        # reminder doubles the interval to this ceiling, so the same weekend
+        # is about ten lines -- enough to know it is still true, few enough
+        # that the log still reads like a log.
+        self.max_remind_seconds = max(remind_seconds, max_remind_seconds)
         self.keep = keep
         # `monotonic`, not the wall clock: a clock step must not strand a
         # condition in silence for an hour, nor unmute everything at once.
         self._clock = clock
+        # key -> [said at, swallowed since, first seen at, next interval]
         self._seen: dict[tuple, list] = {}
 
     def due(self, key: tuple) -> str | None:
-        """None to stay quiet. Otherwise the suffix to print after the line."""
+        """None to stay quiet. Otherwise the suffix to print after the line.
+
+        The suffix carries HOW LONG, which is the one thing that changes
+        while a condition holds -- and it goes here rather than into the
+        caller's own text on purpose. A duration inside the message makes
+        every repeat a different string, and a different string is news: the
+        throttle keyed on it would print every single time.
+        """
         now = self._clock()
         seen = self._seen.get(key)
         if seen is None:
             if len(self._seen) > self.keep:
                 self._forget(now)
-            self._seen[key] = [now, 0]
+            self._seen[key] = [now, 0, now, self.remind_seconds]
             return ""
-        if now - seen[0] < self.remind_seconds:
+        if now - seen[0] < seen[3]:
             seen[1] += 1
             return None
-        swallowed, seen[0], seen[1] = seen[1], now, 0
-        mins = self.remind_seconds / 60.0
-        return (f"  [unchanged for {mins:.0f}m; "
-                f"{swallowed} identical line(s) not shown]")
+        swallowed, held = seen[1], now - seen[2]
+        seen[0], seen[1] = now, 0
+        seen[3] = min(seen[3] * 2.0, self.max_remind_seconds)
+        return (f"  [still true {_how_long(held)} on; "
+                f"{swallowed} identical line(s) not shown, "
+                f"next in {_how_long(seen[3])}]")
 
     def clear(self, key: tuple) -> None:
         """The condition ended. If it comes back, it is news again."""
