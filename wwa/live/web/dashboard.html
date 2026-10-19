@@ -7560,8 +7560,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('hedge-attempts').innerHTML =
                 (d.attempts || []).map(a =>
                     '<tr><td>#' + a.account_id + '</td><td>' + a.stage + '</td>'
-                  + '<td>' + jPill(a.outcome === 'running' ? 'running'
-                                   : (a.close_reason || a.outcome)) + '</td>'
+                  + '<td>' + stagePill(a) + '</td>'
                   + '<td class="num">' + a.pairs + '</td>'
                   + '<td class="num">' + fSigned(a.hedge_pnl) + '</td>'
                   + '<td class="num">' + fNum(a.exec_cost, 2) + '</td>'
@@ -7809,6 +7808,25 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         const J_PILL = { running: 'running', passed: 'passed', blown: 'blown',
                          paid_out: 'paid', failed: 'blown' };
+
+        /* THE ROW IS A STAGE, SO THE STAGE'S OWN OUTCOME IS THE ANSWER.
+           The Hedge tab's "what it carried" table drew
+           `a.close_reason || a.outcome`, and `close_reason` belongs to the
+           ACCOUNT -- so every stage of a lineage that ended blown was
+           labelled BLOWN, including the ones that PASSED. Account 16 cleared
+           eval1 at 110,188 and then blew eval2, and the table said BLOWN
+           twice: the pass the whole K ladder is built on, erased from the one
+           view that exists to show what each stage did.
+
+           `close_reason` stays as the fallback, because a stage left
+           `running` on an account that has closed never got settled, and the
+           account's own reason is then the only thing that knows. */
+        const stagePill = (row) => {
+            if (row.outcome && row.outcome !== 'running') return jPill(row.outcome);
+            if (row.close_reason) return jPill(row.close_reason);
+            return jPill('running');
+        };
+
         const jPill = (outcome) => {
             const cls = J_PILL[outcome] || 'gone';
             const text = outcome === 'paid_out' ? 'PAID OUT' : String(outcome || '—').toUpperCase();

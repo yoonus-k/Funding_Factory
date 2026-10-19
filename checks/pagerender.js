@@ -304,6 +304,38 @@ api.__setJSON(async (url) => {
     console.log('---- end ----');
   }
 
+  /* A ROW ABOUT A STAGE MUST NOT WEAR THE ACCOUNT'S VERDICT.
+     The Hedge tab's "what it carried" table drew `close_reason || outcome`,
+     and `close_reason` belongs to the ACCOUNT -- so every stage of a lineage
+     that ended blown was labelled BLOWN, including the ones that PASSED.
+     Account 16 cleared eval1 at 110,188 and then blew eval2, and the table
+     said BLOWN twice. The payload was right the whole time, which is why
+     nothing server-side could catch it; this reads the pill that was drawn
+     and compares it with the row it was drawn from. */
+  const carried = written['hedge-attempts'];
+  const stages = (payloads['/factory/hedge'] || {}).attempts || [];
+  if (typeof carried === 'string' && stages.length) {
+    const pills = [...carried.matchAll(/<span class="pill [a-z]+">([A-Z ]+)</g)]
+      .map(m => m[1].trim());
+    const wrong = [];
+    stages.forEach((row, i) => {
+      const want = String(row.outcome || '').toUpperCase();
+      if (want && pills[i] && pills[i] !== want
+          && !(want === 'PAID_OUT' && pills[i] === 'PAID OUT')) {
+        wrong.push(`#${row.account_id} ${row.stage}: drew ${pills[i]},`
+          + ` the stage says ${want}`);
+      }
+    });
+    if (wrong.length) {
+      failures++;
+      console.log(`FAIL every stage row wears its OWN outcome | `
+        + wrong.join(' · '));
+    } else {
+      console.log(`PASS every stage row wears its OWN outcome`
+        + ` | ${pills.length} row(s)`);
+    }
+  }
+
   if (missing.size) {
     failures++;
     console.log(`FAIL every element the script writes exists | `
