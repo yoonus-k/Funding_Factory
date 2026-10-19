@@ -939,8 +939,26 @@ def effectiveness(conn: sqlite3.Connection) -> dict:
 
     settled = n_b + n_g
     pass_rate = (n_g / settled) if settled else 0.0
-    den = (g - b) - (g0 - b0)
-    p_star = ((b0 - b) / den) if abs(den) > 1e-9 else 0.0
+
+    # **A MEAN OF NO OBSERVATIONS IS NOT ZERO**, and `mean([])` returning 0.0
+    # put that straight into the solve. With nothing graduated yet, `g` and
+    # `g0` both read 0 -- which asserts that a PASS is worth nothing, when a
+    # pass is the only thing in this model worth anything at all. The
+    # arithmetic then collapses to
+    #
+    #     p* = (b0 - b) / ((0 - b) - (0 - b0)) = (b0 - b)/(b0 - b) = 1.0
+    #
+    # exactly, whatever the numbers are. The card read "break-even 100.0% --
+    # the hedge wins BELOW this" on a fleet with six blown lineages and no
+    # passes: the most pessimistic answer there is, manufactured out of
+    # missing data rather than measured from anything.
+    #
+    # None until a lineage has actually paid out. The question needs both
+    # branches and only one of them has ever happened.
+    p_star = None
+    if n_g:
+        den = (g - b) - (g0 - b0)
+        p_star = ((b0 - b) / den) if abs(den) > 1e-9 else None
 
     hedged = sum(r["hedge_pnl"] + r["payout"] - abs(r["fees"]) for r in rows)
     unhedged = sum(r["payout"] - abs(r["fees"]) for r in rows)
@@ -958,6 +976,10 @@ def effectiveness(conn: sqlite3.Connection) -> dict:
             "pass_rate": pass_rate, "break_even_pass_rate": p_star,
             "net_hedged": hedged, "net_unhedged": unhedged,
             "insurance_cost": unhedged - hedged,
-            "mean_blown_hedged": b, "mean_grad_hedged": g,
-            "mean_blown_unhedged": b0, "mean_grad_unhedged": g0,
+            "mean_blown_hedged": b if n_b else None,
+            # Null, not 0.0, for the same reason p* is: nothing has graduated,
+            # so there is no mean to report and a zero would be read as one.
+            "mean_grad_hedged": g if n_g else None,
+            "mean_blown_unhedged": b0 if n_b else None,
+            "mean_grad_unhedged": g0 if n_g else None,
             "verdict": verdict}

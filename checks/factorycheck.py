@@ -936,10 +936,31 @@ def test_one_bad_event_does_not_wedge_the_pipeline():
         {"key": "a2", "kind": "HEDGE_PLACED", "prop_ticket": 7001,
          "hedge_ticket": 7002, "lineage_id": str(acct), "symbol": "XAUUSD",
          "side": "sell", "volume": 0.33, "price": 3998.0,
-         "basis_points": 200.0},
+         "basis_points": 200.0,
+         "detect_latency_ms": 42.213, "fill_latency_ms": 30.283},
     ], node_id="prop")
     check("a loose pair is still applied", r["applied"], 2)
     check("...nothing failed", r.get("failed", 0), 0)
+    # HOW LONG THE MIRROR TOOK, which the agent measured on every pair and
+    # put on no event. The control host's two columns for it were NULL on all
+    # 21 live pairs, so the Economics tab's four latency cards read 0 ms for a
+    # fleet that had been trading for a week -- the one number that says
+    # whether the hedge is keeping up, and nothing could see it.
+    lat = conn.execute("SELECT detect_latency_ms d, fill_latency_ms f "
+                       "FROM hedge_position WHERE prop_ticket=7001").fetchone()
+    check("the latency the agent measured is stored", lat["d"], 42.213)
+    check("...both halves of it", lat["f"], 30.283)
+    check("...and it reaches the cards",
+          factory.state(conn)["latency"]["p50_detect_ms"], 42.213)
+    # A RETRIED POST MUST NOT BLANK IT. The agent drains its queue and
+    # resends; the second copy carries the same numbers or nothing at all.
+    factory.ingest(conn, [
+        {"key": "a2b", "kind": "HEDGE_PLACED", "prop_ticket": 7001,
+         "hedge_ticket": 7002, "lineage_id": str(acct), "symbol": "XAUUSD",
+         "side": "sell", "volume": 0.33, "price": 3998.0}], node_id="prop")
+    again = conn.execute("SELECT detect_latency_ms d FROM hedge_position "
+                         "WHERE prop_ticket=7001").fetchone()
+    check("...which a resend without it cannot erase", again["d"], 42.213)
     check("...and the basis alert was raised", conn.execute(
         "SELECT COUNT(*) n FROM alert WHERE kind='hedge_basis'"
     ).fetchone()["n"], 1)
@@ -2206,6 +2227,51 @@ def _blow_a_stage(conn, acct, *, lost_pct: float, recovered: float,
     assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
 
 
+def test_economics_reports_measurements_and_not_placeholders():
+    print(chr(10) + "37. a mean of no observations is not zero")
+    conn = fresh(cost_aware_sizing=True)
+
+    # ---- the break-even pass rate needs BOTH branches ------------------
+    # `mean([])` returns 0.0, and with nothing graduated that put "a pass is
+    # worth nothing" straight into the solve:
+    #     p* = (b0 - b) / ((0 - b) - (0 - b0)) = 1.0, exactly, always.
+    # The card read "break-even 100.0% -- the hedge wins BELOW this" on a
+    # fleet with six blown lineages: the most pessimistic answer there is,
+    # manufactured out of missing data.
+    for _ in range(3):
+        acct = open_one(conn)
+        led = hedger.read_ledger(conn, acct)
+        hedge_settled(conn, acct, float(led["k_per_percent"]) * 10.0)
+        assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    eff = hedger.effectiveness(conn)
+    check("three blown lineages are counted", eff["blown"], 3)
+    check("...and none has graduated", eff["graduated"], 0)
+    check("so the break-even pass rate is not reported at all",
+          eff["break_even_pass_rate"], None)
+    check("...and neither is a mean over no passes",
+          (eff["mean_grad_hedged"], eff["mean_grad_unhedged"]), (None, None))
+    check("the blown means ARE reported, because they were observed",
+          eff["mean_blown_unhedged"], -600.0)
+
+    # ---- and the recovery quoted on the card is NET --------------------
+    # K is grossed up by the friction allowance precisely so that
+    # `K x MLL x (1 - phi)` comes to the sunk cost. Quoting `K x remaining`
+    # gross overstates it by exactly that allowance -- on a card whose own
+    # hint says it should read ~0.
+    fr = hedger.Friction.load(conn)
+    fr.shortfall, fr.shortfall_samples = 0.06, 4
+    fr.save(conn)
+    acct = open_one(conn)
+    header = factory.state(conn)["lineage"]
+    check("K carries the friction allowance", header["friction_allowance"],
+          0.6, tol=0.001)
+    check("...so a full max-loss recovers the sunk cost, net",
+          header["recovered_if_it_fails_now"], 600.0, tol=0.5)
+    check("...and the number the design is about reads zero",
+          header["net_if_it_fails_now"], 0.0, tol=0.5)
+
+
 def test_a_drift_clears_when_the_books_catch_up():
     print(chr(10) + "36. agreeing is a state, not an event")
     conn = fresh()
@@ -2623,6 +2689,7 @@ def main() -> int:
     test_a_balance_cannot_move_without_a_trade()
     test_a_phase_reset_is_not_a_loss()
     test_k_learns_what_the_hedge_actually_paid()
+    test_economics_reports_measurements_and_not_placeholders()
     test_a_drift_clears_when_the_books_catch_up()
     test_an_alert_does_not_outlive_its_condition()
     test_the_ladder_cannot_reach_the_factorys_account()

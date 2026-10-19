@@ -6902,7 +6902,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                   fCard('Sunk cost', fNum(L.sunk_cost),
                         'fee + what each passed stage actually cost the hedge')
                 + fCard('Recovered if it fails now', fNum(L.recovered_if_it_fails_now),
-                        `K ${fNum(L.k_per_percent)} × ${fNum(L.to_max_loss_pct, 2)}% of room left`)
+                        `K ${fNum(L.k_per_percent)} × ${fNum(L.to_max_loss_pct, 2)}% of room left`
+                        + (L.shortfall ? `, less the ${fNum(L.shortfall * 100, 2)}% `
+                                         + 'friction K is grossed up for' : ''))
                 + fCard('NET if it fails now', fSigned(L.net_if_it_fails_now),
                         'the number the whole design is about — should read ~0')
                 + fCard('Open pairs', live.open,
@@ -7015,11 +7017,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                   fCard('Settled lineages', eff.settled ?? 0,
                         `${eff.graduated ?? 0} passed · ${eff.blown ?? 0} blown`)
                 + fCard('Pass rate', pct(eff.pass_rate),
-                        `break-even ${pct(eff.break_even_pass_rate)} — the hedge wins BELOW this`)
+                        eff.break_even_pass_rate == null
+                            ? 'the break-even rate needs a lineage that PASSED '
+                              + 'to compare against — nothing has yet'
+                            : `break-even ${pct(eff.break_even_pass_rate)} — `
+                              + 'the hedge wins BELOW this')
                 + fCard('Net with hedge', fSigned(eff.net_hedged),
                         `without it ${fNum(eff.net_unhedged)}`)
-                + fCard('Cost of the insurance', fSigned(-(eff.insurance_cost ?? 0)),
-                        'what the cover has cost so far');
+                /* `insurance_cost` is unhedged MINUS hedged, so it is negative
+                   when the cover came out ahead -- and a card headed "cost"
+                   showing a positive number for that read as money lost. */
+                + fCard((eff.insurance_cost ?? 0) <= 0
+                            ? 'The insurance has SAVED' : 'Cost of the insurance',
+                        fNum(Math.abs(eff.insurance_cost ?? 0)),
+                        (eff.insurance_cost ?? 0) <= 0
+                            ? 'against never having hedged at all'
+                            : 'what the cover has cost so far');
             document.getElementById('factory-verdict').innerHTML = `
                 <div class="panel-head">
                     <span class="panel-title">📊 Verdict</span>

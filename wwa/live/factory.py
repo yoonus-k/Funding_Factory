@@ -793,13 +793,21 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         conn.execute("""
             INSERT INTO hedge_position (prop_ticket, account_id, hedge_ticket,
                 symbol, hedge_side, lots, hedge_entry, hedge_sl, hedge_tp,
+                detect_latency_ms, fill_latency_ms,
                 state, opened_at)
-            VALUES (?,?,?,?,?,?,?,?,?,'open',?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,'open',?)
             ON CONFLICT(prop_ticket) DO UPDATE SET
                 hedge_ticket=excluded.hedge_ticket,
                 hedge_side=excluded.hedge_side, lots=excluded.lots,
                 hedge_entry=excluded.hedge_entry, hedge_sl=excluded.hedge_sl,
                 hedge_tp=excluded.hedge_tp,
+                -- COALESCE, so a retried post cannot blank a measurement that
+                -- already arrived: the agent drains its queue and resends,
+                -- and the second copy carries the same numbers or nothing.
+                detect_latency_ms=COALESCE(excluded.detect_latency_ms,
+                                           hedge_position.detect_latency_ms),
+                fill_latency_ms=COALESCE(excluded.fill_latency_ms,
+                                         hedge_position.fill_latency_ms),
                 -- NOT an unconditional 'open'. Delivery is at-least-once and
                 -- out of order: a HEDGE_PLACED whose first post failed is
                 -- retried by the agent's drain, and one arrived NINE MINUTES
@@ -812,7 +820,8 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                 opened_at=COALESCE(hedge_position.opened_at, excluded.opened_at)
         """, (ticket, account_id, ev.get("hedge_ticket"), ev.get("symbol"),
               ev.get("side"), ev.get("volume"), ev.get("price"), ev.get("sl"),
-              ev.get("tp"), now()))
+              ev.get("tp"), ev.get("detect_latency_ms"),
+              ev.get("fill_latency_ms"), now()))
         if account_id:
             led = hedger.read_ledger(conn, account_id)
             if led:
@@ -2125,7 +2134,13 @@ def state(conn: sqlite3.Connection) -> dict:
         k = float(led["k_per_percent"]) if led else 0.0
         sunk = float(led["sunk_cost"]) if led else 0.0
         remaining = max(0.0, p.mll_points - drawdown_points)
-        recovered_now = k * remaining
+        # NET OF WHAT THE COVER COSTS TO RUN. K is grossed up by the friction
+        # allowance precisely so that `K x MLL x (1 - phi)` comes to the sunk
+        # cost -- so quoting `K x remaining` GROSS overstates the recovery by
+        # exactly the allowance that was added to make it true. The card whose
+        # own hint reads "the number the whole design is about -- should read
+        # ~0" was showing +32.95 on an untouched lineage.
+        recovered_now = k * remaining * (1.0 - max(0.0, fr.shortfall))
         # What was actually PAID, which is not the same as what has been sunk:
         # sunk also carries the friction each passed stage really cost. The edit
         # dialog corrects the price, so it has to show the price.
