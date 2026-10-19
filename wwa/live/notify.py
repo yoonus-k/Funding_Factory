@@ -373,20 +373,49 @@ def pending(conn: sqlite3.Connection) -> int:
         return 0
 
 
+#: How recently a send must have failed for the channel to be called broken.
+#: `notification` is kept for ninety days, so counting every failed row for
+#: all time meant one TLS handshake timeout on 4 Sep 2026 held `/health` at
+#: `degraded` into December -- and a health endpoint that is permanently
+#: degraded is one nobody reads, which is the failure it exists to prevent.
+#: The older rows are history and stay on the Channel tab, where history
+#: belongs.
+FAILED_WINDOW_HOURS = 24
+
+
 def health(conn: sqlite3.Connection | None = None) -> dict:
-    """What `/health` and the dashboard's health strip report."""
+    """What `/health` and the dashboard's health strip report.
+
+    **RECENTLY failed, not ever failed.** A send that gave up six weeks ago
+    says nothing about whether the channel works now, and the row it left
+    behind cannot clear itself: `MAX_ATTEMPTS` is spent, so nothing will ever
+    retry it and nothing will ever succeed. Counting it for all time is the
+    same mistake as an alert that outlives its condition -- see
+    `safety.raise_alert`, and `factory._check_reconciliation`, which clears on
+    a different trigger from the one it raises on for exactly this reason.
+
+    `stale_failed` is the rest of them, reported rather than dropped, so the
+    count is visible without being an alarm.
+    """
     if not configured():
-        return {"status": "unconfigured", "queued": 0, "failed": 0}
-    out = {"status": "ok", "queued": 0, "failed": 0}
+        return {"status": "unconfigured", "queued": 0, "failed": 0,
+                "stale_failed": 0}
+    out = {"status": "ok", "queued": 0, "failed": 0, "stale_failed": 0}
     if conn is not None:
         try:
+            cutoff = (_utcnow()
+                      - timedelta(hours=FAILED_WINDOW_HOURS)).isoformat()
             row = conn.execute("""
                 SELECT COALESCE(SUM(state='queued'), 0) AS queued,
-                       COALESCE(SUM(state='failed'), 0) AS failed
+                       COALESCE(SUM(state='failed' AND created_at >= ?), 0)
+                           AS failed,
+                       COALESCE(SUM(state='failed' AND created_at < ?), 0)
+                           AS stale
                   FROM notification
-            """).fetchone()
+            """, (cutoff, cutoff)).fetchone()
             out["queued"] = int(row["queued"] or 0)
             out["failed"] = int(row["failed"] or 0)
+            out["stale_failed"] = int(row["stale"] or 0)
         except sqlite3.Error:
             pass
     if out["failed"]:

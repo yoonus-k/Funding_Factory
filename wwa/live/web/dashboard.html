@@ -1101,6 +1101,53 @@
         .modal-x:hover { color:#fff; }
         /* Inside a modal the grid is the whole body, so it carries no padding
            of its own and no panel background. */
+        /* THE `ask()` DIALOG'S OWN FIELDS, which nothing had ever laid out.
+           `ask` builds `<label>text<span class=hint>..</span><input></label>`
+           and relied on CSS that only existed for `.form-grid` -- so a label
+           was inline, a hint was inline and an input was inline-block, and
+           the three ran together like words in a paragraph:
+
+               Broker loginthe number the agent will report. This row is
+               matched on it, so an agent[____________]What to call ithow it
+               reads on this page - blank uses the login[______]Broker...
+
+           Eleven dialogs across five pages were built by this one helper and
+           every one of them looked like that.
+
+           ONE FIELD PER ROW, deliberately, rather than reusing the two-up
+           `.form-grid.grouped`. These dialogs are READ before they are
+           filled -- most fields carry a sentence about what the number does
+           to the money, and the fee field's runs to four lines -- and a
+           two-column grid puts that beside a one-line hint and leaves the
+           eye hunting for which control belongs to which sentence. */
+        #ask-body { display:flex; flex-direction:column; gap:1.15rem; }
+        #ask-body label {
+            display:flex; flex-direction:column; gap:.4rem;
+            font-size:.95rem; font-weight:600; color:var(--text,#e6e9ef);
+        }
+        #ask-body label .hint {
+            font-size:.79rem; font-weight:400; line-height:1.5;
+            color:var(--text-dim,#8a93a3); max-width:70ch; margin:0;
+        }
+        #ask-body input, #ask-body select {
+            background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.12);
+            color:#fff; padding:.55rem .65rem; border-radius:8px;
+            font-size:.95rem; font-family:inherit; font-weight:400;
+            width:100%; max-width:26rem;
+        }
+        #ask-body input:focus-visible, #ask-body select:focus-visible {
+            outline:none; border-color:rgba(94,129,244,.75);
+            box-shadow:0 0 0 3px rgba(94,129,244,.2);
+        }
+        /* A required field that is empty should say so where the eye already
+           is, not only in the browser's own bubble. */
+        #ask-body input:required:invalid, #ask-body select:required:invalid {
+            border-color:rgba(224,132,132,.5);
+        }
+        @media (max-width:620px) {
+            #ask-body input, #ask-body select { max-width:none; }
+        }
+
         .modal-body .form-grid { padding:0; background:none; border:none; box-shadow:none; }
         .modal-body .form-grid:hover { transform:none; box-shadow:none; }
 

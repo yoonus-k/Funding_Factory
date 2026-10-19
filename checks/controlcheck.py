@@ -161,8 +161,56 @@ def check_dashboard_syntax() -> None:
         ok(f"dashboard.html script block {index} parses", done.returncode == 0, detail)
 
 
+# ---------------------------------------------------------------------------
+# MARKUP BUILT BY SCRIPT STILL HAS TO BE LAID OUT.
+#
+# `ask()` writes `<label>text<span class=hint>..</span><input></label>` into
+# `#ask-body`, and the only rules that had ever styled that shape were scoped
+# to `.form-grid`. So a label was inline, a hint was inline and an input was
+# inline-block, and the three ran together like words in a paragraph:
+#
+#     Broker loginthe number the agent will report. This row is matched on
+#     it, so an agent starting later[_______]What to call ithow it reads on
+#     this page - blank uses the login[_______]Broker...
+#
+# Eleven dialogs across five pages are built by that one helper and every one
+# of them looked like that. Nothing could see it: the markup is correct, the
+# script parses, the renderers run, and `pagerender.js` uses a DOM with no
+# layout at all.
+#
+# This is the cheapest thing that would have caught it -- for each container
+# whose children are written by script, the element types it emits must each
+# have a rule scoped to that container. It does not check that the rules are
+# GOOD. It checks that they exist, which is the difference between a form and
+# a paragraph.
+# ---------------------------------------------------------------------------
+BUILT_BY_SCRIPT = {
+    # container id -> what `ask()` emits into it
+    "ask-body": ("label", ".hint", "input", "select"),
+}
+
+
+def check_script_built_markup_is_styled() -> None:
+    page = (ROOT / "wwa" / "live" / "web" / "dashboard.html").read_text(
+        encoding="utf-8")
+    styles = chr(10).join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
+    # Every individual selector in the sheet. A rule's selector LIST is split
+    # on commas first: `#ask-body input, #ask-body select {` styles both, and
+    # a pattern that reads up to the brace would only ever see the last one.
+    selectors: list[str] = []
+    for group in re.findall(r"(?:^|\})([^{}]+)\{", styles, re.S):
+        selectors += [s.strip() for s in group.split(",") if s.strip()]
+    for container, parts in BUILT_BY_SCRIPT.items():
+        for part in parts:
+            found = any(f"#{container}" in s and part in s for s in selectors)
+            ok(f"#{container}: `{part}` written by script has a rule", found,
+               "" if found else f"nothing styles {part} inside #{container}, "
+                                f"so it falls back to inline flow")
+
+
 print("== the page itself parses ==")
 check_dashboard_syntax()
+check_script_built_markup_is_styled()
 
 
 # ---------------------------------------------------------------------------
@@ -2663,8 +2711,49 @@ try:
            _notify.health(conn)["status"] == "unconfigured",
            "unconfigured is a state, not an absence")
 
-        # ---- the outbox is the idempotency -------------------------------
+        # ---- A SEND THAT FAILED SIX WEEKS AGO IS NOT A FAULT TODAY ------
+        # `health` counted every `state='failed'` row for all time, and
+        # `notification` is kept for ninety days. One TLS handshake timeout on
+        # 4 Sep 2026 held /health at `degraded` into December -- and a health
+        # endpoint that is permanently degraded is one nobody reads, which is
+        # the failure it exists to prevent. The row cannot clear itself
+        # either: MAX_ATTEMPTS is spent, so nothing will retry it and nothing
+        # will ever succeed.
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        def _utcnow():
+            return _dt.now(_tz.utc).replace(tzinfo=None)
+
         _notify.BOT_TOKEN, _notify.CHAT_ID = "test:token", "-100999"
+        old = (_utcnow() - _td(days=45)).isoformat()
+        conn.execute("INSERT INTO notification (kind, dedupe_key, topic, "
+                     "severity, body, state, attempts, created_at, queued_at, "
+                     "error) VALUES ('alert','chk:ancient','alerts','critical','x',"
+                     "'failed',5,?,?,'handshake timed out')", (old, old))
+        conn.commit()
+        h = _notify.health(conn)
+        ok("an ancient failed send does not degrade the channel",
+           h["status"] == "ok" and h["failed"] == 0,
+           f"status {h['status']}, failed {h['failed']}")
+        ok("...and is reported rather than dropped",
+           h.get("stale_failed") == 1,
+           "the count stays visible; it is history, not an alarm")
+
+        now_iso = _utcnow().isoformat()
+        conn.execute("INSERT INTO notification (kind, dedupe_key, topic, "
+                     "severity, body, state, attempts, created_at, queued_at, "
+                     "error) VALUES ('alert','chk:recent','alerts','critical','x',"
+                     "'failed',5,?,?,'handshake timed out')",
+                     (now_iso, now_iso))
+        conn.commit()
+        h = _notify.health(conn)
+        ok("a send that failed TODAY still degrades it",
+           h["status"] == "degraded" and h["failed"] == 1,
+           "the window is about recency, not about forgiving failures")
+        conn.execute("DELETE FROM notification WHERE dedupe_key "
+                     "IN ('chk:ancient','chk:recent')")
+        conn.commit()
+
+        # ---- the outbox is the idempotency -------------------------------
         _notify._call = fake_call
         _notify._sent_at.clear()
 
