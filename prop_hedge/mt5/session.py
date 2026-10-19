@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from time import monotonic, sleep
 from typing import Protocol, runtime_checkable
 
 from ..events import OrderType, Side
@@ -170,6 +171,16 @@ _VENUE_SHUT = {
 }
 RETCODE_DONE = 10009
 
+#: MT5 `DEAL_ENTRY_*` values that SETTLE a position, as opposed to opening one.
+#: A deal list without one of these in it has not finished the round turn, so
+#: there is nothing in it to measure. Named here for the same reason as the
+#: retcodes above: this module parses without the package installed.
+_DEAL_CLOSES = {
+    1,  # DEAL_ENTRY_OUT      - closed by an order
+    2,  # DEAL_ENTRY_INOUT    - reversed through zero
+    3,  # DEAL_ENTRY_OUT_BY   - closed against an opposite position
+}
+
 
 @runtime_checkable
 class Session(Protocol):
@@ -270,6 +281,11 @@ class Mt5Session:
         self._password = password
         self._server = server
         self._mt5 = None
+        # How long `_round_turn` waits for the CLOSING deal to file. Two
+        # seconds against a thing that normally takes milliseconds, on a path
+        # that runs once per pair close -- and the alternative is booking a
+        # profit of zero. See `_round_turn`.
+        self.deal_wait_seconds: float = 2.0
 
     # -- lifecycle --------------------------------------------------------
     def connect(self) -> None:
@@ -460,6 +476,56 @@ class Mt5Session:
         except KeyError:
             raise SessionError(f"not a pending order type: {side} {order_type}")
 
+    def _round_turn(self, position_ticket: int, wait: float | None = None):
+        """Every deal of one position -- once the CLOSING deal has filed.
+
+        **A PARTIAL DEAL LIST IS NOT A SHORTER ANSWER, IT IS A WRONG ONE.**
+        MT5 files the closing deal within milliseconds of answering the order,
+        but not synchronously with it, so a read taken straight after a close
+        can come back holding only the ENTRY deal. Both callers below then
+        summed that: the entry's commission looked like the whole round turn's
+        cost, and the entry's profit -- which is always zero -- looked like
+        what the trade made.
+
+        19 Oct 2026, hedge 2585303399: a 0.34-lot gold position carried over a
+        weekend and closed at the Monday open was recorded as `profit 0.00,
+        exec_cost 2.38, pnl_source "deal"`. The broker had credited **360.19**.
+        The books were short by exactly that, the attempt it belonged to
+        reported a 36% recovery against every other stage's 95%, and the
+        `hedge_ledger_drift` alert that caught it was the only thing in the
+        system that knew.
+
+        The guard was `if not deals`, which only catches an EMPTY list. The
+        real question is whether the CLOSING deal is in it: `entry` is
+        DEAL_ENTRY_IN for an opening deal and OUT / INOUT / OUT_BY for the
+        ones that settle a position. Without one of those there is nothing to
+        measure yet, so this waits a moment for it and then says None rather
+        than returning half a round turn as if it were all of it.
+
+        Bounded and polled, because this runs once per pair close and the
+        thing it is waiting for normally arrives in milliseconds. Returning
+        None is not a failure: the callers each have a documented fallback.
+        """
+        if self._mt5 is None:
+            return None
+        wait = self.deal_wait_seconds if wait is None else wait
+        deadline = monotonic() + max(0.0, wait)
+        while True:
+            try:
+                deals = self._mt5.history_deals_get(position=int(position_ticket))
+            except Exception as exc:
+                log.debug("history_deals_get failed for %s: %s",
+                          position_ticket, exc)
+                return None
+            if deals and any(int(getattr(d, "entry", 0) or 0) in _DEAL_CLOSES
+                             for d in deals):
+                return deals
+            if monotonic() >= deadline:
+                log.debug("no closing deal for %s after %.1fs (%d deal(s))",
+                          position_ticket, wait, len(deals or ()))
+                return None
+            sleep(0.15)
+
     def closed_cost(self, position_ticket: int) -> float:
         """What a round turn actually cost: commission plus swap, as a COST.
 
@@ -468,19 +534,13 @@ class Mt5Session:
         lambda. A swap credit therefore reduces it, correctly.
 
         Only the DEALS carry commission, so this has to be asked after the
-        position is gone. MT5 files the closing deal within milliseconds, but
-        not synchronously with the order result, so an empty answer here is
-        normal rather than an error and reads 0.0 -- the same conservative
-        direction the old null took, except now it is the exception instead of
-        every trade.
+        position is gone -- and only once the CLOSING deal is among them, or
+        the entry's commission reads as the whole round turn's. See
+        `_round_turn`. 0.0 when it cannot be measured, which is the
+        conservative direction and lets the caller fall back to the swap it
+        read off the open position.
         """
-        if self._mt5 is None:
-            return 0.0
-        try:
-            deals = self._mt5.history_deals_get(position=int(position_ticket))
-        except Exception as exc:
-            log.debug("history_deals_get failed for %s: %s", position_ticket, exc)
-            return 0.0
+        deals = self._round_turn(position_ticket)
         if not deals:
             return 0.0
         total = 0.0
@@ -509,14 +569,14 @@ class Mt5Session:
 
         `profit` here excludes commission and swap, which is what `exec_cost`
         carries separately -- the two must not double-count.
+
+        **None ALSO WHEN THE CLOSING DEAL HAS NOT FILED**, which is the case
+        that cost 360.19 on 19 Oct 2026. A list holding only the ENTRY deal
+        sums to a profit of zero, and zero is indistinguishable from a hedge
+        that broke even -- so it was booked, and reported as having come from
+        the deals. See `_round_turn`.
         """
-        if self._mt5 is None:
-            return None
-        try:
-            deals = self._mt5.history_deals_get(position=int(position_ticket))
-        except Exception as exc:
-            log.debug("history_deals_get failed for %s: %s", position_ticket, exc)
-            return None
+        deals = self._round_turn(position_ticket)
         if not deals:
             return None
         return sum(float(getattr(d, "profit", 0.0) or 0.0) for d in deals)

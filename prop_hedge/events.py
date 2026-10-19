@@ -134,6 +134,16 @@ class Event:
     volume_closed: float | None = None
     profit: float | None = None
     exec_cost: float | None = None
+    # HOW LONG THE MIRROR TOOK, in milliseconds. `detect` is from the prop
+    # fill's own timestamp to the moment this agent saw it; `fill` is from
+    # sending the hedge to the broker's answer. Both are measured on every
+    # pair and were stored only in the agent's local `pair` row -- so the
+    # control host's columns for them were NULL on all 21 live pairs, and the
+    # Economics tab's four latency cards read 0 ms for a fleet that had been
+    # trading for a week. The one number that says whether the hedge is
+    # keeping up, and nothing could see it.
+    detect_latency_ms: float | None = None
+    fill_latency_ms: float | None = None
 
     # PROP_SNAPSHOT
     balance: float | None = None

@@ -307,7 +307,9 @@ class HedgeRole:
                                       symbol=hedge_symbol, side=hedge_side,
                                       order_type=order_type, volume=sizing.lots,
                                       price=res.price, sl=h_sl, tp=h_tp,
-                                      basis_points=pair.basis_points))]
+                                      basis_points=pair.basis_points,
+                                      detect_latency_ms=pair.detect_latency_ms,
+                                      fill_latency_ms=pair.fill_latency_ms))]
 
         if pair.basis_points and pair.basis_points > self.basis_alert_points:
             loose = (f"basis {pair.basis_points:.0f} pts over "
@@ -411,7 +413,9 @@ class HedgeRole:
                                    lineage_id=pair.lineage_id, symbol=pair.symbol,
                                    side=pair.hedge_side, order_type=pair.order_type,
                                    volume=pair.lots, price=res.price,
-                                   sl=pair.hedge_sl, tp=pair.hedge_tp))]
+                                   sl=pair.hedge_sl, tp=pair.hedge_tp,
+                                   detect_latency_ms=pair.detect_latency_ms,
+                                   fill_latency_ms=pair.fill_latency_ms))]
 
     # -- the prop leg changing or going away -----------------------------
     def _on_prop_modified(self, ev: Event) -> list[Action]:
