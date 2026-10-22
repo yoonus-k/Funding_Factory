@@ -108,12 +108,16 @@ def test_stage_by_stage():
         p = hedger.stage_params(conn, firm, stage)
 
         print(f"  -- {stage}")
-        check(f"{stage} risk%/trade", p.risk_pct_points, o["risk"])
-        check(f"{stage} RR", p.rr, o["rr"])
         check(f"{stage} sunk in", led["sunk_cost"], o["sunk"])
         check(f"{stage} K (Hedge/%)", led["k_per_percent"], o["k"])
-        check(f"{stage} Hedge/Trade",
-              led["k_per_percent"] * p.risk_pct_points, o["per_trade"])
+        # THE WORKBOOK'S PER-TRADE FIGURE, from the workbook's own risk.
+        # `risk` is a column of the oracle, which is what the MQL5 backtest
+        # was run at -- it is no longer a setting on this side, because the
+        # trader sizes each trade on its own merits. K times whatever that
+        # trade turns out to be is the cover, and the oracle's risk is simply
+        # one value of "whatever".
+        check(f"{stage} K x the workbook's risk == its Hedge/Trade",
+              led["k_per_percent"] * o["risk"], o["per_trade"])
         check(f"{stage} PASS cost", led["k_per_percent"] * p.target_points,
               o["pass_cost"])
         # The identity the whole model rests on: FAIL gain == the sunk cost.
@@ -158,22 +162,44 @@ def test_journey_matches_the_sheet():
 def test_agent_sizes_the_same_way():
     print("\nTHE AGENT'S ONE FORMULA, against the same K")
     try:
-        from prop_hedge.sizing import LotSpec, hedge_per_trade, size_hedge
+        from prop_hedge.sizing import LotSpec, size_hedge
     except ImportError:
         print("  skip  prop_hedge not importable (agent repo not beside this one)")
         return
 
-    gold = LotSpec(min_lot=0.01, max_lot=200.0, lot_step=0.01, point_value=1.0)
+    gold = LotSpec(min_lot=0.01, max_lot=200.0, lot_step=0.01, point_value=1.0,
+                   contract_size=100.0)
+    start = 100_000.0
     for stage, o in ORACLE.items():
-        check(f"{stage} agent Hedge/Trade",
-              hedge_per_trade(o["k"], o["risk"]), o["per_trade"])
-        # 315 points is the measured median stop on this strategy ($3.15).
-        s = size_hedge(k_per_percent=o["k"], risk_pct_points=o["risk"],
-                       stop_distance_points=315.0, spec=gold, max_hedge_lots=6.0)
-        # lots x stop x point_value must reproduce Hedge/Trade, within the lot
-        # step the broker rounds to.
+        # LOT-PROPORTIONAL, which is the agent's only formula now. The factor
+        # is K scaled to the account, and the hedge follows the prop trade
+        # lot for lot -- so the prop trade's OWN size is what sets the cover,
+        # with no nominal risk assumed anywhere.
+        factor = o["k"] * 100.0 / start
+        prop_lots = (o["risk"] / 100.0 * start) / (100.0 * 3.15)
+        s = size_hedge(k_per_percent=o["k"], stop_distance_points=315.0,
+                       spec=gold, max_hedge_lots=6.0,
+                       prop_lots=prop_lots, lots_per_prop_lot=factor,
+                       prop_contract_size=100.0)
+        check(f"{stage} lots mirror the prop trade", s.lots,
+              prop_lots * factor, tol=gold.lot_step)
+        # ...and running to the stop returns the workbook's per-trade figure.
         check(f"{stage} lots reproduce Hedge/Trade",
-              s.lots * 315.0, o["per_trade"], tol=315.0 * gold.lot_step)
+              s.lots * 315.0 * gold.point_value * gold.contract_size / 100.0,
+              o["per_trade"], tol=315.0 * gold.lot_step)
+
+    # **AND IT REFUSES RATHER THAN GUESSING.** The agent used to fall back to
+    # `K x nominal risk / stop` when a mandate carried no `lots_per_prop_lot`.
+    # That assumed every prop trade was exactly the nominal size; a trade at a
+    # third of it was hedged three times over, and an over-hedged blow-up pays
+    # out MORE than was sunk -- failing the challenge becomes profitable,
+    # which is the one invariant this whole model rests on. There is no
+    # nominal risk any more, so the branch has nothing to stand on.
+    blind = size_hedge(k_per_percent=60.0, stop_distance_points=315.0,
+                       spec=gold, max_hedge_lots=6.0,
+                       prop_lots=0.10, lots_per_prop_lot=0.0)
+    check("no lots_per_prop_lot -> refused, not guessed", blind.lots, 0.0)
+    check("...and it says why", "nominal risk" in blind.refusal, True)
 
 
 def main() -> int:

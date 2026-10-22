@@ -1756,9 +1756,19 @@
                 <table class="data-table">
                     <thead><tr>
                         <th>id</th><th>label</th>
-                        <th class="num">eval start</th><th class="num">P1</th>
-                        <th class="num">P2</th><th class="num">fail</th>
-                        <th class="num">funded start</th><th class="num">lock</th>
+                        <th class="num">eval start</th>
+                        <!-- TARGET AND FAIL LINE TOGETHER, PER PHASE. There
+                             used to be one `fail` column between P2 and the
+                             funded block, and it showed the evaluation's
+                             drawdown only -- so a table listing three phases
+                             showed two of them a target with no fail line and
+                             the third a fail line with no phase. Reading
+                             "-9%" next to "+5%" and the funded "-10%" four
+                             columns away is how 9-vs-10 got confused. -->
+                        <th class="num">P1 pass / fail</th>
+                        <th class="num">P2 pass / fail</th>
+                        <th class="num">funded start</th>
+                        <th class="num">lock / fail</th>
                         <th class="num">split</th><th class="num">daily</th>
                         <th class="num">min days</th><th class="num">list fee</th>
                         <th class="num">accounts</th><th class="actions-col">actions</th>
@@ -2769,10 +2779,17 @@
                     </label>
                     <label>Phase 2 target %<input name="eval_p2_target_pct" type="number"
                            step="any" required placeholder="5"></label>
-                    <label class="wide">Fail line %<input name="eval_fail_pct" type="number"
+                    <label>Phase 1 fail line %<input name="eval_fail_pct" type="number"
                            step="any" required placeholder="10">
                         <span class="hint">total drawdown from the starting balance
-                            that ends the evaluation</span>
+                            that ends phase 1</span>
+                    </label>
+                    <label>Phase 2 fail line %<input name="eval2_fail_pct" type="number"
+                           step="any" placeholder="same as phase 1">
+                        <span class="hint">leave it empty and phase 2 is held to the
+                            phase 1 line, which is what most firms publish. K is sized
+                            against whichever of the two the stage is in — see the
+                            Factory tab</span>
                     </label>
 
                     <p class="form-section">Funded</p>
@@ -3102,20 +3119,17 @@
                     </label>
                 </div>
 
-                <p class="form-section" style="margin-top:1.2rem;">Trades to fail (N)</p>
-                <div class="form-grid">
-                    <label>Phase 1<input name="n_eval1" id="fp-n1" type="number"
-                           step="1" min="1" max="20" style="width:6rem"></label>
-                    <label>Phase 2<input name="n_eval2" id="fp-n2" type="number"
-                           step="1" min="1" max="20" style="width:6rem"></label>
-                    <label>Funded<input name="n_funded" id="fp-nf" type="number"
-                           step="1" min="1" max="20" style="width:6rem"></label>
-                </div>
-                <p class="hint" style="margin-top:.6rem;">
-                    <strong>These three numbers ARE the trading plan.</strong>
-                    risk% = max-loss% ÷ N, and RR = target% ÷ risk%, so the firm sets the
-                    max loss and you choose how many trades you will spend reaching it.
-                    N = 5 on funded gives 2.0% risk, inside FundedNext's 3% cap.
+                <p class="hint" style="margin-top:1.2rem;">
+                    <strong>There is no trades-to-fail number here any more.</strong>
+                    Three of them used to be — one per phase — and risk% was
+                    max-loss% ÷ N. The trader sizes each trade on its own merits,
+                    anywhere from 1% to 4.5%, so the divisor described a plan nobody
+                    was following and the card advertised a per-trade hedge that was
+                    wrong by whatever the real trade size was. Nothing is lost:
+                    <strong>K is dollars per percentage point of prop drawdown</strong>,
+                    so a 1% trade is covered by 1 × K and a 4.5% one by 4.5 × K,
+                    automatically. The fail line each phase is sized against is the
+                    firm's, on the Firms table.
                 </p>
 
                 <p class="form-section" style="margin-top:1.2rem;">Execution</p>
@@ -5806,7 +5820,12 @@
             // a promotion.
             const gainPct = phase === 'eval1' ? firm.eval_p1_target_pct
                 : phase === 'eval2' ? firm.eval_p2_target_pct : firm.funded_lock_pct;
-            const failPct = phase === 'funded' ? firm.funded_fail_pct : firm.eval_fail_pct;
+            // THE PHASE'S OWN LINE. `fleet.fail_pct` is the server's one
+            // definition and this is the same rule: phase 2 falls back to the
+            // phase 1 column when it has none of its own.
+            const failPct = phase === 'funded' ? firm.funded_fail_pct
+                : (phase === 'eval2' && firm.eval2_fail_pct != null)
+                    ? firm.eval2_fail_pct : firm.eval_fail_pct;
             const gainWord = phase === 'funded' ? 'Locks profit at' : 'Target';
 
             const parts = [
@@ -5836,6 +5855,19 @@
         const pct = (v) => v === null || v === undefined
             ? '<span class="unset">—</span>' : `${Number(v)}%`;
 
+        /* ONE PHASE, BOTH ITS LINES. What you have to make and what ends it,
+           in the one cell, so the three phases can be compared down the
+           column instead of across the table. */
+        const phaseCell = (gain, fail, note) => '<td class="num">'
+            + (gain == null ? '<span class="unset">—</span>'
+                            : `<span class="good">+${Number(gain)}%</span>`)
+            + (fail == null ? ''
+               : `<div class="hint${note ? ' warn' : ''}"`
+                 + (note ? ` title="${escapeHtml(note)}"` : '')
+                 + `><span class="bad">-${Number(fail)}%</span>`
+                 + (note ? ' ↳' : '') + '</div>')
+            + '</td>';
+
         function renderFirms() {
             const body = document.getElementById('firm-tbody');
             const empty = document.getElementById('firm-empty');
@@ -5845,11 +5877,15 @@
                 <td><code>${f.firm_id}</code></td>
                 <td>${f.label || ''}</td>
                 <td class="num">${money(f.eval_start_balance)}</td>
-                <td class="num good">+${f.eval_p1_target_pct}%</td>
-                <td class="num good">+${f.eval_p2_target_pct}%</td>
-                <td class="num bad">-${f.eval_fail_pct}%</td>
+                ${phaseCell(f.eval_p1_target_pct, f.eval_fail_pct)}
+                ${phaseCell(f.eval_p2_target_pct,
+                            f.eval2_fail_pct == null ? f.eval_fail_pct
+                                                     : f.eval2_fail_pct,
+                            f.eval2_fail_pct == null
+                                ? 'no phase 2 line of its own — this firm '
+                                  + 'holds phase 2 to the phase 1 line' : '')}
                 <td class="num">${money(f.funded_start_balance)}</td>
-                <td class="num good">+${f.funded_lock_pct}%</td>
+                ${phaseCell(f.funded_lock_pct, f.funded_fail_pct)}
                 <td class="num">${pct(f.funded_profit_split_pct)}</td>
                 <td class="num" title="${f.daily_loss_pct == null
                         ? 'No daily loss limit on file — the routing guard cannot run for accounts under this firm.'
@@ -6971,9 +7007,14 @@ reset ${reset.accounts} account(s) to eval1 and `
                         : '<span class="good">shadow</span>',
                       pol.require_confirm ? 'every hedge waits for a click'
                                           : 'sends automatically')
+                /* THE PHASE'S OWN TWO LINES. It used to read "risk 3.00% ·
+                    RR 2.67" -- both of them max-loss ÷ a trades-to-fail
+                    number the trader does not trade to. What this stage is
+                    actually measured against is the target and the fail
+                    line, and the fail line is the one K is sized from. */
                 + (L ? fCard(`Account #${L.account_id}`, L.stage,
-                        `${L.firm_id} · target ${fNum(L.target_pct, 1)}%`
-                        + ` · risk ${fNum(L.risk_pct_points, 2)}% · RR ${fNum(L.rr, 2)}`)
+                        `${L.firm_id} · target +${fNum(L.target_pct, 1)}%`
+                        + ` · fails at -${fNum(L.max_loss_pct, 2)}%`)
                      + fCard('Equity', fNum(L.equity, 0),
                         `of ${fNum(L.starting_balance, 0)} · ${fNum(L.to_target_pct, 2)}%`
                         + ` to target · ${fNum(L.to_max_loss_pct, 2)}% to max loss`)
@@ -7005,8 +7046,14 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-ready').innerHTML =
                   fCard('Hedge ratio', fNum(pol.hedge_ratio, 2),
                         '1.0 = full cover; linear on both cost and cover')
+                /* PER POINT, WHICH IS THE WHOLE POINT. The second line was
+                    "Hedge/Trade 215.10" -- K times a nominal risk per trade.
+                    There is no nominal risk; a trade's cover is K times that
+                    trade's OWN size, and what K promises is the full fall. */
                 + fCard('K — hedge $/1%', L ? fNum(L.k_per_percent) : '—',
-                        L ? `Hedge/Trade ${fNum(L.hedge_per_trade)} · frozen for this stage`
+                        L ? `a -${fNum(L.max_loss_pct, 0)}% fall returns `
+                            + `${fNum(L.k_per_percent * L.max_loss_pct)}`
+                            + ' · frozen for this stage'
                           : 'frozen when a challenge is bought')
                 + fCard('Pairs observed', `${r.pairs_observed ?? 0} / ${r.pairs_needed ?? 20}`,
                         'fewer is not a sample')
@@ -8389,7 +8436,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                         || (await getJSON('/factory/state')).policy;
             const set = (id, v) => { document.getElementById(id).value = v ?? ''; };
             set('fp-ratio', pol.hedge_ratio);
-            set('fp-n1', pol.n_eval1); set('fp-n2', pol.n_eval2); set('fp-nf', pol.n_funded);
             set('fp-symbols', pol.symbol_map);
             set('fp-basis', pol.basis_alert_points);
             set('fp-maxlots', pol.max_hedge_lots);
@@ -8413,8 +8459,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const body = {};
             // Blank = unchanged. Zero is a real setting for several of these, so
             // an empty box must not be read as one.
-            [['fp-ratio', 'hedge_ratio'], ['fp-n1', 'n_eval1'], ['fp-n2', 'n_eval2'],
-             ['fp-nf', 'n_funded'], ['fp-basis', 'basis_alert_points'],
+            [['fp-ratio', 'hedge_ratio'], ['fp-basis', 'basis_alert_points'],
              ['fp-maxlots', 'max_hedge_lots'], ['fp-deadman', 'deadman_seconds'],
              ['fp-alpha', 'friction_alpha'], ['fp-ttl', 'mandate_ttl_seconds'],
              ['fp-refresh', 'mandate_refresh_seconds']].forEach(([id, key]) => {

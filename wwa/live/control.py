@@ -55,6 +55,9 @@ FIRM_SETTABLE: dict[str, type] = {
     # The shared ones too, so a box with no YAML on it is not stuck.
     "eval_fee": float, "eval_start_balance": float, "eval_p1_target_pct": float,
     "eval_p2_target_pct": float, "eval_fail_pct": float,
+    # Phase 2's own fail line. Optional: NULL means "the same as phase 1",
+    # which is what the two shared when there was one column.
+    "eval2_fail_pct": float,
     "funded_start_balance": float, "funded_lock_pct": float,
     "funded_fail_pct": float, "funded_profit_split_pct": float,
 }
@@ -252,10 +255,41 @@ def firm_set(conn: sqlite3.Connection, firm_id: str, changes: dict) -> dict:
         return _fail("nothing to set")
     if conn.execute("SELECT 1 FROM firm WHERE firm_id=?", (firm_id,)).fetchone() is None:
         return _fail(f"no firm {firm_id!r}")
+    before = conn.execute("SELECT daily_reset_hour_utc FROM firm WHERE firm_id=?",
+                          (firm_id,)).fetchone()
     assignments = ", ".join(f"{k}=?" for k in clean)
     conn.execute(f"UPDATE firm SET {assignments}, updated_at=? WHERE firm_id=?",
                  [*clean.values(), now(), firm_id])
-    return _ok(firm_id=firm_id, changed=clean)
+
+    # **MOVING THE ROLLOVER HOUR RE-KEYS THE DAY, so the day has to be opened
+    # again in the same breath.** `prop_account.day_rollover_date` is the key
+    # `fleet.trading_day` computes from this hour; change the hour and every
+    # live account is suddenly carrying yesterday's key. The next snapshot
+    # sees a rolled day and re-anchors `daily_start_balance` to whatever the
+    # balance is at that instant -- which forgives every loss already taken
+    # today, on the one line that fails an account in a single session.
+    #
+    # `fleet.open_a_fresh_day` is the one path that sets the anchor, the key,
+    # the day's lows and the books stamp together, and it is called here with
+    # the account's OWN balance rather than left to the next tick: the tick
+    # after a books change may still be the previous account's.
+    #
+    # `fleet.rekey_the_day` does it without forgiving anything: an account
+    # whose whole day is already inside the new window keeps its anchor and
+    # its lows and only has the LABEL corrected, and one that has lost ground
+    # from before the new window is left alone and named here rather than
+    # quietly re-anchored.
+    day = {}
+    if ("daily_reset_hour_utc" in clean and before is not None
+            and int(before["daily_reset_hour_utc"] or 0)
+            != int(clean["daily_reset_hour_utc"])):
+        for row in conn.execute(
+                "SELECT account_id FROM prop_account "
+                " WHERE firm_id=? AND closed_at IS NULL", (firm_id,)):
+            account_id = int(row["account_id"])
+            day[account_id] = fleet.rekey_the_day(conn, account_id)
+    return _ok(firm_id=firm_id, changed=clean, day=day,
+               left_alone=[a for a, outcome in day.items() if outcome == "left"])
 
 
 def firm_list(conn: sqlite3.Connection) -> list[dict]:

@@ -450,6 +450,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
     rows = conn.execute(f"""
         SELECT a.*, f.daily_loss_pct, f.drawdown_is_trailing,
                f.eval_p1_target_pct, f.eval_p2_target_pct, f.eval_fail_pct,
+               f.eval2_fail_pct,
                f.funded_lock_pct, f.funded_fail_pct, f.daily_reset_hour_utc,
                f.news_blackout_minutes,
                o.seat_index, o.start_seq, o.phase AS seat_phase,
@@ -545,8 +546,9 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
                 verdicts.append(skip(SKIP_DAILY_LOCK))
                 continue
         if room["fail"] is not None and base:
-            fail_pct = (row["eval_fail_pct"] if phase in Phase.EVALUATIONS
-                        else row["funded_fail_pct"])
+            # The PHASE's own line -- `fleet.fail_pct` is the one
+            # definition, and phase 2 may carry its own.
+            fail_pct = fleet.fail_pct(row, str(phase))
             allowance = base * (float(fail_pct) / 100.0)
             if allowance > 0 and room["fail"] < allowance * (
                     float(policy["fail_proximity_pct"]) / 100.0):

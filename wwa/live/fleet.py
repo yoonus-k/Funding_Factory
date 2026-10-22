@@ -21,7 +21,7 @@ Three things live here:
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as dtime, timedelta, timezone
 
 from . import safety
 from .db import now
@@ -38,6 +38,11 @@ YAML_FIRM_FIELDS = (
 # `presets._build` raises on any key `FirmRules` has no field for, so adding
 # `daily_loss_pct` there would break every simulator run. Phase 6 moves them.
 LIVE_ONLY_FIRM_FIELDS = (
+    # Phase 2's own fail line. Live-only because `FirmRules` in the simulator
+    # has one evaluation drawdown and `presets._build` raises on a key it has
+    # no field for, so it cannot ride in the YAML -- and because the whole
+    # reason it exists is that the two phases are not always the same number.
+    "eval2_fail_pct",
     "daily_loss_pct", "drawdown_is_trailing", "min_trading_days",
     "consistency_max_day_pct", "news_blackout_minutes", "weekend_holding_allowed",
     "payout_cycle_days", "eval_fee_refundable", "copy_trading_allowed",
@@ -234,6 +239,113 @@ def trading_day(stamp: str, reset_hour_utc: int | None = 0) -> str:
     return (moment - timedelta(hours=hour)).date().isoformat()
 
 
+def day_window_start(stamp: str, reset_hour_utc: int | None = 0) -> str:
+    """When the trading day containing `stamp` began. The mirror of `trading_day`."""
+    hour = int(reset_hour_utc or 0)
+    try:
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return stamp[:10] + "T00:00:00"
+    start = (moment - timedelta(hours=hour)).date()
+    return (datetime.combine(start, dtime()) + timedelta(hours=hour)).isoformat()
+
+
+def rekey_the_day(conn: sqlite3.Connection, account_id: int,
+                  *, stamp: str | None = None) -> str:
+    """Re-label the open day after the firm's rollover HOUR moved, losing nothing.
+
+    **MOVING THE HOUR RE-KEYS THE DAY, AND A RE-KEY IS NOT A RESET.**
+    `prop_account.day_rollover_date` is the key `trading_day` computes from
+    the hour; change the hour and every live account is suddenly carrying a
+    key for a day that no longer exists. The next snapshot sees a rolled day
+    and `touch_account` re-anchors `daily_start_balance` to whatever the
+    balance is at that instant -- which hands back every loss already taken,
+    on the one line that fails an account in a single session.
+
+    `open_a_fresh_day` is not the answer either: it anchors at the balance
+    NOW and clears the day's lows, which is the same forgiveness done
+    deliberately. It is right for reset books and wrong for this.
+
+    So the window is compared with the account's own history:
+
+      * **the whole day is already inside the new window** -- the books were
+        opened after it began, so nothing happened before the new start and
+        the anchor and lows describe exactly the right stretch of time. Only
+        the label is wrong. Re-key it and keep every figure. EXACT.
+      * **the day is flat or ahead** -- nothing has been lost, so there is
+        nothing a fresh anchor could forgive. Open it again at the balance.
+      * **anything else** -- the day has lost ground that began before the
+        new window, and no record here says what the balance was when that
+        window opened. Left alone, and the caller is told, because guessing
+        is how a breach gets erased. The next natural rollover fixes it.
+
+    Returns "unchanged", "rekeyed", "reopened" or "left".
+    """
+    stamp = stamp or now()
+    row = conn.execute(
+        "SELECT a.balance, a.daily_start_balance, a.day_rollover_date, "
+        "       a.day_low_balance, a.day_low_equity, a.books_opened_at, "
+        "       f.daily_reset_hour_utc "
+        "  FROM prop_account a JOIN firm f USING (firm_id) "
+        " WHERE a.account_id=?", (account_id,)).fetchone()
+    if row is None:
+        return "left"
+    key = trading_day(stamp, row["daily_reset_hour_utc"])
+    if row["day_rollover_date"] == key:
+        return "unchanged"
+
+    start = day_window_start(stamp, row["daily_reset_hour_utc"])
+    if row["books_opened_at"] and str(row["books_opened_at"]) >= start:
+        conn.execute("UPDATE prop_account SET day_rollover_date=?, updated_at=? "
+                     " WHERE account_id=?", (key, stamp, account_id))
+        return "rekeyed"
+
+    anchor = row["daily_start_balance"]
+    lows = [float(v) for v in (row["day_low_balance"], row["day_low_equity"])
+            if v is not None]
+    worst = min(lows) if lows else None
+    flat = (anchor is None or worst is None
+            or worst >= float(anchor) - 0.005)
+    if flat and row["balance"] is not None:
+        open_a_fresh_day(conn, account_id, float(row["balance"]), stamp=stamp)
+        return "reopened"
+    return "left"
+
+
+def fail_pct(firm, phase: str) -> float | None:
+    """The drawdown, in whole points, that ends THIS phase at THIS firm.
+
+    **ONE DEFINITION, because there were five readers and they have to agree.**
+    `fleet.headroom` draws the fleet table's "to fail", `hedger.stage_params`
+    sizes K against it, `router` gates on it, `rehearse` simulates it and the
+    Firms table shows it. A phase whose fail line is read off a different
+    column in any one of those is an account that looks alive in one place and
+    dead in another -- which is exactly what happened on 14 Oct when the
+    agent's local copy said 10% and the firm row said 9%.
+
+    `eval2_fail_pct` is NULL on every row written before it existed, and NULL
+    means "the same line as phase 1" -- which is what the two phases shared
+    when there was only one column. So an untouched firm behaves exactly as it
+    did, and a firm that publishes different drawdowns for the two phases can
+    now say so.
+    """
+    if phase == "funded":
+        return _firm_col(firm, "funded_fail_pct")
+    if phase == "eval2":
+        own = _firm_col(firm, "eval2_fail_pct")
+        if own is not None:
+            return own
+    return _firm_col(firm, "eval_fail_pct")
+
+
+def _firm_col(firm, name: str):
+    """A column that may not exist on this row object, let alone be set."""
+    try:
+        return firm[name]
+    except (IndexError, KeyError, TypeError):
+        return None
+
+
 def touch_account(conn: sqlite3.Connection, account_id: int, balance: float,
                   equity: float, stamp: str) -> None:
     """Fold a telemetry tick into the account's cached state.
@@ -418,11 +530,14 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     phase = account["phase"]
     base = account["starting_balance"]
     if phase == "eval1":
-        target_pct, fail_pct = firm["eval_p1_target_pct"], firm["eval_fail_pct"]
+        target_pct = firm["eval_p1_target_pct"]
     elif phase == "eval2":
-        target_pct, fail_pct = firm["eval_p2_target_pct"], firm["eval_fail_pct"]
+        target_pct = firm["eval_p2_target_pct"]
     else:
-        target_pct, fail_pct = firm["funded_lock_pct"], firm["funded_fail_pct"]
+        target_pct = firm["funded_lock_pct"]
+    # Each phase's OWN line -- see `fail_pct`. The local name shadows the
+    # function deliberately nowhere else in this file.
+    phase_fail_pct = fail_pct(firm, phase)
 
     # Trailing drawdown measures from the peak, static from the starting balance.
     # Getting this backwards understates the distance to a breach on a winning
@@ -464,7 +579,7 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
         daily = mark - daily_floor
 
     target = base * (1 + target_pct / 100.0) - balance
-    fail = balance - fail_from * (1 - fail_pct / 100.0)
+    fail = balance - fail_from * (1 - phase_fail_pct / 100.0)
 
     # **A DISTANCE IN DOLLARS DOES NOT SAY HOW MUCH ROOM IS LEFT, and every one
     # of these rules is published by the firm as a percentage.** $5,795 is a
@@ -499,7 +614,7 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
         "fail_pct": share(fail, fail_from),
         "daily_pct": share(daily, column(account, "daily_start_balance")),
         "target_rule_pct": target_pct,
-        "fail_rule_pct": fail_pct,
+        "fail_rule_pct": phase_fail_pct,
         "daily_rule_pct": column(firm, "daily_loss_pct"),
         # Where the account IS, rather than how far it has to fall. The one
         # figure here that is not a distance to a line.
@@ -808,6 +923,7 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
     rows = conn.execute(f"""
         SELECT a.*, f.label AS firm_label, f.daily_loss_pct, f.drawdown_is_trailing,
                f.eval_p1_target_pct, f.eval_p2_target_pct, f.eval_fail_pct,
+               f.eval2_fail_pct,
                f.funded_lock_pct, f.funded_fail_pct, f.min_trading_days, f.eval_fee,
                f.daily_reset_hour_utc,
                n.node_id, n.role AS node_role, n.last_ping,

@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 
 class SchemaVersionError(RuntimeError):
@@ -205,7 +205,13 @@ CREATE TABLE IF NOT EXISTS firm (
     eval_start_balance      REAL NOT NULL,
     eval_p1_target_pct      REAL NOT NULL,
     eval_p2_target_pct      REAL NOT NULL,
+    -- The drawdown that ends each evaluation phase. `eval_fail_pct` is phase
+    -- 1's and, when `eval2_fail_pct` is NULL, phase 2's as well -- which is
+    -- what the two shared while there was one column. Most firms publish one
+    -- number for the whole evaluation; the ones that do not now have
+    -- somewhere to put the second. `fleet.fail_pct` is the only reader.
     eval_fail_pct           REAL NOT NULL,
+    eval2_fail_pct          REAL,
     funded_start_balance    REAL NOT NULL,
     funded_lock_pct         REAL NOT NULL,
     funded_fail_pct         REAL NOT NULL,
@@ -1162,12 +1168,13 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     execute                 INTEGER,
     on_basis_blowout        TEXT,
     symbol_map              TEXT,
-    -- N per stage. risk% = MLL%/N and RR = Target%/risk%, so these three numbers
-    -- ARE the trading plan. Policy rather than firm data: the firm sets the max
-    -- loss, you choose how many trades you will spend reaching it.
-    n_eval1                 INTEGER,
-    n_eval2                 INTEGER,
-    n_funded                INTEGER,
+    -- `n_eval1`, `n_eval2` and `n_funded` were here: a trades-to-fail divisor
+    -- per stage, from which risk% = MLL%/N. The trader sizes each trade on
+    -- its own merits, so the divisor described a plan nobody was following
+    -- and everything derived from it was wrong by whatever the real trade
+    -- size was. Dropped in v29 rather than left to rot: this table is
+    -- append-only history, and a column still sitting in it reads as a
+    -- setting somebody could go back to.
     note                    TEXT,
     created_by              TEXT,
     created_at              TEXT NOT NULL
@@ -1316,7 +1323,6 @@ CREATE TABLE IF NOT EXISTS hedge_stage (
     k_per_percent      REAL    NOT NULL DEFAULT 0,
     hedge_ratio        REAL    NOT NULL DEFAULT 1,
     friction_allowance REAL    NOT NULL DEFAULT 0,
-    risk_pct_points    REAL,
     lots_per_prop_lot  REAL,
     -- Measured across the stage.
     hedge_pnl          REAL    NOT NULL DEFAULT 0,
@@ -1656,6 +1662,24 @@ V28 = [
     "ALTER TABLE prop_account ADD COLUMN unproven_reading REAL",
 ]
 
+V29 = [
+    "ALTER TABLE firm ADD COLUMN eval2_fail_pct REAL",
+    # Seeded rather than left NULL. NULL already means "the same line as phase
+    # 1" and `fleet.fail_pct` honours that, but a Firms table showing a dash
+    # under P2 fail reads as "no rule on file" -- which is the one thing it
+    # does not mean. Writing it makes every row say out loud what it has
+    # always done.
+    "UPDATE firm SET eval2_fail_pct = eval_fail_pct WHERE eval2_fail_pct IS NULL",
+    # N IS GONE, and so is the per-stage risk it implied. The column held
+    # `MLL / trades-to-fail` frozen at the moment a stage opened -- a plan the
+    # trader was not following, since each trade is sized on its own merits.
+    # Nothing reads it and K never did: see `hedger.StageParams`.
+    "ALTER TABLE hedge_stage DROP COLUMN risk_pct_points",
+    "ALTER TABLE factory_policy DROP COLUMN n_eval1",
+    "ALTER TABLE factory_policy DROP COLUMN n_eval2",
+    "ALTER TABLE factory_policy DROP COLUMN n_funded",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1684,6 +1708,7 @@ MIGRATIONS: dict[int, list[str]] = {
     26: V26,
     27: V27,
     28: V28,
+    29: V29,
 }
 
 
@@ -1805,7 +1830,20 @@ def migrate(conn: sqlite3.Connection) -> int:
             try:
                 conn.execute(statement)
             except sqlite3.OperationalError as error:
-                if "duplicate column name" not in str(error):
+                # A FRESH INSTALL RUNS EVERY MIGRATION over tables that were
+                # just created in their CURRENT shape, so each one has to be a
+                # no-op against the DDL above rather than an error.
+                #
+                #   "duplicate column name"  an ADD COLUMN the DDL already has
+                #   "no such column"         a DROP COLUMN the DDL never made
+                #
+                # Those two are the same fact seen from both sides, and
+                # tolerating only the first is why adding `DROP COLUMN
+                # risk_pct_points` broke `schema.ensure` on an empty file.
+                # Anything else still raises.
+                text = str(error)
+                if ("duplicate column name" not in text
+                        and "no such column" not in text):
                     raise
         version = target
         conn.execute(f"PRAGMA user_version={version};")

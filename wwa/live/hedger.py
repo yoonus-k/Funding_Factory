@@ -68,15 +68,24 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "execute": False,
     "on_basis_blowout": "alert",      # alert | close_both
     "symbol_map": "",                 # "XAUUSD:XAUUSDm"
-    # N, the trades-to-fail divisor, per stage. risk% = MLL% / N and RR =
-    # Target% / risk%, so these three numbers ARE the trading plan. They are
-    # policy and not firm data: the firm sets the max loss, you choose how many
-    # trades you are willing to spend reaching it.
-    #   FundedNext caps risk at 3% on a funded account, which forces N >= 4 there
-    #   (10/4 = 2.5%). 5 gives 2.0% with room to spare.
-    "n_eval1": 3,
-    "n_eval2": 3,
-    "n_funded": 5,
+    # THERE IS NO N. It used to live here -- a trades-to-fail divisor per
+    # stage, from which risk% = MLL%/N and RR = Target%/risk% were derived --
+    # and it was a fiction. The trader sizes each trade as the setup deserves,
+    # anywhere from 1% to 4.5%, so "how many trades will this stage take" has
+    # no answer that can be typed into a form. The three numbers were set to
+    # 3/3/5 and the live ladder was 4% then 5%: the Factory card advertised
+    # "risk 3.00% per trade, hedge 215.10 per trade" on an account whose next
+    # trade was worth 286.80 of cover.
+    #
+    # Nothing is lost, because K never depended on it:
+    #
+    #     K = sunk / (MLL% - friction allowance)
+    #
+    # The MLL is the firm's, the sunk cost is the ledger's, and the hedge is
+    # sized per PERCENTAGE POINT of prop drawdown -- so a 1% trade is covered
+    # by 1 x K and a 4.5% one by 4.5 x K, automatically, with nothing to
+    # configure. N only ever entered the friction allowance, which is now
+    # measured per point as well: see `Friction`.
     # WHERE THE DAILY CARD TURNS AMBER AND RED, as shares of the firm's OWN
     # daily allowance rather than as percentages of the balance. 0.50 and 0.70
     # of a 5% rule are the 2.5% and 3.5% asked for -- and a firm with a 4% rule
@@ -94,6 +103,7 @@ STAGES = ("eval1", "eval2", "funded")
 #  `db.now()` is naive UTC and byte-compatible with every timestamp already on
 #  disk -- see its docstring. An offset-aware stamp here made `fleet.node_status`
 #  raise on the subtraction, so the Factory tab could not render at all.
+from . import fleet
 from .db import now
 
 
@@ -107,34 +117,29 @@ def _utcnow() -> datetime:
 
 @dataclass(frozen=True, slots=True)
 class StageParams:
-    """Target%, MLL% and N are the TRUE inputs. risk% and RR are DERIVED.
+    """What the FIRM says about one stage. Two numbers, both of them its own.
 
     Everything is in PERCENTAGE POINTS (8.0 means 8%), matching how `firm` stores
     them and how the workbook and the agent talk. `*_pct` properties give the
     fraction where one is genuinely wanted.
 
-    Deriving `risk = MLL / N` rather than storing a rounded literal is why N full
-    losses sum to exactly the max loss. The simulator once stored 0.0333, so three
-    losses came to 9.99% and `CheckBlown` needed a tolerance hack -- which then
-    killed accounts early at -8.66%, where the hedge had only returned 86.6% of
-    the sunk cost.
+    THERE IS NO RISK PER TRADE HERE, and there used to be: `risk = MLL / N`,
+    with `rr = target / risk` beside it, from a trades-to-fail count typed into
+    the policy form. The trader sizes each trade on its own merits -- 1% to
+    4.5%, whatever the setup is worth -- so the divisor described a plan nobody
+    was following, and everything derived from it was decoration at best and
+    misleading at worst.
+
+    K is per PERCENTAGE POINT of prop drawdown, so the cover for a trade
+    follows that trade's own size with nothing to configure. See
+    `DEFAULT_POLICY`.
     """
 
     stage: str
     target_points: float       # 8.0 for 8%
-    mll_points: float          # 10.0
-    trades_to_fail: int        # N
+    mll_points: float          # 10.0 -- this stage's own fail line
     split_pct: float           # 0.80, a fraction
     payout_eligible: bool
-
-    @property
-    def risk_pct_points(self) -> float:
-        return self.mll_points / max(1, self.trades_to_fail)
-
-    @property
-    def rr(self) -> float:
-        r = self.risk_pct_points
-        return self.target_points / r if r else 0.0
 
     @property
     def target_pct(self) -> float:
@@ -144,44 +149,41 @@ class StageParams:
     def max_loss_pct(self) -> float:
         return self.mll_points / 100.0
 
-    @property
-    def risk_pct(self) -> float:
-        return self.risk_pct_points / 100.0
-
-    @property
-    def daily_loss_points(self) -> float:
-        """One full loss ends the trading day. Derived, so it follows N."""
-        return self.risk_pct_points
-
 
 def stage_params(conn, firm, stage: str) -> StageParams:
-    """Read a stage's numbers off the firm row and the policy.
+    """Read a stage's numbers off the firm row.
 
     `firm` stores percentages as WHOLE NUMBERS (`eval_fail_pct = 10.0` is 10%),
     and under names that describe an evaluation ladder rather than a workbook:
 
         eval1  target eval_p1_target_pct   max loss eval_fail_pct
-        eval2  target eval_p2_target_pct   max loss eval_fail_pct
+        eval2  target eval_p2_target_pct   max loss eval2_fail_pct
         funded target funded_lock_pct      max loss funded_fail_pct
+
+    **EACH PHASE HAS ITS OWN FAIL LINE.** Phase 2 used to read phase 1's
+    column, which is right for a firm that publishes one drawdown for the whole
+    evaluation and wrong the moment it does not -- and there was no way to say
+    so. `fleet.fail_pct` is the one definition, and it falls back to the phase 1
+    column when phase 2 has none on file, so a firm row written before this
+    behaves exactly as it did.
 
     `funded_lock_pct` is how much profit is accumulated before a payout is taken,
     which is exactly what the simulator calls the funded target.
     """
-    pol = policy(conn)
     if stage == "eval1":
-        target, mll, n = "eval_p1_target_pct", "eval_fail_pct", pol["n_eval1"]
+        target = "eval_p1_target_pct"
     elif stage == "eval2":
-        target, mll, n = "eval_p2_target_pct", "eval_fail_pct", pol["n_eval2"]
+        target = "eval_p2_target_pct"
     elif stage == "funded":
-        target, mll, n = "funded_lock_pct", "funded_fail_pct", pol["n_funded"]
+        target = "funded_lock_pct"
     else:
         raise ValueError(f"unknown stage {stage!r}")
 
+    mll = fleet.fail_pct(firm, stage)
     return StageParams(
         stage=stage,
         target_points=float(_col(firm, target, 8.0)),
-        mll_points=float(_col(firm, mll, 10.0)),
-        trades_to_fail=max(1, int(n)),
+        mll_points=float(10.0 if mll is None else mll),
         split_pct=float(_col(firm, "funded_profit_split_pct", 80.0)) / 100.0,
         payout_eligible=(stage == "funded"),
     )
@@ -201,20 +203,31 @@ def _col(row, name: str, default):
 
 @dataclass(slots=True)
 class Friction:
-    """Self-calibrating estimate of what the hedge's own costs take out of a stage.
+    """What the hedge's own costs take out of a stage, as a FRACTION OF THE MOVE.
 
-    lambda := execCost / (K x risk%)  ==  costPerLot / (stop_points x point_value)
+    Every term here is now in one unit: **cost per percentage point of prop
+    drawdown covered**. That is the unit the allowance has to be in, because
+    the allowance is subtracted from the MLL:
 
-    It depends only on the STOP DISTANCE and the broker's tariff -- not on K, not
-    on the phase, not on account size -- which is what makes one running estimate
-    legitimate. Measured on the 2025 run: 0.0809 mean at $22.50/lot, implying a
-    $2.78 average stop.
+        K = sunk / (MLL% - allowance)      allowance = phi x MLL%
 
-    `trades_per_stage` is learned from FAILED stages only. K exists to make the
-    failure path whole, so the friction that matters is the friction incurred on
-    the way to a failure -- and failing stages are materially longer than passing
-    ones (P1 5.0 vs 3.7, P2 7.8 vs 3.5, measured). Blending the two under-sizes
-    the cover on exactly the path it exists to cover.
+    so `phi` is a pure fraction and the three estimators below are three ways
+    of measuring the same fraction.
+
+      lam        := stage exec cost / (K x MLL%)   -- commission and swap
+      lam_basis  := entry basis / stop distance    -- the gap between the fills
+      shortfall  := (promised - delivered) / |promised|  -- everything
+
+    **NONE OF THEM COUNTS TRADES ANY MORE.** `lam` used to be measured per
+    trade, against `K x risk%` where risk% came from the trades-to-fail
+    divisor, and the stage total was rebuilt as `trades x lam x risk%`. Two
+    things were wrong with that. The divisor was a configured fiction -- the
+    trader risks what the setup is worth -- so the denominator of every sample
+    was off by whatever the real trade size was. And `trades x risk%` is, by
+    the very definition of the divisor, the MLL: the whole detour computed a
+    number it already had. Measuring the stage directly is the same quantity
+    with the fiction removed, and it does not care whether the stage took two
+    trades or nine.
     """
 
     lam: float = 0.0
@@ -227,8 +240,6 @@ class Friction:
     # never the whole bill -- see `observe_stage_result`.
     shortfall: float = 0.0
     shortfall_samples: int = 0
-    trades_per_stage: dict[str, float] = field(default_factory=dict)
-    stage_samples: dict[str, int] = field(default_factory=dict)
     alpha: float = 0.20
 
     #  Stored fleet-wide in `factory_friction`, NOT on the ledger, because lambda is a property of the
@@ -253,10 +264,10 @@ class Friction:
         f.basis_samples = int(st.get("basis_samples", 0))
         f.shortfall = float(st.get("shortfall", 0.0))
         f.shortfall_samples = int(st.get("shortfall_samples", 0))
-        f.trades_per_stage = {k: float(v) for k, v
-                              in (st.get("trades_per_stage") or {}).items()}
-        f.stage_samples = {k: int(v) for k, v
-                           in (st.get("stage_samples") or {}).items()}
+        # `trades_per_stage` and `stage_samples` may still be in a state
+        # written before the trade count left the model. Read and dropped: a
+        # key nothing uses is not an error, and refusing to load because of
+        # one would stop the factory sizing anything.
         return f
 
     def save(self, conn: sqlite3.Connection) -> None:
@@ -271,14 +282,23 @@ class Friction:
                            "lam_sum": self.lam_sum,
                            "basis_samples": self.basis_samples,
                            "shortfall": self.shortfall,
-                           "shortfall_samples": self.shortfall_samples,
-                           "trades_per_stage": self.trades_per_stage,
-                           "stage_samples": self.stage_samples})
+                           "shortfall_samples": self.shortfall_samples})
 
     # -- observation --------------------------------------------------------
-    def observe_cost(self, *, exec_cost: float, k: float,
-                     risk_pct_points: float) -> None:
-        denom = k * risk_pct_points                # = Hedge/Trade, in dollars
+    def observe_stage_cost(self, *, exec_cost: float, k: float,
+                           mll_points: float) -> None:
+        """What a whole settled stage paid in commission and swap, per point.
+
+        ONE SAMPLE PER STAGE, NOT PER TRADE. A stage is the unit the allowance
+        is spent over, and it is the only unit that can be measured without
+        asking how many trades it took or how big each was -- both of which
+        the old per-trade form had to assume. `K x MLL%` is what the cover
+        promises to return if the stage fails, so this is the itemised bill as
+        a fraction of that promise, directly comparable with `shortfall`.
+
+        Measured on the live factory, 12-22 Oct 2026: 0.015 to 0.019.
+        """
+        denom = k * mll_points           # what a failed stage returns, in dollars
         if denom <= 0 or exec_cost <= 0:
             return
         obs = exec_cost / denom
@@ -293,7 +313,13 @@ class Friction:
                       stop_distance_points: float) -> None:
         """Entry basis is friction too, and the sizing model already absorbs
         friction -- so a market-mode hedge is automatically sized larger to cover
-        its own slippage. No new mechanism, just a second term in lambda."""
+        its own slippage. No new mechanism, just a second term in lambda.
+
+        ALREADY A PURE FRACTION: how much of a trade's stop was given away at
+        the entry. Over a stage the stops taken sum to the MLL, whatever the
+        individual sizes were, so this scales to the stage by multiplying by
+        the MLL and never needed a trade count either.
+        """
         if stop_distance_points <= 0 or basis_points < 0:
             return
         obs = basis_points / stop_distance_points
@@ -356,16 +382,6 @@ class Friction:
         self.shortfall = obs if self.shortfall_samples == 1 else (
             (1 - self.alpha) * self.shortfall + self.alpha * obs)
 
-    def observe_stage_end(self, stage: str, trades: int, *, failed: bool) -> None:
-        if not failed or trades <= 0:
-            return
-        n = self.stage_samples.get(stage, 0) + 1
-        self.stage_samples[stage] = n
-        prev = self.trades_per_stage.get(stage)
-        self.trades_per_stage[stage] = (
-            float(trades) if n == 1 or prev is None
-            else (1 - self.alpha) * prev + self.alpha * trades)
-
     # -- the number StartStage needs ---------------------------------------
     def lam_total(self, *, include_basis: bool) -> float:
         return self.lam + (self.lam_basis if include_basis else 0.0)
@@ -374,20 +390,27 @@ class Friction:
                    include_basis: bool, max_share: float) -> float:
         """Lambda for the stage about to start, in the same units as MLL%.
 
-        TWO ESTIMATES, AND THE LARGER WINS. The parts estimate is available
-        from the first closed pair and covers what can be itemised. The
-        measured one needs a settled stage and covers everything, including
-        the exit spread and the slippage that no field records -- see
-        `observe_stage_result`. Taking the max means a fleet with no stage
-        history behaves exactly as it did before, and one with history is
-        never sized below what it has actually been charged.
+        TWO ESTIMATES, AND THE LARGER WINS. The parts estimate covers what
+        can be itemised -- commission, swap, the entry basis. The measured one
+        covers everything, including the exit spread and the slippage that no
+        field records -- see `observe_stage_result`. Taking the max means a
+        fleet with no stage history still sizes against its known costs, and
+        one with history is never sized below what it has actually been
+        charged.
+
+        **BOTH ARE FRACTIONS, AND BOTH SCALE BY THE MLL.** The parts estimate
+        used to be `trades x lambda x risk%`, where `trades` was a learned
+        count falling back to a configured N and `risk%` was `MLL/N`. The
+        product of those last two IS the MLL -- that is what the divisor
+        meant -- so the detour computed a number it already had, through two
+        quantities that no longer exist. One multiplication, same answer: on
+        the live fleet the old form gave 0.4388 points of a 9-point MLL and
+        this gives 0.4157, both of them under the 0.6318 the outcomes measure.
         """
         if not cost_aware or (self.lam_samples <= 0
                               and self.shortfall_samples <= 0):
             return 0.0
-        t = self.trades_per_stage.get(p.stage) or float(p.trades_to_fail)
-        t = max(1.0, t)
-        parts = t * self.lam_total(include_basis=include_basis) * p.risk_pct_points
+        parts = self.lam_total(include_basis=include_basis) * p.mll_points
         # `shortfall x MLL` is the allowance that makes a full max-loss return
         # the sunk cost exactly: K = sunk/(MLL - a) returns K x MLL x (1 - phi),
         # and setting a = phi x MLL makes that sunk, whatever phi is.
@@ -460,8 +483,7 @@ def open_stage(conn: sqlite3.Connection,
 
 def _record_stage_start(conn: sqlite3.Connection, account_id: int, stage: str,
                         *, sunk: float, k: float, ratio: float,
-                        allowance: float, risk_points: float,
-                        start_balance: float) -> None:
+                        allowance: float, start_balance: float) -> None:
     """Open a stage row, or re-freeze the one already open.
 
     Re-freezing is `edit_lineage` correcting the purchase price: same stage, new
@@ -475,10 +497,9 @@ def _record_stage_start(conn: sqlite3.Connection, account_id: int, stage: str,
     if row is not None and row["stage"] == stage:
         conn.execute("""UPDATE hedge_stage SET sunk_at_entry=?, k_per_percent=?,
                             hedge_ratio=?, friction_allowance=?,
-                            risk_pct_points=?, lots_per_prop_lot=?
+                            lots_per_prop_lot=?
                         WHERE stage_id=?""",
-                     (sunk, k, ratio, allowance, risk_points, lots,
-                      row["stage_id"]))
+                     (sunk, k, ratio, allowance, lots, row["stage_id"]))
         return
     seq = int(conn.execute(
         "SELECT COALESCE(MAX(seq),0) + 1 AS n FROM hedge_stage "
@@ -494,11 +515,11 @@ def _record_stage_start(conn: sqlite3.Connection, account_id: int, stage: str,
         " ORDER BY status='active' DESC, last_seen DESC LIMIT 1").fetchone()
     conn.execute("""INSERT INTO hedge_stage (account_id, stage, seq,
                         sunk_at_entry, k_per_percent, hedge_ratio,
-                        friction_allowance, risk_pct_points, lots_per_prop_lot,
+                        friction_allowance, lots_per_prop_lot,
                         prop_balance_in, hedge_account_id, outcome, opened_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'running',?)""",
+                    VALUES (?,?,?,?,?,?,?,?,?,?,'running',?)""",
                  (account_id, stage, seq, sunk, k, ratio, allowance,
-                  risk_points, lots, start_balance,
+                  lots, start_balance,
                   home["hedge_account_id"] if home else None, now()))
 
 
@@ -580,12 +601,11 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
     # them, and a wrapper that recomputed K would be a second sizing authority.
     _record_stage_start(conn, account_id, stage, sunk=sunk, k=k, ratio=ratio,
                         allowance=allowance,
-                        risk_points=p.risk_pct_points,
                         start_balance=float(account["starting_balance"] or 0.0))
 
     return {"account_id": account_id, "stage": stage, "sunk_cost": sunk,
             "k_per_percent": k, "friction_allowance": allowance,
-            "risk_pct_points": p.risk_pct_points, "mandate_version": version,
+            "mandate_version": version,
             "expected_fail_gain": k * p.mll_points,
             "expected_pass_cost": k * p.target_points}
 
@@ -611,8 +631,11 @@ def observe_trade(conn: sqlite3.Connection, account_id: int, *,
     pol = policy(conn)
     fr = Friction.load(conn)
     fr.alpha = float(pol["friction_alpha"])
-    fr.observe_cost(exec_cost=exec_cost, k=float(led["k_per_percent"]),
-                    risk_pct_points=_risk_points(conn, account_id, led["stage"]))
+    # NO LAMBDA SAMPLE HERE ANY MORE. It needed "what is one trade worth of
+    # cover", which needed a risk per trade, which was configured and wrong.
+    # The exec cost still accumulates on the ledger below, and `close_stage`
+    # divides the stage's total by what the stage promised -- one sample, no
+    # assumption about the trades inside it. See `observe_stage_cost`.
     if basis_points is not None and stop_distance_points:
         fr.observe_basis(basis_points=basis_points,
                          stop_distance_points=stop_distance_points)
@@ -662,9 +685,6 @@ def close_stage(conn: sqlite3.Connection, account_id: int, *,
     pol = policy(conn)
     fr = Friction.load(conn)
     fr.alpha = float(pol["friction_alpha"])
-    fr.observe_stage_end(led["stage"], int(led["stage_trades"] or 0),
-                         failed=(outcome == "blown"))
-
     # READ BEFORE THE SAVE, AND BEFORE `advance` ZEROES THE ACCUMULATORS. This
     # is the one moment the whole question can be asked: the stage is over, the
     # prop's balance is final, and what the hedge returned against what K said
@@ -682,6 +702,12 @@ def close_stage(conn: sqlite3.Connection, account_id: int, *,
                 hedge_pnl=float(stage_row["hedge_pnl"] or 0.0),
                 exec_cost=float(stage_row["exec_cost"] or 0.0),
                 refusals=int(stage_row["refusals"] or 0))
+        # ...and the itemised half of the same bill, from the same row and at
+        # the same moment. Both outcomes count: commission is charged on a
+        # winning stage exactly as it is on a losing one.
+        fr.observe_stage_cost(exec_cost=float(stage_row["exec_cost"] or 0.0),
+                              k=float(stage_row["k_per_percent"] or 0.0),
+                              mll_points=p.mll_points)
 
     sunk = float(led["sunk_cost"])
     booked = 0.0
@@ -752,11 +778,6 @@ def _stage_terms(conn: sqlite3.Connection, account_id: int,
     firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
                         (account["firm_id"],)).fetchone()
     return stage_params(conn, firm, stage)
-
-
-def _risk_points(conn: sqlite3.Connection, account_id: int, stage: str) -> float:
-    terms = _stage_terms(conn, account_id, stage)
-    return 0.0 if terms is None else terms.risk_pct_points
 
 
 # ---------------------------------------------------------------------------
@@ -847,7 +868,10 @@ def mandate(conn: sqlite3.Connection,
         "starting_balance": start,
         "stage": led["stage"],
         "k_per_percent": float(led["k_per_percent"]),
-        "risk_pct_points": _risk_points(conn, account_id, led["stage"]),
+        # NO `risk_pct_points`. It was max-loss/N, and the agent refused any
+        # mandate that arrived without one -- then spent it only in a sizing
+        # fallback that assumed every prop trade was exactly that size. See
+        # `prop_hedge.sizing.size_hedge`, which no longer has that path.
         # Whole points, as the firm row and the rest of this module spell them.
         "max_loss_points": (None if terms is None else
                             float(terms.mll_points)),

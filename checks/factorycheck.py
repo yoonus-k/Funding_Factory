@@ -115,14 +115,30 @@ def test_k_is_the_workbook_number():
     conn = fresh()
     acct = open_one(conn)
     led = hedger.read_ledger(conn, acct)
-    # sunk 600, MLL 10 points -> K 60. Hedge/Trade at risk 10/3 -> 200.
+    # sunk 600, MLL 10 points -> K 60.
     check("sunk after fee", led["sunk_cost"], 600.0)
     check("K (Hedge/%)", led["k_per_percent"], 60.0)
     firm = conn.execute("SELECT * FROM firm").fetchone()
     p = hedger.stage_params(conn, firm, "eval1")
-    check("risk%/trade", p.risk_pct_points, 10 / 3)
-    check("RR", p.rr, 2.4)
-    check("Hedge/Trade", led["k_per_percent"] * p.risk_pct_points, 200.0)
+
+    # **K IS PER POINT, SO THE COVER FOLLOWS THE TRADE.** There used to be a
+    # `risk%/trade` here -- MLL divided by a trades-to-fail number typed into
+    # the policy form -- and an `RR` and a `Hedge/Trade` derived from it. The
+    # trader sizes each trade on its own merits, anywhere from 1% to 4.5%, so
+    # a per-trade figure quoted off that divisor was wrong by whatever the
+    # real trade was; on the live fleet the card read 215.10 beside a 4%
+    # trade worth 286.80 of cover.
+    #
+    # Nothing was lost with it. One number answers every trade size, and the
+    # sum over a stage depends only on the TOTAL fall -- which is what makes
+    # the recovery path-independent.
+    k = led["k_per_percent"]
+    for risk in (1.0, 2.5, 4.5):
+        check(f"a {risk}% trade is covered by {risk} x K", k * risk, 60.0 * risk)
+    check("...and three of them come to the same as one 8% trade",
+          k * (1.0 + 2.5 + 4.5), k * 8.0)
+    check("...so a full max loss returns exactly the sunk cost",
+          k * p.mll_points, 600.0)
 
     # Phase 2: sunk carries the PASS premium, 600 + 60x8 = 1080 -> K 108.
     hedge_settled(conn, acct, -480.0)
@@ -231,14 +247,18 @@ def test_friction_is_absorbed():
     print("\n6. with costs on, K grosses up and a FAIL still returns sunk NET")
     conn = fresh(cost_aware_sizing=True, include_basis_in_lambda=False)
     acct = open_one(conn)
-    # Teach the estimator a 5% friction rate over 3-trade failing stages.
     led = hedger.read_ledger(conn, acct)
-    k0 = led["k_per_percent"]
+    k0 = led["k_per_percent"]                      # 600 / 10 = 60
     firm = conn.execute("SELECT * FROM firm").fetchone()
     p = hedger.stage_params(conn, firm, "eval1")
+
+    # **ONE SAMPLE PER STAGE, AND NO TRADE COUNT ANYWHERE IN IT.** lambda is
+    # now the stage's whole exec cost over what the stage promised to return,
+    # `K x MLL` -- so teaching it 5% means spending 5% of 600, however many
+    # trades that takes. Three here; it would read the same over nine.
+    bill = 0.05 * k0 * p.mll_points                # 30.00
     for _ in range(3):
-        hedge_settled(conn, acct, 200.0,
-                      cost=0.05 * k0 * p.risk_pct_points)
+        hedge_settled(conn, acct, 200.0, cost=bill / 3.0)
     hedge_settled(conn, acct, 600.0)
     assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
 
@@ -247,16 +267,16 @@ def test_friction_is_absorbed():
     allowance = led2["friction_allowance"]
     check("friction allowance > 0", allowance > 0, True)
 
-    # T is MEASURED, not assumed: that stage took 4 hedge round turns (3 plus the
-    # one that paid out the FAIL gain), so Lambda = 4 x 0.05 x 3.3333 = 0.667.
-    # Reading it back rather than hardcoding is also what keeps this check honest
-    # if the estimator's shape changes.
     fr = hedger.Friction.load(conn)
-    t_hat = fr.trades_per_stage["eval1"]
-    check("T learned from the failed stage", t_hat, 4.0)
-    check("lambda learned", fr.lam, 0.05, tol=0.001)
-    check("Lambda = T x lambda x risk%", allowance,
-          t_hat * fr.lam * p.risk_pct_points, tol=0.001)
+    check("lambda is the stage's bill over what it promised", fr.lam, 0.05,
+          tol=0.001)
+    # It used to be `T x lambda x risk%`, with T a learned trade count falling
+    # back to the configured N and risk% being MLL/N. The product of those
+    # last two IS the MLL -- that is what the divisor meant -- so the detour
+    # computed a number it already had, through two quantities that no longer
+    # exist.
+    check("allowance = lambda x MLL", allowance, fr.lam * p.mll_points,
+          tol=0.001)
     check("K grossed up", led2["k_per_percent"], 600.0 / (10.0 - allowance),
           tol=0.01)
 
@@ -265,7 +285,7 @@ def test_friction_is_absorbed():
     # cost exactly.
     k = led2["k_per_percent"]
     gross = k * 10.0
-    friction = t_hat * fr.lam * k * p.risk_pct_points
+    friction = fr.lam * k * p.mll_points
     check("FAIL returns sunk NET of friction", gross - friction, 600.0, tol=0.01)
 
 
@@ -404,20 +424,68 @@ def test_the_mirror_needs_no_stop():
     check("and the hedge returns the sunk cost", recovered,
           float(led["sunk_cost"]))
 
-    # What the old formula cost. It multiplies K by the NOMINAL risk%, so a
-    # trade risking a third of nominal gets the same hedge as a full-sized one
-    # -- a 3x over-hedge, which would make a blow-up pay out MORE than was sunk
-    # and turn failure into profit.
-    firm = conn.execute("SELECT * FROM firm").fetchone()
-    p1 = hedger.stage_params(conn, firm, "eval1")
+    # WHAT THE OLD FORMULA COST, AND WHY THE PATH IS GONE. The agent had a
+    # fallback that multiplied K by a NOMINAL risk per trade -- max-loss over
+    # a trades-to-fail divisor, 10/3 here -- and divided by the stop. It
+    # assumed every prop trade was sized to exactly that nominal figure, so a
+    # trade risking a third of it got the same hedge as a full-sized one: a 3x
+    # over-hedge, which makes a blow-up pay out MORE than was sunk and turns
+    # failing the challenge into a profit.
+    #
+    # The trader sizes each trade on its own merits, so the nominal was never
+    # a fact about anything. `prop_hedge.sizing.size_hedge` now REFUSES
+    # without `lots_per_prop_lot` instead of guessing -- `hedgeparity` asserts
+    # that directly. This keeps the arithmetic on the record: the literal
+    # below is the divisor that used to be configured, not a number anything
+    # still reads.
+    nominal_risk_points = 10.0 / 3.0
     stop = 3.0
-    nominal_lots = p1.risk_pct_points / 100.0 * start / (contract * stop)
+    nominal_lots = nominal_risk_points / 100.0 * start / (contract * stop)
     third_lots = nominal_lots / 3.0
-    stop_based = float(led["k_per_percent"]) * p1.risk_pct_points / (stop * contract)
-    check("stop-distance sizing ignores the real size",
+    stop_based = float(led["k_per_percent"]) * nominal_risk_points / (stop * contract)
+    check("stop-distance sizing ignored the real size",
           stop_based, third_lots * factor * 3.0, tol=0.01)
     check("lot-proportional does not", third_lots * factor,
           stop_based / 3.0, tol=0.01)
+
+
+def test_each_phase_has_its_own_fail_line():
+    # ---- EACH PHASE'S OWN FAIL LINE -------------------------------------
+    # `eval_fail_pct` served both evaluation phases, because most firms
+    # publish one drawdown for the whole evaluation. The ones that do not had
+    # nowhere to say so, and K is sized against this number -- so a phase 2
+    # held to the wrong line is a hedge that returns the wrong amount at the
+    # moment the account dies.
+    print("\n22c. each phase is sized against its own fail line")
+    conn = fresh()
+    conn.execute("UPDATE firm SET eval_fail_pct=9, eval2_fail_pct=7, "
+                 "funded_fail_pct=10 WHERE firm_id='wb'")
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id='wb'").fetchone()
+    got = {st: hedger.stage_params(conn, firm, st).mll_points
+           for st in ("eval1", "eval2", "funded")}
+    check("three phases, three lines", got,
+          {"eval1": 9.0, "eval2": 7.0, "funded": 10.0})
+    check("...and the fleet table reads the same ones",
+          [fleet.fail_pct(firm, ph) for ph in ("eval1", "eval2", "funded")],
+          [9.0, 7.0, 10.0])
+    # K IS SIZED FROM IT, which is the whole reason the column exists.
+    acct = open_one(conn)
+    check("K on phase 1 is sunk / its own MLL",
+          hedger.read_ledger(conn, acct)["k_per_percent"], 600.0 / 9.0)
+    hedge_settled(conn, acct, -480.0)
+    assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+    led2 = hedger.read_ledger(conn, acct)
+    check("...and on phase 2 it is sunk / the PHASE 2 line",
+          led2["k_per_percent"], float(led2["sunk_cost"]) / 7.0)
+    check("...so a phase 2 blow-up still returns exactly the sunk cost",
+          led2["k_per_percent"] * 7.0, float(led2["sunk_cost"]))
+
+    # A FIRM WRITTEN BEFORE THE COLUMN EXISTED behaves exactly as it did: one
+    # evaluation drawdown, both phases held to it.
+    conn.execute("UPDATE firm SET eval2_fail_pct=NULL WHERE firm_id='wb'")
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id='wb'").fetchone()
+    check("no phase 2 line on file -> phase 1's stands",
+          hedger.stage_params(conn, firm, "eval2").mll_points, 9.0)
 
 
 def _beat(conn, role, **facts):
@@ -1248,6 +1316,7 @@ def test_reconciliation_compares_one_account_with_itself():
     # layers each declaring their own two-value colour domain were unioned
     # into one four-value domain against a two-value range -- and every dot on
     # the chart came out the wrong colour.
+
     check("...with no colour SCALE anywhere for Vega to merge",
           {str(L["encoding"]["color"].get("scale")) for L in spec["layer"]
            if "color" in L.get("encoding", {})}, {"None"})
@@ -2118,6 +2187,63 @@ def test_the_clock_is_printed_in_riyadh():
           factory.daily_room(conn, acc)["reset_label"], "03:00 Riyadh")
 
 
+def test_moving_the_rollover_hour_forgives_nothing():
+    print("\n27f. the day is re-keyed when the hour moves, not reset")
+    conn = fresh()
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=0 WHERE firm_id='wb'")
+    aid = open_one(conn)
+    _traded(conn, aid)
+
+    # A day that has lost 1,900 and whose books were opened INSIDE the window
+    # the new hour creates. Nothing happened before that window began, so the
+    # anchor and the lows describe exactly the right stretch of time -- only
+    # the label is wrong.
+    acc = _as_today(conn, aid, daily_start_balance=100_000.0,
+                    balance=100_000.0, equity=98_100.5,
+                    day_low_balance=100_000.0, day_low_equity=98_100.5,
+                    books_opened_at=factory.now())
+    before = factory.daily_room(conn, acc)
+    old_key = acc["day_rollover_date"]
+
+    r = control.firm_set(conn, "wb", {"daily_reset_hour_utc": 21})
+    check("the hour is set", r.get("ok"), True)
+    check("...and the live account is RE-KEYED, not re-anchored",
+          r["day"].get(aid), "rekeyed")
+    check("...so nothing is left carrying the dead key", r["left_alone"], [])
+
+    row = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (aid,)).fetchone()
+    after = factory.daily_room(conn, row)
+    check("the key moved", row["day_rollover_date"] != old_key, True)
+    # **THE WHOLE POINT.** `open_a_fresh_day` anchors at the balance NOW and
+    # clears the day's lows, which on an account 1,900 down hands that 1,900
+    # straight back -- on the one line that fails an account in a session.
+    check("...and the anchor did not", row["daily_start_balance"], 100_000.0)
+    check("...nor the day's low equity", row["day_low_equity"], 98_100.5)
+    check("...so the floor is where it was", after["floor"], before["floor"])
+    check("...and the day still counts what it lost",
+          after["worst_lost"], before["worst_lost"])
+    check("the day now ends at the firm's hour",
+          after["resets_at"][11:16], "21:00")
+
+    # AND THE CASE IT MUST REFUSE. Books opened BEFORE the new window, with
+    # ground already lost: no record here says what the balance was when that
+    # window opened, so re-anchoring would be a guess that erases a breach.
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    _as_today(conn, aid, daily_start_balance=100_000.0,
+              balance=94_000.0, equity=94_000.0,
+              day_low_balance=94_000.0, day_low_equity=94_000.0,
+              books_opened_at="2020-01-01T00:00:00")
+    r = control.firm_set(conn, "wb", {"daily_reset_hour_utc": 3})
+    check("a day that began before the new window is LEFT ALONE",
+          r["day"].get(aid), "left")
+    check("...and the caller is told which account", r["left_alone"], [aid])
+    row = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (aid,)).fetchone()
+    check("...with its loss still on the record",
+          row["day_low_balance"], 94_000.0)
+
+
 def test_a_balance_cannot_move_without_a_trade():
     print(chr(10) + "27g. the terminal is still showing the last account")
     conn = fresh()
@@ -2739,6 +2865,8 @@ def main() -> int:
     test_delete_is_not_a_blow_up()
     test_delete_refuses_to_erase_money()
     test_the_mirror_needs_no_stop()
+    test_each_phase_has_its_own_fail_line()
+    test_moving_the_rollover_hour_forgives_nothing()
     test_readiness_names_the_cause()
     test_an_agent_on_a_retired_lineage_is_caught()
     test_a_dead_agents_last_words_are_not_the_present_tense()

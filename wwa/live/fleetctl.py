@@ -1249,13 +1249,14 @@ def cmd_factory_status(_args) -> int:
     else:
         print(f"\n  ON THE LINE   account {L['account_id']}  ({L['firm_id']})")
         print(f"    stage         {L['stage']}   target {L['target_pct']:.1f}%  "
-              f"risk {L['risk_pct_points']:.2f}%  RR {L['rr']:.2f}")
+              f"max loss {L['max_loss_pct']:.2f}%")
         print(f"    equity        {L['equity']:,.2f} of {L['starting_balance']:,.0f}")
         print(f"    to target     {L['to_target_pct']:.2f}%        "
               f"to max loss  {L['to_max_loss_pct']:.2f}%")
         print(f"    sunk cost     {L['sunk_cost']:,.2f}")
         print(f"    K (hedge $/1%) {L['k_per_percent']:.2f}   "
-              f"Hedge/Trade {L['hedge_per_trade']:.2f}")
+              f"-> a {L['max_loss_pct']:.0f}% fall returns "
+              f"{L['k_per_percent'] * L['max_loss_pct']:,.2f}")
         # The line the whole model exists to make true.
         print(f"    NET if it fails now   {L['net_if_it_fails_now']:+,.2f}"
               f"   <- should read ~0")
@@ -1426,8 +1427,7 @@ def cmd_factory_policy(args) -> int:
         "require_confirm": args.confirm, "symbol_map": args.symbol_map,
         "basis_alert_points": args.basis_alert,
         "max_hedge_lots": args.max_lots, "deadman_seconds": args.deadman,
-        "n_eval1": args.n_eval1, "n_eval2": args.n_eval2,
-        "n_funded": args.n_funded, "note": args.note,
+        "note": args.note,
     }.items() if v is not None}
 
     with get_db() as conn:
@@ -1459,7 +1459,7 @@ def cmd_factory_mandate(_args) -> int:
     if m is None:
         print("no mandate: no factory lineage is open")
         return 0
-    for k in ("lineage_id", "stage", "k_per_percent", "risk_pct_points",
+    for k in ("lineage_id", "stage", "k_per_percent",
               "hedge_ratio", "max_hedge_lots", "version", "ttl_seconds",
               "symbol_map", "revoked", "execute", "require_confirm"):
         print(f"  {k:<18} {m[k]}")
@@ -1869,10 +1869,6 @@ def main() -> int:
     fpol.add_argument("--basis-alert", dest="basis_alert", type=float)
     fpol.add_argument("--max-lots", dest="max_lots", type=float)
     fpol.add_argument("--deadman", type=float)
-    fpol.add_argument("--n-eval1", dest="n_eval1", type=int,
-                      help="trades-to-fail: risk%% = MLL%%/N, RR = target%%/risk%%")
-    fpol.add_argument("--n-eval2", dest="n_eval2", type=int)
-    fpol.add_argument("--n-funded", dest="n_funded", type=int)
     fpol.add_argument("--note")
     fpol.add_argument("--actor", default="operator")
     fpol.set_defaults(func=cmd_factory_policy)

@@ -143,7 +143,13 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
         label=body.get("label") or "factory", phase="eval1",
         starting_balance=body.get("starting_balance"),
         charge_fee=True, fee=fee,
-        risk_pct=p1.risk_pct_points, actor=actor,
+        # NO `risk_pct` FROM HERE. It used to be seeded with the stage's
+        # nominal max-loss/N, which no longer exists -- and it never belonged
+        # to the factory anyway: `prop_account.risk_pct` is what the SLAVE EA
+        # sizes a copied trade to, and the factory's prop account is traded by
+        # hand. `account_add`'s own 1% default stands, and `fleetctl account
+        # risk` sets it if this account is ever put on the copier.
+        actor=actor,
         note=body.get("note") or "funding factory lineage")
     if not added.get("ok", True):
         return added
@@ -154,7 +160,7 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     started = hedger.start_stage(conn, account_id, "eval1", sunk_cost=fee)
     safety.audit(conn, actor, "factory.open_lineage", "prop_account", account_id,
                  after={"fee": fee, "k_per_percent": started["k_per_percent"],
-                        "risk_pct": p1.risk_pct_points, "rr": p1.rr,
+                        "max_loss_pct": p1.mll_points,
                         "paid_from": "bankroll"})
     return {"ok": True, "account_id": account_id, "fee": fee,
             "paid_from": "bankroll", **started}
@@ -2161,10 +2167,14 @@ def state(conn: sqlite3.Connection) -> dict:
             "to_target_pct": max(0.0, p.target_points + drawdown_points),
             "to_max_loss_pct": remaining,
             "sunk_cost": sunk, "k_per_percent": k,
-            "hedge_per_trade": k * p.risk_pct_points,
-            "risk_pct_points": p.risk_pct_points, "rr": p.rr,
+            # NO `hedge_per_trade`, `risk_pct_points`, `rr` OR
+            # `trades_to_fail`. All four were computed from a trades-to-fail
+            # divisor the trader does not trade to, and the first of them was
+            # the one on the card: "Hedge/Trade 215.10" on a lineage whose
+            # next trade, at 4%, was worth 286.80 of cover. K IS the per-trade
+            # answer -- it is dollars per percentage point of prop drawdown,
+            # so a trade's cover is K times that trade's own size.
             "target_pct": p.target_points, "max_loss_pct": p.mll_points,
-            "trades_to_fail": p.trades_to_fail,
             "recovered_if_it_fails_now": recovered_now,
             # The number the whole design is about. It should read ~0.
             "net_if_it_fails_now": recovered_now - sunk,
@@ -2390,7 +2400,6 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
                 "lots_per_prop_lot": float(s["lots_per_prop_lot"] or 0.0),
                 "hedge_ratio": float(s["hedge_ratio"] or 0.0),
                 "friction_allowance": float(s["friction_allowance"] or 0.0),
-                "risk_pct_points": float(s["risk_pct_points"] or 0.0),
                 "hedge_pnl": float(s["hedge_pnl"] or 0.0),
                 "exec_cost": float(s["exec_cost"] or 0.0),
                 "pairs": int(s["pairs"] or 0),

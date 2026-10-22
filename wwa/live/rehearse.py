@@ -155,7 +155,7 @@ def _apply_outcome(conn, account, firm, pct: float, ticket: int, seq: int) -> di
                "phase": phase, "event": None}
 
     # --- did it die? -------------------------------------------------------
-    fail_pct = (firm["funded_fail_pct"] if phase == "funded" else firm["eval_fail_pct"])
+    fail_pct = fleet.fail_pct(firm, str(phase))
     if fail_pct is not None and after <= start * (1 - fail_pct / 100.0):
         control.account_close(conn, account_id, "blown", actor=ORIGIN, at_seq=seq)
         outcome["event"] = "blown"
