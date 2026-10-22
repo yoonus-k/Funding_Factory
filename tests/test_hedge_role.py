@@ -783,6 +783,75 @@ class TestPairGuard:
 # The read-only guarantee
 # ====================================================================== #
 
+class TestARestartIsNotADeadProp:
+    """**A PROCESS THAT HAS JUST STARTED HAS NOT OBSERVED ANYTHING.**
+
+    The pair map is on disk, so the first sweep after a restart finds every
+    live pair. `prop_seen_at` is None at that moment -- the first snapshot is
+    still milliseconds away -- and `_prop_is_stale` read that as infinitely
+    stale. So the guard closed every live hedge with "no prop heartbeat for
+    1800s", from a process whose own age was a few milliseconds, and left the
+    prop positions running NAKED.
+
+    22 Oct 2026, 17:07:34. The hedge agent was restarted; its first event,
+    seq 1, was a HEDGE_CLOSED on prop 2106031631 carrying exactly that note.
+    The prop position stayed open for the rest of the session with nothing
+    behind it.
+    """
+
+    class Clock:
+        def __init__(self, t=1000.0):
+            self.t = t
+
+        def __call__(self):
+            return self.t
+
+    def test_the_first_sweep_after_a_restart_closes_nothing(self, role, store):
+        role.handle(prop_market_fill())
+        assert store.get_pair(5001).state == "open"
+
+        # A brand-new guard, exactly as a restart builds one: the pair map
+        # came off disk and not one snapshot has arrived yet.
+        clock = self.Clock()
+        guard = PairGuard(role=role, clock=clock, _watching_since=clock())
+
+        acts = guard.sweep(prop_open_tickets=None, prop_seen_at=None)
+        assert [a.kind for a in acts] == [], acts
+        assert store.get_pair(5001).state == "open"
+        assert role.session.sent == [] or all(
+            k != "close" for k, _ in role.session.sent)
+
+    def test_it_still_fires_when_the_prop_side_really_is_dead(
+            self, role, store):
+        """Half an hour of silence is half an hour of silence, whether or not
+        this process saw the beginning of it."""
+        role.handle(prop_market_fill())
+        clock = self.Clock()
+        guard = PairGuard(role=role, deadman_seconds=1800.0, clock=clock,
+                          _watching_since=clock())
+
+        clock.t += 1799.0
+        assert guard.sweep(prop_open_tickets=None, prop_seen_at=None) == []
+        assert store.get_pair(5001).state == "open"
+
+        clock.t += 2.0
+        acts = guard.sweep(prop_open_tickets=None, prop_seen_at=None)
+        assert [a.kind for a in acts] == ["closed"], acts
+        assert "dead-man" in store.get_pair(5001).note
+
+    def test_a_snapshot_that_arrives_resets_the_question(self, role, store):
+        """Once the prop side reports, staleness is measured from ITS clock
+        and the guard's own start time is irrelevant."""
+        role.handle(prop_market_fill())
+        clock = self.Clock()
+        guard = PairGuard(role=role, deadman_seconds=1800.0, clock=clock,
+                          _watching_since=clock())
+        clock.t += 5000.0            # long past the dead-man, with no snapshot
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+        assert [a.kind for a in acts] == [], acts
+        assert store.get_pair(5001).state == "open"
+
+
 class TestPropSideIsReadOnly:
     """Plan 4.3: the factory NEVER sends an order to a prop account."""
 

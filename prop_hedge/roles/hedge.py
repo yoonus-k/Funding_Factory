@@ -672,6 +672,12 @@ class PairGuard:
     clock: Callable[[], float] = monotonic
     _retry_at: dict[int, float] = field(default_factory=dict)
     _retry_in: dict[int, float] = field(default_factory=dict)
+    # WHEN THIS GUARD STARTED WATCHING. The dead-man is "nothing has reported
+    # from the prop side for half an hour", and until this existed a process
+    # that had been alive for three milliseconds answered that question YES --
+    # because it had never seen a snapshot, and `seen_at is None` was read as
+    # infinitely stale. See `_prop_is_stale`.
+    _watching_since: float = field(default_factory=monotonic)
 
     def sweep(self, *, prop_open_tickets: set[int] | None,
               prop_seen_at: datetime | None,
@@ -874,6 +880,30 @@ class PairGuard:
         return seen_at >= born
 
     def _prop_is_stale(self, seen_at: datetime | None) -> bool:
+        """Has the prop side stopped reporting for longer than the dead-man?
+
+        **A PROCESS THAT HAS JUST STARTED HAS NOT OBSERVED ANYTHING.** This
+        used to return True whenever no snapshot had been seen -- including
+        on the first sweep after a restart, when "no snapshot yet" means only
+        that the first one is still milliseconds away. The pair map is on
+        disk and survives a restart, so the first sweep found live pairs,
+        found `stale` True, and closed every one of them with "no prop
+        heartbeat for 1800s" from a process whose own age was a few
+        milliseconds.
+
+        22 Oct 2026, 17:07:34: the hedge agent was restarted. Its first event
+        -- seq 1 -- was a HEDGE_CLOSED on prop 2106031631 with exactly that
+        note. The prop position stayed open and ran UNHEDGED, which is the
+        one state this whole system exists to prevent, caused by the guard
+        that exists to prevent it.
+
+        So the clock starts when this guard started watching. A fresh process
+        waits out the full interval before concluding anything, and on a
+        healthy link the first snapshot lands within a poll. What the
+        dead-man was built for -- the prop host dying and staying dead -- is
+        unaffected: half an hour of silence is half an hour of silence
+        whether or not we saw the beginning of it.
+        """
         if seen_at is None:
-            return True
+            return (self.clock() - self._watching_since) > self.deadman_seconds
         return (_now() - seen_at).total_seconds() > self.deadman_seconds
