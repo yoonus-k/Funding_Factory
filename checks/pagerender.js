@@ -157,7 +157,8 @@ let api;
 try {
   // eslint-disable-next-line no-eval
   api = eval(src + `
-    ;({ AR, t, lang, renderHedge, renderFactoryAlerts, renderJourney, renderFactory,
+    ;({ AR, t, lang, chartTooltip,
+        renderHedge, renderFactoryAlerts, renderJourney, renderFactory,
         renderFleet, renderHistory, renderPipeline, renderOverlap,
         renderNews, renderChannel, renderMoney, renderSafety,
         renderDashboard, renderSignalSource,
@@ -333,6 +334,110 @@ api.__setJSON(async (url) => {
     } else {
       console.log(`PASS every stage row wears its OWN outcome`
         + ` | ${pills.length} row(s)`);
+    }
+  }
+
+  /* THE TOOLTIP HAS TO BE A CHILD OF THE DIALOG THAT OWNS THE CHART.
+     A modal <dialog> renders in the browser's TOP LAYER, above every
+     stacking context in the document. vega-tooltip appends its element to
+     <body>, so hovering a point on the hedge curve drew the tooltip BEHIND
+     the backdrop -- greyed out, off to the side of the dialog, nowhere near
+     the cursor -- and no z-index could have lifted it.
+
+     Run here rather than read out of the source, because "it is in the
+     dialog" and "it stays on screen" are both things the function DOES. The
+     second one is the easier to get wrong: a point near the right-hand edge
+     has to flip the box to the left of the cursor. */
+  if (typeof api.chartTooltip === 'function') {
+    const made = [];
+    const dialog = {
+      kids: [],
+      querySelector: () => dialog.kids[0] || null,
+      appendChild(el) { dialog.kids.push(el); },
+    };
+    const host = { closest: (sel) => (sel === 'dialog' ? dialog : null) };
+    // <body> records too, so "it went to the wrong parent" is reported as
+    // that and not as a TypeError about an element nobody created.
+    const body = {
+      kids: [],
+      querySelector: () => body.kids[0] || null,
+      appendChild(el) { body.kids.push(el); },
+    };
+    const realQuery = document.querySelector;
+    const realCreate = document.createElement;
+    const realBody = document.body;
+    document.body = body;
+    document.querySelector = () => host;
+    document.createElement = () => {
+      const el = { className: '', style: {}, innerHTML: '',
+                   getBoundingClientRect: () => ({ width: 220, height: 90 }) };
+      made.push(el);
+      return el;
+    };
+    window.innerWidth = 1200;
+    window.innerHeight = 800;
+    try {
+      const tip = api.chartTooltip('#hedge-curve');
+      // Hovered hard against the bottom-right corner, which is the case the
+      // default handler got wrong.
+      tip(null, { clientX: 1180, clientY: 770 }, null,
+          { balance: '2,997.55', 'capital in': '3,000.00' });
+      const el = made[0] || {};
+      el.style = el.style || {};
+      const left = parseFloat(el.style.left), top = parseFloat(el.style.top);
+      const held = [
+        [dialog.kids.length === 1 && dialog.kids[0] === el,
+         `it is parented to the dialog, not to <body> (dialog got `
+         + `${dialog.kids.length}, body got ${body.kids.length})`],
+        [el.style.display === 'block', 'it is shown'],
+        [el.innerHTML.includes('2,997.55')
+         && el.innerHTML.includes('capital in'),
+         'it carries what the point said'],
+        [left >= 0 && left + 220 <= 1200,
+         `it stays inside the window horizontally (left ${left})`],
+        [top >= 0 && top + 90 <= 800,
+         `it stays inside the window vertically (top ${top})`],
+      ];
+      // And it goes away again. Vega calls the handler with a null value on
+      // the way out; a tooltip that only ever appears is worse than none.
+      tip(null, { clientX: 100, clientY: 100 }, null, null);
+      held.push([el.style.display === 'none', 'and it hides on the way out']);
+      const bad = held.filter(([ok]) => !ok).map(([, why]) => why);
+      if (bad.length) {
+        failures++;
+        console.log('FAIL the chart tooltip lands inside the dialog | '
+          + 'not true: ' + bad.join(' · '));
+      } else {
+        console.log('PASS the chart tooltip lands inside the dialog'
+          + ` | at ${left},${top} from a corner hover`);
+      }
+    } catch (error) {
+      failures++;
+      console.log('FAIL the chart tooltip lands inside the dialog | '
+        + `${error.name}: ${error.message}`);
+    } finally {
+      document.querySelector = realQuery;
+      document.createElement = realCreate;
+      document.body = realBody;
+    }
+  } else {
+    failures++;
+    console.log('FAIL the chart tooltip lands inside the dialog | '
+      + 'chartTooltip is not defined, so the charts are back on '
+      + "vega-tooltip's own element in <body>");
+  }
+
+  /* ...AND EVERY CHART ASKS FOR IT. One embed left on the default handler is
+     one chart whose tooltip is still in <body>. */
+  {
+    const calls = [...html.matchAll(/vegaEmbed\(([\s\S]*?)\}\);/g)];
+    const plain = calls.filter(m => !m[1].includes('tooltip:'));
+    if (plain.length) {
+      failures++;
+      console.log('FAIL every chart uses that tooltip | '
+        + `${plain.length} vegaEmbed call(s) take the default handler`);
+    } else {
+      console.log(`PASS every chart uses that tooltip | ${calls.length} embed(s)`);
     }
   }
 

@@ -807,21 +807,46 @@ def test_the_bankroll_is_the_hedge_account_and_nobody_types_it():
           [d["kind"] for d in drawn[1:]], ["down"])
     check("...laid out one per step, so a quiet weekend is not a void",
           [d["i"] for d in drawn], [0, 1])
-    check("the spec marks where the account started",
-          h["curve_spec"]["layer"][0]["encoding"]["y"]["datum"], 3000.0)
-    # A REFERENCE LINE NEEDS `x: null`, EXPLICITLY. Inheriting the top-level
-    # x FIELD turns one horizontal rule into one VERTICAL rule per row: on the
-    # live account that was 1,353 dashed white verticals from the funding line
-    # down to the axis, which is what the chart actually looked like.
-    check("...as one horizontal rule and not one per point",
-          h["curve_spec"]["layer"][0]["encoding"]["x"], None)
+    check("the spec marks the capital standing in the account",
+          {d["capital"] for d in drawn}, {3000.0})
+    # IT IS A LINE, NOT A `rule` AT A SINGLE DATUM. A rule can only be drawn
+    # at one level, which forced it to be `hedge_account.opening` -- every
+    # funding row added together. On the live float that is 5,635.81, of
+    # which 2,635.81 was a top-up replacing a loss, so the "what you put in"
+    # line sat a third of the plot above a curve that had never been near it.
+    #
+    # A rule also inherits the top-level x FIELD unless `x` is explicitly
+    # null, which turned one horizontal line into one VERTICAL line per row:
+    # 1,353 dashed white verticals on the live account. A line encodes x
+    # properly and cannot take that shape at all.
+    layers = h["curve_spec"]["layer"]
+    base = [L for L in layers
+            if L.get("encoding", {}).get("y", {}).get("field") == "capital"]
+    check("...off the row, not off a single datum", len(base), 1)
+    check("...drawn as a stepped line, so it can move when money does",
+          [base[0]["mark"]["type"], base[0]["mark"]["interpolate"]],
+          ["line", "step-after"])
+    check("...and the band is filled down to it",
+          [L["encoding"]["y2"] for L in layers
+           if L["mark"]["type"] == "area"], [{"field": "capital"}])
+    # AND THE STYLED Y AXIS SURVIVES THE MERGE. Vega-Lite merges the y scale
+    # across layers and keeps the FIRST axis definition it meets, so the
+    # layer carrying the dark-panel styling has to be the first that
+    # mentions y. With the capital line ahead of it the labels came back in
+    # Vega's default black -- and `"axis": None` on that layer, to say "this
+    # one has no axis of its own", suppressed the merged axis altogether and
+    # the chart drew with no y labels at all.
+    first_y = next(L for L in layers if "y" in L.get("encoding", {}))
+    check("...and the axis styling belongs to the first layer that has a y",
+          first_y["encoding"]["y"].get("axis", {}).get("labelColor"), "#8a93a3")
     check("...and the balance is stepped, never interpolated",
           {L["mark"].get("interpolate") for L in h["curve_spec"]["layer"]
            if L["mark"]["type"] in ("line", "area")}, {"step-after"})
     # DRAGGABLE. The param has to be on a unit spec: declared on the layer
     # root it is silently not applied and the chart renders static.
     line = [L for L in h["curve_spec"]["layer"]
-            if L["mark"].get("type") == "line"][0]
+            if L["mark"].get("type") == "line"
+            and L["encoding"]["y"].get("field") == "balance"][0]
     check("the chart can be panned and zoomed",
           line["params"][0]["bind"], "scales")
 
@@ -1218,7 +1243,7 @@ def test_reconciliation_compares_one_account_with_itself():
     check("...and one that lost is red", factory._chart_events(
         [{"at": "2026-10-16T10:00:00", "balance": 100.0, "equity": 100.0},
          {"at": "2026-10-16T10:01:00", "balance": 90.0, "equity": 90.0}],
-        None, 100.0)[1]["colour"], "#e5556e")
+        None)[1]["colour"], "#e5556e")
     # EVERY COLOUR IS A LITERAL. Vega-Lite merges scales across layers, so two
     # layers each declaring their own two-value colour domain were unioned
     # into one four-value domain against a two-value range -- and every dot on
@@ -1226,6 +1251,56 @@ def test_reconciliation_compares_one_account_with_itself():
     check("...with no colour SCALE anywhere for Vega to merge",
           {str(L["encoding"]["color"].get("scale")) for L in spec["layer"]
            if "color" in L.get("encoding", {})}, {"None"})
+
+    # ---- THE REFERENCE LINE A TOP-UP MUST NOT MOVE ----------------------
+    # The reference line was `hedge_account.opening`, which is every funding
+    # row added together. On 21 Oct a 2,635.81 top-up put a float that had
+    # been traded down to 364.19 back to 3,000 -- and the line jumped to
+    # 5,635.81, a third of the plot above a curve that had never been within
+    # 2,000 of it. The same figure drove the "Funded with" card and the
+    # Withdraw form's prefill, which is the number that decides how much
+    # money is actually moved.
+    #
+    # The line now answers one question -- how much of what is in here is
+    # mine to lose -- and a transfer settles against the profit first.
+    print("\n22b. the reference line a top-up must not move")
+    run = factory._chart_events([
+        {"at": "2026-10-12T19:00:00", "balance": 3000.0, "equity": 3000.0},
+        # traded down, then topped back up to the float
+        {"at": "2026-10-21T18:58:00", "balance": 364.19, "equity": 364.19},
+        {"at": "2026-10-21T19:36:00", "balance": 3000.0, "equity": 3000.0},
+        # a winner, then the profit swept to the bankroll
+        {"at": "2026-10-22T12:37:00", "balance": 3575.33, "equity": 3575.33},
+        {"at": "2026-10-22T12:40:00", "balance": 3000.0, "equity": 3000.0},
+        # and money genuinely added on top of the float
+        {"at": "2026-10-22T13:00:00", "balance": 4000.0, "equity": 4000.0},
+    ], [{"kind": "hedge_funding", "amount": -3000.0, "at_ts": "2026-10-12T19:00:00"},
+        {"kind": "hedge_funding", "amount": -2635.81, "at_ts": "2026-10-21T19:36:00"},
+        {"kind": "hedge_withdrawal", "amount": 575.33, "at_ts": "2026-10-22T12:40:00"},
+        {"kind": "hedge_funding", "amount": -1000.0, "at_ts": "2026-10-22T13:00:00"}])
+    by = {e["at"][:16]: e for e in run}
+    check("a losing run does not move it",
+          by["2026-10-21T18:58"]["capital"], 3000.0)
+    check("...and nor does the top-up that undoes the loss",
+          by["2026-10-21T19:36"]["capital"], 3000.0)
+    check("a winning trade does not move it either",
+          by["2026-10-22T12:37"]["capital"], 3000.0)
+    check("...and sweeping that profit out leaves it where it was",
+          by["2026-10-22T12:40"]["capital"], 3000.0)
+    # The one transfer that MUST move it: money added above the float is
+    # capital, and the band has to be measured from the higher line.
+    check("money added on top of the float does raise it",
+          by["2026-10-22T13:00"]["capital"], 4000.0)
+    # And a withdrawal that digs into the capital takes it down with it --
+    # otherwise an account emptied to the bankroll would still be drawn as
+    # though 3,000 were committed to it.
+    dug = factory._chart_events([
+        {"at": "2026-10-12T19:00:00", "balance": 3000.0, "equity": 3000.0},
+        {"at": "2026-10-13T10:00:00", "balance": 1800.0, "equity": 1800.0},
+    ], [{"kind": "hedge_funding", "amount": -3000.0, "at_ts": "2026-10-12T19:00:00"},
+        {"kind": "hedge_withdrawal", "amount": 1200.0, "at_ts": "2026-10-13T10:00:00"}])
+    check("a withdrawal that digs into the capital takes it down",
+          dug[-1]["capital"], 1800.0)
 
     # THE CHART AND THE MONEY TABLE ARE ABOUT THE SAME MONEY. They are
     # different records of it -- the chart from what the agent reported, the

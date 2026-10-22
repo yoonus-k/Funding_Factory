@@ -2613,8 +2613,8 @@ EVENT_COLOUR = {"up": "#5fd6a4", "down": "#e5556e",
                 "first": "#8a93a3", "now": "#5e81f4"}
 
 
-def _chart_events(points: list[dict], movements: list[dict] | None,
-                  opening: float | None) -> list[dict]:
+def _chart_events(points: list[dict],
+                  movements: list[dict] | None = None) -> list[dict]:
     """The readings, reduced to the moments something HAPPENED.
 
     `_chart_points` keeps every reading and marks the ones where the balance
@@ -2686,6 +2686,37 @@ def _chart_events(points: list[dict], movements: list[dict] | None,
         out[0].update(kind="funding", what="money in",
                       delta=round(-float(opening["amount"]), 2))
 
+    # THE CAPITAL STANDING IN THE ACCOUNT, event by event. The chart's
+    # reference line used to be `hedge_account.opening`, which is every
+    # funding row ever added together -- so the day a 2,635.81 top-up went in
+    # to put the float back to 3,000 after a losing run, the line jumped to
+    # 5,635.81 and sat a third of the plot above a curve that had never been
+    # anywhere near it. A line nothing can reach is not a reference.
+    #
+    # What the line has to say is: HOW MUCH OF WHAT IS IN HERE IS MINE TO
+    # LOSE. So it moves only when a transfer changes that, and a transfer
+    # settles against the profit first:
+    #
+    #   * a WITHDRAWAL above the line is profit being swept to the bankroll
+    #     and the capital is untouched -- `min` leaves it alone. One that
+    #     digs below the line has taken capital out, and the line follows it
+    #     down to where the balance now is.
+    #   * a FUNDING only raises the line by what it adds ABOVE the higher of
+    #     the line and the balance. Topping 364.04 back up to 3,000 replaces
+    #     capital that trading lost: it restores the float, it does not
+    #     double it. Paying 1,000 into an account already 500 ahead does add
+    #     1,000, and the line rises by exactly that.
+    #
+    # A trading loss never moves it. The money is still committed; the
+    # account is simply down, which is precisely what the band then shows.
+    capital = out[0]["balance"]
+    for e in out:
+        if e["kind"] == "funding":
+            capital += max(0.0, e["balance"] - max(e["before"], capital))
+        elif e["kind"] == "withdrawal":
+            capital = min(capital, e["balance"])
+        e["capital"] = round(capital, 2)
+
     for e in out:
         e["colour"] = EVENT_COLOUR.get(e["kind"], "#5e81f4")
     return out
@@ -2745,7 +2776,7 @@ def _day_ticks(events: list[dict]) -> list[dict]:
     return ticks
 
 
-def _equity_spec(points: list[dict], started: float | None,
+def _equity_spec(points: list[dict],
                  movements: list[dict] | None = None) -> dict | None:
     """The hedge account's history, as a Vega-Lite spec built here.
 
@@ -2760,10 +2791,13 @@ def _equity_spec(points: list[dict], started: float | None,
       * the balance as a **step** line -- which is what a balance does. It
         holds a value and then jumps; drawing it as a smooth curve implied a
         continuous quantity that does not exist.
-      * the dashed line is what the account was FUNDED with, so the band
-        between them is the balance against the capital put in. It is not the
-        profit once money has been taken out -- the Money cards above are
-        where that is read -- and the hint says so rather than claiming it.
+      * the dashed line is the CAPITAL STANDING IN THE ACCOUNT, as a step
+        of its own -- see `_chart_events`. It was `hedge_account.opening`,
+        every funding row ever added together, so a 2,635.81 top-up that put
+        a drawn-down float back to 3,000 moved the line to 5,635.81 and left
+        it hanging a third of the plot above a curve that had never been
+        near it. The band between the two is now what it reads as: how far
+        ahead of, or behind, the money committed this account is.
       * **a withdrawal is drawn in amber and a funding in teal**, as the
         coloured step itself and not merely a marker. It is the largest move
         on this account's history (-588.58 against trades of a few hundred)
@@ -2789,10 +2823,9 @@ def _equity_spec(points: list[dict], started: float | None,
     applied to the layers' own scales and the chart renders static with no
     error to say why.
     """
-    events = _chart_events(points, movements, started)
+    events = _chart_events(points, movements)
     if not events:
         return None
-    base = float(started or events[0]["balance"])
     ticks = _day_ticks(events)
 
     grid = "rgba(255,255,255,.05)"
@@ -2804,7 +2837,8 @@ def _equity_spec(points: list[dict], started: float | None,
     # THE ACCOUNT'S OWN RANGE, with a margin, rather than whatever `nice`
     # rounds outward to. A series living between 2,296 and 3,588 was given an
     # axis from 2,000, so a sixth of the plot was empty.
-    levels = [e["balance"] for e in events] + [base]
+    levels = ([e["balance"] for e in events]
+              + [e["capital"] for e in events])
     lo, hi = min(levels), max(levels)
     margin = max(1.0, (hi - lo) * 0.09)
 
@@ -2844,6 +2878,10 @@ def _equity_spec(points: list[dict], started: float | None,
             "format": "+,.2f"},
            {"field": "balance", "type": "quantitative", "title": "balance",
             "format": ",.2f"},
+           # What the dashed line is AT THIS POINT, so the band can be read
+           # off a single hover rather than measured against the axis.
+           {"field": "capital", "type": "quantitative", "title": "capital in",
+            "format": ",.2f"},
            {"field": "at", "type": "temporal", "title": "when",
             "format": "%a %d %b %H:%M"}]
 
@@ -2854,15 +2892,39 @@ def _equity_spec(points: list[dict], started: float | None,
         "data": {"values": events},
         "encoding": {"x": x},
         "layer": [
-            # WHAT IT WAS FUNDED WITH. `"x": null` is the whole point: without
-            # it this rule inherits the x field and becomes one vertical line
-            # per row. See the docstring.
-            {"mark": {"type": "rule", "color": "rgba(255,255,255,.18)",
-                      "strokeDash": [4, 6], "strokeWidth": 1},
-             "encoding": {"x": None, "y": {"datum": round(base, 2)}}},
+            # THE BAND, drawn first so everything else sits over it, and
+            # filled between the balance and the capital line rather than
+            # down to a fixed level.
+            #
+            # IT CARRIES THE Y AXIS, and it has to be the FIRST layer that
+            # mentions y. Vega-Lite merges the y scale across layers and
+            # then has several axis definitions to reconcile; the first one
+            # wins and the rest are dropped. Putting the capital line ahead
+            # of this took the styled axis with it -- and writing
+            # `"axis": None` on that layer to say "this one has no axis of
+            # its own" suppressed the merged axis entirely, so the chart
+            # came out with no y labels at all.
             {"mark": {"type": "area", "color": blue, "opacity": 0.13,
                       "interpolate": "step-after", "line": False},
-             "encoding": {"y": y, "y2": {"datum": round(base, 2)}}},
+             "encoding": {"y": y,
+                          "y2": {"field": "capital"}}},
+            # THE CAPITAL STANDING IN THE ACCOUNT. A LINE, not a `rule`:
+            # it is a quantity with a history, and the one thing it must be
+            # able to do is step when money is paid in or taken out. As a
+            # rule at a single `datum` it could only ever be the total of
+            # every funding, which on an account that has been topped up is
+            # a level the balance has never held.
+            #
+            # It is also why the old layer needed `"x": null` -- a `rule`
+            # inherits the top-level x FIELD and becomes one VERTICAL line
+            # per row, which on the live account was 1,353 dashed white
+            # verticals hanging off the funding line. A line encodes x
+            # properly and cannot take that shape at all.
+            {"mark": {"type": "line", "color": "rgba(255,255,255,.28)",
+                      "strokeDash": [4, 6], "strokeWidth": 1,
+                      "interpolate": "step-after"},
+             "encoding": {"y": {"field": "capital", "type": "quantitative",
+                                "scale": y["scale"]}}},
             {"mark": {"type": "line", "color": blue, "strokeWidth": 2,
                       "interpolate": "step-after",
                       "strokeJoin": "round", "strokeCap": "round"},
@@ -2971,16 +3033,40 @@ def hedge(conn: sqlite3.Connection, hedge_account_id: int | None = None) -> dict
     hid = chosen["hedge_account_id"]
     curve = _equity_curve(conn, hid)
     movements = hedge_movements(conn, hid)
+    events = _chart_events(curve, movements)
+
+    # WHAT IS STANDING IN THERE AS CAPITAL, which is a different question
+    # from `opening` and was being answered with it. `opening` is every
+    # funding row added together, because that is what `reconcile`'s book is
+    # built from and it must stay that -- but as "what did I put in" it reads
+    # 5,635.81 on an account whose float is 3,000, because 2,635.81 of it
+    # replaced money trading had lost. The Profit card then showed -2,638.26
+    # on an account that is up, and the Withdraw form, which prefills the
+    # profit, offered nothing to take.
+    #
+    # Only the chart series knows: telling a top-up from new capital needs
+    # the balance at the moment the money moved. See `_chart_events`.
+    if events:
+        chosen = dict(chosen)
+        chosen["capital"] = events[-1]["capital"]
+        bal = chosen["balance"]
+        chosen["profit"] = (None if bal is None
+                            else round(bal - chosen["capital"], 2))
+        # AND WHAT THE FLOAT HAS MADE OVERALL -- the one figure that needs no
+        # judgement about which transfer was what. Everything paid in, against
+        # everything taken out plus what is still sitting there.
+        chosen["net_profit"] = (
+            None if bal is None
+            else round(bal + chosen["withdrawn"] - chosen["funded"], 2))
     return {
         "accounts": accounts,
         "selected": chosen,
         "curve": curve,
-        "curve_spec": _equity_spec(curve, chosen["opening"], movements),
+        "curve_spec": _equity_spec(curve, movements),
         # MONEY THE MONEY TABLE LISTS AND THE CHART COULD NOT DRAW. Empty is
         # the ordinary answer and the one worth asserting; anything else is
         # the two records disagreeing, and the page says which rows.
-        "curve_unplaced": _unplaced_movements(
-            _chart_events(curve, movements, chosen["opening"]), movements),
+        "curve_unplaced": _unplaced_movements(events, movements),
         "movements": movements,
         "reconciliation": reconcile(conn, hid),
         "bankroll": _factory_bankroll(conn),

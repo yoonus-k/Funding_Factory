@@ -508,6 +508,32 @@
         }
         #hedge-curve { width:100%; min-height:300px; }
 
+        /* THE CHART TOOLTIP, PARENTED TO WHATEVER OWNS THE CHART.
+           A modal <dialog> renders in the browser's TOP LAYER -- above every
+           stacking context in the document, backdrop included -- and
+           vega-tooltip appends its element to <body>. So hovering a point on
+           the hedge curve drew the tooltip BEHIND the backdrop: dimmed,
+           detached, and sitting out in the dark beside the dialog rather than
+           next to the cursor. No z-index can lift a body child over the top
+           layer; the element has to be inside the dialog, which is what
+           `chartTooltip` does.
+
+           `position:fixed` keeps it measured against the viewport, so it also
+           escapes `.table-scroll` on the charts that are not in a dialog. */
+        .vg-tip {
+            position:fixed; z-index:99; pointer-events:none; display:none;
+            direction:ltr; text-align:left;
+            background:rgba(14,18,26,.97);
+            border:1px solid rgba(255,255,255,.14); border-radius:8px;
+            padding:.45rem .6rem; font-size:.78rem; line-height:1.45;
+            color:var(--text,#e6e9ef);
+            box-shadow:0 12px 34px rgba(0,0,0,.6);
+        }
+        .vg-tip table { border-collapse:collapse; }
+        .vg-tip td { padding:.06rem 0; vertical-align:top; }
+        .vg-tip .tip-k { color:#8a93a3; padding-right:.6rem; white-space:nowrap; }
+        .vg-tip .tip-v { font-variant-numeric:tabular-nums; white-space:nowrap; }
+
         .hint { color:var(--text-dim,#8a93a3); font-size:.78rem; font-weight:400; }
         .section-title .hint { margin-left:.6rem; }
 
@@ -2499,10 +2525,10 @@
                     <span style="color:#e5556e">●</span> it fell ·
                     <span style="color:#e0b341">◆</span> money out ·
                     <span style="color:#4fc3a1">◆</span> money in.
-                    The dashed line is what the account was funded with; once
-                    profit has been taken out the band is the balance against
-                    that, not the profit — the cards above are where that is
-                    read.</span>
+                    The dashed line is the capital standing in the
+                    account — it steps when money is paid in or taken out,
+                    and a trading loss never moves it — so the band is how
+                    far ahead of, or behind, that this account is.</span>
             </div>
             <div style="padding:1rem 1.1rem;" id="hedge-curve"></div>
             <div class="panel-foot hint" id="hedge-curve-empty"></div>
@@ -4583,6 +4609,64 @@
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+        /* THE TOOLTIP FOR EVERY VEGA CHART ON THIS PAGE.
+           vega-tooltip appends its element to <body>, and the hedge curve
+           lives inside a modal <dialog>. A modal renders in the TOP LAYER,
+           which sits above every stacking context in the document -- so the
+           tooltip came out behind the backdrop: greyed, outside the dialog,
+           nowhere near the point under the cursor, and no z-index could have
+           lifted it. It has to be a CHILD of the dialog, so that is what
+           this does: the element is parented to the nearest <dialog>
+           ancestor of the chart, or to <body> when there is not one.
+
+           It is also clamped to the viewport on both axes, so a point near
+           the right-hand edge flips the box to the left of the cursor
+           instead of pushing it off the screen.
+
+           `vegaEmbed` takes a function here in place of its options object.
+           Everything in `value` has already been formatted by the spec, and
+           it is escaped on the way in regardless -- a symbol or a note from
+           a broker is not trusted markup. */
+        function chartTooltip(hostSelector) {
+            return function (handler, event, item, value) {
+                const host = document.querySelector(hostSelector);
+                if (!host) return;
+                const parent = host.closest('dialog') || document.body;
+                let el = parent.querySelector(':scope > .vg-tip');
+                if (!el) {
+                    el = document.createElement('div');
+                    el.className = 'vg-tip';
+                    parent.appendChild(el);
+                }
+                if (value === null || value === undefined || value === '') {
+                    el.style.display = 'none';
+                    return;
+                }
+                el.innerHTML = (value && typeof value === 'object')
+                    ? '<table>' + Object.keys(value).map(k =>
+                          '<tr><td class="tip-k">' + escapeHtml(k)
+                          + '</td><td class="tip-v">'
+                          + (value[k] === null || value[k] === undefined
+                              ? '—' : escapeHtml(value[k]))
+                          + '</td></tr>').join('') + '</table>'
+                    : '<span class="tip-v">' + escapeHtml(value) + '</span>';
+                el.style.display = 'block';
+                // Measured AFTER it is filled and shown, because the flip
+                // needs the real width of this tooltip, not the last one's.
+                const box = el.getBoundingClientRect();
+                const pad = 10, gap = 14;
+                let x = event.clientX + gap, y = event.clientY + gap;
+                if (x + box.width + pad > window.innerWidth) {
+                    x = event.clientX - box.width - gap;
+                }
+                if (y + box.height + pad > window.innerHeight) {
+                    y = event.clientY - box.height - gap;
+                }
+                el.style.left = Math.max(pad, x) + 'px';
+                el.style.top = Math.max(pad, y) + 'px';
+            };
+        }
+
         const money = (v, digits = 0) => v === null || v === undefined
             ? '<span class="unset">—</span>'
             : (v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString(undefined,
@@ -4730,6 +4814,8 @@
             "In hedge accounts": "في حسابات التحوّط",
             "Settled result": "النتيجة المسوّاة", "Total": "الإجمالي",
             "Funded with": "مُموّل بـ", "Broker says": "الوسيط يقول",
+            "Capital in it": "رأس المال فيه",
+            "Above its capital": "فوق رأس ماله",
             "Profit": "الربح", "Book vs broker": "الدفاتر مقابل الوسيط",
             "Master trades": "صفقات الرئيسي", "Copied": "مُنسوخة",
             "Filled": "مُنفّذة", "Net P&L": "صافي الربح والخسارة",
@@ -6056,7 +6142,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                     + 'from a CDN, so the browser needs outbound internet.';
                 return;
             }
-            await vegaEmbed('#calendar', chart.spec, { actions: false, renderer: 'canvas' });
+            await vegaEmbed('#calendar', chart.spec,
+                            { actions: false, renderer: 'canvas',
+                              tooltip: chartTooltip('#calendar') });
             const s = chart.summary || {};
             note.textContent = `${s.steps} signal(s) · ${s.cells} cell(s) · `
                 + `showing trades ${s.window ? s.window[0] + '–' + s.window[1] : '—'}`
@@ -7440,7 +7528,15 @@ reset ${reset.accounts} account(s) to eval1 and `
             const rec = d.reconciliation || {};
             const ccy = sel.currency || 'USD';
             document.getElementById('hedge-selected').innerHTML =
-                  fCard('Funded with', fNum(sel.opening, 2),
+                /* THE FLOAT, NOT THE RUNNING TOTAL OF EVERY DEPOSIT.
+                   `opening` is every funding row added together, because
+                   that is what `reconcile`'s book is built from and it has
+                   to stay that. As "what did I put in" it is wrong the
+                   moment a drawn-down account is topped back up: 5,635.81
+                   on a float of 3,000, of which 2,635.81 replaced money
+                   trading had lost. `capital` is what is standing in there
+                   -- see `_chart_events` -- and it is the chart's line. */
+                  fCard('Capital in it', fNum(sel.capital ?? sel.opening, 2),
                         sel.funding_implied
                             /* A GUESS, AND SAID SO. With no funding row the
                                opening figure is whatever the account happened
@@ -7449,12 +7545,27 @@ reset ${reset.accounts} account(s) to eval1 and `
                                and was 32.83 out. */
                             ? '<span class="warn">assumed from the first balance '
                               + 'seen — record the funding</span>'
-                            : ccy + ' put in by you')
+                            : (sel.capital != null
+                               && Math.abs(sel.capital - sel.opening) > 0.005
+                                ? fNum(sel.opening, 2) + ' ' + ccy
+                                  + ' paid in altogether, '
+                                  + fNum(sel.opening - sel.capital, 2)
+                                  + ' of it replacing losses'
+                                : ccy + ' put in by you'))
                 + fCard('Broker says', sel.balance === null ? '—' : fNum(sel.balance, 2),
                         'equity ' + fNum(sel.equity, 2) + ' · free margin '
                         + fNum(sel.margin_free, 2))
-                + fCard('Profit', fSigned(sel.profit),
-                        sel.pairs + ' settled pair(s) · ' + fSigned(sel.hedge_gross)
+                /* AGAINST THE CAPITAL, which is the figure the Withdraw
+                   button acts on. It was `balance - opening`, and read
+                   -2,638.26 on an account that is 1,972.29 up overall --
+                   so the second line says that one too, out of the cash
+                   flows, where no judgement about any transfer is needed. */
+                + fCard('Above its capital', fSigned(sel.profit),
+                        (sel.net_profit == null
+                            ? ''
+                            : fSigned(sel.net_profit) + ' made in total · ')
+                        + sel.pairs + ' settled pair(s) · '
+                        + fSigned(sel.hedge_gross)
                         + ' gross less ' + fNum(sel.exec_cost, 2) + ' of cost')
                 /* BOOK vs BROKER. Every figure in the book is something an
                    agent said over a wire; the balance is what a broker did.
@@ -7514,7 +7625,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                 empty.textContent = '';
                 hedgeCurveStamp = stamp;
                 await vegaEmbed('#hedge-curve', d.curve_spec,
-                                { actions: false, renderer: 'canvas' });
+                                { actions: false, renderer: 'canvas',
+                                  tooltip: chartTooltip('#hedge-curve') });
             }
             /* MONEY THE TABLE BELOW LISTS AND THE CHART COULD NOT DRAW.
                The two are different records of the same money -- the chart
@@ -7628,8 +7740,15 @@ reset ${reset.accounts} account(s) to eval1 and `
             /* THE PROFIT, prefilled: "take it back to what I put in" is what a
                withdrawal almost always is, and it is the number that is
                tedious to work out by hand. Anything else can be typed over it. */
-            const profit = (a.balance !== null && a.opening !== null)
-                ? Math.round((a.balance - a.opening) * 100) / 100 : 0;
+            /* THE CAPITAL, not every deposit ever made. Against `opening`
+               this came to -2,638.26 on an account holding 575.33 of
+               takeable profit, so the form offered nothing and the hint
+               about what it was above vanished -- on the one button whose
+               whole job is "take back what I did not put in". */
+            const basis = a.capital != null ? a.capital : a.opening;
+            const profit = (a.balance !== null && basis !== null
+                            && basis !== undefined)
+                ? Math.round((a.balance - basis) * 100) / 100 : 0;
             const got = await ask('🏧 Withdraw from ' + a.label, [
                 { name: 'amount', label: 'Money OUT', type: 'number',
                   required: true,
@@ -7637,7 +7756,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                   hint: 'it holds ' + fNum(a.balance, 2)
                         + (profit > 0
                             ? ', which is ' + fNum(profit, 2) + ' above the '
-                              + fNum(a.opening, 2) + ' it was funded with'
+                              + fNum(basis, 2) + ' of capital in it'
                             : '')
                         + '. This goes back to the bankroll, where it can pay '
                         + 'for the next challenge.' },
