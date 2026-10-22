@@ -1002,6 +1002,9 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
             # apart -- and not in a read path where it would depend on somebody
             # having the page open.
             _check_daily(conn, account_id)
+        # ...and the same snapshot carries the prop account's OPEN TICKETS,
+        # which is the other half of the pairing invariant. See `_check_naked`.
+        _check_naked(conn, account_id, ev.get("open_tickets") or [])
 
     # Stamp the stage ONCE, here, rather than in each of the four inserts above:
     # COALESCE means a pair keeps the stage it was opened in, so a HEDGE_CLOSED
@@ -1793,6 +1796,124 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
     return out
 
 
+# ---------------------------------------------------------------------------
+# A PROP POSITION WITH NOTHING BEHIND IT
+# ---------------------------------------------------------------------------
+#: How long a prop ticket may be open with no live hedge before it is called
+#: naked. A fill and its mirror are two events a few hundred milliseconds
+#: apart, and a snapshot lands between them often enough that zero would cry
+#: wolf on every trade. Nothing legitimate stays unmirrored for a minute.
+NAKED_GRACE_SECONDS = 60.0
+
+
+def _check_naked(conn: sqlite3.Connection, account_id: int,
+                 open_tickets) -> None:
+    """Is every open prop position still covered by a live hedge?
+
+    **THE CONTROL HOST HAS BOTH HALVES AND NEVER COMPARED THEM.** Every
+    `PROP_SNAPSHOT` carries `open_tickets` -- the prop account's live
+    positions, as the terminal reports them -- and this table knows what the
+    hedge agent has placed against each one. The pairing invariant is a
+    statement about exactly those two sets, and nothing on this side was
+    asking.
+
+    22 Oct 2026, 17:07:34: the hedge agent was restarted, its guard read "no
+    snapshot yet" as "the prop side is dead", and it closed the live hedge on
+    prop 2106031631. The prop position ran unhedged for the rest of the
+    session. The agent's own guard cannot see it -- it closed the pair, so the
+    pair is no longer in its live set -- and the host, which could see it in
+    every snapshot for fifty-five minutes, was not looking. The agent-side
+    cause is fixed in `PairGuard._prop_is_stale`; this is the independent
+    check, on the other side of the wire, that does not share its reasoning.
+
+    **COVERED MEANS THERE IS A HEDGE TICKET.** Not "the row says pending":
+    `PROP_ORDER_FILLED` opens the row in `pending` on this side, before any
+    mirror exists, so a fill the hedge agent never acted on sits in `pending`
+    for ever and reads as covered. The thing that makes a prop position safe
+    is a position at the hedge broker, and `hedge_ticket` is the only column
+    that knows whether there is one.
+
+    So a `closed` or `refused` hedge against a live prop leg is naked, and so
+    is a row still waiting for a mirror that never came, and so is a ticket
+    with no row at all.
+    """
+    live = {int(t) for t in open_tickets if t is not None}
+    stamp = now()
+    was = {r["dedupe_key"]: r for r in conn.execute(
+        "SELECT dedupe_key FROM alert WHERE kind='hedge_naked' "
+        " AND cleared_at IS NULL")}
+
+    still: set[str] = set()
+    for ticket in sorted(live):
+        pair = conn.execute(
+            "SELECT state, hedge_ticket, opened_at, closed_at, note "
+            "  FROM hedge_position WHERE prop_ticket=?", (ticket,)).fetchone()
+        if (pair is not None and pair["hedge_ticket"]
+                and str(pair["state"]) not in ("closed", "refused")):
+            continue
+        # HOW LONG IT HAS BEEN UNCOVERED. For a pair that was closed, that is
+        # from the close; for one that never existed, from the fill event, so
+        # the grace is counted from the moment the prop trade appeared rather
+        # than from whenever this host happened to look.
+        since = None
+        if pair is not None:
+            since = pair["closed_at"] or pair["opened_at"]
+        if since is None:
+            fill = conn.execute(
+                "SELECT at_ts FROM factory_event WHERE prop_ticket=? "
+                " AND kind='PROP_ORDER_FILLED' ORDER BY event_id DESC LIMIT 1",
+                (ticket,)).fetchone()
+            since = fill["at_ts"] if fill else None
+        if since is None:
+            # Nothing on this side has ever heard of the ticket. That is a
+            # fill the host never received, which is worth saying -- but not
+            # before the grace, because the snapshot may simply have beaten
+            # the fill through the queue.
+            continue
+        if _age_seconds(since, stamp) < NAKED_GRACE_SECONDS:
+            continue
+
+        key = f"hedge_naked:{ticket}"
+        still.add(key)
+        state = str(pair["state"]) if pair is not None else "no record"
+        if state == "closed":
+            why = f"its hedge {pair['hedge_ticket']} was CLOSED"
+        elif state == "refused":
+            why = "the hedge was REFUSED"
+        else:
+            why = "no hedge was ever placed for it"
+        safety.raise_alert(
+            conn, "hedge_naked", "critical",
+            f"prop position {ticket} is OPEN and UNHEDGED - {why}. "
+            f"The factory cannot close a prop position; close it by hand, or "
+            f"place the mirror manually.",
+            dedupe_key=key, account_id=account_id,
+            detail={"prop_ticket": ticket, "pair_state": state,
+                    "hedge_ticket": (None if pair is None
+                                     else pair["hedge_ticket"]),
+                    "uncovered_since": since,
+                    "uncovered_seconds": round(_age_seconds(since, stamp)),
+                    "note": None if pair is None else pair["note"]})
+
+    # ...and it clears itself the moment the prop leg is closed or a hedge
+    # appears behind it. An alert that can only be raised is one nobody
+    # believes the second time.
+    for key in was.keys() - still:
+        safety.clear_alert(conn, key)
+
+
+def _age_seconds(stamp: str, against: str) -> float:
+    try:
+        a = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        b = datetime.fromisoformat(str(against).replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if (a.tzinfo is None) != (b.tzinfo is None):
+        a = a.replace(tzinfo=None)
+        b = b.replace(tzinfo=None)
+    return (b - a).total_seconds()
+
+
 def _check_daily(conn: sqlite3.Connection, account_id: int) -> None:
     """Raise -- and clear -- the daily-limit alert. IT DOES NOT ACT.
 
@@ -2140,8 +2261,14 @@ def state(conn: sqlite3.Connection) -> dict:
         # place that holds it. See `hedger.Friction`.
         fr = hedger.Friction.load(conn)
         start = float(account["starting_balance"] or 0)
+        # THE SAME MARK THE FLEET TABLE USES. This read `equity` alone, so an
+        # account with a closed loss and an open winner was reported nearer
+        # its starting balance than it had any right to be -- and
+        # `recovered_if_it_fails_now`, the one figure the design is checked
+        # against, was computed from the gap. See `fleet.the_mark`.
         equity = float(account["equity"] or account["balance"] or start)
-        drawdown_points = ((start - equity) / start * 100.0) if start else 0.0
+        mark = fleet.the_mark(float(account["balance"] or start), equity)
+        drawdown_points = ((start - mark) / start * 100.0) if start else 0.0
         k = float(led["k_per_percent"]) if led else 0.0
         sunk = float(led["sunk_cost"]) if led else 0.0
         remaining = max(0.0, p.mll_points - drawdown_points)

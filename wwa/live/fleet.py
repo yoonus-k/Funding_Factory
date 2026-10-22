@@ -312,6 +312,30 @@ def rekey_the_day(conn: sqlite3.Connection, account_id: int,
     return "left"
 
 
+def the_mark(balance, equity) -> float:
+    """The figure every failing line is measured on: the WORSE of the two.
+
+    **ONE MARK, OR THE SAME ACCOUNT IS TWO DISTANCES FROM THE SAME LINE.**
+    The daily leg has used this since the floating-loss bug; the fail leg used
+    `balance` and the Factory tab's lineage card used `equity`, and on 22 Oct
+    2026 account 24 sat 3.973% down on balance and 2.216% down on equity -- so
+    the fleet table said 5.03% of room to the -9% line and the lineage card
+    said 6.78%. A 1.75-point disagreement, which at K 71.70 is 125.76 of
+    recovery, about the one number the whole design is checked against.
+
+    The worse of the two is what the firms word their rules on, and it is the
+    safe direction in both cases: an open position 3% down has already spent
+    that room whatever the balance says, and realised losses do not come back
+    because an open trade happens to be in profit.
+
+    A non-positive equity is a MISSING reading, not a real state -- a
+    half-built payload would otherwise read as a total wipeout.
+    """
+    if not equity or float(equity) <= 0:
+        return float(balance)
+    return min(float(balance), float(equity))
+
+
 def fail_pct(firm, phase: str) -> float | None:
     """The drawdown, in whole points, that ends THIS phase at THIS firm.
 
@@ -551,8 +575,11 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     # balance alone our figure read healthier than the firm's for exactly as
     # long as a position stayed open, which is the whole window in which the
     # decision to send another one gets made. The other two lines stay on
-    # balance: a target is claimed on a close, and the fail line is the firm's
-    # own static/trailing rule off `starting_balance` or the peak.
+    # THE FAIL LEG IS MEASURED THE SAME WAY -- see `the_mark`. It used to be
+    # balance alone, which reads healthier than the firm does for exactly as
+    # long as a losing position stays open: the window in which the decision
+    # to send another one gets made. Only the TARGET stays on balance, because
+    # a target is claimed on a close and floating profit claims nothing.
     #
     # AND IT IS A DISTANCE TO A FIXED PRICE. The floor is set when the day
     # opens and does not move, so an account that has banked a closed gain
@@ -574,12 +601,12 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
         # payload would otherwise read as a total wipeout and lock a healthy
         # account through `safety.check_limits`. Falling back to balance is the
         # safe direction: the fail line still catches a genuinely dead account.
-        equity = column(account, "equity")
-        mark = balance if not equity or equity <= 0 else min(balance, equity)
+        mark = the_mark(balance, column(account, "equity"))
         daily = mark - daily_floor
 
     target = base * (1 + target_pct / 100.0) - balance
-    fail = balance - fail_from * (1 - phase_fail_pct / 100.0)
+    fail = the_mark(balance, column(account, "equity")) \
+        - fail_from * (1 - phase_fail_pct / 100.0)
 
     # **A DISTANCE IN DOLLARS DOES NOT SAY HOW MUCH ROOM IS LEFT, and every one
     # of these rules is published by the firm as a percentage.** $5,795 is a
@@ -796,19 +823,27 @@ def bankroll(conn: sqlite3.Connection, firm_ids: tuple[str, ...] | None = None,
         pnl_where = (" WHERE account_id IN (SELECT account_id FROM prop_account "
                      f"WHERE firm_id IN ({marks}))")
         pnl_args = list(firm_ids)
+    # **ONLY A SETTLED PAIR HAS A RESULT.** This summed every row in the
+    # table, whatever state it was in -- and a REFUSED pair is a hedge that
+    # was never placed. The live box has one carrying +5.28 under the note
+    # "send failed: AutoTrading disabled by client (retcode 10027)": an order
+    # the broker rejected cannot have made five dollars, so that figure was
+    # never money. It was nevertheless being counted into `net` and into
+    # `total`, which is the page's answer to "where is everything".
+    #
     # ATTRIBUTABLE AND NOT. `in_hedge_accounts` is money sitting at a named
     # broker account, so it can only count pairs that know which account
-    # carried them. Everything before the registry existed does not: the live
-    # box has one +5.28 pair from a lineage deleted in early October, on an
-    # account nothing was recording. It is real money and it stays in `net` --
-    # dropping it would quietly rewrite what the strategy earned -- but it is
-    # reported on its own rather than added to a float it cannot be in.
+    # carried them. A settled pair from before the account registry existed
+    # does not, and it is reported on its own rather than added to a float it
+    # cannot be in.
+    settled = "state = 'closed'"
     pnl = conn.execute(
         "SELECT COALESCE(SUM(CASE WHEN hedge_account_id IS NOT NULL "
         "            THEN realised_pnl - exec_cost END), 0) known, "
         "       COALESCE(SUM(CASE WHEN hedge_account_id IS NULL "
         "            THEN realised_pnl - exec_cost END), 0) unknown "
-        f"FROM hedge_position{pnl_where}", pnl_args).fetchone()
+        f"FROM hedge_position{pnl_where}"
+        f"{' AND ' if pnl_where else ' WHERE '}{settled}", pnl_args).fetchone()
     hedge_pnl = round(float(pnl["known"]), 2)
     hedge_pnl_unattributed = round(float(pnl["unknown"]), 2)
 

@@ -28,6 +28,7 @@ What it asserts, in the order the money moves:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta
 import sys
@@ -486,6 +487,192 @@ def test_each_phase_has_its_own_fail_line():
     firm = conn.execute("SELECT * FROM firm WHERE firm_id='wb'").fetchone()
     check("no phase 2 line on file -> phase 1's stands",
           hedger.stage_params(conn, firm, "eval2").mll_points, 9.0)
+
+
+def test_a_refused_hedge_is_not_a_result():
+    print("\n22f. a send the broker rejected did not make money")
+    conn = fresh()
+    aid = open_one(conn)
+    before = fleet.bankroll(conn)
+
+    # The live shape: a pair marked `refused` carrying a P&L figure. An order
+    # the broker rejected cannot have produced one, and `bankroll` summed
+    # every row in the table whatever state it was in -- so +5.28 from a
+    # failed send was counted into `net` and into `total`, the page's answer
+    # to "where is everything".
+    conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id, state,
+                        realised_pnl, exec_cost, opened_at, note)
+                    VALUES (?,?,'refused',?,0,?,?)""",
+                 (7777, aid, 5.28, factory.now(),
+                  "send failed: AutoTrading disabled by client (retcode 10027)"))
+    after = fleet.bankroll(conn)
+    check("a refused send does not move the strategy's result",
+          after["net"], before["net"])
+    check("...nor the total", after["total"], before["total"])
+    check("...nor what the floats hold",
+          after["in_hedge_accounts"], before["in_hedge_accounts"])
+
+    # ...while a SETTLED pair at an account nobody recorded still counts, and
+    # is still reported on its own rather than added to a float it is not in.
+    conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id, state,
+                        realised_pnl, exec_cost, opened_at, closed_at)
+                    VALUES (?,?,'closed',?,0,?,?)""",
+                 (7778, aid, 9.00, factory.now(), factory.now()))
+    third = fleet.bankroll(conn)
+    check("a settled pair with no account still counts as earned",
+          third["net"] - after["net"], 9.0)
+    check("...reported on its own", third["hedge_pnl_unattributed"], 9.0)
+    check("...and NOT added to the float it cannot be in",
+          third["in_hedge_accounts"], after["in_hedge_accounts"])
+
+
+def test_one_mark_for_every_line_that_can_fail_an_account():
+    print("\n22e. the fleet table and the lineage card measure the same line")
+    conn = fresh()
+    aid = open_one(conn)
+    # A CLOSED LOSS AND AN OPEN WINNER. Balance 3.973% down, equity 2.216%
+    # down -- the live shape of account 24 on 22 Oct 2026. The fleet table
+    # measured the fail line on BALANCE and the lineage card on EQUITY, so
+    # the same account was 5.03% and 6.78% from the same -9% line.
+    conn.execute("UPDATE prop_account SET balance=?, equity=? WHERE account_id=?",
+                 (96_027.5, 97_784.0, aid))
+    acct = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                        (aid,)).fetchone()
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (acct["firm_id"],)).fetchone()
+    h = fleet.headroom(acct, firm)
+    L = factory.state(conn)["lineage"]
+    check("the fleet table and the card agree on the room left",
+          round(h["fail_pct"], 2), round(L["to_max_loss_pct"], 2))
+    # ...and they agree on the CONSERVATIVE reading. Realised losses do not
+    # come back because an open trade happens to be in profit.
+    check("...measured on the worse of balance and equity",
+          round(L["drawdown_pct"], 3), 3.973)
+    check("the mark itself is the worse of the two",
+          fleet.the_mark(96_027.5, 97_784.0), 96_027.5)
+    check("...and the other way round", fleet.the_mark(97_784.0, 96_027.5),
+          96_027.5)
+    # A MISSING READING IS NOT A WIPEOUT. A half-built payload sends equity 0.
+    check("a non-positive equity falls back to the balance",
+          fleet.the_mark(96_027.5, 0.0), 96_027.5)
+    # And the figure the whole design is checked against follows the mark.
+    fr = hedger.Friction.load(conn)
+    check("recovered-if-it-fails-now is computed from that same room",
+          L["recovered_if_it_fails_now"],
+          L["k_per_percent"] * L["to_max_loss_pct"] * (1 - max(0.0, fr.shortfall)))
+
+
+def test_a_prop_position_with_nothing_behind_it_is_raised():
+    print("\n22d. a prop position whose hedge went away")
+    conn = fresh(execute=True)
+    aid = open_one(conn)
+
+    # A fill, mirrored. The pairing invariant holds.
+    factory.ingest(conn, [{
+        "key": "PROP_ORDER_FILLED:7001", "kind": "PROP_ORDER_FILLED",
+        "prop_ticket": 7001, "lineage_id": str(aid), "symbol": "XAUUSD",
+        "side": "buy", "volume": 1.0, "price": 2650.0,
+        "at": _ago(600)}], node_id="prop-1")
+    factory.ingest(conn, [{
+        "key": "HEDGE_PLACED:7001", "kind": "HEDGE_PLACED",
+        "prop_ticket": 7001, "hedge_ticket": 9001, "lineage_id": str(aid),
+        "symbol": "XAUUSDr", "side": "sell", "volume": 0.07, "price": 2650.0,
+        "at": _ago(600)}], node_id="hedge-1")
+
+    snap = lambda tickets: factory.ingest(conn, [{
+        "key": f"PROP_SNAPSHOT:{factory.now()}:{_seq()}",
+        "kind": "PROP_SNAPSHOT", "lineage_id": str(aid),
+        "balance": 100_000.0, "equity": 100_000.0,
+        "open_tickets": list(tickets), "pending_tickets": [],
+        "at": factory.now()}], node_id="prop-1")
+
+    snap([7001])
+    check("a mirrored prop position raises nothing",
+          _naked(conn), [])
+
+    # **THE INCIDENT.** The hedge agent was restarted, its guard read "no
+    # snapshot yet" as "the prop side is dead", and it closed the live hedge.
+    # The prop position stayed open. The agent cannot see this -- it closed
+    # the pair, so the pair is out of its live set -- and the host saw it in
+    # every snapshot for fifty-five minutes without asking the question.
+    factory.ingest(conn, [{
+        "key": "HEDGE_CLOSED:7001", "kind": "HEDGE_CLOSED",
+        "prop_ticket": 7001, "hedge_ticket": 9001, "lineage_id": str(aid),
+        "profit": 194.78, "exec_cost": 2.45,
+        "reason": "dead-man: no prop heartbeat for 1800s",
+        "at": _ago(300)}], node_id="hedge-1")
+
+    # The grace is a minute, so the close is aged rather than slept through.
+    _age(conn, 7001, closed_at=_ago(300))
+    snap([7001])
+    naked = _naked(conn)
+    check("a prop position whose hedge was closed is raised", len(naked), 1)
+    if naked:
+        d = json.loads(naked[0]["detail"])
+        check("...as a critical", naked[0]["severity"], "critical")
+        check("...naming the ticket", d["prop_ticket"], 7001)
+        check("...and the hedge that went away", d["hedge_ticket"], 9001)
+        check("...and what state the pair is in", d["pair_state"], "closed")
+        check("...and why it was closed, in the agent's own words",
+              "dead-man" in (d["note"] or ""), True)
+        check("...and how long it has been naked", d["uncovered_seconds"] > 60,
+              True)
+
+    # ...and it goes away by itself when the prop leg does. An alert that can
+    # only ever be raised is one nobody believes the second time.
+    snap([])
+    check("it clears when the prop position closes", _naked(conn), [])
+
+    # A FILL THE HOST NEVER HEARD OF is naked too, but only after the grace:
+    # a snapshot beating its own fill through the queue is ordinary.
+    snap([7002])
+    check("a brand-new unknown ticket is not cried wolf over", _naked(conn), [])
+    factory.ingest(conn, [{
+        "key": "PROP_ORDER_FILLED:7002", "kind": "PROP_ORDER_FILLED",
+        "prop_ticket": 7002, "lineage_id": str(aid), "symbol": "XAUUSD",
+        "side": "buy", "volume": 1.0, "price": 2650.0,
+        "at": _ago(600)}], node_id="prop-1")
+    _age(conn, 7002, opened_at=_ago(300))
+    snap([7002])
+    naked = _naked(conn)
+    check("...but one that has been open a while with no mirror is",
+          len(naked), 1)
+    if naked:
+        d = json.loads(naked[0]["detail"])
+        check("...with no hedge ticket behind it at all",
+              d["hedge_ticket"], None)
+        # `pending` ON THIS SIDE IS NOT A RESTING MIRROR. A fill opens the row
+        # in `pending` before any hedge exists, so "the row says pending" was
+        # read as covered -- and a prop trade the agent never acted on sat
+        # there looking fine. The hedge TICKET is the only column that knows
+        # whether a position exists at the broker.
+        check("...even though the row reads 'pending'", d["pair_state"],
+              "pending")
+
+
+_SEQ = [0]
+
+
+def _seq() -> int:
+    _SEQ[0] += 1
+    return _SEQ[0]
+
+
+def _ago(seconds: float) -> str:
+    return (datetime.utcnow() - timedelta(seconds=seconds)).isoformat()
+
+
+def _age(conn, ticket: int, **cols) -> None:
+    """Back-date a pair row. Time passing, without sleeping through it."""
+    sets = ",".join(f"{k}=?" for k in cols)
+    conn.execute(f"UPDATE hedge_position SET {sets} WHERE prop_ticket=?",
+                 (*cols.values(), ticket))
+
+
+def _naked(conn) -> list:
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM alert WHERE kind='hedge_naked' AND cleared_at IS NULL "
+        "ORDER BY dedupe_key")]
 
 
 def _beat(conn, role, **facts):
@@ -2875,6 +3062,9 @@ def main() -> int:
     test_the_mirror_needs_no_stop()
     test_each_phase_has_its_own_fail_line()
     test_moving_the_rollover_hour_forgives_nothing()
+    test_a_refused_hedge_is_not_a_result()
+    test_one_mark_for_every_line_that_can_fail_an_account()
+    test_a_prop_position_with_nothing_behind_it_is_raised()
     test_readiness_names_the_cause()
     test_an_agent_on_a_retired_lineage_is_caught()
     test_a_dead_agents_last_words_are_not_the_present_tense()
