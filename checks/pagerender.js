@@ -441,6 +441,39 @@ api.__setJSON(async (url) => {
     }
   }
 
+  /* THE FLAT STAGE TABLE IS IN THE ORDER THINGS HAPPENED.
+     `attempts` arrives newest account first with each one's stages in `seq`
+     order, so flattening them gave account-descending with chronology only
+     INSIDE each account -- and attempts overlap in time. The `ended` column
+     read 16:36, 17:08, 15:39, 20 Oct, 21 Oct, 19 Oct, which is not an order.
+     This reads the timestamps out of the drawn rows. */
+  {
+    const flat = written['journey-stages'];
+    if (typeof flat === 'string' && flat.includes('<tr>')) {
+      // The `ended` cell is the last one in each row.
+      const when = [...flat.matchAll(/<td class="hint">([^<]*)<\/td>/g)]
+        .map(m => m[1].trim());
+      const real = when.filter(w => w && w !== 'running');
+      const sorted = [...real].sort().reverse();
+      // Dates are rendered for people, so they are compared as drawn: the
+      // test is that the order does not CHANGE when sorted, whatever the
+      // format. A running stage carries no end time and belongs at the top.
+      const topIsLive = when.length === 0 || when[0] === 'running'
+        || real[0] === sorted[0];
+      const ordered = real.every((w, i) => w === real[i]) &&
+        real.join('|') === real.slice().sort((a, b) => (
+          a < b ? 1 : a > b ? -1 : 0)).join('|');
+      if (!ordered || !topIsLive) {
+        failures++;
+        console.log('FAIL every stage is listed in the order it happened | '
+          + when.slice(0, 6).join(' -> '));
+      } else {
+        console.log('PASS every stage is listed in the order it happened'
+          + ` | ${when.length} row(s), newest first`);
+      }
+    }
+  }
+
   if (missing.size) {
     failures++;
     console.log(`FAIL every element the script writes exists | `

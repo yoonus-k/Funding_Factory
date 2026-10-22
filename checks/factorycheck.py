@@ -489,6 +489,91 @@ def test_each_phase_has_its_own_fail_line():
           hedger.stage_params(conn, firm, "eval2").mll_points, 9.0)
 
 
+def test_the_funnel_counts_what_the_list_shows():
+    print("\n22h. how far every attempt got")
+    conn = fresh()
+
+    # Three attempts, three different endings: one blown in phase 1, one that
+    # cleared phase 1 and blew phase 2, one that went all the way to a payout.
+    first = open_one(conn)
+    hedge_settled(conn, first, 600.0)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    second = open_one(conn)
+    hedge_settled(conn, second, -480.0)
+    assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+    hedge_settled(conn, second, 1080.0)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    third = open_one(conn)
+    hedge_settled(conn, third, -480.0)
+    assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+    hedge_settled(conn, third, -864.0)
+    assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+    r = factory.graduate(conn, {"net": 4000.0}, actor="check")
+    assert r.get("ok"), r
+
+    # ...and a fourth that is still on phase 1 and has not traded.
+    fourth = open_one(conn)
+
+    j = factory.journey(conn)
+    f = j["funnel"]
+    by = {row["stage"]: row for row in f["stages"]}
+
+    check("every attempt bought is counted", f["bought"], 4)
+    check("...and only the ones that TRADED are called traded", f["traded"], 3)
+    check("...with the live one named as running", f["running"], 1)
+
+    # THE FUNNEL NARROWS BY ITSELF. An attempt reaches phase 2 only by
+    # clearing phase 1, so `reached` on one row is `cleared` on the one above.
+    check("phase 1 was reached by all four", by["eval1"]["reached"], 4)
+    check("...two cleared it", by["eval1"]["cleared"], 2)
+    check("...one blew there", by["eval1"]["blown"], 1)
+    check("...and one is still on it", by["eval1"]["running"], 1)
+    check("phase 2 was reached by exactly the two that cleared phase 1",
+          by["eval2"]["reached"], by["eval1"]["cleared"])
+    check("...one cleared it, one blew there",
+          [by["eval2"]["cleared"], by["eval2"]["blown"]], [1, 1])
+    check("funded was reached by the one that cleared phase 2",
+          by["funded"]["reached"], by["eval2"]["cleared"])
+    check("...and it paid out", by["funded"]["cleared"], 1)
+
+    # THE RATE IS OF SETTLED ATTEMPTS ONLY. The one still running has not
+    # failed, and counting it as one would make the rate fall every time a
+    # challenge is bought.
+    check("phase 1 cleared 2 of the 3 that settled there",
+          round(by["eval1"]["clear_rate"], 4), round(2 / 3, 4))
+    check("...the running one is not counted against it",
+          by["eval1"]["cleared"] + by["eval1"]["blown"], 3)
+
+    # EVERY ATTEMPT ENDS EXACTLY ONCE, and the endings add back up to the
+    # attempts. A summary that double-counts is worse than none.
+    endings = {e["how"]: e for e in f["endings"]}
+    check("each ending is named for where it happened",
+          sorted(endings), ["blown in eval1", "blown in eval2", "paid out",
+                            "running"])
+    check("...and they account for every attempt",
+          sum(e["n"] for e in f["endings"]), f["bought"])
+    check("...each exactly once", [e["n"] for e in f["endings"]].count(1), 4)
+    check("the net of the endings is the net of the journey",
+          round(sum(e["net"] for e in f["endings"]), 2),
+          round(j["totals"]["net"], 2))
+
+    # AN ERASED ATTEMPT IS NOT A LOSS and must enter none of the rates.
+    before = dict(by["eval1"])
+    assert factory.delete_lineage(conn, {"account_id": fourth,
+                                         "confirm": str(fourth)},
+                                  actor="check")["ok"]
+    f2 = factory.journey(conn)["funnel"]
+    by2 = {row["stage"]: row for row in f2["stages"]}
+    check("an erased attempt leaves the counts it was in",
+          by2["eval1"]["reached"], before["reached"] - 1)
+    check("...and is reported on its own", f2["erased"] >= 1, True)
+    check("...without touching the clear rate, because it never settled",
+          round(by2["eval1"]["clear_rate"], 4),
+          round(before["clear_rate"], 4))
+
+
 def test_erasing_a_lineage_keeps_the_money_it_made():
     print("\n22g. deleting a lineage must not delete money that is at a broker")
     conn = fresh(execute=True)
@@ -1201,8 +1286,10 @@ def test_the_bankroll_is_the_hedge_account_and_nobody_types_it():
 
     # The journey no longer carries any of it -- that was 80% of its payload.
     j = factory.journey(conn)
-    check("the journey is attempts and stages only",
-          sorted(j.keys()), ["attempts", "totals"])
+    # ...plus the funnel, which is DERIVED from `attempts` rather than
+    # queried again, so the summary and the list cannot disagree.
+    check("the journey is attempts, their shape, and the totals",
+          sorted(j.keys()), ["attempts", "funnel", "totals"])
 
     # An agent that has stopped reporting must not have its last balance read as
     # the present tense.
@@ -3151,6 +3238,7 @@ def main() -> int:
     test_the_mirror_needs_no_stop()
     test_each_phase_has_its_own_fail_line()
     test_moving_the_rollover_hour_forgives_nothing()
+    test_the_funnel_counts_what_the_list_shows()
     test_erasing_a_lineage_keeps_the_money_it_made()
     test_a_refused_hedge_is_not_a_result()
     test_one_mark_for_every_line_that_can_fail_an_account()

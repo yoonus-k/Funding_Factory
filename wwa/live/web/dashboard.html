@@ -508,6 +508,46 @@
         }
         #hedge-curve { width:100%; min-height:300px; }
 
+        /* THE FUNNEL. Each stage's track is as wide as the share of attempts
+           that REACHED it, so the attrition is the shape rather than a number
+           you have to subtract -- phase 2 is a third of phase 1 because only a
+           third of them got there. Inside a track, the segments are how those
+           attempts ended, in proportion. Plain flex: no library, nothing to
+           load, and it degrades to readable text if the CSS never arrives. */
+        .funnel-row {
+            display:flex; align-items:center; gap:.75rem; padding:.35rem 0;
+        }
+        .funnel-name {
+            width:5.2rem; flex:none; font-size:.82rem; font-weight:600;
+        }
+        .funnel-reached {
+            width:2.6rem; flex:none; text-align:right; font-size:.82rem;
+            font-variant-numeric:tabular-nums; color:var(--text-dim,#8a93a3);
+        }
+        .funnel-track { flex:1; min-width:0; }
+        .funnel-bar {
+            display:flex; height:1.45rem; border-radius:5px; overflow:hidden;
+            background:rgba(255,255,255,.04); min-width:2px;
+        }
+        .funnel-bar > span {
+            display:flex; align-items:center; justify-content:center;
+            font-size:.72rem; font-weight:600; white-space:nowrap;
+            overflow:hidden; min-width:0;
+        }
+        .funnel-cleared { background:rgba(95,214,164,.30); color:#9ff0cd; }
+        .funnel-blown   { background:rgba(229,85,110,.30); color:#ffb3c0; }
+        .funnel-onit    { background:rgba(94,129,244,.30); color:#b9c8ff; }
+        .funnel-rate {
+            width:4.2rem; flex:none; text-align:right; font-size:.82rem;
+            font-variant-numeric:tabular-nums;
+        }
+        .funnel-money {
+            width:6.5rem; flex:none; text-align:right; font-size:.82rem;
+            font-variant-numeric:tabular-nums; color:var(--text-dim,#8a93a3);
+        }
+        .funnel-key { display:flex; gap:1rem; flex-wrap:wrap; }
+        .funnel-key b { font-weight:600; }
+
         /* THE CHART TOOLTIP, PARENTED TO WHATEVER OWNS THE CHART.
            A modal <dialog> renders in the browser's TOP LAYER -- above every
            stacking context in the document, backdrop included -- and
@@ -2592,6 +2632,41 @@
         <div class="sub-panel" id="fsub-journey">
 
         <div class="portfolio-grid" id="journey-totals" style="margin-bottom:1.5rem;"></div>
+
+        <!-- HOW FAR THEY GOT. The money cards above say what the whole thing
+             came to; this says what happened to the attempts that produced it,
+             which is the question the per-attempt list below can only answer
+             by counting. Built from the same rows that list draws -- see
+             `factory._funnel` -- so the two cannot disagree. -->
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🪜 How far they got</span>
+                <span class="hint">each bar is as wide as the share of attempts
+                    that reached that phase, split by how they left it</span>
+                <span class="spacer"></span>
+                <span class="hint" id="funnel-sub"></span>
+            </div>
+            <div style="padding:.9rem 1.1rem .4rem;" id="funnel-stages"></div>
+            <div class="hint funnel-key" style="padding:.1rem 1.1rem .8rem;">
+                <span><span style="color:#5fd6a4">■</span> cleared it</span>
+                <span><span style="color:#e5556e">■</span> blown there</span>
+                <span><span style="color:#5e81f4">■</span> still on it</span>
+                <span class="spacer"></span>
+                <span>the rate counts SETTLED attempts only — one still
+                    running has not failed</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>how it ended</th><th class="num">attempts</th>
+                        <th class="num">fees</th><th class="num">hedge</th>
+                        <th class="num">payouts</th><th class="num">net</th>
+                    </tr></thead>
+                    <tbody id="funnel-endings"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="funnel-foot"></div>
+        </div>
 
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
@@ -4803,6 +4878,10 @@
             "stage": "المرحلة", "outcome": "النتيجة", "pairs": "الأزواج",
             "hedge P&L": "ربح التحوّط", "cost": "التكلفة",
             "ended": "انتهى", "refused": "مرفوض", "sunk in": "داخل غارق",
+            "🪜 How far they got": "🪜 إلى أين وصلت",
+            "how it ended": "كيف انتهت", "attempts": "المحاولات",
+            "fees": "الرسوم", "hedge": "التحوّط", "payouts": "المدفوعات",
+            "net": "الصافي",
             "sunk out": "خارج غارق", "lots/lot": "عقود/عقد",
             "acct": "الحساب", "ours": "سجلّنا", "delta": "الفرق",
             "orphans": "يتيمة", "verdict": "الحكم", "topic": "الموضوع",
@@ -7999,6 +8078,107 @@ reset ${reset.accounts} account(s) to eval1 and `
             return '<span class="pill ' + cls + '">' + text + '</span>';
         };
 
+        /* AN ENDING IS NOT A STAGE OUTCOME, so it does not go through
+           `jPill`: "blown in eval1" is not a key in `J_PILL` and every row
+           would have come out grey, which is the colour for "we do not know".
+           Blowing up is red wherever it happened, a payout is green, and an
+           attempt still running is blue. */
+        const endPill = (how) => {
+            const h = String(how || '');
+            const cls = h.startsWith('blown') ? 'blown'
+                : h.startsWith('paid') ? 'paid'
+                : h === 'running' ? 'running' : 'gone';
+            return '<span class="pill ' + cls + '">'
+                + escapeHtml(h.toUpperCase()) + '</span>';
+        };
+
+        /* ONE PHASE PER ROW, THE WIDTH BEING THE ATTRITION. An attempt
+           reaches phase 2 only by clearing phase 1, so the tracks narrow by
+           themselves and the gap between them is the thing worth seeing. */
+        const PHASE_NAME = { eval1: 'Phase 1', eval2: 'Phase 2',
+                             funded: 'Funded' };
+
+        function renderFunnel(f) {
+            const stages = f.stages || [];
+            const widest = Math.max(1, ...stages.map(s => s.reached || 0));
+
+            document.getElementById('funnel-sub').innerHTML =
+                '<b>' + (f.bought ?? 0) + '</b> bought · <b>'
+                + (f.traded ?? 0) + '</b> traded · <b>'
+                + (f.running ?? 0) + '</b> still running'
+                + (f.erased ? ' · <b>' + f.erased + '</b> erased' : '');
+
+            /* A SEGMENT WITH NOTHING IN IT IS NOT A ZERO-WIDTH SEGMENT, it is
+               no segment: `flex:0` still renders the border radius and leaves
+               a sliver of colour claiming something happened. */
+            const seg = (n, cls, word) => !n ? '' :
+                `<span class="${cls}" style="flex:${n}" title="${n} ${word}">`
+                + (n) + '</span>';
+
+            document.getElementById('funnel-stages').innerHTML = stages.map(s => {
+                const width = (s.reached / widest) * 100;
+                return '<div class="funnel-row">'
+                    + '<span class="funnel-name">'
+                    + escapeHtml(PHASE_NAME[s.stage] || s.stage) + '</span>'
+                    + '<span class="funnel-reached" title="attempts that opened '
+                    + 'this phase">' + s.reached + '</span>'
+                    + '<span class="funnel-track"><span class="funnel-bar" '
+                    + 'style="width:' + width.toFixed(1) + '%">'
+                    + seg(s.cleared, 'funnel-cleared', 'cleared it')
+                    + seg(s.blown, 'funnel-blown', 'blown here')
+                    + seg(s.running, 'funnel-onit', 'still on it')
+                    + '</span></span>'
+                    /* No settled attempt means NO RATE. A zero there reads as
+                       "everything that tried it failed", which is the opposite
+                       of what an empty sample says. */
+                    + '<span class="funnel-rate" title="cleared, of the ones '
+                    + 'that settled">'
+                    + (s.clear_rate == null ? '<span class="unset">—</span>'
+                       : fNum(s.clear_rate * 100, 0) + '%') + '</span>'
+                    + '<span class="funnel-money" title="what the hedge '
+                    + 'returned in this phase, net of its own costs">'
+                    + fSigned(s.hedge_net) + '</span>'
+                    + '</div>';
+            }).join('') || '<span class="hint">no attempt has opened a phase '
+                          + 'yet.</span>';
+
+            const endings = f.endings || [];
+            document.getElementById('funnel-endings').innerHTML =
+                endings.map(e => {
+                    const live = e.how === 'running';
+                    return '<tr>'
+                        + '<td>' + endPill(e.how) + '</td>'
+                        + '<td class="num">' + e.n + '</td>'
+                        + '<td class="num">' + fNum(e.fee) + '</td>'
+                        + '<td class="num">' + fSigned(e.hedge_net) + '</td>'
+                        + '<td class="num">' + (e.payout
+                            ? fNum(e.payout) : '<span class="unset">—</span>')
+                        + '</td>'
+                        + '<td class="num"><b>' + fSigned(e.net) + '</b>'
+                        + (live ? ' <span class="hint">so far</span>' : '')
+                        + '</td></tr>';
+                }).join('') || '<tr><td colspan="6" class="hint">nothing has '
+                              + 'ended yet.</td></tr>';
+
+            /* THE LINE THE WHOLE DESIGN IS JUDGED BY. K is sized so that a
+               full max-loss returns the sunk cost, so the attempts that BLEW
+               should come to about zero between them -- and this is the first
+               place on the page that can be read off directly. */
+            const blown = endings.filter(e => e.how.startsWith('blown'));
+            const n = blown.reduce((t, e) => t + e.n, 0);
+            const net = blown.reduce((t, e) => t + e.net, 0);
+            document.getElementById('funnel-foot').innerHTML = !n ? '' :
+                '<b>' + n + '</b> attempt(s) have blown, for '
+                + fSigned(net) + ' between them — <b>'
+                + fSigned(net / n) + '</b> each. The hedge is sized so a full '
+                + 'max-loss returns the fee exactly, so this is the number '
+                + 'that should read about zero'
+                + (f.erased ? '. The ' + f.erased + ' erased attempt(s) are '
+                            + 'counted nowhere here: deleting a lineage says '
+                            + 'it never belonged, which is not a loss' : '')
+                + '.';
+        }
+
         async function renderJourney() {
             const d = await getJSON('/factory/journey');
             if (!d) return;
@@ -8018,6 +8198,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                         'what came back: ' + fNum(tot.payout) + ' in payouts')
                 + fCard('NET', fSigned(tot.net),
                         'fees out, payouts in, hedge net of its own costs');
+
+            // -- how far they got --------------------------------------------
+            renderFunnel(d.funnel || {});
 
             // -- one block per attempt ---------------------------------------
             document.getElementById('journey-list').innerHTML = attempts.map(a => {
@@ -8078,8 +8261,25 @@ reset ${reset.accounts} account(s) to eval1 and `
                     : '';
 
             // -- every stage, flat -------------------------------------------
+            /* **IN THE ORDER THEY HAPPENED.** `attempts` arrives newest
+               account first and each one's stages are in `seq` order, so
+               flattening them gave account-descending with chronology only
+               INSIDE each account -- and attempts overlap in time, so the
+               `ended` column read 16:36, 17:08, 15:39, 20 Oct, 21 Oct, 19
+               Oct... which is not an order anybody can follow.
+
+               A stage's own time is when it ENDED, or when it opened if it
+               has not: a running stage is the newest thing on the page and
+               belongs at the top, not wherever its account id happens to
+               put it. */
             const rows = [];
             attempts.forEach(a => (a.stages || []).forEach(s => rows.push([a, s])));
+            const stageWhen = (s) => s.closed_at || s.opened_at || '';
+            rows.sort((x, y) => (stageWhen(y[1]) < stageWhen(x[1]) ? -1
+                                 : stageWhen(y[1]) > stageWhen(x[1]) ? 1
+                                 // Same instant: `seq` is the only thing that
+                                 // can still order two stages of one attempt.
+                                 : (y[1].seq || 0) - (x[1].seq || 0)));
             document.getElementById('journey-stages').innerHTML = rows.map(([a, s]) => '<tr>'
                 + '<td class="num lead">' + a.account_id + '</td>'
                 + '<td>' + s.stage + '</td>'

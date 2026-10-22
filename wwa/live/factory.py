@@ -2531,6 +2531,110 @@ def state(conn: sqlite3.Connection) -> dict:
 _NON_TRADING = ("refused", "pending")
 
 
+#: The ladder, in order. A stage an attempt never reached is not a zero, it is
+#: absent -- `_funnel` only counts stages that actually opened.
+LADDER = ("eval1", "eval2", "funded")
+
+#: What ending a stage outcome means for the attempt as a whole.
+_ENDINGS = {"blown": "blown", "paid_out": "paid out"}
+
+
+def _funnel(attempts: list[dict], erased: int) -> dict:
+    """How far each attempt got, stage by stage, and what each ending netted.
+
+    **DERIVED FROM THE SAME ROWS THE LIST BELOW IT DRAWS**, not from a second
+    set of queries. A summary that counts the attempts one way while the table
+    under it lists them another is worse than no summary: both look
+    authoritative and only one can be right.
+
+    Three things it answers, which nothing on the page did:
+
+      * HOW FAR. `reached` is the number of attempts that opened that stage,
+        `cleared` the number that got through it, `blown` the number that died
+        there. An attempt reaches phase 2 only by clearing phase 1, so the
+        three rows are a funnel and the attrition is the gap between them.
+      * HOW OFTEN. `clear_rate` is cleared / (cleared + blown) -- SETTLED ones
+        only. A running attempt has not failed; counting it as one would make
+        the rate fall every time a challenge is bought.
+      * WHAT IT WAS WORTH. `net` on an ending is what those attempts came to
+        after everything: fees out, payouts in, hedge net of its own costs. On
+        a blow-up the whole design says that should read about zero, and this
+        is the first place on the page it can be read off directly.
+
+    `erased` attempts are counted apart and enter nothing else. They were
+    deleted rather than settled -- a lineage opened against the wrong firm or
+    as a rehearsal is not a loss, and recording it as one poisons exactly the
+    rates this is for.
+    """
+    rows = {stage: {"stage": stage, "reached": 0, "cleared": 0, "blown": 0,
+                    "running": 0, "hedge_net": 0.0, "pairs": 0}
+            for stage in LADDER}
+    endings: dict[str, dict] = {}
+    traded = 0
+
+    for a in attempts:
+        if a["hedge_pnl"] or a["exec_cost"] or any(
+                s["pairs"] for s in a["stages"]):
+            traded += 1
+
+        ending = None
+        for s in a["stages"]:
+            row = rows.get(s["stage"])
+            if row is None:                 # a stage name this code predates
+                continue
+            row["reached"] += 1
+            row["hedge_net"] += s["hedge_pnl"] - s["exec_cost"]
+            row["pairs"] += s["pairs"]
+            outcome = str(s["outcome"] or "")
+            if outcome in ("passed", "paid_out"):
+                row["cleared"] += 1
+            elif outcome == "blown":
+                row["blown"] += 1
+            elif outcome == "running":
+                row["running"] += 1
+            if outcome in _ENDINGS:
+                ending = (f"{_ENDINGS[outcome]} in {s['stage']}"
+                          if outcome == "blown" else _ENDINGS[outcome])
+
+        if ending is None:
+            # No stage said how it ended. Either it is still running, or it
+            # predates `hedge_stage` -- in which case the account's own
+            # `close_reason` is the only thing that knows.
+            ending = ("running" if not a["closed_at"]
+                      else str(a["outcome"] or "closed").replace("_", " "))
+        slot = endings.setdefault(ending, {"how": ending, "n": 0, "net": 0.0,
+                                           "fee": 0.0, "payout": 0.0,
+                                           "hedge_net": 0.0})
+        slot["n"] += 1
+        slot["net"] += a["net_result"]
+        slot["fee"] += a["fee"]
+        slot["payout"] += a["payout"]
+        slot["hedge_net"] += a["hedge_pnl"] - a["exec_cost"]
+
+    for row in rows.values():
+        settled = row["cleared"] + row["blown"]
+        # None, not 0.0: a stage nothing has settled in has no rate, and a
+        # zero there reads as "everything that tried it failed".
+        row["clear_rate"] = (row["cleared"] / settled) if settled else None
+        row["hedge_net"] = round(row["hedge_net"], 2)
+    for slot in endings.values():
+        for k in ("net", "fee", "payout", "hedge_net"):
+            slot[k] = round(slot[k], 2)
+
+    order = {"running": 0}
+    return {
+        "bought": len(attempts),
+        "traded": traded,
+        "running": sum(1 for a in attempts if not a["closed_at"]),
+        "erased": erased,
+        "stages": [rows[stage] for stage in LADDER if rows[stage]["reached"]],
+        # Worst first, so the thing that happens most is at the top -- except
+        # `running`, which is not an ending at all and goes last.
+        "endings": sorted(endings.values(),
+                          key=lambda e: (order.get(e["how"], 1), -e["n"])),
+    }
+
+
 def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
     """Attempt -> stage -> money, for the whole history plus the live attempt.
 
@@ -2646,7 +2750,11 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
     # own endpoint -- `factory.hedge` -- and this one is attempts and stages.
     # That also took 80% of this payload with it, which is what lets the chart
     # over there carry enough points to be worth zooming.
-    return {"attempts": attempts, "totals": totals}
+    return {"attempts": attempts, "totals": totals,
+            # ...and the shape of all of them at once. See `_funnel`: it reads
+            # the list above rather than the database, so the summary and the
+            # rows under it cannot disagree.
+            "funnel": _funnel(attempts, totals["deleted_attempts"])}
 
 
 def hedge_account(conn: sqlite3.Connection) -> dict:
