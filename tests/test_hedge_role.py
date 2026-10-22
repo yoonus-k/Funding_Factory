@@ -34,10 +34,16 @@ def store(tmp_path):
 
 @pytest.fixture
 def mandate():
-    # Phase 1 of the model: sunk 600, K 60, risk 3.3333%. hedge_ratio is already
-    # inside k_per_percent, exactly as the server issues it.
+    # Phase 1 of the model: sunk 600, K 60 on a 100,000 account. hedge_ratio
+    # is already inside k_per_percent, exactly as the server issues it.
+    #
+    # `lots_per_prop_lot` IS NOT OPTIONAL any more. It is K scaled to the
+    # account -- 60 x 100 / 100,000 -- and it is the only way a hedge can be
+    # sized: the stop-distance fallback assumed a nominal risk per trade, and
+    # there is no nominal risk, so `size_hedge` refuses without the factor.
     return Mandate(lineage_id="L1", stage="eval1", k_per_percent=60.0,
-                   risk_pct_points=10.0 / 3.0, max_hedge_lots=6.0,
+                   lots_per_prop_lot=0.06, starting_balance=100_000.0,
+                   max_loss_points=9.0, max_hedge_lots=6.0,
                    version=1, issued_at=NOW())
 
 
@@ -77,8 +83,16 @@ class TestOpening:
         assert pair.state == "open"
         assert pair.prop_side is Side.BUY
         assert pair.hedge_side is Side.SELL          # the whole point
-        # K=60, risk=3.3333 -> $200; stop 315 pts -> 0.63 lots
-        assert pair.lots == pytest.approx(0.63, abs=0.01)
+        # LOT FOR LOT, against the prop trade's OWN size. One prop lot of
+        # gold is 100 oz, so `lots_per_prop_lot` 0.06 gives 0.06.
+        #
+        # This assertion used to read 0.63, from the stop-distance fallback:
+        # K x a NOMINAL 3.3333% risk, divided by the 315-point stop. That
+        # nominal describes a prop trade of 10.58 lots, so a one-lot trade was
+        # hedged more than ten times over -- and an over-hedged blow-up pays
+        # out MORE than was sunk, which turns failing the challenge into a
+        # profit. The fallback is gone; see `sizing.size_hedge`.
+        assert pair.lots == pytest.approx(0.06, abs=0.001)
 
     def test_brackets_are_mirrored_inverted(self, role, store):
         role.handle(prop_market_fill(sl=2646.85, tp=2657.56))
@@ -95,11 +109,19 @@ class TestOpening:
         assert req["side"] is Side.SELL
         assert store.get_pair(5002).state == "pending"
 
-    def test_no_stop_is_refused_loudly(self, role, store):
+    def test_no_stop_is_still_hedged_lot_for_lot(self, role, store):
+        """A stop is not needed to SIZE the mirror -- the price move cancels.
+
+        It used to be refused here, which left the prop position completely
+        unhedged: strictly worse than hedging it without a mirrored bracket.
+        The refusal was really the stop-distance fallback failing, because
+        that path divides by the stop; with the fallback gone, the only thing
+        a missing stop costs is exit PARITY at the broker.
+        """
         acts = role.handle(prop_market_fill(sl=None))
-        assert acts[0].kind == "refused"
-        assert acts[0].severity == "critical"
-        assert role.session.sent == []
+        assert [a.kind for a in acts] == ["placed"]
+        assert store.get_pair(5001).lots == pytest.approx(0.06, abs=0.001)
+        assert role.session.sent != []
 
     def test_unusable_mandate_refuses_rather_than_guessing_k(self, role, store):
         role.mandate.issued_at = NOW() - timedelta(seconds=10_000)
@@ -855,7 +877,7 @@ class TestMandateDrivesTheAgent:
 
     def _payload(self, **over):
         base = dict(lineage_id="L1", stage="eval1", k_per_percent=60.0,
-                    risk_pct_points=10.0 / 3.0, version=2,
+                    version=2,
                     issued_at=NOW().isoformat(), ttl_seconds=900.0,
                     execute=True, require_confirm=False,
                     basis_alert_points=12.0, deadman_seconds=600.0,

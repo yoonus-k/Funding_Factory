@@ -13,19 +13,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 
 from prop_hedge.sizing import (
-    LotSpec, basis_points, hedge_per_trade, mirrored_brackets, size_hedge,
+    LotSpec, basis_points, mirrored_brackets, size_hedge,
 )
 
 # XAUUSD on Exness: point 0.01, 1 lot = 100 oz, so $1 per point per lot.
 GOLD = LotSpec(min_lot=0.01, max_lot=200.0, lot_step=0.01,
                point_value=1.0, contract_size=100.0)
 
-P1_RISK = 10.0 / 3.0     # MLL 10% / N 3 -> 3.3333 percentage points
-FUNDED_RISK = 2.0        # MLL 10% / N 5
+# What the 2025 backtest happened to risk per trade. NOT a setting any more,
+# here or anywhere: the trader sizes each trade on its own merits, and these
+# are simply the sizes the oracle's rows were taken at.
+P1_RISK = 10.0 / 3.0
+FUNDED_RISK = 2.0
 
 
-class TestHedgePerTrade:
-    """Row 9 of Prop_hedge.xlsx: Hedge/Trade = Hedge/% x Risk%."""
+class TestKIsPerPoint:
+    """Row 9 of Prop_hedge.xlsx, read the way the model actually works.
+
+    `hedge_per_trade(K, risk)` used to live in `sizing`, and the agent sized a
+    hedge from a NOMINAL risk per trade. It is gone, because the nominal was a
+    fiction -- the trader risks what the setup is worth, 1% to 4.5%. K is
+    dollars per percentage POINT of prop drawdown, so a trade's cover is K
+    times that trade's own size, and these are the same three rows.
+    """
 
     @pytest.mark.parametrize("k, risk, expected", [
         (60.0, P1_RISK, 200.0),       # Phase 1,  sunk 600
@@ -33,62 +43,70 @@ class TestHedgePerTrade:
         (162.0, FUNDED_RISK, 324.0),  # Funded,   sunk 1620
     ])
     def test_matches_the_workbook(self, k, risk, expected):
-        assert hedge_per_trade(k, risk) == pytest.approx(expected, abs=0.01)
+        assert k * risk == pytest.approx(expected, abs=0.01)
+
+    def test_the_cover_follows_the_trade(self):
+        """One K answers every trade size, which is the whole point."""
+        k = 60.0
+        assert [k * r for r in (1.0, 2.5, 4.5)] == [60.0, 150.0, 270.0]
+        # ...and only the TOTAL fall matters, not how it was split up.
+        assert k * (1.0 + 2.5 + 4.5) == pytest.approx(k * 8.0)
 
 
 class TestSizeHedge:
     def test_funded_peak_matches_the_backtest(self):
-        """K=348.32 at 2% risk on a 139-point stop produced 5.00 lots live."""
-        s = size_hedge(k_per_percent=348.32, risk_pct_points=FUNDED_RISK,
-                       stop_distance_points=139.0, spec=GOLD, max_hedge_lots=6.0)
-        assert s.ok
+        """K=348.32, a 2% prop trade on a 139-point stop: 5.00 lots live.
+
+        Sized lot-proportionally, which is the only path there is now. The
+        factor is K scaled to the account and the prop trade's own size does
+        the rest.
+        """
+        start, contract = 100_000.0, 100.0
+        factor = 348.32 * 100.0 / start
+        prop_lots = (FUNDED_RISK / 100.0 * start) / (contract * 1.39)
+        s = size_hedge(k_per_percent=348.32, stop_distance_points=139.0,
+                       spec=GOLD, max_hedge_lots=6.0, prop_lots=prop_lots,
+                       lots_per_prop_lot=factor, prop_contract_size=contract)
+        assert s.ok, s.refusal
         assert s.lots == pytest.approx(5.01, abs=0.01)
-        assert s.hedge_per_trade == pytest.approx(696.64, abs=0.01)
-
-    def test_phase1_typical(self):
-        """K=68.2 at 3.3333% on a $3.15 stop (315 points)."""
-        s = size_hedge(k_per_percent=68.2, risk_pct_points=P1_RISK,
-                       stop_distance_points=315.0, spec=GOLD, max_hedge_lots=6.0)
-        assert s.ok
-        assert s.lots == pytest.approx(0.72, abs=0.01)
-
-    def test_scale_invariant_to_stop_distance_only(self):
-        """Doubling the stop halves the lots. Nothing else is in the formula."""
-        a = size_hedge(k_per_percent=100.0, risk_pct_points=2.0,
-                       stop_distance_points=200.0, spec=GOLD, max_hedge_lots=50.0)
-        b = size_hedge(k_per_percent=100.0, risk_pct_points=2.0,
-                       stop_distance_points=400.0, spec=GOLD, max_hedge_lots=50.0)
-        assert a.lots == pytest.approx(b.lots * 2, abs=0.01)
+        assert s.hedge_per_trade == pytest.approx(696.64, abs=2.0)
 
     def test_rounds_down_never_up(self):
         """Rounding up over-hedges, which makes blowing up profitable."""
-        s = size_hedge(k_per_percent=100.0, risk_pct_points=2.0,
-                       stop_distance_points=1050.0, spec=GOLD, max_hedge_lots=6.0)
+        s = size_hedge(k_per_percent=100.0, stop_distance_points=1050.0,
+                       spec=GOLD, max_hedge_lots=6.0,
+                       prop_lots=1.0, lots_per_prop_lot=0.19047)
         assert s.raw_lots == pytest.approx(0.19047, abs=0.0001)
         assert s.lots == 0.19          # not 0.20
 
     def test_k_zero_turns_the_hedge_off(self):
         """Payouts have retired the sunk cost. The model working, not a fault."""
-        s = size_hedge(k_per_percent=0.0, risk_pct_points=P1_RISK,
-                       stop_distance_points=315.0, spec=GOLD, max_hedge_lots=6.0)
+        s = size_hedge(k_per_percent=0.0, stop_distance_points=315.0,
+                       spec=GOLD, max_hedge_lots=6.0,
+                       prop_lots=1.0, lots_per_prop_lot=0.068)
         assert not s.ok
         assert "nothing left to recover" in s.refusal
 
-    def test_no_stop_is_refused_only_on_the_legacy_path(self):
-        """Stop-distance sizing genuinely cannot work without a stop. It is now
-        the FALLBACK, reached only by a mandate issued before the control host
-        shipped `lots_per_prop_lot`."""
-        s = size_hedge(k_per_percent=60.0, risk_pct_points=P1_RISK,
-                       stop_distance_points=0.0, spec=GOLD, max_hedge_lots=6.0)
+    def test_without_the_factor_it_refuses_rather_than_guessing(self):
+        """The fallback is GONE, and this is why.
+
+        It multiplied K by a nominal risk per trade and divided by the stop,
+        so a trade at a third of nominal was hedged three times over -- and an
+        over-hedged blow-up pays out MORE than was sunk, which turns failing
+        the challenge into a profit. There is no nominal risk to fall back to
+        any more, so the only honest answer is to refuse.
+        """
+        s = size_hedge(k_per_percent=60.0, stop_distance_points=315.0,
+                       spec=GOLD, max_hedge_lots=6.0,
+                       prop_lots=0.10, lots_per_prop_lot=0.0)
         assert not s.ok
-        assert s.method == "stop_distance"
-        assert "no stop" in s.refusal
+        assert "nominal risk" in s.refusal
 
     def test_a_stopless_trade_is_hedged_lot_for_lot(self):
         """The price move cancels out of the mirror, so no stop is needed to
         size. Refusing here left the prop position completely unhedged, which is
         strictly worse than hedging it without a mirrored bracket."""
-        s = size_hedge(k_per_percent=75.0, risk_pct_points=P1_RISK,
+        s = size_hedge(k_per_percent=75.0,
                        stop_distance_points=0.0, spec=GOLD, max_hedge_lots=6.0,
                        prop_lots=4.0, lots_per_prop_lot=0.075)
         assert s.ok, s.refusal
@@ -96,17 +114,21 @@ class TestSizeHedge:
         assert s.lots == pytest.approx(0.30)
 
     def test_lot_proportional_tracks_the_REAL_risk_not_the_nominal(self):
-        """The bug this replaces. Stop-distance sizing multiplies K by the
-        mandate's nominal risk%, so it assumes every prop trade is sized to
-        exactly that. Risk 1% instead of 3.33% and it over-hedges 3.3x -- which
-        makes a blow-up pay out MORE than the sunk cost and turns failure into
-        profit, breaking the invariant the whole model rests on."""
+        """The bug this replaces, and the reason the fallback is gone.
+
+        Stop-distance sizing multiplied K by the mandate's nominal risk%, so
+        it assumed every prop trade was sized to exactly that. Risk 1% instead
+        of 3.33% and it over-hedged 3.3x -- which makes a blow-up pay out MORE
+        than the sunk cost and turns failure into profit, breaking the
+        invariant the whole model rests on. The trader risks anywhere from 1%
+        to 4.5%, so being wrong was the normal case and not the edge one.
+        """
         # Same stop, a third of the size: the hedge must be a third as big.
-        big = size_hedge(k_per_percent=60.0, risk_pct_points=P1_RISK,
+        big = size_hedge(k_per_percent=60.0,
                          stop_distance_points=3000.0, spec=GOLD,
                          max_hedge_lots=6.0, prop_lots=11.11,
                          lots_per_prop_lot=0.06)
-        small = size_hedge(k_per_percent=60.0, risk_pct_points=P1_RISK,
+        small = size_hedge(k_per_percent=60.0,
                            stop_distance_points=3000.0, spec=GOLD,
                            max_hedge_lots=6.0, prop_lots=3.33,
                            lots_per_prop_lot=0.06)
@@ -114,19 +136,10 @@ class TestSizeHedge:
         assert small.lots == pytest.approx(0.19)
         assert big.lots > small.lots * 3
 
-        # The legacy path never sees prop_lots at all, so it returns the same
-        # hedge for a trade risking 1% as for one risking 3.33%. That is the
-        # error, stated as a test.
-        legacy = [size_hedge(k_per_percent=60.0, risk_pct_points=P1_RISK,
-                             stop_distance_points=3000.0, spec=GOLD,
-                             max_hedge_lots=6.0).lots
-                  for _ in (11.11, 3.33)]
-        assert legacy[0] == legacy[1] == pytest.approx(0.06)
-
     def test_a_different_contract_size_is_scaled_not_assumed(self):
         """A mini contract on one side would silently make the hedge a tenth of
         what it should be."""
-        mini = size_hedge(k_per_percent=75.0, risk_pct_points=P1_RISK,
+        mini = size_hedge(k_per_percent=75.0,
                           stop_distance_points=0.0, spec=GOLD,
                           max_hedge_lots=6.0, prop_lots=4.0,
                           lots_per_prop_lot=0.075, prop_contract_size=10.0)
@@ -153,15 +166,17 @@ class TestSizeHedge:
 
     def test_over_ceiling_refuses_rather_than_clamping(self):
         """A clamp would report success while leaving the lineage under-hedged."""
-        s = size_hedge(k_per_percent=348.0, risk_pct_points=FUNDED_RISK,
-                       stop_distance_points=50.0, spec=GOLD, max_hedge_lots=6.0)
+        s = size_hedge(k_per_percent=348.0, stop_distance_points=50.0,
+                       spec=GOLD, max_hedge_lots=6.0,
+                       prop_lots=20.0, lots_per_prop_lot=0.348)
         assert not s.ok
         assert "refusing rather than under-hedging" in s.refusal
         assert s.raw_lots > 6.0        # still reported, for the dashboard
 
     def test_below_broker_minimum_refuses_rather_than_rounding_up(self):
-        s = size_hedge(k_per_percent=1.0, risk_pct_points=0.1,
-                       stop_distance_points=10_000.0, spec=GOLD, max_hedge_lots=6.0)
+        s = size_hedge(k_per_percent=1.0, stop_distance_points=10_000.0,
+                       spec=GOLD, max_hedge_lots=6.0,
+                       prop_lots=0.01, lots_per_prop_lot=0.001)
         assert not s.ok
         assert "below broker minimum" in s.refusal
 

@@ -30,7 +30,7 @@ from prop_hedge.events import Event, Kind, Side
 from prop_hedge.store import Store
 
 MANDATE = {"lineage_id": "9", "stage": "eval1", "k_per_percent": 75.0,
-           "risk_pct_points": 10.0 / 3.0, "max_hedge_lots": 6.0,
+           "max_hedge_lots": 6.0,
            "lots_per_prop_lot": 0.075, "version": 1}
 
 PROP_PORT, HEDGE_PORT = 8791, 8792

@@ -47,7 +47,7 @@ def now_iso(offset_s: float = 0.0) -> str:
 def payload(**over) -> dict:
     base = dict(lineage_id="9", stage="eval2", k_per_percent=195.0,
                 lots_per_prop_lot=0.195, starting_balance=100000.0,
-                risk_pct_points=3.0, version=3, issued_at=now_iso(),
+                version=3, issued_at=now_iso(),
                 ttl_seconds=900.0, execute=True, require_confirm=False,
                 max_hedge_lots=6.0, symbol_map={"XAUUSDm": "XAUUSDr"})
     base.update(over)
@@ -136,7 +136,7 @@ GOLD = LotSpec(min_lot=0.01, max_lot=200.0, lot_step=0.01, point_value=0.1,
 
 def _lots(lots_per_prop_lot: float, k: float, prop_lots: float = 5.0) -> float:
     return size_hedge(
-        k_per_percent=k, risk_pct_points=3.0, stop_distance_points=8092.0,
+        k_per_percent=k, stop_distance_points=8092.0,
         spec=GOLD, max_hedge_lots=6.0, prop_lots=prop_lots,
         lots_per_prop_lot=lots_per_prop_lot, prop_contract_size=100.0).lots
 

@@ -208,7 +208,6 @@ class HedgeRole:
 
         sizing = size_hedge(
             k_per_percent=self.mandate.k_per_percent,
-            risk_pct_points=self.mandate.risk_pct_points,
             stop_distance_points=stop_points,
             spec=LotSpec(spec.min_lot, spec.max_lot, spec.lot_step,
                          spec.point_value, spec.contract_size),

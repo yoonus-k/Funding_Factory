@@ -71,16 +71,6 @@ class Sizing:
         return not self.refusal and self.lots > 0.0
 
 
-def hedge_per_trade(k_per_percent: float, risk_pct_points: float) -> float:
-    """Dollars the hedge must return when the prop account loses one full stop.
-
-    `risk_pct_points` is in PERCENTAGE POINTS (3.3333 for 3.3333%), matching the
-    workbook and the MQL5 code, where `riskPct * 100.0` is passed around. Phase 1
-    of the model: K=60, risk=3.3333 -> $200.
-    """
-    return k_per_percent * risk_pct_points
-
-
 def lots_from_prop_lots(prop_lots: float, lots_per_prop_lot: float,
                         prop_contract: float | None,
                         hedge_contract: float) -> float:
@@ -115,7 +105,6 @@ def lots_from_prop_lots(prop_lots: float, lots_per_prop_lot: float,
 def size_hedge(
     *,
     k_per_percent: float,
-    risk_pct_points: float,
     stop_distance_points: float,
     spec: LotSpec,
     max_hedge_lots: float,
@@ -132,25 +121,33 @@ def size_hedge(
     if spec.point_value <= 0.0:
         return Sizing(refusal=f"point_value is {spec.point_value} - symbol spec not loaded")
 
-    if lots_per_prop_lot > 0.0 and prop_lots > 0.0:
-        method = "lot_proportional"
-        raw = lots_from_prop_lots(prop_lots, lots_per_prop_lot,
-                                  prop_contract_size, spec.contract_size)
-        # For the dashboard only: what this returns if the prop trade runs to
-        # its stop. Zero when there is no stop, which is honest -- without one
-        # there is no single number the hedge "should" return.
-        target = raw * stop_distance_points * spec.point_value
-    else:
-        # Fallback: a mandate issued before the control host shipped
-        # `lots_per_prop_lot`. Needs a stop, and assumes nominal risk.
-        method = "stop_distance"
-        if stop_distance_points <= 0.0:
-            return Sizing(
-                refusal="prop trade has no stop and this mandate carries no "
-                        "lots_per_prop_lot - cannot size a hedge",
-                method=method)
-        target = hedge_per_trade(k_per_percent, risk_pct_points)
-        raw = target / (stop_distance_points * spec.point_value)
+    # **THE ONLY WAY TO SIZE A HEDGE.** There used to be a fallback here for a
+    # mandate issued before the control host shipped `lots_per_prop_lot`: take
+    # the mandate's NOMINAL risk per trade, multiply by K for a dollar target,
+    # and divide by the stop. It assumed every prop trade was sized to exactly
+    # that nominal figure -- and the trader sizes each trade on its own merits,
+    # anywhere from 1% to 4.5%. A 1% trade hedged against a 3.33% nominal
+    # over-hedges by 3.3x, which makes a blow-up pay out MORE than the sunk
+    # cost and turns failing the challenge into a profit: the one invariant
+    # this model rests on, broken by a path that could not know it was wrong.
+    #
+    # There is no nominal risk any more -- see the control host's
+    # `StageParams` -- so the assumption has nothing left to stand on and the
+    # branch is gone. Lot-proportional needs no stop, no point size and no
+    # risk: the price move cancels. Without the factor, REFUSE.
+    if not (lots_per_prop_lot > 0.0 and prop_lots > 0.0):
+        return Sizing(
+            refusal=("no lots_per_prop_lot on this mandate (or no prop volume) "
+                     "- a hedge cannot be sized from a nominal risk the trader "
+                     "does not trade to"),
+            method="lot_proportional")
+    method = "lot_proportional"
+    raw = lots_from_prop_lots(prop_lots, lots_per_prop_lot,
+                              prop_contract_size, spec.contract_size)
+    # For the dashboard only: what this returns if the prop trade runs to
+    # its stop. Zero when there is no stop, which is honest -- without one
+    # there is no single number the hedge "should" return.
+    target = raw * stop_distance_points * spec.point_value
 
     # Round DOWN to the broker's step. Down rather than nearest: rounding up
     # over-hedges, and an over-hedged failure pays out more than the sunk cost,

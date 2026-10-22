@@ -44,7 +44,13 @@ class Mandate:
     lineage_id: str = ""
     stage: str = ""                     # eval1 | eval2 | funded
     k_per_percent: float = 0.0          # hedge_ratio is ALREADY APPLIED -- see below
-    risk_pct_points: float = 0.0        # 3.3333 for 3.3333%
+    # NO RISK PER TRADE. The control host used to send `risk_pct_points`, a
+    # nominal max-loss/N, and this side refused any mandate without one --
+    # then used it only in a sizing fallback that assumed every prop trade was
+    # that size. The trader risks what the setup is worth, so the number was a
+    # fiction and the fallback over-hedged whenever it was wrong. K is per
+    # percentage POINT of prop drawdown and `lots_per_prop_lot` carries it, so
+    # a trade's cover follows that trade's own size with nothing to assume.
     # The firm's max-loss line for THIS STAGE, in whole points (9.0 for 9%).
     # THE SAME NUMBER K IS SIZED FROM -- K = sunk / (MLL% - friction) -- so the
     # line the prop account is declared dead at and the line the hedge is sized
@@ -108,8 +114,6 @@ class Mandate:
             # Not an error: payouts have retired the sunk cost, so there is
             # nothing left to recover and the hedge is correctly off.
             return "K is zero - nothing left to recover"
-        if self.risk_pct_points <= 0.0:
-            return f"risk_pct_points is {self.risk_pct_points}"
         return ""
 
     @property
@@ -126,7 +130,6 @@ class Mandate:
             lineage_id=str(d.get("lineage_id", "")),
             stage=str(d.get("stage", "")),
             k_per_percent=float(d.get("k_per_percent", 0.0)),
-            risk_pct_points=float(d.get("risk_pct_points", 0.0)),
             max_loss_points=float(d.get("max_loss_points") or 0.0),
             starting_balance=float(d.get("starting_balance") or 0.0),
             max_hedge_lots=float(d.get("max_hedge_lots", 0.0)),
@@ -149,7 +152,6 @@ class Mandate:
         return json.dumps({
             "lineage_id": self.lineage_id, "stage": self.stage,
             "k_per_percent": self.k_per_percent,
-            "risk_pct_points": self.risk_pct_points,
             "max_loss_points": self.max_loss_points,
             "starting_balance": self.starting_balance,
             "max_hedge_lots": self.max_hedge_lots,

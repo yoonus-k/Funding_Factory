@@ -565,7 +565,7 @@ class TestAutoStaysAuto:
         app.v["lineage"].set("auto")
         app._got_lineage({"mandate": {"lineage_id": "15", "stage": "eval1",
                                       "k_per_percent": 68.5,
-                                      "risk_pct_points": 3.0}})
+                                      "max_loss_points": 9.0}})
         assert app.v["lineage"].get() == "auto"
 
     def test_an_explicitly_pinned_agent_still_follows_along(self, app):

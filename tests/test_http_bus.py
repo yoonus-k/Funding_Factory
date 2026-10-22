@@ -39,7 +39,7 @@ NODE_HEADER = "X-Node-Id"
 
 MANDATE = {
     "lineage_id": "7", "stage": "eval1", "k_per_percent": 55.0,
-    "risk_pct_points": 3.3333333333333335, "max_hedge_lots": 6.0,
+    "max_hedge_lots": 6.0,
     "hedge_ratio": 0.5, "version": 3, "ttl_seconds": 900.0,
     "symbol_map": {"XAUUSD": "XAUUSDr"}, "revoked": False,
     "execute": False, "require_confirm": True, "mirror_brackets": True,

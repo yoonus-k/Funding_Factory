@@ -39,8 +39,13 @@ class Rig:
                              starting_balance=100_000.0, max_loss_pct=0.10)
 
         self.store = Store(tmp_path / "hedge.db")
+        # `lots_per_prop_lot` is K scaled to the account, and it is the ONLY
+        # way a hedge can be sized now: the stop-distance fallback assumed a
+        # nominal risk per trade, and there is no nominal risk.
         self.mandate = Mandate(lineage_id="L1", stage="eval1",
-                               k_per_percent=ratio_k, risk_pct_points=10.0 / 3.0,
+                               k_per_percent=ratio_k,
+                               lots_per_prop_lot=ratio_k * 100.0 / 100_000.0,
+                               starting_balance=100_000.0, max_loss_points=9.0,
                                max_hedge_lots=6.0, version=1, issued_at=NOW())
         self.hedge = HedgeRole(session=self.hedge_term, store=self.store,
                                mandate=self.mandate, execute=execute,
