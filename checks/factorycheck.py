@@ -618,8 +618,13 @@ def test_an_agent_on_a_retired_lineage_is_caught():
           "lineage 9" in row["detail"], True)
     check("...and says how wrong every hedge is",
           "2.9x the right size" in row["detail"], True)
-    check("...and the fix is to restart the agent",
-          "restart the hedge agent" in row["fix"], True)
+    # THE AGENT HEALS ITSELF NOW, so the fix says what the operator should
+    # actually conclude: it re-asks every refresh and drops a stale pin by
+    # itself, so a mismatch that outlives one interval means it is not running.
+    check("...and the fix says a lasting mismatch means it is not running",
+          "restart it" in row["fix"], True)
+    check("...while still naming the direction that breaks the model",
+          "failing the challenge profitable" in row["fix"], True)
 
     # -- the mandate row stops lying about which lineage ------------------
     check("the mandate row reports the HELD lineage, not the configured one",
@@ -1769,8 +1774,11 @@ def test_a_settled_attempt_authorises_nothing():
           pf["state"], "bad")
     check("...and names the lineage it is wrongly sizing from",
           str(first) in rows["mandate lineage"]["detail"], True)
-    check("...and the fix is the pin",
-          "auto" in (rows["mandate"]["fix"] or ""), True)
+    # It used to say "check the agent's lineage_id (use 'auto')". `auto` is
+    # the default now and a stale pin is dropped the first time it fails, so
+    # the remaining cause is simply that nothing is open.
+    check("...and the fix is to open a lineage",
+          "open a lineage" in (rows["mandate"]["fix"] or ""), True)
 
 
 def _touch(conn, aid, balance, equity, stamp):

@@ -1995,8 +1995,10 @@ def preflight(conn: sqlite3.Connection) -> dict:
         else:
             detail = (hf.get("mandate_why_not") or "no mandate") + as_of
         check("mandate", "mandate", usable, detail,
-              "" if usable else "open a lineage, or check the agent's "
-                                "lineage_id (use 'auto')")
+              "" if usable else "open a lineage. The agent stands itself down "
+                                "when there is none and picks the next one up "
+                                "within a refresh, so there is nothing to "
+                                "restart unless this persists")
 
         # The one that would have caught it: is the agent's K the LIVE one?
         live = hedger.mandate(conn)
@@ -2014,9 +2016,12 @@ def preflight(conn: sqlite3.Connection) -> dict:
                          if ratio > 1.05 else
                          f" - every hedge is {ratio:.2f}x the right size"
                          if 0 < ratio < 0.95 else ""),
-                      "restart the hedge agent. Over-hedging is the dangerous "
-                      "direction: a full max-loss then pays out MORE than the "
-                      "sunk cost, which makes failing the challenge profitable")
+                      "the agent re-asks every refresh and drops a stale pin "
+                      "by itself, so a mismatch that outlives one interval "
+                      "means it is not running - restart it. Over-hedging is "
+                      "the dangerous direction: a full max-loss then pays out "
+                      "MORE than the sunk cost, which makes failing the "
+                      "challenge profitable")
             else:
                 check("mandate lineage", "mandate lineage", True,
                       f"agent and host agree on lineage {held}{as_of}", "")
