@@ -171,6 +171,26 @@ class HedgeRole:
             return [Action("refused", ev.prop_ticket, detail=wrong,
                            severity="critical", event=self._refusal(ev, wrong))]
 
+        # **THE FILL AND THE MANDATE MUST BE ABOUT THE SAME ATTEMPT.** Both
+        # roles follow the control host independently, on their own refresh
+        # clocks, so for up to one refresh interval after a lineage changes
+        # the prop side can be stamping fills for the new attempt while this
+        # side still holds the old one's K. Sizing from it would be a 2x
+        # over-hedge in the common case -- a fresh eval1 (K ~72) mirrored at
+        # the blown eval2's (~145) -- and an over-hedged failure pays out more
+        # than was sunk, which turns blowing up into a profit.
+        #
+        # Refusing is loud, visible and recoverable: the next refresh clears
+        # it. Guessing is silent and is not.
+        mine = str(self.mandate.lineage_id or "")
+        theirs = str(ev.lineage_id or "")
+        if mine and theirs and mine != theirs:
+            why = (f"this fill is for lineage {theirs} and the mandate is for "
+                   f"{mine} - refusing rather than sizing from the wrong "
+                   f"attempt's K")
+            return [Action("refused", ev.prop_ticket, detail=why,
+                           severity="critical", event=self._refusal(ev, why))]
+
         hedge_symbol = self.symbol_map.get(ev.symbol, ev.symbol)
         if self.symbol_map and ev.symbol not in self.symbol_map:
             # Only when a map EXISTS and omits this symbol. An empty map is a

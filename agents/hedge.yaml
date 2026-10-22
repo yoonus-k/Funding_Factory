@@ -6,7 +6,7 @@ control_url: https://sync.trading2030.online
 dashboard_key_env: PH_MASTER_KEY
 bus: direct
 poll_interval_ms: 50
-lineage_id: 24
+lineage_id: auto
 state_dir: C:\ProgramData\prop_hedge
 log_level: INFO
 direct_bind: 127.0.0.1:8771

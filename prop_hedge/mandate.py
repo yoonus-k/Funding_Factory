@@ -74,6 +74,19 @@ class Mandate:
     ttl_seconds: float = 900.0
     symbol_map: dict[str, str] = field(default_factory=dict)
     revoked: bool = False
+    # WHY THE HOST SAID THERE IS NOTHING TO HEDGE, if it did. Set by
+    # `MandateCache.stand_down` and cleared by the next mandate that arrives.
+    #
+    # This is not the same as `revoked`, which is a property of a lineage that
+    # ENDED. A stand-down is the host answering "nothing is open" -- between a
+    # blown attempt and the next purchase, or after a delete -- and until it
+    # existed the agent simply coasted on the cached mandate until its 900s
+    # TTL ran out. Fifteen minutes is long enough for the operator to reset
+    # the demo to 100,000 and start the next challenge, and those first trades
+    # were then hedged from the DEAD attempt's K: a fresh eval1 (K ~72)
+    # mirrored at a blown eval2's K (~145) is a 2x over-hedge, and an
+    # over-hedged failure pays out more than was sunk.
+    stood_down: str = ""
 
     # Agent-side knobs. They ride on the mandate so there is ONE place to change
     # them -- the dashboard. They were carried and then ignored, which meant
@@ -105,6 +118,9 @@ class Mandate:
     def why_not(self) -> str:
         if self.revoked:
             return "mandate revoked (lineage graduated or locked)"
+        # BEFORE the age check, because the whole point is not to wait for it.
+        if self.stood_down:
+            return self.stood_down
         if self.version == 0 or self.issued_at is None:
             return "no mandate received yet"
         if self.expired:
@@ -140,6 +156,7 @@ class Mandate:
             ttl_seconds=float(d.get("ttl_seconds", 900.0)),
             symbol_map=dict(d.get("symbol_map") or {}),
             revoked=bool(d.get("revoked", False)),
+            stood_down=str(d.get("stood_down") or ""),
             execute=bool(d.get("execute", False)),
             require_confirm=bool(d.get("require_confirm", True)),
             mirror_brackets=bool(d.get("mirror_brackets", True)),
@@ -159,7 +176,8 @@ class Mandate:
             "hedge_ratio": self.hedge_ratio, "version": self.version,
             "issued_at": self.issued_at.isoformat() if self.issued_at else None,
             "ttl_seconds": self.ttl_seconds, "symbol_map": self.symbol_map,
-            "revoked": self.revoked, "execute": self.execute,
+            "revoked": self.revoked, "stood_down": self.stood_down,
+            "execute": self.execute,
             "require_confirm": self.require_confirm,
             "mirror_brackets": self.mirror_brackets,
             "basis_alert_points": self.basis_alert_points,
@@ -274,6 +292,9 @@ class MandateCache:
                 held.k_per_percent, incoming.k_per_percent,
                 held.lots_per_prop_lot, incoming.lots_per_prop_lot)
 
+        # A MANDATE ARRIVING IS THE ANSWER to "is anything open", so any
+        # stand-down it supersedes is over by definition.
+        incoming.stood_down = ""
         self.current = incoming
         self._store.put(self.KEY, incoming.to_json())
         return self.current
@@ -325,14 +346,63 @@ class MandateCache:
         self.current.revoked = True
         self._store.put(self.KEY, self.current.to_json())
 
+    def stand_down(self, reason: str) -> bool:
+        """The host ANSWERED and has nothing for us. Stop now, do not coast.
 
-def acquire(bus, cfg) -> dict | None:
+        **A MANDATE MUST NOT OUTLIVE THE LINEAGE IT WAS ISSUED FOR.** Until
+        this existed, a fetch that came back empty did nothing at all: the
+        cached mandate stayed `usable` until its 900-second TTL ran out, and
+        fifteen minutes is long enough for the operator to reset the demo to
+        100,000 and start the next challenge. Those first trades were hedged
+        from the dead attempt's K -- a fresh eval1 (K ~72) mirrored at a blown
+        eval2's (~145) is a 2x over-hedge, and an over-hedged failure pays out
+        more than was sunk, which turns blowing up into a profit.
+
+        Only for an answer, never for a silence. A control host that cannot be
+        reached has said nothing, and the cached mandate is exactly what the
+        cache is for -- standing down on a dropped packet would leave a live
+        prop position unhedged for the length of an outage. See `acquire`.
+
+        Returns True the first time, so the caller can log it once.
+        """
+        reason = str(reason or "the control host has no lineage to hedge")
+        if self.current.stood_down == reason:
+            return False
+        self.current.stood_down = reason
+        self._store.put(self.KEY, self.current.to_json())
+        return True
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """What came back when we asked what to hedge. THREE outcomes, not two.
+
+        mandate is not None   -> work to this
+        answered, no mandate  -> the host says nothing is open. STAND DOWN.
+        not answered          -> we could not ask. Keep what is cached.
+
+    The middle one used to be indistinguishable from the last, and both did
+    nothing: `acquire` returned None either way and the caller simply let the
+    cached mandate age. See `MandateCache.stand_down` for what that cost.
+    """
+
+    mandate: dict | None = None
+    answered: bool = False
+    reason: str = ""
+
+    @property
+    def stand_down(self) -> bool:
+        return self.answered and self.mandate is None
+
+
+def acquire(bus, cfg) -> Answer:
     """Fetch the mandate this host should be working to.
 
     A pinned lineage that no longer resolves is the commonest way the hedge
     stops working: a challenge is settled or deleted, the next one is opened,
     and the config still names the old id. The agent then refuses every trade
-    while reporting itself healthy.
+    while reporting itself healthy. `lineage_id: auto` is the default for
+    exactly that reason -- there is nothing to go stale.
 
     The factory is sequential -- `factory.open_lineage` refuses while one is
     live -- so there is exactly one right answer, and taking it beats refusing.
@@ -341,7 +411,7 @@ def acquire(bus, cfg) -> dict | None:
     """
     fetch = getattr(bus, "fetch_mandate", None)
     if fetch is None:
-        return None
+        return Answer(reason="this bus cannot fetch a mandate")
     want = cfg.pinned_lineage()
     payload = fetch(want)
     # A REVOKED ANSWER IS AS DEAD AS NO ANSWER, and it used not to count. The
@@ -358,16 +428,42 @@ def acquire(bus, cfg) -> dict | None:
         log.warning("lineage %s came back REVOKED; asking for the active one",
                     want)
         payload = None
-    if payload is not None or not want:
-        return payload
+    if payload is not None:
+        return Answer(mandate=payload, answered=True)
+    if not want:
+        return Answer(answered=_answered(bus), reason=_reason(bus))
 
     payload = fetch(None)
     if payload is None:
-        return None
+        return Answer(answered=_answered(bus), reason=_reason(bus))
     log.warning("lineage %s is no longer active; following the active lineage "
-                "%s instead (stage %s, K %.2f). Set 'lineage_id: auto' to make "
-                "this the normal case.",
+                "%s instead (stage %s, K %.2f). The pin is dropped: this host "
+                "now follows whatever is open. Write 'lineage_id: auto' in the "
+                "config to make that survive a restart.",
                 want, payload.get("lineage_id"), payload.get("stage"),
                 float(payload.get("k_per_percent") or 0.0))
-    cfg.lineage_id = str(payload.get("lineage_id") or "")
-    return payload
+    # **DROP THE PIN, DO NOT MOVE IT.** This used to write the NEW lineage's id
+    # into the config, which pins the host again -- to a number that goes stale
+    # the moment that attempt settles, and then the whole dance repeats. Every
+    # cycle has a window in which the agent asks for a dead id first and only
+    # falls back afterwards, and the operator never gets out of it.
+    #
+    # A pin that has just been demonstrated stale is not evidence for a
+    # different pin. It is evidence that this host should not be pinned.
+    cfg.lineage_id = "auto"
+    return Answer(mandate=payload, answered=True)
+
+
+def _answered(bus) -> bool:
+    """Did the control host REPLY, or could we not reach it?
+
+    The bus knows; it is the only thing that does. A transport that has not
+    been taught the difference is treated as silent, which is the cautious
+    reading: a silence keeps the cached mandate rather than standing the
+    hedge down on a dropped packet.
+    """
+    return bool(getattr(bus, "last_mandate_answered", False))
+
+
+def _reason(bus) -> str:
+    return str(getattr(bus, "last_mandate_reason", "") or "")

@@ -45,7 +45,12 @@ class Config:
     # that lineage is settled or deleted the hedge silently refuses every trade
     # while looking perfectly healthy. That failure cost three separate
     # evenings; pinning is now opt-in.
-    lineage_id: str = ""
+    #
+    # The default is the WORD, not the empty string. Both mean "follow the
+    # active lineage", but a file that says `lineage_id: auto` says so to the
+    # person reading it, and `setup_gui` writes it that way -- a blank field
+    # reads as something nobody got round to filling in.
+    lineage_id: str = "auto"
 
     terminal: TerminalConfig = field(default_factory=TerminalConfig)
 

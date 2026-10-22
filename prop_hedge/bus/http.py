@@ -59,6 +59,8 @@ class HttpBus:
         # Without it every cause looks the same from the log: a lineage that was
         # deleted, one that never opened, and a cable pulled out of the wall.
         self.last_mandate_reason = ""
+        # ...and whether the host REPLIED at all. See `fetch_mandate`.
+        self.last_mandate_answered = False
 
         # One connection, reused. `_lock` because the supervisor's tick and the
         # drain can both reach the wire, and two threads sharing one HTTP
@@ -151,6 +153,12 @@ class HttpBus:
             body = self._get(path)
         except Exception as exc:
             log.debug("mandate fetch failed: %s", exc)
+            # A SILENCE IS NOT AN ANSWER. The agent stands its hedge down when
+            # the host says there is no lineage, and keeps the cached mandate
+            # when it simply could not ask -- standing down on a dropped
+            # packet would leave a live prop position unhedged for the length
+            # of an outage. Only the transport knows which of the two it is.
+            self.last_mandate_answered = False
             self.last_mandate_reason = f"control host unreachable: {exc}"
             return None
         # The endpoint answers {"mandate": {...}} or {"mandate": null, "reason":
@@ -166,9 +174,11 @@ class HttpBus:
                 # lineage that was settled or deleted while this agent kept
                 # asking for it by id.
                 reason = f"{reason} (asked for lineage {lineage_id})"
+            self.last_mandate_answered = True
             self.last_mandate_reason = reason
             log.debug("no mandate: %s", reason)
             return None
+        self.last_mandate_answered = True
         self.last_mandate_reason = ""
         return m
 

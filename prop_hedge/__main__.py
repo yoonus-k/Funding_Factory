@@ -115,11 +115,21 @@ def run_prop(cfg) -> int:
 
     def on_tick(now) -> None:
         if mandates.needs_refresh():
-            payload = mandate_mod.acquire(bus, cfg)
+            answer = mandate_mod.acquire(bus, cfg)
             mandates.mark_attempt()
-            if payload:
-                mandates.accept(payload)
+            if answer.mandate:
+                mandates.accept(answer.mandate)
                 adopt_terms()
+            elif answer.stand_down and mandates.stand_down(answer.reason):
+                # THE BREACH LINE STAYS. This role is read-only and its job is
+                # to notice the prop account dying; the last line the host gave
+                # it is a better guess than a default, and dropping it would
+                # make a stood-down agent stop watching for the one thing it
+                # watches for. The lineage stamp stays too -- the host refiles
+                # an event that names a settled attempt.
+                log.warning("the control host has no lineage to hedge (%s). "
+                            "Still watching this account at %.2f%%.",
+                            answer.reason, role.max_loss_pct * 100.0)
         for ev in role.poll():
             bus.publish(ev)
 
@@ -200,14 +210,35 @@ def run_hedge(cfg) -> int:
 
     def on_tick(now) -> None:
         if mandates.needs_refresh():
-            payload = mandate_mod.acquire(bus, cfg)
+            answer = mandate_mod.acquire(bus, cfg)
             mandates.mark_attempt()
-            if payload:
-                role.mandate = mandates.accept(payload)
+            if answer.mandate:
+                role.mandate = mandates.accept(answer.mandate)
                 # The server is the ONE place these are edited. Carrying them on
                 # the mandate and then not applying them is how the dashboard's
                 # execute toggle came to do nothing at all.
                 mandates.apply_to(role, guard, cfg)
+            elif answer.stand_down:
+                # **STOP NOW, DO NOT COAST.** The host answered and has
+                # nothing open. Without this the cached mandate stayed usable
+                # until its 900-second TTL ran out, and fifteen minutes is
+                # long enough for the operator to reset the demo and start the
+                # next challenge -- whose first trades were then hedged from
+                # the dead attempt's K. See `MandateCache.stand_down`.
+                #
+                # Existing pairs are still managed: PairGuard closes a hedge
+                # whose prop leg has gone whatever the mandate says, and
+                # abandoning a live pair would be far worse than refusing a
+                # new one.
+                if mandates.stand_down(answer.reason):
+                    log.warning("standing down: %s. Existing pairs are still "
+                                "managed; new fills will be REFUSED until a "
+                                "lineage is open.", answer.reason)
+                # The role holds the same object the cache does, so the
+                # flag is already visible to it -- said out loud anyway,
+                # because "it happens to be the same object" is not a
+                # property anybody should have to know.
+                role.mandate = mandates.current
             elif mandates.current.expired and mandates.should_warn():
                 # Say WHY. "Unreachable" was asserted here regardless of cause,
                 # so a reachable host with no open lineage -- or a mandate the

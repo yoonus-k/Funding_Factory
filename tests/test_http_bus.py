@@ -224,9 +224,16 @@ class FakeBus:
 
     def fetch_mandate(self, lineage_id=None):
         self.asked.append(lineage_id)
+        # The real transports set this: it is how `acquire` tells "the host
+        # says nothing is open" from "I could not reach the host", and it
+        # stands the hedge down only on the first.
+        self.last_mandate_answered = True
         if lineage_id is None:
-            return self.active
-        return self.known.get(str(lineage_id))
+            got = self.active
+        else:
+            got = self.known.get(str(lineage_id))
+        self.last_mandate_reason = "" if got else "no active lineage"
+        return got
 
 
 class Cfg:
@@ -242,7 +249,7 @@ def test_auto_asks_for_whatever_is_active():
     from prop_hedge.mandate import acquire
     bus = FakeBus(active=dict(MANDATE, lineage_id="9"))
     got = acquire(bus, Cfg("auto"))
-    assert got["lineage_id"] == "9"
+    assert got.mandate["lineage_id"] == "9"
     assert bus.asked == [None], "a host on auto must not pin anything"
 
 
@@ -256,9 +263,14 @@ def test_a_dead_pin_falls_through_to_the_active_lineage():
 
     got = acquire(bus, cfg)
 
-    assert got["lineage_id"] == "9", "it must follow rather than refuse"
+    assert got.mandate["lineage_id"] == "9", "it must follow rather than refuse"
     assert bus.asked == ["8", None]
-    assert cfg.lineage_id == "9", "and re-pin, so the next poll asks directly"
+    # **AND STOP PINNING.** This used to write "9" back, which pins the host
+    # again -- to a number that goes stale the moment attempt 9 settles, and
+    # then the same fallback runs on the next lineage, and the next. Every
+    # cycle spends a refresh interval asking for a dead id. A pin just shown
+    # to be stale is evidence against pinning, not for a different pin.
+    assert cfg.lineage_id == "auto"
 
 
 def test_a_live_pin_is_honoured_and_nothing_else_is_asked():
@@ -271,13 +283,22 @@ def test_a_live_pin_is_honoured_and_nothing_else_is_asked():
 
     got = acquire(bus, cfg)
 
-    assert got["lineage_id"] == "8"
+    assert got.mandate["lineage_id"] == "8"
     assert bus.asked == ["8"], "no fallback when the pin resolves"
+    assert cfg.lineage_id == "8", "a pin that WORKS is left alone"
 
 
 def test_no_lineage_at_all_is_still_a_refusal():
-    """Following the active lineage must not invent one."""
+    """Following the active lineage must not invent one.
+
+    And it is a STAND-DOWN, not a shrug: the host answered, so the agent
+    stops hedging now rather than coasting on the cached mandate until its
+    900-second TTL runs out. Fifteen minutes is long enough for the operator
+    to reset the demo and start the next challenge.
+    """
     from prop_hedge.mandate import acquire
     bus = FakeBus(active=None)
-    assert acquire(bus, Cfg("8")) is None
-    assert acquire(bus, Cfg("auto")) is None
+    for cfg in (Cfg("8"), Cfg("auto")):
+        got = acquire(bus, cfg)
+        assert got.mandate is None
+        assert got.stand_down is True

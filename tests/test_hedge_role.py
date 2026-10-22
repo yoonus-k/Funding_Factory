@@ -130,6 +130,64 @@ class TestOpening:
         assert "mandate" in acts[0].detail
         assert role.session.sent == []
 
+    def test_a_stood_down_mandate_refuses_immediately(self, role, store):
+        """**A MANDATE MUST NOT OUTLIVE THE LINEAGE IT WAS ISSUED FOR.**
+
+        When the host answers "nothing is open" the agent stands down. Before
+        that existed, an empty fetch did nothing at all and the cached mandate
+        stayed usable until its 900-second TTL ran out -- long enough for the
+        operator to reset the demo to 100,000 and start the next challenge,
+        whose first trades were then hedged from the DEAD attempt's K. A fresh
+        eval1 (K ~72) mirrored at a blown eval2's (~145) is a 2x over-hedge,
+        and an over-hedged failure pays out more than was sunk.
+
+        Note the mandate is nowhere near its TTL here. That is the point.
+        """
+        assert role.mandate.usable
+        role.mandate.stood_down = "no active lineage"
+        acts = role.handle(prop_market_fill())
+        assert [a.kind for a in acts] == ["refused"]
+        assert acts[0].severity == "critical"
+        assert "no active lineage" in acts[0].detail
+        assert role.session.sent == []
+
+    def test_a_fill_for_another_lineage_is_refused(self, role, store):
+        """Both roles follow the host on their own refresh clocks, so for up
+        to one interval the prop side can be stamping fills for the NEW
+        attempt while this side still holds the old one's K. Sizing from it is
+        the same 2x over-hedge, silently."""
+        ev = prop_market_fill()
+        object.__setattr__(ev, "lineage_id", "L2")      # the mandate says L1
+        acts = role.handle(ev)
+        assert [a.kind for a in acts] == ["refused"]
+        assert "lineage L2" in acts[0].detail and "L1" in acts[0].detail
+        assert role.session.sent == []
+
+    def test_an_unstamped_fill_is_not_a_mismatch(self, role, store):
+        """Only when BOTH name a lineage. An event that names none is not
+        evidence of disagreement, and refusing it would leave the prop
+        position unhedged over a missing field."""
+        ev = prop_market_fill()
+        object.__setattr__(ev, "lineage_id", None)
+        assert [a.kind for a in role.handle(ev)] == ["placed"]
+
+    def test_a_stand_down_still_closes_what_is_already_open(self, role, store):
+        """Refusing a NEW pair is right; abandoning a live one is not.
+
+        The hedge leg of an open pair is the only thing standing between the
+        prop position and an unhedged loss, so the guard closes it whatever
+        the mandate says. "Stop hedging" must never mean "stop managing".
+        """
+        role.handle(prop_market_fill())
+        assert store.get_pair(5001).state == "open"
+        role.mandate.stood_down = "no active lineage"
+
+        guard = PairGuard(role=role)
+        # The prop leg is gone, and the guard is the only thing that knows.
+        acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
+        assert [a.kind for a in acts] == ["closed"], acts
+        assert store.get_pair(5001).state == "closed"
+
     def test_shadow_mode_computes_everything_and_sends_nothing(self, store, mandate):
         r = HedgeRole(session=FakeSession(), store=store, mandate=mandate,
                       execute=False, require_confirm=False)

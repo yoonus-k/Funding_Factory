@@ -264,13 +264,27 @@ class TestAPinnedLineageThatHasSettled:
     """
 
     class Bus:
-        def __init__(self, answers):
+        """A control host that answers. `last_mandate_answered` is how the
+        real transports tell "nothing is open" from "I could not ask", and
+        `acquire` stands the hedge down only on the first."""
+
+        def __init__(self, answers, reachable=True):
             self.answers = answers
             self.asked = []
+            self.reachable = reachable
+            self.last_mandate_answered = False
+            self.last_mandate_reason = ""
 
         def fetch_mandate(self, want):
             self.asked.append(want)
-            return self.answers.get(want)
+            if not self.reachable:
+                self.last_mandate_answered = False
+                self.last_mandate_reason = "control host unreachable: boom"
+                return None
+            self.last_mandate_answered = True
+            got = self.answers.get(want)
+            self.last_mandate_reason = "" if got else "no active lineage"
+            return got
 
     def cfg(self, pinned):
         class C:
@@ -288,27 +302,30 @@ class TestAPinnedLineageThatHasSettled:
                         None: live})
         cfg = self.cfg("14")
         got = mandate_mod.acquire(bus, cfg)
-        assert got is live, "a revoked pin must not be accepted"
+        assert got.mandate is live, "a revoked pin must not be accepted"
         assert bus.asked == ["14", None]
-        # ...and the config moves on, so the heartbeat stops claiming 14.
-        assert cfg.lineage_id == "15"
+        # **THE PIN IS DROPPED, NOT MOVED.** It used to be rewritten to the
+        # new lineage's id -- which pins the host again, to a number that goes
+        # stale the moment THAT attempt settles, and the whole dance repeats.
+        # A pin just shown to be stale is not evidence for a different pin.
+        assert cfg.lineage_id == "auto"
 
     def test_an_empty_pin_still_falls_back(self):
         """The case that already worked, kept so the new branch cannot eat it."""
         live = {"lineage_id": "15", "k_per_percent": 68.58, "revoked": False}
         bus = self.Bus({"14": None, None: live})
-        assert mandate_mod.acquire(bus, self.cfg("14")) is live
+        assert mandate_mod.acquire(bus, self.cfg("14")).mandate is live
 
     def test_a_LIVE_pin_is_honoured_without_a_second_call(self):
         pinned = {"lineage_id": "14", "k_per_percent": 66.0, "revoked": False}
         bus = self.Bus({"14": pinned, None: {"lineage_id": "15"}})
-        assert mandate_mod.acquire(bus, self.cfg("14")) is pinned
+        assert mandate_mod.acquire(bus, self.cfg("14")).mandate is pinned
         assert bus.asked == ["14"], "a usable pin must not be second-guessed"
 
     def test_auto_asks_once_and_takes_what_is_open(self):
         live = {"lineage_id": "15", "revoked": False}
         bus = self.Bus({None: live})
-        assert mandate_mod.acquire(bus, self.cfg("auto")) is live
+        assert mandate_mod.acquire(bus, self.cfg("auto")).mandate is live
         assert bus.asked == [None]
 
     def test_a_revoked_ACTIVE_mandate_is_still_returned(self):
@@ -318,4 +335,32 @@ class TestAPinnedLineageThatHasSettled:
         treated as stale."""
         revoked = {"lineage_id": "15", "revoked": True, "k_per_percent": 0.0}
         bus = self.Bus({None: revoked})
-        assert mandate_mod.acquire(bus, self.cfg("auto")) is revoked
+        assert mandate_mod.acquire(bus, self.cfg("auto")).mandate is revoked
+
+    # ---- an answer is not a silence ---------------------------------------
+    def test_nothing_open_is_an_ANSWER_and_stands_the_hedge_down(self):
+        """The host replied and has nothing. That is a fact, not an outage."""
+        bus = self.Bus({})
+        got = mandate_mod.acquire(bus, self.cfg("auto"))
+        assert got.mandate is None
+        assert got.answered is True
+        assert got.stand_down is True
+        assert got.reason == "no active lineage"
+
+    def test_an_unreachable_host_is_NOT_a_stand_down(self):
+        """Standing down on a dropped packet would leave a live prop position
+        unhedged for the length of an outage. A silence says nothing, and the
+        cached mandate is exactly what the cache is for."""
+        bus = self.Bus({None: {"lineage_id": "15"}}, reachable=False)
+        got = mandate_mod.acquire(bus, self.cfg("auto"))
+        assert got.mandate is None
+        assert got.answered is False
+        assert got.stand_down is False
+
+    def test_a_dead_pin_on_an_empty_host_is_a_stand_down_too(self):
+        """Asked for 14, got nothing; asked for whatever is open, got nothing.
+        Both answered, so there is genuinely nothing to hedge."""
+        bus = self.Bus({})
+        got = mandate_mod.acquire(bus, self.cfg("14"))
+        assert bus.asked == ["14", None]
+        assert got.stand_down is True
