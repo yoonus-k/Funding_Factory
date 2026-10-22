@@ -892,8 +892,11 @@ def account_delete(conn: sqlite3.Connection, account_id: int,
     # `hedge_ledger` IS in `ACCOUNT_TABLES`, so a delete reached from the Fleet
     # table would take the frozen K, the sunk cost and the friction history with
     # it -- silently, and for an account the hedge agent may still be mirroring.
-    # `factory.delete_lineage` passes `allow_factory` because it checks the
-    # lineage is not carrying pairs first; this door has no such check.
+    # `factory.delete_lineage` passes `allow_factory` because it refuses while
+    # a hedge is still OPEN and detaches the settled ones rather than letting
+    # this delete destroy them; this door does neither. (It said so before it
+    # was true: nothing checked, and deleting a lineage that had hedged took
+    # 453.92 of real money out of the books while it sat in the float.)
     if not allow_factory and (refusal := _not_the_factorys(
             conn, account_id,
             "Erase it with the 🗑 on the Factory tab, which refuses while the "

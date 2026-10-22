@@ -489,6 +489,95 @@ def test_each_phase_has_its_own_fail_line():
           hedger.stage_params(conn, firm, "eval2").mll_points, 9.0)
 
 
+def test_erasing_a_lineage_keeps_the_money_it_made():
+    print("\n22g. deleting a lineage must not delete money that is at a broker")
+    conn = fresh(execute=True)
+    # One heartbeat registers the float, and a funding row gives it a book to
+    # compare against the broker. Nobody types a hedge account in.
+    factory.heartbeat(conn, {"role": "hedge", "lineage_id": "1",
+                             "session_alive": True, "execute": True,
+                             "broker_login": 474741214, "currency": "USD",
+                             "balance": 3000.0, "equity": 3000.0,
+                             "margin_free": 3000.0}, node_id="hedge-pc-1")
+    factory.hedge_movement(conn, {"hedge_account_id": 1, "kind": "funding",
+                                  "amount": 3000.0}, actor="check")
+    aid = open_one(conn)
+    hedge_settled(conn, aid, 264.04, cost=2.45)
+    hedge_settled(conn, aid, 194.78, cost=2.45)
+    # ...and the broker's own balance moved by what those two pairs made, so
+    # the books and the broker start the way a healthy float does.
+    factory.heartbeat(conn, {"role": "hedge", "lineage_id": "1",
+                             "session_alive": True, "execute": True,
+                             "broker_login": 474741214, "currency": "USD",
+                             "balance": 3000.0 + 264.04 + 194.78 - 4.90,
+                             "equity": 3000.0 + 264.04 + 194.78 - 4.90,
+                             "margin_free": 3000.0}, node_id="hedge-pc-1")
+
+    before_book = factory.reconcile(conn, 1)
+    before_bank = fleet.bankroll(conn)
+    check("the float's books agree with the broker to start with",
+          before_book["agrees"], True)
+
+    r = factory.delete_lineage(conn, {"account_id": aid, "confirm": str(aid)},
+                               actor="check")
+    check("the lineage is erased", r.get("ok"), True)
+    check("the account is gone", conn.execute(
+        "SELECT COUNT(*) n FROM prop_account WHERE account_id=?",
+        (aid,)).fetchone()["n"], 0)
+    check("...with its ledger", conn.execute(
+        "SELECT COUNT(*) n FROM hedge_ledger WHERE account_id=?",
+        (aid,)).fetchone()["n"], 0)
+    check("...and its stages", conn.execute(
+        "SELECT COUNT(*) n FROM hedge_stage WHERE account_id=?",
+        (aid,)).fetchone()["n"], 0)
+
+    # **BUT THE PAIRS ARE REAL POSITIONS THAT REALLY TRADED.** They were in
+    # `ACCOUNT_TABLES`, so the delete destroyed them -- and the money they
+    # made does not leave the broker because a record did. On the live box
+    # that was 453.92: the float's book fell to 3,000.00 against a broker
+    # balance of 3,453.92, a drift and a critical, for money sitting exactly
+    # where it had always been.
+    after_book = factory.reconcile(conn, 1)
+    after_bank = fleet.bankroll(conn)
+    check("the pairs are detached, not destroyed", r["hedge_pairs_detached"], 2)
+    check("...so the float's book has not moved", after_book["book"],
+          before_book["book"])
+    check("...and still agrees with the broker", after_book["agrees"], True)
+    check("...with no drift invented", after_book["drift"], 0.0)
+    check("the money is still counted as being in the float",
+          after_bank["in_hedge_accounts"], before_bank["in_hedge_accounts"])
+    check("...and the strategy's result is unchanged",
+          after_bank["net"], before_bank["net"])
+    check("...as is the total", after_bank["total"], before_bank["total"])
+    check("they still know which broker account holds them", conn.execute(
+        "SELECT COUNT(*) n FROM hedge_position WHERE account_id IS NULL "
+        "AND hedge_account_id=1").fetchone()["n"], 2)
+    check("...and no longer point at a stage that is gone", conn.execute(
+        "SELECT COUNT(*) n FROM hedge_position WHERE stage_id IS NOT NULL "
+        "AND stage_id NOT IN (SELECT stage_id FROM hedge_stage)"
+    ).fetchone()["n"], 0)
+    # The fee is the settled case this follows: paying a prop firm is not
+    # undone by deleting the record of the purchase.
+    check("the fee survives as an expense", after_bank["fees_paid"],
+          before_bank["fees_paid"])
+
+    # A LIVE HEDGE IS NOT A RECORD, IT IS A POSITION. Nothing here can close
+    # one, and erasing the lineage erases the prop leg it is paired with.
+    second = open_one(conn)
+    conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
+                        hedge_ticket, hedge_account_id, state, opened_at)
+                    VALUES (?,?,?,1,'open',?)""",
+                 (8801, second, 9801, factory.now()))
+    r = factory.delete_lineage(conn, {"account_id": second,
+                                      "confirm": str(second)}, actor="check")
+    check("a lineage with a LIVE hedge is refused", r.get("ok"), False)
+    check("...naming the position that must be closed first",
+          "9801" in str(r.get("why") or r.get("error") or r), True)
+    check("...and nothing was erased", conn.execute(
+        "SELECT COUNT(*) n FROM prop_account WHERE account_id=?",
+        (second,)).fetchone()["n"], 1)
+
+
 def test_a_refused_hedge_is_not_a_result():
     print("\n22f. a send the broker rejected did not make money")
     conn = fresh()
@@ -3062,6 +3151,7 @@ def main() -> int:
     test_the_mirror_needs_no_stop()
     test_each_phase_has_its_own_fail_line()
     test_moving_the_rollover_hour_forgives_nothing()
+    test_erasing_a_lineage_keeps_the_money_it_made()
     test_a_refused_hedge_is_not_a_result()
     test_one_mark_for_every_line_that_can_fail_an_account()
     test_a_prop_position_with_nothing_behind_it_is_raised()

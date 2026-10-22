@@ -351,6 +351,28 @@ def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     opened against the wrong firm, as a rehearsal, or at a fee that was never
     actually charged. Only the operator knows whether money moved, so the
     dashboard asks, and the default is the one that cannot invent money.
+
+    **AND THE HEDGE PAIRS SURVIVE, FOR THE SAME REASON THE FEE DOES.**
+    `hedge_position` is in `ACCOUNT_TABLES`, so the delete took every pair the
+    lineage ever opened -- and those pairs are REAL POSITIONS THAT REALLY
+    TRADED at a real broker. Account 24's two pairs had earned 453.92 net,
+    which is sitting in the Exness float right now: destroying the record of
+    them left the float's book at 3,000.00 against a broker balance of
+    3,453.92, a 453.92 drift and a `hedge_ledger_drift` critical, for money
+    that had not gone anywhere.
+
+    `control.account_delete`'s own docstring claimed this door "refuses while
+    the hedge still holds pairs against it". It did not; nothing checked.
+
+    So, exactly as with the fee: `account_id -> NULL`, keeping
+    `hedge_account_id` so the float still reconciles and `fleet.bankroll`
+    still counts the money, with a note naming the attempt they belonged to.
+    What is lost is the attribution to an account that no longer exists, which
+    is what deleting it means.
+
+    A pair that is still OPEN is refused outright. That is a live position at
+    a broker, paired with a prop leg this is about to erase all knowledge of,
+    and no record change can close it.
     """
     account_id = body.get("account_id") or _active_id(conn)
     if not account_id:
@@ -365,6 +387,23 @@ def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
             "the record of it is worth keeping -- retire it with graduate, or "
             "pass force to delete it anyway.".format(account_id, preview["payout"]),
             account_id=int(account_id), payout=preview["payout"])
+
+    # A LIVE HEDGE IS NOT A RECORD, IT IS A POSITION. Erasing the lineage
+    # erases every trace of the prop leg it is paired with, and nothing here
+    # can close either one. Settle or close it first.
+    live = conn.execute(
+        "SELECT prop_ticket, hedge_ticket, state FROM hedge_position "
+        " WHERE account_id=? AND state IN ('open','pending') "
+        "   AND hedge_ticket IS NOT NULL", (account_id,)).fetchall()
+    if live and not body.get("force"):
+        return _refuse(
+            "account {} still has {} hedge position(s) open at the broker "
+            "({}). Deleting the lineage cannot close them and would erase the "
+            "prop legs they are paired with. Close them first.".format(
+                account_id, len(live),
+                ", ".join(str(r["hedge_ticket"]) for r in live)),
+            account_id=int(account_id),
+            open_pairs=[dict(r) for r in live])
 
     # BEFORE the delete, because the delete is what would take it. A detached
     # fee is no longer selected by `account_id=?`, so it simply survives.
@@ -381,6 +420,19 @@ def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                  WHERE account_id = ? AND kind = 'eval_fee'""",
             (int(account_id), preview.get("firm_id"), now()[:10], int(account_id)))
 
+    # ...and the same for the pairs, and before the same delete. They are the
+    # record of real positions at a real broker, and the money they made is
+    # in the float whatever happens to this account row. `stage_id` goes with
+    # the stage rows that are about to be deleted; `stage` keeps the name, so
+    # a detached pair still says which phase it was opened in.
+    detached = conn.execute(
+        """UPDATE hedge_position
+              SET account_id = NULL, stage_id = NULL,
+                  note = COALESCE(NULLIF(note,'') || ' | ', '')
+                         || 'attempt #' || ? || ' erased ' || ?
+            WHERE account_id = ?""",
+        (int(account_id), now()[:10], int(account_id))).rowcount
+
     result = control.account_delete(conn, int(account_id),
                                     confirm=body.get("confirm"), actor=actor,
                                     allow_factory=True)
@@ -391,8 +443,10 @@ def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                          "net_result": preview["net_result"],
                          "stage": preview.get("phase"),
                          "fee": preview["fee"]},
-                 after={"deleted": result.get("deleted"), "fee_kept": kept})
+                 after={"deleted": result.get("deleted"), "fee_kept": kept,
+                        "hedge_pairs_detached": detached})
     result["hedge_pairs"] = preview["hedge_pairs"]
+    result["hedge_pairs_detached"] = detached
     result["fee_kept"] = kept
     return result
 
