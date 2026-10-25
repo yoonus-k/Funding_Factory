@@ -62,8 +62,80 @@ HEAL_DRY=${HEAL_DRY:-}      # set to 1 to say what it would do and stop
 HEAL_STATE=/var/lib/mt5-heal
 HEAL_INHIBIT=/opt/tradesync/no-heal   # touch this and heal does nothing
 TRADESYNC_ENV=/opt/tradesync/tradesync.env
+# **A RESTART THAT NEVER WORKS IS NOT A REPAIR.** After this many consecutive
+# restarts with the terminal still not reporting, the watchdog stops calling
+# it a transient and says so loudly. 4 at a 900s cooldown is an hour.
+#
+# 17-25 October: MT5-M took a LiveUpdate to a build that will not run under
+# this Wine, died before writing a log, and heal restarted it every fifteen
+# minutes for EIGHT DAYS -- some seven hundred times. Every one of them was
+# logged as a restart and none of them said the restarts were not working, so
+# the only outward sign was a `node_stale` WARN that nothing escalates and
+# `/health` does not count. The signal source was down for eight days on a
+# box that watches itself every two minutes.
+HEAL_GIVEUP=${HEAL_GIVEUP:-4}
+VENV_PYTHON=/opt/tradesync/venv/bin/python
 
 have_wmctrl() { command -v wmctrl >/dev/null 2>&1; }
+
+# SAY SO WHERE SOMEBODY LOOKS. `node_stale` is a warn and `/health` does not
+# count warns, so eight days of a dead signal source looked exactly like a
+# healthy box. This raises a CRITICAL against the node, which `/health` does
+# count and the channel does push -- once, because `raise_alert` dedupes on
+# the key and a condition that persists is one alert re-sighted.
+#
+# It clears itself: `safety.check_stale_nodes` clears `node_stale` when the
+# node reports again, and this is cleared from the same place for the same
+# reason -- see `clear_heal_alert` below, called when a terminal comes back.
+heal_is_not_working() {
+    local n=$1 node=$2 age=$3 tries=$4
+    [ -x "$VENV_PYTHON" ] || return 0
+    "$VENV_PYTHON" - "$n" "$node" "$age" "$tries" <<'PY' 2>/dev/null || true
+import os, sqlite3, sys
+sys.path.insert(0, "/opt/tradesync")
+os.environ.setdefault("WWA_TRADESYNC_DB", "/opt/tradesync/tradesync.db")
+from wwa.live import safety
+
+n, node, age, tries = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+conn = sqlite3.connect(os.environ["WWA_TRADESYNC_DB"], timeout=30.0)
+conn.row_factory = sqlite3.Row
+conn.isolation_level = None
+safety.raise_alert(
+    conn, "mt5_heal_failing", "critical",
+    f"MT5-{n} ({node}) has been restarted {tries} times and still is not "
+    f"reporting - silent for {age // 3600}h. The watchdog cannot fix this; "
+    f"look at the terminal's own log, it is the only thing that says why.",
+    dedupe_key=f"mt5_heal_failing:{n}", node_id=node,
+    detail={"terminal": f"MT5-{n}", "node_id": node, "stale_seconds": age,
+            "restarts": tries,
+            "log": f"/root/.wine/drive_c/MT5-{n}/logs/",
+            "note": "a terminal that restarts cleanly and still never reports "
+                    "is usually one that cannot START: an MT5 LiveUpdate to a "
+                    "build this Wine will not run dies before writing a log "
+                    "at all. Compare its terminal64.exe with the others."})
+conn.commit()
+PY
+}
+
+# ...and the counter resets the moment it works. Without this the alert
+# outlives the fault: the terminal comes back, nothing clears the count, and
+# the next unrelated blip starts at four.
+clear_heal_alert() {
+    local n=$1
+    rm -f "$HEAL_STATE/$1" 2>/dev/null || true
+    [ -x "$VENV_PYTHON" ] || return 0
+    "$VENV_PYTHON" - "$n" <<'PY' 2>/dev/null || true
+import os, sqlite3, sys
+sys.path.insert(0, "/opt/tradesync")
+os.environ.setdefault("WWA_TRADESYNC_DB", "/opt/tradesync/tradesync.db")
+from wwa.live import safety
+conn = sqlite3.connect(os.environ["WWA_TRADESYNC_DB"], timeout=30.0)
+conn.row_factory = sqlite3.Row
+conn.isolation_level = None
+safety.clear_alert(conn, f"mt5_heal_failing:{sys.argv[1]}")
+conn.commit()
+PY
+}
 
 # The window belonging to terminal N. Matched on _NET_WM_PID rather than on the
 # title, because MT5's title is its LOGIN -- the one thing that does not tell you
@@ -341,7 +413,11 @@ case "${1:-status}" in
         # minutes of a fleet with no signal source, the watchdog
         # declining to act and saying so once every two minutes.
         if [ "$age" -lt "$HEAL_STALE_SECONDS" ]; then
-            rm -f "$HEAL_STATE/$n"
+            # IT IS REPORTING, so whatever was wrong is over: the attempt
+            # count goes with the state file, and so does any `heal is not
+            # working` alert raised while it was not. An alert that outlives
+            # its condition is one nobody believes the next time.
+            clear_heal_alert "$n"
             continue
         fi
 
@@ -359,21 +435,41 @@ case "${1:-status}" in
             fi
         fi
 
+        # The state file is "<when> <consecutive restarts that did not
+        # work>". A bare timestamp is what it held before, and a bare
+        # timestamp cannot tell a terminal that came back from one that has
+        # been restarted seven hundred times.
         stamp="$HEAL_STATE/$n"
+        tries=0
         if [ -f "$stamp" ]; then
-            since=$(( now - $(cat "$stamp" 2>/dev/null || echo 0) ))
+            read -r last tries < "$stamp" 2>/dev/null || true
+            last=${last:-0}; tries=${tries:-0}
+            since=$(( now - last ))
             if [ "$since" -lt "$HEAL_COOLDOWN_SECONDS" ]; then
                 echo "MT5-$n  stale ${age}s, healed ${since}s ago -- waiting"
                 continue
             fi
         fi
+        # This terminal is stale AGAIN after the last restart, so that restart
+        # did not work. Counted here rather than after the attempt, because
+        # the only evidence a restart worked is the node reporting afterwards
+        # -- which is exactly what `age` above has just said it has not done.
+        tries=$(( tries + 1 ))
+        # COUNTED BEFORE THE DRY-RUN GATE, so `HEAL_DRY=1` can say whether
+        # this pass would escalate. The whole point of the flag is to exercise
+        # the decision without restarting anything, and a dry run that cannot
+        # reach the decision is not exercising it.
         if [ -n "$HEAL_DRY" ]; then
-            echo "MT5-$n  WOULD RESTART -- $node stale ${age}s, flat"
+            echo "MT5-$n  WOULD RESTART -- $node stale ${age}s, flat, attempt $tries"
+            [ "$tries" -ge "$HEAL_GIVEUP" ] &&                 echo "MT5-$n  WOULD RAISE mt5_heal_failing -- $tries restarts, still silent"
             continue
         fi
-        echo "$now" > "$stamp"
-        echo "MT5-$n  stale ${age}s, flat -- restarting ($node)"
-        logger -t mt5-heal "restarting MT5-$n: $node stale ${age}s, no open positions"
+        echo "$now $tries" > "$stamp"
+        echo "MT5-$n  stale ${age}s, flat -- restarting ($node), attempt $tries"
+        logger -t mt5-heal "restarting MT5-$n: $node stale ${age}s, no open positions (attempt $tries)"
+        if [ "$tries" -ge "$HEAL_GIVEUP" ]; then
+            heal_is_not_working "$n" "$node" "$age" "$tries"
+        fi
         stop_one "$n"; sleep 3; start_one "$n" && wait_for_window "$n"
     done ;;
 
