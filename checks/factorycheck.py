@@ -603,6 +603,7 @@ def test_erasing_a_lineage_keeps_the_money_it_made():
     check("the float's books agree with the broker to start with",
           before_book["agrees"], True)
 
+    pv_warn = factory.delete_lineage_preview(conn, aid).get("leaves_behind")
     r = factory.delete_lineage(conn, {"account_id": aid, "confirm": str(aid)},
                                actor="check")
     check("the lineage is erased", r.get("ok"), True)
@@ -625,6 +626,15 @@ def test_erasing_a_lineage_keeps_the_money_it_made():
     after_book = factory.reconcile(conn, 1)
     after_bank = fleet.bankroll(conn)
     check("the pairs are detached, not destroyed", r["hedge_pairs_detached"], 2)
+    # ...AND THE OPERATOR WAS TOLD SO BEFORE CLICKING. Deleting a record
+    # cannot move a balance at a broker, and an operator who believes it can
+    # will square the account by hand and not record it.
+    check("...and the preview said what would be left at the broker",
+          "AT THE BROKER" in (pv_warn or ""), True)
+    # The figure itself, whatever it rounds to -- 264.04 + 194.78 less two
+    # 2.45 commissions.
+    check("...naming what those trades came to",
+          f"{264.04 + 194.78 - 4.90:+,.2f}" in (pv_warn or ""), True)
     check("...so the float's book has not moved", after_book["book"],
           before_book["book"])
     check("...and still agrees with the broker", after_book["agrees"], True)

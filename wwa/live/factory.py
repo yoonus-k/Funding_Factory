@@ -316,6 +316,27 @@ def delete_lineage_preview(conn: sqlite3.Connection,
     preview["firm_id"] = row["firm_id"]
     preview["hedge_pairs"] = int(row["pairs"])
     preview["net_result"] = _lineage_net(conn, int(account_id))
+
+    # **WHAT THE DELETE LEAVES AT THE BROKER, which is the thing nobody was
+    # told.** The pairs are detached rather than destroyed, so the money they
+    # made or lost stays on the books and the float goes on reconciling --
+    # deleting a record cannot move a balance at Exness. An operator who
+    # thinks it can will then move money by hand to "tidy up" and not record
+    # it, which is exactly how two unexplained movements got onto this
+    # account on 22 Oct and cancelled each other so well that nothing noticed.
+    settled = conn.execute(
+        "SELECT COUNT(*) n, COALESCE(SUM(realised_pnl - exec_cost), 0) net "
+        "  FROM hedge_position WHERE account_id=? AND state='closed'",
+        (account_id,)).fetchone()
+    preview["hedge_pairs_settled"] = int(settled["n"] or 0)
+    preview["hedge_net"] = round(float(settled["net"] or 0.0), 2)
+    preview["leaves_behind"] = (
+        "" if not settled["n"] else
+        f"This attempt's hedge settled {int(settled['n'])} trade(s) for "
+        f"{float(settled['net']):+,.2f} at the float. That money is AT THE "
+        f"BROKER and stays there -- deleting the attempt detaches those "
+        f"trades, it does not move a balance. If you also move money at the "
+        f"broker, record it on the Hedge tab or the books will drift.")
     return preview
 
 

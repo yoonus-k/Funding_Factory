@@ -8569,6 +8569,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                 + `does not.\n\n`
                 + `Destroys:\n${rows}\n\n`
                 + `hedge pairs ${pv.hedge_pairs} · net ${pv.net_result.toFixed(2)}\n\n`
+                /* WHAT IT LEAVES AT THE BROKER. Deleting a record cannot move
+                   a balance at Exness, and an operator who thinks it can will
+                   square the account by hand and not record it -- which is
+                   how two unexplained movements got onto the float on 22 Oct
+                   and cancelled each other so neatly that nothing noticed. */
+                + (pv.leaves_behind ? pv.leaves_behind + '\n\n' : '')
                 + `Cannot be undone.`)) return;
 
             /* THE ID TYPED BACK, and the one question only the operator can
