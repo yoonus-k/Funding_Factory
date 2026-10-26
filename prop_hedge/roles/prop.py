@@ -80,6 +80,12 @@ class PropRole:
 
     _snap: _Snap = field(default_factory=_Snap)
     _adopted: bool = False
+    # Whether this PROCESS has ever had a baseline. A reconnect inside a
+    # running process still holds the previous snapshot, so the ordinary diff
+    # covers whatever moved during the blip; only a restart loses it. See
+    # `_restated_brackets`.
+    _ever_adopted: bool = False
+    _queued: list = field(default_factory=list)
     _disabled_sent: bool = False
     _last_snapshot: float = 0.0
     _specs: dict = field(default_factory=dict)
@@ -96,7 +102,48 @@ class PropRole:
         n = len(self._snap.positions) + len(self._snap.pendings)
         log.info("prop role adopted %d live item(s) without emitting "
                  "(PairGuard reconciles them)", n)
+        if not self._ever_adopted:
+            self._ever_adopted = True
+            self._queued += self._restated_brackets()
         return n
+
+    def _restated_brackets(self) -> list[Event]:
+        """**WHAT MOVED WHILE NOBODY WAS WATCHING.**
+
+        Everything this role reports is a diff, and a restart has nothing to
+        diff against. So a stop that was moved while the agent was down was
+        never reported: the first snapshot adopted the new value as the
+        baseline, no modification was ever emitted, and the hedge went on
+        holding the brackets it was placed with. The pair map survives a
+        restart, so the hedge side could not notice either -- its record and
+        the broker agreed with each other and both were wrong.
+
+        It is the exact hole an agent restart is supposed to be safe through:
+        the pairs come back, the guard reconciles their existence, and the one
+        thing nobody re-stated was what they should EXIT at.
+
+        Restating is free because the hedge side is idempotent -- a
+        modification whose brackets the mirror already holds sends no order --
+        and it is emitted only on the FIRST adoption in a process, so a flapping
+        link does not turn into an event per reconnect.
+        """
+        out = []
+        for ticket, p in self._snap.positions.items():
+            out.append(Event(
+                kind=Kind.PROP_MODIFIED, source_role="prop",
+                prop_ticket=ticket, lineage_id=self.lineage_id,
+                symbol=p.symbol, sl=p.sl, tp=p.tp))
+        for ticket, o in self._snap.pendings.items():
+            out.append(Event(
+                kind=Kind.PROP_MODIFIED, source_role="prop",
+                prop_ticket=ticket, lineage_id=self.lineage_id,
+                symbol=o.symbol, side=o.side, order_type=o.order_type,
+                volume=o.volume, price=o.price_open, sl=o.sl, tp=o.tp))
+        if out:
+            log.info("restating the brackets of %d adopted item(s): a stop "
+                     "that moved while this agent was down is reported "
+                     "nowhere else", len(out))
+        return out
 
     def set_max_loss(self, pct: float) -> bool:
         """Adopt the firm's max-loss line for the stage that is running.
@@ -147,7 +194,7 @@ class PropRole:
 
         if not self._adopted:
             self.adopt()
-            return [self._snapshot_event(self._snap)]
+            return [self._snapshot_event(self._snap)] + self._drain_queued()
 
         now = self._read()
 
@@ -180,7 +227,7 @@ class PropRole:
             self._disabled_sent = False
             return [self._snapshot_event(now)]
 
-        out: list[Event] = []
+        out: list[Event] = self._drain_queued()
 
         out += self._pending_events(now)
         out += self._position_events(now)
@@ -200,6 +247,13 @@ class PropRole:
         return out
 
     # ------------------------------------------------------------------ #
+    def _drain_queued(self) -> list[Event]:
+        """Events `adopt` produced. It is called from `on_connect` as well as
+        from `poll`, and a caller that wants a count must not have to know that
+        anything came with it."""
+        out, self._queued = self._queued, []
+        return out
+
     def _read(self) -> _Snap:
         acct = self.session.account()
         return _Snap(
@@ -273,6 +327,11 @@ class PropRole:
         return out
 
     def _modify_events(self, now: _Snap) -> list[Event]:
+        """What CHANGED about something that was already there.
+
+        Two kinds of thing can change, and only the first of them was ever
+        looked at.
+        """
         out = []
         for ticket, p in now.positions.items():
             was = self._snap.positions.get(ticket)
@@ -285,6 +344,47 @@ class PropRole:
                     kind=Kind.PROP_MODIFIED, source_role="prop",
                     prop_ticket=ticket, lineage_id=self.lineage_id,
                     symbol=p.symbol, sl=p.sl, tp=p.tp))
+
+        # **A RESTING ORDER CAN BE CHANGED TOO, AND NOTHING WATCHED IT.**
+        # This loop did not exist. A pending order was mirrored once, at the
+        # moment it appeared, and then every later edit to it was invisible:
+        # the diff only ever asked positions what had moved. Drag the stop on
+        # a resting prop order and the mirror kept the brackets it was born
+        # with, for the whole life of the order and the position it became.
+        #
+        # THE PRICE IS THE DANGEROUS ONE. Brackets going stale costs exit
+        # parity -- bad, measurable, survivable. The entry price going stale
+        # breaks the pairing invariant outright, because the two legs then
+        # rest at DIFFERENT levels and the market can reach one without ever
+        # reaching the other:
+        #
+        #     prop BUY LIMIT dragged 4000 -> 3990, mirror still SELL STOP 4000
+        #     price falls to 3995  ->  the mirror triggers, the prop does not
+        #                              = a naked SHORT on the personal account
+        #     price falls to 3990  ->  the prop fills with nothing against it
+        #                              = the unhedged prop trade this exists
+        #                                to prevent
+        #
+        # One leg, either way round, which is the one state the whole system
+        # is built to forbid. So all three mutable fields are compared, and
+        # `price` rides on EVERY one of these events -- the hedge side needs
+        # it to re-place the order whether or not it was what moved.
+        #
+        # Volume is deliberately not here: MT5 will not change the size of a
+        # resting order (the terminal greys the field out and the operator
+        # gets a new ticket), and `volume_current` falling is a PARTIAL FILL,
+        # which the position diff above reports as what it is.
+        for ticket, o in now.pendings.items():
+            was = self._snap.pendings.get(ticket)
+            if was is None:
+                continue
+            if (was.price_open, was.sl, was.tp) == (o.price_open, o.sl, o.tp):
+                continue
+            out.append(Event(
+                kind=Kind.PROP_MODIFIED, source_role="prop",
+                prop_ticket=ticket, lineage_id=self.lineage_id,
+                symbol=o.symbol, side=o.side, order_type=o.order_type,
+                volume=o.volume, price=o.price_open, sl=o.sl, tp=o.tp))
         return out
 
     def _breach_event(self, now: _Snap) -> list[Event]:

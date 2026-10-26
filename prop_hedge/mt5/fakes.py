@@ -208,13 +208,35 @@ class FakeSession:
                                          comment=comment)
         return OrderResult(ok=True, ticket=t, price=price, retcode=RETCODE_DONE)
 
-    def modify(self, ticket: int, *, sl, tp) -> OrderResult:
-        self.sent.append(("modify", dict(ticket=ticket, sl=sl, tp=tp)))
+    def modify(self, ticket: int, *, sl, tp, price=None) -> OrderResult:
+        """Brackets on a position; brackets AND price on a resting order.
+
+        The fake used to know only about positions, which is exactly the hole
+        the real session had -- so the one bug neither could show was the one
+        where they agreed. A resting order is modifiable here now, and a
+        position's entry price is not, because that is what the broker does.
+        """
+        self.sent.append(("modify", dict(ticket=ticket, sl=sl, tp=tp,
+                                         price=price)))
+        if (f := self._maybe_fail()):
+            return f
         p = self._positions.get(ticket)
-        if p is None:
-            return OrderResult(ok=False, comment=f"position {ticket} not found")
-        self._positions[ticket] = replace(p, sl=sl, tp=tp)
-        return OrderResult(ok=True, ticket=ticket, retcode=RETCODE_DONE)
+        if p is not None:
+            if price is not None and abs(float(price) - p.price_open) > 1e-9:
+                return OrderResult(
+                    ok=False, comment=(f"position {ticket} is filled at "
+                                       f"{p.price_open} - a position's entry "
+                                       f"price cannot be moved"))
+            self._positions[ticket] = replace(p, sl=sl, tp=tp)
+            return OrderResult(ok=True, ticket=ticket, retcode=RETCODE_DONE)
+        o = self._pendings.get(ticket)
+        if o is not None:
+            self._pendings[ticket] = replace(
+                o, sl=sl, tp=tp,
+                price_open=o.price_open if price is None else float(price))
+            return OrderResult(ok=True, ticket=ticket, retcode=RETCODE_DONE)
+        return OrderResult(ok=False,
+                           comment=f"no position or order {ticket} to modify")
 
     def close(self, ticket: int, *, lots: float | None = None) -> OrderResult:
         self.sent.append(("close", dict(ticket=ticket, lots=lots)))

@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
+from dataclasses import replace
 
 from prop_hedge.events import Kind, OrderType, Side
 from prop_hedge.mt5.fakes import FakeSession
@@ -36,7 +37,12 @@ class TestAdoption:
         term.inject_position(side=Side.BUY, volume=1.0, price_open=2650.0,
                              sl=2646.85, tp=2657.56)
         evs = role.poll()
-        assert kinds(evs) == [Kind.PROP_SNAPSHOT]
+        # Named one at a time, because the point is which events can CREATE a
+        # hedge. A restated bracket cannot -- see the class below.
+        assert Kind.PROP_ORDER_FILLED not in kinds(evs)
+        assert Kind.PROP_ORDER_PLACED not in kinds(evs)
+        assert Kind.PROP_CLOSED not in kinds(evs)
+        assert kinds(evs)[0] is Kind.PROP_SNAPSHOT
         assert evs[0].open_tickets != ()          # baseline really was seeded
 
     def test_re_adopting_after_a_reconnect_emits_nothing(self, role, term):
@@ -248,3 +254,104 @@ class TestTheBreachLineComesFromTheHost:
         assert Kind.PROP_ACCOUNT_DISABLED not in kinds(role.poll())
         role.set_max_loss(0.05)
         assert Kind.PROP_ACCOUNT_DISABLED in kinds(role.poll())
+
+
+class TestARestingOrderChanges:
+    """**A PENDING ORDER IS NOT WRITTEN ONCE.** The diff asked positions what
+    had moved and never asked the resting orders, so every edit to a prop
+    pending after the moment it appeared was invisible -- which is how the
+    mirror ended up holding brackets, and a price, that the prop order had
+    abandoned.
+    """
+
+    def test_a_moved_stop_on_a_resting_order_is_reported(self, role, term):
+        role.poll()
+        t = term.inject_pending(side=Side.BUY, order_type=OrderType.LIMIT,
+                                volume=1.0, price_open=2600.0, sl=2596.0,
+                                tp=2610.0)
+        role.poll()
+        term.modify(t, sl=2598.0, tp=2610.0)
+        ev = [e for e in role.poll() if e.kind is Kind.PROP_MODIFIED][0]
+        assert (ev.sl, ev.tp) == (2598.0, 2610.0)
+        assert ev.prop_ticket == t
+
+    def test_a_dragged_entry_price_is_reported(self, role, term):
+        """The dangerous one. Two legs resting at different levels can be
+        reached by the market one at a time, which is exactly one leg."""
+        role.poll()
+        t = term.inject_pending(side=Side.BUY, order_type=OrderType.LIMIT,
+                                volume=1.0, price_open=2600.0, sl=2596.0,
+                                tp=2610.0)
+        role.poll()
+        term.modify(t, sl=2596.0, tp=2610.0, price=2590.0)
+        ev = [e for e in role.poll() if e.kind is Kind.PROP_MODIFIED][0]
+        assert ev.price == 2590.0
+
+    def test_the_price_rides_on_every_modification_of_an_order(self, role, term):
+        """Even when it is the stop that moved: the hedge side cannot re-send a
+        pending modification without a price, and the broker rejects price 0."""
+        role.poll()
+        t = term.inject_pending(side=Side.SELL, order_type=OrderType.STOP,
+                                volume=1.0, price_open=2600.0, sl=2604.0,
+                                tp=2590.0)
+        role.poll()
+        term.modify(t, sl=2602.0, tp=2590.0)
+        ev = [e for e in role.poll() if e.kind is Kind.PROP_MODIFIED][0]
+        assert ev.price == 2600.0
+        assert ev.order_type is OrderType.STOP
+
+    def test_an_untouched_order_says_nothing(self, role, term):
+        """The diff runs four times a second: a resting order that nobody has
+        touched must not produce an event, or the mirror is re-sent for ever."""
+        role.poll()
+        term.inject_pending(side=Side.BUY, order_type=OrderType.LIMIT,
+                            volume=1.0, price_open=2600.0, sl=2596.0)
+        role.poll()
+        assert kinds(role.poll()) == [Kind.PROP_SNAPSHOT]
+
+    def test_a_partial_fill_is_not_read_as_a_resize(self, role, term):
+        """`volume_current` falling means part of the order became a position,
+        and the position diff reports that. It is not a modification."""
+        role.poll()
+        t = term.inject_pending(side=Side.BUY, order_type=OrderType.LIMIT,
+                                volume=1.0, price_open=2600.0, sl=2596.0)
+        role.poll()
+        term._pendings[t] = replace(term._pendings[t], volume=0.4)
+        assert Kind.PROP_MODIFIED not in kinds(role.poll())
+
+
+class TestBracketsThatMovedWhileTheAgentWasDown:
+    """**A DIFF HAS NOTHING TO DIFF AGAINST AFTER A RESTART.** A stop moved
+    while the agent was not running was reported nowhere: the first snapshot
+    adopted the new value as the baseline, so no modification was ever emitted,
+    and the hedge went on holding the brackets it was placed with. The pair map
+    outlives the process, so the hedge side could not spot it either -- its own
+    record and the broker agreed with each other, and both were wrong.
+    """
+
+    def test_adoption_restates_what_is_already_there(self, role, term):
+        term.inject_position(side=Side.BUY, volume=1.0, price_open=2650.0,
+                             sl=2646.85, tp=2657.56)
+        term.inject_pending(side=Side.BUY, order_type=OrderType.LIMIT,
+                            volume=1.0, price_open=2600.0, sl=2596.0)
+        evs = [e for e in role.poll() if e.kind is Kind.PROP_MODIFIED]
+        assert len(evs) == 2
+        assert {(e.sl, e.tp) for e in evs} == {(2646.85, 2657.56), (2596.0, None)}
+        # ...and the resting one carries its price, which is the other half of
+        # what pairs the two legs.
+        assert [e.price for e in evs if e.order_type is OrderType.LIMIT] == [2600.0]
+
+    def test_it_is_said_once_per_process_not_once_per_reconnect(self, role, term):
+        """A flapping link must not become an event per blip. Inside a running
+        process the previous snapshot is still there, so the ordinary diff
+        already covers whatever moved during the outage."""
+        term.inject_position(side=Side.BUY, volume=1.0, price_open=2650.0,
+                             sl=2646.85, tp=2657.56)
+        assert Kind.PROP_MODIFIED in kinds(role.poll())
+        for _ in range(3):
+            term.go_offline(); role.poll()
+            term.come_back(); role.adopt()
+            assert Kind.PROP_MODIFIED not in kinds(role.poll())
+
+    def test_an_empty_account_restates_nothing(self, role, term):
+        assert kinds(role.poll()) == [Kind.PROP_SNAPSHOT]

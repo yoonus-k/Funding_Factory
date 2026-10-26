@@ -203,8 +203,8 @@ class Session(Protocol):
     def place_pending(self, *, symbol: str, side: Side, order_type: OrderType,
                       lots: float, price: float, sl: float | None,
                       tp: float | None, comment: str) -> OrderResult: ...
-    def modify(self, ticket: int, *, sl: float | None,
-               tp: float | None) -> OrderResult: ...
+    def modify(self, ticket: int, *, sl: float | None, tp: float | None,
+               price: float | None = None) -> OrderResult: ...
     def close(self, ticket: int, *, lots: float | None = None) -> OrderResult: ...
     def cancel(self, ticket: int) -> OrderResult: ...
 
@@ -414,13 +414,53 @@ class Mt5Session:
             req["tp"] = float(tp)
         return self._send(req)
 
-    def modify(self, ticket: int, *, sl, tp) -> OrderResult:
+    def modify(self, ticket: int, *, sl, tp, price=None) -> OrderResult:
+        """Move the brackets of a position, or the brackets AND PRICE of an order.
+
+        **THESE ARE TWO DIFFERENT REQUESTS AT THE BROKER AND ONLY ONE WAS
+        IMPLEMENTED.** A position's brackets move with TRADE_ACTION_SLTP,
+        addressed by `position`. A resting order's move with
+        TRADE_ACTION_MODIFY, addressed by `order` -- a different action, a
+        different field, and it carries a `price` that SLTP has no concept of.
+
+        Sent the old way, a pending ticket was looked up in `positions()`,
+        found nothing, and came back `position N not found` without a single
+        byte reaching the terminal. The hedge role logged that as a warning and
+        moved on, so every edit to a resting mirror failed in a way that looked
+        like ordinary noise. Nothing retried it and nothing added it up.
+
+        `price` is required by TRADE_ACTION_MODIFY whether or not it is what
+        changed -- omit it and the request carries price 0, which the server
+        rejects as an invalid price. So the order's CURRENT price is read and
+        resent when the caller has nothing to say about it.
+        """
         pos = [p for p in self.positions() if p.ticket == ticket]
-        if not pos:
-            return OrderResult(ok=False, comment=f"position {ticket} not found")
-        req = {"action": self._mt5.TRADE_ACTION_SLTP, "position": int(ticket),
-               "symbol": pos[0].symbol, "sl": float(sl or 0.0), "tp": float(tp or 0.0)}
-        return self._send(req)
+        if pos:
+            if price is not None and abs(float(price) - pos[0].price_open) > 1e-9:
+                # Not a broker limitation to work around: a filled position's
+                # entry is history. Say so rather than sending a request that
+                # silently ignores the field.
+                return OrderResult(
+                    ok=False, comment=(f"position {ticket} is filled at "
+                                       f"{pos[0].price_open} - a position's "
+                                       f"entry price cannot be moved"))
+            req = {"action": self._mt5.TRADE_ACTION_SLTP, "position": int(ticket),
+                   "symbol": pos[0].symbol, "sl": float(sl or 0.0),
+                   "tp": float(tp or 0.0)}
+            return self._send(req)
+
+        resting = [o for o in self.pending_orders() if o.ticket == ticket]
+        if resting:
+            o = resting[0]
+            req = {"action": self._mt5.TRADE_ACTION_MODIFY, "order": int(ticket),
+                   "symbol": o.symbol,
+                   "price": float(price if price is not None else o.price_open),
+                   "sl": float(sl or 0.0), "tp": float(tp or 0.0),
+                   "type_time": self._mt5.ORDER_TIME_GTC, "expiration": 0}
+            return self._send(req)
+
+        return OrderResult(ok=False,
+                           comment=f"no position or order {ticket} to modify")
 
     def close(self, ticket: int, *, lots: float | None = None) -> OrderResult:
         pos = [p for p in self.positions() if p.ticket == ticket]

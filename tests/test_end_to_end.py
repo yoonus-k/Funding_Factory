@@ -19,7 +19,7 @@ from prop_hedge.bus.base import LocalBus
 from prop_hedge.events import Event, Kind, OrderType, Side
 from prop_hedge.mandate import Mandate
 from prop_hedge.mt5.fakes import FakeSession
-from prop_hedge.mt5.session import ReadOnly
+from prop_hedge.mt5.session import OrderResult, ReadOnly
 from prop_hedge.roles.hedge import HedgeRole, PairGuard
 from prop_hedge.roles.prop import PropRole
 from prop_hedge.store import Store
@@ -297,3 +297,194 @@ class TestShadowMode:
             assert pairs[0]["hedge_sl"] == 2657.56    # and brackets were computed
         finally:
             r.close()
+
+
+class TestARestingMirrorIsMaintained:
+    """The reported bug, end to end: a pending copies to the hedge and then
+    every change to it was dropped on the floor.
+
+    Three distinct faults sat on top of each other, and the order matters --
+    fixing any one alone would have changed nothing visible:
+
+    1. `prop._modify_events` never looked at resting orders, so no event.
+    2. `session.modify` only knew TRADE_ACTION_SLTP, which cannot address an
+       order, so the event would have failed anyway.
+    3. the failure was logged as a warning and never retried.
+    """
+
+    def _resting(self, rig, price=2600.0, sl=2596.0, tp=2610.0):
+        rig.tick()                                    # adopt
+        t = rig.prop_term.inject_pending(
+            side=Side.BUY, order_type=OrderType.LIMIT, volume=1.0,
+            price_open=price, sl=sl, tp=tp)
+        rig.tick()
+        assert len(rig.hedge_term.pending_orders()) == 1
+        return t
+
+    def test_a_moved_stop_reaches_the_resting_mirror(self, rig):
+        t = self._resting(rig)
+        rig.prop_term.modify(t, sl=2598.0, tp=2610.0)
+        rig.tick()
+        mirror = rig.hedge_term.pending_orders()[0]
+        # Brackets swap: the prop's TP is the hedge's SL.
+        assert (mirror.sl, mirror.tp) == (2610.0, 2598.0)
+        assert rig.store.get_pair(t).prop_sl == 2598.0
+
+    def test_a_dragged_entry_moves_the_mirror_with_it(self, rig):
+        """Both legs must stay reachable by the same move. The mirror of a BUY
+        LIMIT is a SELL STOP at the same price, so if the prop order is dragged
+        down and ours is not, price can fall through OUR level and stop above
+        THEIRS -- a naked short on the personal account."""
+        t = self._resting(rig)
+        rig.prop_term.modify(t, sl=2586.0, tp=2600.0, price=2590.0)
+        rig.tick()
+        mirror = rig.hedge_term.pending_orders()[0]
+        assert mirror.price_open == 2590.0
+        assert (mirror.sl, mirror.tp) == (2600.0, 2586.0)
+        pair = rig.store.get_pair(t)
+        assert pair.prop_entry == 2590.0
+        assert pair.basis_points == 0.0
+
+    def test_both_legs_then_trigger_together_at_the_new_price(self, rig):
+        t = self._resting(rig)
+        rig.prop_term.modify(t, sl=2586.0, tp=2600.0, price=2590.0)
+        rig.tick()
+        rig.prop_term.set_price(2589.0)
+        rig.hedge_term.set_price(2589.0)
+        rig.tick()
+        assert len(rig.prop_term.positions()) == 1
+        assert len(rig.hedge_term.positions()) == 1    # one position, not one leg
+        assert rig.hedge_term.pending_orders() == []
+
+    def test_a_mirror_the_broker_refused_is_put_back_by_the_guard(self, rig):
+        """**THE FIX THAT MATTERS MOST.** One send is not a mirror. The event
+        path asks once; if that ask fails -- a requote, a busy terminal, a
+        momentarily invalid stop -- the hedge was left exiting where the prop
+        trade no longer does, permanently and silently, because the only thing
+        that knew was one warning in a log.
+
+        The refusal is still announced at the severity it deserves, and the
+        guard puts the mirror back without being asked -- here inside the same
+        sweep, because the first reconciliation attempt is not held back.
+        """
+        t = self._resting(rig)
+        rig.hedge_term.fail_next = OrderResult(ok=False, retcode=10004,
+                                               comment="Requote")
+        rig.prop_term.modify(t, sl=2598.0, tp=2610.0)
+        rig.tick()
+
+        assert any(a.severity == "critical" and "EXIT PARITY" in a.detail
+                   for a in rig.actions)
+        mirror = rig.hedge_term.pending_orders()[0]
+        assert (mirror.sl, mirror.tp) == (2610.0, 2598.0)
+        assert any("reconciliation" in a.detail for a in rig.actions)
+
+    def test_a_mirror_the_broker_will_not_fix_backs_off(self, rig):
+        """A condition, not an event. The guard sweeps twenty times a second,
+        so a disagreement the broker keeps refusing must not become twenty
+        rejected orders a second -- that is the 18 Oct outage, which was a
+        close the venue would not take, retried at the poll rate until the
+        window stopped responding."""
+        t = self._resting(rig)
+        clock = [1000.0]
+        rig.guard.clock = lambda: clock[0]
+        rig.hedge_term.fail_every = OrderResult(ok=False, retcode=10016,
+                                                comment="Invalid stops")
+        rig.prop_term.modify(t, sl=2598.0, tp=2610.0)
+        rig.tick()
+        tried = len([c for c in rig.hedge_term.sent if c[0] == "modify"])
+
+        for _ in range(10):                          # the clock has not moved
+            rig.tick()
+        assert len([c for c in rig.hedge_term.sent if c[0] == "modify"]) == tried
+        # The prop SL is the hedge TP: the leg still carries the bracket it
+        # was born with, which is the whole complaint.
+        assert rig.hedge_term.pending_orders()[0].tp == 2596.0
+        assert any(a.severity == "critical" and "will not fix it" in a.detail
+                   for a in rig.actions)
+
+        clock[0] += 300.0                            # ...and it comes back to it
+        rig.hedge_term.fail_every = None
+        rig.tick()
+        assert len([c for c in rig.hedge_term.sent if c[0] == "modify"]) > tried
+        assert rig.hedge_term.pending_orders()[0].tp == 2598.0
+
+    def test_a_mirror_that_agrees_is_left_alone(self, rig):
+        """The guard runs twenty times a second. A check that cannot tell a
+        rounded price from a wrong one is the 18 Oct hammering again."""
+        t = self._resting(rig)
+        rig.prop_term.modify(t, sl=2598.0, tp=2610.0)
+        rig.tick()
+        before = len([c for c in rig.hedge_term.sent if c[0] == "modify"])
+        for _ in range(5):
+            rig.tick()
+        assert len([c for c in rig.hedge_term.sent if c[0] == "modify"]) == before
+        assert rig.store.get_pair(t)                 # and nothing was closed
+
+    def test_a_stop_moved_back_to_a_price_it_already_held_is_not_dropped(self, rig):
+        """Break-even, out again, back to break-even. The third key used to be
+        byte-identical to the first, so `enqueue` called it a replay."""
+        rig.tick()
+        t = rig.prop_term.inject_position(side=Side.BUY, volume=1.0,
+                                          price_open=2650.0, sl=2646.85,
+                                          tp=2657.56)
+        rig.tick()
+        for sl in (2650.00, 2648.00, 2650.00):
+            rig.prop_term.modify(t, sl=sl, tp=2657.56)
+            rig.tick()
+        assert rig.hedge_term.positions()[0].tp == 2650.00
+
+
+class TestATriggeredMirrorIsAPosition:
+    """`pair.state` said `pending` from the moment a mirrored order was placed
+    and nothing ever moved it on. So for the whole life of every
+    pending-entry pair the record claimed a resting order while the broker
+    held a filled position -- and the close path read that record to choose
+    between cancelling an order and closing a position.
+    """
+
+    def _both_filled(self, rig):
+        rig.tick()
+        t = rig.prop_term.inject_pending(
+            side=Side.BUY, order_type=OrderType.LIMIT, volume=1.0,
+            price_open=2600.0, sl=2596.0, tp=2610.0)
+        rig.tick()
+        rig.prop_term.set_price(2599.0)
+        rig.hedge_term.set_price(2599.0)
+        rig.tick()
+        assert len(rig.hedge_term.positions()) == 1
+        return t
+
+    def test_the_pair_is_promoted_when_the_mirror_triggers(self, rig):
+        t = self._both_filled(rig)
+        assert rig.store.get_pair(t).state == "open"
+
+    def test_the_prop_closing_closes_the_hedge_rather_than_cancelling_it(self, rig):
+        """The bug: `cancel` on a filled position answers "order already gone,
+        ok", the pair was marked settled, HEDGE_CLOSED went out at 0.00 -- and
+        a live gold position stayed on the personal account with its prop
+        counterpart gone. Naked, booked as closed, and invisible to the guard,
+        which stops looking at a closed pair."""
+        t = self._both_filled(rig)
+        rig.prop_term.drop(t)
+        rig.tick()
+        assert rig.hedge_term.positions() == []       # the pairing invariant
+        assert rig.store.get_pair(t).state == "closed"
+
+    def test_a_cancelled_prop_order_closes_a_mirror_that_already_filled(self, rig):
+        """The legs rest at the same number at DIFFERENT brokers, so one
+        filling without the other is a spread apart, not a freak event. The
+        prop order is then withdrawn and we are holding a position with
+        nothing against it."""
+        rig.tick()
+        t = rig.prop_term.inject_pending(
+            side=Side.BUY, order_type=OrderType.LIMIT, volume=1.0,
+            price_open=2600.0, sl=2596.0, tp=2610.0)
+        rig.tick()
+        rig.hedge_term.set_price(2599.0)              # ours fills, theirs does not
+        rig.tick()
+        assert len(rig.hedge_term.positions()) == 1
+        rig.prop_term.drop(t)                         # and the prop order is pulled
+        rig.tick()
+        assert rig.hedge_term.positions() == []
+        assert rig.store.get_pair(t).state == "closed"

@@ -209,7 +209,27 @@ class Event:
         # modification was dropped, whichever bracket it touched. Trailing stops
         # and break-even moves were silently ignored for the life of the trade.
         if self.kind is Kind.PROP_MODIFIED:
-            return f"{self.kind.value}:{self.prop_ticket}:{self.sl}:{self.tp}"
+            # **AND A BRACKET CAN COME BACK TO A VALUE IT ALREADY HELD.**
+            # Keying on the VALUES fixed the first-order bug above and left a
+            # second one of the same shape: move the stop to break-even, move
+            # it out again, move it back to break-even -- the third key is
+            # byte-identical to the first, `enqueue` returns False, and the
+            # hedge is left holding the brackets of the SECOND move for the
+            # rest of the trade. A stop that oscillates is the normal life of
+            # a managed trade, not a corner case.
+            #
+            # So: unique per sighting. Replay safety does NOT come from the
+            # key here, it comes from the handler -- `_on_prop_modified`
+            # returns nothing when the mirror already holds the brackets being
+            # asked for, so a replayed modification sends no order. That is a
+            # stronger guarantee than the key ever gave, because it is checked
+            # against what we believe the broker holds rather than against
+            # what we happen to have seen before.
+            #
+            # `price` is in here as well: on a PENDING order it is the third
+            # thing the trader can change, and it moves the mirror.
+            return (f"{self.kind.value}:{self.prop_ticket}:{self.price}:"
+                    f"{self.sl}:{self.tp}:{self.seq}")
         if self.kind is Kind.PROP_CLOSED and self.volume_closed is not None:
             # `volume` is what was open BEFORE this close, so it strictly
             # decreases across successive partials: two equal-sized chunks off

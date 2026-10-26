@@ -56,6 +56,21 @@ def _now() -> datetime:
 DEADMAN_NOTE = "dead-man: no prop heartbeat"
 
 
+def _apart(have: float | None, want: float | None, tol: float) -> bool:
+    """Do these two prices disagree by enough to be worth an order?
+
+    Absence is not a price: a bracket the broker is not holding and one it is
+    are different things however close the number, and `None` against `None`
+    is agreement. Both of those were worth spelling out, because reading a
+    missing stop as 0.0 makes every unbracketed hedge look infinitely wrong.
+    """
+    if have is None and want is None:
+        return False
+    if have is None or want is None:
+        return True
+    return abs(float(have) - float(want)) > tol
+
+
 @dataclass(slots=True)
 class Action:
     """Something the role did or refused to do, for the ledger and the alert feed."""
@@ -149,10 +164,31 @@ class HedgeRole:
         existing = self.store.get_pair(ev.prop_ticket)
         if existing:
             if existing.state == "pending":
-                # Our mirror is resting at the same price; it fills on its own.
-                # Record the prop fill so basis can be measured once ours lands.
+                # **A PRICE THAT MOVED BETWEEN TWO POLLS AND FILLED IN THE
+                # SAME ONE.** Normally this is the quiet case: our mirror is
+                # resting at the prop order's own price and fills on its own,
+                # and recording the prop fill is all that is needed for basis
+                # to be measured once ours lands.
+                #
+                # But a resting order can be dragged and then reached inside
+                # one 250ms interval, and then the diff reports only the fill
+                # -- there is no longer a resting order for `_modify_events`
+                # to compare. The two legs are both live, which is the
+                # invariant, but they entered at different numbers and nothing
+                # said so. `_recompute_basis` on the control host will show it
+                # as basis; this says it at the moment it happens.
+                moved = (ev.price is not None and existing.prop_entry is not None
+                         and abs(ev.price - existing.prop_entry) > 1e-9)
+                was = existing.prop_entry
                 existing.prop_entry = ev.price
                 self.store.upsert_pair(existing)
+                if moved:
+                    return [Action("refused", ev.prop_ticket,
+                                   existing.hedge_ticket, severity="warning",
+                                   detail=(f"the prop order was moved {was} -> "
+                                           f"{ev.price} and filled before the "
+                                           f"mirror could follow - both legs "
+                                           f"are live, at different entries"))]
             return []
 
         return self._open(ev, at_price=None, order_type=OrderType.MARKET)
@@ -438,25 +474,130 @@ class HedgeRole:
 
     # -- the prop leg changing or going away -----------------------------
     def _on_prop_modified(self, ev: Event) -> list[Action]:
-        """Prop SL/TP moved, so the mirror must move with it, inverted."""
+        """The prop order changed. The mirror changes with it, inverted.
+
+        Brackets swap. The PRICE does not -- a mirrored pending rests at the
+        prop order's own price, and that is the whole reason a pending is
+        mirrored as a pending (plan 6.2). So when the trader drags a resting
+        prop order, all three have to follow, or the two legs end up resting at
+        different levels and the market can reach one without the other.
+
+        What the leg actually IS decides what can be asked of it, and the
+        broker is asked rather than the pair record: a mirror that has already
+        triggered is a position, and a position's entry is history.
+        """
         pair = self.store.get_pair(ev.prop_ticket)
         if not pair or pair.hedge_ticket is None or pair.state not in ("open", "pending"):
             return []
+
         h_sl, h_tp = mirrored_brackets(prop_sl=ev.sl, prop_tp=ev.tp)
-        if (h_sl, h_tp) == (pair.hedge_sl, pair.hedge_tp):
+        resting = self._leg_is_resting(pair)
+        # Only a resting order has a price to move. `ev.price` is set on every
+        # modification of a PENDING order and never on a position's, so this is
+        # None for the ordinary trailing-stop case.
+        new_price = ev.price if (resting and ev.price is not None) else None
+        price_moved = (new_price is not None and pair.prop_entry is not None
+                       and abs(new_price - pair.prop_entry) > 1e-9)
+
+        if (h_sl, h_tp) == (pair.hedge_sl, pair.hedge_tp) and not price_moved:
+            # Nothing to ask for. This is also what makes a REPLAYED
+            # modification safe now that the dedupe key no longer swallows one
+            # -- and it is a better guarantee, because it is checked against
+            # what the mirror holds rather than against what we have seen.
             return []
+
+        # **THE PROP ORDER MOVED AND OURS CANNOT FOLLOW IT.** The mirror has
+        # already filled, so the prop leg will enter somewhere our leg did not.
+        # It is still a hedge -- same size, opposite side -- so it is not an
+        # emergency, but entry parity is gone and the number belongs on the
+        # record rather than in nobody's head. Worse, if that prop order is
+        # then cancelled we are holding a position with no counterpart, which
+        # is why `_on_prop_cancelled` now closes a triggered mirror.
+        drift = []
+        if (ev.price is not None and not resting and pair.order_type.is_pending
+                and pair.prop_entry is not None
+                and abs(ev.price - pair.prop_entry) > 1e-9):
+            drift = [Action("refused", ev.prop_ticket, pair.hedge_ticket,
+                            severity="warning",
+                            detail=(f"the prop order moved {pair.prop_entry} -> "
+                                    f"{ev.price} after this mirror had already "
+                                    f"triggered - the legs now enter at "
+                                    f"different prices and entry parity is "
+                                    f"gone. The hedge is still the right size "
+                                    f"and side."))]
+            pair.prop_entry = ev.price
+            self.store.upsert_pair(pair)
+
         if not self.execute:
-            return []
-        res = self.session.modify(pair.hedge_ticket, sl=h_sl, tp=h_tp)
+            return drift
+
+        res = self.session.modify(pair.hedge_ticket, sl=h_sl, tp=h_tp,
+                                  price=new_price)
         if res.ok:
             pair.prop_sl, pair.prop_tp = ev.sl, ev.tp
             pair.hedge_sl, pair.hedge_tp = h_sl, h_tp
+            moved = ""
+            if price_moved:
+                # Both legs rest at the same number again, so the entry basis
+                # a mirrored pending is built to have is zero again.
+                pair.prop_entry = pair.hedge_entry = new_price
+                pair.basis_points = 0.0
+                moved = f" price -> {new_price}"
             self.store.upsert_pair(pair)
-            return [Action("placed", ev.prop_ticket, pair.hedge_ticket,
-                           detail=f"brackets -> sl {h_sl} tp {h_tp}")]
-        return [Action("refused", ev.prop_ticket, pair.hedge_ticket,
-                       detail=f"bracket mirror failed: {res.comment}",
-                       severity="warning")]
+            return drift + [
+                Action("placed", ev.prop_ticket, pair.hedge_ticket,
+                       detail=f"brackets -> sl {h_sl} tp {h_tp}{moved}")]
+
+        # **A FAILED MIRROR IS NOT A WARNING AND IT IS NOT OVER.** This used to
+        # log one warning and forget the whole thing: the pair kept the old
+        # brackets, nothing retried, and the hedge was left self-terminating at
+        # a price the prop trade had abandoned -- which is exit parity, the
+        # property that makes this safe to run on two hosts at all.
+        #
+        # So the prop's new truth is RECORDED even though the send failed. The
+        # pair then says, durably, "the prop is here and the mirror is there",
+        # PairGuard sees the disagreement on its next sweep and keeps trying
+        # with a back-off, and this line says so at the severity it deserves.
+        pair.prop_sl, pair.prop_tp = ev.sl, ev.tp
+        if price_moved:
+            pair.prop_entry = new_price
+        pair.note = f"mirror failed: {res.comment}"
+        self.store.upsert_pair(pair)
+        asked = f"sl {h_sl} tp {h_tp}" + (f" price {new_price}"
+                                          if new_price is not None else "")
+        return drift + [
+            Action("refused", ev.prop_ticket, pair.hedge_ticket,
+                   severity="critical",
+                   detail=(f"could not move the mirror to {asked}: "
+                           f"{res.comment}. EXIT PARITY IS LOST until this "
+                           f"lands - PairGuard will keep trying."))]
+
+    def _leg_is_resting(self, pair: Pair) -> bool:
+        """Is this hedge leg still a resting ORDER, or is it a POSITION?
+
+        **ASK THE BROKER, DO NOT READ THE STATE.** `pair.state` stays
+        `pending` from the moment a mirrored order is placed, and nothing ever
+        moved it on when that order triggered -- the state described how the
+        pair was BORN, not what it is. Every caller below then did the wrong
+        thing to a filled position; see `_close_hedge`.
+
+        A read that fails falls back to the state, which is the old behaviour
+        and is better than a confident guess: both `cancel` and `close` are
+        idempotent, so the wrong choice on a leg that is already gone is
+        harmless, and the right choice on a leg that is still there matters.
+        """
+        if pair.hedge_ticket is None:
+            return False
+        try:
+            if any(p.ticket == pair.hedge_ticket
+                   for p in self.session.positions()):
+                return False
+            if any(o.ticket == pair.hedge_ticket
+                   for o in self.session.pending_orders()):
+                return True
+        except Exception as exc:
+            log.debug("cannot tell what leg %s is: %s", pair.hedge_ticket, exc)
+        return pair.state == "pending"
 
     def _on_prop_closed(self, ev: Event) -> list[Action]:
         """The prop leg is gone, or partly gone. Match it."""
@@ -481,11 +622,33 @@ class HedgeRole:
         return self._close_hedge(pair, "prop position closed")
 
     def _on_prop_cancelled(self, ev: Event) -> list[Action]:
-        """A resting hedge for a trade that will never happen is a naked
-        position waiting to be triggered. Cancel it."""
+        """The prop order will never become a trade. Neither may ours.
+
+        Two cases, and only the first was handled:
+
+        * **Our mirror is still resting.** Cancel it. A resting hedge for a
+          trade that will never happen is a naked position waiting to be
+          triggered.
+        * **Our mirror has already triggered.** It is a POSITION now, and
+          cancelling a position is not a thing -- `cancel` answers "order
+          already gone", truthfully, and the pair was marked closed over a
+          live unhedged trade. The two legs rest at the same price but at
+          different brokers, so one filling without the other is a spread
+          apart, not a freak event. It has to be CLOSED, and it has real P&L
+          that belongs on the books, which is what `_close_hedge` is for.
+        """
         pair = self.store.get_pair(ev.prop_ticket)
-        if not pair or pair.hedge_ticket is None or pair.state != "pending":
+        if not pair or pair.hedge_ticket is None:
             return []
+        if pair.state not in ("pending", "open"):
+            return []
+
+        if not self._leg_is_resting(pair):
+            return self._close_hedge(
+                pair, "the prop order was cancelled but this mirror had "
+                      "already triggered - closing a position with no "
+                      "counterpart")
+
         if self.execute:
             self.session.cancel(pair.hedge_ticket)
         self.store.set_state(ev.prop_ticket, "closed", "prop pending cancelled")
@@ -530,8 +693,20 @@ class HedgeRole:
         # `closing` first, so a crash between here and the broker's answer leaves
         # a state PairGuard will retry rather than a pair it thinks is settled.
         self.store.set_state(pair.prop_ticket, "closing", why)
+        # **WHICH REQUEST THIS IS, ASKED OF THE BROKER.** This read
+        # `pair.state == "pending"`, and that state is set when a mirrored
+        # order is PLACED and was never moved on when the order triggered. So
+        # for the entire life of every pending-entry pair, the pair claimed to
+        # be a resting order while the broker held a filled position -- and
+        # this line then sent TRADE_ACTION_REMOVE for it. The real `cancel`
+        # does not find it among the resting orders and answers, perfectly
+        # truthfully, "order already gone, ok". The pair was marked `closed`,
+        # HEDGE_CLOSED went out with 0.00, and a live gold position stayed on
+        # the personal account with its prop counterpart gone: naked, settled
+        # on the books, and invisible to the guard, which stops looking at a
+        # closed pair. Every hedge entered from a pending order ended that way.
         res: OrderResult = (self.session.cancel(pair.hedge_ticket)
-                            if pair.state == "pending"
+                            if self._leg_is_resting(pair)
                             else self.session.close(pair.hedge_ticket))
         if not res.ok:
             if res.venue_shut:
@@ -670,8 +845,23 @@ class PairGuard:
     retry_shut_max_seconds: float = 900.0
     # Injectable so a test can prove the spacing without sleeping through it.
     clock: Callable[[], float] = monotonic
+    # How far a bracket or a resting price may sit from where it belongs
+    # before the guard calls it wrong, as a MULTIPLE OF THE INSTRUMENT'S POINT.
+    # Not a free choice: the two brokers quote to their own precision, so the
+    # prop's 2646.855 can only ever be held as 2646.85 or 2646.86 at a
+    # two-decimal hedge broker, and a check that called that a disagreement
+    # would re-send the same modification twenty times a second for the life of
+    # the trade -- the 18 Oct hammering, rebuilt. One point of gold on a 0.7
+    # lot hedge is seventy cents; the quiet is worth more.
+    bracket_tolerance_points: float = 1.0
     _retry_at: dict[int, float] = field(default_factory=dict)
     _retry_in: dict[int, float] = field(default_factory=dict)
+    # Separate from the close back-off above: a mirror that will not move and a
+    # position that will not close are different conditions on the same pair,
+    # and sharing one timer would let either hide the other.
+    _mirror_at: dict[int, float] = field(default_factory=dict)
+    _mirror_in: dict[int, float] = field(default_factory=dict)
+    _points: dict[str, float] = field(default_factory=dict)
     # WHEN THIS GUARD STARTED WATCHING. The dead-man is "nothing has reported
     # from the prop side for half an hour", and until this existed a process
     # that had been alive for three milliseconds answered that question YES --
@@ -692,18 +882,34 @@ class PairGuard:
         if prop_open_tickets is not None:
             prop_live = set(prop_open_tickets) | set(prop_pending_tickets or ())
 
+        # The ORDERS and POSITIONS themselves, not just their tickets: the
+        # mirror is reconciled on its price and brackets further down, and
+        # those live on the objects.
         try:
-            live_hedge = {p.ticket for p in session.positions()}
-            live_pending = {o.ticket for o in session.pending_orders()}
+            held = {p.ticket: p for p in session.positions()}
+            resting = {o.ticket: o for o in session.pending_orders()}
         except Exception as exc:
             return [Action("orphan", detail=f"cannot read hedge terminal: {exc}",
                            severity="critical")]
-        on_broker = live_hedge | live_pending
+        live_hedge, live_pending = held.keys(), resting.keys()
+        on_broker = set(live_hedge) | set(live_pending)
 
         stale = self._prop_is_stale(prop_seen_at)
 
         for pair in store.live_pairs():
             hedge_alive = pair.hedge_ticket in on_broker if pair.hedge_ticket else False
+
+            # **A MIRROR THAT HAS TRIGGERED IS A POSITION, AND THE PAIR HAS TO
+            # SAY SO.** `pending` was written when the order was placed and
+            # nothing ever moved it on, so the record disagreed with the broker
+            # for the whole life of the trade -- and `_close_hedge` read it to
+            # decide between cancelling an order and closing a position. The
+            # broker is right here, every sweep, 20 times a second, for free.
+            if (pair.state == "pending" and pair.hedge_ticket
+                    and pair.hedge_ticket in held):
+                store.set_state(pair.prop_ticket, "open",
+                                "the mirrored order triggered")
+                pair.state = "open"
 
             # 0. **A DEAD-MAN IS A DECISION TAKEN ON MISSING INFORMATION, AND
             #    THE INFORMATION CAN COME BACK.** Branch 4 closes a hedge
@@ -792,8 +998,26 @@ class PairGuard:
             if stale and hedge_alive:
                 actions += self._attempt_close(
                     pair, f"{DEADMAN_NOTE} for {self.deadman_seconds:.0f}s")
+                continue
 
-        # 5. A hedge on the broker that we have no record of. Never ours to
+            # 5. **THE MIRROR ITSELF, AGAINST WHAT THE BROKER ACTUALLY HOLDS.**
+            #    Everything above this line reconciles whether a leg EXISTS.
+            #    Nothing reconciled what it SAYS -- and a hedge resting at the
+            #    wrong price, or carrying the brackets of a stop that was moved
+            #    an hour ago, is a leg that exists and does the wrong thing.
+            #
+            #    This is the same argument that justifies the guard at all. The
+            #    event-driven path mirrors a modification once and trusts that
+            #    the one send landed; a dropped link, a requote, a momentarily
+            #    invalid stop level, or a terminal that was busy is enough to
+            #    lose it, and until now losing it was permanent and silent.
+            #    Comparing against the broker rather than against our own
+            #    record also catches the case no event can: somebody editing
+            #    the hedge order by hand in the terminal.
+            if pair.state in ("pending", "open") and hedge_alive:
+                actions += self._reconcile_mirror(pair, held, resting)
+
+        # 6. A hedge on the broker that we have no record of. Never ours to
         #    assume -- report it rather than close someone else's position.
         known = {p.hedge_ticket for p in store.live_pairs() if p.hedge_ticket}
         for ticket in on_broker - known:
@@ -803,6 +1027,101 @@ class PairGuard:
                     detail=(f"hedge terminal holds {ticket} with no pair record "
                             f"- not closing it automatically")))
         return actions
+
+    def _reconcile_mirror(self, pair: Pair, held: dict,
+                          resting: dict) -> list[Action]:
+        """Is the hedge leg still saying what the prop leg says?
+
+        The pair record holds the prop side's own numbers -- `prop_sl`,
+        `prop_tp`, and for a pending entry `prop_entry` -- and
+        `mirrored_brackets` turns them into what the hedge leg must carry. That
+        is compared with what the broker is holding RIGHT NOW, and any
+        disagreement is re-sent.
+
+        A resting order is compared on its price too, because that is what
+        pairs the two legs: they must be reachable by the same move or the
+        invariant does not hold. A position is not, because its entry has
+        already happened and the difference is basis, which is recorded
+        elsewhere and is not a fault.
+
+        The back-off is set on every ATTEMPT and cleared only by AGREEMENT, so
+        a broker that answers "done" without applying anything backs off
+        instead of being asked again on the next sweep.
+        """
+        leg = resting.get(pair.hedge_ticket)
+        is_order = leg is not None
+        if leg is None:
+            leg = held.get(pair.hedge_ticket)
+        if leg is None:
+            return []
+
+        want_sl, want_tp = mirrored_brackets(prop_sl=pair.prop_sl,
+                                             prop_tp=pair.prop_tp)
+        want_price = pair.prop_entry if is_order else None
+        tol = self._tolerance(pair.symbol)
+
+        wrong = []
+        if _apart(leg.sl, want_sl, tol):
+            wrong.append(f"sl {leg.sl} should be {want_sl}")
+        if _apart(leg.tp, want_tp, tol):
+            wrong.append(f"tp {leg.tp} should be {want_tp}")
+        if want_price is not None and _apart(leg.price_open, want_price, tol):
+            wrong.append(f"resting at {leg.price_open} should be {want_price}")
+
+        if not wrong:
+            self._mirror_at.pop(pair.prop_ticket, None)
+            self._mirror_in.pop(pair.prop_ticket, None)
+            return []
+        if self.clock() < self._mirror_at.get(pair.prop_ticket, 0.0):
+            return []
+
+        says = "; ".join(wrong)
+        wait = min(max(self._mirror_in.get(pair.prop_ticket, 0.0) * 2.0,
+                       self.retry_soon_seconds), self.retry_max_seconds)
+        self._mirror_in[pair.prop_ticket] = wait
+        self._mirror_at[pair.prop_ticket] = self.clock() + wait
+
+        if not self.role.execute:
+            return [Action("refused", pair.prop_ticket, pair.hedge_ticket,
+                           severity="warning",
+                           detail=f"shadow: the mirror has drifted - {says}")]
+
+        try:
+            res = self.role.session.modify(pair.hedge_ticket, sl=want_sl,
+                                           tp=want_tp, price=want_price)
+        except Exception as exc:
+            # ONE PAIR MUST NOT TAKE THE SWEEP DOWN WITH IT -- the same reason
+            # `_attempt_close` catches: every other pair goes unexamined.
+            return [Action("refused", pair.prop_ticket, pair.hedge_ticket,
+                           severity="critical",
+                           detail=f"re-mirroring raised ({says}): {exc!r}")]
+        if res.ok:
+            return [Action("placed", pair.prop_ticket, pair.hedge_ticket,
+                           severity="warning",
+                           detail=(f"the mirror had drifted and was put back "
+                                   f"by reconciliation, not by an event - "
+                                   f"{says}"))]
+        return [Action("refused", pair.prop_ticket, pair.hedge_ticket,
+                       severity="critical",
+                       detail=(f"the mirror is wrong and the broker will not "
+                               f"fix it - {says}: {res.comment}. This hedge "
+                               f"will not exit where the prop trade would."))]
+
+    def _tolerance(self, symbol: str) -> float:
+        """One point of this instrument, read once and remembered.
+
+        Read rather than configured for the same reason the contract size is:
+        it is a property of the symbol at this broker, and a guess here is
+        either a check that never fires or one that never stops firing.
+        """
+        if symbol not in self._points:
+            try:
+                self._points[symbol] = float(
+                    self.role.session.symbol_spec(symbol).point)
+            except Exception as exc:
+                log.debug("no point size for %s: %s", symbol, exc)
+                self._points[symbol] = 0.0
+        return (self._points[symbol] or 1e-6) * self.bracket_tolerance_points
 
     def _attempt_close(self, pair: Pair, why: str) -> list[Action]:
         """Close it -- and if the broker would not take it, space out the retry.
