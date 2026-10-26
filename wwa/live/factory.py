@@ -840,8 +840,20 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         _recompute_basis(conn, int(ticket), reported=ev.get("basis_points"))
 
     elif kind == "PROP_MODIFIED" and ticket:
-        conn.execute("UPDATE hedge_position SET prop_sl=?, prop_tp=? "
-                     "WHERE prop_ticket=?", (ev.get("sl"), ev.get("tp"), ticket))
+        # **AND THE ENTRY, WHEN IT IS AN ORDER THAT MOVED.** A resting prop
+        # order can be dragged to a new price, and the agent now reports that
+        # -- it has to, because the mirror rests at the prop order's own price
+        # and the two legs must stay reachable by the same move. Keeping only
+        # the brackets here left `prop_entry` at the price the order was first
+        # seen at, which is the number `_recompute_basis` measures against: a
+        # pair that re-paired perfectly at the new price read as tens of points
+        # of basis, and a real divergence would have been indistinguishable
+        # from it. COALESCE because a position's modification carries no price.
+        conn.execute("UPDATE hedge_position SET prop_sl=?, prop_tp=?, "
+                     "       prop_entry=COALESCE(?, prop_entry) "
+                     "WHERE prop_ticket=?",
+                     (ev.get("sl"), ev.get("tp"), ev.get("price"), ticket))
+        _recompute_basis(conn, int(ticket))
 
     elif kind == "PROP_CLOSED" and ticket:
         conn.execute("UPDATE hedge_position SET prop_exit=? WHERE prop_ticket=?",

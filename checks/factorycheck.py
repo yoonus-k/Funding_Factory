@@ -710,6 +710,71 @@ def test_a_refused_hedge_is_not_a_result():
           third["in_hedge_accounts"], after["in_hedge_accounts"])
 
 
+def test_a_dragged_prop_order_moves_what_basis_is_measured_against():
+    print("\n22i. a resting prop order that was dragged to a new price")
+    conn = fresh()
+    aid = open_one(conn)
+
+    # A PENDING, MIRRORED AT ITS OWN PRICE. That is the whole reason a pending
+    # is mirrored as a pending: both legs rest at the same number, so entry
+    # basis is zero by construction rather than by luck.
+    factory.ingest(conn, [{
+        "key": "PROP_ORDER_PLACED:7101", "kind": "PROP_ORDER_PLACED",
+        "prop_ticket": 7101, "lineage_id": str(aid), "symbol": "XAUUSD",
+        "side": "buy", "order_type": "limit", "volume": 1.0,
+        "price": 2600.0, "sl": 2596.0, "tp": 2610.0,
+        "at": _ago(600)}], node_id="prop-1")
+    factory.ingest(conn, [{
+        "key": "HEDGE_PLACED:7101", "kind": "HEDGE_PLACED",
+        "prop_ticket": 7101, "hedge_ticket": 9101, "lineage_id": str(aid),
+        "symbol": "XAUUSDr", "side": "sell", "order_type": "limit",
+        "volume": 0.07, "price": 2600.0, "sl": 2610.0, "tp": 2596.0,
+        "at": _ago(600)}], node_id="hedge-1")
+    row = lambda: conn.execute("SELECT * FROM hedge_position WHERE "
+                               "prop_ticket=7101").fetchone()
+    check("both legs rest at the same price", row()["prop_entry"], 2600.0)
+    check("...so there is no entry basis", row()["basis_points"], 0.0)
+
+    # **THE TRADER DRAGS IT.** The agent reports the new price with the
+    # brackets, because for a resting order the price is the third mutable
+    # field and the mirror has to follow it -- two legs resting at different
+    # levels can be reached by the market one at a time, which is one leg.
+    factory.ingest(conn, [{
+        "key": "PROP_MODIFIED:7101:2590.0:2586.0:2600.0:1",
+        "kind": "PROP_MODIFIED", "prop_ticket": 7101, "lineage_id": str(aid),
+        "symbol": "XAUUSD", "order_type": "limit", "volume": 1.0,
+        "price": 2590.0, "sl": 2586.0, "tp": 2600.0,
+        "at": _ago(500)}], node_id="prop-1")
+    check("the brackets moved", (row()["prop_sl"], row()["prop_tp"]),
+          (2586.0, 2600.0))
+    # This is the line that was missing. `prop_entry` stayed at the price the
+    # order was FIRST seen at, and that is the number `_recompute_basis`
+    # measures the hedge against -- so a pair that re-paired perfectly at the
+    # new price read as a thousand points of basis, and a hedge that really
+    # had drifted would have looked exactly the same.
+    check("...and so did the price the two legs are paired at",
+          row()["prop_entry"], 2590.0)
+
+    factory.ingest(conn, [{
+        "key": "HEDGE_PLACED:7101:moved", "kind": "HEDGE_PLACED",
+        "prop_ticket": 7101, "hedge_ticket": 9101, "lineage_id": str(aid),
+        "symbol": "XAUUSDr", "side": "sell", "order_type": "limit",
+        "volume": 0.07, "price": 2590.0, "sl": 2600.0, "tp": 2586.0,
+        "at": _ago(490)}], node_id="hedge-1")
+    check("a mirror that followed reads as no basis at all",
+          row()["basis_points"], 0.0)
+
+    # ...while a POSITION's modification carries no price, and must not be
+    # read as "the entry moved to nothing".
+    factory.ingest(conn, [{
+        "key": "PROP_MODIFIED:7101:None:2588.0:2600.0:2",
+        "kind": "PROP_MODIFIED", "prop_ticket": 7101, "lineage_id": str(aid),
+        "symbol": "XAUUSD", "sl": 2588.0, "tp": 2600.0,
+        "at": _ago(400)}], node_id="prop-1")
+    check("a trailing stop leaves the entry alone", row()["prop_entry"], 2590.0)
+    check("...and still moves the stop", row()["prop_sl"], 2588.0)
+
+
 def test_one_mark_for_every_line_that_can_fail_an_account():
     print("\n22e. the fleet table and the lineage card measure the same line")
     conn = fresh()
@@ -3251,6 +3316,7 @@ def main() -> int:
     test_the_funnel_counts_what_the_list_shows()
     test_erasing_a_lineage_keeps_the_money_it_made()
     test_a_refused_hedge_is_not_a_result()
+    test_a_dragged_prop_order_moves_what_basis_is_measured_against()
     test_one_mark_for_every_line_that_can_fail_an_account()
     test_a_prop_position_with_nothing_behind_it_is_raised()
     test_readiness_names_the_cause()
