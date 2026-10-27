@@ -1049,10 +1049,31 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # nothing). Older agents send none of this, so an absent source is not
         # treated as a failure -- an absent PROFIT is.
         source = str((ev.get("extra") or {}).get("pnl_source") or "")
-        unmeasured = ev.get("profit") is None or source == "none"
+        # **ANYTHING THAT IS NOT THE SETTLED DEAL IS A GUESS, AND GUESSES ADD
+        # UP.** This accepted three answers silently and only questioned one of
+        # them. `deal` is the broker's own figure for the round turn and is the
+        # only one worth booking without comment. `position` was read off
+        # `positions()` in the moments BEFORE the close, so it is stale by
+        # whatever the market did in between -- small, signed, and accumulating
+        # in one direction as often as not. An EMPTY source is an agent old
+        # enough to predate the field, which means the same thing with less
+        # information.
+        #
+        # 27 Oct 2026: the float's books stood 7.00 above the broker, and 28 of
+        # 82 closes on it carried no source at all. Seven dollars is nothing;
+        # seven dollars that nobody can attribute is a measurement system that
+        # cannot be trusted at the scale where it matters, and the whole model
+        # is calibrated on numbers this ledger produces. A residue that is
+        # merely small gets written off each time it is noticed, and written
+        # off is how it never gets fixed.
+        unmeasured = ev.get("profit") is None or source in ("none", "")
+        guessed = source == "position"
         note = ev.get("reason")
         if unmeasured:
             note = f"{note or 'closed'} - P&L NOT MEASURED"
+        elif guessed:
+            note = f"{note or 'closed'} - P&L read before the close, not from "\
+                   f"the deal"
 
         # WHOSE MONEY IS THIS? Read the owner BEFORE the update, because the
         # answer decides whether anything may be accrued.
@@ -1083,6 +1104,20 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                             hedge_exit=?, realised_pnl=?, exec_cost=?, note=?
                         WHERE prop_ticket=?""",
                      (now(), ev.get("close_price"), pnl, cost, note, ticket))
+        if guessed and not unmeasured:
+            safety.raise_alert(
+                conn, "hedge_unmeasured", "warn",
+                f"hedge {ev.get('hedge_ticket') or ''} booked {pnl:+,.2f} from "
+                f"a reading taken BEFORE the close, not from the settled deal "
+                f"(prop {ticket})",
+                f"hedge_unmeasured:{ticket}", account_id=account_id,
+                detail={"pnl_source": source, "booked": pnl,
+                        "note": "`_round_turn` waits for the closing deal and "
+                                "normally gets it in milliseconds, so this is "
+                                "the exception. The figure is stale by whatever "
+                                "the market did between the read and the fill - "
+                                "compare it with the reconciliation on the "
+                                "Journey tab."})
         if unmeasured:
             safety.raise_alert(
                 conn, "hedge_unmeasured", "warn",
@@ -2445,14 +2480,30 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   f"the account tier changed; one prop lot now needs "
                   f"{'more' if lev < floor else 'the usual'} margin",
                   warn=lev < floor)
+        # **THE ONE THAT MOVES.** `leverage` above is the account's nominal
+        # tier and it reports 1:2000 straight through a news window, because
+        # Exness restricts gold by raising the margin requirement on the SYMBOL
+        # rather than by touching the account. This is the leverage actually
+        # being applied, recovered by inverting the margin the broker just
+        # quoted: notional / `order_calc_margin`. It therefore reflects
+        # whatever rule is in force this instant -- news, daily break, weekend,
+        # or one nobody has told us about yet.
+        #
+        # Always drawn, not only when it has moved. A number that appears only
+        # in trouble has no familiar reading, and "1:2000 in force" is the
+        # thing worth glancing at before a trade; its absence would be read as
+        # "fine" when it can equally mean "we could not ask".
         eff = hf.get("effective_leverage")
-        if eff and lev and int(eff) < lev * 0.9:
-            check("restriction", "broker restriction", False,
-                  f"the broker is pricing new positions at 1:{int(eff)}, "
-                  f"not 1:{lev} - margin is restricted right now",
+        if eff:
+            restricted = bool(lev and int(eff) < lev * 0.9)
+            check("restriction", "leverage in force", not restricted,
+                  f"1:{int(eff)}"
+                  + (f" - RESTRICTED from the account's 1:{lev}" if restricted
+                     else (f" - matches the account tier" if lev else "")),
                   "a news window, the daily break, or the weekend rule - the "
-                  "hedge is sized the same but costs more to open",
-                  warn=True)
+                  "hedge is sized the same but costs up to 10x more to open, "
+                  "which is what the margin row above is measuring",
+                  warn=restricted)
 
         # Margin level: the number the broker liquidates on.
         lvl = hf.get("margin_level")
@@ -2522,7 +2573,7 @@ def preflight(conn: sqlite3.Connection) -> dict:
 #: than the rows it is summarising.
 GATE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("capacity", "margin", ("capacity", "margin_level")),
-    ("leverage", "leverage", ("leverage", "restriction")),
+    ("leverage", "leverage", ("restriction", "leverage")),
     ("news", "news", ("news", "news_feed")),
     ("venue", "venue", ("venue", "spread")),
     ("daily", "daily loss", ("daily_loss", "max_loss_room")),
@@ -2531,7 +2582,6 @@ GATE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("mandate", "mandate", ("mandate", "mandate lineage", "max_loss")),
     ("symbol", "symbol", ("symbol_map", "prop_symbol")),
     ("pairs", "pairs", ("naked", "unhedged", "drift")),
-    ("alerts", "alerts", ("alerts", "ledger")),
     ("mode", "mode", ("mode", "bus")),
 )
 
@@ -2683,47 +2733,22 @@ def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict) -> None:
               f"market hedge pays that before the trade has moved",
               warn=limit * 0.5 < float(spread) <= limit)
 
-    # -- anything already shouting -------------------------------------------
+    # NO `open alerts` OR `ledger agrees` ROW. Both were tried here and both
+    # are removed deliberately.
     #
-    # A critical that is open RIGHT NOW is, by construction, something somebody
-    # decided was worth interrupting for. Repeating it on the gate costs one
-    # row and means the light cannot be green while one is ringing.
+    # The gate answers one question -- will the next prop trade be hedged --
+    # and it has to be answerable in a glance. Mirroring the alert feed onto it
+    # makes it a second copy of the Log tab, where every condition appears
+    # twice and the ones with their own rows appear twice on the same row. The
+    # alert feed is already pushed, already escalated and already badged; it
+    # does not need a chip.
     #
-    # **MINUS THE ONES THAT ALREADY HAVE A ROW.** `hedge_daily_breach` has its
-    # own line above, and repeating it here painted two chips red for one
-    # condition -- which reads as two problems and makes the row a worse
-    # summary than it was. `hedge_gate_blocked` is this gate's own alarm, so
-    # counting it would be the light reporting itself.
-    spoken_for = {"hedge_gate_blocked", "hedge_daily_breach", "hedge_naked"}
-    try:
-        live = [a for a in safety.open_alerts(conn, "critical")
-                if str(a.get("kind")) not in spoken_for]
-    except Exception:
-        live = []
-    if live:
-        first = live[0]
-        check("alerts", "open alerts", False,
-              f"{len(live)} critical alert"
-              f"{'s' if len(live) != 1 else ''} open - "
-              f"{str(first.get('kind') or '')}",
-              str(first.get("message") or "see the Log tab"))
-
-    # -- do the books and the broker agree -----------------------------------
-    #
-    # `hedge_ledger_drift` means the float's recorded balance and the broker's
-    # disagree, and K is sized from the recorded one. Sizing from a number the
-    # broker does not share is how a hedge comes out the wrong size with
-    # nothing visibly wrong.
-    drift = conn.execute(
-        "SELECT * FROM alert WHERE kind='hedge_ledger_drift' "
-        " AND cleared_at IS NULL LIMIT 1").fetchone()
-    if drift is not None:
-        check("ledger", "ledger agrees", True,
-              str(drift["message"] if "message" in drift.keys() else
-                  "the books and the broker disagree"),
-              "record the missing movement on the Hedge tab - K is sized from "
-              "the books, not from the broker",
-              warn=True)
+    # The ledger is the clearer case: a drift between the books and the broker
+    # is a BOOKKEEPING fault. It does not change whether the hedge goes out,
+    # what size it is, or whether it covers the trade -- K is frozen from the
+    # sunk cost, not from the float's balance. It belongs on the Hedge tab,
+    # where it is fixed, and it was only ever on the gate because it happened
+    # to be the alert that was open when the gate was built.
 
 
 def _hedge_gate(conn: sqlite3.Connection) -> dict:
@@ -2760,14 +2785,13 @@ def _gate(rows: list[dict], pol) -> dict:
     groups = []
     for key, label, members in GATE_GROUPS:
         mine = [by_key[m] for m in members if m in by_key]
-        if key in ("pairs", "alerts") and not mine:
+        if key == "pairs" and not mine:
             # Nothing to say is the healthy reading here: no naked pair, no
             # unhedged pair, no drift. Say it, rather than leaving a hole in a
             # row whose whole value is that it is always the same shape.
             groups.append({"key": key, "label": label, "state": "ok",
-                           "detail": ("every live pair is hedged" if key == "pairs"
-                                      else "nothing is ringing"),
-                           "fix": "", "rows": []})
+                           "detail": "every live pair is hedged", "fix": "",
+                           "rows": []})
             continue
         if not mine:
             continue

@@ -926,6 +926,13 @@ def test_the_hedge_gate_says_whether_the_next_trade_will_be_hedged():
     # at 1:200" is the CAUSE and "you cannot afford it" is the effect.
     lev = [x for x in g["groups"] if x["key"] == "leverage"][0]
     check("...with the restriction named as the cause", lev["state"], "warn")
+    # THE CHIP SHOWS THE LEVERAGE IN FORCE, not the account tier. The tier
+    # reports 1:2000 straight through a news window -- Exness restricts gold by
+    # raising the margin on the symbol, not by touching the account -- so the
+    # number worth a glance is the one recovered from what the broker just
+    # quoted.
+    check("...and the chip reads the leverage in force",
+          "1:200" in lev["detail"], True)
 
     # A BROKER THAT COULD NOT PRICE IT IS NOT A BROKER SAYING YES.
     beat(leverage=2000, margin_level=670.0, margin_priced=False)
@@ -1698,6 +1705,31 @@ def test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broke
     check("a genuine break-even does not raise", conn.execute(
         "SELECT COUNT(*) n FROM alert WHERE kind='hedge_unmeasured'"
     ).fetchone()["n"], after)
+
+    # **AND NEITHER IS A GUESS, WHICH USED TO PASS IN SILENCE.** `position`
+    # means the figure was read off `positions()` in the moments BEFORE the
+    # close, so it is stale by whatever the market did in between. Only `deal`
+    # is the broker's own number for the round turn.
+    #
+    # 27 Oct 2026: this float's books stood 7.00 above the broker and 28 of its
+    # 82 closes carried no source at all. Seven dollars is nothing; seven
+    # dollars nobody can attribute is a measurement system that cannot be
+    # trusted at the scale where it matters -- and every figure the model is
+    # calibrated on comes out of this ledger.
+    was = conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_unmeasured'"
+    ).fetchone()["n"]
+    pair(2562000001, 42.0, 1.0, "position", 3669.89)
+    now_n = conn.execute(
+        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_unmeasured'"
+    ).fetchone()["n"]
+    check("a P&L read before the close is flagged", now_n > was, True)
+    # ...and it is still BOOKED. Flagging is not refusing: the broker's money
+    # moved whatever we managed to measure, and dropping the figure would put
+    # a zero in the ledger, which is the bug one row up.
+    check("...but still booked", conn.execute(
+        "SELECT realised_pnl FROM hedge_position WHERE prop_ticket=2562000001"
+    ).fetchone()["realised_pnl"], 42.0)
 
 
 def test_one_bad_event_does_not_wedge_the_pipeline():
