@@ -205,6 +205,18 @@ class FakeSession:
     def closed_cost(self, position_ticket: int) -> float:
         return self.round_turn_cost
 
+    def charged_cost(self, position_ticket: int) -> float:
+        """What a still-open position has already cost.
+
+        The real broker takes the whole commission at the OPEN, so for a live
+        position this is the same figure `closed_cost` will report later. The
+        fake says so too: a double that charged nothing until the close would
+        be a second copy of the assumption that produced the 27 Oct phantom
+        drift.
+        """
+        return (self.round_turn_cost
+                if position_ticket in self._positions else 0.0)
+
     def closed_pnl(self, position_ticket: int) -> float | None:
         return self.settled_pnl
 

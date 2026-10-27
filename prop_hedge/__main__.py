@@ -340,6 +340,22 @@ def _capacity_facts(session, role, mandate) -> dict:
     out["margin_level"] = acct.margin_level
     out["margin_safety_share"] = role.margin_safety_share
 
+    # **WHAT THE BROKER HAS ALREADY TAKEN FOR POSITIONS THAT ARE STILL OPEN.**
+    # Commission is charged at the open; the books record a pair's cost when it
+    # closes. Between those moments the balance is below the ledger by exactly
+    # this, and the control host's reconciliation read that as drift -- see
+    # `Mt5Session.charged_cost`. Reported so it can be accounted for rather
+    # than absorbed by a tolerance that a one-lot hedge walks straight through.
+    charged = 0.0
+    try:
+        for pair in role.store.live_pairs():
+            if pair.hedge_ticket is not None:
+                charged += float(session.charged_cost(pair.hedge_ticket) or 0.0)
+    except Exception as exc:
+        log.debug("cannot total the cost charged on open pairs: %s", exc)
+    else:
+        out["open_cost_charged"] = round(charged, 2)
+
     # Priced on the symbol a trade would actually be hedged with. One map, one
     # instrument today; the first entry is the right one to probe and the
     # alternative is probing none.

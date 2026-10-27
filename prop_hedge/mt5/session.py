@@ -218,6 +218,7 @@ class Session(Protocol):
     def tick(self, symbol: str) -> tuple[float, float]: ...   # (bid, ask)
     def margin_for(self, symbol: str, side: Side,
                    lots: float) -> float | None: ...
+    def charged_cost(self, position_ticket: int) -> float: ...
     def closed_cost(self, position_ticket: int) -> float: ...
     def closed_pnl(self, position_ticket: int) -> float | None: ...
 
@@ -271,6 +272,8 @@ class ReadOnly:
     def margin_for(self, symbol, side, lots):
         return self._inner.margin_for(symbol, side, lots)
     def closed_cost(self, position_ticket): return self._inner.closed_cost(position_ticket)
+    def charged_cost(self, position_ticket):
+        return self._inner.charged_cost(position_ticket)
     def closed_pnl(self, position_ticket): return self._inner.closed_pnl(position_ticket)
 
     def _refuse(self, what: str):
@@ -403,6 +406,45 @@ class Mt5Session:
         if t is None:
             raise SessionError(f"{self.label}: no tick for {symbol!r}")
         return t.bid, t.ask
+
+    def charged_cost(self, position_ticket: int) -> float:
+        """What this position has cost SO FAR, while it is still open.
+
+        **COMMISSION IS TAKEN AT THE OPEN, NOT AT THE CLOSE.** The balance
+        drops by the whole round turn's commission within a second or two of
+        the position appearing; `closed_cost` reads the same figure, but only
+        once there is a closing deal to wait for. Between those two moments the
+        money has left the account and nothing in our books has said so.
+
+        27 Oct 2026: the float's balance sat 7.00 below what the ledger
+        computed for three hours and raised `hedge_ledger_drift`. There was no
+        missing money. The open hedge on prop 2129870098 had been charged its
+        7.00 at 15:01:00 for a position opened at 15:01:01, and the books do
+        not record a cost until the pair closes -- so the gap was that
+        commission, and it would have closed itself the moment the trade did.
+        The reconciliation had been doing this on every open position all
+        along; a 0.33-lot hedge hides inside the tolerance and a 1.00-lot one
+        does not.
+
+        Unlike `closed_cost` this does NOT wait for a settling deal -- there
+        isn't one yet, and waiting two seconds per open position on a path
+        that runs every heartbeat would be its own problem. It sums what has
+        been filed, which for a live position is the opening deal.
+        """
+        if self._mt5 is None:
+            return 0.0
+        try:
+            deals = self._mt5.history_deals_get(position=int(position_ticket))
+        except Exception as exc:
+            log.debug("no deals for open position %s: %s", position_ticket, exc)
+            return 0.0
+        total = 0.0
+        for d in deals or ():
+            total += float(getattr(d, "commission", 0.0) or 0.0)
+            total += float(getattr(d, "swap", 0.0) or 0.0)
+        # Positive is a COST, matching `exec_cost` everywhere else: the broker
+        # files commission as a negative number on the deal.
+        return round(-total, 2)
 
     def margin_for(self, symbol: str, side: Side,
                    lots: float) -> float | None:
