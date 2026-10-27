@@ -38,12 +38,49 @@ WINDOW_TIMEOUT=90          # seconds to wait for a terminal's window to appear
 PROFILE_REL='MQL5/Profiles/Charts/Default'
 
 # Charts restored into the profile before every launch. `[StartUp]` in
-# startup.ini attaches exactly ONE expert, and the master needs two --
-# Trade_M on H1 publishes the signals, SessionsStrategy on M2 is what
-# produces them. A template is how the second one survives a restart
-# instead of being re-attached by hand. Kept outside the deployed package
-# so a redeploy cannot take it with the code.
+# startup.ini attaches exactly ONE expert, so a template is the only way a
+# terminal can come back carrying more than one. Kept outside the deployed
+# package so a redeploy cannot take it with the code.
 TEMPLATE_DIR=/opt/tradesync/mt5-templates
+
+# **WHICH EXPERTS THE LAUNCHER MAY PUT ON A TERMINAL.**
+#
+# 27 October. The master's template held a SECOND chart: SessionsStrategy on
+# XAUUSD M2, saved on 2 September with `expertmode=5` -- live trading allowed.
+# It was put there deliberately, back when that strategy was meant to be the
+# signal source, and then it was simply never taken away. Every `mt5 start M`,
+# every `mt5 restart`, and every unattended `mt5 heal` copied the chart back in
+# and the terminal re-attached a TRADING EA to the master account. It took a
+# losing trade, Trade_M published it the way it publishes everything on that
+# account, and four slaves copied it down the ladder. Nothing in the fleet
+# malfunctioned: the copier did exactly its job on a signal nobody meant to
+# send.
+#
+# So the launcher no longer restores whatever happens to be lying in the
+# template directory. The signal source is a DECLARED set of experts, anything
+# else is refused out loud at the moment it is refused rather than discovered
+# afterwards in the trade history, and a retired strategy is removed in ONE
+# place -- this line -- instead of depending on a file being deleted from a box.
+#
+# `savetemplate` applies the same list when it captures, and `ea` applies it to
+# what is actually LOADED, which is the only way to catch one attached by hand
+# in the GUI. By hand in the GUI is where this chart came from.
+ALLOWED_EXPERTS='Trade_M Trade_S'
+
+# The expert named in a .chr, or empty when the chart carries none. Chart files
+# are UTF-16 with CRLF, which is why `tr -d` is load-bearing in every reader.
+expert_in_chart() {
+    iconv -f UTF-16LE -t UTF-8 "$1" 2>/dev/null | tr -d '\r' \
+        | grep -A1 '<expert>' | grep -m1 '^name=' | cut -d= -f2
+}
+
+# A chart with no expert on it trades nothing, so it is always allowed.
+expert_is_allowed() {
+    local want=$1 e
+    [ -z "$want" ] && return 0
+    for e in $ALLOWED_EXPERTS; do [ "$e" = "$want" ] && return 0; done
+    return 1
+}
 
 # ---------------------------------------------------------------------------
 # AUTO-HEAL
@@ -240,20 +277,32 @@ export DISPLAY
 # RecoverStateFromBackend) -- so clearing it costs nothing and makes every
 # start identical to every other.
 clean_profile() {
-    local dir="/root/.wine/drive_c/MT5-$1/$PROFILE_REL" tpl n
+    local dir="/root/.wine/drive_c/MT5-$1/$PROFILE_REL" tpl f exp kept=0
     [ -d "$dir" ] || return 0
     rm -f "$dir"/*.chr 2>/dev/null
     # Then put back the charts this terminal is SUPPOSED to have. The
     # launcher owns the chart set either way; a template just means the
     # set is more than what startup.ini can express.
     tpl="$TEMPLATE_DIR/$1"
-    if [ -d "$tpl" ]; then
-        n=$(find "$tpl" -maxdepth 1 -name "*.chr" 2>/dev/null | wc -l)
-        if [ "$n" -gt 0 ]; then
-            cp -f "$tpl"/*.chr "$dir"/ 2>/dev/null
-            echo "MT5-$1  restored $n template chart(s)"
+    [ -d "$tpl" ] || return 0
+    # ONE CHART AT A TIME, AND ONLY IF ITS EXPERT IS DECLARED. This used to be
+    # `cp "$tpl"/*.chr`, which restores the DIRECTORY -- so a strategy left
+    # behind in it was re-attached to a live account on every single start,
+    # including the unattended ones. See ALLOWED_EXPERTS.
+    for f in "$tpl"/*.chr; do
+        [ -f "$f" ] || continue
+        exp=$(expert_in_chart "$f")
+        if ! expert_is_allowed "$exp"; then
+            echo "MT5-$1  REFUSED template chart $(basename "$f"): it carries" \
+                 "expert '$exp', which is not one of [$ALLOWED_EXPERTS]." \
+                 "Delete it from $tpl, or add the expert to ALLOWED_EXPERTS" \
+                 "if it really is meant to be trading." >&2
+            continue
         fi
-    fi
+        cp -f "$f" "$dir"/ 2>/dev/null && kept=$((kept + 1))
+    done
+    [ "$kept" -gt 0 ] && echo "MT5-$1  restored $kept template chart(s)"
+    return 0
 }
 
 start_one() {
@@ -356,15 +405,26 @@ case "${1:-status}" in
     fi
     mkdir -p "$tpl"
     rm -f "$tpl"/*.chr
-    cp -f "$dir"/*.chr "$tpl"/
-    for f in "$tpl"/*.chr; do
+    # **CAPTURED CHART BY CHART, NOT DIRECTORY BY DIRECTORY.** What is on the
+    # screen is whatever somebody attached in the GUI, and that is precisely
+    # how an undeclared trading EA got into the master's template and stayed
+    # there for eight weeks. A capture that silently preserves it would make
+    # this command the way the hole gets re-opened.
+    for f in "$dir"/*.chr; do
+        [ -f "$f" ] || continue
         sym=$(iconv -f UTF-16LE -t UTF-8 "$f" 2>/dev/null | tr -d "\r" \
                | grep -m1 '^symbol=' | cut -d= -f2)
-        exp=$(iconv -f UTF-16LE -t UTF-8 "$f" 2>/dev/null | tr -d "\r" \
-               | grep -A1 '<expert>' | grep -m1 '^name=' | cut -d= -f2)
+        exp=$(expert_in_chart "$f")
+        if ! expert_is_allowed "$exp"; then
+            echo "  $(basename "$f")  ${sym:-?}  $exp  NOT SAVED -- not one of" \
+                 "[$ALLOWED_EXPERTS]" >&2
+            continue
+        fi
+        cp -f "$f" "$tpl"/
         echo "  $(basename "$f")  ${sym:-?}  ${exp:-no expert}"
     done
-    echo "MT5-$n  template saved in $tpl"
+    echo "MT5-$n  template saved in $tpl" \
+         "($(find "$tpl" -maxdepth 1 -name '*.chr' | wc -l) chart(s))"
     if [ -n "$was_running" ]; then
         start_one "$n" >/dev/null && wait_for_window "$n"
     fi ;;
@@ -481,8 +541,12 @@ case "${1:-status}" in
     # removed expert never retries. The terminal log is the only place that
     # says so, and it is UTF-16, which is why nobody read it.
     #
-    # EVERY expert, not the last event -- the master runs two, and reporting
-    # one of them would hide precisely the failure this exists to find.
+    # EVERY expert, not the last event: a terminal can carry more than one
+    # and reporting only the last would hide precisely the failure this exists
+    # to find. It also NAMES anything outside ALLOWED_EXPERTS, because an EA
+    # attached by hand in the GUI is invisible to every file-level guard in
+    # this script -- and by hand in the GUI is how SessionsStrategy came to be
+    # trading the master account for eight weeks.
     for n in ${2:-$ALL}; do
         log="/root/.wine/drive_c/MT5-$n/logs/$(date -u +%Y%m%d).log"
         if [ ! -f "$log" ]; then echo "MT5-$n  no log for today"; continue; fi
@@ -497,6 +561,13 @@ case "${1:-status}" in
             echo "MT5-$n  no expert has been loaded today"; continue
         fi
         echo "$out" | while IFS='|' read -r name chart state; do
+            if ! expert_is_allowed "$name"; then
+                echo "MT5-$n  $name ($chart)  **UNDECLARED EXPERT** -- it is" \
+                     "trading an account nobody asked it to. Take it off the" \
+                     "chart, and delete its .ex5 from MT5-$n/MQL5/Experts so" \
+                     "it cannot be attached again." >&2
+                continue
+            fi
             case "$state" in
                 "loaded successfully")
                     echo "MT5-$n  $name ($chart)  attached" ;;
