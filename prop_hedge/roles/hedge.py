@@ -652,8 +652,32 @@ class HedgeRole:
         if self.execute:
             self.session.cancel(pair.hedge_ticket)
         self.store.set_state(ev.prop_ticket, "closed", "prop pending cancelled")
+        # **AND TELL THE CONTROL HOST.** An `Action` with no `event` never
+        # leaves this process. Cancelling the mirror WAS the job, and the only
+        # record of it was a line in this agent's own log -- so on the host the
+        # pair kept its hedge ticket and its live state indefinitely. Two
+        # cancelled orders from 26 October were still drawn as open positions
+        # in Live pairs a day later, still counted against `max_lots`, and
+        # still read as covered by the naked check.
+        #
+        # HEDGE_CLOSED at 0.00 is the literal truth for an order that never
+        # traded, and `pnl_source` says `cancelled` rather than `none` so it is
+        # not mistaken for a hedge nobody managed to measure -- that alert
+        # exists for a real position whose P&L was lost, and firing it here
+        # would teach the operator to ignore it.
         return [Action("cancelled", ev.prop_ticket, pair.hedge_ticket,
-                       detail="prop pending cancelled")]
+                       detail="prop pending cancelled",
+                       event=Event(kind=Kind.HEDGE_CLOSED, source_role="hedge",
+                                   prop_ticket=ev.prop_ticket,
+                                   hedge_ticket=pair.hedge_ticket,
+                                   lineage_id=pair.lineage_id,
+                                   symbol=pair.symbol, volume=pair.lots,
+                                   profit=0.0, exec_cost=0.0,
+                                   reason="the prop order was cancelled and "
+                                          "this mirror was still resting, so "
+                                          "it was cancelled too - it never "
+                                          "traded",
+                                   extra={"pnl_source": "cancelled"}))]
 
     def _on_account_disabled(self, ev: Event) -> list[Action]:
         """Blown or disabled. Every hedge for this lineage loses its counterpart

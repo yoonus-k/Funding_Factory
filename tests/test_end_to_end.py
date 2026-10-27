@@ -488,3 +488,44 @@ class TestATriggeredMirrorIsAPosition:
         rig.tick()
         assert rig.hedge_term.positions() == []
         assert rig.store.get_pair(t).state == "closed"
+
+
+class TestTheHostIsToldWhenAMirrorIsCancelled:
+    """An `Action` with no `event` never leaves this process.
+
+    Cancelling the mirror was the whole job, and the only record of it was a
+    line in the agent's own log -- so on the control host the pair kept its
+    hedge ticket and its live state indefinitely. Two cancelled orders from 26
+    October 2026 were still drawn as open positions in Live pairs a day later,
+    still counted against `max_lots`, and still read as covered by the naked
+    check.
+    """
+
+    def _cancelled(self, rig):
+        rig.tick()                                    # adopt
+        t = rig.prop_term.inject_pending(
+            side=Side.BUY, order_type=OrderType.LIMIT, volume=1.0,
+            price_open=2600.0, sl=2596.0, tp=2610.0)
+        rig.tick()
+        assert len(rig.hedge_term.pending_orders()) == 1
+        rig.prop_term.drop(t)                         # the trader cancels it
+        rig.tick()
+        return t
+
+    def test_the_mirror_is_cancelled_at_the_broker(self, rig):
+        t = self._cancelled(rig)
+        assert rig.hedge_term.pending_orders() == []
+        assert rig.store.get_pair(t).state == "closed"
+
+    def test_and_the_host_is_told(self, rig):
+        t = self._cancelled(rig)
+        events = [a.event for a in rig.actions if a.event is not None]
+        closed = [e for e in events
+                  if e.kind is Kind.HEDGE_CLOSED and e.prop_ticket == t]
+        assert closed, "nothing reportable left the agent, so the control "                        "host's pair stays open for ever"
+        ev = closed[-1]
+        assert ev.profit == 0.0                       # it never traded
+        # NOT 'none'. `pnl_source: none` raises `hedge_unmeasured`, which is
+        # for a real position whose P&L was lost; firing it for an order that
+        # never traded teaches the operator to ignore it.
+        assert (ev.extra or {}).get("pnl_source") == "cancelled"
