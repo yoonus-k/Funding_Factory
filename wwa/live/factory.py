@@ -1315,6 +1315,9 @@ def reconcile(conn: sqlite3.Connection,
         # A closed pair recorded at exactly zero is the shape the bug took.
         "pairs_at_zero": acct["pairs_at_zero"],
         "book": acct["book"], "broker_balance": acct["balance"],
+        # So a reader can tell a book that has been adjusted from one that
+        # never needed it. Nothing else reports this.
+        "open_cost_charged": acct["open_cost_charged"],
         "drift": drift, "tolerance": round(tolerance, 2),
         "agrees": abs(drift) <= tolerance,
         "as_of": acct["last_seen"],
@@ -1592,7 +1595,34 @@ def _hedge_account_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     # 474724154 that reading landed mid-trade and was 32.83 out.
     implied = not funded and row["first_balance"] is not None
     opening = float(row["first_balance"] or 0.0) if implied else funded
-    book = round(opening - withdrawn - fees + float(pnl["net"]), 2)
+
+    # **COMMISSION IS CHARGED AT THE OPEN AND BOOKED AT THE CLOSE**, and for
+    # everything between those two moments the broker's balance is below this
+    # ledger by exactly that difference.
+    #
+    # `pnl` above sums CLOSED pairs only, because a pair's cost is not known
+    # until its deals settle. But the money is gone from the account the second
+    # the position appears: on 27 Oct the hedge on prop 2129870098 was charged
+    # 7.00 at 15:01:00 for a position opened at 15:01:01, and this function
+    # reported a 7.00 drift for the three hours it stayed open -- and raised
+    # `hedge_ledger_drift` over money that had never gone anywhere. It had been
+    # doing this on every open position since the beginning; a 0.33-lot hedge
+    # hides inside the tolerance and a 1.00-lot one walks through it.
+    #
+    # The agent reports what the broker has actually taken (`charged_cost`
+    # reads the opening deal), so this is exact rather than an allowance. A
+    # heartbeat that does not carry it -- an older agent -- contributes zero,
+    # which is the behaviour this had before, so nothing gets worse.
+    charged = 0.0
+    hb = conn.execute("SELECT facts FROM factory_heartbeat WHERE role='hedge' "
+                      "ORDER BY last_ping DESC LIMIT 1").fetchone()
+    if hb is not None and hb["facts"]:
+        try:
+            charged = float(json.loads(hb["facts"]).get("open_cost_charged") or 0.0)
+        except Exception:
+            charged = 0.0
+
+    book = round(opening - withdrawn - fees + float(pnl["net"]) - charged, 2)
     # A RETIRED ACCOUNT IS CHECKED AGAINST ITS CLOSING BALANCE. `balance` is
     # the last thing the heartbeat said, and an account is normally emptied
     # AFTER the agent has stopped watching it -- so the live reading is from
@@ -1618,6 +1648,11 @@ def _hedge_account_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "exec_cost": round(float(pnl["cost"]), 2),
         "pairs": int(pnl["pairs"] or 0),
         "pairs_at_zero": int(pnl["zeros"] or 0),
+        # Commission the broker has taken for positions that are still open,
+        # so it is already out of `balance` and not yet in the closed-pair
+        # sums. Subtracted from `book` above; reported so a reader can tell an
+        # adjusted book from one that needed no adjustment.
+        "open_cost_charged": round(charged, 2),
         "book": book, "balance": balance,
         "equity": None if row["equity"] is None else float(row["equity"]),
         "margin_free": (None if row["margin_free"] is None

@@ -1732,6 +1732,60 @@ def test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broke
     ).fetchone()["realised_pnl"], 42.0)
 
 
+def test_an_open_positions_commission_is_not_drift():
+    print("19b. commission is charged at the OPEN and booked at the CLOSE")
+    conn = fresh()
+    aid = open_one(conn)
+
+    def beat(balance, charged=None):
+        f = {"node_id": "hedge-1", "role": "hedge", "lineage_id": str(aid),
+             "session_alive": 1, "execute": 1, "at": _ago(1),
+             "trade_allowed": True, "balance": balance, "equity": balance,
+             "margin_free": balance, "broker_login": 999}
+        if charged is not None:
+            f["open_cost_charged"] = charged
+        factory.heartbeat(conn, f, node_id="hedge-1")
+
+    beat(3000.0)
+    factory.hedge_movement(conn, {"hedge_account_id": 1, "kind": "funding",
+                                  "amount": 3000.0, "note": "the float"},
+                           actor="test")
+
+    # **A HEDGE OPENS.** The broker takes its 7.00 immediately; the books will
+    # not record a cost until the pair closes, so for the whole life of the
+    # trade the balance sits below the ledger by exactly that.
+    #
+    # 27 Oct 2026: this produced a three-hour `hedge_ledger_drift` over money
+    # that had never gone anywhere, and the "correction" booked for it would
+    # have become an error of the same size the moment the pair closed. The
+    # reconciliation had been doing it on every open position all along -- a
+    # 0.33-lot hedge hides inside the tolerance and a 1.00-lot one does not.
+    beat(2993.0)
+    r = factory.reconcile(conn)
+    check("an un-reported charge still reads as drift", r["agrees"], False)
+
+    beat(2993.0, charged=7.0)
+    r = factory.reconcile(conn)
+    check("...but the agent saying so squares it", r["agrees"], True)
+    check("...with the book adjusted, not the balance", r["book"], 2993.0)
+    check("...and the adjustment is visible", r["open_cost_charged"], 7.0)
+
+    # AND IT IS NOT DOUBLE-COUNTED once the pair settles: the cost moves from
+    # `open_cost_charged` into the closed pair's `exec_cost`, and the two must
+    # never both apply.
+    conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
+                        hedge_ticket, symbol, prop_side, hedge_side, lots,
+                        realised_pnl, exec_cost, state, hedge_account_id,
+                        opened_at, closed_at)
+                    VALUES (9901,?,9902,'XAUUSDr','buy','sell',1.0,
+                            100.0,7.0,'closed',1,?,?)""",
+                 (aid, _ago(600), _ago(10)))
+    beat(3093.0, charged=0.0)
+    r = factory.reconcile(conn)
+    check("a settled pair books its own cost once", r["book"], 3093.0)
+    check("...and the books still agree", r["agrees"], True)
+
+
 def test_one_bad_event_does_not_wedge_the_pipeline():
     print("\n20. a loose basis alerts, and a poisoned event is survivable")
     conn = fresh(basis_alert_points=30.0)
@@ -3605,6 +3659,7 @@ def main() -> int:
     test_a_pair_is_filed_under_the_stage_it_was_taken_in()
     test_the_bankroll_is_the_hedge_account_and_nobody_types_it()
     test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broker()
+    test_an_open_positions_commission_is_not_drift()
     test_one_bad_event_does_not_wedge_the_pipeline()
     test_a_close_only_moves_the_books_of_the_lineage_that_owns_it()
     test_reconciliation_compares_one_account_with_itself()
