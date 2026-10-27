@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 
 class SchemaVersionError(RuntimeError):
@@ -1177,6 +1177,14 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     -- setting somebody could go back to.
     note                    TEXT,
     created_by              TEXT,
+    -- The hedge gate's own settings; see V30 for why the news
+    -- window here is a different question from news_* above.
+    hedge_news_guard_enabled INTEGER DEFAULT 1,
+    hedge_news_lead_minutes  INTEGER DEFAULT 20,
+    hedge_news_tail_minutes  INTEGER DEFAULT 10,
+    hedge_min_leverage       INTEGER DEFAULT 2000,
+    hedge_margin_level_warn  REAL    DEFAULT 300.0,
+    hedge_margin_level_bad   REAL    DEFAULT 150.0,
     created_at              TEXT NOT NULL
 )
 """
@@ -1680,6 +1688,45 @@ V29 = [
     "ALTER TABLE factory_policy DROP COLUMN n_funded",
 ]
 
+V30 = [
+    # THE HEDGE GATE. Three settings for the window the HEDGE BROKER imposes,
+    # which is a different question from the one `news_*` already answers.
+    #
+    # `news_block_lead_minutes` and friends are the PROP FIRM's rule -- may
+    # this account trade through the release -- filtered on `restriction`, the
+    # flag the feed sets for FundedNext's restricted list. Exness does not read
+    # that flag. It caps new XAU/XAG positions at 1:200 around any high-impact
+    # release, and this calendar carries 54 high-impact events with
+    # restriction = 0 that the fleet guard cannot see.
+    #
+    # Defaults are WIDER than Exness publishes (15 before, 5 after). Their own
+    # page says 5 minutes after and two third-party write-ups say 90 seconds,
+    # so the rulebook is not something to be precise about from here -- and the
+    # cost of being wrong is not symmetric. Five unnecessary minutes of a
+    # blocked light cost nothing: the trader is not stopped and the prop
+    # account is not touched. One unguarded minute inside a real window is a
+    # hedge the broker refuses on margin, which is a prop position running
+    # uncovered.
+    "ALTER TABLE factory_policy ADD COLUMN hedge_news_guard_enabled INTEGER",
+    "ALTER TABLE factory_policy ADD COLUMN hedge_news_lead_minutes INTEGER",
+    "ALTER TABLE factory_policy ADD COLUMN hedge_news_tail_minutes INTEGER",
+    # The account's nominal tier, below which the gate says so. Not the
+    # blocking check -- `order_calc_margin` is, because Exness restricts by
+    # raising margin and leaves `leverage` reporting 2000 throughout -- but a
+    # broker-side change to the account itself has no other way of being seen.
+    "ALTER TABLE factory_policy ADD COLUMN hedge_min_leverage INTEGER",
+    # Margin level (equity/margin) floors. The number the broker liquidates on.
+    "ALTER TABLE factory_policy ADD COLUMN hedge_margin_level_warn REAL",
+    "ALTER TABLE factory_policy ADD COLUMN hedge_margin_level_bad REAL",
+    """UPDATE factory_policy
+          SET hedge_news_guard_enabled = COALESCE(hedge_news_guard_enabled, 1),
+              hedge_news_lead_minutes  = COALESCE(hedge_news_lead_minutes, 20),
+              hedge_news_tail_minutes  = COALESCE(hedge_news_tail_minutes, 10),
+              hedge_min_leverage       = COALESCE(hedge_min_leverage, 2000),
+              hedge_margin_level_warn  = COALESCE(hedge_margin_level_warn, 300.0),
+              hedge_margin_level_bad   = COALESCE(hedge_margin_level_bad, 150.0)""",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1709,6 +1756,7 @@ MIGRATIONS: dict[int, list[str]] = {
     27: V27,
     28: V28,
     29: V29,
+    30: V30,
 }
 
 

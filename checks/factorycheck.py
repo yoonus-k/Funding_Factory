@@ -37,7 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wwa.live import (control, factory, fleet, hedger, router, safety,
+from wwa.live import (control, factory, fleet, hedger, news, router, safety,
                       schema)
 from wwa.live.db import init_risk, now as now_iso
 
@@ -863,6 +863,153 @@ def test_a_cancelled_prop_order_does_not_stay_a_live_pair():
         "volume": 0.07, "at": _ago(397)}], node_id="hedge-1")
     check("...and a retried placement does not undo that", two()["state"],
           "open")
+
+
+def test_the_hedge_gate_says_whether_the_next_trade_will_be_hedged():
+    print("\n23. the hedge gate: READY / BLOCKED, and why")
+    conn = fresh()
+    aid = open_one(conn)
+    # A CLEAN BASELINE, so every failure below is the one being tested. Armed,
+    # a calendar that has been looked at, and an agent whose K belongs to the
+    # lineage that is actually live.
+    conn.execute("UPDATE factory_policy SET execute=1, require_confirm=0")
+    conn.execute("INSERT OR REPLACE INTO meta (key,value) VALUES "
+                 "('news_last_refresh',?), ('news_last_refresh_status','ok')",
+                 (_ago(60),))
+    live_k = float(hedger.read_ledger(conn, aid)["k_per_percent"])
+
+    def beat(**facts):
+        """Both agents reporting, with the hedge one carrying whatever
+        capacity facts this case is about."""
+        for role, node in (("prop", "prop-1"), ("hedge", "hedge-1")):
+            body = {"node_id": node, "role": role, "lineage_id": str(aid),
+                    "session_alive": 1, "execute": 1, "at": _ago(1),
+                    "trade_allowed": role == "hedge",
+                    "balance": 1400.0, "equity": 1362.0, "margin_free": 1160.0,
+                    "symbol_ok": True, "watch_symbol": "XAUUSD",
+                    "symbol_map": {"XAUUSD": "XAUUSDr"},
+                    "mandate_usable": True, "mandate_version": 1,
+                    "mandate_lineage_id": str(aid), "mandate_ttl_s": 900,
+                    "mandate_age_s": 5, "lots_per_prop_lot": 0.2,
+                    "k_per_percent": live_k}
+            if role == "hedge":
+                body.update(facts)
+            factory.heartbeat(conn, body, node_id=node)
+
+    def gate():
+        return factory.preflight(conn)["gate"]
+
+    # **AFFORDABLE.** The broker prices one prop lot's cover at 203 and the
+    # float has 1,160 free, half of which is usable: 2.8 prop lots of room.
+    beat(leverage=2000, margin=203.0, margin_level=670.0, margin_priced=True,
+         margin_per_prop_lot=203.0, prop_lots_affordable=2.85,
+         effective_leverage=2000)
+    g = gate()
+    check("the gate is ready", g["state"], "ready")
+    check("...and says so in words", g["words"], "HEDGING READY")
+    check("...with a chip per group", len(g["groups"]) >= 6, True)
+    caps = [x for x in g["groups"] if x["key"] == "capacity"][0]
+    check("...and capacity is green", caps["state"], "ok")
+
+    # **A NEWS WINDOW.** Exness caps new gold at 1:200, which on this float
+    # means one prop lot's cover costs 2,028 against 1,160 free. The row that
+    # used to pass unconditionally now blocks.
+    beat(leverage=2000, margin=203.0, margin_level=670.0, margin_priced=True,
+         margin_per_prop_lot=2028.0, prop_lots_affordable=0.29,
+         effective_leverage=200)
+    g = gate()
+    check("a float that cannot cover one prop lot BLOCKS", g["state"], "blocked")
+    check("...and the headline names it", "hedge account" in g["headline"], True)
+    caps = [x for x in g["groups"] if x["key"] == "capacity"][0]
+    check("...on the capacity chip", caps["state"], "bad")
+    # The restriction is reported separately, because "the broker is pricing
+    # at 1:200" is the CAUSE and "you cannot afford it" is the effect.
+    lev = [x for x in g["groups"] if x["key"] == "leverage"][0]
+    check("...with the restriction named as the cause", lev["state"], "warn")
+
+    # A BROKER THAT COULD NOT PRICE IT IS NOT A BROKER SAYING YES.
+    beat(leverage=2000, margin_level=670.0, margin_priced=False)
+    caps = [x for x in gate()["groups"] if x["key"] == "capacity"][0]
+    check("an unpriceable margin is a warning, not a pass", caps["state"], "warn")
+
+    # THE ACCOUNT'S OWN TIER, which a news window does NOT move -- Exness
+    # restricts by raising margin and leaves this reporting 2000 throughout.
+    # It is here to catch a broker-side change to the account itself.
+    beat(leverage=500, margin_level=670.0, margin_priced=True,
+         margin_per_prop_lot=203.0, prop_lots_affordable=2.85)
+    lev = [x for x in gate()["groups"] if x["key"] == "leverage"][0]
+    check("a tier below 1:2000 is flagged", lev["state"], "warn")
+
+    # MARGIN LEVEL: the number the broker liquidates on. A liquidation closes
+    # EVERY hedge at once and leaves every prop trade naked together.
+    beat(leverage=2000, margin=900.0, margin_level=140.0, margin_priced=True,
+         margin_per_prop_lot=203.0, prop_lots_affordable=2.85)
+    g = gate()
+    check("a float near stop-out BLOCKS", g["state"], "blocked")
+
+    # SHADOW IS ITS OWN COLOUR. Red teaches the operator to ignore red; green
+    # beside "nothing reaches a broker" is how you come to believe you are
+    # hedged when you are not.
+    conn.execute("UPDATE factory_policy SET execute=0")
+    beat(leverage=2000, margin=203.0, margin_level=670.0, margin_priced=True,
+         margin_per_prop_lot=203.0, prop_lots_affordable=2.85)
+    g = gate()
+    check("shadow mode is neither ready nor blocked", g["state"], "shadow")
+    conn.execute("UPDATE factory_policy SET execute=1")
+
+    # EVERY ROW REACHES A CHIP. A check added later must not be able to make
+    # the light quieter than the rows it is summarising.
+    pf = factory.preflight(conn)
+    seen = sum(len(x["rows"]) for x in pf["gate"]["groups"])
+    check("no preflight row is dropped on the way to the strip",
+          seen, len(pf["rows"]))
+
+
+def test_the_hedge_news_window_is_not_the_prop_firms():
+    print("\n23b. one calendar, two questions")
+    conn = fresh()
+    pol = hedger.policy(conn)
+
+    # A high-impact release that the prop firm does NOT restrict. There are 54
+    # of these on the live calendar, and every one of them cuts Exness's gold
+    # leverage to 1:200 while being invisible to the fleet guard.
+    # Naive UTC: that is what `db.now()` writes and what news._parse
+    # normalises everything else to.
+    at = datetime(2026, 10, 28, 12, 30)
+    conn.execute("""INSERT INTO news_event (source, at_utc, title, instrument,
+                        impact, restriction, event_type, ignored,
+                        first_seen, last_seen)
+                    VALUES ('test',?,?,?,?,0,'release',0,?,?)""",
+                 (at.isoformat(), "Non-Farm Payrolls", "USD", "high",
+                  _ago(60), _ago(60)))
+    conn.execute("INSERT OR REPLACE INTO meta (key,value) VALUES "
+                 "('news_last_refresh',?), ('news_last_refresh_status','ok')",
+                 (_ago(60),))
+
+    inside = news.hedge_window(conn, pol, at=at)
+    check("the hedge window blocks on an unrestricted release",
+          inside["blocked"], True)
+
+    # The prop firm's own guard is untouched: restriction=0 means it is not on
+    # FundedNext's list, and nothing here changes that reading.
+    fleet_guard = news.guard(conn, pol, at=at)
+    check("...while the prop firm's guard still ignores it",
+          fleet_guard.blocks(), False)
+
+    # The window is WIDER than Exness publishes, on purpose: five unnecessary
+    # minutes cost nothing, one unguarded minute is an uncovered prop trade.
+    before = news.hedge_window(conn, pol, at=at - timedelta(minutes=18))
+    check("it opens 20 minutes ahead, not 15", before["blocked"], True)
+    after = news.hedge_window(conn, pol, at=at + timedelta(minutes=8))
+    check("...and holds 10 minutes past, not 5", after["blocked"], True)
+    clear = news.hedge_window(conn, pol, at=at + timedelta(minutes=30))
+    check("...then clears", clear["blocked"], False)
+
+    # A CALENDAR WE CANNOT SEE IS NOT A CLEAR CALENDAR.
+    conn.execute("UPDATE meta SET value='fail' "
+                 "WHERE key='news_last_refresh_status'")
+    check("a failing feed is reported as such",
+          news.hedge_window(conn, pol, at=at)["stale"], True)
 
 
 def test_one_mark_for_every_line_that_can_fail_an_account():
@@ -3408,6 +3555,8 @@ def main() -> int:
     test_a_refused_hedge_is_not_a_result()
     test_a_dragged_prop_order_moves_what_basis_is_measured_against()
     test_a_cancelled_prop_order_does_not_stay_a_live_pair()
+    test_the_hedge_gate_says_whether_the_next_trade_will_be_hedged()
+    test_the_hedge_news_window_is_not_the_prop_firms()
     test_one_mark_for_every_line_that_can_fail_an_account()
     test_a_prop_position_with_nothing_behind_it_is_raised()
     test_readiness_names_the_cause()

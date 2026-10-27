@@ -28,7 +28,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from . import control, fleet, hedger, safety
+from . import control, fleet, hedger, news, safety
 
 STAGE_NEXT = {"eval1": "eval2", "eval2": "funded"}
 LIVE_STATES = ("pending", "held", "confirmed", "open", "closing")
@@ -1186,6 +1186,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # ...and the same snapshot carries the prop account's OPEN TICKETS,
         # which is the other half of the pairing invariant. See `_check_naked`.
         _check_naked(conn, account_id, ev.get("open_tickets") or [])
+        _check_gate(conn, account_id, ev.get("open_tickets") or [])
 
     # Stamp the stage ONCE, here, rather than in each of the four inserts above:
     # COALESCE means a pair keeps the stage it was opened in, so a HEDGE_CLOSED
@@ -2261,7 +2262,13 @@ def preflight(conn: sqlite3.Connection) -> dict:
               "" if ro else "log the prop terminal in with the INVESTOR "
                             "password: read-only by construction beats "
                             "read-only by intention",
-              warn=True)
+              # `warn` ONLY when it is wrong. Passed unconditionally, this row
+              # was amber even when the login was correctly read-only -- so
+              # `preflight` could never return all-green, and a row that is
+              # permanently amber is a row nobody reads. The intent was always
+              # "a prop login that CAN trade is a warning, not a blocker",
+              # which is this.
+              warn=not ro)
     if hedge and hf.get("trade_allowed") is not None:
         ok = bool(hf["trade_allowed"])
         check("hedge_can_trade", "hedge can trade", ok,
@@ -2404,18 +2411,266 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   hf.get("bus_mode") or "http", "online - via this host"), "")
 
     # ---- can the hedge account carry it ------------------------------------
+    #
+    # **THIS ROW USED TO PASS UNCONDITIONALLY.** It printed the equity and the
+    # factor, called itself "can the hedge account carry it", and never
+    # compared them -- which is the exact failure the docstring above warns
+    # about, on the row where it costs the most. It now asks the broker.
+    pol_row = hedger.policy(conn)
     if hedge and hf.get("lots_per_prop_lot"):
         equity = float(hf.get("equity") or 0.0)
         factor = float(hf["lots_per_prop_lot"])
-        detail = (f"{equity:,.0f} {hf.get('currency') or ''} - "
-                  f"{factor:.4f} hedge lots per prop lot")
-        check("capacity", "hedge account", True, detail, "", warn=False)
+        cur = hf.get("currency") or ""
+        per_lot = hf.get("margin_per_prop_lot")
+        affordable = hf.get("prop_lots_affordable")
+
+        if not hf.get("margin_priced"):
+            # NOT a pass. "We could not ask" and "it is affordable" are
+            # opposite readings, and only one of them is safe to draw green.
+            check("capacity", "hedge account", True,
+                  f"{equity:,.0f} {cur} - {factor:.4f} hedge lots per prop lot"
+                  f" - the broker could not price the margin",
+                  "check the hedge symbol resolves and the terminal has a tick",
+                  warn=True)
+        else:
+            ok = float(affordable or 0.0) >= 1.0
+            detail = (f"{equity:,.0f} {cur} - covers {affordable:.1f} prop "
+                      f"lots at {per_lot:,.2f} margin each "
+                      f"({factor:.4f} hedge lots per prop lot)")
+            check("capacity", "hedge account", ok, detail,
+                  "the float cannot cover one prop lot at the margin the "
+                  "broker is charging right now - add funds, lower the hedge "
+                  "ratio, or wait for the restriction to lift")
+
+        # The account's own tier, separately. Not the blocking check --
+        # Exness restricts by raising margin and leaves this reporting 2000
+        # throughout a news window -- but a broker-side change to the account
+        # has no other way of being seen.
+        lev = int(hf.get("leverage") or 0)
+        floor = int(_pol(pol_row, "hedge_min_leverage", 2000))
+        if lev:
+            check("leverage", "leverage", lev >= floor,
+                  f"1:{lev}" + ("" if lev >= floor else f" - below 1:{floor}"),
+                  f"the account tier changed; one prop lot now needs "
+                  f"{'more' if lev < floor else 'the usual'} margin",
+                  warn=lev < floor)
+        eff = hf.get("effective_leverage")
+        if eff and lev and int(eff) < lev * 0.9:
+            check("restriction", "broker restriction", False,
+                  f"the broker is pricing new positions at 1:{int(eff)}, "
+                  f"not 1:{lev} - margin is restricted right now",
+                  "a news window, the daily break, or the weekend rule - the "
+                  "hedge is sized the same but costs more to open",
+                  warn=True)
+
+        # Margin level: the number the broker liquidates on.
+        lvl = hf.get("margin_level")
+        if lvl is not None:
+            warn_at = float(_pol(pol_row, "hedge_margin_level_warn", 300.0))
+            bad_at = float(_pol(pol_row, "hedge_margin_level_bad", 150.0))
+            check("margin_level", "margin level", float(lvl) >= bad_at,
+                  f"{float(lvl):,.0f}%",
+                  "the float is close to a stop-out; a liquidation closes "
+                  "EVERY hedge at once and leaves every prop trade naked",
+                  warn=bad_at <= float(lvl) < warn_at)
+
+    # ---- is the hedge broker restricting leverage right now ----------------
+    try:
+        nw = news.hedge_window(conn, pol_row)
+    except Exception as exc:                 # a gate must never 500
+        nw = {"enabled": False, "error": str(exc)}
+    if nw.get("enabled"):
+        if nw.get("blocked"):
+            titles = ", ".join(e["title"] for e in
+                               (nw["window"]["events"] or [])[:2]) or "a release"
+            check("news", "news window", False,
+                  f"inside a high-impact window ({titles}) until "
+                  f"{str(nw['window']['to'])[11:16]} UTC",
+                  "the hedge broker caps new gold positions at 1:200 around "
+                  "high-impact news - a hedge sent now is likely to be "
+                  "refused for margin")
+        elif nw.get("minutes_to_next") is not None and nw["minutes_to_next"] <= 60:
+            nxt = nw.get("next") or {}
+            check("news", "news window", True,
+                  f"{nw['minutes_to_next']:.0f} min until the window opens "
+                  f"({nxt.get('title') or 'a release'})",
+                  "size down or get the hedge in before the window", warn=True)
+        else:
+            nxt = nw.get("next") or {}
+            when = (f"next in {nw['minutes_to_next']:.0f} min"
+                    if nw.get("minutes_to_next") is not None else "nothing ahead")
+            check("news", "news window", True,
+                  f"clear - {when}" + (f" ({nxt.get('title')})" if nxt else ""), "")
+        if nw.get("stale"):
+            check("news_feed", "news calendar", True,
+                  f"last refreshed {str(nw.get('last_refresh') or 'never')[:16]}"
+                  f" - cannot see the window",
+                  "the calendar is stale, so 'clear' means 'unknown'",
+                  warn=True)
 
     worst = "bad" if any(r["state"] == "bad" for r in rows) else (
         "warn" if any(r["state"] == "warn" for r in rows) else "ok")
     return {"state": worst, "rows": rows,
             "ready": worst != "bad",
+            "gate": _gate(rows, hedger.policy(conn)),
             "checked_at": now()}
+
+
+#: Which preflight rows belong to which chip on the header strip, in the order
+#: they are drawn. A row not named here still counts towards the overall state
+#: -- it joins `system` -- so adding a check can never make the light quieter
+#: than the rows it is summarising.
+GATE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("capacity", "margin", ("capacity", "margin_level")),
+    ("leverage", "leverage", ("leverage", "restriction")),
+    ("news", "news", ("news", "news_feed")),
+    ("agents", "agents", ("prop_agent", "hedge_agent", "prop_terminal",
+                          "hedge_terminal", "prop_readonly", "hedge_can_trade")),
+    ("mandate", "mandate", ("mandate", "mandate lineage", "max_loss")),
+    ("symbol", "symbol", ("symbol_map", "prop_symbol")),
+    ("pairs", "pairs", ("naked", "unhedged", "drift")),
+    ("mode", "mode", ("mode", "bus")),
+)
+
+
+def _check_gate(conn: sqlite3.Connection, account_id: int,
+                open_tickets) -> None:
+    """Raise when the hedge gate is shut WHILE a prop position is open.
+
+    **A LIGHT NOBODY IS LOOKING AT IS NOT A CONTROL.** The strip answers the
+    question the moment you ask it; this is what asks on your behalf. The
+    condition it exists for is the one that does not announce itself -- a news
+    window opens, the broker's margin for new gold goes to 1:200, and the
+    gate turns red while the screen is closed and a prop position is running.
+
+    Only with something ON THE LINE. A blocked gate over a flat account is
+    information, not an emergency, and waking somebody for it is how an alert
+    stops being read. Cleared the moment the gate reopens, so this cannot
+    become another permanently-ringing critical.
+    """
+    key = f"hedge_gate_blocked:{account_id}"
+    if not open_tickets:
+        safety.clear_alert(conn, key)
+        return
+    try:
+        gate = preflight(conn)["gate"]
+    except Exception:
+        return                      # a monitor must never break the pipeline
+    if gate["state"] != "blocked":
+        safety.clear_alert(conn, key)
+        return
+    safety.raise_alert(
+        conn, "hedge_gate_blocked", "critical",
+        f"the hedge gate is BLOCKED with {len(open_tickets)} prop position(s) "
+        f"open - {gate['headline']}",
+        key, account_id=account_id,
+        detail={"headline": gate["headline"],
+                "blockers": [{"label": g["label"], "detail": g["detail"],
+                              "fix": g["fix"]}
+                             for g in gate["groups"] if g["state"] == "bad"],
+                "open_tickets": list(open_tickets),
+                "note": "the factory cannot close a prop position. This says "
+                        "the next one will not be hedged, and why."})
+
+
+def _hedge_gate(conn: sqlite3.Connection) -> dict:
+    """The gate for the dashboard poll. Never raises.
+
+    A light that can 500 the payload it rides on would take the whole
+    dashboard down with it -- which is a worse failure than the one it is
+    there to report, because at least a blocked hedge is visible.
+    """
+    try:
+        return preflight(conn)["gate"]
+    except Exception as exc:
+        return {"state": "blocked", "words": "UNKNOWN",
+                "headline": f"the gate could not be computed: {exc}",
+                "blockers": 1, "warnings": 0, "groups": []}
+
+
+def _gate(rows: list[dict], pol) -> dict:
+    """The header strip's whole payload: one light, and a chip per group.
+
+    **FOUR STATES, NOT TWO.** `shadow` is its own colour because it is a
+    deliberate, correct configuration: drawing it red teaches the operator to
+    ignore red, and drawing it green is the thing `preflight`'s own docstring
+    calls out -- a green tick beside "nothing reaches a broker" is how you come
+    to believe you are hedged when you are not.
+
+    The headline names the single worst blocker WITH ITS NUMBER, because
+    "blocked" on its own sends you looking through eight panels for something
+    the row already knows.
+    """
+    by_key = {r["key"]: r for r in rows}
+    claimed = {k for _, _, keys in GATE_GROUPS for k in keys}
+
+    groups = []
+    for key, label, members in GATE_GROUPS:
+        mine = [by_key[m] for m in members if m in by_key]
+        if key == "pairs" and not mine:
+            # Nothing to say is the healthy reading here: no naked pair, no
+            # unhedged pair, no drift. Say it, rather than leaving a hole in a
+            # row whose whole value is that it is always the same shape.
+            groups.append({"key": key, "label": label, "state": "ok",
+                           "detail": "every live pair is hedged", "fix": "",
+                           "rows": []})
+            continue
+        if not mine:
+            continue
+        state = ("bad" if any(r["state"] == "bad" for r in mine)
+                 else "warn" if any(r["state"] == "warn" for r in mine) else "ok")
+        lead = next((r for r in mine if r["state"] == state), mine[0])
+        groups.append({"key": key, "label": label, "state": state,
+                       "detail": lead.get("detail") or "",
+                       "fix": lead.get("fix") or "",
+                       "rows": mine})
+
+    extra = [r for r in rows if r["key"] not in claimed]
+    if extra:
+        state = ("bad" if any(r["state"] == "bad" for r in extra)
+                 else "warn" if any(r["state"] == "warn" for r in extra) else "ok")
+        lead = next((r for r in extra if r["state"] == state), extra[0])
+        groups.append({"key": "system", "label": "system", "state": state,
+                       "detail": lead.get("detail") or "",
+                       "fix": lead.get("fix") or "", "rows": extra})
+
+    blockers = [r for r in rows if r["state"] == "bad"]
+    warnings = [r for r in rows if r["state"] == "warn"]
+    shadow = not bool(_pol(pol, "execute", 0))
+
+    if blockers:
+        state, words = "blocked", "BLOCKED"
+        headline = f"{blockers[0]['label']}: {blockers[0]['detail']}"
+    elif shadow:
+        state, words = "shadow", "SHADOW"
+        headline = "nothing reaches a broker - arm the factory to go live"
+    elif warnings:
+        state, words = "degraded", "READY"
+        headline = (f"{len(warnings)} warning"
+                    f"{'s' if len(warnings) != 1 else ''}: "
+                    f"{warnings[0]['label']} - {warnings[0]['detail']}")
+    else:
+        state, words = "ready", "HEDGING READY"
+        headline = "the next prop trade will be hedged"
+
+    return {"state": state, "words": words, "headline": headline,
+            "blockers": len(blockers), "warnings": len(warnings),
+            "groups": groups}
+
+
+def _pol(pol, column: str, fallback):
+    """A policy column that may predate its migration.
+
+    `sqlite3.Row` raises on a column its SELECT did not carry rather than
+    returning None -- the same reason `news.settings` and `router._policy_get`
+    exist.
+    """
+    try:
+        keys = set(pol.keys()) if hasattr(pol, "keys") else set()
+        raw = pol[column] if column in keys else None
+    except Exception:
+        raw = None
+    return fallback if raw is None else raw
 
 
 # ---------------------------------------------------------------------------
@@ -2634,6 +2889,13 @@ def state(conn: sqlite3.Connection) -> dict:
             # card fetched separately is a card that disagrees with the one
             # beside it for four seconds at a time.
             "daily": daily_room(conn, account, pol, led),
+            # **THE OPERATIONAL LIGHT, ON THE 4-SECOND POLL.** Not the same
+            # question as `readiness`, which is Phase 0's exit gate -- that
+            # asks whether the EXPERIMENT has run long enough, and this asks
+            # whether the next prop trade in the next five seconds will be
+            # hedged. Carried here rather than fetched separately so the
+            # header never has a stale light next to fresh numbers.
+            "hedge_gate": _hedge_gate(conn),
             "bankroll": _factory_bankroll(conn), "readiness": readiness,
             "refusals": refusals, "hedge": hedge_badge,
             "latency": {"n": n_basis,

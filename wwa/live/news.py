@@ -406,6 +406,128 @@ def guard(conn: sqlite3.Connection, policy, at: datetime | None = None) -> Guard
     return Guard(cfg, events, at, nxt, last_refresh, stale, refresh_ok)
 
 
+# ---------------------------------------------------------------------------
+# The hedge broker's own window
+# ---------------------------------------------------------------------------
+
+#: Impact grades that move the hedge broker's margin requirement. `holiday` is
+#: excluded for the same reason `all-day` is: there is no release minute to sit
+#: either side of.
+HEDGE_IMPACTS = ("high", "medium")
+
+#: Exness publishes 15 minutes before and 5 minutes after for the 1:200 cap on
+#: new XAU/XAG positions. These defaults are deliberately WIDER than that.
+#:
+#: The published tail is 5 minutes on their commodities page and 90 seconds
+#: according to two third-party write-ups, and the Friday/Monday rule appears
+#: only in a secondary source -- so the rulebook is not something to be precise
+#: about from here. The cost of being wrong is asymmetric and not close: five
+#: unnecessary minutes of a blocked light cost nothing, because the trader is
+#: not stopped and the prop account is not touched, while one unguarded minute
+#: inside a real window is a hedge the broker refuses on margin -- which is a
+#: prop position running uncovered.
+HEDGE_NEWS_LEAD_DEFAULT = 20
+HEDGE_NEWS_TAIL_DEFAULT = 10
+
+
+def hedge_settings(policy) -> dict:
+    """The hedge window's own three settings, off the same policy row."""
+    keys = set(policy.keys()) if hasattr(policy, "keys") else set()
+
+    def get(column, fallback):
+        raw = policy[column] if column in keys else None
+        return fallback if raw is None else raw
+
+    return {
+        "lead": int(get("hedge_news_lead_minutes", HEDGE_NEWS_LEAD_DEFAULT)),
+        "tail": int(get("hedge_news_tail_minutes", HEDGE_NEWS_TAIL_DEFAULT)),
+        "enabled": bool(int(get("hedge_news_guard_enabled", 1))),
+    }
+
+
+def hedge_window(conn: sqlite3.Connection, policy,
+                 at: datetime | None = None) -> dict:
+    """Is the hedge broker restricting leverage right now, and when next?
+
+    **ONE CALENDAR, TWO QUESTIONS, TWO FILTERS.** `guard()` above answers the
+    PROP FIRM's rule -- may this account trade through the release -- and it
+    filters on `restriction`, the flag the feed sets for FundedNext's own
+    restricted list. Exness does not care what FundedNext restricts. It caps
+    new XAU/XAG positions at 1:200 around any high-impact release, and on this
+    calendar there are **54 high-impact events with restriction = 0** that the
+    fleet guard cannot see and every one of which would stop a hedge being
+    placed.
+
+    So this asks a different question of the same rows: anything high or medium
+    impact, ignoring the firm's flag and the firm's instrument list, because
+    the broker's margin engine is not reading either of them.
+
+    Returns a plain dict rather than a `Guard` because there is nothing to ask
+    per account -- there is one hedge broker and one float.
+    """
+    cfg = hedge_settings(policy)
+    at = at or _utcnow()
+    if not cfg["enabled"]:
+        return {"enabled": False, "blocked": False, "window": None,
+                "next": None, "minutes_to_next": None, "stale": False}
+
+    band = timedelta(hours=_GATE_BAND_HOURS)
+    rows = conn.execute("""
+        SELECT * FROM news_event
+         WHERE at_utc >= ? AND at_utc <= ?
+           AND withdrawn_at IS NULL AND ignored = 0
+           AND event_type <> 'all-day'
+           AND impact IN (?, ?)
+         ORDER BY at_utc
+    """, (_iso(at - band), _iso(at + band), *HEDGE_IMPACTS)).fetchall()
+
+    window = None
+    for span in merge(rows, cfg["lead"], cfg["tail"]):
+        if span["from"] <= at <= span["to"]:
+            window = span
+            break
+
+    nxt = conn.execute("""
+        SELECT * FROM news_event
+         WHERE at_utc > ? AND withdrawn_at IS NULL AND ignored = 0
+           AND event_type <> 'all-day' AND impact IN (?, ?)
+         ORDER BY at_utc LIMIT 1
+    """, (_iso(at), *HEDGE_IMPACTS)).fetchone()
+
+    minutes = None
+    if nxt is not None:
+        when = _parse(nxt["at_utc"])
+        if when is not None:
+            # To the moment the WINDOW opens, not to the release. The release
+            # is not the thing that stops a hedge; the window is, and it starts
+            # `lead` minutes earlier.
+            minutes = max(0.0, (when - at).total_seconds() / 60.0 - cfg["lead"])
+
+    # A CALENDAR WE CANNOT SEE IS NOT A CLEAR CALENDAR. The same distinction
+    # `Guard` draws, and it matters more here: a stale feed reads as "no event
+    # ahead", which is exactly the shape of a quiet week.
+    last = conn.execute(
+        "SELECT value FROM meta WHERE key='news_last_refresh'").fetchone()
+    refreshed = _parse(last["value"] if last else None)
+    status = conn.execute(
+        "SELECT value FROM meta WHERE key='news_last_refresh_status'").fetchone()
+    stale = (refreshed is None
+             or (at - refreshed) > timedelta(hours=6)
+             or not (status and str(status["value"]) == "ok"))
+
+    return {
+        "enabled": True,
+        "blocked": window is not None,
+        "window": ({"from": _iso(window["from"]), "to": _iso(window["to"]),
+                    "events": [_event_brief(e) for e in window["events"]]}
+                   if window else None),
+        "next": _event_brief(nxt) if nxt is not None else None,
+        "minutes_to_next": None if minutes is None else round(minutes, 1),
+        "lead": cfg["lead"], "tail": cfg["tail"],
+        "stale": stale, "last_refresh": last["value"] if last else None,
+    }
+
+
 def upcoming(conn: sqlite3.Connection, policy, days: int = FEED_MAX_DAYS,
              back_hours: int = 12) -> list[dict]:
     """Everything on the calendar in the window the tab draws, matched or not.

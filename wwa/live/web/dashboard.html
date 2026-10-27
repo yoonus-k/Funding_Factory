@@ -249,6 +249,65 @@
         .ss-dot.warn { background: #FFAB00; box-shadow: 0 0 8px #FFAB00; }
         .ss-dot.bad  { background: var(--accent-red); box-shadow: 0 0 8px var(--accent-red); }
 
+
+        /* ---- THE HEDGE GATE -------------------------------------------
+           One light answering "will the next prop trade be hedged", with a
+           chip per factor beside it. The chips are drawn even when everything
+           is green on purpose: a row that is only ever seen in trouble has no
+           familiar shape, and a single dark dot in a row of eight is legible
+           at a glance in a way that an appearing warning is not.
+
+           Colours and the dot come from `.ss-dot` rather than being invented
+           here, so this reads the same as every other status on the page. */
+        .gate { position:relative; display:inline-flex; align-items:center;
+                gap:.55rem; cursor:help; }
+        .gate-words { font-size:.72rem; font-weight:600; letter-spacing:.06em; }
+        .gate.ready    .gate-words { color:var(--accent-green); }
+        .gate.degraded .gate-words { color:var(--accent-amber); }
+        .gate.blocked  .gate-words { color:var(--accent-red); }
+        .gate.shadow   .gate-words { color:#8ea4f7; }
+        .gate-head { font-size:.72rem; color:#8a93a3; }
+        .gate-chips { display:inline-flex; gap:.45rem; align-items:center;
+                      margin-left:.3rem; }
+        .gate-chip { display:inline-flex; align-items:center; gap:.22rem;
+                     font-size:.66rem; color:#6d7684; letter-spacing:.02em; }
+        .gate-chip .ss-dot { width:.42rem; height:.42rem; }
+        /* Only the healthy dot pulses, the same rule as `.ss-dot` itself: an
+           animated fault reads as activity. In a row of eight that would be
+           eight things moving, so nothing pulses here. */
+        .gate-chip .ss-dot.ok { animation:none; }
+        .gate-chip.bad  { color:#e08484; }
+        .gate-chip.warn { color:#d8b268; }
+
+        /* The whole machine, on hover. Everything `preflight` knows, grouped
+           the way the chips are, with the FIX on any row that is failing --
+           the row already carries it and an operator reading a red light
+           wants the next action, not a second adjective. */
+        .gate-card {
+            display:none; position:absolute; top:calc(100% + .5rem); left:0;
+            z-index:120;                    /* above the modal backdrop */
+            width:min(42rem, 82vw); max-height:70vh; overflow-y:auto;
+            padding:.85rem 1rem; border-radius:.6rem;
+            background:rgba(12,12,14,.97); border:1px solid var(--panel-border);
+            box-shadow:0 18px 44px rgba(0,0,0,.6); cursor:default;
+            text-align:left;
+        }
+        .gate:hover .gate-card, .gate:focus-within .gate-card { display:block; }
+        .gate-card h4 { margin:0 0 .5rem; font-size:.74rem; letter-spacing:.06em;
+                        color:#c8cdd6; font-weight:600; }
+        .gate-card .gate-why { font-size:.72rem; color:#8a93a3;
+                               margin:0 0 .7rem; line-height:1.45; }
+        .gate-grp { margin-bottom:.55rem; }
+        .gate-grp-h { font-size:.63rem; text-transform:uppercase;
+                      letter-spacing:.09em; color:#5c6572; margin-bottom:.22rem; }
+        .gate-row { display:flex; gap:.5rem; align-items:flex-start;
+                    padding:.2rem 0; font-size:.72rem; line-height:1.4; }
+        .gate-row .ss-dot { margin-top:.33rem; width:.42rem; height:.42rem;
+                            animation:none; }
+        .gate-row .k { color:#9aa3b0; min-width:9.5rem; flex:none; }
+        .gate-row .v { color:#c8cdd6; }
+        .gate-row .fix { display:block; color:#d8b268; margin-top:.15rem; }
+
         .ss-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -2321,6 +2380,20 @@
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
             <div class="panel-head">
                 <span class="panel-title" id="factory-ready-title">🏭 Funding Factory</span>
+                <!-- THE OPERATIONAL LIGHT. Deliberately NOT the readiness
+                     badge beside it: that one answers whether the EXPERIMENT
+                     has run long enough to leave shadow mode, and this one
+                     answers whether the next prop trade in the next five
+                     seconds will be hedged. `preflight`'s own docstring says
+                     conflating the two is a mistake, so they sit side by side
+                     and say different things. -->
+                <span class="gate" id="factory-gate" tabindex="0">
+                    <span class="ss-dot ok" id="gate-dot"></span>
+                    <span class="gate-words" id="gate-words">—</span>
+                    <span class="gate-head" id="gate-headline"></span>
+                    <span class="gate-chips" id="gate-chips"></span>
+                    <div class="gate-card" id="gate-card"></div>
+                </span>
                 <span class="hint" id="factory-ready-note"></span>
                 <span class="spacer"></span>
                 <!-- WHAT IS LEFT HERE IS TAB-WIDE, and that is the whole test.
@@ -7069,6 +7142,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             renderDaily(d.daily);
 
             // -- header strip ------------------------------------------------
+            // -- the hedge gate ------------------------------------------
+            renderGate(d.hedge_gate);
+
             document.getElementById('factory-ready-title').innerHTML =
                 `${r.ready ? '🟢' : '🟡'} Funding Factory`;
             document.getElementById('factory-attempt-note').textContent = L
@@ -7291,6 +7367,73 @@ reset ${reset.accounts} account(s) to eval1 and `
             const s = Math.max(0, Math.round(seconds || 0));
             const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
             return h ? `${h}h ${m}m` : `${m}m`;
+        }
+
+
+        /* THE GATE. One light, a chip per factor, and the whole of `preflight` on
+           hover. Everything it draws comes from the 4-second poll that draws the
+           numbers beside it, so the light can never be stale next to fresh data --
+           a green light over a figure from a minute ago is the exact shape of
+           believing you are hedged when you are not. */
+        const GATE_WORDS = {ready:'HEDGING READY', degraded:'READY',
+                            blocked:'BLOCKED', shadow:'SHADOW'};
+        const GATE_DOT = {ready:'ok', degraded:'warn', blocked:'bad', shadow:'warn'};
+
+        function renderGate(g) {
+            const el = document.getElementById('factory-gate');
+            if (!el) return;
+            if (!g) { el.style.display = 'none'; return; }
+            el.style.display = '';
+            const state = g.state || 'blocked';
+            el.className = 'gate ' + state;
+            document.getElementById('gate-dot').className =
+                'ss-dot ' + (GATE_DOT[state] || 'bad');
+            document.getElementById('gate-words').textContent =
+                g.words || GATE_WORDS[state] || state.toUpperCase();
+            document.getElementById('gate-headline').textContent =
+                g.headline ? '· ' + g.headline : '';
+
+            const groups = g.groups || [];
+            document.getElementById('gate-chips').innerHTML = groups.map(x =>
+                `<span class="gate-chip ${x.state === 'ok' ? '' : x.state}"
+                       title="${escapeHtml(x.label)}: ${escapeHtml(x.detail || '')}">
+                   <span class="ss-dot ${x.state}"></span>${escapeHtml(x.label)}</span>`
+            ).join('');
+
+            /* The hover card. Every row, not only the failing ones: "what is the
+               system doing right now" is the question somebody hovers a status
+               light to ask, and answering only the unhappy half of it means the
+               green state teaches you nothing about what green covers. */
+            const why = state === 'blocked'
+                ? 'A hedge sent right now would fail or be wrong. The prop side is '
+                  + 'read-only, so nothing here stops the trader — it tells you the '
+                  + 'next trade will not be covered.'
+                : state === 'shadow'
+                ? 'Everything is computed and nothing is sent. Arm the factory to '
+                  + 'go live.'
+                : state === 'degraded'
+                ? 'The next prop trade will be hedged, but something below needs '
+                  + 'attention.'
+                : 'Every blocking factor passes. The next prop trade will be hedged.';
+
+            document.getElementById('gate-card').innerHTML =
+                `<h4>${escapeHtml(g.words || '')} — will the next prop trade be hedged?</h4>`
+                + `<p class="gate-why">${escapeHtml(why)}</p>`
+                + groups.map(x => `
+                    <div class="gate-grp">
+                      <div class="gate-grp-h">${escapeHtml(x.label)}</div>
+                      ${(x.rows && x.rows.length ? x.rows : [{
+                          state: x.state, label: x.label,
+                          detail: x.detail, fix: x.fix}]).map(r => `
+                        <div class="gate-row">
+                          <span class="ss-dot ${r.state}"></span>
+                          <span class="k">${escapeHtml(r.label || '')}</span>
+                          <span class="v">${escapeHtml(r.detail || '—')}
+                            ${r.state !== 'ok' && r.fix
+                                ? `<span class="fix">→ ${escapeHtml(r.fix)}</span>` : ''}
+                          </span>
+                        </div>`).join('')}
+                    </div>`).join('');
         }
 
         function renderDaily(q) {
