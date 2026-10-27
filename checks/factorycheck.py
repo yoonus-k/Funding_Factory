@@ -1228,13 +1228,19 @@ def test_readiness_names_the_cause():
     check("shadow mode is flagged", _row(r, "mode")["state"], "warn")
     check("...but is not a failure", r["ready"], True)
 
-    # -- a prop login that can trade ------------------------------------
+    # -- a prop login that can trade is NOT flagged any more ------------
+    #
+    # The row was removed deliberately. `ReadOnly` raises on every write path
+    # inside the prop agent's own process, whatever the credentials can do, so
+    # a full-password login is not a route to a trade -- and a row that was
+    # permanently amber for a condition that cannot cause one was spending
+    # attention the rows that CAN need.
     _beat(conn, "prop", broker_login=1, trade_allowed=True,
           watch_symbol="XAUUSD", symbol_ok=True)
     _beat(conn, "hedge", **healthy)
     r = factory.preflight(conn)
-    check("a tradeable prop login is flagged",
-          _row(r, "prop_readonly")["state"], "warn")
+    check("a tradeable prop login is no longer a finding",
+          _row(r, "prop_readonly"), None)
 
     # -- a prop symbol the broker does not list -------------------------
     _beat(conn, "prop", broker_login=1, trade_allowed=False,

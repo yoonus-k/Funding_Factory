@@ -2253,22 +2253,13 @@ def preflight(conn: sqlite3.Connection) -> dict:
             check(f"{role}_agent", f"{role} terminal", True,
                   f"{login} - online", "")
 
-    # ---- the two things that mean opposite sides of the same word ----------
-    if prop and pf.get("trade_allowed") is not None:
-        ro = not pf["trade_allowed"]
-        check("prop_readonly", "prop is read-only", ro,
-              "read-only - cannot place an order"
-              if ro else "this login CAN trade",
-              "" if ro else "log the prop terminal in with the INVESTOR "
-                            "password: read-only by construction beats "
-                            "read-only by intention",
-              # `warn` ONLY when it is wrong. Passed unconditionally, this row
-              # was amber even when the login was correctly read-only -- so
-              # `preflight` could never return all-green, and a row that is
-              # permanently amber is a row nobody reads. The intent was always
-              # "a prop login that CAN trade is a warning, not a blocker",
-              # which is this.
-              warn=not ro)
+    # NO `prop is read-only` ROW. It used to sit here and it has been removed
+    # deliberately: the investor login is belt to `ReadOnly`'s braces, and the
+    # braces are the part that holds -- every write path raises inside the prop
+    # agent's own process before anything can reach a broker, whatever the
+    # credentials are capable of. A full-password login is therefore not a
+    # route to a trade, and a row that is permanently amber for a condition
+    # that cannot cause one spends attention that the rows below need.
     if hedge and hf.get("trade_allowed") is not None:
         ok = bool(hf["trade_allowed"])
         check("hedge_can_trade", "hedge can trade", ok,
@@ -2508,6 +2499,15 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   "the calendar is stale, so 'clear' means 'unknown'",
                   warn=True)
 
+    # ---- what a trade taken RIGHT NOW would run into ------------------------
+    #
+    # Everything above asks whether the hedge can be PLACED. These ask whether
+    # placing it is walking into something -- a day that is already lost, a
+    # max-loss line close enough that one trade reaches it, a book too wide to
+    # cross, a venue that is shut on one side and open on the other. None of
+    # them stops anybody: the prop side is read-only and this is a monitor.
+    _trading_rows(conn, check, hf, pf)
+
     worst = "bad" if any(r["state"] == "bad" for r in rows) else (
         "warn" if any(r["state"] == "warn" for r in rows) else "ok")
     return {"state": worst, "rows": rows,
@@ -2524,11 +2524,14 @@ GATE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("capacity", "margin", ("capacity", "margin_level")),
     ("leverage", "leverage", ("leverage", "restriction")),
     ("news", "news", ("news", "news_feed")),
+    ("venue", "venue", ("venue", "spread")),
+    ("daily", "daily loss", ("daily_loss", "max_loss_room")),
     ("agents", "agents", ("prop_agent", "hedge_agent", "prop_terminal",
-                          "hedge_terminal", "prop_readonly", "hedge_can_trade")),
+                          "hedge_terminal", "hedge_can_trade")),
     ("mandate", "mandate", ("mandate", "mandate lineage", "max_loss")),
     ("symbol", "symbol", ("symbol_map", "prop_symbol")),
     ("pairs", "pairs", ("naked", "unhedged", "drift")),
+    ("alerts", "alerts", ("alerts", "ledger")),
     ("mode", "mode", ("mode", "bus")),
 )
 
@@ -2573,6 +2576,156 @@ def _check_gate(conn: sqlite3.Connection, account_id: int,
                         "the next one will not be hedged, and why."})
 
 
+def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict) -> None:
+    """The conditions that make a trade EXPENSIVE rather than impossible.
+
+    Split out because they answer a different question from the rows above.
+    Those ask *can the hedge be placed*; these ask *is now a bad moment to be
+    opening anything*, which is the question the operator is actually holding
+    in their head when they glance at a light before clicking buy.
+
+    **NONE OF THEM BLOCKS ANYTHING.** The prop side is read-only by
+    construction and this host has never been able to place or close a prop
+    order. A red row here is a sentence addressed to a person.
+    """
+    # The live lineage, found the way `hedger.mandate` finds it: an account
+    # with a hedge ledger and no `closed_at`. Both halves matter -- the ladder's
+    # own funded accounts live in this table too.
+    account = conn.execute("""
+        SELECT a.* FROM prop_account a JOIN hedge_ledger l USING (account_id)
+         WHERE a.closed_at IS NULL
+         ORDER BY a.account_id DESC LIMIT 1""").fetchone()
+
+    # -- the day's loss line, which is closer than the max loss and resets ----
+    #
+    # An attempt has three ways to die and the daily limit is the one nearest
+    # to hand: it is measured from the day's own opening figure, not from the
+    # starting balance, and it resets every night. A breach means the firm has
+    # already counted this day as failed -- so a trade taken now is risking an
+    # account whose day is gone, and a winning one does not give it back.
+    if account is not None:
+        try:
+            room = daily_room(conn, account)
+        except Exception:
+            room = None
+        if room and room.get("rule_pct") is not None:
+            st = str(room.get("status") or "ok")
+            why = str(room.get("why") or "")
+            if st == "breached":
+                check("daily_loss", "daily loss", False, why,
+                      "the firm counts this day as failed - a trade now risks "
+                      "an account that has already lost the day")
+            elif st in ("danger", "warn"):
+                check("daily_loss", "daily loss", True, why,
+                      "most of today's allowance is gone; one more loser "
+                      "reaches the line", warn=True)
+            elif st == "stale":
+                check("daily_loss", "daily loss", True, why,
+                      "these figures are as old as the prop agent's last "
+                      "heartbeat", warn=True)
+            else:
+                check("daily_loss", "daily loss", True, why, "")
+
+        # -- and the line the whole model is sized against -------------------
+        #
+        # K = sunk / (MLL% - friction), so the max-loss line is the number the
+        # hedge is built to return AT. Within one trade of it, the next trade
+        # is the one that decides the attempt.
+        #
+        # Derived here rather than read off a column, from the two numbers that
+        # already cross the wire: the prop agent's own breach percentage (which
+        # it takes from the control host's firm terms, so there is only ever
+        # one of them) and the account's equity against what it started at.
+        left = None
+        try:
+            mll = float(pf.get("max_loss_pct") or 0.0)
+            start = float(account["starting_balance"] or 0.0)
+            equity = float(account["equity"] or 0.0)
+            if mll > 0 and start > 0 and equity > 0:
+                floor_at = start * (1.0 - mll / 100.0)
+                left = (equity - floor_at) / start * 100.0
+        except Exception:
+            left = None
+        if left is not None:
+            check("max_loss_room", "room to max loss", left > 0.5,
+                  f"{left:.2f}% left before the attempt fails",
+                  "one more loser can end the attempt - this is the line K is "
+                  "sized to return at",
+                  warn=0.5 < left <= 1.5)
+
+    # -- is the hedge venue actually open ------------------------------------
+    #
+    # The two brokers keep their own session calendars, and they do not have to
+    # agree. A prop market that is open while the hedge market is shut is the
+    # worst shape this system has: the trade can be taken and cannot be covered,
+    # and nothing upstream would say so.
+    if hf.get("symbol_tradable") is False:
+        check("venue", "hedge venue", False,
+              f"{hf.get('hedge_symbol') or 'the hedge symbol'} is not tradable "
+              f"at the broker right now",
+              "the hedge market is shut or the symbol is disabled - a prop "
+              "trade taken now cannot be covered until it opens")
+
+    # -- how wide the book is ------------------------------------------------
+    #
+    # Entry basis is the number the whole economic model is calibrated on, and
+    # at a session open or a release the raw spread goes from a few points to
+    # hundreds. Crossing it is basis paid before the market has done anything.
+    spread = hf.get("spread_points")
+    if spread is not None:
+        try:
+            limit = float(hedger.policy(conn)["basis_alert_points"])
+        except Exception:
+            limit = 400.0
+        check("spread", "hedge spread", float(spread) <= limit,
+              f"{float(spread):,.0f} pts",
+              f"the book is wider than the {limit:,.0f}-point basis line - a "
+              f"market hedge pays that before the trade has moved",
+              warn=limit * 0.5 < float(spread) <= limit)
+
+    # -- anything already shouting -------------------------------------------
+    #
+    # A critical that is open RIGHT NOW is, by construction, something somebody
+    # decided was worth interrupting for. Repeating it on the gate costs one
+    # row and means the light cannot be green while one is ringing.
+    #
+    # **MINUS THE ONES THAT ALREADY HAVE A ROW.** `hedge_daily_breach` has its
+    # own line above, and repeating it here painted two chips red for one
+    # condition -- which reads as two problems and makes the row a worse
+    # summary than it was. `hedge_gate_blocked` is this gate's own alarm, so
+    # counting it would be the light reporting itself.
+    spoken_for = {"hedge_gate_blocked", "hedge_daily_breach", "hedge_naked"}
+    try:
+        live = [a for a in safety.open_alerts(conn, "critical")
+                if str(a.get("kind")) not in spoken_for]
+    except Exception:
+        live = []
+    if live:
+        first = live[0]
+        check("alerts", "open alerts", False,
+              f"{len(live)} critical alert"
+              f"{'s' if len(live) != 1 else ''} open - "
+              f"{str(first.get('kind') or '')}",
+              str(first.get("message") or "see the Log tab"))
+
+    # -- do the books and the broker agree -----------------------------------
+    #
+    # `hedge_ledger_drift` means the float's recorded balance and the broker's
+    # disagree, and K is sized from the recorded one. Sizing from a number the
+    # broker does not share is how a hedge comes out the wrong size with
+    # nothing visibly wrong.
+    drift = conn.execute(
+        "SELECT * FROM alert WHERE kind='hedge_ledger_drift' "
+        " AND cleared_at IS NULL LIMIT 1").fetchone()
+    if drift is not None:
+        check("ledger", "ledger agrees", True,
+              str(drift["message"] if "message" in drift.keys() else
+                  "the books and the broker disagree"),
+              "record the missing movement on the Hedge tab - K is sized from "
+              "the books, not from the broker",
+              warn=True)
+
+
 def _hedge_gate(conn: sqlite3.Connection) -> dict:
     """The gate for the dashboard poll. Never raises.
 
@@ -2607,13 +2760,14 @@ def _gate(rows: list[dict], pol) -> dict:
     groups = []
     for key, label, members in GATE_GROUPS:
         mine = [by_key[m] for m in members if m in by_key]
-        if key == "pairs" and not mine:
+        if key in ("pairs", "alerts") and not mine:
             # Nothing to say is the healthy reading here: no naked pair, no
             # unhedged pair, no drift. Say it, rather than leaving a hole in a
             # row whose whole value is that it is always the same shape.
             groups.append({"key": key, "label": label, "state": "ok",
-                           "detail": "every live pair is hedged", "fix": "",
-                           "rows": []})
+                           "detail": ("every live pair is hedged" if key == "pairs"
+                                      else "nothing is ringing"),
+                           "fix": "", "rows": []})
             continue
         if not mine:
             continue

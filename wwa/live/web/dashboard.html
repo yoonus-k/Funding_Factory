@@ -259,6 +259,22 @@
 
            Colours and the dot come from `.ss-dot` rather than being invented
            here, so this reads the same as every other status on the page. */
+        /* One row, one question. Less padding than a panel that has content
+           under it, because there is none -- the strip IS the content. */
+        .gate-strip { padding:.7rem 1.1rem; }
+        .gate-strip .panel-head { margin:0; }
+        /* The name, demoted from a panel title to the label on the tab row:
+           still the first thing read, no longer competing with the light. */
+        .subtab-brand { font-weight:600; font-size:.92rem; letter-spacing:-.01em;
+                        margin-right:.35rem; white-space:nowrap; }
+        .subtab-note { margin-right:.6rem; }
+        /* `.spacer` is scoped to `.panel-head` and `.modal-foot`, so the one
+           in the tab row did nothing and the ⚙ sat tight against Economics.
+           The News cards hit the identical trap; see the note on
+           `.news-card .section-title .spacer`. */
+        .subtabbar .spacer { margin-left:auto; }
+        @media (max-width: 900px) { .subtab-note { display:none; } }
+
         .gate { position:relative; display:inline-flex; align-items:center;
                 gap:.55rem; cursor:help; }
         .gate-words { font-size:.72rem; font-weight:600; letter-spacing:.06em; }
@@ -481,7 +497,11 @@
            because wanting to record a pass does not depend on which view you
            happen to be reading. */
         .subtabbar {
-            display:flex; gap:.35rem; flex-wrap:wrap; margin:0 0 1.25rem;
+            /* `center`, now that the row carries a text label and an icon
+               button beside the tabs: with the default `stretch` the spans
+               grow to the tallest item and their text rides at the top. */
+            display:flex; align-items:center;
+            gap:.35rem; flex-wrap:wrap; margin:0 0 1.25rem;
             padding:.3rem; border-radius:12px;
             background:rgba(255,255,255,.03);
             border:1px solid rgba(255,255,255,.07);
@@ -2384,16 +2404,18 @@
         <!-- Readiness first, because Phase 0's exit is a FACT and not a
              judgement call: enough pairs to be a sample, basis tight enough for
              the model's numbers to be achievable, one lineage settled. -->
-        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+        <!-- **THE STRIP IS THE GATE AND NOTHING ELSE.** It carried the
+             factory's name, the Phase-0 readiness sentence, the ⚙ and the
+             light, which is four unrelated things competing for one glance --
+             and the one that changes minute to minute was losing. The name
+             and the ⚙ have moved down beside the tabs, which is where the
+             things that are true on every sub-tab belong; the readiness
+             sentence moved with them, because "ready to leave shadow mode" is
+             a fact about the EXPERIMENT and sits oddly next to a light about
+             the next five seconds. What is left is one row that answers one
+             question. -->
+        <div class="glass-panel panel gate-strip" style="margin-bottom:1.5rem;">
             <div class="panel-head">
-                <span class="panel-title" id="factory-ready-title">🏭 Funding Factory</span>
-                <!-- THE OPERATIONAL LIGHT. Deliberately NOT the readiness
-                     badge beside it: that one answers whether the EXPERIMENT
-                     has run long enough to leave shadow mode, and this one
-                     answers whether the next prop trade in the next five
-                     seconds will be hedged. `preflight`'s own docstring says
-                     conflating the two is a mistake, so they sit side by side
-                     and say different things. -->
                 <span class="gate" id="factory-gate" tabindex="0">
                     <span class="ss-dot ok" id="gate-dot"></span>
                     <span class="gate-words" id="gate-words">—</span>
@@ -2401,30 +2423,25 @@
                     <span class="gate-chips" id="gate-chips"></span>
                     <div class="gate-card" id="gate-card"></div>
                 </span>
-                <span class="hint" id="factory-ready-note"></span>
                 <span class="spacer"></span>
-                <!-- WHAT IS LEFT HERE IS TAB-WIDE, and that is the whole test.
-                     The readiness line beside it is true on every sub-tab, and
-                     ⚙ calibrates the machine rather than this attempt. The six
-                     lifecycle buttons that used to sit here are about ONE
-                     lineage, so they moved onto the panel that shows it -- the
-                     rule 💰 Hedge accounts already follows for its own object's
-                     buttons. Six buttons about one attempt, pinned above a page
-                     that might be showing the Journey of ten others, is noise
-                     on five sub-tabs out of six. -->
-                <button class="icon-btn" id="btn-factory-settings"
-                        title="Hedge ratio, execution mode, N per stage, symbol map — everything the factory can be calibrated with">⚙</button>
             </div>
         </div>
 
         <!-- Four questions, one sub-tab each, in the order they get asked.
-             NOW is first and default because it is the only urgent one. -->
+             NOW is first and default because it is the only urgent one.
+             The factory's name leads the row and the ⚙ closes it: both are
+             tab-wide, which is the test for what may sit here. -->
         <div class="subtabbar" id="factory-subtabs">
+            <span class="subtab-brand" id="factory-ready-title">🏭 Funding Factory</span>
+            <span class="hint subtab-note" id="factory-ready-note"></span>
             <button class="subtab active" data-sub="now">⚡ Now</button>
             <button class="subtab" data-sub="hedge">💰 Hedge
                 <span class="badge" id="badge-hedge" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
             <button class="subtab" data-sub="economics">📊 Economics</button>
+            <span class="spacer"></span>
+            <button class="icon-btn" id="btn-factory-settings"
+                    title="Hedge ratio, execution mode, N per stage, symbol map — everything the factory can be calibrated with">⚙</button>
             <!-- LAST, and one badge for both things in it: a failing preflight
                  row means the next trade will not be hedged, and a refusal on a
                  prop position that is still open means one is unhedged right
