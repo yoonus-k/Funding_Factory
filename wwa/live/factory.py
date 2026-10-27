@@ -32,6 +32,26 @@ from . import control, fleet, hedger, safety
 
 STAGE_NEXT = {"eval1": "eval2", "eval2": "funded"}
 LIVE_STATES = ("pending", "held", "confirmed", "open", "closing")
+
+#: The order types that REST at the broker rather than filling on arrival.
+#: Values are `prop_hedge.events.OrderType`, which crosses the wire as its
+#: string.
+PENDING_TYPES = ("limit", "stop", "stop_limit")
+
+
+def _placed_state(ev) -> str:
+    """What a HEDGE_PLACED actually created.
+
+    **A RESTING MIRROR IS NOT AN OPEN POSITION**, and this branch used to write
+    a literal `'open'` for both. A pending prop order is mirrored as a pending
+    order at the same price -- that is the whole reason entry basis is zero by
+    construction -- so for the entire time both legs are waiting, the board
+    said two positions were open, the lots were counted as live cover, and the
+    only hint that nothing had traded was an empty `hedge_entry` column.
+    """
+    return ("pending"
+            if str(ev.get("order_type") or "").lower() in PENDING_TYPES
+            else "open")
 #  While open, `prop_account.status` mirrors `phase`; on close control.py writes
 #  'failed' for a blow-up and 'completed' otherwise. The factory reads those
 #  rather than inventing 'blown'/'graduated' of its own.
@@ -833,10 +853,40 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                 prop_entry=COALESCE(excluded.prop_entry,
                                     hedge_position.prop_entry),
                 prop_sl=excluded.prop_sl, prop_tp=excluded.prop_tp,
-                prop_side=excluded.prop_side
+                prop_side=excluded.prop_side,
+                -- **AND WHAT KIND OF ENTRY IT WAS.** The hedge agent is
+                -- faster than the prop agent's next poll, so HEDGE_PLACED
+                -- usually creates the row and this is the UPDATE arm -- which
+                -- dropped `order_type` on the floor. Every pair on the board
+                -- therefore had an empty entry mode, including the pending
+                -- ones, and the one column that says "this pair is two
+                -- resting orders, not two positions" was never written.
+                -- NULLIF because a replayed event with nothing in it must not
+                -- blank what the first copy established.
+                order_type=COALESCE(NULLIF(excluded.order_type,''),
+                                    hedge_position.order_type),
+                entry_mode=COALESCE(NULLIF(excluded.entry_mode,''),
+                                    hedge_position.entry_mode)
         """, (ticket, account_id, ev.get("symbol"), ev.get("side"),
               ev.get("order_type"), ev.get("order_type"), ev.get("price"),
               ev.get("sl"), ev.get("tp"), now()))
+        if kind == "PROP_ORDER_FILLED":
+            # THE RESTING PAIR BECAME A LIVE ONE. A pair opened from a pending
+            # order sits in `pending` until something says the order was
+            # reached, and nothing on this side ever did -- so a pair that had
+            # been a real position for hours still read as an order waiting to
+            # trigger. Only upwards: `closed` and `refused` are decisions, not
+            # stages, and a replayed fill must not undo either.
+            #
+            # **AND ONLY IF THERE IS A MIRROR.** A fill also opens the row in
+            # `pending` when no hedge exists yet, and promoting THAT would hand
+            # `_check_naked` the one reading it must never trust -- a prop
+            # position with no hedge ticket, sitting in a live state, looking
+            # exactly like a covered one. The hedge ticket is the only column
+            # that knows whether a position exists at the broker.
+            conn.execute("UPDATE hedge_position SET state='open' "
+                         " WHERE prop_ticket=? AND state='pending'"
+                         "   AND hedge_ticket IS NOT NULL", (ticket,))
         _recompute_basis(conn, int(ticket), reported=ev.get("basis_points"))
 
     elif kind == "PROP_MODIFIED" and ticket:
@@ -854,6 +904,46 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                      "WHERE prop_ticket=?",
                      (ev.get("sl"), ev.get("tp"), ev.get("price"), ticket))
         _recompute_basis(conn, int(ticket))
+
+    elif kind == "PROP_ORDER_CANCELLED" and ticket:
+        # **A CANCELLED ORDER IS NOT A LIVE PAIR, AND NOTHING HERE WAS SAYING
+        # SO.** `PROP_ORDER_CANCELLED` has been in the accepted-kinds list
+        # since the beginning, so every one of them was received, stored and
+        # then fell through every branch of this function untouched. The pair
+        # row kept `state='open'` and its hedge ticket for ever.
+        #
+        # 26 October, two of them: prop 2122557999 (placed 14:27:01, cancelled
+        # 14:29:21) and prop 2123169745 (placed 15:47:24, cancelled 15:48:35).
+        # Both were still drawn in **Live pairs** as open positions a day
+        # later, with no hedge entry and no basis, which is what a ghost looks
+        # like from the dashboard: a row that can never acquire the numbers
+        # that would make it look finished.
+        #
+        # It is not cosmetic. A row in a live state with a hedge ticket is
+        # read as COVERED by `_check_naked`, it is counted against the
+        # mandate's `max_lots` capacity, and `/factory/lineage/delete` refuses
+        # to erase a lineage while one exists. Two cancelled orders were
+        # holding 1.7 lots of the hedge budget against trades that never
+        # happened.
+        #
+        # The prop leg is unambiguously gone -- that is the entire content of
+        # this event -- so the pair closes here. If the mirror had already
+        # TRIGGERED, the hedge agent closes it as a position and its
+        # HEDGE_CLOSED writes the exit and the real P&L over this row
+        # afterwards; that branch has no state guard, so arriving second costs
+        # nothing. An orphaned mirror is left to `PairGuard`, which reads the
+        # hedge terminal itself every sweep and is the only thing in the
+        # system with ground truth about it.
+        conn.execute(
+            """UPDATE hedge_position
+                  SET state='closed', closed_at=COALESCE(closed_at,?), note=?
+                WHERE prop_ticket=? AND state NOT IN ('closed','refused')""",
+            (now(), "the prop order was cancelled before it ever filled",
+             ticket))
+        # Both of these describe a prop leg that is now gone, so neither has
+        # anything left to warn about. Same lesson as PROP_CLOSED below.
+        safety.clear_alert(conn, f"hedge_refused:{ticket}")
+        safety.clear_alert(conn, f"hedge_naked:{ticket}")
 
     elif kind == "PROP_CLOSED" and ticket:
         conn.execute("UPDATE hedge_position SET prop_exit=? WHERE prop_ticket=?",
@@ -888,7 +978,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                 symbol, hedge_side, lots, hedge_entry, hedge_sl, hedge_tp,
                 detect_latency_ms, fill_latency_ms,
                 state, opened_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,'open',?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(prop_ticket) DO UPDATE SET
                 hedge_ticket=excluded.hedge_ticket,
                 hedge_side=excluded.hedge_side, lots=excluded.lots,
@@ -908,13 +998,17 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                 -- settled pair, which then showed as live on the dashboard and
                 -- would have been swept again by the guard. A pair that has
                 -- closed does not reopen.
-                state=CASE WHEN hedge_position.state='closed'
-                           THEN hedge_position.state ELSE 'open' END,
+                --
+                -- NOR A DEMOTION. The state only ever moves up: a retried
+                -- HEDGE_PLACED for a mirror that was resting when it was sent
+                -- must not put an already-filled pair back into `pending`.
+                state=CASE WHEN hedge_position.state IN ('closed','open')
+                           THEN hedge_position.state ELSE excluded.state END,
                 opened_at=COALESCE(hedge_position.opened_at, excluded.opened_at)
         """, (ticket, account_id, ev.get("hedge_ticket"), ev.get("symbol"),
               ev.get("side"), ev.get("volume"), ev.get("price"), ev.get("sl"),
               ev.get("tp"), ev.get("detect_latency_ms"),
-              ev.get("fill_latency_ms"), now()))
+              ev.get("fill_latency_ms"), _placed_state(ev), now()))
         if account_id:
             led = hedger.read_ledger(conn, account_id)
             if led:

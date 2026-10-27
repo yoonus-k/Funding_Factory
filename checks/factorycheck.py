@@ -775,6 +775,96 @@ def test_a_dragged_prop_order_moves_what_basis_is_measured_against():
     check("...and still moves the stop", row()["prop_sl"], 2588.0)
 
 
+def test_a_cancelled_prop_order_does_not_stay_a_live_pair():
+    print("\n22j. a prop order that was cancelled before it ever filled")
+    conn = fresh()
+    aid = open_one(conn)
+
+    # The hedge agent is faster than the prop agent's next poll, so HEDGE_PLACED
+    # normally lands FIRST and creates the row. That ordering is what used to
+    # lose the entry mode, so it is the ordering the test uses.
+    factory.ingest(conn, [{
+        "key": "HEDGE_PLACED:7201", "kind": "HEDGE_PLACED",
+        "prop_ticket": 7201, "hedge_ticket": 9201, "lineage_id": str(aid),
+        "symbol": "XAUUSDr", "side": "sell", "order_type": "limit",
+        "volume": 0.07, "at": _ago(600)}], node_id="hedge-1")
+    factory.ingest(conn, [{
+        "key": "PROP_ORDER_PLACED:7201", "kind": "PROP_ORDER_PLACED",
+        "prop_ticket": 7201, "lineage_id": str(aid), "symbol": "XAUUSD",
+        "side": "buy", "order_type": "limit", "volume": 1.0,
+        "price": 2600.0, "at": _ago(599)}], node_id="prop-1")
+
+    row = lambda: conn.execute("SELECT * FROM hedge_position WHERE "
+                               "prop_ticket=7201").fetchone()
+    # A resting mirror is not an open position. The board said "open" for the
+    # whole time both legs were waiting, and the only hint that nothing had
+    # traded was an empty hedge_entry.
+    check("two resting orders are a PENDING pair", row()["state"], "pending")
+    # ...and the pair remembers which it is. The UPDATE arm dropped order_type,
+    # so every pair on the board had an empty entry mode -- including this one.
+    check("...and it remembers it was an order", row()["order_type"], "limit")
+
+    # **THE TRADER CANCELS IT.** Nothing on this side handled the event: it was
+    # received, stored, and fell through every branch untouched.
+    factory.ingest(conn, [{
+        "key": "PROP_ORDER_CANCELLED:7201", "kind": "PROP_ORDER_CANCELLED",
+        "prop_ticket": 7201, "lineage_id": str(aid), "symbol": "XAUUSD",
+        "reason": "pending gone from the book",
+        "at": _ago(500)}], node_id="prop-1")
+    check("the pair is closed", row()["state"], "closed")
+    check("...and carries the time it closed", row()["closed_at"] is not None,
+          True)
+    # The practical consequence of the bug, not just the cosmetic one: a row in
+    # a live state holds its lots against the mandate's capacity and reads as
+    # COVERED to the naked check, for a trade that never happened.
+    live = conn.execute("SELECT COUNT(*) c FROM hedge_position WHERE "
+                        "state IN ('pending','open','closing')").fetchone()
+    check("...so nothing of it is still live", live["c"], 0)
+
+    # A LATE HEDGE_CLOSED STILL CARRIES THE MONEY. If the mirror had already
+    # triggered, the agent closes it as a position and reports real P&L; that
+    # branch has no state guard, so arriving second costs nothing.
+    factory.ingest(conn, [{
+        "key": "HEDGE_CLOSED:7201", "kind": "HEDGE_CLOSED",
+        "prop_ticket": 7201, "hedge_ticket": 9201, "lineage_id": str(aid),
+        "close_price": 2601.0, "profit": -12.5, "exec_cost": 2.0,
+        "extra": {"pnl_source": "deal"},
+        "at": _ago(499)}], node_id="hedge-1")
+    check("a late close still books its P&L", row()["realised_pnl"], -12.5)
+
+    # ...and the ordinary path still works: a pending pair that is REACHED
+    # becomes an open one, which nothing on this side ever said either.
+    factory.ingest(conn, [{
+        "key": "HEDGE_PLACED:7202", "kind": "HEDGE_PLACED",
+        "prop_ticket": 7202, "hedge_ticket": 9202, "lineage_id": str(aid),
+        "symbol": "XAUUSDr", "side": "sell", "order_type": "limit",
+        "volume": 0.07, "at": _ago(400)}], node_id="hedge-1")
+    factory.ingest(conn, [{
+        "key": "PROP_ORDER_PLACED:7202", "kind": "PROP_ORDER_PLACED",
+        "prop_ticket": 7202, "lineage_id": str(aid), "symbol": "XAUUSD",
+        "side": "buy", "order_type": "limit", "volume": 1.0,
+        "price": 2600.0, "at": _ago(399)}], node_id="prop-1")
+    two = lambda: conn.execute("SELECT * FROM hedge_position WHERE "
+                               "prop_ticket=7202").fetchone()
+    check("a resting pair starts pending", two()["state"], "pending")
+    factory.ingest(conn, [{
+        "key": "PROP_ORDER_FILLED:7202", "kind": "PROP_ORDER_FILLED",
+        "prop_ticket": 7202, "lineage_id": str(aid), "symbol": "XAUUSD",
+        "side": "buy", "order_type": "limit", "volume": 1.0,
+        "price": 2600.0, "at": _ago(398)}], node_id="prop-1")
+    check("...and the fill promotes it", two()["state"], "open")
+    # A RETRIED HEDGE_PLACED MUST NOT DEMOTE IT. Delivery is at-least-once, and
+    # the copy the agent re-sends still describes a mirror that was resting
+    # when it was built.
+    factory.ingest(conn, [{
+        "key": "HEDGE_PLACED:7202:retry", "kind": "HEDGE_PLACED",
+        "prop_ticket": 7202, "hedge_ticket": 9202, "lineage_id": str(aid),
+        "symbol": "XAUUSDr", "side": "sell", "order_type": "limit",
+        "volume": 0.07, "at": _ago(397)}], node_id="hedge-1")
+    check("...and a retried placement does not undo that", two()["state"],
+          "open")
+
+
 def test_one_mark_for_every_line_that_can_fail_an_account():
     print("\n22e. the fleet table and the lineage card measure the same line")
     conn = fresh()
@@ -3317,6 +3407,7 @@ def main() -> int:
     test_erasing_a_lineage_keeps_the_money_it_made()
     test_a_refused_hedge_is_not_a_result()
     test_a_dragged_prop_order_moves_what_basis_is_measured_against()
+    test_a_cancelled_prop_order_does_not_stay_a_live_pair()
     test_one_mark_for_every_line_that_can_fail_an_account()
     test_a_prop_position_with_nothing_behind_it_is_raised()
     test_readiness_names_the_cause()
