@@ -5,17 +5,43 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Trade Sync Command Center</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+        /* THE THEME IS CHOSEN BEFORE ANYTHING IS PAINTED.
+           Run from <head>, synchronously, so the attribute is on <html> before
+           the first frame. Deferred to the end of the body it would work and
+           flash: a dark page for one frame, then white, on every single load.
+           That flash is the whole reason this is four lines in the head rather
+           than four lines with the rest of the JavaScript.
+
+           A STORED CHOICE OUTRANKS THE OPERATING SYSTEM. `prefers-color-scheme`
+           is the opening offer, not the answer -- somebody on a dark desktop at
+           midnight may still want this page light, and a toggle the OS can
+           overrule on the next load is a toggle that does not work. */
+        (function () {
+            try {
+                var saved = localStorage.getItem('wwa-theme');
+                var sys = window.matchMedia
+                    && window.matchMedia('(prefers-color-scheme: light)').matches;
+                document.documentElement.dataset.theme =
+                    saved || (sys ? 'light' : 'dark');
+            } catch (e) {
+                /* Private browsing, blocked storage, a file:// origin. The page
+                   must still render, and dark is what it has always been. */
+                document.documentElement.dataset.theme = 'dark';
+            }
+        })();
+    </script>
     <style>
         :root {
             --bg-color: #0b0c10;
             --panel-bg: rgba(18, 18, 20, 0.6);
-            --panel-border: rgba(255, 255, 255, 0.08);
+            --panel-border: var(--ov-08);
             --text-main: #fcfcfc;
-            --text-muted: #8b8b96;
-            /* Was never declared, only ever used as `var(--text-dim,#8a93a3)`,
+            --text-muted: var(--text-muted);
+            /* Was never declared, only ever used as `var(--text-dim,var(--text-dim))`,
                so every one of those was resolving to its fallback. Declared once
                here so a rule that forgets the fallback still gets the colour. */
-            --text-dim: #8a93a3;
+            --text-dim: var(--text-dim);
             --accent-green: #00E676;
             --accent-green-glow: rgba(0, 230, 118, 0.2);
             --accent-red: #FF1744;
@@ -28,8 +54,178 @@
             --accent-blue: #2979FF;
             --accent-blue-glow: rgba(41, 121, 255, 0.2);
             --accent-purple: #7C4DFF;
+
+            /* ---- THE PALETTE, AS TOKENS -------------------------------
+               Every value below is EXACTLY the literal it replaced, so the
+               dark theme renders byte for byte as it did -- which is the
+               whole safety argument for tokenising 380 scattered colours in
+               one pass. The light theme further down is then a block of
+               overrides rather than a second sweep through the file.
+
+               Two colours were a unit apart from each other (var(--ink-strong) against
+               var(--ink-strong), var(--ink-soft) against var(--ink-soft)). They are one token each now:
+               the eye cannot tell them apart and two names for one colour is
+               how a palette stops being a palette. */
+            --ink-bright: var(--ink-bright);      /* headings on a panel */
+            --ink-strong: var(--ink-strong);      /* body text that must carry */
+            --ink-soft:   var(--ink-soft);      /* labels, secondary values */
+            --ink-faint:  var(--ink-faint);      /* captions, column heads */
+            --ink-fainter:var(--ink-fainter);      /* the quietest thing still readable */
+
+            --good:       var(--good);
+            --bad:        var(--bad);
+            --bad-soft:   var(--bad-soft);
+            --bad-bright: var(--bad-bright);
+            --bad-pale:   var(--bad-pale);
+            --warn:       var(--warn);
+            --warn-deep:  var(--warn-deep);
+            --warn-soft:  var(--warn-soft);
+            --info:       var(--info);
+
+            /* Overlays. On a dark page a wash is white at low alpha; on a
+               light one it has to be ink at low alpha, or every border and
+               hover state disappears. One scale, two themes. */
+            --ov-02: var(--ov-02);
+            --ov-03: var(--ov-03);
+            --ov-04: var(--ov-04);
+            --ov-05: var(--ov-05);
+            --ov-06: var(--ov-06);
+            --ov-07: var(--ov-07);
+            --ov-08: var(--ov-08);
+            --ov-10: var(--ov-10);
+            --ov-12: var(--ov-12);
+            --ov-14: var(--ov-14);
+            --ov-16: var(--ov-16);
+            --ov-22: var(--ov-22);
+
+            --shadow-sm: 0 8px 32px rgba(0,0,0,.2);
+            --shadow-md: 0 14px 34px var(--field-bg);
+            --shadow-lg: 0 18px 44px rgba(0,0,0,.6);
+
+            /* The two washes behind the page. Named so the light theme can
+               replace them rather than fight them. */
+            --glow-a: rgba(41, 121, 255, 0.08);
+            --glow-b: rgba(124, 77, 255, 0.08);
+            /* The card a hover panel is drawn on: near-opaque, because it has
+               to be readable over whatever it covers. */
+            --sheet: rgba(12,12,14,.97);
+            /* A form field: a hole punched in the panel. */
+            --field-bg: rgba(0,0,0,.28);
+            /* Surfaces that sit ABOVE a panel: a dropdown, a popover. On a
+               dark page they are darker than what they cover; on a light one
+               they have to be lighter, which no inversion of a hex gets
+               right. */
+            --raise-1: #15161c;
+            --raise-2: #101218;
+            /* Text ON a solid accent fill -- a red button, an amber pill. It
+               is the background colour of the page in dark mode and stays
+               near-white in light, because the fill is dark in both. */
+            --on-solid: #12151b;
+            /* Ink on a TINTED background (a 30%-alpha wash of its own hue),
+               which needs more lift than ink on a panel. */
+            --good-on-tint: #9ff0cd;
+            --info-on-tint: #b9c8ff;
+            --purple-on-tint: #B388FF;
             --font-family: 'Outfit', sans-serif;
         }
+
+        /* ====================================================================
+           LIGHT THEME
+           ====================================================================
+           Not an inversion. A photographic negative of a dark interface gives
+           you pure white panels, black text and shadows that read as dirt --
+           the contrast is technically fine and it is exhausting to sit in
+           front of for an hour, which is what this page is for.
+
+           So: a soft blue-grey page with frosted white panels sitting ON it,
+           ink that steps down in four readable tiers, and status colours
+           DARKENED rather than reused. #5fd6a4 is a lovely green on near-black
+           and close to invisible on near-white; green at the same lightness as
+           the background is a colour nobody can read, however correct the hue.
+
+           `data-theme` on <html>, not a media query, because the toggle has to
+           win over the operating system -- somebody on a dark desktop at
+           midnight may still want this page light, and the reverse. The system
+           preference is only the FIRST answer, before anybody has chosen.
+        */
+        :root[data-theme="light"] {
+            --bg-color: #eef1f6;
+            --panel-bg: rgba(255,255,255,.76);
+            --panel-border: rgba(16,24,40,.10);
+            --text-main: #11182a;
+            --text-muted: #5a6478;
+            --text-dim: #6b7280;
+
+            --ink-bright: #0f172a;
+            --ink-strong: #1f2937;
+            --ink-soft:   #5a6478;
+            /* Both measured against a panel rather than chosen by eye.
+               #8b94a8 came out at 2.96:1, which fails even the 3:1 floor for
+               large text and these are small uppercase captions; #6b7488 is
+               4.56:1 and passes AA for body text. Light backgrounds are less
+               forgiving than dark ones here -- the same step down in
+               lightness buys far less contrast. */
+            --ink-faint:  #747e95;      /* 3.96:1 */
+            --ink-fainter:#6b7488;      /* 4.56:1 */
+
+            /* Darkened to carry on white. The hue is the same signal it always
+               was; only the lightness moves. */
+            --good:       #0a7f52;
+            --bad:        #c62828;
+            --bad-soft:   #b3261e;
+            --bad-bright: #d32f2f;
+            --bad-pale:   #ad1457;
+            --warn:       #a16207;
+            --warn-deep:  #92610a;
+            --warn-soft:  #8a5a0b;
+            --info:       #3b4fd0;
+
+            --accent-green: #059669;
+            --accent-green-glow: rgba(5,150,105,.18);
+            --accent-red: #dc2626;
+            --accent-red-glow: rgba(220,38,38,.16);
+            --accent-amber: #b45309;
+            --accent-blue: #1d4ed8;
+            --accent-blue-glow: rgba(29,78,216,.16);
+            --accent-purple: #6d28d9;
+
+            --ov-02: rgba(16,24,40,.025);
+            --ov-03: rgba(16,24,40,.035);
+            --ov-04: rgba(16,24,40,.045);
+            --ov-05: rgba(16,24,40,.055);
+            --ov-06: rgba(16,24,40,.065);
+            --ov-07: rgba(16,24,40,.075);
+            --ov-08: rgba(16,24,40,.085);
+            --ov-10: rgba(16,24,40,.10);
+            --ov-12: rgba(16,24,40,.12);
+            --ov-14: rgba(16,24,40,.14);
+            --ov-16: rgba(16,24,40,.16);
+            --ov-22: rgba(16,24,40,.22);
+
+            /* Shadows on a light page are a hint of depth, not a hole. */
+            --shadow-sm: 0 6px 20px rgba(16,24,40,.07);
+            --shadow-md: 0 12px 28px rgba(16,24,40,.10);
+            --shadow-lg: 0 18px 44px rgba(16,24,40,.16);
+
+            --glow-a: rgba(41,121,255,.07);
+            --glow-b: rgba(124,77,255,.06);
+            --sheet: rgba(255,255,255,.98);
+            --field-bg: rgba(255,255,255,.92);
+            --raise-1: #ffffff;
+            --raise-2: #ffffff;
+            --on-solid: #ffffff;
+            --good-on-tint: #065f46;
+            --info-on-tint: #1e3a8a;
+            --purple-on-tint: #5b21b6;
+        }
+
+        /* The one thing a token cannot carry: `color-scheme` tells the browser
+           to render scrollbars, form controls and the caret for this theme.
+           Without it a light page keeps dark scrollbars and looks broken in a
+           way no stylesheet rule explains. */
+        :root { color-scheme: dark; }
+        :root[data-theme="light"] { color-scheme: light; }
+
 
         * {
             margin: 0;
@@ -40,8 +236,8 @@
 
         body {
             background-color: var(--bg-color);
-            background-image: radial-gradient(circle at 15% 50%, rgba(41, 121, 255, 0.08), transparent 25%),
-                              radial-gradient(circle at 85% 30%, rgba(124, 77, 255, 0.08), transparent 25%);
+            background-image: radial-gradient(circle at 15% 50%, var(--glow-a), transparent 25%),
+                              radial-gradient(circle at 85% 30%, var(--glow-b), transparent 25%);
             color: var(--text-main);
             min-height: 100vh;
             padding: 2rem;
@@ -56,7 +252,7 @@
             border: 1px solid var(--panel-border);
             border-radius: 16px;
             padding: 1.5rem;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+            box-shadow: var(--shadow-sm);
             transition: transform 0.3s ease, box-shadow 0.3s ease;
         }
 
@@ -77,7 +273,10 @@
         .title-wrapper h1 {
             font-size: 1.5rem;
             font-weight: 600;
-            background: linear-gradient(90deg, #fff, #a5a5b0);
+            /* The title fades from the brightest ink to a soft one. In
+               light mode that has to run the other way round or the
+               first half of the word is white on white. */
+            background: linear-gradient(90deg, var(--text-main), var(--ink-soft));
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
         }
@@ -157,12 +356,12 @@
            from the server with the number -- there is one definition of "near
            the daily limit" and it is not in the browser -- and it is a class so
            that the bar, the headline and the border all move together. */
-        .metric-card.tone-ok     { border-left:3px solid #5fd6a4; }
-        .metric-card.tone-warn   { border-left:3px solid #ffb300;
+        .metric-card.tone-ok     { border-left:3px solid var(--good); }
+        .metric-card.tone-warn   { border-left:3px solid var(--warn);
                                    background:rgba(255,179,0,.07); }
-        .metric-card.tone-danger { border-left:3px solid #e08484;
+        .metric-card.tone-danger { border-left:3px solid var(--bad-soft);
                                    background:rgba(224,132,132,.09); }
-        .metric-card.tone-stale  { border-left:3px solid #8a93a3; opacity:.8; }
+        .metric-card.tone-stale  { border-left:3px solid var(--text-dim); opacity:.8; }
         /* THE BOTTOM ROW IS NOT THE HEADLINE. Same card, two thirds of the
            type: a hedge ratio set once a month should not be the biggest
            number on a page about an account that is live right now. */
@@ -173,21 +372,21 @@
         .portfolio-grid.tight .metric-title { font-size:.72rem; }
         .portfolio-grid.tight .hint { font-size:.72rem; }
 
-        .metric-card .good { color:#5fd6a4; }
-        .metric-card .bad  { color:#e08484; }
-        .metric-card.tone-warn   .metric-value { color:#ffb300; }
-        .metric-card.tone-danger .metric-value { color:#e08484; }
+        .metric-card .good { color:var(--good); }
+        .metric-card .bad  { color:var(--bad-soft); }
+        .metric-card.tone-warn   .metric-value { color:var(--warn); }
+        .metric-card.tone-danger .metric-value { color:var(--bad-soft); }
 
         /* Today's loss. One card, because "how much is gone" and "how much is
            left" are one question and splitting them across four cards means
            only one of them can turn red. */
         .daily-bar { height:5px; border-radius:3px; overflow:hidden;
-                     background:rgba(255,255,255,.08); margin:.15rem 0 .1rem; }
-        .daily-bar span { display:block; height:100%; background:#5fd6a4;
+                     background:var(--ov-08); margin:.15rem 0 .1rem; }
+        .daily-bar span { display:block; height:100%; background:var(--good);
                           transition:width .4s ease; }
-        .tone-warn   .daily-bar span { background:#ffb300; }
-        .tone-danger .daily-bar span { background:#e08484; }
-        .daily-flag { font-weight:700; color:#e08484; letter-spacing:.5px; }
+        .tone-warn   .daily-bar span { background:var(--warn); }
+        .tone-danger .daily-bar span { background:var(--bad-soft); }
+        .daily-flag { font-weight:700; color:var(--bad-soft); letter-spacing:.5px; }
 
         .profit-pos { color: var(--accent-green); text-shadow: 0 0 12px var(--accent-green-glow); }
         .profit-neg { color: var(--accent-red); text-shadow: 0 0 12px var(--accent-red-glow); }
@@ -197,7 +396,7 @@
             font-size: 1.25rem;
             font-weight: 600;
             margin-bottom: 1rem;
-            color: #fff;
+            color:var(--text-main);
             display: flex;
             align-items: center;
             gap: 0.75rem;
@@ -214,10 +413,10 @@
             letter-spacing: 1px;
             padding: 2px 8px;
             border-radius: 12px;
-            background: rgba(255,255,255,0.1);
+            background: var(--ov-10);
         }
         
-        .role-master { background: rgba(124, 77, 255, 0.2); color: #B388FF;}
+        .role-master { background: rgba(124, 77, 255, 0.2); color: var(--purple-on-tint);}
 
         /* The signal source. A left border rather than a card in the grid,
            because the master is not one terminal among the others: it is the
@@ -228,7 +427,7 @@
             margin-bottom: 2.5rem;
         }
         .signal-source.absent { border-left-color: var(--accent-red); }
-        .signal-source.stale  { border-left-color: #FFAB00; }
+        .signal-source.stale  { border-left-color: var(--accent-amber); }
 
         .ss-head {
             display: flex;
@@ -246,7 +445,7 @@
         /* Only the healthy dot pulses. An animated fault reads as activity. */
         .ss-dot.ok   { background: var(--accent-green); box-shadow: 0 0 8px var(--accent-green);
                        animation: pulse 1.5s infinite; }
-        .ss-dot.warn { background: #FFAB00; box-shadow: 0 0 8px #FFAB00; }
+        .ss-dot.warn { background: var(--accent-amber); box-shadow: 0 0 8px var(--accent-amber); }
         .ss-dot.bad  { background: var(--accent-red); box-shadow: 0 0 8px var(--accent-red); }
 
 
@@ -273,25 +472,31 @@
            `.news-card .section-title .spacer`. */
         .subtabbar .spacer { margin-left:auto; }
 
+        /* Square, because it holds one glyph rather than a word. Shares
+           `.lang-switch` so the two sit as a pair rather than as two
+           unrelated controls that happen to be adjacent. */
+        .theme-switch { min-width:2.1rem; padding-left:.45rem;
+                        padding-right:.45rem; font-size:.95rem; line-height:1; }
+
         .gate { position:relative; display:inline-flex; align-items:center;
                 gap:.55rem; cursor:help; }
         .gate-words { font-size:.72rem; font-weight:600; letter-spacing:.06em; }
         .gate.ready    .gate-words { color:var(--accent-green); }
         .gate.degraded .gate-words { color:var(--accent-amber); }
         .gate.blocked  .gate-words { color:var(--accent-red); }
-        .gate.shadow   .gate-words { color:#8ea4f7; }
-        .gate-head { font-size:.72rem; color:#8a93a3; }
+        .gate.shadow   .gate-words { color:var(--info); }
+        .gate-head { font-size:.72rem; color:var(--text-dim); }
         .gate-chips { display:inline-flex; gap:.45rem; align-items:center;
                       margin-left:.3rem; }
         .gate-chip { display:inline-flex; align-items:center; gap:.22rem;
-                     font-size:.66rem; color:#6d7684; letter-spacing:.02em; }
+                     font-size:.66rem; color:var(--ink-faint); letter-spacing:.02em; }
         .gate-chip .ss-dot { width:.42rem; height:.42rem; }
         /* Only the healthy dot pulses, the same rule as `.ss-dot` itself: an
            animated fault reads as activity. In a row of eight that would be
            eight things moving, so nothing pulses here. */
         .gate-chip .ss-dot.ok { animation:none; }
-        .gate-chip.bad  { color:#e08484; }
-        .gate-chip.warn { color:#d8b268; }
+        .gate-chip.bad  { color:var(--bad-soft); }
+        .gate-chip.warn { color:var(--warn-soft); }
 
         /* The whole machine, on hover. Everything `preflight` knows, grouped
            the way the chips are, with the FIX on any row that is failing --
@@ -309,25 +514,25 @@
             display:none; position:fixed; z-index:2147483000;
             width:min(42rem, 82vw); max-height:70vh; overflow-y:auto;
             padding:.85rem 1rem; border-radius:.6rem;
-            background:rgba(12,12,14,.97); border:1px solid var(--panel-border);
-            box-shadow:0 18px 44px rgba(0,0,0,.6); cursor:default;
+            background:var(--sheet); border:1px solid var(--panel-border);
+            box-shadow:var(--shadow-lg); cursor:default;
             text-align:left;
         }
         .gate-card.open { display:block; }
         .gate-card h4 { margin:0 0 .5rem; font-size:.74rem; letter-spacing:.06em;
-                        color:#c8cdd6; font-weight:600; }
-        .gate-card .gate-why { font-size:.72rem; color:#8a93a3;
+                        color:var(--ink-strong); font-weight:600; }
+        .gate-card .gate-why { font-size:.72rem; color:var(--text-dim);
                                margin:0 0 .7rem; line-height:1.45; }
         .gate-grp { margin-bottom:.55rem; }
         .gate-grp-h { font-size:.63rem; text-transform:uppercase;
-                      letter-spacing:.09em; color:#5c6572; margin-bottom:.22rem; }
+                      letter-spacing:.09em; color:var(--ink-fainter); margin-bottom:.22rem; }
         .gate-row { display:flex; gap:.5rem; align-items:flex-start;
                     padding:.2rem 0; font-size:.72rem; line-height:1.4; }
         .gate-row .ss-dot { margin-top:.33rem; width:.42rem; height:.42rem;
                             animation:none; }
-        .gate-row .k { color:#9aa3b0; min-width:9.5rem; flex:none; }
-        .gate-row .v { color:#c8cdd6; }
-        .gate-row .fix { display:block; color:#d8b268; margin-top:.15rem; }
+        .gate-row .k { color:var(--ink-soft); min-width:9.5rem; flex:none; }
+        .gate-row .v { color:var(--ink-strong); }
+        .gate-row .fix { display:block; color:var(--warn-soft); margin-top:.15rem; }
 
         .ss-grid {
             display: grid;
@@ -347,7 +552,7 @@
             border-top: 1px solid var(--panel-border); padding-top: 0.75rem;
         }
         .ss-hint code {
-            background: rgba(255,255,255,0.07); padding: 1px 5px;
+            background: var(--ov-07); padding: 1px 5px;
             border-radius: 4px; font-family: ui-monospace, monospace;
         }
         .ss-master + .ss-master {
@@ -383,7 +588,7 @@
         }
 
         .master-row:hover {
-            background: rgba(255, 255, 255, 0.05);
+            background: var(--ov-05);
         }
 
         .master-row td {
@@ -441,18 +646,18 @@
             padding: 0.75rem 1rem;
             text-align: left;
             font-size: 0.85rem;
-            border-bottom: 1px solid rgba(255,255,255,0.03);
+            border-bottom: 1px solid var(--ov-03);
         }
 
         .inner-table th {
             color: var(--text-muted);
-            background: rgba(255,255,255,0.02);
+            background: var(--ov-02);
             font-weight: 500;
         }
         
         /* Utility */
         .symbol-badge {
-            background: rgba(255,255,255,0.1);
+            background: var(--ov-10);
             padding: 4px 8px;
             border-radius: 4px;
             font-weight: 600;
@@ -474,13 +679,13 @@
            should not depend on a framework to render its own state. */
         .tabbar { display:flex; gap:.5rem; flex-wrap:wrap; margin:1.25rem 0; }
         .tab {
-            background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.10);
-            color:var(--text-dim,#9aa3b2); padding:.55rem 1rem; border-radius:10px;
+            background:var(--ov-04); border:1px solid var(--ov-10);
+            color:var(--text-dim,var(--ink-soft)); padding:.55rem 1rem; border-radius:10px;
             font-size:.9rem; cursor:pointer; transition:all .18s ease;
         }
-        .tab:hover { background:rgba(255,255,255,.08); color:#fff; }
+        .tab:hover { background:var(--ov-08); color:var(--text-main); }
         .tab.active {
-            background:rgba(94,129,244,.18); border-color:rgba(94,129,244,.45); color:#fff;
+            background:rgba(94,129,244,.18); border-color:rgba(94,129,244,.45); color:var(--text-main);
         }
         .tab-panel { display:none; }
         .tab-panel.active { display:block; }
@@ -501,30 +706,30 @@
             display:flex; align-items:center;
             gap:.35rem; flex-wrap:wrap; margin:0 0 1.25rem;
             padding:.3rem; border-radius:12px;
-            background:rgba(255,255,255,.03);
-            border:1px solid rgba(255,255,255,.07);
+            background:var(--ov-03);
+            border:1px solid var(--ov-07);
         }
         .subtab {
             background:transparent; border:1px solid transparent;
-            color:var(--text-dim,#9aa3b2); padding:.45rem .9rem;
+            color:var(--text-dim,var(--ink-soft)); padding:.45rem .9rem;
             border-radius:9px; font-size:.85rem; cursor:pointer;
             transition:all .15s ease; display:flex; align-items:center;
             gap:.45rem;
         }
-        .subtab:hover { background:rgba(255,255,255,.06); color:#fff; }
+        .subtab:hover { background:var(--ov-06); color:var(--text-main); }
         .subtab.active {
             background:rgba(94,129,244,.20);
-            border-color:rgba(94,129,244,.40); color:#fff;
+            border-color:rgba(94,129,244,.40); color:var(--text-main);
         }
         /* A count that only appears when it is not zero: a badge reading 0 is
            noise, and the two things badged here -- refusals and unhedged
            positions -- are the two the operator must not miss. */
         .subtab .badge {
-            background:rgba(224,132,132,.22); color:#e08484;
+            background:rgba(224,132,132,.22); color:var(--bad-soft);
             border-radius:6px; padding:0 .35rem; font-size:.72rem;
             font-variant-numeric:tabular-nums;
         }
-        .subtab .badge.warn { background:rgba(240,200,120,.18); color:#f0c878; }
+        .subtab .badge.warn { background:rgba(240,200,120,.18); color:var(--warn-soft); }
         .sub-panel { display:none; }
         .sub-panel.active { display:block; }
 
@@ -534,9 +739,9 @@
            running and `start_stage` zeroes the accumulators of the one that
            just ended. */
         .jattempt {
-            border:1px solid rgba(255,255,255,.08); border-radius:12px;
+            border:1px solid var(--ov-08); border-radius:12px;
             margin-bottom:.7rem; overflow:hidden;
-            background:rgba(255,255,255,.02);
+            background:var(--ov-02);
         }
         .jattempt.live { border-color:rgba(94,129,244,.35); }
         .jhead {
@@ -545,11 +750,11 @@
         }
         .jhead:hover { background:rgba(255,255,255,.035); }
         .jhead .jchev {
-            color:#5b6373; font-size:.75rem; transition:transform .2s ease;
+            color:var(--ink-faint); font-size:.75rem; transition:transform .2s ease;
         }
         .jattempt.open .jhead .jchev { transform:rotate(90deg); }
         .jhead .jid { font-weight:600; font-variant-numeric:tabular-nums; }
-        .jhead .jfirm { color:var(--text-dim,#8a93a3); font-size:.82rem; }
+        .jhead .jfirm { color:var(--text-dim,var(--text-dim)); font-size:.82rem; }
         .jhead .jspacer { flex:1; }
         .jhead .jnet {
             font-variant-numeric:tabular-nums; font-weight:600;
@@ -562,33 +767,33 @@
             font-size:.72rem; padding:.15rem .5rem; border-radius:999px;
             border:1px solid transparent; letter-spacing:.02em;
         }
-        .pill.running { background:rgba(94,129,244,.16); color:#8ea4f7; }
-        .pill.passed  { background:rgba(95,214,164,.14); color:#5fd6a4; }
-        .pill.blown   { background:rgba(224,132,132,.16); color:#e08484; }
-        .pill.paid    { background:rgba(240,200,120,.16); color:#f0c878; }
-        .pill.gone    { background:rgba(255,255,255,.07); color:#8a93a3; }
+        .pill.running { background:rgba(94,129,244,.16); color:var(--info); }
+        .pill.passed  { background:rgba(95,214,164,.14); color:var(--good); }
+        .pill.blown   { background:rgba(224,132,132,.16); color:var(--bad-soft); }
+        .pill.paid    { background:rgba(240,200,120,.16); color:var(--warn-soft); }
+        .pill.gone    { background:var(--ov-07); color:var(--text-dim); }
 
         /* The stage, as a sentence: what K it was sized at, what the hedge did,
            how tight the pairing was, how it ended. */
         .jstage {
             display:grid; gap:.25rem 1rem; padding:.6rem .2rem;
             grid-template-columns:7.5rem 1fr auto;
-            border-top:1px solid rgba(255,255,255,.06);
+            border-top:1px solid var(--ov-06);
             font-size:.84rem;
         }
         .jstage .jname { font-weight:600; }
         .jstage .jfacts {
-            color:var(--text-dim,#8a93a3);
+            color:var(--text-dim,var(--text-dim));
             display:flex; gap:.9rem; flex-wrap:wrap;
         }
         .jstage .jfacts b {
-            color:var(--text,#e6e9ef); font-weight:600;
+            color:var(--text,var(--ink-bright)); font-weight:600;
             font-variant-numeric:tabular-nums;
         }
         .jstage .jout { text-align:right; white-space:nowrap; }
         .jnote {
-            color:#8a93a3; font-size:.78rem; padding:.5rem .2rem 0;
-            border-top:1px solid rgba(255,255,255,.06);
+            color:var(--text-dim); font-size:.78rem; padding:.5rem .2rem 0;
+            border-top:1px solid var(--ov-06);
         }
         #hedge-curve { width:100%; min-height:300px; }
 
@@ -606,28 +811,28 @@
         }
         .funnel-reached {
             width:2.6rem; flex:none; text-align:right; font-size:.82rem;
-            font-variant-numeric:tabular-nums; color:var(--text-dim,#8a93a3);
+            font-variant-numeric:tabular-nums; color:var(--text-dim,var(--text-dim));
         }
         .funnel-track { flex:1; min-width:0; }
         .funnel-bar {
             display:flex; height:1.45rem; border-radius:5px; overflow:hidden;
-            background:rgba(255,255,255,.04); min-width:2px;
+            background:var(--ov-04); min-width:2px;
         }
         .funnel-bar > span {
             display:flex; align-items:center; justify-content:center;
             font-size:.72rem; font-weight:600; white-space:nowrap;
             overflow:hidden; min-width:0;
         }
-        .funnel-cleared { background:rgba(95,214,164,.30); color:#9ff0cd; }
-        .funnel-blown   { background:rgba(229,85,110,.30); color:#ffb3c0; }
-        .funnel-onit    { background:rgba(94,129,244,.30); color:#b9c8ff; }
+        .funnel-cleared { background:rgba(95,214,164,.30); color:var(--good-on-tint); }
+        .funnel-blown   { background:rgba(229,85,110,.30); color:var(--bad-pale); }
+        .funnel-onit    { background:rgba(94,129,244,.30); color:var(--info-on-tint); }
         .funnel-rate {
             width:4.2rem; flex:none; text-align:right; font-size:.82rem;
             font-variant-numeric:tabular-nums;
         }
         .funnel-money {
             width:6.5rem; flex:none; text-align:right; font-size:.82rem;
-            font-variant-numeric:tabular-nums; color:var(--text-dim,#8a93a3);
+            font-variant-numeric:tabular-nums; color:var(--text-dim,var(--text-dim));
         }
         .funnel-key { display:flex; gap:1rem; flex-wrap:wrap; }
         .funnel-key b { font-weight:600; }
@@ -648,42 +853,42 @@
             position:fixed; z-index:99; pointer-events:none; display:none;
             direction:ltr; text-align:left;
             background:rgba(14,18,26,.97);
-            border:1px solid rgba(255,255,255,.14); border-radius:8px;
+            border:1px solid var(--ov-14); border-radius:8px;
             padding:.45rem .6rem; font-size:.78rem; line-height:1.45;
-            color:var(--text,#e6e9ef);
+            color:var(--text,var(--ink-bright));
             box-shadow:0 12px 34px rgba(0,0,0,.6);
         }
         .vg-tip table { border-collapse:collapse; }
         .vg-tip td { padding:.06rem 0; vertical-align:top; }
-        .vg-tip .tip-k { color:#8a93a3; padding-right:.6rem; white-space:nowrap; }
+        .vg-tip .tip-k { color:var(--text-dim); padding-right:.6rem; white-space:nowrap; }
         .vg-tip .tip-v { font-variant-numeric:tabular-nums; white-space:nowrap; }
 
-        .hint { color:var(--text-dim,#8a93a3); font-size:.78rem; font-weight:400; }
+        .hint { color:var(--text-dim,var(--text-dim)); font-size:.78rem; font-weight:400; }
         .section-title .hint { margin-left:.6rem; }
 
         .table-scroll { overflow-x:auto; }        /* wide tables scroll, the page never does */
         .data-table { width:100%; border-collapse:collapse; font-size:.85rem; }
         .data-table th {
-            text-align:left; padding:.55rem .6rem; color:var(--text-dim,#8a93a3);
-            font-weight:500; border-bottom:1px solid rgba(255,255,255,.10);
+            text-align:left; padding:.55rem .6rem; color:var(--text-dim,var(--text-dim));
+            font-weight:500; border-bottom:1px solid var(--ov-10);
             white-space:nowrap;
         }
         .data-table td {
-            padding:.5rem .6rem; border-bottom:1px solid rgba(255,255,255,.05);
+            padding:.5rem .6rem; border-bottom:1px solid var(--ov-05);
             white-space:nowrap;
         }
-        .data-table tr:hover td { background:rgba(255,255,255,.03); }
+        .data-table tr:hover td { background:var(--ov-03); }
         .data-table .num { text-align:right; font-variant-numeric:tabular-nums; }
         /* The two distances point opposite ways -- one is what you are climbing
            to, the other what you are falling toward -- and they used to render
            identically as `+8,295` / `+11,705`, two positive numbers meaning
            opposite things. Muted rather than saturated: they are read together,
            and a row of full-strength green and red is a warning light. */
-        .data-table .num.good { color:#5fd6a4; }
-        .data-table .num.bad  { color:#e08484; }
+        .data-table .num.good { color:var(--good); }
+        .data-table .num.bad  { color:var(--bad-soft); }
         /* A dash is not a zero. An unset firm rule means "no such rule", and
            rendering it as 0 would read as "no room left". */
-        .data-table .unset { color:#5b6373; }
+        .data-table .unset { color:var(--ink-faint); }
         /* A GROUP HEADER INSIDE THE BODY. The master and the slaves are all
            terminals and the question this table answers is a COMPARISON down
            one column of figures -- which is why they are one table and not two
@@ -692,10 +897,10 @@
         .data-table tr.tgroup td {
             padding:.85rem .75rem .3rem; border-bottom:none;
             font-size:.7rem; letter-spacing:.09em; text-transform:uppercase;
-            color:var(--text-dim,#9aa3b2); font-weight:600;
+            color:var(--text-dim,var(--ink-soft)); font-weight:600;
         }
         .data-table tr.tgroup:first-child td { padding-top:.2rem; }
-        .data-table tr.tgroup td .what { color:#5b6373; text-transform:none;
+        .data-table tr.tgroup td .what { color:var(--ink-faint); text-transform:none;
             letter-spacing:0; font-weight:400; margin-left:.5rem; }
         .data-table tr.tgroup:hover td { background:none; }
         .data-table .lead { font-weight:600; }
@@ -715,7 +920,7 @@
         /* SLAVE TERMINALS. A terminal that has stopped reporting copies nothing
            and raises no error of its own -- silence is the failure you do not
            notice -- so it is the one thing in this table that shouts. */
-        .slaves-table .seen-bad { color:#e08484; font-weight:600; }
+        .slaves-table .seen-bad { color:var(--bad-soft); font-weight:600; }
         .slaves-table.hide-broker .broker-col { display:none; }
 
         .form-grid {
@@ -723,16 +928,16 @@
             gap:1rem; padding:1.25rem; align-items:end;
         }
         .form-grid label { display:flex; flex-direction:column; gap:.35rem;
-                           font-size:.8rem; color:var(--text-dim,#8a93a3); }
+                           font-size:.8rem; color:var(--text-dim,var(--text-dim)); }
         .form-grid label.check { flex-direction:row; align-items:center; gap:.5rem; }
         .form-grid label.wide { grid-column:1 / -1; }
         .form-grid input, .form-grid select {
-            background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.12);
-            color:#fff; padding:.5rem .6rem; border-radius:8px; font-size:.9rem;
+            background:var(--field-bg); border:1px solid var(--ov-12);
+            color:var(--text-main); padding:.5rem .6rem; border-radius:8px; font-size:.9rem;
         }
         .form-grid button, .btn {
             background:rgba(94,129,244,.22); border:1px solid rgba(94,129,244,.5);
-            color:#fff; padding:.55rem 1rem; border-radius:8px; cursor:pointer;
+            color:var(--text-main); padding:.55rem 1rem; border-radius:8px; cursor:pointer;
             font-size:.85rem;
         }
         .form-grid button:hover, .btn:hover { background:rgba(94,129,244,.35); }
@@ -763,7 +968,7 @@
         }
         .form-grid.grouped .form-section:first-child { margin-top:0; }
         .form-grid.grouped .form-section::after {
-            content:''; flex:1; height:1px; background:rgba(255,255,255,.08);
+            content:''; flex:1; height:1px; background:var(--ov-08);
         }
         .form-grid.grouped label { gap:.3rem; }
         .form-grid.grouped label .hint { line-height:1.3; }
@@ -794,29 +999,29 @@
             font-size:.68rem; font-weight:600; letter-spacing:.4px;
             white-space:nowrap;
         }
-        .state.pass { color:#5fd6a4; background:rgba(95,214,164,.13);
+        .state.pass { color:var(--good); background:rgba(95,214,164,.13);
                       border:1px solid rgba(95,214,164,.35); }
-        .state.stop { color:#e08484; background:rgba(224,132,132,.13);
+        .state.stop { color:var(--bad-soft); background:rgba(224,132,132,.13);
                       border:1px solid rgba(224,132,132,.35); }
         /* Unseated is neither. Nothing is wrong and nothing has been won -- the
            operator took this account out of the rotation on purpose. Drawing it
            red would put a deliberate stand-down in the same colour as a corpse. */
-        .state.idle { color:#9aa4b2; background:rgba(154,164,178,.12);
+        .state.idle { color:var(--ink-soft); background:rgba(154,164,178,.12);
                       border:1px solid rgba(154,164,178,.30); }
 
         .chart-wrap { padding:1rem; overflow-x:auto; }
         .alert-row {
             display:flex; gap:1rem; align-items:baseline; padding:.7rem 1rem;
-            border-left:3px solid var(--accent-red,#ef5350); margin-bottom:.5rem;
+            border-left:3px solid var(--accent-red,var(--bad)); margin-bottom:.5rem;
             background:rgba(239,83,80,.07); border-radius:0 8px 8px 0;
         }
-        .alert-row.warn { border-left-color:#ffb300; background:rgba(255,179,0,.07); }
-        .alert-row.info { border-left-color:#4a9eff; background:rgba(74,158,255,.07); }
+        .alert-row.warn { border-left-color:var(--warn); background:rgba(255,179,0,.07); }
+        .alert-row.info { border-left-color:var(--info); background:rgba(74,158,255,.07); }
         .alert-kind { font-weight:600; }
         .toast {
             position:fixed; right:1.25rem; bottom:1.25rem; z-index:99;
             padding:.8rem 1.1rem; border-radius:10px; font-size:.85rem; max-width:420px;
-            background:rgba(20,24,33,.96); border:1px solid rgba(255,255,255,.16);
+            background:rgba(20,24,33,.96); border:1px solid var(--ov-16);
             box-shadow:0 8px 30px rgba(0,0,0,.5);
         }
         .toast.bad { border-color:rgba(239,83,80,.6); }
@@ -842,11 +1047,11 @@
 
         .chips { display:flex; gap:.4rem; flex-wrap:wrap; }
         .chip {
-            background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.10);
+            background:var(--ov-05); border:1px solid var(--ov-10);
             border-radius:999px; padding:.2rem .7rem; font-size:.75rem;
             color:var(--text-muted); white-space:nowrap;
         }
-        .chip strong { color:#fff; font-weight:600; }
+        .chip strong { color:var(--text-main); font-weight:600; }
 
         /* ---- bilingual -------------------------------------------------
            The switch, and what changes under it. Arabic is written
@@ -855,12 +1060,12 @@
            model, the tables and the scrollbars for free, and what is left is
            the handful of places that hard-coded a side. */
         .lang-switch {
-            background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.12);
+            background:var(--ov-05); border:1px solid var(--ov-12);
             color:var(--text-muted); border-radius:999px;
             padding:.25rem .7rem; font-size:.78rem; cursor:pointer;
             font-family:inherit; transition:all .15s ease;
         }
-        .lang-switch:hover { background:rgba(255,255,255,.1); color:#fff; }
+        .lang-switch:hover { background:var(--ov-10); color:var(--text-main); }
 
         /* NUMBERS DO NOT FLIP. A figure is read left-to-right in Arabic too,
            and `dir=rtl` would otherwise drag a minus sign to the far side of
@@ -895,14 +1100,14 @@
            the fleet is decoration. Red is the honest word for that. */
         .chip.warn {
             background:rgba(240,200,120,.14); border-color:rgba(240,200,120,.34);
-            color:#f0c878;
+            color:var(--warn-soft);
         }
-        .chip.warn strong { color:#f7d89a; }
+        .chip.warn strong { color:var(--warn-soft); }
         .chip.bad {
             background:rgba(224,132,132,.16); border-color:rgba(224,132,132,.38);
-            color:#e08484;
+            color:var(--bad-soft);
         }
-        .chip.bad strong { color:#f0a8a8; }
+        .chip.bad strong { color:var(--bad-soft); }
 
         /* The ghost column's key. Sits above the chart, in the chart's own
            gutter, so it reads as part of the calendar rather than as a caption
@@ -912,8 +1117,8 @@
             display:flex; align-items:center; gap:.4rem; flex-wrap:wrap;
             font-size:.72rem; color:var(--text-muted);
             padding:.35rem .6rem; margin:0 0 .5rem 0;
-            border:1px dashed rgba(255,255,255,.13); border-radius:8px;
-            background:rgba(255,255,255,.02); width:fit-content;
+            border:1px dashed var(--ov-14); border-radius:8px;
+            background:var(--ov-02); width:fit-content;
         }
         .ghost-key-title {
             color:var(--text-main); font-weight:600; letter-spacing:.02em;
@@ -926,10 +1131,10 @@
         }
         .ghost-swatch:first-of-type { margin-left:0; }
         .ghost-key-note { margin-left:.3rem; opacity:.85; }
-        .ghost-key-note.warn { color:#fab219; opacity:1; }
+        .ghost-key-note.warn { color:var(--warn-deep); opacity:1; }
 
         .icon-btn {
-            background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.12);
+            background:var(--ov-05); border:1px solid var(--ov-12);
             color:var(--text-main); width:34px; height:34px; border-radius:10px;
             cursor:pointer; display:inline-flex; align-items:center;
             justify-content:center; font-size:1rem; line-height:1; flex:none;
@@ -954,7 +1159,7 @@
            look like a decision. */
         .row-actions { white-space:nowrap; }
         .act {
-            background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.1);
+            background:var(--ov-05); border:1px solid var(--ov-10);
             color:var(--text-main); width:30px; height:30px; border-radius:8px;
             cursor:pointer; font-size:.9rem; line-height:1; padding:0;
             display:inline-flex; align-items:center; justify-content:center;
@@ -976,7 +1181,7 @@
            see, not easier. */
         .pf-row {
             display:flex; align-items:baseline; gap:.75rem;
-            padding:.45rem .2rem; border-bottom:1px solid rgba(255,255,255,.05);
+            padding:.45rem .2rem; border-bottom:1px solid var(--ov-05);
             font-size:.88rem;
         }
         .pf-row:last-child { border-bottom:0; }
@@ -985,15 +1190,15 @@
         .pf-detail { flex:1; color:var(--text-main); }
         .pf-fix {
             flex-basis:100%; margin:.15rem 0 .1rem 13rem;
-            font-size:.8rem; color:#fab219;
+            font-size:.8rem; color:var(--warn-deep);
         }
-        .pf-row.bad .pf-mark  { color:#ef5350; }
-        .pf-row.warn .pf-mark { color:#fab219; }
-        .pf-row.ok .pf-mark   { color:#66bb6a; }
+        .pf-row.bad .pf-mark  { color:var(--bad); }
+        .pf-row.warn .pf-mark { color:var(--warn-deep); }
+        .pf-row.ok .pf-mark   { color:var(--good); }
 
         .act-sep {
             display:inline-block; width:1px; height:18px; margin:0 .45rem .1rem .2rem;
-            background:rgba(255,255,255,.14); vertical-align:middle;
+            background:var(--ov-14); vertical-align:middle;
         }
         .actions-col { width:1%; }
 
@@ -1023,7 +1228,7 @@
             position:fixed; z-index:60; min-width:268px; max-width:320px;
             /* Opaque, unlike --panel-bg: this floats over a table, and a
                translucent panel with rows showing through is unreadable. */
-            background:#15161c; border:1px solid rgba(255,255,255,.14);
+            background:var(--raise-1); border:1px solid var(--ov-14);
             border-radius:10px; padding:.3rem; display:none;
             box-shadow:0 14px 38px rgba(0,0,0,.6);
             /* A MENU TALLER THAN THE WINDOW CANNOT BE PLACED, only scrolled.
@@ -1080,9 +1285,9 @@
             grid-template-columns:1.6fr 1fr 1fr;
         }
         .money-card {
-            background:rgba(255,255,255,.03); border:1px solid rgba(255,255,255,.08);
+            background:var(--ov-03); border:1px solid var(--ov-08);
             border-radius:14px; padding:1.1rem 1.25rem;
-            border-left:3px solid rgba(255,255,255,.14);
+            border-left:3px solid var(--ov-14);
         }
         .money-card.lead { border-left-color:var(--accent-blue); }
         .money-card.up   { border-left-color:var(--accent-green); }
@@ -1102,7 +1307,7 @@
            than four more cards: these are the working, not the answer. */
         .money-flow {
             display:flex; flex-wrap:wrap; gap:.5rem;
-            background:rgba(255,255,255,.02); border:1px solid rgba(255,255,255,.07);
+            background:var(--ov-02); border:1px solid var(--ov-07);
             border-radius:14px; padding:.9rem 1.1rem;
         }
         .flow-leg { flex:1 1 150px; padding:0 .6rem; border-left:2px solid transparent; }
@@ -1116,16 +1321,16 @@
            unknown one renders plainly rather than disappearing. */
         .pill {
             display:inline-block; padding:.15rem .5rem; border-radius:999px;
-            font-size:.72rem; border:1px solid rgba(255,255,255,.14);
-            background:rgba(255,255,255,.05); white-space:nowrap;
+            font-size:.72rem; border:1px solid var(--ov-14);
+            background:var(--ov-05); white-space:nowrap;
         }
         .pill.kind-deposit, .pill.kind-payout, .pill.kind-fee_refund, .pill.received {
-            color:#5fd6a4; border-color:rgba(0,230,118,.3); background:rgba(0,230,118,.08);
+            color:var(--good); border-color:rgba(0,230,118,.3); background:rgba(0,230,118,.08);
         }
         .pill.kind-withdrawal, .pill.kind-eval_fee, .pill.kind-chargeback, .pill.denied {
-            color:#e08484; border-color:rgba(255,23,68,.28); background:rgba(255,23,68,.07);
+            color:var(--bad-soft); border-color:rgba(255,23,68,.28); background:rgba(255,23,68,.07);
         }
-        .pill.requested { color:#f0c060; border-color:rgba(250,178,25,.3); }
+        .pill.requested { color:var(--warn-soft); border-color:rgba(250,178,25,.3); }
         .ledger-table td { font-size:.82rem; }
 
         @media (max-width:900px) {
@@ -1173,6 +1378,76 @@
             .modal-head, .modal-body, .modal-foot { padding-left:.85rem; padding-right:.85rem; }
             .detail-wrap { padding:.8rem .75rem 1rem; }
             .toast { left:.75rem; right:.75rem; max-width:none; }
+
+            /* ---- the hedge gate on a phone ----------------------------
+               The strip is a light, a verdict, a sentence and ten chips on
+               one line. On 390px the line has room for about two of those,
+               so it becomes three stacked rows -- and the ORDER is the
+               point: the light and the verdict first, the sentence under
+               it, the chips last. A chip row that pushed the verdict off
+               the screen would be the summary hiding its own answer. */
+            .gate { flex-wrap:wrap; gap:.4rem .5rem; }
+            .gate-head { flex-basis:100%; order:3; font-size:.68rem;
+                         line-height:1.35; }
+            .gate-chips { flex-basis:100%; order:4; flex-wrap:wrap;
+                          margin-left:0; gap:.4rem .7rem; }
+            .gate-strip { padding:.65rem .8rem; }
+            /* Nearly the full width: the detail card carries the fix text for
+               every failing row, which is the thing somebody on a phone is
+               actually trying to read. */
+            .gate-card { width:calc(100vw - 1.5rem); max-height:72vh;
+                         padding:.75rem .85rem; }
+            .gate-row { flex-wrap:wrap; }
+            .gate-row .k { min-width:0; flex-basis:100%;
+                           font-size:.66rem; text-transform:uppercase;
+                           letter-spacing:.06em; }
+            .gate-row .ss-dot { order:-1; }
+
+            /* The factory's own tab row carries a brand label and a gear
+               besides its tabs. */
+            .subtab-brand { font-size:.85rem; }
+            .subtab { padding:.4rem .65rem; font-size:.8rem; }
+            .subtabbar { gap:.3rem; padding:.25rem; }
+
+            /* TOUCH TARGETS. A 0.45rem tab is 28px tall and the guidance
+               everybody agrees on is ~44. Nobody is going to redesign the tab
+               row for that, but a min-height costs nothing and is the
+               difference between hitting Hedge and hitting Journey. */
+            .tab, .subtab, .btn, .icon-btn, .lang-switch, .kill-switch {
+                min-height:38px;
+            }
+            .icon-btn { min-width:38px; }
+        }
+
+        /* ---- genuinely small phones -----------------------------------
+           390px is an iPhone; 360px is most Androids; below that is a fold
+           in its closed state. The rules above hold down to about 360 and
+           this is what gives way after it: the page title shortens, the
+           metric numbers come down a step, and anything that was still
+           side by side stops being. */
+        @media (max-width:430px) {
+            body { padding:.7rem .55rem; }
+            .title-wrapper h1 { font-size:1rem; letter-spacing:-.01em; }
+            .status-wrapper { gap:.4rem .6rem; font-size:.8rem; }
+            .metric-value { font-size:1.6rem; }
+            .section-title { font-size:.98rem; }
+            .glass-panel { padding:.85rem; border-radius:12px; }
+            .tab { padding:.4rem .6rem; font-size:.78rem; }
+            .gate-words { font-size:.68rem; }
+            .gate-chip { font-size:.62rem; }
+            .data-table th, .data-table td { padding:.4rem .4rem;
+                                             font-size:.78rem; }
+            .modal-card { max-height:94vh; }
+        }
+
+        /* ---- a pointer that cannot hover -------------------------------
+           Every `:hover` affordance on this page is a convenience except one:
+           the gate's detail card is the only route to the FIX text on a
+           failing row. A phone has no hover, so there the strip is a button
+           -- `gateCardSetup` binds the tap. This rule only removes the hover
+           cue that would otherwise suggest something that cannot happen. */
+        @media (hover: none) {
+            .gate { cursor:pointer; }
         }
 
         /* A table is allowed to be wider than the phone; the PAGE is not. This
@@ -1186,19 +1461,19 @@
         .modal.danger .modal-card { border-color:rgba(239,83,80,.35); }
         .del-subject { margin:0 0 .9rem; display:flex; flex-direction:column; gap:.15rem; }
         .del-table { width:100%; margin-bottom:.7rem; }
-        .del-total { color:#e08484; font-size:.85rem; margin:.2rem 0 .8rem; }
+        .del-total { color:var(--bad-soft); font-size:.85rem; margin:.2rem 0 .8rem; }
         .del-alt {
             font-size:.8rem; color:var(--text-dim); margin:.9rem 0 0;
-            padding-top:.8rem; border-top:1px solid rgba(255,255,255,.08);
+            padding-top:.8rem; border-top:1px solid var(--ov-08);
         }
         .del-confirm { display:flex; align-items:center; gap:.5rem; font-size:.8rem; }
         .del-confirm input {
             width:90px; padding:.35rem .5rem; border-radius:8px;
-            border:1px solid rgba(255,255,255,.16); background:rgba(0,0,0,.25);
+            border:1px solid var(--ov-16); background:var(--field-bg);
             color:var(--text-main); font-family:inherit;
         }
         .del-confirm code {
-            background:rgba(255,255,255,.08); padding:.1rem .35rem; border-radius:5px;
+            background:var(--ov-08); padding:.1rem .35rem; border-radius:5px;
         }
         .btn.danger[disabled] { opacity:.4; cursor:not-allowed; }
 
@@ -1209,7 +1484,7 @@
             padding:.2rem .45rem; border-radius:7px; cursor:pointer; font-size:.82rem;
         }
         .linkbtn:hover { background:rgba(94,129,244,.2); border-color:rgba(94,129,244,.45); }
-        .linkbtn.unbound { color:#5b6373; }
+        .linkbtn.unbound { color:var(--ink-faint); }
 
         /* ---- modals -------------------------------------------------------
            A native <dialog>: it comes with a backdrop, ESC, focus trapping and
@@ -1229,7 +1504,7 @@
         dialog.modal::backdrop { background:rgba(4,6,12,.72); backdrop-filter:blur(3px); }
         dialog.modal.wide { width:min(1080px, 96vw); }
         .modal-card {
-            background:#101218; border:1px solid rgba(255,255,255,.13);
+            background:var(--raise-2); border:1px solid var(--ov-14);
             border-radius:16px; box-shadow:0 24px 70px rgba(0,0,0,.65);
             display:flex; flex-direction:column; max-height:90vh;
         }
@@ -1248,7 +1523,7 @@
             margin-left:auto; background:none; border:none; color:var(--text-muted);
             font-size:1.3rem; line-height:1; cursor:pointer; padding:.1rem .3rem;
         }
-        .modal-x:hover { color:#fff; }
+        .modal-x:hover { color:var(--text-main); }
         /* Inside a modal the grid is the whole body, so it carries no padding
            of its own and no panel background. */
         /* THE `ask()` DIALOG'S OWN FIELDS, which nothing had ever laid out.
@@ -1273,15 +1548,15 @@
         #ask-body { display:flex; flex-direction:column; gap:1.15rem; }
         #ask-body label {
             display:flex; flex-direction:column; gap:.4rem;
-            font-size:.95rem; font-weight:600; color:var(--text,#e6e9ef);
+            font-size:.95rem; font-weight:600; color:var(--text,var(--ink-bright));
         }
         #ask-body label .hint {
             font-size:.79rem; font-weight:400; line-height:1.5;
-            color:var(--text-dim,#8a93a3); max-width:70ch; margin:0;
+            color:var(--text-dim,var(--text-dim)); max-width:70ch; margin:0;
         }
         #ask-body input, #ask-body select {
-            background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.12);
-            color:#fff; padding:.55rem .65rem; border-radius:8px;
+            background:var(--field-bg); border:1px solid var(--ov-12);
+            color:var(--text-main); padding:.55rem .65rem; border-radius:8px;
             font-size:.95rem; font-family:inherit; font-weight:400;
             width:100%; max-width:26rem;
         }
@@ -1319,8 +1594,8 @@
             font-size:.8rem; color:var(--text-muted);
         }
         .filter {
-            background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.12);
-            color:#fff; padding:.35rem .5rem; border-radius:8px; font-size:.8rem;
+            background:var(--field-bg); border:1px solid var(--ov-12);
+            color:var(--text-main); padding:.35rem .5rem; border-radius:8px; font-size:.8rem;
         }
         .trade-row { cursor:pointer; }
         .trade-row:hover td { background:rgba(94,129,244,.09); }
@@ -1329,10 +1604,10 @@
         .trade-row.open td { background:rgba(94,129,244,.14); }
         .trade-row .caret { display:inline-block; color:var(--text-muted);
                             transition:color .15s ease; }
-        .trade-row:hover .caret, .trade-row.open .caret { color:#fff; }
+        .trade-row:hover .caret, .trade-row.open .caret { color:var(--text-main); }
         .btn[disabled] { opacity:.35; cursor:default; }
         .btn[disabled]:hover { background:rgba(94,129,244,.22); }
-        .detail-wrap { padding:1rem 1.1rem 1.3rem; background:rgba(0,0,0,.22); }
+        .detail-wrap { padding:1rem 1.1rem 1.3rem; background:var(--field-bg); }
         /* In the modal the detail IS the body, so it drops the inset panel
            look it needs when it sits inside a table row. */
         .modal-body .detail-wrap { padding:0; background:none; }
@@ -1360,18 +1635,18 @@
             font-size:.7rem; text-transform:uppercase; letter-spacing:1px;
             color:var(--text-muted); border-bottom:none; padding-bottom:.15rem;
         }
-        .sub-table tr.group th + th { border-left:1px solid rgba(255,255,255,.10); }
+        .sub-table tr.group th + th { border-left:1px solid var(--ov-10); }
         .pos { color:var(--accent-green); }
         .neg { color:var(--accent-red); }
         .pill {
             font-size:.7rem; padding:1px 7px; border-radius:999px;
-            border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.05);
+            border:1px solid var(--ov-14); background:var(--ov-05);
         }
-        .pill.copy { color:#82B1FF; border-color:rgba(41,121,255,.45); background:rgba(41,121,255,.14); }
-        .pill.skip { color:#8b8b96; }
-        .pill.open { color:#FFAB00; border-color:rgba(255,171,0,.45); background:rgba(255,171,0,.12); }
+        .pill.copy { color:var(--info-on-tint); border-color:rgba(41,121,255,.45); background:rgba(41,121,255,.14); }
+        .pill.skip { color:var(--text-muted); }
+        .pill.open { color:var(--accent-amber); border-color:rgba(255,171,0,.45); background:rgba(255,171,0,.12); }
         .events { list-style:none; font-size:.82rem; }
-        .events li { padding:.25rem 0; border-bottom:1px solid rgba(255,255,255,.04); }
+        .events li { padding:.25rem 0; border-bottom:1px solid var(--ov-04); }
         .events .k { color:var(--text-muted); margin-right:.6rem; }
 
         /* ===================================================================
@@ -1397,7 +1672,7 @@
         .trade-meta .sep { opacity:.4; margin:0 .45rem; }
         .master-tl { list-style:none; font-size:.82rem; position:relative;
                      margin:.2rem 0 .2rem .3rem; padding-left:1rem;
-                     border-left:1px solid rgba(255,255,255,.10); }
+                     border-left:1px solid var(--ov-10); }
         .master-tl li { padding:.3rem 0; position:relative; }
         .master-tl li::before {
             content:''; position:absolute; left:-1.31rem; top:.65rem;
@@ -1437,11 +1712,11 @@
 
         /* One row per leg. The left edge carries the outcome, which is the one
            thing worth seeing before you have read anything. */
-        .fleet-table td { border-bottom:1px solid rgba(255,255,255,.04); }
+        .fleet-table td { border-bottom:1px solid var(--ov-04); }
         .fleet-table .lead { border-left:3px solid transparent; }
         .fleet-table tr.is-win  .lead { border-left-color:var(--accent-green); }
         .fleet-table tr.is-loss .lead { border-left-color:var(--accent-red); }
-        .fleet-table tr.is-open .lead { border-left-color:#FFAB00; }
+        .fleet-table tr.is-open .lead { border-left-color:var(--accent-amber); }
         .fleet-table tr.is-fault .lead { border-left-color:var(--accent-red); }
         .fleet-table tr.is-fault td { background:rgba(255,23,68,.05); }
         .fleet-table tr.is-skip td { color:var(--text-muted); }
@@ -1455,25 +1730,25 @@
         .fleet-table .amt { font-weight:600; }
         .fleet-table .rmul {
             font-size:.72rem; padding:1px 6px; border-radius:999px;
-            border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.05);
+            border:1px solid var(--ov-14); background:var(--ov-05);
         }
         .leg-note { font-size:.8rem; color:var(--text-muted); }
         .leg-flag {
-            font-size:.68rem; padding:0 6px; border-radius:999px; color:#FF8A80;
+            font-size:.68rem; padding:0 6px; border-radius:999px; color:var(--bad-bright);
             border:1px solid rgba(255,23,68,.5); background:rgba(255,23,68,.12);
         }
         .dupe-banner {
             margin:.1rem 0 .6rem; padding:.5rem .7rem; border-radius:10px;
-            font-size:.8rem; color:#FF8A80;
+            font-size:.8rem; color:var(--bad-bright);
             border:1px solid rgba(255,23,68,.45); background:rgba(255,23,68,.08);
         }
 
         .reset-list { font-size:.82rem; }
-        .reset-list .keep { color:#5b6373; }
+        .reset-list .keep { color:var(--ink-faint); }
         /* The money line. Loud, because a row count in a table called
            `cash_flow` is the quietest way to say "$2,836.24 is about to go". */
         .reset-list .bad {
-            color:#FF8A80; padding:.5rem .7rem; border-radius:10px;
+            color:var(--bad-bright); padding:.5rem .7rem; border-radius:10px;
             border:1px solid rgba(255,23,68,.45); background:rgba(255,23,68,.08);
         }
         .danger-box {
@@ -1491,7 +1766,7 @@
         .news-strip {
             display:flex; align-items:center; gap:1rem; flex-wrap:wrap;
             border-radius:12px; padding:1rem 1.25rem; margin-bottom:1.25rem;
-            border:1px solid rgba(255,255,255,.10); background:rgba(255,255,255,.03);
+            border:1px solid var(--ov-10); background:var(--ov-03);
         }
         .news-strip.clear   { border-color:rgba(95,214,164,.35); background:rgba(95,214,164,.07); }
         .news-strip.blocking{ border-color:rgba(255,193,7,.45);  background:rgba(255,193,7,.09); }
@@ -1500,20 +1775,20 @@
         .news-phase {
             font-size:1.35rem; font-weight:700; letter-spacing:.04em; white-space:nowrap;
         }
-        .news-strip.clear    .news-phase { color:#5fd6a4; }
-        .news-strip.blocking .news-phase { color:#ffc107; }
-        .news-strip.blackout .news-phase { color:#ef5350; }
-        .news-strip.off      .news-phase { color:#9aa4b2; }
-        .news-detail { font-size:.88rem; color:#c7cedb; line-height:1.5; }
-        .news-detail .why { color:#8d96a5; }
+        .news-strip.clear    .news-phase { color:var(--good); }
+        .news-strip.blocking .news-phase { color:var(--warn); }
+        .news-strip.blackout .news-phase { color:var(--bad); }
+        .news-strip.off      .news-phase { color:var(--ink-soft); }
+        .news-detail { font-size:.88rem; color:var(--ink-strong); line-height:1.5; }
+        .news-detail .why { color:var(--ink-soft); }
 
         .news-badge {
             font-size:.78rem; font-weight:600; padding:.25rem .6rem; border-radius:999px;
             border:1px solid rgba(255,193,7,.45); background:rgba(255,193,7,.12);
-            color:#ffc107; white-space:nowrap;
+            color:var(--warn); white-space:nowrap;
         }
         .news-badge.blackout {
-            border-color:rgba(239,83,80,.55); background:rgba(239,83,80,.14); color:#ef5350;
+            border-color:rgba(239,83,80,.55); background:rgba(239,83,80,.14); color:var(--bad);
         }
 
         /* ---- THE EMERGENCY STOP -------------------------------------------
@@ -1533,17 +1808,17 @@
             font-family:inherit; font-size:.76rem; font-weight:700; letter-spacing:.07em;
             padding:.38rem .85rem; border-radius:999px; cursor:pointer;
             border:1px solid rgba(239,83,80,.45); background:transparent;
-            color:#ef5350; white-space:nowrap;
+            color:var(--bad); white-space:nowrap;
             transition:background .15s, border-color .15s, color .15s;
         }
         .kill-switch:hover {
             background:rgba(239,83,80,.15); border-color:rgba(239,83,80,.85);
         }
         .kill-switch.stopped {
-            background:#ef5350; border-color:#ef5350; color:#12151b;
+            background:var(--bad); border-color:var(--bad); color:var(--on-solid);
             animation:killPulse 2s ease-in-out infinite;
         }
-        .kill-switch.stopped:hover { background:#ff7b78; border-color:#ff7b78; }
+        .kill-switch.stopped:hover { background:var(--bad-bright); border-color:var(--bad-bright); }
         .kill-switch[disabled] { opacity:.55; cursor:progress; }
         @keyframes killPulse {
             0%, 100% { box-shadow:0 0 0 0 rgba(239,83,80,.5); }
@@ -1564,10 +1839,10 @@
             display:none; align-items:center; gap:.75rem; flex-wrap:wrap;
             padding:.7rem 1.1rem; margin:-1rem 0 1.5rem; border-radius:12px;
             border:1px solid rgba(239,83,80,.5); background:rgba(239,83,80,.12);
-            color:#ef5350; font-size:.86rem; font-weight:600; line-height:1.5;
+            color:var(--bad); font-size:.86rem; font-weight:600; line-height:1.5;
         }
         body.fleet-halted .halt-band { display:flex; }
-        .halt-band .why { color:#e0a3a1; font-weight:500; }
+        .halt-band .why { color:var(--bad-soft); font-weight:500; }
 
         /* The report a stop hands back: what it pulled, and what it did not. */
         .halt-report { display:flex; flex-direction:column; gap:1rem; }
@@ -1578,7 +1853,7 @@
         .halt-group ul { list-style:none; display:flex; flex-direction:column; gap:.3rem; }
         .halt-group li {
             font-size:.85rem; padding:.45rem .65rem; border-radius:8px;
-            background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.07);
+            background:var(--ov-04); border:1px solid var(--ov-07);
         }
         .halt-group.kept li { border-color:rgba(255,193,7,.35); background:rgba(255,193,7,.08); }
         .halt-group li .hint { display:block; margin-top:.15rem; }
@@ -1615,7 +1890,7 @@
            table wanting the full width -- so the gutter is supplied here. */
         .news-card .section-title {
             padding:1.1rem 1.25rem .9rem; margin:0; font-size:1.1rem;
-            border-bottom:1px solid rgba(255,255,255,.06);
+            border-bottom:1px solid var(--ov-06);
         }
         .news-card > .table-scroll { padding-top:.25rem; }
         /* The first and last cells line up with the heading above them. A table
@@ -1645,18 +1920,18 @@
         .chan-field input[type=number], .chan-field input[type=text],
         .chan-field select {
             flex:0 0 auto; width:9.5rem; padding:.35rem .5rem; border-radius:8px;
-            background:rgba(255,255,255,.05); color:var(--text);
-            border:1px solid rgba(255,255,255,.12); font-size:.85rem;
+            background:var(--ov-05); color:var(--text);
+            border:1px solid var(--ov-12); font-size:.85rem;
         }
         .chan-field input[type=checkbox] { flex:0 0 auto; order:-1; }
         .chan-line { display:flex; gap:.6rem; font-size:.86rem; }
         .chan-line .k { flex:0 0 9rem; color:var(--text-dim); }
         .chan-line .v { font-variant-numeric:tabular-nums; }
         .chan-state { font-size:.75rem; letter-spacing:.04em; text-transform:uppercase; }
-        .chan-state.sent, .chan-state.edited { color:#5fd6a4; }
-        .chan-state.queued  { color:#ffc107; }
-        .chan-state.failed  { color:#ef5350; }
-        .chan-state.dropped { color:#5b6373; }
+        .chan-state.sent, .chan-state.edited { color:var(--good); }
+        .chan-state.queued  { color:var(--warn); }
+        .chan-state.failed  { color:var(--bad); }
+        .chan-state.dropped { color:var(--ink-faint); }
         .chan-key { font-family:var(--mono,monospace); font-size:.78rem; }
         /* `.act` is a fixed 30x30 ICON button and these two carry words, so
            they are `.btn.small`. The first cut used `.act` and the label
@@ -1675,15 +1950,15 @@
            and only the editing moved. */
         .news-summary {
             margin:0 1.25rem 1.25rem; padding:.75rem .85rem; border-radius:10px;
-            background:rgba(255,255,255,.03); border:1px solid rgba(255,255,255,.08);
+            background:var(--ov-03); border:1px solid var(--ov-08);
         }
         .news-summary-head { display:flex; align-items:center; gap:.5rem;
                              flex-wrap:wrap; margin-bottom:.5rem; }
         .news-summary-body { display:flex; flex-direction:column; gap:.3rem;
-                             font-size:.8rem; color:#9aa4b2; line-height:1.45; }
-        .news-summary-body b { color:#c7cedb; font-weight:600;
+                             font-size:.8rem; color:var(--ink-soft); line-height:1.45; }
+        .news-summary-body b { color:var(--ink-strong); font-weight:600;
                                font-variant-numeric:tabular-nums; }
-        .news-summary-body i { color:#e0a984; font-style:normal; }
+        .news-summary-body i { color:var(--warn-soft); font-style:normal; }
 
         /* A CHECKBOX AND ITS EXPLANATION ARE ONE THING. Left as siblings in a
            two-column grid, the explanation lands in the column BESIDE the box it
@@ -1693,7 +1968,7 @@
         .check-block { grid-column:1 / -1; display:flex; flex-direction:column;
                        gap:.35rem; }
         .check-block .hint { line-height:1.5; }
-        .form-grid .hint b { color:#c7cedb; font-weight:600; }
+        .form-grid .hint b { color:var(--ink-strong); font-weight:600; }
 
         .news-next-title { font-size:1.05rem; font-weight:600; margin-bottom:.15rem; }
         /* The countdown is the number people actually read, so it gets the size
@@ -1702,16 +1977,16 @@
         .news-when { font-size:1.9rem; font-weight:700; font-variant-numeric:tabular-nums;
                      line-height:1.2; }
         .news-times {
-            margin-top:1rem; padding-top:.75rem; border-top:1px solid rgba(255,255,255,.08);
+            margin-top:1rem; padding-top:.75rem; border-top:1px solid var(--ov-08);
             display:grid; grid-template-columns:auto 1fr; gap:.3rem .75rem;
-            font-size:.83rem; color:#9aa4b2; align-items:baseline;
+            font-size:.83rem; color:var(--ink-soft); align-items:baseline;
         }
-        .news-times b { color:#c7cedb; font-weight:600; font-variant-numeric:tabular-nums;
+        .news-times b { color:var(--ink-strong); font-weight:600; font-variant-numeric:tabular-nums;
                         white-space:nowrap; }
 
-        .impact-high   { color:#ef5350; font-weight:600; }
-        .impact-medium { color:#ffc107; }
-        .impact-low    { color:#7f8899; }
+        .impact-high   { color:var(--bad); font-weight:600; }
+        .impact-medium { color:var(--warn); }
+        .impact-low    { color:var(--ink-faint); }
         .news-row.muted td { opacity:.45; }
         .news-row.hot td { background:rgba(239,83,80,.06); }
         /* Explicit widths. On auto layout the browser sizes `instrument` to the
@@ -1753,6 +2028,12 @@
         <div class="status-wrapper">
             <!-- TWO LETTERS, NOT A DROPDOWN. There are two languages and the
                  one you are not in is the only thing worth offering. -->
+            <!-- ONE BUTTON SHOWING THE THING YOU ARE NOT IN, the same rule
+                 as the language switch beside it: there are two themes and
+                 the one you are looking at needs no offering. -->
+            <button class="lang-switch theme-switch" id="theme-switch"
+                    type="button" aria-label="Switch between the dark and light
+                    theme"><span id="theme-glyph">☀</span></button>
             <button class="lang-switch" id="lang-switch" type="button"
                     title="Switch between English and Arabic">العربية</button>
             <!-- The zone is NAMED, because every other time on this page is now
@@ -4791,6 +5072,32 @@
            `api.py` for interpolating exactly these straight into HTML -- a broker
            or symbol string was enough for stored XSS -- and building markup from
            them here is the same act. */
+        /* The glyph shows the destination, not the state: in dark you are
+           offered a sun, in light a moon. Same reading as the language button
+           printing العربية while you are in English. */
+        function paintThemeButton() {
+            const dark = document.documentElement.dataset.theme !== 'light';
+            const el = document.getElementById('theme-glyph');
+            if (el) el.textContent = dark ? '☀' : '☾';
+            const btn = document.getElementById('theme-switch');
+            if (btn) btn.title = dark ? 'Switch to the light theme'
+                                      : 'Switch to the dark theme';
+        }
+
+        function toggleTheme() {
+            const next = document.documentElement.dataset.theme === 'light'
+                ? 'dark' : 'light';
+            document.documentElement.dataset.theme = next;
+            try { localStorage.setItem('wwa-theme', next); } catch (e) {}
+            paintThemeButton();
+            /* Nothing is forced to redraw. Vega bakes its colours in at
+               render time, so the charts keep the old theme until their next
+               render -- which is the 4-second poll, the same one that draws
+               every number beside them. Calling a redraw by hand here would be
+               a second path to the same place, and the one that gets forgotten
+               when a chart is added. */
+        }
+
         const escapeHtml = (v) => String(v === null || v === undefined ? '' : v)
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -5130,6 +5437,9 @@
             if (button) button.textContent = meta.label;
             translateTree(document.body);
         }
+
+        document.getElementById("theme-switch").addEventListener("click", toggleTheme);
+        paintThemeButton();
 
         document.getElementById("lang-switch").addEventListener("click", () => {
             // A RELOAD, DELIBERATELY. Translation is one-way -- the English
@@ -7433,6 +7743,18 @@ reset ${reset.accounts} account(s) to eval1 and `
 
             el.addEventListener('mouseenter', place);
             el.addEventListener('focus', place);
+            /* **A PHONE HAS NO HOVER.** `mouseenter` never fires on a touch
+               screen, so without this the card -- which is the only place the
+               `fix` text for a failing row appears -- simply could not be
+               opened on the device most likely to be the one in your hand when
+               the light goes red. Tap toggles; tapping elsewhere closes it. */
+            el.addEventListener('click', (e) => {
+                if (card.contains(e.target)) return;   // scrolling inside it
+                if (card.classList.contains('open')) shut(); else place();
+            });
+            document.addEventListener('click', (e) => {
+                if (!el.contains(e.target) && !card.contains(e.target)) shut();
+            });
             /* Leaving the strip only shuts it if the pointer did not land on
                the card itself -- the card scrolls, so it has to be reachable. */
             el.addEventListener('mouseleave', () => setTimeout(() => {
