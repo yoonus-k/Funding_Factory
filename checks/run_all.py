@@ -21,6 +21,10 @@ SUITES = [
     ("doctrine", "the field guide's own numbers -- thresholds, rotation, archetypes"),
     ("store", "ledger round-trip, migrations, cascade delete"),
     ("app", "exception sweep over every dashboard state"),
+    # The page itself, not the server behind it. A broken custom property
+    # renders without an error anywhere, which is how 28 self-referential
+    # tokens shipped on 27 Oct.
+    ("css", "the stylesheet: tokens resolve, and both themes are whole"),
     # Needs a trade-copier database, which the repository does not carry, so it
     # SKIPS cleanly rather than failing. Listed anyway: a suite you have to
     # remember to run is a suite that stops being run.

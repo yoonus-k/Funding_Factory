@@ -37,11 +37,11 @@
             --panel-bg: rgba(18, 18, 20, 0.6);
             --panel-border: var(--ov-08);
             --text-main: #fcfcfc;
-            --text-muted: var(--text-muted);
+            --text-muted: #8b8b96;
             /* Was never declared, only ever used as `var(--text-dim,var(--text-dim))`,
                so every one of those was resolving to its fallback. Declared once
                here so a rule that forgets the fallback still gets the colour. */
-            --text-dim: var(--text-dim);
+            --text-dim: #8a93a3;
             --accent-green: #00E676;
             --accent-green-glow: rgba(0, 230, 118, 0.2);
             --accent-red: #FF1744;
@@ -66,37 +66,37 @@
                var(--ink-strong), var(--ink-soft) against var(--ink-soft)). They are one token each now:
                the eye cannot tell them apart and two names for one colour is
                how a palette stops being a palette. */
-            --ink-bright: var(--ink-bright);      /* headings on a panel */
-            --ink-strong: var(--ink-strong);      /* body text that must carry */
-            --ink-soft:   var(--ink-soft);      /* labels, secondary values */
-            --ink-faint:  var(--ink-faint);      /* captions, column heads */
-            --ink-fainter:var(--ink-fainter);      /* the quietest thing still readable */
+            --ink-bright: #e6e9ef;      /* headings on a panel */
+            --ink-strong: #c7cedb;      /* body text that must carry */
+            --ink-soft:   #9aa3b2;      /* labels, secondary values */
+            --ink-faint:  #5b6373;      /* captions, column heads */
+            --ink-fainter:#5c6572;      /* the quietest thing still readable */
 
-            --good:       var(--good);
-            --bad:        var(--bad);
-            --bad-soft:   var(--bad-soft);
-            --bad-bright: var(--bad-bright);
-            --bad-pale:   var(--bad-pale);
-            --warn:       var(--warn);
-            --warn-deep:  var(--warn-deep);
-            --warn-soft:  var(--warn-soft);
-            --info:       var(--info);
+            --good:       #5fd6a4;
+            --bad:        #ef5350;
+            --bad-soft:   #e08484;
+            --bad-bright: #ff8a80;
+            --bad-pale:   #ffb3c0;
+            --warn:       #ffc107;
+            --warn-deep:  #fab219;
+            --warn-soft:  #f0c878;
+            --info:       #8ea4f7;
 
             /* Overlays. On a dark page a wash is white at low alpha; on a
                light one it has to be ink at low alpha, or every border and
                hover state disappears. One scale, two themes. */
-            --ov-02: var(--ov-02);
-            --ov-03: var(--ov-03);
-            --ov-04: var(--ov-04);
-            --ov-05: var(--ov-05);
-            --ov-06: var(--ov-06);
-            --ov-07: var(--ov-07);
-            --ov-08: var(--ov-08);
-            --ov-10: var(--ov-10);
-            --ov-12: var(--ov-12);
-            --ov-14: var(--ov-14);
-            --ov-16: var(--ov-16);
-            --ov-22: var(--ov-22);
+            --ov-02: rgba(255,255,255,.02);
+            --ov-03: rgba(255,255,255,.03);
+            --ov-04: rgba(255,255,255,.04);
+            --ov-05: rgba(255,255,255,.05);
+            --ov-06: rgba(255,255,255,.06);
+            --ov-07: rgba(255,255,255,.07);
+            --ov-08: rgba(255,255,255,.08);
+            --ov-10: rgba(255,255,255,.10);
+            --ov-12: rgba(255,255,255,.12);
+            --ov-14: rgba(255,255,255,.14);
+            --ov-16: rgba(255,255,255,.16);
+            --ov-22: rgba(255,255,255,.22);
 
             --shadow-sm: 0 8px 32px rgba(0,0,0,.2);
             --shadow-md: 0 14px 34px var(--field-bg);
@@ -1920,7 +1920,7 @@
         .chan-field input[type=number], .chan-field input[type=text],
         .chan-field select {
             flex:0 0 auto; width:9.5rem; padding:.35rem .5rem; border-radius:8px;
-            background:var(--ov-05); color:var(--text);
+            background:var(--ov-05); color:var(--text-main);
             border:1px solid var(--ov-12); font-size:.85rem;
         }
         .chan-field input[type=checkbox] { flex:0 0 auto; order:-1; }
