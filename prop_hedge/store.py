@@ -56,7 +56,15 @@ CREATE TABLE IF NOT EXISTS pair (
     -- open     : both legs live. The only healthy steady state.
     -- closing  : PairGuard has decided this must go; retried every poll
     -- closed   : settled, kept for the ledger and the basis statistics
-    -- refused  : no hedge was placed, and `note` says why
+    -- refused  : no hedge was placed, and it is not going to be. PERMANENT:
+    --            no mandate, the wrong account, an unmapped symbol, a size
+    --            over the ceiling. Retrying any of those is pointless.
+    -- unhedged : no hedge was placed YET, and the reason was transient -- a
+    --            requote, a busy server, a shut venue, not enough margin for
+    --            the moment. The prop leg is live and uncovered, so this is
+    --            the most dangerous state in the table and it is LIVE on
+    --            purpose: `PairGuard` keeps trying until it lands or the prop
+    --            leg goes away. See LIVE_STATES.
     state         TEXT NOT NULL,
     note          TEXT,
     opened_at     TEXT,
@@ -69,7 +77,16 @@ CREATE INDEX IF NOT EXISTS pair_state ON pair (state);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
 
-LIVE_STATES = ("pending", "open", "closing")
+#: The states `PairGuard` still has work to do in.
+#:
+#: **`unhedged` IS IN HERE AND `refused` IS NOT, AND THAT IS THE WHOLE POINT.**
+#: A failed send used to write `refused`, which is not a live state -- so the
+#: guard iterated `live_pairs()`, never saw the pair again, and the prop
+#: position ran uncovered for the rest of its life on the strength of one
+#: requote. `OrderResult.retryable` existed the whole time and nothing called
+#: it. The two now mean different things: `refused` is a decision, `unhedged`
+#: is an unfinished job.
+LIVE_STATES = ("pending", "open", "closing", "unhedged")
 
 
 def _now() -> str:

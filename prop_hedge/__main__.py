@@ -18,6 +18,7 @@ import sys
 from . import config as config_mod
 from . import mandate as mandate_mod
 from .mandate import MandateCache
+from .events import Side
 from .mt5.session import Mt5Session, ReadOnly
 from .roles.hedge import HedgeRole, PairGuard
 from .roles.prop import PropRole
@@ -302,11 +303,87 @@ def run_hedge(cfg) -> int:
                 unresolved.append(hedge_sym)
         out["symbols_unresolved"] = unresolved
         out["symbol_ok"] = not unresolved
+        out.update(_capacity_facts(session, role, m))
         return out
 
     return Supervisor(cfg=cfg, session=session, bus=bus, store=store,
                       on_tick=on_tick, on_connect=on_connect,
                       label="hedge", facts=facts).run()
+
+
+def _capacity_facts(session, role, mandate) -> dict:
+    """**CAN THIS FLOAT CARRY THE NEXT HEDGE, AT THE BROKER'S PRICE TODAY?**
+
+    Everything here is asked of the terminal rather than computed, because the
+    arithmetic answer is wrong for a quarter of the trading week. Exness caps
+    new XAU/XAG positions at 1:200 from fifteen minutes before a high-impact
+    release until five minutes after, and at 1:1000 for the half hour before
+    the daily break -- and it does it by raising the MARGIN REQUIREMENT, so the
+    account goes on reporting its nominal leverage throughout. A dashboard that
+    divides notional by `leverage` would show a healthy float all the way
+    through the window in which no hedge can be placed.
+
+    `margin_per_prop_lot` is the useful shape: what it costs to cover ONE prop
+    lot, right now. `prop_lots_affordable` divides the usable free margin by it
+    and is the number worth putting on a screen -- *this float can cover 2.8
+    prop lots at the moment* means something to a person in a way that
+    "margin_free 1,159.64" does not.
+    """
+    out: dict = {}
+    try:
+        acct = session.account()
+    except Exception as exc:
+        log.debug("no account for the capacity facts: %s", exc)
+        return out
+    out["leverage"] = acct.leverage
+    out["margin"] = acct.margin
+    out["margin_level"] = acct.margin_level
+    out["margin_safety_share"] = role.margin_safety_share
+
+    # Priced on the symbol a trade would actually be hedged with. One map, one
+    # instrument today; the first entry is the right one to probe and the
+    # alternative is probing none.
+    hedge_sym = next(iter((role.symbol_map or {}).values()), None)
+    per_lot = float(mandate.lots_per_prop_lot or 0.0)
+    if not hedge_sym or per_lot <= 0:
+        return out
+    out["hedge_symbol"] = hedge_sym
+    try:
+        spec = session.symbol_spec(hedge_sym)
+        out["symbol_tradable"] = bool(spec and spec.point_value > 0)
+    except Exception:
+        out["symbol_tradable"] = False
+
+    need = None
+    try:
+        # The side does not matter for margin on a symmetric instrument, and
+        # SELL is what a long prop trade is mirrored with -- the common case.
+        need = session.margin_for(hedge_sym, Side.SELL, per_lot)
+    except Exception as exc:
+        log.debug("cannot price the margin for %s: %s", hedge_sym, exc)
+    if need is None or need <= 0:
+        # NOT zero, and not omitted silently: "we could not ask" and "it is
+        # free" are opposite readings and the gate must be able to tell them
+        # apart. See `_margin_short` -- an unanswerable question never blocks a
+        # hedge, but it is worth showing as unknown rather than as fine.
+        out["margin_priced"] = False
+        return out
+    out["margin_priced"] = True
+    out["margin_per_prop_lot"] = round(need, 2)
+    usable = float(acct.margin_free or 0.0) * role.margin_safety_share
+    out["prop_lots_affordable"] = round(usable / need, 2) if need else 0.0
+    # What the broker is charging relative to the account's nominal tier. 1.0
+    # is unrestricted; ~10 is a news window. Derived rather than asked because
+    # no API reports it, but it is the single most legible number here.
+    try:
+        notional = per_lot * spec.contract_size * session.tick(hedge_sym)[0]
+        implied = notional / need if need else 0.0
+        out["effective_leverage"] = round(implied)
+        out["leverage_restricted"] = bool(
+            acct.leverage and implied < acct.leverage * 0.9)
+    except Exception:
+        pass
+    return out
 
 
 #: AN ACTION THAT REPEATS IS A CONDITION, NOT NEWS. `PairGuard` runs on every

@@ -100,6 +100,29 @@ class AccountInfo:
     # is read-only (investor login). Plan 11: detected at startup and on every
     # reconnect, because silently not hedging is worse than refusing to run.
     trade_allowed: bool
+    # The account's NOMINAL leverage, and the margin currently committed.
+    #
+    # Neither of these sizes anything -- `margin_for` does that. They are here
+    # because the two questions they answer have no other source: has the
+    # broker changed this account's tier under us (leverage), and how close is
+    # the float to a stop-out (equity / margin). The hedge account carries a
+    # position worth many times its own equity, so the second one is not
+    # academic.
+    leverage: int = 0
+    margin: float = 0.0
+
+    @property
+    def margin_level(self) -> float | None:
+        """Equity as a percentage of margin in use. None when nothing is open.
+
+        This is the number the broker liquidates on, so it is the number worth
+        watching. `margin_free` alone cannot say how close the account is: a
+        thin account with nothing open has plenty of free margin right up until
+        the moment it has a position.
+        """
+        if self.margin <= 0:
+            return None
+        return self.equity / self.margin * 100.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +216,8 @@ class Session(Protocol):
     def pending_orders(self, symbol: str | None = None) -> list[PendingOrder]: ...
     def symbol_spec(self, symbol: str) -> SymbolSpec: ...
     def tick(self, symbol: str) -> tuple[float, float]: ...   # (bid, ask)
+    def margin_for(self, symbol: str, side: Side,
+                   lots: float) -> float | None: ...
     def closed_cost(self, position_ticket: int) -> float: ...
     def closed_pnl(self, position_ticket: int) -> float | None: ...
 
@@ -243,6 +268,8 @@ class ReadOnly:
     def pending_orders(self, symbol=None): return self._inner.pending_orders(symbol)
     def symbol_spec(self, symbol): return self._inner.symbol_spec(symbol)
     def tick(self, symbol): return self._inner.tick(symbol)
+    def margin_for(self, symbol, side, lots):
+        return self._inner.margin_for(symbol, side, lots)
     def closed_cost(self, position_ticket): return self._inner.closed_cost(position_ticket)
     def closed_pnl(self, position_ticket): return self._inner.closed_pnl(position_ticket)
 
@@ -333,7 +360,9 @@ class Mt5Session:
             raise SessionError(f"{self.label}: account_info() is None")
         return AccountInfo(login=a.login, balance=a.balance, equity=a.equity,
                            margin_free=a.margin_free, currency=a.currency,
-                           trade_allowed=bool(a.trade_allowed))
+                           trade_allowed=bool(a.trade_allowed),
+                           leverage=int(getattr(a, "leverage", 0) or 0),
+                           margin=float(getattr(a, "margin", 0.0) or 0.0))
 
     def positions(self, symbol: str | None = None) -> list[Position]:
         raw = (self._mt5.positions_get(symbol=symbol) if symbol
@@ -374,6 +403,52 @@ class Mt5Session:
         if t is None:
             raise SessionError(f"{self.label}: no tick for {symbol!r}")
         return t.bid, t.ask
+
+    def margin_for(self, symbol: str, side: Side,
+                   lots: float) -> float | None:
+        """What the broker would charge to open this order RIGHT NOW.
+
+        **ASK THE BROKER, DO NOT COMPUTE FROM THE LEVERAGE.** This looks like
+        something arithmetic could answer -- notional divided by leverage --
+        and on gold at this broker that answer is wrong for a quarter of the
+        trading week.
+
+        Exness caps new XAU/XAG positions at 1:200 from 15 minutes before a
+        high-impact release until 5 minutes after, and at 1:1000 for the 30
+        minutes before the daily break. It does this by raising the MARGIN
+        REQUIREMENT on the symbol, not by changing the account: throughout
+        every one of those windows `account_info().leverage` goes on reporting
+        2000. On a 1,362 float, one lot of gold costs 202.85 at 1:2000 and
+        2,028.50 at 1:200 -- so inside a news window the hedge this account
+        places every day cannot be placed at all, and a margin-rejected send
+        is a prop trade that never gets hedged.
+
+        `order_calc_margin` is the terminal's own answer under whatever rule
+        is in force at this instant. It sees the news window, the daily break,
+        the weekend rule, and whatever Exness introduces next year without
+        telling anyone. Nothing here has to encode their rulebook.
+
+        None means the question could not be asked -- an unknown symbol, no
+        tick, a terminal that went away. The caller treats that as "unknown",
+        never as "affordable": refusing to hedge because a check failed would
+        be the check doing the damage it exists to prevent.
+        """
+        if self._mt5 is None:
+            return None
+        try:
+            bid, ask = self.tick(symbol)
+        except Exception as exc:
+            log.debug("no tick to price margin for %s: %s", symbol, exc)
+            return None
+        try:
+            need = self._mt5.order_calc_margin(
+                (self._mt5.ORDER_TYPE_BUY if side is Side.BUY
+                 else self._mt5.ORDER_TYPE_SELL),
+                symbol, float(lots), ask if side is Side.BUY else bid)
+        except Exception as exc:
+            log.debug("order_calc_margin failed for %s: %s", symbol, exc)
+            return None
+        return None if need is None else float(need)
 
     # -- writes -----------------------------------------------------------
     def place_market(self, *, symbol, side, lots, sl, tp, comment) -> OrderResult:

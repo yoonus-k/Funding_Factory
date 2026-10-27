@@ -318,6 +318,17 @@ class HedgeRole:
                                        price=ev.price, sl=h_sl, tp=h_tp,
                                        reason="awaiting operator confirmation"))]
 
+        if (short := self._margin_short(pair)):
+            # Asked BEFORE the send, because the answer is knowable and a
+            # rejected order is a prop trade uncovered for as long as it takes
+            # to notice. `unhedged`, so the guard keeps trying.
+            pair.state = "unhedged"
+            pair.note = short
+            self.store.upsert_pair(pair)
+            return [Action("refused", ev.prop_ticket, severity="critical",
+                           detail=f"{short} - PROP TRADE IS UNHEDGED, retrying",
+                           event=self._refusal(ev, short))]
+
         sent_at = _now()
         if order_type.is_pending:
             # LIMIT <-> STOP as well as the side: same price, same direction of
@@ -333,10 +344,16 @@ class HedgeRole:
                 sl=h_sl, tp=h_tp, comment=f"ph:{ev.prop_ticket}")
 
         if not res.ok:
-            pair.state = "refused"
+            # See `place_from_pair`: a transient no leaves the pair in a LIVE
+            # state so `PairGuard` keeps trying. `refused` is for the answers
+            # that will not change.
+            transient = res.retryable or res.venue_shut
+            pair.state = "unhedged" if transient else "refused"
             pair.note = f"send failed: {res.comment} (retcode {res.retcode})"
             self.store.upsert_pair(pair)
-            return [Action("refused", ev.prop_ticket, detail=pair.note,
+            return [Action("refused", ev.prop_ticket,
+                           detail=(f"{pair.note} - PROP TRADE IS UNHEDGED"
+                                   + (", retrying" if transient else "")),
                            severity="critical",
                            event=self._refusal(ev, pair.note))]
 
@@ -409,19 +426,54 @@ class HedgeRole:
         if pair is None:
             return [Action("refused", ev.prop_ticket, severity="warning",
                            detail="confirmed, but this agent has no record of it")]
-        if pair.state not in ("pending", "refused") or pair.hedge_ticket:
+        if (pair.state not in ("pending", "refused", "unhedged")
+                or pair.hedge_ticket):
             return []                                   # already sent, or replayed
+        return self.place_from_pair(pair, note="released by the operator")
 
+    def place_from_pair(self, pair: Pair, *, note: str) -> list[Action]:
+        """Send the hedge this pair already describes.
+
+        **NOTHING IS RE-DERIVED HERE.** Lots, side, order type, brackets and
+        the prop's own entry price were all settled when the trade appeared,
+        and re-sizing against a newer K would mean sending something other than
+        what was decided -- the operator approved one number in Phase 1, and
+        the guard is retrying one specific hedge in Phase 2, not inventing a
+        new one.
+
+        Two callers, and they are the same job: the operator releasing a held
+        hedge, and `PairGuard` retrying one the broker would not take. The
+        second used not to exist, which is how a single requote turned into a
+        prop position that ran uncovered for its whole life.
+        """
         if self.prop_live_known and pair.prop_ticket not in self.prop_live:
             self.store.set_state(pair.prop_ticket, "closed",
-                                 "confirmed too late: the prop leg had already gone")
+                                 "too late: the prop leg had already gone")
             return [Action("refused", pair.prop_ticket, severity="warning",
-                           detail=("confirmed after the prop trade closed - NOT "
-                                   "sent, that would be a naked position"),
-                           event=self._refusal(ev, "prop leg gone before confirm"))]
+                           detail=("the prop trade closed before this hedge "
+                                   "could be sent - NOT sent, that would be a "
+                                   "naked position"))]
 
         if not self.execute:
             return [Action("refused", pair.prop_ticket, detail="shadow mode")]
+
+        if (wrong := self._wrong_account()):
+            pair.state = "refused"           # a decision, not a transient
+            pair.note = wrong
+            self.store.upsert_pair(pair)
+            return [Action("refused", pair.prop_ticket, detail=wrong,
+                           severity="critical")]
+
+        if (short := self._margin_short(pair)):
+            # NOT `refused`. The broker is not saying no for ever -- it is
+            # saying no at 15:29 on a payrolls Friday, and at 15:36 the same
+            # order goes through. See `_margin_short`.
+            pair.state = "unhedged"
+            pair.note = short
+            self.store.upsert_pair(pair)
+            return [Action("refused", pair.prop_ticket, severity="critical",
+                           detail=f"{short} - PROP TRADE IS UNHEDGED, retrying",
+                           event=self._refusal_for(pair, short))]
 
         sent_at = _now()
         if pair.order_type.is_pending:
@@ -438,19 +490,27 @@ class HedgeRole:
                 comment=f"ph:{pair.prop_ticket}")
 
         if not res.ok:
-            pair.state = "refused"
-            pair.note = f"confirmed send failed: {res.comment}"
+            # **A TRANSIENT NO IS NOT A DECISION.** `retryable` has existed on
+            # `OrderResult` since the beginning, fully documented, and was
+            # called by nothing: every failed send wrote `refused`, which is
+            # not a live state, so the guard never looked at the pair again.
+            # One requote and the prop trade was uncovered for the rest of its
+            # life, with a single critical line in a log as the only trace.
+            transient = res.retryable or res.venue_shut
+            pair.state = "unhedged" if transient else "refused"
+            pair.note = f"send failed: {res.comment} (retcode {res.retcode})"
             self.store.upsert_pair(pair)
-            return [Action("refused", pair.prop_ticket, detail=pair.note,
-                           severity="critical",
-                           event=self._refusal(ev, pair.note))]
+            return [Action("refused", pair.prop_ticket, severity="critical",
+                           detail=(f"{pair.note} - PROP TRADE IS UNHEDGED"
+                                   + (", retrying" if transient else "")),
+                           event=self._refusal_for(pair, pair.note))]
 
         pair.hedge_ticket = res.ticket
         pair.hedge_entry = res.price
         pair.state = "pending" if pair.order_type.is_pending else "open"
         pair.opened_at = sent_at.isoformat()
         pair.fill_latency_ms = (_now() - sent_at).total_seconds() * 1000.0
-        pair.note = "released by the operator"
+        pair.note = note
         try:
             spec = self.session.symbol_spec(pair.symbol)
             if pair.prop_entry and pair.hedge_entry:
@@ -460,7 +520,7 @@ class HedgeRole:
             pass
         self.store.upsert_pair(pair)
         return [Action("placed", pair.prop_ticket, res.ticket,
-                       detail=(f"confirmed: {pair.hedge_side.value} {pair.lots} "
+                       detail=(f"{note}: {pair.hedge_side.value} {pair.lots} "
                                f"{pair.symbol} @ {res.price}"),
                        event=Event(kind=Kind.HEDGE_PLACED, source_role="hedge",
                                    prop_ticket=pair.prop_ticket,
@@ -469,8 +529,61 @@ class HedgeRole:
                                    side=pair.hedge_side, order_type=pair.order_type,
                                    volume=pair.lots, price=res.price,
                                    sl=pair.hedge_sl, tp=pair.hedge_tp,
+                                   basis_points=pair.basis_points,
                                    detect_latency_ms=pair.detect_latency_ms,
                                    fill_latency_ms=pair.fill_latency_ms))]
+
+    #: How much of the free margin one hedge may consume. The rest is the room
+    #: the float needs to survive the move the hedge is there to absorb --
+    #: an order that is affordable to the last cent is one adverse tick from a
+    #: margin call on the account that is supposed to be the safety net.
+    margin_safety_share: float = 0.5
+
+    def _margin_short(self, pair: Pair) -> str | None:
+        """Can this account afford the order about to be sent?
+
+        **THE BROKER IS ASKED, NOT THE LEVERAGE.** Exness caps new XAU/XAG at
+        1:200 from 15 minutes before a high-impact release to 5 minutes after,
+        and it does it by raising the margin requirement -- the account goes on
+        reporting leverage 2000 throughout. One lot of gold at 4,057 costs
+        202.85 at 1:2000 and 2,028.50 at 1:200; this float carries about 1,160
+        of free margin, so inside a news window the hedge it places every day
+        cannot be placed at all.
+
+        Finding out by sending is the expensive way: the rejection is a
+        critical, the prop trade is uncovered either way, and before
+        `place_from_pair` learned to retry it was uncovered permanently.
+        Asking first costs one local IPC call.
+
+        A question that cannot be ASKED is not a no. An unknown symbol, a
+        missing tick or a terminal that went away all return None, and
+        refusing to hedge on that basis would be the check causing the harm it
+        exists to prevent -- so the send goes ahead and the broker answers.
+        """
+        try:
+            need = self.session.margin_for(pair.symbol, pair.hedge_side,
+                                           pair.lots)
+            free = float(self.session.account().margin_free or 0.0)
+        except Exception as exc:
+            log.debug("cannot price the margin for %s: %s", pair.prop_ticket, exc)
+            return None
+        if need is None or need <= 0:
+            return None
+        if need <= free * self.margin_safety_share:
+            return None
+        return (f"the hedge broker wants {need:,.2f} margin for {pair.lots} "
+                f"{pair.symbol} and this account has {free:,.2f} free "
+                f"({self.margin_safety_share:.0%} usable). Leverage is "
+                f"restricted right now - a news window, the daily break, or "
+                f"the float is too thin for this size")
+
+    def _refusal_for(self, pair: Pair, why: str) -> Event:
+        """A refusal built from the pair rather than from a triggering event --
+        the guard's retries have no event to quote."""
+        return Event(kind=Kind.HEDGE_REFUSED, source_role="hedge",
+                     prop_ticket=pair.prop_ticket,
+                     lineage_id=pair.lineage_id or self.mandate.lineage_id,
+                     symbol=pair.symbol, volume=pair.lots, reason=why)
 
     # -- the prop leg changing or going away -----------------------------
     def _on_prop_modified(self, ev: Event) -> list[Action]:
@@ -885,6 +998,13 @@ class PairGuard:
     # and sharing one timer would let either hide the other.
     _mirror_at: dict[int, float] = field(default_factory=dict)
     _mirror_in: dict[int, float] = field(default_factory=dict)
+    # And a third, for a hedge that has never been placed. Separate from the
+    # other two for the same reason they are separate from each other: a
+    # position that will not close, a mirror that will not move and a hedge
+    # that will not open are three conditions on one pair, and one shared
+    # timer lets any of them hide the others.
+    _open_at: dict[int, float] = field(default_factory=dict)
+    _open_in: dict[int, float] = field(default_factory=dict)
     _points: dict[str, float] = field(default_factory=dict)
     # WHEN THIS GUARD STARTED WATCHING. The dead-man is "nothing has reported
     # from the prop side for half an hour", and until this existed a process
@@ -1014,6 +1134,29 @@ class PairGuard:
                     and self._snapshot_covers(pair, prop_seen_at)):
                 actions += self._attempt_close(
                     pair, "prop leg gone (found by reconciliation, no event)")
+                continue
+
+            # 3b. **THE HEDGE THAT WAS NEVER PLACED.** The prop leg is live
+            #     and there is no hedge against it, because the send was
+            #     refused by something that passes: a requote, a busy server,
+            #     a shut venue, or -- the one that will actually happen on this
+            #     account -- not enough margin because Exness cut gold leverage
+            #     to 1:200 for a news release.
+            #
+            #     This branch did not exist. A failed send wrote `refused`,
+            #     which is not a live state, so the loop above never saw the
+            #     pair again and the prop position ran uncovered for the rest
+            #     of its life on the strength of one transient answer.
+            #     `OrderResult.retryable` was already written and was called by
+            #     nothing.
+            #
+            #     Order matters: branch 3 runs first, so a prop leg that has
+            #     GONE closes the pair rather than being chased with a hedge
+            #     nobody needs any more.
+            if pair.state == "unhedged" and not pair.hedge_ticket:
+                if self.clock() < self._open_at.get(pair.prop_ticket, 0.0):
+                    continue
+                actions += self._attempt_open(pair)
                 continue
 
             # 4. Nothing is reporting from the prop side. Mirrored brackets mean
@@ -1192,6 +1335,44 @@ class PairGuard:
         wait = min(max(self._retry_in.get(ticket, 0.0) * 2.0, base), ceiling)
         self._retry_in[ticket] = wait
         self._retry_at[ticket] = self.clock() + wait
+        return acts
+
+    def _attempt_open(self, pair: Pair) -> list[Action]:
+        """Try again to place the hedge this pair has never had.
+
+        The same shape as `_attempt_close`, and for the same reason: retrying
+        on every sweep is free only while it SUCCEEDS. At 50ms that is twenty
+        order requests a second, and the conditions this exists for last
+        minutes -- an Exness news window is twenty-five of them end to end. So
+        the spacing doubles from a quarter second to a minute, and a shut
+        venue gets the slower ladder because a closed market reopens on a
+        timetable rather than in the next quarter second.
+
+        A success clears the ladder. The pair leaves `unhedged` by its own
+        route -- `place_from_pair` writes `open` or `pending` when the order
+        lands, and `closed` if the prop leg went away while we were trying.
+        """
+        ticket = pair.prop_ticket
+        try:
+            acts = self.role.place_from_pair(pair, note="placed by retry")
+        except Exception as exc:
+            # ONE PAIR MUST NOT TAKE THE SWEEP DOWN WITH IT. Same contract as
+            # `_attempt_close`: every other pair goes unexamined otherwise.
+            acts = [Action("refused", ticket, severity="critical",
+                           detail=f"retrying the hedge raised: {exc!r}")]
+        placed = any(a.kind == "placed" for a in acts)
+        if placed:
+            self._open_at.pop(ticket, None)
+            self._open_in.pop(ticket, None)
+            return acts
+        # A SHUT VENUE IS NOT A REQUOTE. The pair's own note says which,
+        # because `place_from_pair` wrote it there a moment ago.
+        shut = "market closed" in (pair.note or "").lower()
+        base = self.retry_shut_seconds if shut else self.retry_soon_seconds
+        ceiling = self.retry_shut_max_seconds if shut else self.retry_max_seconds
+        wait = min(max(self._open_in.get(ticket, 0.0) * 2.0, base), ceiling)
+        self._open_in[ticket] = wait
+        self._open_at[ticket] = self.clock() + wait
         return acts
 
     @staticmethod

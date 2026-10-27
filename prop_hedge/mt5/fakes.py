@@ -67,6 +67,13 @@ class FakeSession:
         self.sent: list[tuple[str, dict]] = []
         self.closed: list[tuple[int, float]] = []
         self.fail_next: OrderResult | None = None
+        # The hedge account's capacity, and what the broker is doing to it.
+        # `restriction` is the multiplier Exness applies to new gold margin:
+        # 1.0 normally, 2.0 before the daily break, 10.0 inside a news window.
+        self.leverage: int = 2000
+        self.margin_used: float = 0.0
+        self.restriction: float = 1.0
+        self.margin_unavailable: bool = False
         # A STANDING failure, which the fake had no way to express. Every
         # refusal it could model cleared itself on the next call, so no test
         # could describe a market that stays shut -- which is the condition
@@ -152,9 +159,36 @@ class FakeSession:
     def alive(self) -> bool: return self._alive
 
     def account(self) -> AccountInfo:
-        return AccountInfo(login=self._login, balance=self._balance, equity=self._balance,
-                           margin_free=self._balance, currency="USD",
-                           trade_allowed=self._trade_allowed)
+        return AccountInfo(login=self._login, balance=self._balance,
+                           equity=self._balance,
+                           margin_free=self._balance - self.margin_used,
+                           currency="USD",
+                           trade_allowed=self._trade_allowed,
+                           leverage=self.leverage, margin=self.margin_used)
+
+    def margin_for(self, symbol: str, side: Side, lots: float) -> float | None:
+        """What this fake broker would charge, under the current restriction.
+
+        **A FAKE THAT IS MORE PERMISSIVE THAN THE BROKER IS NOT A TEST DOUBLE,
+        IT IS A SECOND COPY OF THE ASSUMPTION** -- the lesson from the resting
+        mirror, where the fake shared the real session's hole so the two agreed
+        and no test could fail. So this models the thing that actually bites:
+        `restriction` is the factor Exness applies to new gold positions around
+        news (10x, 1:2000 -> 1:200) and the daily break (2x). Set it in a test
+        and the margin goes up exactly as it does at 15:29 on a payrolls
+        Friday.
+
+        `margin_unavailable` models the other real answer: a terminal that
+        cannot price the question at all.
+        """
+        if self.margin_unavailable:
+            return None
+        try:
+            spec = self.symbol_spec(symbol)
+        except Exception:
+            return None
+        notional = float(lots) * spec.contract_size * self._bid
+        return notional / max(1.0, self.leverage / self.restriction)
 
     def positions(self, symbol: str | None = None) -> list[Position]:
         return [p for p in self._positions.values()

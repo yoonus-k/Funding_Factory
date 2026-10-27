@@ -529,3 +529,162 @@ class TestTheHostIsToldWhenAMirrorIsCancelled:
         # for a real position whose P&L was lost; firing it for an order that
         # never traded teaches the operator to ignore it.
         assert (ev.extra or {}).get("pnl_source") == "cancelled"
+
+
+class TestAHedgeTheBrokerWouldNotTakeIsRetried:
+    """**AUDIT FINDING F2.** `OrderResult.retryable` existed from the first
+    commit, fully documented, and was called by nothing. A failed send wrote
+    `refused`, which is not in LIVE_STATES, so `PairGuard` iterated
+    `live_pairs()` and never saw the pair again -- one requote and the prop
+    position ran uncovered for the rest of its life, with a single critical
+    line in a log as the only trace.
+    """
+
+    def _market(self, rig):
+        rig.tick()                                    # adopt
+        t = rig.prop_term.inject_position(
+            side=Side.BUY, volume=1.0, price_open=2650.0,
+            sl=2646.85, tp=2657.56)
+        rig.tick()                                    # see it, try to hedge it
+        return t
+
+    def test_a_requote_leaves_the_pair_live_not_refused(self, rig):
+        """`fail_every`, so it never lands and the intermediate state is
+        observable. `refused` here is what left the prop trade uncovered for
+        good."""
+        rig.hedge_term.fail_every = OrderResult(ok=False, retcode=10004,
+                                                comment="Requote")
+        t = self._market(rig)
+        pair = rig.store.get_pair(t)
+        assert pair.state == "unhedged", (
+            "a transient no must stay in a state the guard revisits")
+        assert pair.hedge_ticket is None
+        assert any(a.severity == "critical" and "UNHEDGED" in a.detail
+                   for a in rig.actions), "nobody was told"
+
+    def test_the_first_retry_is_not_held_back(self, rig):
+        """One requote does not even cost a sweep: the back-off starts only
+        once an attempt has failed, so the guard heals this inside the same
+        tick the fill arrived in."""
+        rig.hedge_term.fail_next = OrderResult(ok=False, retcode=10004,
+                                               comment="Requote")
+        t = self._market(rig)
+        assert len(rig.hedge_term.positions()) == 1
+        assert rig.store.get_pair(t).state == "open"
+
+    def test_and_the_guard_places_it_once_the_broker_relents(self, rig):
+        rig.hedge_term.fail_every = OrderResult(ok=False, retcode=10004,
+                                                comment="Requote")
+        t = self._market(rig)
+        assert rig.hedge_term.positions() == []       # nothing went out
+        rig.hedge_term.fail_every = None              # the requote clears
+        rig.guard.clock = lambda: 1e9                 # past the back-off
+        rig.tick()
+        assert len(rig.hedge_term.positions()) == 1, (
+            "the prop trade is still uncovered")
+        pair = rig.store.get_pair(t)
+        assert pair.state == "open"
+        assert pair.hedge_ticket is not None
+
+    def test_a_permanent_refusal_is_not_retried(self, rig):
+        """`refused` is a decision and `unhedged` is an unfinished job. An
+        invalid volume does not become valid by asking again, and a pair that
+        retried it for ever would hide the one that can be fixed."""
+        rig.hedge_term.fail_next = OrderResult(ok=False, retcode=10014,
+                                               comment="Invalid volume")
+        t = self._market(rig)
+        assert rig.store.get_pair(t).state == "refused"
+        rig.guard.clock = lambda: 1e9
+        rig.tick()
+        assert rig.hedge_term.positions() == []
+
+    def test_the_retry_backs_off(self, rig):
+        """Twenty order requests a second is what the 18 Oct hammering was.
+        An Exness news window is twenty-five minutes end to end."""
+        now = [1000.0]
+        rig.guard.clock = lambda: now[0]
+        rig.hedge_term.fail_every = OrderResult(ok=False, retcode=10004,
+                                                comment="Requote")
+        t = self._market(rig)
+        assert rig.store.get_pair(t).state == "unhedged"
+        sent = len(rig.hedge_term.sent)
+        for _ in range(20):                           # a second of sweeps
+            now[0] += 0.05
+            rig.tick()
+        assert len(rig.hedge_term.sent) - sent <= 3, (
+            "the guard is hammering a broker that already said no")
+
+    def test_a_prop_leg_that_goes_away_is_not_chased(self, rig):
+        """Branch 3 runs first on purpose: a hedge for a trade that no longer
+        exists is a naked position, which is the thing this all exists to
+        prevent."""
+        rig.hedge_term.fail_next = OrderResult(ok=False, retcode=10004,
+                                               comment="Requote")
+        t = self._market(rig)
+        rig.prop_term.drop(t)
+        rig.guard.clock = lambda: 1e9
+        rig.tick()
+        assert rig.hedge_term.positions() == []
+        assert rig.store.get_pair(t).state == "closed"
+
+
+class TestTheBrokerIsAskedWhatTheHedgeWouldCost:
+    """Exness caps new XAU/XAG at 1:200 from 15 minutes before a high-impact
+    release to 5 minutes after, and does it by raising the MARGIN REQUIREMENT
+    -- `account_info().leverage` reports 2000 throughout. One lot of gold at
+    4,057 costs 202.85 at 1:2000 and 2,028.50 at 1:200, against about 1,160 of
+    free margin on this float. Inside a news window the hedge this account
+    places every day cannot be placed at all.
+    """
+
+    def _thin(self, rig, restriction):
+        rig.hedge_term._balance = 100.0      # a thin float, as the real one is
+        rig.hedge_term.restriction = restriction
+        rig.tick()                                    # adopt
+        t = rig.prop_term.inject_position(
+            side=Side.BUY, volume=1.0, price_open=2650.0,
+            sl=2646.85, tp=2657.56)
+        rig.tick()
+        return t
+
+    def test_an_affordable_hedge_goes_out(self, rig):
+        t = self._thin(rig, 1.0)
+        assert len(rig.hedge_term.positions()) == 1
+        assert rig.store.get_pair(t).state == "open"
+
+    def test_a_news_window_stops_it_before_the_send(self, rig):
+        """Asked BEFORE sending. Finding out by being rejected costs the same
+        exposure and used to cost it permanently."""
+        t = self._thin(rig, 10.0)                     # 1:2000 -> 1:200
+        assert rig.hedge_term.positions() == [], (
+            "the order went to a broker that was always going to refuse it")
+        pair = rig.store.get_pair(t)
+        assert pair.state == "unhedged"               # live, so it is retried
+        assert "margin" in (pair.note or "").lower()
+
+    def test_and_it_lands_once_the_window_passes(self, rig):
+        t = self._thin(rig, 10.0)
+        assert rig.store.get_pair(t).state == "unhedged"
+        rig.hedge_term.restriction = 1.0              # the release is 5 min old
+        rig.guard.clock = lambda: 1e9
+        rig.tick()
+        assert len(rig.hedge_term.positions()) == 1
+        assert rig.store.get_pair(t).state == "open"
+
+    def test_a_question_that_cannot_be_asked_is_not_a_no(self, rig):
+        """An unknown symbol, a missing tick, a terminal that went away. The
+        check refusing to hedge on its own failure would be the check causing
+        the harm it exists to prevent."""
+        rig.hedge_term.margin_unavailable = True
+        t = self._thin(rig, 1.0)
+        assert len(rig.hedge_term.positions()) == 1
+        assert rig.store.get_pair(t).state == "open"
+
+    def test_the_account_reports_its_leverage_and_margin_level(self, rig):
+        rig.hedge_term._balance = 1400.0
+        rig.hedge_term.margin_used = 200.0
+        acct = rig.hedge_term.account()
+        assert acct.leverage == 2000
+        assert acct.margin_free == 1200.0
+        # Equity over margin: the number the broker liquidates on.
+        assert round(acct.margin_level) == 700
