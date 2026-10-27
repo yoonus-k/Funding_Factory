@@ -267,13 +267,11 @@
            still the first thing read, no longer competing with the light. */
         .subtab-brand { font-weight:600; font-size:.92rem; letter-spacing:-.01em;
                         margin-right:.35rem; white-space:nowrap; }
-        .subtab-note { margin-right:.6rem; }
         /* `.spacer` is scoped to `.panel-head` and `.modal-foot`, so the one
            in the tab row did nothing and the ⚙ sat tight against Economics.
            The News cards hit the identical trap; see the note on
            `.news-card .section-title .spacer`. */
         .subtabbar .spacer { margin-left:auto; }
-        @media (max-width: 900px) { .subtab-note { display:none; } }
 
         .gate { position:relative; display:inline-flex; align-items:center;
                 gap:.55rem; cursor:help; }
@@ -2433,23 +2431,25 @@
              tab-wide, which is the test for what may sit here. -->
         <div class="subtabbar" id="factory-subtabs">
             <span class="subtab-brand" id="factory-ready-title">🏭 Funding Factory</span>
-            <span class="hint subtab-note" id="factory-ready-note"></span>
             <button class="subtab active" data-sub="now">⚡ Now</button>
             <button class="subtab" data-sub="hedge">💰 Hedge
                 <span class="badge" id="badge-hedge" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
             <button class="subtab" data-sub="economics">📊 Economics</button>
+            <!-- LAST OF THE TABS, and one badge for both things in it: a
+                 failing preflight row means the next trade will not be hedged,
+                 and a refusal on a prop position that is still open means one
+                 is unhedged right now. Either has to be visible from whichever
+                 sub-tab you are on, and two badges competing for the same
+                 glance is how both get ignored. -->
+            <button class="subtab" data-sub="log">📋 Log
+                <span class="badge" id="badge-log" style="display:none"></span></button>
+            <!-- The gear closes the row, PAST every tab. Put before Log it
+                 split the tabs in two and left one of them beached on the far
+                 side of a thing that is not a tab. -->
             <span class="spacer"></span>
             <button class="icon-btn" id="btn-factory-settings"
                     title="Hedge ratio, execution mode, N per stage, symbol map — everything the factory can be calibrated with">⚙</button>
-            <!-- LAST, and one badge for both things in it: a failing preflight
-                 row means the next trade will not be hedged, and a refusal on a
-                 prop position that is still open means one is unhedged right
-                 now. Either has to be visible from whichever sub-tab you are
-                 on, and two badges competing for the same glance is how both
-                 get ignored. -->
-            <button class="subtab" data-sub="log">📋 Log
-                <span class="badge" id="badge-log" style="display:none"></span></button>
         </div>
 
         <!-- ============== NOW: can the next prop trade be hedged ========== -->
@@ -7174,9 +7174,6 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-attempt-note').textContent = L
                 ? `#${L.account_id} · ${L.firm_id} · ${L.stage}`
                 : 'nothing on the line';
-            document.getElementById('factory-ready-note').textContent = r.ready
-                ? 'basis is tight enough and the ledger agrees — ready to leave shadow mode'
-                : 'shadow until all three hold: ' + (r.why_not || '');
 
             // -- row 1: what is on the line, right now -------------------------
             const live = pairs_open(d.pairs);
