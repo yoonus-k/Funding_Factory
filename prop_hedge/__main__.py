@@ -105,13 +105,13 @@ def run_prop(cfg) -> int:
         adopt_terms()           # whatever the last run cached, before poll one
 
     def on_connect() -> None:
-        info = session.account()
-        if info.trade_allowed:
-            # Not fatal -- a full-password login still works for reading -- but
-            # it means the credentials are more powerful than this role needs.
-            log.warning("prop terminal reports trade_allowed=True. Use INVESTOR "
-                        "credentials: read-only by construction beats read-only "
-                        "by intention.")
+        # NO WARNING ABOUT `trade_allowed` HERE ANY MORE. The investor login is
+        # belt to the `ReadOnly` wrapper's braces, and the braces are the part
+        # that holds: every write path raises in THIS process before anything
+        # reaches a broker, whatever the credentials can do. Warning about it
+        # on every connect -- and colouring the gate amber for it for ever --
+        # spent an operator's attention on a condition that cannot cause a
+        # trade, which is attention not spent on the ones that can.
         role.adopt()        # seed the baseline; a reconnect must not look like fills
 
     def on_tick(now) -> None:
@@ -353,6 +353,18 @@ def _capacity_facts(session, role, mandate) -> dict:
         out["symbol_tradable"] = bool(spec and spec.point_value > 0)
     except Exception:
         out["symbol_tradable"] = False
+
+    # WHAT IT COSTS TO CROSS THE BOOK RIGHT NOW, and when the quote last
+    # moved. A hedge entered into a 400-point spread is 400 points of basis
+    # before the market has done anything, and a quote that stopped updating
+    # is a shut or broken feed -- on which a market order is a guess.
+    try:
+        bid, ask = session.tick(hedge_sym)
+        if spec and spec.point > 0 and bid and ask:
+            out["spread_points"] = round((ask - bid) / spec.point, 1)
+    except Exception as exc:
+        log.debug("no tick for %s: %s", hedge_sym, exc)
+        out["spread_points"] = None
 
     need = None
     try:

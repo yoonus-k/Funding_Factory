@@ -468,6 +468,7 @@ class HedgeRole:
             # NOT `refused`. The broker is not saying no for ever -- it is
             # saying no at 15:29 on a payrolls Friday, and at 15:36 the same
             # order goes through. See `_margin_short`.
+            #
             pair.state = "unhedged"
             pair.note = short
             self.store.upsert_pair(pair)
@@ -569,13 +570,28 @@ class HedgeRole:
             return None
         if need is None or need <= 0:
             return None
-        if need <= free * self.margin_safety_share:
+        # **ONLY WHEN THE BROKER WOULD REJECT IT ANYWAY.** This used to
+        # withhold the send at `free * margin_safety_share`, which is a
+        # different and much stronger claim: it would hold back a hedge the
+        # broker was perfectly willing to take, on this process's own opinion
+        # about how much room a float should keep. That is not monitoring, it
+        # is a veto -- and a veto that is wrong leaves a prop trade uncovered
+        # for the sake of a policy nobody asked for.
+        #
+        # So the send is withheld only when the order CANNOT be filled: the
+        # margin exceeds what the account has. Sending that is a guaranteed
+        # rejection and a guaranteed critical; not sending it is the same
+        # outcome without the noise, and the pair is retried either way.
+        #
+        # Thin headroom -- `need` over the safety share but under `free` -- is
+        # still worth saying, and it is said on the hedge gate where it belongs:
+        # a thing to look at, not a thing that stops an order.
+        if need <= free:
             return None
         return (f"the hedge broker wants {need:,.2f} margin for {pair.lots} "
-                f"{pair.symbol} and this account has {free:,.2f} free "
-                f"({self.margin_safety_share:.0%} usable). Leverage is "
-                f"restricted right now - a news window, the daily break, or "
-                f"the float is too thin for this size")
+                f"{pair.symbol} and this account has {free:,.2f} free. "
+                f"Leverage is restricted right now - a news window, the daily "
+                f"break, or the float is too thin for this size")
 
     def _refusal_for(self, pair: Pair, why: str) -> Event:
         """A refusal built from the pair rather than from a triggering event --

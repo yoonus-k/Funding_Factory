@@ -638,7 +638,10 @@ class TestTheBrokerIsAskedWhatTheHedgeWouldCost:
     """
 
     def _thin(self, rig, restriction):
-        rig.hedge_term._balance = 100.0      # a thin float, as the real one is
+        # Thin enough that a 10x margin rule makes the order UNFILLABLE,
+        # not merely uncomfortable: the send is withheld only when the
+        # broker could not fill it anyway. See `_margin_short`.
+        rig.hedge_term._balance = 60.0
         rig.hedge_term.restriction = restriction
         rig.tick()                                    # adopt
         t = rig.prop_term.inject_position(
@@ -653,8 +656,9 @@ class TestTheBrokerIsAskedWhatTheHedgeWouldCost:
         assert rig.store.get_pair(t).state == "open"
 
     def test_a_news_window_stops_it_before_the_send(self, rig):
-        """Asked BEFORE sending. Finding out by being rejected costs the same
-        exposure and used to cost it permanently."""
+        """Asked BEFORE sending, because the answer is already knowable: this
+        order cannot be filled, so sending it buys a guaranteed rejection and
+        a guaranteed critical. The pair is retried either way."""
         t = self._thin(rig, 10.0)                     # 1:2000 -> 1:200
         assert rig.hedge_term.positions() == [], (
             "the order went to a broker that was always going to refuse it")
