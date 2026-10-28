@@ -106,9 +106,22 @@
                replace them rather than fight them. */
             --glow-a: rgba(41, 121, 255, 0.08);
             --glow-b: rgba(124, 77, 255, 0.08);
-            /* The card a hover panel is drawn on: near-opaque, because it has
-               to be readable over whatever it covers. */
-            --sheet: rgba(12,12,14,.97);
+            /* THE CARD A POPOVER IS DRAWN ON, AND IT MUST NOT BE THE PAGE.
+               This was rgba(12,12,14,.97) against a #0b0c10 page -- two
+               greys one unit apart, so the gate card read as a hole cut in
+               the dashboard rather than as a thing on top of it, and its
+               edge was the only clue where it began. A floating surface is
+               LIGHTER than what it covers on a dark page, darker on a light
+               one, and it is opaque: a translucent panel over a dashboard
+               full of numbers shows them through itself.
+
+               `--sheet-edge` and `--shadow-pop` are the other half of the
+               same job. The border separates the surface from the page; the
+               shadow says which of the two is in front. */
+            --sheet: #191c23;
+            --sheet-edge: rgba(255,255,255,.14);
+            --shadow-pop: 0 28px 70px rgba(0,0,0,.72),
+                          0 2px 10px rgba(0,0,0,.55);
             /* A form field: a hole punched in the panel. */
             --field-bg: rgba(0,0,0,.28);
             /* Surfaces that sit ABOVE a panel: a dropdown, a popover. On a
@@ -209,7 +222,13 @@
 
             --glow-a: rgba(41,121,255,.07);
             --glow-b: rgba(124,77,255,.06);
-            --sheet: rgba(255,255,255,.98);
+            /* White on a blue-grey page is the same separation the other
+               way round, and the shadow carries more of the work because a
+               light page has less contrast to spend. */
+            --sheet: #ffffff;
+            --sheet-edge: rgba(16,24,40,.16);
+            --shadow-pop: 0 28px 70px rgba(16,24,40,.22),
+                          0 2px 10px rgba(16,24,40,.10);
             --field-bg: rgba(255,255,255,.92);
             --raise-1: #ffffff;
             --raise-2: #ffffff;
@@ -535,8 +554,8 @@
             display:none; position:fixed; z-index:2147483000;
             width:min(64rem, 94vw); max-height:78vh; overflow-y:auto;
             padding:.9rem 1rem 1rem; border-radius:.75rem;
-            background:var(--sheet); border:1px solid var(--panel-border);
-            box-shadow:var(--shadow-lg); cursor:default;
+            background:var(--sheet); border:1px solid var(--sheet-edge);
+            box-shadow:var(--shadow-pop); cursor:default;
             text-align:left;
         }
         .gate-card.open { display:block; }
@@ -560,8 +579,8 @@
            width instead of stretching across the whole row. */
         .gate-tiles { display:grid; gap:.5rem;
                       grid-template-columns:repeat(auto-fill, minmax(15rem, 1fr)); }
-        .gate-tile { border:1px solid var(--ov-08); border-radius:.5rem;
-                     background:var(--ov-02); padding:.45rem .6rem .5rem; }
+        .gate-tile { border:1px solid var(--ov-10); border-radius:.5rem;
+                     background:var(--ov-05); padding:.45rem .6rem .5rem; }
         .gate-tile.bad  { border-color:var(--bad); background:var(--accent-red-glow); }
         .gate-tile.warn { border-color:var(--warn-soft); }
         /* A failing tile is pulled out of the grid flow to the front, so the
@@ -4229,6 +4248,37 @@
             return p && `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
         }
 
+        // **THE WAY BACK.** One control on this page ASKS for a time -- the
+        // manual blackout -- and it asked for it in UTC, on a page where every
+        // time shown is Riyadh. Typing the window you can see on the calendar
+        // put the blackout three hours off.
+        //
+        // The offset is measured rather than assumed. Riyadh is UTC+03:00 all
+        // year and has no daylight saving, so a constant would be correct
+        // today; measuring it keeps DISPLAY_TZ a one-line change for a zone
+        // that does.
+        function _tzOffsetMinutes(d) {
+            const p = {};
+            for (const part of _tzFmt.formatToParts(d)) p[part.type] = part.value;
+            const asUtc = Date.UTC(+p.year, +p.month - 1, +p.day,
+                                   +p.hour, +p.minute, +p.second);
+            // Rounded: formatToParts has second resolution, so a Date
+            // carrying milliseconds measures 179.99 rather than 180.
+            return Math.round((asUtc - d.getTime()) / 60000);
+        }
+
+        // "YYYY-MM-DD HH:MM" as the operator reads it -> the same instant in
+        // UTC, which is the only thing the server stores. Null on anything it
+        // cannot parse, so the caller refuses rather than inventing a window.
+        function localToUtc(text) {
+            const m = String(text).trim().replace('T', ' ')
+                .match(/^(\d{4})-(\d{2})-(\d{2}) (\d{1,2}):(\d{2})/);
+            if (!m) return null;
+            const guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+            const off = _tzOffsetMinutes(new Date(guess));
+            return new Date(guess - off * 60000).toISOString().slice(0, 16);
+        }
+
         // `ago` is unaffected by the zone — an elapsed time is the same number
         // everywhere — but it parses the same naive-UTC string, so it uses the
         // same reader. Getting this wrong reported the master as "in 3h".
@@ -4359,7 +4409,8 @@
             const lines = [
                 `Forget ${nodeId}?`,
                 ``,
-                `It last reported ${plan.last_ping || 'never'} (${plan.status}).`,
+                `It last reported ${fmtWhen(plan.last_ping) || 'never'} `
+                + `(${plan.status}).`,
                 `Removed: ${going}.`,
                 kept ? `KEPT: ${kept} — the record stays.` : `It has no trades or telemetry on file.`,
                 ``,
@@ -9783,16 +9834,23 @@ reset ${reset.accounts} account(s) to eval1 and `
             // you meant, so it is honoured exactly.
             const start = prompt(
                 'Black the fleet out over a window nobody published.\n\n'
-                + 'Start, in UTC (YYYY-MM-DD HH:MM):',
-                new Date().toISOString().slice(0, 16).replace('T', ' '));
+                + `Start, in ${DISPLAY_TZ_LABEL} time (YYYY-MM-DD HH:MM):`,
+                fmtMinute(new Date()) || '');
             if (!start) return;
-            const end = prompt('End, in UTC (YYYY-MM-DD HH:MM):');
+            const end = prompt(`End, in ${DISPLAY_TZ_LABEL} time (YYYY-MM-DD HH:MM):`);
             if (!end) return;
+            // TYPED LOCAL, STORED UTC. It asked for UTC before, on a page where
+            // every time printed is local -- so the window you could see on the
+            // calendar was not the window you could type.
+            const fromUtc = localToUtc(start), toUtc = localToUtc(end);
+            if (!fromUtc || !toUtc) {
+                toast('could not read that as YYYY-MM-DD HH:MM', 'bad');
+                return;
+            }
             const note = prompt('What is it? This is the name it carries on the calendar.',
                                 'manual blackout') || 'manual blackout';
             const result = await post('/control/news/blackout',
-                                      { from: start.replace(' ', 'T'),
-                                        to: end.replace(' ', 'T'), note });
+                                      { from: fromUtc, to: toUtc, note });
             if (result) { toast('blackout recorded', 'good'); renderNews(); }
         };
 
@@ -9985,9 +10043,12 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         let chanState = null;
 
+        // It used to slice the stored string, which is naive UTC -- exactly
+        // the "three more call sites grew that did neither" the TIME section
+        // above warns about, and this was one of them.
         function chanWhen(stamp) {
             if (!stamp) return '—';
-            return String(stamp).slice(0, 19).replace('T', ' ');
+            return fmtWhen(stamp) || String(stamp).slice(0, 19).replace('T', ' ');
         }
 
         function renderChanStrip(view) {

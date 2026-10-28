@@ -28,7 +28,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from . import control, fleet, hedger, news, safety
+from . import control, db, fleet, hedger, news, safety
 
 STAGE_NEXT = {"eval1": "eval2", "eval2": "funded"}
 LIVE_STATES = ("pending", "held", "confirmed", "open", "closing")
@@ -1821,7 +1821,10 @@ def _record_equity(conn: sqlite3.Connection, node_id: str, body: dict) -> None:
 #  is why this is a constant and not a timezone database lookup. It converts the
 #  firm's rollover hour into the clock the operator actually reads, and nothing
 #  else: every stored stamp stays naive UTC, as `db.now()` requires.
-RIYADH_UTC_OFFSET = 3
+#  Owned by `db` now, beside `now()`: the module that defines the storage zone
+#  is the one that should define the display zone, and `db.local_hhmm` lives
+#  there for the sentences that have to bake a clock time into themselves.
+RIYADH_UTC_OFFSET = db.RIYADH_UTC_OFFSET
 
 
 def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
@@ -2509,12 +2512,43 @@ def preflight(conn: sqlite3.Connection) -> dict:
     # compared them -- which is the exact failure the docstring above warns
     # about, on the row where it costs the most. It now asks the broker.
     pol_row = hedger.policy(conn)
+
+    # **ASKED FIRST, BECAUSE THE CAPACITY ROWS BELOW DEPEND ON IT.** It used to
+    # be computed after them, which is why they could price a hedge at 1:2000
+    # in the middle of a window that caps it at 1:200.
+    try:
+        nw = news.hedge_window(conn, pol_row)
+    except Exception as exc:                 # a gate must never 500
+        nw = {"enabled": False, "error": str(exc)}
+    news_cap = int(_pol(pol_row, "hedge_news_cap_leverage", 200))
+    capped = bool(nw.get("enabled") and nw.get("blocked") and news_cap > 0)
+
     if hedge and hf.get("lots_per_prop_lot"):
         equity = float(hf.get("equity") or 0.0)
         factor = float(hf["lots_per_prop_lot"])
         cur = hf.get("currency") or ""
         per_lot = hf.get("margin_per_prop_lot")
         affordable = hf.get("prop_lots_affordable")
+        eff = hf.get("effective_leverage")
+
+        # **PRICED AT THE CAP, NOT AT THE QUOTE.** `margin_per_prop_lot` comes
+        # from `order_calc_margin`, which is arithmetic the TERMINAL does from
+        # the symbol spec and the account leverage -- and Exness's news cap is
+        # neither of those. Measured on this account at 17:59 UTC on 28 Oct
+        # 2026, one minute before an FOMC release and inside Exness's own
+        # 15-minutes-before window: `margin_initial` was 0.0 and the quote came
+        # back at exactly 1:2000 for every size from 0.01 to 5 lots.
+        #
+        # So the quote is blind to the cap, and the float "covers 105.2 prop
+        # lots" was a figure computed at ten times the leverage a hedge sent
+        # in that minute would actually get. Scaled here instead, and the row
+        # says which number it is showing.
+        at_cap = False
+        if capped and per_lot and eff and float(eff) > news_cap:
+            scale = float(eff) / float(news_cap)
+            per_lot = float(per_lot) * scale
+            affordable = float(affordable or 0.0) / scale
+            at_cap = True
 
         if not hf.get("margin_priced"):
             # NOT a pass. "We could not ask" and "it is affordable" are
@@ -2526,14 +2560,16 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   warn=True, value="not priced")
         else:
             ok = float(affordable or 0.0) >= 1.0
+            at = (f" at the 1:{news_cap} news cap" if at_cap else "")
             detail = (f"{equity:,.0f} {cur} - covers {affordable:.1f} prop "
-                      f"lots at {per_lot:,.2f} margin each "
+                      f"lots at {per_lot:,.2f} margin each{at} "
                       f"({factor:.4f} hedge lots per prop lot)")
             check("capacity", "hedge account", ok, detail,
                   "the float cannot cover one prop lot at the margin the "
                   "broker is charging right now - add funds, lower the hedge "
                   "ratio, or wait for the restriction to lift",
-                  value=f"covers {float(affordable or 0.0):.1f} prop lots")
+                  value=f"covers {float(affordable or 0.0):.1f}"
+                        + (f" at 1:{news_cap}" if at_cap else " prop lots"))
 
         # The account's own tier, separately. Not the blocking check --
         # Exness restricts by raising margin and leaves this reporting 2000
@@ -2550,29 +2586,58 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   f"the account tier changed; one prop lot now needs "
                   f"{'more' if lev < floor else 'the usual'} margin",
                   warn=lev < floor, value=f"1:{lev}")
-        # **THE ONE THAT MOVES.** `leverage` above is the account's nominal
-        # tier and it reports 1:2000 straight through a news window, because
-        # Exness restricts gold by raising the margin requirement on the SYMBOL
-        # rather than by touching the account. This is the leverage actually
-        # being applied, recovered by inverting the margin the broker just
-        # quoted: notional / `order_calc_margin`. It therefore reflects
-        # whatever rule is in force this instant -- news, daily break, weekend,
-        # or one nobody has told us about yet.
+        # **THIS ROW CLAIMED TO SEE SOMETHING IT CANNOT SEE.**
         #
-        # Always drawn, not only when it has moved. A number that appears only
-        # in trouble has no familiar reading, and "1:2000 in force" is the
-        # thing worth glancing at before a trade; its absence would be read as
-        # "fine" when it can equally mean "we could not ask".
-        eff = hf.get("effective_leverage")
-        if eff:
+        # It was built to catch the restriction the `leverage` row above
+        # misses: Exness caps new XAU/XAG at 1:200 around high-impact news and
+        # leaves `account_info().leverage` reporting 2000 throughout, so the
+        # idea was to recover the real figure by inverting the margin the
+        # broker had just quoted -- notional / `order_calc_margin`.
+        #
+        # The premise is wrong. `order_calc_margin` is computed BY THE
+        # TERMINAL, from the symbol specification and the account leverage.
+        # Measured on this very account at 17:59 UTC on 28 Oct 2026, one minute
+        # before an FOMC release and inside Exness's own window:
+        #
+        #     margin_initial            0.0
+        #     0.01 lots -> 2.02    1:2000
+        #     1.00 lots -> 202.00  1:2000
+        #     5.00 lots -> 1010.0  1:2000
+        #
+        # `margin_initial` is 0.0, so MT5 falls back to notional / account
+        # leverage -- and the account leverage never moves. The quote is
+        # therefore pinned to the tier by construction: this row could only
+        # ever print the number the row above it already prints, and it printed
+        # it as "matches the account tier" INSIDE the window it was written to
+        # catch. A green light in exactly the minute it exists to go amber,
+        # which is worse than no row at all.
+        #
+        # So the calendar is the authority on the cap, and the quote is
+        # reported for what it actually is. When a window is open this says the
+        # cap and says the quote cannot confirm it; outside one it reports the
+        # implied figure, which still catches a restriction that DOES reach the
+        # symbol spec (a weekend margin change, a broker-side tier move).
+        if capped:
+            check("restriction", "leverage in force", True,
+                  f"the broker caps new positions at 1:{news_cap} inside a "
+                  f"news window. The terminal prices margin itself and cannot "
+                  f"see the cap - it still quotes 1:{int(eff) if eff else lev}"
+                  f" - so the margin row above is computed at the cap instead",
+                  "nothing to fix: wait for the window to close. A hedge sent "
+                  f"now needs {int(float(eff or lev) / news_cap) if news_cap else 10}x "
+                  "the margin and may be refused outright",
+                  warn=True, value=f"1:{news_cap} news cap")
+        elif eff:
             restricted = bool(lev and int(eff) < lev * 0.9)
             check("restriction", "leverage in force", not restricted,
                   f"1:{int(eff)}"
                   + (f" - RESTRICTED from the account's 1:{lev}" if restricted
-                     else (f" - matches the account tier" if lev else "")),
-                  "a news window, the daily break, or the weekend rule - the "
-                  "hedge is sized the same but costs up to 10x more to open, "
-                  "which is what the margin row above is measuring",
+                     else (f" - what the terminal's own margin quote implies"
+                           if lev else "")),
+                  "the daily break, the weekend rule, or a broker-side change "
+                  "that DID reach the symbol spec - the hedge is sized the "
+                  "same but costs more to open, which is what the margin row "
+                  "above is measuring",
                   warn=restricted,
                   value=f"1:{int(eff)}" + (" restricted" if restricted else ""))
 
@@ -2589,21 +2654,26 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   value=f"{float(lvl):,.0f}%")
 
     # ---- is the hedge broker restricting leverage right now ----------------
-    try:
-        nw = news.hedge_window(conn, pol_row)
-    except Exception as exc:                 # a gate must never 500
-        nw = {"enabled": False, "error": str(exc)}
+    #
+    # `nw` was computed at the top of the capacity section -- the rows there
+    # price the float at the cap and need it first.
     if nw.get("enabled"):
         if nw.get("blocked"):
             titles = ", ".join(e["title"] for e in
                                (nw["window"]["events"] or [])[:2]) or "a release"
+            # **THE DESK'S CLOCK, NOT THE SERVER'S.** This said "until 18:40
+            # UTC" on a screen where every other time is Riyadh, so the one
+            # number telling you how long to wait was the only one three hours
+            # out. See `db.local_hhmm`: the page converts timestamps, but a
+            # clock time baked into a sentence has already lost the chance.
+            until = db.local_hhmm(nw["window"]["to"])
             check("news", "news window", False,
                   f"inside a high-impact window ({titles}) until "
-                  f"{str(nw['window']['to'])[11:16]} UTC",
-                  "the hedge broker caps new gold positions at 1:200 around "
-                  "high-impact news - a hedge sent now is likely to be "
+                  f"{until} {db.DISPLAY_TZ_LABEL}",
+                  f"the hedge broker caps new gold positions at 1:{news_cap} "
+                  "around high-impact news - a hedge sent now is likely to be "
                   "refused for margin",
-                  value=f"shut until {str(nw['window']['to'])[11:16]}z")
+                  value=f"shut until {until}")
         elif nw.get("minutes_to_next") is not None and nw["minutes_to_next"] <= 60:
             nxt = nw.get("next") or {}
             check("news", "news window", True,
@@ -2621,8 +2691,9 @@ def preflight(conn: sqlite3.Connection) -> dict:
                              else f"clear \u00b7 {nw['minutes_to_next']:.0f}m"))
         if nw.get("stale"):
             check("news_feed", "news calendar", True,
-                  f"last refreshed {str(nw.get('last_refresh') or 'never')[:16]}"
-                  f" - cannot see the window",
+                  f"last refreshed "
+                  f"{db.local_stamp(nw.get('last_refresh')) or 'never'}"
+                  f" {db.DISPLAY_TZ_LABEL} - cannot see the window",
                   "the calendar is stale, so 'clear' means 'unknown'",
                   warn=True, value="stale")
 
@@ -3490,7 +3561,28 @@ def _equity_curve(conn: sqlite3.Connection, hedge_account_id: int | None = None,
         "SELECT at_ts, balance, equity FROM agent_equity WHERE role=? "
         "AND broker_login IS ? ORDER BY id DESC LIMIT ?",
         (role, login, limit)).fetchall()
-    return [{"at": r["at_ts"],
+    # **THE CHART'S CLOCK IS THE DESK'S, AND IT HAS TO BE SHIFTED HERE.**
+    #
+    # These points go straight into Vega-Lite as `"type": "temporal"`, and
+    # Vega parses a naive ISO string as the BROWSER's local time -- not as
+    # UTC, which is what `at_ts` actually is. So the hedge curve's tooltips
+    # and its day ticks were off by the viewer's own offset: three hours in
+    # Riyadh, and a different three hours over RDP on the UTC VPS, where the
+    # same chart disagreed with the laptop beside it.
+    #
+    # Shifted rather than suffixed with a Z on purpose. A `Z` would make Vega
+    # render in the BROWSER's zone, which is right on the laptop and wrong on
+    # the VPS; the page has already decided that every time it prints is
+    # Riyadh regardless of where it is opened (see DISPLAY_TZ in
+    # dashboard.html), and this is the same decision applied to the one
+    # series the browser formats for itself. `_day_ticks` reads `at[:10]` for
+    # its day label, so this also stops a 23:00 Riyadh reading being filed
+    # under yesterday.
+    #
+    # Only this series. `curve_unplaced` beside it goes through `fmtWhen` on
+    # the page, which converts for itself -- shifting that too would convert
+    # it twice.
+    return [{"at": db.local_stamp(r["at_ts"], seconds=True).replace(" ", "T"),
              "balance": float(r["balance"] or 0.0),
              "equity": float(r["equity"] or 0.0)}
             for r in reversed(rows)]

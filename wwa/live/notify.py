@@ -74,6 +74,26 @@ DASHBOARD_URL = os.environ.get("WWA_DASHBOARD_URL", "").strip().rstrip("/")
 
 TIMEOUT_SECONDS = int(os.environ.get("WWA_NOTIFY_TIMEOUT", "10"))
 
+
+# **EVERY CLOCK TIME IN A MESSAGE IS THE DESK'S, NOT THE SERVER'S.** These are
+# read on a phone in Riyadh beside a dashboard that converts, so a line saying
+# "window 18:25 -> 18:40 UTC" is the only time on the screen three hours out of
+# step with the rest. `db` is imported late here for the same reason `_post`
+# does it -- see `start()`.
+def _hhmm(ts) -> str:
+    from . import db as _db
+    return _db.local_hhmm(ts)
+
+
+def _tz() -> str:
+    from . import db as _db
+    return _db.DISPLAY_TZ_LABEL
+
+
+def _local_hour(hour: int) -> int:
+    from . import db as _db
+    return (int(hour) + _db.RIYADH_UTC_OFFSET) % 24
+
 TOPIC_ACTIVITY = "activity"
 TOPIC_ALERTS = "alerts"
 
@@ -1293,11 +1313,12 @@ def push_news(conn, guard_) -> None:
         deadline = guard_.flatten_from(span)
         lines = [RULE]
         for event in events[:5]:
-            lines.append(f"{str(event['at_utc'])[11:16]} {str(event['instrument'])[:22]}")
+            lines.append(f"{_hhmm(event['at_utc'])} {str(event['instrument'])[:22]}")
             lines.append(f"      {str(event['title'])[:34]}  {event['impact']}")
         lines.append("")
-        lines.append(f"window   {span['from']:%H:%M} → {span['to']:%H:%M} UTC")
-        lines.append(f"flatten  {deadline:%H:%M}")
+        lines.append(f"window   {_hhmm(span['from'])} → {_hhmm(span['to'])} "
+                     f"{_tz()}")
+        lines.append(f"flatten  {_hhmm(deadline)}")
         lines.append("blocking new entries now")
         enqueue(conn, "news", f"news:{span['from']:%Y-%m-%dT%H:%M}", TOPIC_ALERTS,
                 "warn", block(f"📅 NEWS BLACKOUT  {titles[:30]}", lines,
@@ -1574,12 +1595,12 @@ def digest_body(conn: sqlite3.Connection, day: str | None = None,
             lines.append("  nothing on the calendar blacks out")
         for window in merged[:6]:
             head = (window.get("events") or [{}])[0]
-            when = str(head["at_utc"])[11:16] if head else ""
+            when = _hhmm(head["at_utc"]) if head else ""
             titles = ", ".join(
                 dict.fromkeys(str(e["title"])[:26] for e in window["events"]))
             lines.append(f"  🔴 {when} {titles[:44]}")
-            lines.append(f"     blackout {window['from']:%H:%M} → "
-                         f"{window['to']:%H:%M}")
+            lines.append(f"     blackout {_hhmm(window['from'])} → "
+                         f"{_hhmm(window['to'])}")
     except router.NoPolicy:
         lines.append("  no fleet policy -- the guard is not running")
     except Exception as error:                       # noqa: BLE001
@@ -1587,7 +1608,8 @@ def digest_body(conn: sqlite3.Connection, day: str | None = None,
 
     label = "WEEK TO" if weekly else ""
     return block(f"📊 {'WEEKLY' if weekly else 'DAILY'} REPORT  {day}",
-                 [f"{day} · {hour:02d}:00 → {hour:02d}:00 UTC"
+                 [f"{day} · {_local_hour(hour):02d}:00 → "
+                  f"{_local_hour(hour):02d}:00 {_tz()}"
                   + (f" · {span} days" if weekly else ""), "═" * 21] + lines,
                  link_to("#money"))
 

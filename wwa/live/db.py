@@ -23,7 +23,7 @@ import os
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _ENV_DB = os.environ.get("WWA_TRADESYNC_DB")
@@ -65,6 +65,53 @@ def now() -> str:
     TIMESTAMPTZ in Phase 1, where the migration can rewrite both.
     """
     return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+
+
+# ---------------------------------------------------------------------------
+#  THE DESK'S CLOCK
+# ---------------------------------------------------------------------------
+#  **STORAGE IS UTC AND DISPLAY IS RIYADH, AND THE SPLIT ONLY WORKS IF THE
+#  SERVER NEVER SHIPS A FORMATTED CLOCK TIME.** The dashboard converts every
+#  timestamp it is handed (see `DISPLAY_TZ` in dashboard.html), but it can only
+#  convert a TIMESTAMP -- the moment a payload carries the string "18:40 UTC"
+#  the conversion has already been lost, and the page prints a time the
+#  operator's own clock disagrees with by three hours. That is what the news
+#  row did: "shut until 18:40z" on a desk where it was 21:40.
+#
+#  So anything that must bake a clock time into a sentence bakes the LOCAL one,
+#  through here. Asia/Riyadh is UTC+03:00 all year -- no daylight saving, ever
+#  -- which is the only reason this is integer arithmetic instead of zoneinfo.
+RIYADH_UTC_OFFSET = 3
+DISPLAY_TZ_LABEL = "Riyadh"
+
+
+def to_local(ts) -> datetime | None:
+    """A stored naive-UTC stamp (or a datetime) as a naive LOCAL one."""
+    if ts is None:
+        return None
+    if not isinstance(ts, datetime):
+        try:
+            ts = datetime.fromisoformat(str(ts).strip().replace(" ", "T"))
+        except ValueError:
+            return None
+    if ts.tzinfo is not None:
+        ts = ts.astimezone(timezone.utc).replace(tzinfo=None)
+    return ts + timedelta(hours=RIYADH_UTC_OFFSET)
+
+
+def local_hhmm(ts) -> str:
+    """`18:40` UTC -> `21:40`. Empty string on anything unreadable, so a
+    sentence loses a clock rather than gaining the word None."""
+    d = to_local(ts)
+    return "" if d is None else d.strftime("%H:%M")
+
+
+def local_stamp(ts, *, seconds: bool = False) -> str:
+    """Date and time, local. For "last refreshed" and the like."""
+    d = to_local(ts)
+    if d is None:
+        return ""
+    return d.strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M")
 
 
 # One connection per THREAD, opened once and kept.

@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 
 class SchemaVersionError(RuntimeError):
@@ -1727,6 +1727,29 @@ V30 = [
               hedge_margin_level_bad   = COALESCE(hedge_margin_level_bad, 150.0)""",
 ]
 
+V31 = [
+    # **THE CAP THE BROKER APPLIES, WHICH THE TERMINAL CANNOT BE ASKED FOR.**
+    #
+    # V30's comment above says the blocking check is `order_calc_margin`,
+    # "because Exness restricts by raising margin and leaves `leverage`
+    # reporting 2000 throughout". The first half is right and the second half
+    # is not: the margin is raised SERVER-SIDE at order time, while
+    # `order_calc_margin` is arithmetic the terminal does for itself from the
+    # symbol spec and the account leverage. Measured on the live float at
+    # 17:59 UTC on 28 Oct 2026, one minute before an FOMC release and inside
+    # Exness's own 15-minutes-before window: `margin_initial` 0.0, and the
+    # quote came back at exactly 1:2000 for every size from 0.01 to 5 lots.
+    #
+    # So the quote cannot see the cap, and the calendar has to carry it. This
+    # is the number the gate prices the float at while a window is open --
+    # Exness publishes 1:200 for XAU/XAG, and it is a column rather than a
+    # constant because it is the broker's rule, not ours, and brokers change
+    # their rules without telling anybody.
+    "ALTER TABLE factory_policy ADD COLUMN hedge_news_cap_leverage INTEGER",
+    """UPDATE factory_policy
+          SET hedge_news_cap_leverage = COALESCE(hedge_news_cap_leverage, 200)""",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1757,6 +1780,7 @@ MIGRATIONS: dict[int, list[str]] = {
     28: V28,
     29: V29,
     30: V30,
+    31: V31,
 }
 
 
