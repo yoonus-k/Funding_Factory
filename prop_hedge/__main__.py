@@ -356,6 +356,36 @@ def _capacity_facts(session, role, mandate) -> dict:
     else:
         out["open_cost_charged"] = round(charged, 2)
 
+    # **WHAT THE BROKER ACTUALLY CHARGED, WHICH IS THE ONLY MEASUREMENT HERE.**
+    #
+    # Everything else in this function is the TERMINAL's arithmetic.
+    # `order_calc_margin` reads the symbol spec and the account leverage and
+    # does the division itself -- it cannot see a rule the server applies when
+    # an order arrives, which is how Exness's news cap works. Measured 28 Oct
+    # 2026: `margin_initial` 0.0 and a flat 1:2000 quote at every size, one
+    # minute before an FOMC release.
+    #
+    # An OPEN position is different. The margin standing against it is what the
+    # server decided to take, so notional / `account.margin` is the broker's
+    # own answer rather than ours. On that same day the hedge for prop 5.0 lots
+    # went on at 18:27:39 UTC -- inside the window -- 0.35 lots, 141,268
+    # notional, 70.63 margin: 1:2000. The cap did not apply, and no amount of
+    # reading the rulebook would have told us that.
+    #
+    # Only meaningful while something is open, and only because this float
+    # holds nothing but hedges: `account.margin` is the whole account's, so a
+    # second instrument would make the ratio a blend. It is reported as
+    # evidence, not as a setting.
+    try:
+        notional = 0.0
+        for p in session.positions():
+            spec = session.symbol_spec(p.symbol)
+            notional += p.volume * spec.contract_size * p.price_open
+        if notional > 0:
+            out["open_notional"] = round(notional, 2)
+    except Exception as exc:
+        log.debug("cannot total the notional of the open hedges: %s", exc)
+
     # Priced on the symbol a trade would actually be hedged with. One map, one
     # instrument today; the first entry is the right one to probe and the
     # alternative is probing none.
