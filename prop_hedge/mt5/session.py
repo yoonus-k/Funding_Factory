@@ -503,34 +503,41 @@ class Mt5Session:
 
     def margin_quote(self, symbol: str, side: Side,
                      lots: float) -> MarginQuote:
-        """**ASK THE SERVER, NOT THE TERMINAL.**
+        """**ASK THE SERVER, AND ASK IT THE RIGHT QUESTION.**
 
-        This looks like something arithmetic could answer -- notional divided
-        by leverage -- and that answer is wrong for a quarter of the trading
-        week. Exness caps new XAU/XAG around high-impact news, before the daily
-        break and over the weekend, and it does it server-side at order time:
-        `account_info().leverage` goes on reporting 2000 throughout.
+        Neither of MT5's two margin calls answers "what would this order
+        cost" on its own.
 
-        `order_calc_margin` cannot help, and the reason is worth stating
-        plainly because this code used it for a fortnight believing it could.
-        It is a LOCAL formula. The terminal reads the symbol specification and
-        the account leverage and does the division itself. Measured here on
-        28 Oct 2026, `margin_initial` is 0.0, so it reduces to
-        `notional / account_leverage`: it returns the account tier, for ever,
-        whatever the server has in force. A restriction is invisible to it by
-        construction.
+        `order_calc_margin` is a LOCAL formula: the terminal reads the symbol
+        specification and the account leverage and divides for itself. Here
+        `margin_initial` is 0.0, so it reduces to notional / account_leverage
+        and returns the account tier for ever -- a flat 1:2000 at every size
+        from 0.01 to 5 lots, measured one minute before an FOMC release on
+        28 Oct 2026. A server-side restriction is invisible to it.
 
-        `order_check` validates the actual request -- the same call the
-        terminal makes to decide whether to grey out the Buy button. It gives
-        the margin that order would hold AND a retcode, so a hedge that would
-        be refused says so HERE, before a prop position is left uncovered
-        waiting for a send that was never going to be taken. **Nothing is
-        placed, modified or reserved by it.**
+        `order_check` goes to the server, but it returns **the ACCOUNT's
+        margin after the order, not the order's own cost**. With
+        `margin_hedged = 0` that is netted against what is already open, and
+        the netting is total. Measured at 20:07 UTC with a BUY 0.35 running:
 
-        Measured side by side at 19:07 UTC on 28 Oct, 0.01 to 5.00 lots:
-        identical figures, retcode 0 throughout. So it is not a worse number
-        in the ordinary case, and it is the only one of the two that can ever
-        be a better one.
+            SELL 0.35 ->   0.00    fully offset
+            SELL 1.00 -> 132.32    (1.00 - 0.35) x 203.57
+            BUY  0.07 ->  85.61    71.36 already held + 14.25
+
+        Reading that as the order's cost made the gate print 1:3080 -- higher
+        than the account's own tier, which is impossible and was the giveaway.
+
+        **So: the MARGINAL margin of one lot, measured on the server.** Two
+        checks a lot apart, both clear of whatever is open; the difference is
+        the server's per-lot rate under whatever rule is in force. It came
+        back 203.57 on both sides at 20:07 -- 407,142 / 203.57 = 1:2000.
+
+        The verdict is asked separately at the size that would really be
+        sent: a "no money" on a 2-lot probe says nothing about a 0.07 hedge.
+
+        **Nothing is placed, modified or reserved.** None means the question
+        could not be asked, which the caller treats as unknown, never as
+        affordable.
         """
         if self._mt5 is None:
             return MarginQuote(margin=None)
@@ -543,30 +550,51 @@ class Mt5Session:
         price = ask if buy else bid
         kind = (self._mt5.ORDER_TYPE_BUY if buy else self._mt5.ORDER_TYPE_SELL)
 
-        try:
-            chk = self._mt5.order_check({
-                "action": self._mt5.TRADE_ACTION_DEAL, "symbol": symbol,
-                "volume": float(lots), "type": kind, "price": price,
-                "deviation": 20,
-                "type_filling": self._mt5.ORDER_FILLING_IOC,
-                "type_time": self._mt5.ORDER_TIME_GTC})
-        except Exception as exc:
-            log.debug("order_check failed for %s: %s", symbol, exc)
-            chk = None
-        if chk is not None:
-            code = int(getattr(chk, "retcode", -1))
-            margin = float(getattr(chk, "margin", 0.0) or 0.0)
-            if margin > 0 or code in MARGIN_CHECK_OK:
-                return MarginQuote(
-                    margin=margin or None,
-                    accepted=code in MARGIN_CHECK_OK, retcode=code,
-                    comment=str(getattr(chk, "comment", "") or ""),
-                    source="server")
+        def ask_server(volume: float):
+            try:
+                return self._mt5.order_check({
+                    "action": self._mt5.TRADE_ACTION_DEAL, "symbol": symbol,
+                    "volume": round(float(volume), 2), "type": kind,
+                    "price": price, "deviation": 20,
+                    "type_filling": self._mt5.ORDER_FILLING_IOC,
+                    "type_time": self._mt5.ORDER_TIME_GTC})
+            except Exception as exc:
+                log.debug("order_check failed for %s at %s: %s",
+                          symbol, volume, exc)
+                return None
 
-        # The local formula, when the check could not be made. Worth keeping:
-        # it is wrong only about restrictions, and being wrong about a
-        # restriction beats reporting nothing at all. Flagged as "local" so
-        # nothing downstream mistakes it for the server's answer.
+        # -- the verdict, on the order that would really be sent -----------
+        accepted = retcode = None
+        comment = ""
+        try:
+            spec = self.symbol_spec(symbol)
+            step = float(spec.lot_step or 0.01) or 0.01
+            size = max(float(spec.min_lot or step),
+                       round(float(lots) / step) * step)
+        except Exception:
+            size = max(0.01, float(lots))
+        verdict = ask_server(size)
+        if verdict is not None:
+            retcode = int(getattr(verdict, "retcode", -1))
+            comment = str(getattr(verdict, "comment", "") or "")
+            accepted = retcode in MARGIN_CHECK_OK
+
+        # -- the cost, as the marginal margin of ONE LOT -------------------
+        open_volume = 0.0
+        try:
+            open_volume = sum(p.volume for p in self.positions(symbol))
+        except Exception as exc:
+            log.debug("cannot total the open volume on %s: %s", symbol, exc)
+        base = round(open_volume + 1.0, 2)
+        lo, hi = ask_server(base), ask_server(round(base + 1.0, 2))
+        if lo is not None and hi is not None:
+            per_one = (float(getattr(hi, "margin", 0.0) or 0.0)
+                       - float(getattr(lo, "margin", 0.0) or 0.0))
+            if per_one > 0:
+                return MarginQuote(margin=round(per_one * float(lots), 2),
+                                   accepted=accepted, retcode=retcode,
+                                   comment=comment, source="server")
+
         try:
             need = self._mt5.order_calc_margin(kind, symbol, float(lots), price)
         except Exception as exc:
@@ -574,7 +602,8 @@ class Mt5Session:
             return MarginQuote(margin=None)
         if need is None:
             return MarginQuote(margin=None)
-        return MarginQuote(margin=float(need), source="local")
+        return MarginQuote(margin=float(need), accepted=accepted,
+                           retcode=retcode, comment=comment, source="local")
 
     # -- writes -----------------------------------------------------------
     def place_market(self, *, symbol, side, lots, sl, tp, comment) -> OrderResult:

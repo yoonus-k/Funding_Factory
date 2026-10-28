@@ -424,31 +424,16 @@ def _capacity_facts(session, role, mandate) -> dict:
     # equally trustworthy. "local" means `order_check` could not be made and
     # this is `order_calc_margin`, which on this broker reduces to
     # notional / account_leverage and cannot show a restriction at all.
-    # **PRICE A VOLUME THE BROKER WOULD ACCEPT, THEN SCALE.**
-    #
-    # `per_lot` is a RATIO -- hedge lots per prop lot, 0.0705 today -- and it
-    # is not a tradeable size: the minimum is 0.01 and the step is 0.01.
-    # `order_calc_margin` never minded, because it only multiplies. But
-    # `order_check` VALIDATES the request, so it answered 10014 "Invalid
-    # volume" with margin 0 and the agent silently fell back to the local
-    # formula -- which is how the dashboard came to say "the order check could
-    # not be made" in amber on a perfectly healthy account.
-    #
-    # Margin is linear in volume, so pricing one whole lot and dividing is
-    # exact and always asks a legal question. One lot is also the size the
-    # answer is wanted in: `margin_per_prop_lot` is what covering ONE prop lot
-    # costs.
-    probe = max(float(getattr(spec, "min_lot", 0.01) or 0.01), 1.0)
     quote = None
     try:
         # The side does not matter for margin on a symmetric instrument, and
         # SELL is what a long prop trade is mirrored with -- the common case.
-        quote = session.margin_quote(hedge_sym, Side.SELL, probe)
+        # `margin_quote` does its own probing at legal volumes and scales the
+        # answer back to this ratio -- see the measurements in its docstring.
+        quote = session.margin_quote(hedge_sym, Side.SELL, per_lot)
     except Exception as exc:
         log.debug("cannot price the margin for %s: %s", hedge_sym, exc)
     need = None if quote is None else quote.margin
-    if need is not None:
-        need = need * per_lot / probe
     if quote is not None:
         out["margin_source"] = quote.source
         if quote.accepted is not None:
