@@ -2438,8 +2438,13 @@ def preflight(conn: sqlite3.Connection) -> dict:
         else:
             check("symbol_map", "symbol map", True,
                   " - ".join(f"{a} to {b}" for a, b in sorted(smap.items())), "",
-                  value=" \u00b7 ".join(f"{a}\u2192{b}"
-                                    for a, b in sorted(smap.items())))
+                  # ONE LINE. Two mappings onto the same hedge symbol is the
+                  # ordinary case here, and printing both in full wrapped the
+                  # row and squeezed its own label down to "m...".
+                  value=(" \u00b7 ".join(f"{a}\u2192{b}"
+                                    for a, b in sorted(smap.items()))
+                         if len(set(smap.values())) != 1 or len(smap) == 1
+                         else f"{len(smap)} \u2192 {next(iter(smap.values()))}"))
 
     if prop and pf.get("watch_symbol") and not pf.get("symbol_ok", True):
         check("prop_symbol", "prop symbol", False,
@@ -2563,29 +2568,37 @@ def preflight(conn: sqlite3.Connection) -> dict:
         if not hf.get("margin_priced"):
             # NOT a pass. "We could not ask" and "it is affordable" are
             # opposite readings, and only one of them is safe to draw green.
-            check("capacity", "hedge account", True,
+            check("capacity", "covers", True,
                   f"{equity:,.0f} {cur} - {factor:.4f} hedge lots per prop lot"
                   f" - the broker could not price the margin",
                   "check the hedge symbol resolves and the terminal has a tick",
                   warn=True, value="not priced")
         else:
             ok = float(affordable or 0.0) >= 1.0
-            detail = (f"{equity:,.0f} {cur} - covers {affordable:.1f} prop "
+            detail = (f"{equity:,.0f} {cur} covers {affordable:.1f} prop "
                       f"lots at {per_lot:,.2f} margin each "
                       f"({factor:.4f} hedge lots per prop lot)"
-                      + (", priced by the broker's own order check"
-                         if from_server else
-                         ", priced by the TERMINAL's local formula - the order "
-                         "check could not be made, and the local one cannot "
-                         "see a server-side restriction" if local_only else
-                         " - this agent predates the order check and does not "
-                         "say where its figure came from; restart it"))
-            check("capacity", "hedge account", ok, detail,
+                      # Only when it is NOT the broker's own answer. "priced
+                      # by the broker's order check" on every healthy poll is
+                      # a sentence nobody needs to read twice.
+                      + ("" if from_server else
+                         ". Priced by the TERMINAL's local formula - the "
+                         "order check could not be made, and the local one "
+                         "cannot see a server-side restriction" if local_only
+                         else ". This agent predates the order check; restart "
+                              "it"))
+            check("capacity", "covers", ok, detail,
                   "the float cannot cover one prop lot at the margin the "
                   "broker is charging right now - add funds, lower the hedge "
                   "ratio, or wait for the restriction to lift",
-                  warn=ok and local_only,
-                  value=f"covers {float(affordable or 0.0):.1f} prop lots")
+                  # **NOT AN AMBER FOR PROVENANCE.** Where the figure came
+                  # from belongs in the sentence; an amber is for a figure
+                  # that is BAD. Lighting the whole header up because the
+                  # order check fell back to the local formula warns about
+                  # our own plumbing in the place reserved for the broker and
+                  # the account, and an operator who sees yellow for that
+                  # learns to ignore yellow.
+                  value=f"{float(affordable or 0.0):.1f} prop lots")
 
         # **WOULD THE BROKER TAKE IT?** A separate question from what it
         # would cost, and the one that actually ends in an uncovered prop
@@ -2593,17 +2606,19 @@ def preflight(conn: sqlite3.Connection) -> dict:
         # `order_check` returns the retcode with the figure, so this is known
         # before a send rather than discovered by one. 10019 is "No money",
         # 10018 is "Market closed".
-        if hf.get("margin_accepted") is not None:
-            took = bool(hf["margin_accepted"])
+        # ONLY WHEN THE ANSWER IS NO. A row that reads "would accept" on
+        # every poll is a line of text that is never once worth reading, and
+        # the gate is already green when the broker agrees. A refusal is the
+        # whole reason the check is made.
+        if hf.get("margin_accepted") is False:
             why = (hf.get("margin_comment") or "").strip() or "declined"
-            check("margin_check", "broker check", took,
-                  (f"the broker would accept the next hedge{as_of}" if took
-                   else f"the broker would REFUSE the next hedge: {why} "
-                        f"(retcode {hf.get('margin_retcode')})"),
+            check("margin_check", "broker", False,
+                  f"the broker would REFUSE the next hedge: {why} "
+                  f"(retcode {hf.get('margin_retcode')}){as_of}",
                   "this is the broker's own verdict on the exact order the "
-                  "agent would send - not our arithmetic about it. A refusal "
-                  "here is a prop trade that will go uncovered",
-                  value="would accept" if took else f"REFUSED - {why}")
+                  "agent would send - a refusal here is a prop trade that "
+                  "will go uncovered",
+                  value=f"REFUSED - {why}")
 
         # The account's own tier. It does not move for a news window -- if
         # Exness caps, it caps the symbol's requirement server-side and leaves
@@ -2612,51 +2627,38 @@ def preflight(conn: sqlite3.Connection) -> dict:
         lev = int(hf.get("leverage") or 0)
         floor = int(_pol(pol_row, "hedge_min_leverage", 2000))
         if lev:
-            # "account tier", not "leverage": it sits in the LEVERAGE tile
-            # beside "in force", and two rows both called leverage showing the
-            # same number is how an operator stops reading either of them.
-            check("leverage", "account tier", lev >= floor,
+            # **TWO ROWS IN THIS TILE, AND ONLY EVER TWO.** The account's
+            # own tier, and the leverage the next hedge would actually get.
+            # A third ("charged on open", the margin already held) and a
+            # fourth (the broker's accept/refuse verdict) were both here for
+            # an afternoon, and three or four leverages on one card is not a
+            # status light -- it is a puzzle. The verdict earns its place only
+            # when the answer is NO; the margin already held is on the Hedge
+            # tab where the open pair is.
+            check("leverage", "account", lev >= floor,
                   f"1:{lev}" + ("" if lev >= floor else f" - below 1:{floor}"),
                   f"the account tier changed; one prop lot now needs "
                   f"{'more' if lev < floor else 'the usual'} margin",
                   warn=lev < floor, value=f"1:{lev}")
-        # **THE MARGIN ALREADY HELD, AGAINST WHAT IS ALREADY OPEN.** The row
-        # below it asks what the NEXT hedge would cost; this is what the
-        # server actually took for the last one, so it is a measurement of a
-        # decision rather than a check on a hypothetical. It is the row that
-        # settled the question on 28 Oct: a hedge opened at 18:27:39 UTC,
-        # inside the news window, charged 70.63 on 141,268 -- 1:2000, which
-        # is how we know the published cap did not reach this account.
-        notional = hf.get("open_notional")
-        margin_now = hf.get("margin")
-        if notional and margin_now:
-            charged = float(notional) / float(margin_now)
-            check("charged", "charged on open", True,
-                  f"the broker is holding {float(margin_now):,.2f} against "
-                  f"{float(notional):,.0f} of open hedge - 1:{charged:,.0f}. "
-                  f"This is what the server actually took, not what the "
-                  f"terminal calculates",
-                  "", value=f"1:{charged:,.0f}")
-
         # **THE LEVERAGE THE NEXT HEDGE WOULD ACTUALLY GET**, recovered by
         # inverting the margin the broker's own order check just returned:
         # notional / margin. One number, from the one place that knows.
         if eff:
             restricted = bool(lev and int(eff) < lev * 0.9)
             check("restriction", "leverage in force", not restricted,
-                  f"1:{int(eff)}"
-                  + (f" - RESTRICTED from the account's 1:{lev}" if restricted
-                     else "")
-                  + (" - from the broker's own order check" if from_server
-                     else " - from the terminal's LOCAL formula, which cannot "
-                          "see a server-side restriction" if local_only
-                     else " - this agent predates the order check; restart it "
-                          "to find out whether this came from the broker"),
+                  f"1:{int(eff)} - what the next hedge would be opened at"
+                  + (f", RESTRICTED from the account's 1:{lev}"
+                     if restricted else "")
+                  + ("" if from_server else
+                     ". Worked out by the terminal, not the broker - restart "
+                     "the hedge agent" if not local_only else
+                     ". The broker's order check could not be made, so this "
+                     "is the terminal's own arithmetic and cannot show a "
+                     "server-side restriction"),
                   "a news window, the daily break or the weekend rule - the "
-                  "hedge is sized the same but costs more to open, which is "
-                  "what the margin row above is measuring",
-                  warn=restricted or local_only,
-                  value=f"1:{int(eff)}" + (" restricted" if restricted else ""))
+                  "hedge is sized the same but costs more to open",
+                  warn=restricted,          # provenance is not a warning
+                  value=f"1:{int(eff)}")
 
         # Margin level: the number the broker liquidates on.
         lvl = hf.get("margin_level")
@@ -2737,13 +2739,11 @@ def preflight(conn: sqlite3.Connection) -> dict:
 #: -- it joins `system` -- so adding a check can never make the light quieter
 #: than the rows it is summarising.
 GATE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    # `margin_check` leads: "would the broker take it" is the question the
-    # whole group exists to answer, and the rest is detail about the price.
+    # `margin_check` leads when it is there at all: it only appears when the
+    # broker says no, and that outranks anything about the price.
     ("capacity", "margin", ("margin_check", "capacity", "margin_level")),
-    # `charged` leads: it is the margin the server actually took on what is
-    # open. `restriction` is that same server's answer for the NEXT order,
-    # and `leverage` is only the account's nominal tier.
-    ("leverage", "leverage", ("charged", "restriction", "leverage")),
+    # TWO ROWS. The leverage in force, and the account's own tier.
+    ("leverage", "leverage", ("restriction", "leverage")),
     ("news", "news", ("news", "news_feed")),
     ("venue", "venue", ("venue", "spread")),
     ("daily", "daily loss", ("daily_loss", "max_loss_room")),

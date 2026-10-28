@@ -919,7 +919,7 @@ def test_the_hedge_gate_says_whether_the_next_trade_will_be_hedged():
          effective_leverage=200)
     g = gate()
     check("a float that cannot cover one prop lot BLOCKS", g["state"], "blocked")
-    check("...and the headline names it", "hedge account" in g["headline"], True)
+    check("...and the headline names it", "covers" in g["headline"], True)
     caps = [x for x in g["groups"] if x["key"] == "capacity"][0]
     check("...on the capacity chip", caps["state"], "bad")
     # The restriction is reported separately, because "the broker is pricing
@@ -1050,21 +1050,22 @@ def test_the_margin_comes_from_the_broker_not_from_arithmetic():
 
     beat()
     r = rows()
+    # **TWO LEVERAGE ROWS, AND ONLY TWO.** The account's own tier and the
+    # one the next hedge would be opened at. A third and a fourth were here
+    # for an afternoon -- the margin already held, and the broker's verdict --
+    # and four leverages on one card is a puzzle, not a status light.
+    lev_rows = [k for k in ("restriction", "leverage", "charged",
+                            "margin_check") if k in r]
+    check("the leverage tile carries two rows, not four",
+          lev_rows, ["restriction", "leverage"])
     check("the leverage in force is the broker's own figure",
           r["restriction"]["value"], "1:2000")
-    check("...and the row says where it came from",
-          "the broker's own order check" in r["restriction"]["detail"], True)
-    check("...so it is not a warning", r["restriction"]["state"], "ok")
-
-    # **WOULD THE BROKER TAKE IT.** A different question from what it costs,
-    # and the one that ends in an uncovered prop position.
-    check("the broker's verdict is a row of its own",
-          r["margin_check"]["value"], "would accept")
-
-    # THE MARGIN ACTUALLY HELD, against what is actually open. The only
-    # figure on the tile that is a measurement of a completed decision.
-    check("the margin charged on the open hedge is reported",
-          r["charged"]["value"], "1:2,000")
+    check("...and the account's tier is the other",
+          r["leverage"]["value"], "1:2000")
+    check("...neither of them a warning",
+          (r["restriction"]["state"], r["leverage"]["state"]), ("ok", "ok"))
+    check("...and the sentence does not repeat the broker on every poll",
+          "order check" in r["restriction"]["detail"], False)
 
     # ---- A REFUSAL -------------------------------------------------------
     # order_check priced it and the server still said no. order_calc_margin
@@ -1076,6 +1077,11 @@ def test_the_margin_comes_from_the_broker_not_from_arithmetic():
           r["margin_check"]["value"], "REFUSED - No money")
     check("...with the retcode in the sentence",
           "10019" in r["margin_check"]["detail"], True)
+    # IT APPEARS ONLY WHEN THE ANSWER IS NO. A row reading "would accept" on
+    # every poll is a line of text that is never once worth reading.
+    beat(margin_accepted=True)
+    check("...and it is absent whenever the broker agrees",
+          "margin_check" in rows(), False)
 
     # ---- A RESTRICTION THAT DID REACH THE SERVER -------------------------
     # 203 -> 2,030 is 1:2000 -> 1:200. This is the shape the first version was
@@ -1084,7 +1090,7 @@ def test_the_margin_comes_from_the_broker_not_from_arithmetic():
          effective_leverage=200)
     r = rows()
     check("a real restriction arrives as a measurement",
-          r["restriction"]["value"], "1:200 restricted")
+          r["restriction"]["value"], "1:200")
     check("...named against the account's tier",
           "RESTRICTED from the account's 1:2000" in r["restriction"]["detail"],
           True)
@@ -1099,11 +1105,14 @@ def test_the_margin_comes_from_the_broker_not_from_arithmetic():
          prop_lots_affordable=2.85, effective_leverage=2000,
          margin_accepted=None)
     r = rows()
-    check("a locally-computed margin is an amber, not a pass",
-          r["capacity"]["state"], "warn")
-    check("...and says it cannot see a server-side restriction",
-          "cannot see a server-side restriction" in r["restriction"]["detail"],
-          True)
+    # **PROVENANCE IS NOT A WARNING.** Where the figure came from goes in
+    # the sentence; an amber is for a figure that is BAD. Lighting the header
+    # up because our own order check fell back warns about our plumbing in
+    # the place reserved for the broker and the account.
+    check("a locally-computed margin is not an amber",
+          r["capacity"]["state"], "ok")
+    check("...and says the figure is the terminal's, not the broker's",
+          "terminal's own arithmetic" in r["restriction"]["detail"], True)
 
     # ---- THE DESK'S CLOCK ------------------------------------------------
     now = datetime.now(timezone.utc).replace(tzinfo=None)
