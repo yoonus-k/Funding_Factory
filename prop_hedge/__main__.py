@@ -424,14 +424,31 @@ def _capacity_facts(session, role, mandate) -> dict:
     # equally trustworthy. "local" means `order_check` could not be made and
     # this is `order_calc_margin`, which on this broker reduces to
     # notional / account_leverage and cannot show a restriction at all.
+    # **PRICE A VOLUME THE BROKER WOULD ACCEPT, THEN SCALE.**
+    #
+    # `per_lot` is a RATIO -- hedge lots per prop lot, 0.0705 today -- and it
+    # is not a tradeable size: the minimum is 0.01 and the step is 0.01.
+    # `order_calc_margin` never minded, because it only multiplies. But
+    # `order_check` VALIDATES the request, so it answered 10014 "Invalid
+    # volume" with margin 0 and the agent silently fell back to the local
+    # formula -- which is how the dashboard came to say "the order check could
+    # not be made" in amber on a perfectly healthy account.
+    #
+    # Margin is linear in volume, so pricing one whole lot and dividing is
+    # exact and always asks a legal question. One lot is also the size the
+    # answer is wanted in: `margin_per_prop_lot` is what covering ONE prop lot
+    # costs.
+    probe = max(float(getattr(spec, "min_lot", 0.01) or 0.01), 1.0)
     quote = None
     try:
         # The side does not matter for margin on a symmetric instrument, and
         # SELL is what a long prop trade is mirrored with -- the common case.
-        quote = session.margin_quote(hedge_sym, Side.SELL, per_lot)
+        quote = session.margin_quote(hedge_sym, Side.SELL, probe)
     except Exception as exc:
         log.debug("cannot price the margin for %s: %s", hedge_sym, exc)
     need = None if quote is None else quote.margin
+    if need is not None:
+        need = need * per_lot / probe
     if quote is not None:
         out["margin_source"] = quote.source
         if quote.accepted is not None:
@@ -457,7 +474,11 @@ def _capacity_facts(session, role, mandate) -> dict:
     try:
         notional = per_lot * spec.contract_size * session.tick(hedge_sym)[0]
         implied = notional / need if need else 0.0
-        out["effective_leverage"] = round(implied)
+        # Three significant figures. A leverage is a broker's round number --
+        # 2000, 1000, 200 -- and printing 1:2001 next to a tier of 1:2000
+        # invites exactly the question "why do these disagree", whose answer
+        # is "because 14.28 was rounded to the cent".
+        out["effective_leverage"] = int(float(f"{implied:.3g}")) if implied else 0
         out["leverage_restricted"] = bool(
             acct.leverage and implied < acct.leverage * 0.9)
     except Exception:
