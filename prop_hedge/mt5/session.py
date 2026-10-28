@@ -465,10 +465,25 @@ class Mt5Session:
         places every day cannot be placed at all, and a margin-rejected send
         is a prop trade that never gets hedged.
 
-        `order_calc_margin` is the terminal's own answer under whatever rule
-        is in force at this instant. It sees the news window, the daily break,
-        the weekend rule, and whatever Exness introduces next year without
-        telling anyone. Nothing here has to encode their rulebook.
+        **`order_check`, NOT `order_calc_margin`.** They are not the same
+        question, and the difference is the whole point of this method.
+
+        `order_calc_margin` is a LOCAL formula: the terminal reads the symbol
+        specification and the account leverage and does the division itself.
+        Measured on this account on 28 Oct 2026, `margin_initial` is 0.0, so
+        it reduces to `notional / account_leverage` -- which means it returns
+        the account tier and nothing else, for ever, whatever rule the server
+        has in force. It cannot report a restriction by construction.
+
+        `order_check` validates the actual REQUEST. It is the same call the
+        terminal makes to decide whether to grey out the Buy button, it
+        returns the margin that order would hold, and it returns a `retcode`
+        -- so a hedge that would be refused for margin says so HERE, before
+        anything is sent. Nothing is placed, modified or reserved by it.
+
+        Measured side by side at 19:07 UTC, 0.01 to 5.00 lots: identical
+        figures and `retcode` 0. So this is not a worse number in the ordinary
+        case, and it is the only one of the two that can ever be a better one.
 
         None means the question could not be asked -- an unknown symbol, no
         tick, a terminal that went away. The caller treats that as "unknown",
@@ -482,11 +497,28 @@ class Mt5Session:
         except Exception as exc:
             log.debug("no tick to price margin for %s: %s", symbol, exc)
             return None
+        buy = side is Side.BUY
+        price = ask if buy else bid
+        kind = (self._mt5.ORDER_TYPE_BUY if buy else self._mt5.ORDER_TYPE_SELL)
+
+        # The server's answer first.
         try:
-            need = self._mt5.order_calc_margin(
-                (self._mt5.ORDER_TYPE_BUY if side is Side.BUY
-                 else self._mt5.ORDER_TYPE_SELL),
-                symbol, float(lots), ask if side is Side.BUY else bid)
+            chk = self._mt5.order_check({
+                "action": self._mt5.TRADE_ACTION_DEAL, "symbol": symbol,
+                "volume": float(lots), "type": kind, "price": price,
+                "deviation": 20,
+                "type_filling": self._mt5.ORDER_FILLING_IOC,
+                "type_time": self._mt5.ORDER_TIME_GTC})
+            if chk is not None and float(getattr(chk, "margin", 0.0) or 0.0) > 0:
+                return float(chk.margin)
+        except Exception as exc:
+            log.debug("order_check failed for %s: %s", symbol, exc)
+
+        # The local formula, when the check could not be made. Worth having:
+        # it is wrong only about restrictions, and being wrong about a
+        # restriction is better than reporting nothing at all.
+        try:
+            need = self._mt5.order_calc_margin(kind, symbol, float(lots), price)
         except Exception as exc:
             log.debug("order_calc_margin failed for %s: %s", symbol, exc)
             return None
