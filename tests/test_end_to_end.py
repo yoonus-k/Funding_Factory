@@ -629,12 +629,21 @@ class TestAHedgeTheBrokerWouldNotTakeIsRetried:
 
 
 class TestTheBrokerIsAskedWhatTheHedgeWouldCost:
-    """Exness caps new XAU/XAG at 1:200 from 15 minutes before a high-impact
-    release to 5 minutes after, and does it by raising the MARGIN REQUIREMENT
-    -- `account_info().leverage` reports 2000 throughout. One lot of gold at
-    4,057 costs 202.85 at 1:2000 and 2,028.50 at 1:200, against about 1,160 of
-    free margin on this float. Inside a news window the hedge this account
-    places every day cannot be placed at all.
+    """Exness caps new XAU/XAG at 1:200 around high-impact news, and does it
+    by raising the MARGIN REQUIREMENT server-side -- `account_info().leverage`
+    reports 2000 throughout. One lot of gold at 4,057 costs 202.85 at 1:2000
+    and 2,028.50 at 1:200, against about 1,160 of free margin on this float.
+
+    **AND IT IS ASKED WITH `order_check`, NOT `order_calc_margin`.**
+    `order_calc_margin` is a LOCAL formula: the terminal reads the symbol spec
+    and the account leverage and divides for itself. On this broker
+    `margin_initial` is 0.0, so it reduces to notional / account_leverage and
+    returns the account tier for ever -- measured 28 Oct 2026, a flat 1:2000
+    at every size from 0.01 to 5 lots, one minute before an FOMC release. It
+    cannot report a restriction at all.
+
+    `order_check` validates the request the agent would actually send and
+    returns the broker's verdict with the figure. See `Session.margin_quote`.
     """
 
     def _thin(self, rig, restriction):
@@ -683,6 +692,35 @@ class TestTheBrokerIsAskedWhatTheHedgeWouldCost:
         t = self._thin(rig, 1.0)
         assert len(rig.hedge_term.positions()) == 1
         assert rig.store.get_pair(t).state == "open"
+
+    def test_the_quote_says_where_its_answer_came_from(self, rig):
+        """"The server said so" and "we worked it out" are different claims,
+        and the dashboard draws them differently -- a locally-computed margin
+        is an amber there, because it is the number that was wrong for a
+        fortnight."""
+        q = rig.hedge_term.margin_quote("XAUUSDr", Side.SELL, 1.0)
+        assert q.source == "server"
+        assert q.accepted is True
+        assert q.margin and q.margin > 0
+
+    def test_a_priced_order_can_still_be_refused(self, rig):
+        """**THE CASE `order_calc_margin` COULD NEVER REPORT.** It has no
+        verdict to give: it returns a number whether or not the broker would
+        take the order. A refusal found at send time is a prop position left
+        uncovered while we find out."""
+        rig.hedge_term.margin_refuses = True
+        q = rig.hedge_term.margin_quote("XAUUSDr", Side.SELL, 1.0)
+        assert q.margin and q.margin > 0, "it was priced perfectly"
+        assert q.accepted is False
+        assert q.retcode == 10019
+        assert "No money" in q.comment
+
+    def test_a_question_that_cannot_be_asked_has_no_verdict(self, rig):
+        rig.hedge_term.margin_unavailable = True
+        q = rig.hedge_term.margin_quote("XAUUSDr", Side.SELL, 1.0)
+        assert q.margin is None
+        assert q.accepted is None, (
+            "unknown must never be reported as the broker saying yes or no")
 
     def test_the_account_reports_its_leverage_and_margin_level(self, rig):
         rig.hedge_term._balance = 1400.0

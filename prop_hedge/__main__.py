@@ -412,13 +412,32 @@ def _capacity_facts(session, role, mandate) -> dict:
         log.debug("no tick for %s: %s", hedge_sym, exc)
         out["spread_points"] = None
 
-    need = None
+    # **THE SERVER'S ANSWER, AND ITS VERDICT.** `margin_quote` runs
+    # `order_check` -- the same call the terminal makes to decide whether to
+    # grey out the Buy button -- so this reports not only what the next hedge
+    # would cost but whether the broker would take it at all. Those are
+    # different questions: an order can be priced perfectly and still be
+    # refused, and a refusal discovered at send time is a prop position left
+    # uncovered while we find out.
+    #
+    # `source` travels with it because the two ways of answering are not
+    # equally trustworthy. "local" means `order_check` could not be made and
+    # this is `order_calc_margin`, which on this broker reduces to
+    # notional / account_leverage and cannot show a restriction at all.
+    quote = None
     try:
         # The side does not matter for margin on a symmetric instrument, and
         # SELL is what a long prop trade is mirrored with -- the common case.
-        need = session.margin_for(hedge_sym, Side.SELL, per_lot)
+        quote = session.margin_quote(hedge_sym, Side.SELL, per_lot)
     except Exception as exc:
         log.debug("cannot price the margin for %s: %s", hedge_sym, exc)
+    need = None if quote is None else quote.margin
+    if quote is not None:
+        out["margin_source"] = quote.source
+        if quote.accepted is not None:
+            out["margin_accepted"] = bool(quote.accepted)
+            out["margin_retcode"] = quote.retcode
+            out["margin_comment"] = quote.comment
     if need is None or need <= 0:
         # NOT zero, and not omitted silently: "we could not ask" and "it is
         # free" are opposite readings and the gate must be able to tell them
@@ -432,7 +451,9 @@ def _capacity_facts(session, role, mandate) -> dict:
     out["prop_lots_affordable"] = round(usable / need, 2) if need else 0.0
     # What the broker is charging relative to the account's nominal tier. 1.0
     # is unrestricted; ~10 is a news window. Derived rather than asked because
-    # no API reports it, but it is the single most legible number here.
+    # no API reports it, but it is the single most legible number here -- and
+    # with `order_check` behind `need` it is now the SERVER's division, not
+    # the terminal's, so a restriction can actually reach it.
     try:
         notional = per_lot * spec.contract_size * session.tick(hedge_sym)[0]
         implied = notional / need if need else 0.0

@@ -74,6 +74,10 @@ class FakeSession:
         self.margin_used: float = 0.0
         self.restriction: float = 1.0
         self.margin_unavailable: bool = False
+        #: The server prices the order and then declines it -- 10019 "No
+        #: money". `order_calc_margin` could never report this; `order_check`
+        #: is how the agent finds out before a prop position goes uncovered.
+        self.margin_refuses: bool = False
         # A STANDING failure, which the fake had no way to express. Every
         # refusal it could model cleared itself on the next call, so no test
         # could describe a market that stays shut -- which is the condition
@@ -189,6 +193,24 @@ class FakeSession:
             return None
         notional = float(lots) * spec.contract_size * self._bid
         return notional / max(1.0, self.leverage / self.restriction)
+
+    def margin_quote(self, symbol: str, side: Side, lots: float):
+        """The same figure, with the broker's verdict attached.
+
+        A FAKE THAT ALWAYS SAYS YES IS NOT A TEST DOUBLE. `margin_refuses`
+        models the answer that actually hurts -- a server that prices the
+        order and then declines it -- which is the case `order_check` was
+        adopted to catch and which `order_calc_margin` could never report.
+        """
+        from .session import MarginQuote
+        need = self.margin_for(symbol, side, lots)
+        if need is None:
+            return MarginQuote(margin=None)
+        if self.margin_refuses:
+            return MarginQuote(margin=need, accepted=False, retcode=10019,
+                               comment="No money", source="server")
+        return MarginQuote(margin=need, accepted=True, retcode=0,
+                           comment="Done", source="server")
 
     def positions(self, symbol: str | None = None) -> list[Position]:
         return [p for p in self._positions.values()

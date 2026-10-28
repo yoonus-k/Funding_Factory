@@ -205,6 +205,42 @@ _DEAL_CLOSES = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class MarginQuote:
+    """What the next order would cost, and whether it would be taken.
+
+    **TWO ANSWERS, BECAUSE THE SECOND ONE IS THE ONE THAT MATTERS.** A margin
+    figure says what a hedge would hold; `accepted` says whether the broker
+    would take it at all. They are not the same question: an order can be
+    priced perfectly and still be refused.
+
+    `source` is how the figure was obtained, and it is reported rather than
+    hidden because the two are not equally trustworthy:
+
+      "server"  -- `order_check`, the same call the terminal makes to decide
+                   whether to grey out the Buy button. The server's own
+                   answer, under whatever rule it has in force this instant.
+      "local"   -- `order_calc_margin`, a formula the TERMINAL evaluates:
+                   symbol spec and account leverage, nothing else. On this
+                   broker `margin_initial` is 0.0, so it reduces to
+                   notional / account_leverage and returns the account tier
+                   for ever. It cannot show a restriction, by construction.
+      "none"    -- the question could not be asked.
+    """
+    margin: float | None
+    accepted: bool | None = None     # None: the server was not asked
+    retcode: int | None = None
+    comment: str = ""
+    source: str = "none"
+
+
+#: What `order_check` returns when the request is fine. 0 is what the Python
+#: binding gives for a clean check; 10009 is TRADE_RETCODE_DONE, which some
+#: builds return instead. Anything else is the broker declining, and the two
+#: that matter here are 10019 (no money) and 10018 (market closed).
+MARGIN_CHECK_OK = (0, 10009)
+
+
 @runtime_checkable
 class Session(Protocol):
     """What the roles are allowed to know about a terminal."""
@@ -218,6 +254,8 @@ class Session(Protocol):
     def tick(self, symbol: str) -> tuple[float, float]: ...   # (bid, ask)
     def margin_for(self, symbol: str, side: Side,
                    lots: float) -> float | None: ...
+    def margin_quote(self, symbol: str, side: Side,
+                     lots: float) -> MarginQuote: ...
     def charged_cost(self, position_ticket: int) -> float: ...
     def closed_cost(self, position_ticket: int) -> float: ...
     def closed_pnl(self, position_ticket: int) -> float | None: ...
@@ -271,6 +309,8 @@ class ReadOnly:
     def tick(self, symbol): return self._inner.tick(symbol)
     def margin_for(self, symbol, side, lots):
         return self._inner.margin_for(symbol, side, lots)
+    def margin_quote(self, symbol, side, lots):
+        return self._inner.margin_quote(symbol, side, lots)
     def closed_cost(self, position_ticket): return self._inner.closed_cost(position_ticket)
     def charged_cost(self, position_ticket):
         return self._inner.charged_cost(position_ticket)
@@ -450,58 +490,59 @@ class Mt5Session:
                    lots: float) -> float | None:
         """What the broker would charge to open this order RIGHT NOW.
 
-        **ASK THE BROKER, DO NOT COMPUTE FROM THE LEVERAGE.** This looks like
-        something arithmetic could answer -- notional divided by leverage --
-        and on gold at this broker that answer is wrong for a quarter of the
-        trading week.
-
-        Exness caps new XAU/XAG positions at 1:200 from 15 minutes before a
-        high-impact release until 5 minutes after, and at 1:1000 for the 30
-        minutes before the daily break. It does this by raising the MARGIN
-        REQUIREMENT on the symbol, not by changing the account: throughout
-        every one of those windows `account_info().leverage` goes on reporting
-        2000. On a 1,362 float, one lot of gold costs 202.85 at 1:2000 and
-        2,028.50 at 1:200 -- so inside a news window the hedge this account
-        places every day cannot be placed at all, and a margin-rejected send
-        is a prop trade that never gets hedged.
-
-        **`order_check`, NOT `order_calc_margin`.** They are not the same
-        question, and the difference is the whole point of this method.
-
-        `order_calc_margin` is a LOCAL formula: the terminal reads the symbol
-        specification and the account leverage and does the division itself.
-        Measured on this account on 28 Oct 2026, `margin_initial` is 0.0, so
-        it reduces to `notional / account_leverage` -- which means it returns
-        the account tier and nothing else, for ever, whatever rule the server
-        has in force. It cannot report a restriction by construction.
-
-        `order_check` validates the actual REQUEST. It is the same call the
-        terminal makes to decide whether to grey out the Buy button, it
-        returns the margin that order would hold, and it returns a `retcode`
-        -- so a hedge that would be refused for margin says so HERE, before
-        anything is sent. Nothing is placed, modified or reserved by it.
-
-        Measured side by side at 19:07 UTC, 0.01 to 5.00 lots: identical
-        figures and `retcode` 0. So this is not a worse number in the ordinary
-        case, and it is the only one of the two that can ever be a better one.
+        The figure alone, for callers that only have to decide whether the
+        float can carry it. `margin_quote` is the same question with the
+        broker's verdict attached.
 
         None means the question could not be asked -- an unknown symbol, no
         tick, a terminal that went away. The caller treats that as "unknown",
         never as "affordable": refusing to hedge because a check failed would
         be the check doing the damage it exists to prevent.
         """
+        return self.margin_quote(symbol, side, lots).margin
+
+    def margin_quote(self, symbol: str, side: Side,
+                     lots: float) -> MarginQuote:
+        """**ASK THE SERVER, NOT THE TERMINAL.**
+
+        This looks like something arithmetic could answer -- notional divided
+        by leverage -- and that answer is wrong for a quarter of the trading
+        week. Exness caps new XAU/XAG around high-impact news, before the daily
+        break and over the weekend, and it does it server-side at order time:
+        `account_info().leverage` goes on reporting 2000 throughout.
+
+        `order_calc_margin` cannot help, and the reason is worth stating
+        plainly because this code used it for a fortnight believing it could.
+        It is a LOCAL formula. The terminal reads the symbol specification and
+        the account leverage and does the division itself. Measured here on
+        28 Oct 2026, `margin_initial` is 0.0, so it reduces to
+        `notional / account_leverage`: it returns the account tier, for ever,
+        whatever the server has in force. A restriction is invisible to it by
+        construction.
+
+        `order_check` validates the actual request -- the same call the
+        terminal makes to decide whether to grey out the Buy button. It gives
+        the margin that order would hold AND a retcode, so a hedge that would
+        be refused says so HERE, before a prop position is left uncovered
+        waiting for a send that was never going to be taken. **Nothing is
+        placed, modified or reserved by it.**
+
+        Measured side by side at 19:07 UTC on 28 Oct, 0.01 to 5.00 lots:
+        identical figures, retcode 0 throughout. So it is not a worse number
+        in the ordinary case, and it is the only one of the two that can ever
+        be a better one.
+        """
         if self._mt5 is None:
-            return None
+            return MarginQuote(margin=None)
         try:
             bid, ask = self.tick(symbol)
         except Exception as exc:
             log.debug("no tick to price margin for %s: %s", symbol, exc)
-            return None
+            return MarginQuote(margin=None)
         buy = side is Side.BUY
         price = ask if buy else bid
         kind = (self._mt5.ORDER_TYPE_BUY if buy else self._mt5.ORDER_TYPE_SELL)
 
-        # The server's answer first.
         try:
             chk = self._mt5.order_check({
                 "action": self._mt5.TRADE_ACTION_DEAL, "symbol": symbol,
@@ -509,20 +550,31 @@ class Mt5Session:
                 "deviation": 20,
                 "type_filling": self._mt5.ORDER_FILLING_IOC,
                 "type_time": self._mt5.ORDER_TIME_GTC})
-            if chk is not None and float(getattr(chk, "margin", 0.0) or 0.0) > 0:
-                return float(chk.margin)
         except Exception as exc:
             log.debug("order_check failed for %s: %s", symbol, exc)
+            chk = None
+        if chk is not None:
+            code = int(getattr(chk, "retcode", -1))
+            margin = float(getattr(chk, "margin", 0.0) or 0.0)
+            if margin > 0 or code in MARGIN_CHECK_OK:
+                return MarginQuote(
+                    margin=margin or None,
+                    accepted=code in MARGIN_CHECK_OK, retcode=code,
+                    comment=str(getattr(chk, "comment", "") or ""),
+                    source="server")
 
-        # The local formula, when the check could not be made. Worth having:
+        # The local formula, when the check could not be made. Worth keeping:
         # it is wrong only about restrictions, and being wrong about a
-        # restriction is better than reporting nothing at all.
+        # restriction beats reporting nothing at all. Flagged as "local" so
+        # nothing downstream mistakes it for the server's answer.
         try:
             need = self._mt5.order_calc_margin(kind, symbol, float(lots), price)
         except Exception as exc:
             log.debug("order_calc_margin failed for %s: %s", symbol, exc)
-            return None
-        return None if need is None else float(need)
+            return MarginQuote(margin=None)
+        if need is None:
+            return MarginQuote(margin=None)
+        return MarginQuote(margin=float(need), source="local")
 
     # -- writes -----------------------------------------------------------
     def place_market(self, *, symbol, side, lots, sl, tp, comment) -> OrderResult:
