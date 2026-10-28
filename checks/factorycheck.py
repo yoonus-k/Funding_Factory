@@ -999,9 +999,21 @@ def test_the_news_cap_is_what_the_float_is_priced_at():
     for every size from 0.01 to 5 lots.
 
     So the row reported "1:2000 - matches the account tier" in the very minute
-    it was written to go amber, and the float was reported as covering ten
-    times the prop lots a hedge sent in that minute could actually have been
-    opened with. Both are the calendar's job now.
+    it was written to go amber.
+
+    **AND THEN THE CORRECTION OVERSHOT.** The next version reported the
+    published cap as the leverage IN FORCE and priced the float at it. It is
+    not a reading: on 28 Oct 2026 the hedge for a 5-lot prop trade opened at
+    18:27:39 UTC -- inside the window, two and a half minutes before the FOMC
+    statement -- and the server took 70.63 margin on 141,268 notional. 1:2000.
+    The cap did not apply to this account, and a dashboard asserting 1:200
+    against a terminal showing 1:2000 everywhere is how an operator learns to
+    stop believing the dashboard.
+
+    What this pins, therefore: the quoted figure is reported as quoted, the cap
+    is named as a RISK in the sentence rather than substituted for the number,
+    and the margin the broker actually charged on what is open -- the one
+    figure here the server itself produced -- gets its own row.
     """
     print("\n23c. the news cap, which the broker's own quote cannot show")
     conn = fresh()
@@ -1026,9 +1038,12 @@ def test_the_news_cap_is_what_the_float_is_priced_at():
                     "k_per_percent": live_k}
             if role == "hedge":
                 # What the terminal quotes: 1:2000, inside the window and out.
+                # And what the broker CHARGED on what is open: the live shape
+                # of 28 Oct, 70.63 against 141,268.
                 body.update(leverage=2000, margin_level=670.0,
                             margin_priced=True, margin_per_prop_lot=203.0,
-                            prop_lots_affordable=2.85, effective_leverage=2000)
+                            prop_lots_affordable=2.85, effective_leverage=2000,
+                            margin=70.63, open_notional=141268.26)
             factory.heartbeat(conn, body, node_id=node)
 
     def rows():
@@ -1041,6 +1056,11 @@ def test_the_news_cap_is_what_the_float_is_priced_at():
     check("...and the float is priced at it",
           r["capacity"]["value"], "covers 2.9 prop lots")
 
+    # **THE ONLY FIGURE ON THIS TILE THE BROKER PRODUCED.** Everything else is
+    # the terminal dividing notional by the account leverage for itself.
+    check("the margin actually charged is reported as its own row",
+          r["charged"]["value"], "1:2,000")
+
     # A HIGH-IMPACT RELEASE, RIGHT NOW. `preflight` asks the calendar for the
     # real current moment, so the event has to be at it.
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -1052,24 +1072,28 @@ def test_the_news_cap_is_what_the_float_is_priced_at():
                   _ago(60), _ago(60)))
     r = rows()
 
-    # THE CAP, NOT THE QUOTE. The quote has not moved -- it cannot -- and the
-    # row no longer pretends that means nothing is in force.
-    check("inside a window the cap is what is reported",
-          r["restriction"]["value"], "1:200 news cap")
+    # **THE QUOTE IS STILL THE QUOTE.** It has not moved -- it cannot -- and
+    # the row neither pretends that means nothing is in force nor asserts a cap
+    # nobody has observed on this account.
+    check("inside a window the quote is still reported as quoted",
+          r["restriction"]["value"], "1:2000 quoted · cap unknown")
     check("...as a warning rather than a second blocker",
           r["restriction"]["state"], "warn")
-    check("...and it says the terminal cannot see it",
-          "cannot see the cap" in r["restriction"]["detail"], True)
+    check("...saying the terminal cannot see a server-side cap",
+          "cannot see a cap" in r["restriction"]["detail"], True)
+    check("...and that the cap is a risk, not a reading",
+          "risk rather than a certainty" in r["restriction"]["detail"], True)
 
-    # **THE ONE THAT COSTS MONEY.** 203 at 1:2000 is 2,030 at 1:200, so the
-    # float covers a tenth of what the quote implies. Reporting the quote's
-    # figure here is reporting ten times the cover that exists.
-    check("the float is priced at the cap, not at the quote",
-          r["capacity"]["value"], "covers 0.3 at 1:200")
-    check("...which is below one prop lot, so it blocks",
-          r["capacity"]["state"], "bad")
-    check("...and the sentence names the cap",
-          "news cap" in r["capacity"]["detail"], True)
+    # THE NUMBER STAYS THE MEASURED ONE. 2.85 prop lots is what the broker is
+    # quoting; what the published cap WOULD make of it belongs in the sentence.
+    check("the float keeps the figure the broker quoted",
+          r["capacity"]["value"], "covers 2.9 prop lots")
+    check("...and the sentence says what the cap would make of it",
+          "it covers 0.3 instead" in r["capacity"]["detail"], True)
+    # Thin cover UNDER THE CAP is an amber: the quoted figure is fine, and the
+    # published rule turning out to be real would leave a prop trade naked.
+    check("...which is under one lot, so the row goes amber",
+          r["capacity"]["state"], "warn")
 
     # THE WINDOW ITSELF SPEAKS THE DESK'S CLOCK. It said "until 18:40 UTC" on
     # a page where every other time is Riyadh -- the one number telling you

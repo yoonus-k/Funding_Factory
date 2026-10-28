@@ -2531,24 +2531,23 @@ def preflight(conn: sqlite3.Connection) -> dict:
         affordable = hf.get("prop_lots_affordable")
         eff = hf.get("effective_leverage")
 
-        # **PRICED AT THE CAP, NOT AT THE QUOTE.** `margin_per_prop_lot` comes
-        # from `order_calc_margin`, which is arithmetic the TERMINAL does from
-        # the symbol spec and the account leverage -- and Exness's news cap is
-        # neither of those. Measured on this account at 17:59 UTC on 28 Oct
-        # 2026, one minute before an FOMC release and inside Exness's own
-        # 15-minutes-before window: `margin_initial` was 0.0 and the quote came
-        # back at exactly 1:2000 for every size from 0.01 to 5 lots.
+        # **WHAT THE CAP WOULD COST, ALONGSIDE WHAT IS ACTUALLY QUOTED.**
         #
-        # So the quote is blind to the cap, and the float "covers 105.2 prop
-        # lots" was a figure computed at ten times the leverage a hedge sent
-        # in that minute would actually get. Scaled here instead, and the row
-        # says which number it is showing.
-        at_cap = False
-        if capped and per_lot and eff and float(eff) > news_cap:
-            scale = float(eff) / float(news_cap)
-            per_lot = float(per_lot) * scale
-            affordable = float(affordable or 0.0) / scale
-            at_cap = True
+        # This substituted the capped figure for the quoted one for about half
+        # an hour, and that was a step too far. Exness PUBLISHES a 1:200 cap on
+        # new XAU/XAG around high-impact news, but on 28 Oct 2026 the hedge for
+        # a 5-lot prop trade went on at 18:27:39 UTC -- inside the window, two
+        # and a half minutes before the FOMC statement -- and the server took
+        # 70.63 margin on 141,268 notional. That is 1:2000. The cap did not
+        # apply.
+        #
+        # A published rule is not a reading. The dashboard shows the measured
+        # number and says what the cap WOULD make of it, which is the honest
+        # shape: a risk named, not a fact invented. `capped_lots` is the
+        # conservative figure and it lives in the sentence, not in the value.
+        capped_lots = None
+        if capped and eff and float(eff) > news_cap:
+            capped_lots = float(affordable or 0.0) * news_cap / float(eff)
 
         if not hf.get("margin_priced"):
             # NOT a pass. "We could not ask" and "it is affordable" are
@@ -2560,21 +2559,30 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   warn=True, value="not priced")
         else:
             ok = float(affordable or 0.0) >= 1.0
-            at = (f" at the 1:{news_cap} news cap" if at_cap else "")
             detail = (f"{equity:,.0f} {cur} - covers {affordable:.1f} prop "
-                      f"lots at {per_lot:,.2f} margin each{at} "
+                      f"lots at {per_lot:,.2f} margin each "
                       f"({factor:.4f} hedge lots per prop lot)")
+            if capped_lots is not None:
+                detail += (f". If the broker's published 1:{news_cap} news cap "
+                           f"applies to this account it covers {capped_lots:.1f} "
+                           f"instead - it did NOT on 28 Oct")
+            # Thin cover UNDER THE CAP is worth an amber even though the
+            # quoted figure is fine: it is the one case where the published
+            # rule turning out to be real costs a naked prop position. An
+            # amber, not a red -- the measured number says the hedge goes out,
+            # and `ok` stays the measured number's verdict.
+            thin_at_cap = capped_lots is not None and capped_lots < 1.0
             check("capacity", "hedge account", ok, detail,
                   "the float cannot cover one prop lot at the margin the "
                   "broker is charging right now - add funds, lower the hedge "
                   "ratio, or wait for the restriction to lift",
-                  value=f"covers {float(affordable or 0.0):.1f}"
-                        + (f" at 1:{news_cap}" if at_cap else " prop lots"))
+                  warn=ok and thin_at_cap,
+                  value=f"covers {float(affordable or 0.0):.1f} prop lots")
 
-        # The account's own tier, separately. Not the blocking check --
-        # Exness restricts by raising margin and leaves this reporting 2000
-        # throughout a news window -- but a broker-side change to the account
-        # has no other way of being seen.
+        # The account's own tier. It does not move for a news window -- if
+        # Exness caps, it caps the symbol's requirement server-side and leaves
+        # this reporting 2000 -- so this is here to catch a broker-side change
+        # to the ACCOUNT, which has no other way of being seen.
         lev = int(hf.get("leverage") or 0)
         floor = int(_pol(pol_row, "hedge_min_leverage", 2000))
         if lev:
@@ -2617,16 +2625,41 @@ def preflight(conn: sqlite3.Connection) -> dict:
         # cap and says the quote cannot confirm it; outside one it reports the
         # implied figure, which still catches a restriction that DOES reach the
         # symbol spec (a weekend margin change, a broker-side tier move).
+        # **THE BROKER'S OWN ANSWER, WHEN THERE IS ONE.** Every other leverage
+        # figure on this tile is the terminal's arithmetic. This one is the
+        # margin the SERVER decided to take against what is actually open, and
+        # it is the only row here that could have settled the question: on
+        # 28 Oct a hedge opened at 18:27:39 UTC, inside the news window, was
+        # charged 70.63 on 141,268 -- 1:2000, cap or no cap.
+        notional = hf.get("open_notional")
+        margin_now = hf.get("margin")
+        if notional and margin_now:
+            charged = float(notional) / float(margin_now)
+            check("charged", "charged on open", True,
+                  f"the broker is holding {float(margin_now):,.2f} against "
+                  f"{float(notional):,.0f} of open hedge - 1:{charged:,.0f}. "
+                  f"This is what the server actually took, not what the "
+                  f"terminal calculates",
+                  "", value=f"1:{charged:,.0f}")
+
         if capped:
+            # NOT "1:200 in force". We do not know that, and for half an hour
+            # this row said it as a fact -- against a terminal showing 1:2000
+            # everywhere, which is the kind of disagreement that teaches an
+            # operator to stop believing the dashboard. What is true is that
+            # the quote CANNOT SEE a server-side cap, so its agreement with
+            # the account tier is not evidence of anything either way.
             check("restriction", "leverage in force", True,
-                  f"the broker caps new positions at 1:{news_cap} inside a "
-                  f"news window. The terminal prices margin itself and cannot "
-                  f"see the cap - it still quotes 1:{int(eff) if eff else lev}"
-                  f" - so the margin row above is computed at the cap instead",
-                  "nothing to fix: wait for the window to close. A hedge sent "
-                  f"now needs {int(float(eff or lev) / news_cap) if news_cap else 10}x "
-                  "the margin and may be refused outright",
-                  warn=True, value=f"1:{news_cap} news cap")
+                  f"1:{int(eff) if eff else lev} quoted - but the terminal "
+                  f"prices margin itself and cannot see a cap the server "
+                  f"applies at order time. Exness publishes 1:{news_cap} for "
+                  f"new gold around high-impact news; this account filled at "
+                  f"1:2000 inside a window on 28 Oct, so treat the cap as a "
+                  f"risk rather than a certainty",
+                  "the 'charged on open' row is the only figure here the "
+                  "broker itself produced - watch that one",
+                  warn=True,
+                  value=f"1:{int(eff) if eff else lev} quoted \u00b7 cap unknown")
         elif eff:
             restricted = bool(lev and int(eff) < lev * 0.9)
             check("restriction", "leverage in force", not restricted,
@@ -2670,9 +2703,10 @@ def preflight(conn: sqlite3.Connection) -> dict:
             check("news", "news window", False,
                   f"inside a high-impact window ({titles}) until "
                   f"{until} {db.DISPLAY_TZ_LABEL}",
-                  f"the hedge broker caps new gold positions at 1:{news_cap} "
-                  "around high-impact news - a hedge sent now is likely to be "
-                  "refused for margin",
+                  f"spreads widen and Exness publishes a 1:{news_cap} cap on "
+                  "new gold here. The cap was NOT applied to this account on "
+                  "28 Oct, so the certain cost is the spread and the slippage; "
+                  "the cap is a risk on top of it",
                   value=f"shut until {until}")
         elif nw.get("minutes_to_next") is not None and nw["minutes_to_next"] <= 60:
             nxt = nw.get("next") or {}
@@ -2720,7 +2754,9 @@ def preflight(conn: sqlite3.Connection) -> dict:
 #: than the rows it is summarising.
 GATE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("capacity", "margin", ("capacity", "margin_level")),
-    ("leverage", "leverage", ("restriction", "leverage")),
+    # `charged` leads: it is the only one of the three the broker itself
+    # produced, and the other two are the terminal's own arithmetic.
+    ("leverage", "leverage", ("charged", "restriction", "leverage")),
     ("news", "news", ("news", "news_feed")),
     ("venue", "venue", ("venue", "spread")),
     ("daily", "daily loss", ("daily_loss", "max_loss_room")),
