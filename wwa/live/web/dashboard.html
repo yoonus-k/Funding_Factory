@@ -478,25 +478,34 @@
         .theme-switch { min-width:2.1rem; padding-left:.45rem;
                         padding-right:.45rem; font-size:.95rem; line-height:1; }
 
-        .gate { position:relative; display:inline-flex; align-items:center;
-                gap:.55rem; cursor:help; }
+        .gate { position:relative; display:flex; align-items:center;
+                flex-wrap:wrap; gap:.35rem .55rem; cursor:help;
+                flex:1 1 auto; min-width:0; }
         .gate-words { font-size:.72rem; font-weight:600; letter-spacing:.06em; }
         .gate.ready    .gate-words { color:var(--accent-green); }
         .gate.degraded .gate-words { color:var(--accent-amber); }
         .gate.blocked  .gate-words { color:var(--accent-red); }
         .gate.shadow   .gate-words { color:var(--info); }
         .gate-head { font-size:.72rem; color:var(--text-dim); }
-        .gate-chips { display:inline-flex; gap:.45rem; align-items:center;
-                      margin-left:.3rem; }
-        .gate-chip { display:inline-flex; align-items:center; gap:.22rem;
-                     font-size:.66rem; color:var(--ink-faint); letter-spacing:.02em; }
+        .gate-chips { display:flex; flex-wrap:wrap; gap:.3rem .5rem;
+                      align-items:center; margin-left:auto; }
+        .gate-chip { display:inline-flex; align-items:center; gap:.25rem;
+                     font-size:.7rem; color:var(--ink-soft); letter-spacing:.01em;
+                     padding:.12rem .4rem; border-radius:999px;
+                     border:1px solid var(--ov-08); background:var(--ov-03);
+                     white-space:nowrap; }
         .gate-chip .ss-dot { width:.42rem; height:.42rem; }
         /* Only the healthy dot pulses, the same rule as `.ss-dot` itself: an
            animated fault reads as activity. In a row of eight that would be
            eight things moving, so nothing pulses here. */
         .gate-chip .ss-dot.ok { animation:none; }
-        .gate-chip.bad  { color:var(--bad-soft); }
-        .gate-chip.warn { color:var(--warn-soft); }
+        /* A failing chip is the only one that changes shape. Tinting all
+           ten would be ten colours competing; tinting one is a thing you see
+           without looking for it. */
+        .gate-chip.bad  { color:var(--bad-bright); border-color:var(--bad);
+                          background:var(--accent-red-glow); font-weight:600; }
+        .gate-chip.warn { color:var(--warn-soft); border-color:var(--warn-soft);
+                          font-weight:600; }
 
         /* The whole machine, on hover. Everything `preflight` knows, grouped
            the way the chips are, with the FIX on any row that is failing --
@@ -510,29 +519,84 @@
            does not help either: a fixed child of a stacking context is still
            confined to it. So `gateCardSetup` moves this element to <body> once
            and places it from the trigger's bounding rect. */
+        /* **A BOARD, NOT A COLUMN.** This was one narrow stack of twenty
+           rows, each carrying the full sentence its check writes, in .72rem
+           text with a 9.5rem label gutter -- so reading the state of a HEALTHY
+           system meant scrolling twenty paragraphs that all said the same
+           thing in different words. The one job a status light has is to be
+           read in a glance, and that card could not be.
+
+           What it is now: a tile per group, laid out across the width instead
+           of down it, and each row a LABEL and a FIGURE -- `1:2000`, `80 pts`,
+           `K 201.99`. The sentence is still there and it appears where it
+           earns its place: under a row that is not green, next to the fix. A
+           passing row has nothing to explain. */
         .gate-card {
             display:none; position:fixed; z-index:2147483000;
-            width:min(42rem, 82vw); max-height:70vh; overflow-y:auto;
-            padding:.85rem 1rem; border-radius:.6rem;
+            width:min(64rem, 94vw); max-height:78vh; overflow-y:auto;
+            padding:.9rem 1rem 1rem; border-radius:.75rem;
             background:var(--sheet); border:1px solid var(--panel-border);
             box-shadow:var(--shadow-lg); cursor:default;
             text-align:left;
         }
         .gate-card.open { display:block; }
-        .gate-card h4 { margin:0 0 .5rem; font-size:.74rem; letter-spacing:.06em;
-                        color:var(--ink-strong); font-weight:600; }
-        .gate-card .gate-why { font-size:.72rem; color:var(--text-dim);
-                               margin:0 0 .7rem; line-height:1.45; }
-        .gate-grp { margin-bottom:.55rem; }
-        .gate-grp-h { font-size:.63rem; text-transform:uppercase;
-                      letter-spacing:.09em; color:var(--ink-fainter); margin-bottom:.22rem; }
-        .gate-row { display:flex; gap:.5rem; align-items:flex-start;
-                    padding:.2rem 0; font-size:.72rem; line-height:1.4; }
-        .gate-row .ss-dot { margin-top:.33rem; width:.42rem; height:.42rem;
-                            animation:none; }
-        .gate-row .k { color:var(--ink-soft); min-width:9.5rem; flex:none; }
-        .gate-row .v { color:var(--ink-strong); }
-        .gate-row .fix { display:block; color:var(--warn-soft); margin-top:.15rem; }
+
+        .gate-card-h { display:flex; align-items:center; gap:.5rem;
+                       flex-wrap:wrap; padding-bottom:.6rem; margin-bottom:.75rem;
+                       border-bottom:1px solid var(--ov-08); }
+        .gate-card-h .ss-dot { width:.5rem; height:.5rem; }
+        .gate-card-h .w { font-size:.9rem; font-weight:700; letter-spacing:.04em;
+                          color:var(--ink-bright); }
+        .gate-card-h .q { font-size:.76rem; color:var(--text-dim); }
+        /* The count, at the far end: "all 21 checks clear" is the answer most
+           of the time, and a number is a faster read than twenty green dots. */
+        .gate-card-h .tally { margin-left:auto; font-size:.72rem; font-weight:600;
+                              color:var(--ink-soft); white-space:nowrap; }
+        .gate-card-h .tally.bad  { color:var(--bad-bright); }
+        .gate-card-h .tally.warn { color:var(--warn-soft); }
+
+        /* `auto-fill` and not `auto-fit`: with ten tiles and a 64rem card this
+           gives three or four even columns, and an odd last tile keeps its
+           width instead of stretching across the whole row. */
+        .gate-tiles { display:grid; gap:.5rem;
+                      grid-template-columns:repeat(auto-fill, minmax(15rem, 1fr)); }
+        .gate-tile { border:1px solid var(--ov-08); border-radius:.5rem;
+                     background:var(--ov-02); padding:.45rem .6rem .5rem; }
+        .gate-tile.bad  { border-color:var(--bad); background:var(--accent-red-glow); }
+        .gate-tile.warn { border-color:var(--warn-soft); }
+        /* A failing tile is pulled out of the grid flow to the front, so the
+           thing that is wrong is never three rows down behind nine that are
+           fine. `order` only, so nothing moves while everything passes. */
+        .gate-tile.bad  { order:-2; }
+        .gate-tile.warn { order:-1; }
+        .gate-tile-h { display:flex; align-items:center; gap:.35rem;
+                       font-size:.68rem; text-transform:uppercase;
+                       letter-spacing:.08em; color:var(--ink-fainter);
+                       margin-bottom:.3rem; }
+        .gate-tile.bad  .gate-tile-h { color:var(--bad-bright); }
+        .gate-tile.warn .gate-tile-h { color:var(--warn-soft); }
+        .gate-tile-h .ss-dot { width:.42rem; height:.42rem; animation:none; }
+
+        .gate-r { display:flex; align-items:baseline; gap:.6rem;
+                  padding:.14rem 0; font-size:.78rem; line-height:1.3; }
+        .gate-r .k { color:var(--ink-soft); white-space:nowrap;
+                     overflow:hidden; text-overflow:ellipsis; }
+        /* `tabular-nums` so a column of figures lines up on the decimal point
+           rather than wandering with the glyph widths. */
+        .gate-r .v { margin-left:auto; text-align:right; font-weight:600;
+                     color:var(--ink-strong); font-variant-numeric:tabular-nums; }
+        .gate-r.bad  .v { color:var(--bad-bright); }
+        .gate-r.warn .v { color:var(--warn-soft); }
+        /* NO DOT ON A PASSING ROW. The tile's own header carries one, and
+           three more green dots under a green header say nothing that the
+           header has not already said -- they are just three more things to
+           look past. A row that is not green gets one, and it is the only
+           mark in the tile. */
+        .gate-r .ss-dot { width:.38rem; height:.38rem; animation:none;
+                          align-self:center; }
+        .gate-note { font-size:.73rem; line-height:1.4; color:var(--text-dim);
+                     margin:.1rem 0 .35rem; }
+        .gate-note .fix { display:block; color:var(--warn-soft); margin-top:.12rem; }
 
         .ss-grid {
             display: grid;
@@ -1395,13 +1459,15 @@
             /* Nearly the full width: the detail card carries the fix text for
                every failing row, which is the thing somebody on a phone is
                actually trying to read. */
-            .gate-card { width:calc(100vw - 1.5rem); max-height:72vh;
-                         padding:.75rem .85rem; }
-            .gate-row { flex-wrap:wrap; }
-            .gate-row .k { min-width:0; flex-basis:100%;
-                           font-size:.66rem; text-transform:uppercase;
-                           letter-spacing:.06em; }
-            .gate-row .ss-dot { order:-1; }
+            .gate-card { width:calc(100vw - 1.5rem); max-height:78vh;
+                         padding:.75rem .8rem .85rem; }
+            /* One column. The tiles already stack themselves at this width --
+               `minmax(15rem, 1fr)` cannot fit two in 390px -- but saying it
+               outright stops a 420px phone getting two 7rem columns with a
+               figure wrapped under every label. */
+            .gate-tiles { grid-template-columns:1fr; gap:.45rem; }
+            .gate-card-h .q { flex-basis:100%; }
+            .gate-card-h .tally { margin-left:0; }
 
             /* The factory's own tab row carries a brand label and a gear
                besides its tabs. */
@@ -7799,40 +7865,82 @@ reset ${reset.accounts} account(s) to eval1 and `
                    <span class="ss-dot ${x.state}"></span>${escapeHtml(x.label)}</span>`
             ).join('');
 
-            /* The hover card. Every row, not only the failing ones: "what is the
-               system doing right now" is the question somebody hovers a status
-               light to ask, and answering only the unhappy half of it means the
-               green state teaches you nothing about what green covers. */
+            /* EVERY ROW, not only the failing ones: "what is the system doing
+               right now" is the question somebody opens a status light to ask,
+               and answering only the unhappy half of it means a green light
+               teaches you nothing about what green covers.
+
+               But every row does not mean every SENTENCE. Each check writes
+               two things -- a figure and an explanation -- and this draws the
+               figure always and the explanation only where it is needed, which
+               is under a row that is not green. See `preflight`'s `check()`. */
             const why = state === 'blocked'
-                ? 'A hedge sent right now would fail or be wrong. The prop side is '
-                  + 'read-only, so nothing here stops the trader — it tells you the '
-                  + 'next trade will not be covered.'
+                ? 'a hedge sent now would fail — nothing here stops the trader'
                 : state === 'shadow'
-                ? 'Everything is computed and nothing is sent. Arm the factory to '
-                  + 'go live.'
+                ? 'computed, not sent — arm the factory to go live'
                 : state === 'degraded'
-                ? 'The next prop trade will be hedged, but something below needs '
-                  + 'attention.'
-                : 'Every blocking factor passes. The next prop trade will be hedged.';
+                ? 'the hedge goes out; something below wants a look'
+                : 'the next prop trade will be hedged';
+
+            const all = groups.reduce((acc, x) => acc.concat(
+                x.rows && x.rows.length ? x.rows : [x]), []);
+            const nbad = all.filter(r => r.state === 'bad').length;
+            const nwarn = all.filter(r => r.state === 'warn').length;
+            const tally = nbad
+                ? `${nbad} blocking${nwarn ? ` · ${nwarn} to watch` : ''}`
+                : nwarn ? `${nwarn} to watch · ${all.length - nwarn} clear`
+                        : `all ${all.length} checks clear`;
+
+            /* A row inside the MANDATE tile called "mandate lineage" says
+               "mandate" twice. The server keeps the full label because two
+               checks key rows by it; the tile drops its own name off the
+               front, so the column reads lineage / max loss rather than
+               mandate lineage / max loss under a heading saying MANDATE. */
+            const trim = (label, group) => {
+                const l = String(label || ''), gl = String(group || '');
+                return (l.toLowerCase().startsWith(gl.toLowerCase() + ' ')
+                        && l.length > gl.length + 1) ? l.slice(gl.length + 1) : l;
+            };
 
             document.getElementById('gate-card').innerHTML =
-                `<h4>${escapeHtml(g.words || '')} — will the next prop trade be hedged?</h4>`
-                + `<p class="gate-why">${escapeHtml(why)}</p>`
-                + groups.map(x => `
-                    <div class="gate-grp">
-                      <div class="gate-grp-h">${escapeHtml(x.label)}</div>
-                      ${(x.rows && x.rows.length ? x.rows : [{
-                          state: x.state, label: x.label,
-                          detail: x.detail, fix: x.fix}]).map(r => `
-                        <div class="gate-row">
-                          <span class="ss-dot ${r.state}"></span>
-                          <span class="k">${escapeHtml(r.label || '')}</span>
-                          <span class="v">${escapeHtml(r.detail || '—')}
-                            ${r.state !== 'ok' && r.fix
-                                ? `<span class="fix">→ ${escapeHtml(r.fix)}</span>` : ''}
-                          </span>
-                        </div>`).join('')}
-                    </div>`).join('');
+                `<div class="gate-card-h">
+                   <span class="ss-dot ${GATE_DOT[state] || 'bad'}"></span>
+                   <span class="w">${escapeHtml(g.words || '')}</span>
+                   <span class="q">${escapeHtml(why)}</span>
+                   <span class="tally ${nbad ? 'bad' : nwarn ? 'warn' : ''}"
+                     >${escapeHtml(tally)}</span>
+                 </div>
+                 <div class="gate-tiles">`
+                + groups.map(x => {
+                    const rows = (x.rows && x.rows.length) ? x.rows : [x];
+                    return `<div class="gate-tile ${x.state === 'ok' ? '' : x.state}">
+                      <div class="gate-tile-h">
+                        <span class="ss-dot ${x.state}"></span>${escapeHtml(x.label)}
+                      </div>
+                      ${rows.map(r => {
+                          const v = r.value || r.detail || '—';
+                          /* The sentence is kept on the row as a native title
+                             even when it is not drawn. There is no second
+                             surface here to fight with -- the card IS the
+                             surface -- so it costs nothing and the long form
+                             stays one hover away on a row that is passing. */
+                          const long = (r.detail && r.detail !== v) ? r.detail : '';
+                          return `<div class="gate-r ${r.state === 'ok' ? '' : r.state}"
+                                   ${long ? `title="${escapeHtml(long)}"` : ''}>
+                              ${r.state === 'ok' ? ''
+                                  : `<span class="ss-dot ${r.state}"></span>`}
+                              <span class="k">${escapeHtml(trim(r.label, x.label))}</span>
+                              <span class="v">${escapeHtml(v)}</span>
+                            </div>`
+                            + (r.state !== 'ok' && (long || r.fix)
+                                ? `<div class="gate-note">${escapeHtml(long)}
+                                     ${r.fix ? `<span class="fix">→ ${escapeHtml(r.fix)}</span>` : ''}
+                                   </div>`
+                                : '');
+                      }).join('')}
+                    </div>`;
+                  }).join('')
+                + `</div>`;
         }
 
         function renderDaily(q) {

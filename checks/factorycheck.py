@@ -971,6 +971,20 @@ def test_the_hedge_gate_says_whether_the_next_trade_will_be_hedged():
     check("no preflight row is dropped on the way to the strip",
           seen, len(pf["rows"]))
 
+    # **THE CARD IS READ AT A GLANCE OR IT IS NOT READ AT ALL.** Every row
+    # carries a figure as well as a sentence, and the card draws the figure --
+    # `1:2000`, `80 pts`, `K 201.99` -- keeping the sentence for the rows that
+    # are failing, where it comes with the fix. A row whose `value` is its
+    # whole sentence is a row that was added without one, because `check()`
+    # falls back to `detail`; twenty of those are the column of paragraphs
+    # this layout replaced, growing back one check at a time.
+    longest = max(pf["rows"], key=lambda r: len(r["value"]))
+    check("every row carries a figure, not its sentence",
+          f"{longest['label']}: {len(longest['value'])} chars",
+          f"{longest['label']}: {min(len(longest['value']), 34)} chars")
+    check("...and none of them is blank",
+          [r["label"] for r in pf["rows"] if not r["value"]], [])
+
 
 def test_the_hedge_news_window_is_not_the_prop_firms():
     print("\n23b. one calendar, two questions")

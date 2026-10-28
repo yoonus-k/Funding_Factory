@@ -2271,15 +2271,27 @@ def preflight(conn: sqlite3.Connection) -> dict:
     """
     rows: list[dict] = []
 
-    def check(key, label, ok, detail, fix="", warn=False):
+    def check(key, label, ok, detail, fix="", warn=False, value=""):
         # `warn` means "this will not stop a hedge, but you should see it" --
         # shadow mode, a prop login that can trade, an empty symbol map. It
         # downgrades a pass as well as softening a failure, because a green
         # tick next to "nothing reaches a broker" is how an operator comes to
         # believe they are hedged when they are not.
+        #
+        # **TWO LENGTHS, BECAUSE THEY ANSWER TWO QUESTIONS.** `value` is the
+        # figure -- `1:2000`, `80 pts`, `K 201.99` -- and it is what the card
+        # draws on a row that passes. `detail` is the sentence, and it only
+        # earns its space when something is wrong. The card drew the sentence
+        # on every row for a while, which made twenty passing checks read as
+        # twenty paragraphs: the state of a HEALTHY system became the hardest
+        # thing on the page to take in, which is the one job a status light
+        # has.
+        #
+        # A row that gives no `value` falls back to its sentence, so a check
+        # added later is merely verbose rather than blank.
         state = "bad" if (not ok and not warn) else ("warn" if warn else "ok")
         rows.append({"key": key, "label": label, "state": state,
-                     "detail": detail, "fix": fix})
+                     "value": (value or detail), "detail": detail, "fix": fix})
 
     prop, hedge = _hb(conn, "prop"), _hb(conn, "hedge")
     pf = (prop or {}).get("facts") or {}
@@ -2309,19 +2321,22 @@ def preflight(conn: sqlite3.Connection) -> dict:
                      and age < AGENT_STALE_SECONDS)
         if hb is None:
             check(f"{role}_agent", f"{role} agent", False, "never reported",
-                  f"start the {role} agent from the setup window")
+                  f"start the {role} agent from the setup window",
+                  value="never seen")
         elif age is not None and age >= AGENT_STALE_SECONDS:
             check(f"{role}_agent", f"{role} agent", False,
                   f"last seen {age:.0f}s ago",
-                  "the agent is not running, or cannot reach this host")
+                  "the agent is not running, or cannot reach this host",
+                  value=f"{age:.0f}s ago")
         elif not hb["session_alive"]:
             check(f"{role}_agent", f"{role} agent", False,
                   "running, but its terminal is not connected",
-                  "check the MT5 terminal is open and logged in")
+                  "check the MT5 terminal is open and logged in",
+                  value="no terminal")
         else:
             login = (hb["facts"] or {}).get("broker_login") or "?"
             check(f"{role}_agent", f"{role} terminal", True,
-                  f"{login} - online", "")
+                  f"{login} - online", "", value=f"{login} online")
 
     # NO `prop is read-only` ROW. It used to sit here and it has been removed
     # deliberately: the investor login is belt to `ReadOnly`'s braces, and the
@@ -2336,7 +2351,8 @@ def preflight(conn: sqlite3.Connection) -> dict:
               ("algo trading on" if ok else "trading is NOT allowed") + as_of,
               "" if ok else "turn on Algo Trading in the hedge terminal "
                             "(Tools - Options - Expert Advisors, and the "
-                            "toolbar button)")
+                            "toolbar button)",
+              value=("algo on" if ok else "algo OFF"))
 
     # ---- the mandate -------------------------------------------------------
     #
@@ -2360,15 +2376,19 @@ def preflight(conn: sqlite3.Connection) -> dict:
         if usable and age_s is not None:
             detail = (f"lineage {held or hedge['lineage_id']} - "
                       f"K {k_held:.2f} - {age_s:.0f}s old{as_of}")
+            short = f"K {k_held:.2f} \u00b7 L{held or hedge['lineage_id']}"
         elif age_s is not None and age_s > ttl:
             detail = f"mandate is {age_s:.0f}s old, ttl {ttl:.0f}s{as_of}"
+            short = f"{age_s:.0f}s old"
         else:
             detail = (hf.get("mandate_why_not") or "no mandate") + as_of
+            short = "none"
         check("mandate", "mandate", usable, detail,
               "" if usable else "open a lineage. The agent stands itself down "
                                 "when there is none and picks the next one up "
                                 "within a refresh, so there is nothing to "
-                                "restart unless this persists")
+                                "restart unless this persists",
+              value=short)
 
         # The one that would have caught it: is the agent's K the LIVE one?
         live = hedger.mandate(conn)
@@ -2391,10 +2411,12 @@ def preflight(conn: sqlite3.Connection) -> dict:
                       "means it is not running - restart it. Over-hedging is "
                       "the dangerous direction: a full max-loss then pays out "
                       "MORE than the sunk cost, which makes failing the "
-                      "challenge profitable")
+                      "challenge profitable",
+                      value=f"L{held} vs L{live.get('lineage_id')}")
             else:
                 check("mandate lineage", "mandate lineage", True,
-                      f"agent and host agree on lineage {held}{as_of}", "")
+                      f"agent and host agree on lineage {held}{as_of}", "",
+                      value=f"L{held} agreed")
 
     # ---- the symbol map ----------------------------------------------------
     if hedge:
@@ -2402,21 +2424,26 @@ def preflight(conn: sqlite3.Connection) -> dict:
         smap = hf.get("symbol_map") or {}
         if not smap:
             check("symbol_map", "symbol map", True,
-                  "empty - both brokers use the same names", "", warn=True)
+                  "empty - both brokers use the same names", "", warn=True,
+                  value="not needed")
         elif unresolved:
             check("symbol_map", "symbol map", False,
                   f"{', '.join(unresolved)} does not resolve at the hedge broker",
                   "fix the name in Factory settings - symbol map "
-                  "(Exness raw suffixes gold as XAUUSDr)")
+                  "(Exness raw suffixes gold as XAUUSDr)",
+                  value=f"{', '.join(unresolved)} unresolved")
         else:
             check("symbol_map", "symbol map", True,
-                  " - ".join(f"{a} to {b}" for a, b in sorted(smap.items())), "")
+                  " - ".join(f"{a} to {b}" for a, b in sorted(smap.items())), "",
+                  value=" \u00b7 ".join(f"{a}\u2192{b}"
+                                    for a, b in sorted(smap.items())))
 
     if prop and pf.get("watch_symbol") and not pf.get("symbol_ok", True):
         check("prop_symbol", "prop symbol", False,
               f"{pf['watch_symbol']} does not exist at the prop broker",
               "a name this broker does not list means the watcher sees no "
-              "trades at all and reports nothing wrong")
+              "trades at all and reports nothing wrong",
+              value=f"{pf['watch_symbol']} missing")
 
     # ---- the max-loss line -------------------------------------------------
     #
@@ -2439,18 +2466,19 @@ def preflight(conn: sqlite3.Connection) -> dict:
         if theirs <= 0:
             check("max_loss", "max loss", True,
                   f"{mine:.2f}% from {src} - no open attempt to compare with",
-                  "", warn=True)
+                  "", warn=True, value=f"{mine:.2f}%")
         elif abs(mine - theirs) > 0.01:
             check("max_loss", "max loss", False,
                   f"the agent is using {mine:.2f}%, the firm's {stage} limit "
                   f"is {theirs:.2f}%",
                   "restart the prop agent so it takes the line from the "
                   "mandate. A looser line means a blown account goes "
-                  "unnoticed; a tighter one closes hedges on a live account")
+                  "unnoticed; a tighter one closes hedges on a live account",
+                  value=f"{mine:.2f}% vs {theirs:.2f}%")
         else:
             check("max_loss", "max loss", True,
                   f"{mine:.2f}% - the firm's {stage} limit, and the line K is "
-                  f"sized from", "")
+                  f"sized from", "", value=f"{mine:.2f}%")
 
     # ---- mode --------------------------------------------------------------
     if hedge:
@@ -2461,15 +2489,18 @@ def preflight(conn: sqlite3.Connection) -> dict:
             where = ("this host" if not hedge["execute"] else "the dashboard")
             check("mode", "mode", True,
                   f"SHADOW - nothing reaches a broker ({where} says no)",
-                  "", warn=True)
+                  "", warn=True, value="SHADOW")
         else:
             check("mode", "mode", True,
                   "executing" + (" - each hedge waits for a click" if confirm
-                                 else " - no confirmation"), "")
+                                 else " - no confirmation"), "",
+                  value="executing" + (" \u00b7 confirm" if confirm else ""))
         check("bus", "transport", True,
               {"direct": "local - prop talks straight to hedge",
                "local": "single process"}.get(
-                  hf.get("bus_mode") or "http", "online - via this host"), "")
+                  hf.get("bus_mode") or "http", "online - via this host"), "",
+              value={"direct": "local", "local": "one process"}.get(
+                  hf.get("bus_mode") or "http", "via host"))
 
     # ---- can the hedge account carry it ------------------------------------
     #
@@ -2492,7 +2523,7 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   f"{equity:,.0f} {cur} - {factor:.4f} hedge lots per prop lot"
                   f" - the broker could not price the margin",
                   "check the hedge symbol resolves and the terminal has a tick",
-                  warn=True)
+                  warn=True, value="not priced")
         else:
             ok = float(affordable or 0.0) >= 1.0
             detail = (f"{equity:,.0f} {cur} - covers {affordable:.1f} prop "
@@ -2501,7 +2532,8 @@ def preflight(conn: sqlite3.Connection) -> dict:
             check("capacity", "hedge account", ok, detail,
                   "the float cannot cover one prop lot at the margin the "
                   "broker is charging right now - add funds, lower the hedge "
-                  "ratio, or wait for the restriction to lift")
+                  "ratio, or wait for the restriction to lift",
+                  value=f"covers {float(affordable or 0.0):.1f} prop lots")
 
         # The account's own tier, separately. Not the blocking check --
         # Exness restricts by raising margin and leaves this reporting 2000
@@ -2510,11 +2542,14 @@ def preflight(conn: sqlite3.Connection) -> dict:
         lev = int(hf.get("leverage") or 0)
         floor = int(_pol(pol_row, "hedge_min_leverage", 2000))
         if lev:
-            check("leverage", "leverage", lev >= floor,
+            # "account tier", not "leverage": it sits in the LEVERAGE tile
+            # beside "in force", and two rows both called leverage showing the
+            # same number is how an operator stops reading either of them.
+            check("leverage", "account tier", lev >= floor,
                   f"1:{lev}" + ("" if lev >= floor else f" - below 1:{floor}"),
                   f"the account tier changed; one prop lot now needs "
                   f"{'more' if lev < floor else 'the usual'} margin",
-                  warn=lev < floor)
+                  warn=lev < floor, value=f"1:{lev}")
         # **THE ONE THAT MOVES.** `leverage` above is the account's nominal
         # tier and it reports 1:2000 straight through a news window, because
         # Exness restricts gold by raising the margin requirement on the SYMBOL
@@ -2538,7 +2573,8 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   "a news window, the daily break, or the weekend rule - the "
                   "hedge is sized the same but costs up to 10x more to open, "
                   "which is what the margin row above is measuring",
-                  warn=restricted)
+                  warn=restricted,
+                  value=f"1:{int(eff)}" + (" restricted" if restricted else ""))
 
         # Margin level: the number the broker liquidates on.
         lvl = hf.get("margin_level")
@@ -2549,7 +2585,8 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   f"{float(lvl):,.0f}%",
                   "the float is close to a stop-out; a liquidation closes "
                   "EVERY hedge at once and leaves every prop trade naked",
-                  warn=bad_at <= float(lvl) < warn_at)
+                  warn=bad_at <= float(lvl) < warn_at,
+                  value=f"{float(lvl):,.0f}%")
 
     # ---- is the hedge broker restricting leverage right now ----------------
     try:
@@ -2565,25 +2602,29 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   f"{str(nw['window']['to'])[11:16]} UTC",
                   "the hedge broker caps new gold positions at 1:200 around "
                   "high-impact news - a hedge sent now is likely to be "
-                  "refused for margin")
+                  "refused for margin",
+                  value=f"shut until {str(nw['window']['to'])[11:16]}z")
         elif nw.get("minutes_to_next") is not None and nw["minutes_to_next"] <= 60:
             nxt = nw.get("next") or {}
             check("news", "news window", True,
                   f"{nw['minutes_to_next']:.0f} min until the window opens "
                   f"({nxt.get('title') or 'a release'})",
-                  "size down or get the hedge in before the window", warn=True)
+                  "size down or get the hedge in before the window", warn=True,
+                  value=f"opens in {nw['minutes_to_next']:.0f}m")
         else:
             nxt = nw.get("next") or {}
             when = (f"next in {nw['minutes_to_next']:.0f} min"
                     if nw.get("minutes_to_next") is not None else "nothing ahead")
             check("news", "news window", True,
-                  f"clear - {when}" + (f" ({nxt.get('title')})" if nxt else ""), "")
+                  f"clear - {when}" + (f" ({nxt.get('title')})" if nxt else ""),
+                  "", value=("clear" if nw.get("minutes_to_next") is None
+                             else f"clear \u00b7 {nw['minutes_to_next']:.0f}m"))
         if nw.get("stale"):
             check("news_feed", "news calendar", True,
                   f"last refreshed {str(nw.get('last_refresh') or 'never')[:16]}"
                   f" - cannot see the window",
                   "the calendar is stale, so 'clear' means 'unknown'",
-                  warn=True)
+                  warn=True, value="stale")
 
     # ---- what a trade taken RIGHT NOW would run into ------------------------
     #
@@ -2696,20 +2737,28 @@ def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict) -> None:
         if room and room.get("rule_pct") is not None:
             st = str(room.get("status") or "ok")
             why = str(room.get("why") or "")
+            # The money still standing between the account and a failed day.
+            # `why` spells out the arithmetic -- the allowance, what was banked
+            # today, the price the day fails at -- and that sentence is worth
+            # reading once, when it is red. The figure is worth a glance always.
+            left = room.get("left")
+            short = (f"{float(left):,.0f} left" if left is not None
+                     else f"{st}")
             if st == "breached":
                 check("daily_loss", "daily loss", False, why,
                       "the firm counts this day as failed - a trade now risks "
-                      "an account that has already lost the day")
+                      "an account that has already lost the day",
+                      value="day LOST")
             elif st in ("danger", "warn"):
                 check("daily_loss", "daily loss", True, why,
                       "most of today's allowance is gone; one more loser "
-                      "reaches the line", warn=True)
+                      "reaches the line", warn=True, value=short)
             elif st == "stale":
                 check("daily_loss", "daily loss", True, why,
                       "these figures are as old as the prop agent's last "
-                      "heartbeat", warn=True)
+                      "heartbeat", warn=True, value=short)
             else:
-                check("daily_loss", "daily loss", True, why, "")
+                check("daily_loss", "daily loss", True, why, "", value=short)
 
         # -- and the line the whole model is sized against -------------------
         #
@@ -2736,7 +2785,7 @@ def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict) -> None:
                   f"{left:.2f}% left before the attempt fails",
                   "one more loser can end the attempt - this is the line K is "
                   "sized to return at",
-                  warn=0.5 < left <= 1.5)
+                  warn=0.5 < left <= 1.5, value=f"{left:.2f}% left")
 
     # -- is the hedge venue actually open ------------------------------------
     #
@@ -2749,7 +2798,8 @@ def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict) -> None:
               f"{hf.get('hedge_symbol') or 'the hedge symbol'} is not tradable "
               f"at the broker right now",
               "the hedge market is shut or the symbol is disabled - a prop "
-              "trade taken now cannot be covered until it opens")
+              "trade taken now cannot be covered until it opens",
+              value="SHUT")
 
     # -- how wide the book is ------------------------------------------------
     #
@@ -2766,7 +2816,8 @@ def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict) -> None:
               f"{float(spread):,.0f} pts",
               f"the book is wider than the {limit:,.0f}-point basis line - a "
               f"market hedge pays that before the trade has moved",
-              warn=limit * 0.5 < float(spread) <= limit)
+              warn=limit * 0.5 < float(spread) <= limit,
+              value=f"{float(spread):,.0f} pts")
 
     # NO `open alerts` OR `ledger agrees` ROW. Both were tried here and both
     # are removed deliberately.
@@ -2825,6 +2876,7 @@ def _gate(rows: list[dict], pol) -> dict:
             # unhedged pair, no drift. Say it, rather than leaving a hole in a
             # row whose whole value is that it is always the same shape.
             groups.append({"key": key, "label": label, "state": "ok",
+                           "value": "all hedged",
                            "detail": "every live pair is hedged", "fix": "",
                            "rows": []})
             continue
@@ -2834,6 +2886,7 @@ def _gate(rows: list[dict], pol) -> dict:
                  else "warn" if any(r["state"] == "warn" for r in mine) else "ok")
         lead = next((r for r in mine if r["state"] == state), mine[0])
         groups.append({"key": key, "label": label, "state": state,
+                       "value": lead.get("value") or lead.get("detail") or "",
                        "detail": lead.get("detail") or "",
                        "fix": lead.get("fix") or "",
                        "rows": mine})
@@ -2844,6 +2897,7 @@ def _gate(rows: list[dict], pol) -> dict:
                  else "warn" if any(r["state"] == "warn" for r in extra) else "ok")
         lead = next((r for r in extra if r["state"] == state), extra[0])
         groups.append({"key": "system", "label": "system", "state": state,
+                       "value": lead.get("value") or lead.get("detail") or "",
                        "detail": lead.get("detail") or "",
                        "fix": lead.get("fix") or "", "rows": extra})
 
@@ -2853,7 +2907,8 @@ def _gate(rows: list[dict], pol) -> dict:
 
     if blockers:
         state, words = "blocked", "BLOCKED"
-        headline = f"{blockers[0]['label']}: {blockers[0]['detail']}"
+        headline = (f"{blockers[0]['label']}: "
+                    f"{blockers[0].get('value') or blockers[0]['detail']}")
     elif shadow:
         state, words = "shadow", "SHADOW"
         headline = "nothing reaches a broker - arm the factory to go live"
@@ -2861,7 +2916,8 @@ def _gate(rows: list[dict], pol) -> dict:
         state, words = "degraded", "READY"
         headline = (f"{len(warnings)} warning"
                     f"{'s' if len(warnings) != 1 else ''}: "
-                    f"{warnings[0]['label']} - {warnings[0]['detail']}")
+                    f"{warnings[0]['label']} - "
+                    f"{warnings[0].get('value') or warnings[0]['detail']}")
     else:
         state, words = "ready", "HEDGING READY"
         headline = "the next prop trade will be hedged"
