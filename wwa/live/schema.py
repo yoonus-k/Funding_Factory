@@ -1711,8 +1711,7 @@ V30 = [
     "ALTER TABLE factory_policy ADD COLUMN hedge_news_lead_minutes INTEGER",
     "ALTER TABLE factory_policy ADD COLUMN hedge_news_tail_minutes INTEGER",
     # The account's nominal tier, below which the gate says so. Not the
-    # blocking check -- `order_calc_margin` is, because Exness restricts by
-    # raising margin and leaves `leverage` reporting 2000 throughout -- but a
+    # blocking check -- the broker's own `order_check` is, see V31 -- but a
     # broker-side change to the account itself has no other way of being seen.
     "ALTER TABLE factory_policy ADD COLUMN hedge_min_leverage INTEGER",
     # Margin level (equity/margin) floors. The number the broker liquidates on.
@@ -1730,21 +1729,28 @@ V30 = [
 V31 = [
     # **THE CAP THE BROKER APPLIES, WHICH THE TERMINAL CANNOT BE ASKED FOR.**
     #
-    # V30's comment above says the blocking check is `order_calc_margin`,
+    # V30's comment above said the blocking check was `order_calc_margin`,
     # "because Exness restricts by raising margin and leaves `leverage`
-    # reporting 2000 throughout". The first half is right and the second half
-    # is not: the margin is raised SERVER-SIDE at order time, while
-    # `order_calc_margin` is arithmetic the terminal does for itself from the
-    # symbol spec and the account leverage. Measured on the live float at
-    # 17:59 UTC on 28 Oct 2026, one minute before an FOMC release and inside
-    # Exness's own 15-minutes-before window: `margin_initial` 0.0, and the
-    # quote came back at exactly 1:2000 for every size from 0.01 to 5 lots.
+    # reporting 2000 throughout". The second half is right and the first half
+    # was not. `order_calc_margin` is a LOCAL formula: the terminal reads the
+    # symbol spec and the account leverage and divides for itself. Measured on
+    # the live float at 17:59 UTC on 28 Oct 2026, one minute before an FOMC
+    # release: `margin_initial` 0.0, and a flat 1:2000 at every size from 0.01
+    # to 5 lots. It returns the account tier for ever and cannot show a
+    # restriction at all.
     #
-    # So the quote cannot see the cap, and the calendar has to carry it. This
-    # is the number the gate prices the float at while a window is open --
-    # Exness publishes 1:200 for XAU/XAG, and it is a column rather than a
-    # constant because it is the broker's rule, not ours, and brokers change
-    # their rules without telling anybody.
+    # The agent asks `order_check` now -- the same call the terminal makes to
+    # decide whether to grey out the Buy button, which returns the margin that
+    # order would hold AND the broker's verdict on it. So a restriction
+    # arrives as a measurement and this column does NOT price anything.
+    #
+    # It is the cap Exness PUBLISHES for new XAU/XAG around high-impact news,
+    # named in the gate's news row so the operator knows what to watch for. A
+    # column rather than a constant because it is the broker's rule, not ours.
+    # It was briefly used to price the float and that was wrong: on 28 Oct the
+    # hedge for a 5-lot prop trade opened at 18:27:39 UTC, inside the window,
+    # and the server took 70.63 on 141,268 notional. 1:2000. The cap did not
+    # apply, and a published rule is not a reading.
     "ALTER TABLE factory_policy ADD COLUMN hedge_news_cap_leverage INTEGER",
     """UPDATE factory_policy
           SET hedge_news_cap_leverage = COALESCE(hedge_news_cap_leverage, 200)""",

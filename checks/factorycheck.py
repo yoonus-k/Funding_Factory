@@ -986,36 +986,33 @@ def test_the_hedge_gate_says_whether_the_next_trade_will_be_hedged():
           [r["label"] for r in pf["rows"] if not r["value"]], [])
 
 
-def test_the_news_cap_is_what_the_float_is_priced_at():
-    """**THE MARGIN QUOTE CANNOT SEE A NEWS WINDOW.**
+def test_the_margin_comes_from_the_broker_not_from_arithmetic():
+    """**ASK THE SERVER. TWO WRONG ANSWERS CAME FROM NOT ASKING IT.**
 
-    `effective_leverage` was built to catch Exness's 1:200 cap by inverting
-    `order_calc_margin` -- notional / what the broker just quoted. The premise
-    was wrong: `order_calc_margin` is arithmetic the TERMINAL does from the
-    symbol spec and the account leverage, and Exness raises the requirement
-    server-side at order time. Measured on the live float at 17:59 UTC on
-    28 Oct 2026, one minute before an FOMC release and inside Exness's own
-    window: `margin_initial` 0.0, and the quote came back at exactly 1:2000
-    for every size from 0.01 to 5 lots.
+    The first derived an "effective leverage in force" by inverting
+    `order_calc_margin`. That is a LOCAL formula -- the terminal reads the
+    symbol spec and the account leverage and divides for itself -- and on this
+    broker `margin_initial` is 0.0, so it reduces to notional /
+    account_leverage. It returns the account tier for ever. Measured 28 Oct
+    2026, one minute before an FOMC release: a flat 1:2000 at every size from
+    0.01 to 5 lots. The row could only ever echo the row above it, and it
+    printed "matches the account tier" inside the window it was written to
+    catch.
 
-    So the row reported "1:2000 - matches the account tier" in the very minute
-    it was written to go amber.
+    The second took Exness's published 1:200 news cap and priced the float at
+    it. Also wrong, and more dangerous: the hedge for a 5-lot prop trade
+    opened at 18:27:39 UTC that day -- inside the window, two and a half
+    minutes before the FOMC statement -- and the server took 70.63 on 141,268
+    notional. 1:2000. A dashboard asserting 1:200 against a terminal showing
+    1:2000 in every field teaches an operator to stop believing the dashboard.
 
-    **AND THEN THE CORRECTION OVERSHOT.** The next version reported the
-    published cap as the leverage IN FORCE and priced the float at it. It is
-    not a reading: on 28 Oct 2026 the hedge for a 5-lot prop trade opened at
-    18:27:39 UTC -- inside the window, two and a half minutes before the FOMC
-    statement -- and the server took 70.63 margin on 141,268 notional. 1:2000.
-    The cap did not apply to this account, and a dashboard asserting 1:200
-    against a terminal showing 1:2000 everywhere is how an operator learns to
-    stop believing the dashboard.
-
-    What this pins, therefore: the quoted figure is reported as quoted, the cap
-    is named as a RISK in the sentence rather than substituted for the number,
-    and the margin the broker actually charged on what is open -- the one
-    figure here the server itself produced -- gets its own row.
+    Both were the same mistake: reasoning about the broker instead of asking
+    it. The agent prices the next hedge with `order_check` now -- the same
+    call the terminal makes to decide whether to grey out the Buy button --
+    which returns the margin AND the broker's verdict on that exact order.
+    This pins what the gate does with both.
     """
-    print("\n23c. the news cap, which the broker's own quote cannot show")
+    print("\n23c. the margin is the broker's answer, not ours")
     conn = fresh()
     aid = open_one(conn)
     conn.execute("UPDATE factory_policy SET execute=1, require_confirm=0")
@@ -1024,7 +1021,7 @@ def test_the_news_cap_is_what_the_float_is_priced_at():
                  (_ago(60),))
     live_k = float(hedger.read_ledger(conn, aid)["k_per_percent"])
 
-    def beat():
+    def beat(**facts):
         for role, node in (("prop", "prop-1"), ("hedge", "hedge-1")):
             body = {"node_id": node, "role": role, "lineage_id": str(aid),
                     "session_alive": 1, "execute": 1, "at": _ago(1),
@@ -1037,13 +1034,15 @@ def test_the_news_cap_is_what_the_float_is_priced_at():
                     "mandate_age_s": 5, "lots_per_prop_lot": 0.2,
                     "k_per_percent": live_k}
             if role == "hedge":
-                # What the terminal quotes: 1:2000, inside the window and out.
-                # And what the broker CHARGED on what is open: the live shape
-                # of 28 Oct, 70.63 against 141,268.
+                # The live shape of 28 Oct: the server's own check, accepted,
+                # and 70.63 held against 141,268 of open hedge.
                 body.update(leverage=2000, margin_level=670.0,
                             margin_priced=True, margin_per_prop_lot=203.0,
                             prop_lots_affordable=2.85, effective_leverage=2000,
+                            margin_source="server", margin_accepted=True,
+                            margin_retcode=0, margin_comment="Done",
                             margin=70.63, open_notional=141268.26)
+                body.update(facts)
             factory.heartbeat(conn, body, node_id=node)
 
     def rows():
@@ -1051,18 +1050,62 @@ def test_the_news_cap_is_what_the_float_is_priced_at():
 
     beat()
     r = rows()
-    check("with no window, the quote is what is reported",
+    check("the leverage in force is the broker's own figure",
           r["restriction"]["value"], "1:2000")
-    check("...and the float is priced at it",
-          r["capacity"]["value"], "covers 2.9 prop lots")
+    check("...and the row says where it came from",
+          "the broker's own order check" in r["restriction"]["detail"], True)
+    check("...so it is not a warning", r["restriction"]["state"], "ok")
 
-    # **THE ONLY FIGURE ON THIS TILE THE BROKER PRODUCED.** Everything else is
-    # the terminal dividing notional by the account leverage for itself.
-    check("the margin actually charged is reported as its own row",
+    # **WOULD THE BROKER TAKE IT.** A different question from what it costs,
+    # and the one that ends in an uncovered prop position.
+    check("the broker's verdict is a row of its own",
+          r["margin_check"]["value"], "would accept")
+
+    # THE MARGIN ACTUALLY HELD, against what is actually open. The only
+    # figure on the tile that is a measurement of a completed decision.
+    check("the margin charged on the open hedge is reported",
           r["charged"]["value"], "1:2,000")
 
-    # A HIGH-IMPACT RELEASE, RIGHT NOW. `preflight` asks the calendar for the
-    # real current moment, so the event has to be at it.
+    # ---- A REFUSAL -------------------------------------------------------
+    # order_check priced it and the server still said no. order_calc_margin
+    # could never have reported this: it has no verdict to give.
+    beat(margin_accepted=False, margin_retcode=10019, margin_comment="No money")
+    r = rows()
+    check("a refused order BLOCKS the gate", r["margin_check"]["state"], "bad")
+    check("...and the value names the reason",
+          r["margin_check"]["value"], "REFUSED - No money")
+    check("...with the retcode in the sentence",
+          "10019" in r["margin_check"]["detail"], True)
+
+    # ---- A RESTRICTION THAT DID REACH THE SERVER -------------------------
+    # 203 -> 2,030 is 1:2000 -> 1:200. This is the shape the first version was
+    # written for and could not see; through `order_check` it simply arrives.
+    beat(margin_per_prop_lot=2030.0, prop_lots_affordable=0.28,
+         effective_leverage=200)
+    r = rows()
+    check("a real restriction arrives as a measurement",
+          r["restriction"]["value"], "1:200 restricted")
+    check("...named against the account's tier",
+          "RESTRICTED from the account's 1:2000" in r["restriction"]["detail"],
+          True)
+    check("...and the float can no longer cover a prop lot",
+          r["capacity"]["state"], "bad")
+
+    # ---- THE CHECK COULD NOT BE MADE -------------------------------------
+    # Falling back to the local formula is better than reporting nothing, but
+    # it is NOT the same answer and must not be drawn as one: it is the exact
+    # number that was wrong for a fortnight.
+    beat(margin_source="local", margin_per_prop_lot=203.0,
+         prop_lots_affordable=2.85, effective_leverage=2000,
+         margin_accepted=None)
+    r = rows()
+    check("a locally-computed margin is an amber, not a pass",
+          r["capacity"]["state"], "warn")
+    check("...and says it cannot see a server-side restriction",
+          "cannot see a server-side restriction" in r["restriction"]["detail"],
+          True)
+
+    # ---- THE DESK'S CLOCK ------------------------------------------------
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     conn.execute("""INSERT INTO news_event (source, at_utc, title, instrument,
                         impact, restriction, event_type, ignored,
@@ -1071,33 +1114,6 @@ def test_the_news_cap_is_what_the_float_is_priced_at():
                  (now.isoformat(), "FOMC Statement", "USD", "high",
                   _ago(60), _ago(60)))
     r = rows()
-
-    # **THE QUOTE IS STILL THE QUOTE.** It has not moved -- it cannot -- and
-    # the row neither pretends that means nothing is in force nor asserts a cap
-    # nobody has observed on this account.
-    check("inside a window the quote is still reported as quoted",
-          r["restriction"]["value"], "1:2000 quoted · cap unknown")
-    check("...as a warning rather than a second blocker",
-          r["restriction"]["state"], "warn")
-    check("...saying the terminal cannot see a server-side cap",
-          "cannot see a cap" in r["restriction"]["detail"], True)
-    check("...and that the cap is a risk, not a reading",
-          "risk rather than a certainty" in r["restriction"]["detail"], True)
-
-    # THE NUMBER STAYS THE MEASURED ONE. 2.85 prop lots is what the broker is
-    # quoting; what the published cap WOULD make of it belongs in the sentence.
-    check("the float keeps the figure the broker quoted",
-          r["capacity"]["value"], "covers 2.9 prop lots")
-    check("...and the sentence says what the cap would make of it",
-          "it covers 0.3 instead" in r["capacity"]["detail"], True)
-    # Thin cover UNDER THE CAP is an amber: the quoted figure is fine, and the
-    # published rule turning out to be real would leave a prop trade naked.
-    check("...which is under one lot, so the row goes amber",
-          r["capacity"]["state"], "warn")
-
-    # THE WINDOW ITSELF SPEAKS THE DESK'S CLOCK. It said "until 18:40 UTC" on
-    # a page where every other time is Riyadh -- the one number telling you
-    # how long to wait was the only one three hours out.
     check("the news row is in the desk's zone",
           "Riyadh" in r["news"]["detail"], True)
     check("...and nothing says UTC at the operator",
@@ -3780,7 +3796,7 @@ def main() -> int:
     test_a_dragged_prop_order_moves_what_basis_is_measured_against()
     test_a_cancelled_prop_order_does_not_stay_a_live_pair()
     test_the_hedge_gate_says_whether_the_next_trade_will_be_hedged()
-    test_the_news_cap_is_what_the_float_is_priced_at()
+    test_the_margin_comes_from_the_broker_not_from_arithmetic()
     test_the_hedge_news_window_is_not_the_prop_firms()
     test_one_mark_for_every_line_that_can_fail_an_account()
     test_a_prop_position_with_nothing_behind_it_is_raised()
