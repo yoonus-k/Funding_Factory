@@ -3772,10 +3772,25 @@
 
                 <p class="form-section" style="margin-top:1.2rem;">Alerts and safety</p>
                 <div class="form-grid">
-                    <label>Basis alert, points<input name="basis_alert_points" id="fp-basis"
+                    <label>Basis alarm, points<input name="basis_alert_points" id="fp-basis"
+                           type="number" step="25" min="0" style="width:7rem">
+                        <span class="hint"><strong>300 pts = $0.30 on gold</strong>, which is
+                            about a tenth of a median $3.15 stop. This hint used to read
+                            &ldquo;30 pts ≈ $0.30&rdquo; and that is the units error itself:
+                            <code>XAUUSDr</code> quotes to three decimals, so one point is
+                            $0.001 and thirty of them are three cents. The measured basis on
+                            this account is ~160 pts, so an alarm at 30 would fire on every
+                            single fill.</span>
+                    </label>
+                    <label>Phase 0 gate, points<input name="basis_ready_points" id="fp-ready"
                            type="number" step="5" min="0" style="width:7rem">
-                        <span class="hint">30 pts ≈ $0.30 on gold ≈ 10% of a median $3.15
-                            stop — the point at which the hedge is meaningfully loose</span>
+                        <span class="hint">A DIFFERENT question from the alarm beside it, and
+                            they shared one number until now — so the exit gate was satisfied
+                            by anything at all. The alarm asks &ldquo;how loose before we
+                            shout&rdquo;; this asks <strong>how tight before the model&rsquo;s
+                            economics are achievable</strong>. The plan says 30, and on
+                            today&rsquo;s fills that reads NOT READY. That is the gate doing
+                            its job, not a setting to relax.</span>
                     </label>
                     <label>On basis blowout<select id="fp-blowout" style="width:11rem">
                             <option value="alert">alert only</option>
@@ -9389,6 +9404,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             set('fp-ratio', pol.hedge_ratio);
             set('fp-symbols', pol.symbol_map);
             set('fp-basis', pol.basis_alert_points);
+            set('fp-ready', pol.basis_ready_points);
             set('fp-maxlots', pol.max_hedge_lots);
             set('fp-capmove', pol.hedge_capacity_excursion);
             set('fp-capshare', pol.hedge_capacity_equity_share);
@@ -9415,6 +9431,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             // Blank = unchanged. Zero is a real setting for several of these, so
             // an empty box must not be read as one.
             [['fp-ratio', 'hedge_ratio'], ['fp-basis', 'basis_alert_points'],
+             ['fp-ready', 'basis_ready_points'],
              ['fp-maxlots', 'max_hedge_lots'], ['fp-deadman', 'deadman_seconds'],
              ['fp-alpha', 'friction_alpha'], ['fp-ttl', 'mandate_ttl_seconds'],
              ['fp-refresh', 'mandate_refresh_seconds'],

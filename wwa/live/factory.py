@@ -1475,10 +1475,64 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
         return
     if reported is not None:
         basis = abs(float(reported))
+    elif abs(row["prop_entry"] - row["hedge_entry"]) < 1e-12:
+        # **ZERO IS THE ONE BASIS THAT NEEDS NO UNIT.** Identical prices are
+        # zero points apart whatever a point is, so this costs no assumption
+        # -- and it is the DESIGNED happy path, not an edge case: a mirrored
+        # pending rests at the prop order's own price, which is the whole
+        # reason a pending is mirrored as a pending (plan 6.2). Entry basis is
+        # zero there by construction rather than by luck.
+        #
+        # Without this branch the refusal below fired on exactly that case:
+        # the column went NULL and `basis_unmeasured` was raised on a pair
+        # that had paired perfectly. Caught by `factorycheck` 22i.
+        basis = 0.0
     else:
-        basis = abs(row["prop_entry"] - row["hedge_entry"]) * 100.0
+        # **THE GUESS IS GONE. A NUMBER IN AN UNKNOWN UNIT IS WORSE THAN NO
+        # NUMBER.**
+        #
+        # This was `abs(prop_entry - hedge_entry) * 100.0`, with the comment
+        # "Gold's point is 0.01". That is true of a 2-decimal quote and false
+        # of the 3-decimal symbol being hedged, and it put the whole ledger
+        # out by 10x on the one column the model is calibrated against -- the
+        # column that feeds `lambda_basis`, the friction estimate, the
+        # cost-aware denominator that sizes K, and the Phase 0 exit gate. All
+        # four read a figure that meant nothing, and the gate would have been
+        # passed on it.
+        #
+        # There is no constant that fixes it, because the right divisor is the
+        # HEDGE broker's point and this host has no connection to that broker.
+        # It is 0.001 on Exness raw today. The live prop account is an Exness
+        # standard account -- a rehearsal -- and the real prop side will be a
+        # firm quoting gold to two or three decimals depending on which firm.
+        # Any constant here is a bet on a broker pairing nobody has chosen
+        # yet.
+        #
+        # The agent measures it off the symbol spec that broker published and
+        # sends it on HEDGE_PLACED. That is the only correct source, so the
+        # absence of it is reported rather than papered over: the column stays
+        # NULL, which every reader already treats as "not measured", and an
+        # alert names the cause. An agent old enough not to send the figure is
+        # old enough to be worth restarting.
+        pair_sym = row["symbol"] or "?"
+        safety.raise_alert(
+            conn, "basis_unmeasured", "warn",
+            f"prop ticket {ticket} ({pair_sym}) has both entry prices and no "
+            f"basis measurement from the agent, so none is recorded. This "
+            f"host cannot derive it: the divisor is the HEDGE broker's point "
+            f"and only the agent can read it. Restart the hedge agent.",
+            f"basis_unmeasured:{ticket}",
+            detail={"prop_entry": row["prop_entry"],
+                    "hedge_entry": row["hedge_entry"],
+                    "price_difference": abs(row["prop_entry"]
+                                            - row["hedge_entry"]),
+                    "note": "a basis in an unknown unit is worse than no "
+                            "basis: it was 10x wrong for the life of the "
+                            "ledger and every threshold read it"})
+        return
     conn.execute("UPDATE hedge_position SET basis_points=? WHERE prop_ticket=?",
                  (basis, ticket))
+    safety.clear_alert(conn, f"basis_unmeasured:{ticket}")
     threshold = float(hedger.policy(conn)["basis_alert_points"])
     if basis > threshold:
         safety.raise_alert(
@@ -3594,7 +3648,17 @@ def state(conn: sqlite3.Connection) -> dict:
         })
 
     eff = hedger.effectiveness(conn)
-    threshold = float(pol["basis_alert_points"])
+    # **THE GATE'S OWN THRESHOLD, NOT THE ALARM'S.** This read
+    # `basis_alert_points`, which is the level a loose fill gets shouted about
+    # and has been 400 on this box -- so "basis tight enough for the model's
+    # numbers to be achievable" was satisfied by anything at all.
+    #
+    # The two cannot be one number. The measured basis here is around 160-180
+    # points, so an alarm at 30 fires on every fill and a gate at 300 passes a
+    # basis six times looser than the figures the model's returns were
+    # computed against. `basis_ready_points` defaults to the 30 the plan has
+    # always specified.
+    threshold = float(pol["basis_ready_points"])
     # Three things true at once, so Phase 0's exit is a fact and not a judgement
     # call: enough pairs to be a sample, basis tight enough for the model's
     # numbers to be achievable, and at least one lineage settled end to end.

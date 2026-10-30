@@ -3997,6 +3997,75 @@ def test_the_basis_the_agent_measured_is_the_basis_that_is_stored():
     check("the threshold is in the same unit as the measurement",
           float(pol["basis_alert_points"]) < 400.0, True)
 
+    # **AN AGENT THAT SENDS NO MEASUREMENT GETS NO NUMBER INVENTED FOR IT.**
+    #
+    # The old fallback multiplied the price difference by a hardcoded 100 --
+    # right for a 2-decimal quote, wrong for the 3-decimal symbol being
+    # hedged, and that is the whole 10x. There is no constant that fixes it:
+    # the divisor is the HEDGE broker's point and this host has no connection
+    # to that broker. The prop side today is an Exness standard account; live
+    # it will be a prop firm quoting two or three decimals depending on the
+    # firm. Any constant here is a bet on a pairing nobody has chosen yet.
+    factory.ingest(conn, [
+        {"kind": "PROP_ORDER_FILLED", "key": "pf:9", "at": now_iso(),
+         "source_role": "prop", "prop_ticket": 7791, "lineage_id": str(aid),
+         "symbol": "XAUUSD", "side": "buy", "order_type": "market",
+         "volume": 5.0, "price": 4057.03},
+        # No `basis_points` -- an agent older than the measurement.
+        {"kind": "HEDGE_PLACED", "key": "hp:9", "at": now_iso(),
+         "source_role": "hedge", "prop_ticket": 7791, "hedge_ticket": 8891,
+         "lineage_id": str(aid), "symbol": "XAUUSDr", "side": "sell",
+         "order_type": "market", "volume": 1.0, "price": 4056.87},
+    ], node_id="hedge-1")
+    row = conn.execute("SELECT basis_points FROM hedge_position "
+                       "WHERE prop_ticket=7791").fetchone()
+    check("an unmeasured basis stays NULL rather than being guessed",
+          row["basis_points"], None)
+    a = conn.execute("SELECT severity FROM alert "
+                     "WHERE dedupe_key='basis_unmeasured:7791' "
+                     "  AND cleared_at IS NULL").fetchone()
+    check("...and the cause is named rather than silent",
+          None if a is None else a["severity"], "warn")
+
+    # **AND THE PHASE 0 GATE HAS ITS OWN THRESHOLD, BECAUSE ONE NUMBER CANNOT
+    # ANSWER BOTH QUESTIONS.**
+    #
+    # `readiness` read `basis_alert_points` -- the level a loose fill gets
+    # shouted about, 400 on the live box -- for "basis tight enough for the
+    # model's numbers to be achievable". So the exit gate was satisfied by
+    # anything at all, which is the second half of F4: you would exit Phase 0
+    # on evidence that does not mean what it says.
+    #
+    # They cannot be reconciled. The measured basis is ~160-180 points, so an
+    # ALARM at 30 fires on every fill and a GATE at 300 passes a basis six
+    # times looser than the model's returns were computed against.
+    check("the gate's threshold is the plan's 30, not the alarm's",
+          float(pol["basis_ready_points"]), 30.0)
+    check("...and the alarm is set where it can still be read",
+          float(pol["basis_alert_points"]), 300.0)
+    # The claim is not that two defaults differ -- it is that the gate follows
+    # its OWN column. Move them apart and see which one it obeys.
+    factory.set_policy(conn, {"basis_ready_points": 500.0,
+                              "basis_alert_points": 10.0}, actor="check")
+    moved = factory.state(conn)["readiness"]
+    check("the gate obeys basis_ready_points, not basis_alert_points",
+          moved["basis_threshold"], 500.0)
+    factory.set_policy(conn, {"basis_ready_points": 30.0,
+                              "basis_alert_points": 300.0}, actor="check")
+
+    # Twenty pairs at the basis this account actually gets, and a settled
+    # lineage, must still read NOT READY -- because 160 points is not 30.
+    for t in range(7710, 7730):
+        conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
+                            state, symbol, basis_points, opened_at)
+                        VALUES (?,?,'closed','XAUUSDr',160.0,?)""",
+                     (t, aid, now_iso()))
+    rd = factory.state(conn)["readiness"]
+    check("twenty pairs at the REAL basis do not open the gate",
+          rd["ready"], False)
+    check("...and the reason names the gate's own threshold",
+          "/30 pts" in rd["why_not"], True)
+
 
 def test_a_hedge_with_no_mirrored_exit_is_visible():
     """**`hedge_sl` WAS NULL ON 57 OF 57 PAIRS EVER RECORDED.**

@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 
 
 class SchemaVersionError(RuntimeError):
@@ -1192,6 +1192,9 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     hedge_capacity_excursion     REAL DEFAULT 15.0,
     hedge_capacity_equity_share  REAL DEFAULT 0.80,
     hedge_capacity_action        TEXT DEFAULT 'warn',
+    -- **THE PHASE 0 EXIT GATE'S OWN THRESHOLD.** See V33: it used to read
+    -- `basis_alert_points`, and one number cannot answer both questions.
+    basis_ready_points           REAL DEFAULT 30.0,
     created_at              TEXT NOT NULL
 )
 """
@@ -1843,6 +1846,39 @@ V32 = [
         WHERE basis_alert_points >= 400.0""",
 ]
 
+V33 = [
+    # **THE PHASE 0 EXIT GATE WAS READING THE ALARM'S THRESHOLD, AND THE TWO
+    # ANSWER DIFFERENT QUESTIONS.**
+    #
+    # `factory.state`'s readiness block computes
+    #
+    #     ready = n_basis >= 20 and median_basis <= threshold and settled >= 1
+    #
+    # with `threshold = pol["basis_alert_points"]`. That is the ALERT level --
+    # "how loose before we shout" -- and the live value has been 400. The
+    # plan's exit condition is "median basis <= 30 pts": a statement about
+    # whether the model's economics are ACHIEVABLE at the fills we are
+    # getting. Sharing one number means the gate has been satisfied by
+    # anything at all.
+    #
+    # With the basis finally stored in the right unit (see the V32 note and
+    # `_recompute_basis`), the two cannot be reconciled by picking a middle
+    # value. The measured basis on this account is around 160-180 points:
+    #
+    #   * an ALARM at 30 would fire on every single fill, which is how an
+    #     alarm stops being read;
+    #   * a GATE at 300 passes a basis six times looser than the number the
+    #     model's returns were computed against.
+    #
+    # So they are two columns now. `basis_alert_points` stays the alarm.
+    # `basis_ready_points` is the gate, and it defaults to the 30 the plan
+    # has always specified -- which on today's fills says NOT READY, and
+    # that is the point: the gate exists to say so.
+    "ALTER TABLE factory_policy ADD COLUMN basis_ready_points REAL",
+    """UPDATE factory_policy
+          SET basis_ready_points = COALESCE(basis_ready_points, 30.0)""",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1875,6 +1911,7 @@ MIGRATIONS: dict[int, list[str]] = {
     30: V30,
     31: V31,
     32: V32,
+    33: V33,
 }
 
 

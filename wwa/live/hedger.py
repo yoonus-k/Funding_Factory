@@ -60,7 +60,17 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "max_friction_share": 0.50,
     "mandate_ttl_seconds": 900.0,
     "mandate_refresh_seconds": 60.0,
-    "basis_alert_points": 30.0,
+    # **300, NOT 30, AND THE DIFFERENCE IS THE UNIT FIX.** This was 30 when
+    # `_recompute_basis` stored the figure ten times too small -- so it was
+    # 30 in a unit that did not exist. With the basis measured in the hedge
+    # broker's own points the observed value is ~160, and an alarm at 30
+    # fires on every single fill, which is how an alarm stops being read.
+    # 300 is $0.30 of gold: the same budget `Mt5Session._deviation` spends,
+    # and roughly a tenth of a median stop.
+    #
+    # The PHASE 0 GATE is `basis_ready_points` below and stays at the plan's
+    # 30. The two are different questions and this is the loud one.
+    "basis_alert_points": 300.0,
     "max_hedge_lots": 6.0,
     "deadman_seconds": 1800.0,
     "mirror_brackets": True,
@@ -104,6 +114,11 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "hedge_capacity_excursion": 15.0,
     "hedge_capacity_equity_share": 0.80,
     "hedge_capacity_action": "warn",
+    # **THE PHASE 0 GATE, NOT THE ALARM.** `basis_alert_points` above is "how
+    # loose before we shout"; this is "how tight before the model's economics
+    # are achievable". The readiness block read the first one for both, so the
+    # exit gate has been satisfied by anything at all. See schema V33.
+    "basis_ready_points": 30.0,
 }
 
 # Stage ordering, and the firm columns each stage reads its numbers from.
