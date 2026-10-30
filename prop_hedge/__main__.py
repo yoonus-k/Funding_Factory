@@ -426,6 +426,16 @@ def _capacity_facts(session, role, mandate) -> dict:
     try:
         spec = session.symbol_spec(hedge_sym)
         out["symbol_tradable"] = bool(spec and spec.point_value > 0)
+        # **THE UNIT EVERY POINT FIGURE ON THIS WIRE IS MEASURED IN.** `basis_points`,
+        # `spread_points` and the two basis thresholds are all counted in the
+        # HEDGE broker's points, and the control host had no way to know what
+        # one was -- so `_recompute_basis` multiplied by a hardcoded 100 and
+        # was out by 10x on a three-decimal symbol for the life of the ledger.
+        # Reported so the host never has to guess it again.
+        out["hedge_point"] = spec.point
+        out["hedge_digits"] = spec.digits
+        out["hedge_contract_size"] = spec.contract_size
+        out["hedge_filling_mode"] = spec.filling_mode
     except Exception:
         out["symbol_tradable"] = False
 

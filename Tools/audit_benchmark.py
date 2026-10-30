@@ -306,6 +306,51 @@ claim("F15", "...reported, not corrected",
       "corrected" in factory or "adjusting" in factory)
 
 # ==========================================================================
+# F16 -- NOT in the audit. The two brokers do not quote to the same precision.
+#
+# Found while closing F4: the live prop account is an Exness STANDARD account
+# and the hedge is Exness RAW -- both 3-decimal, so every price already fits
+# and nothing has ever bitten. That pairing is a rehearsal. The real prop side
+# is a firm (FundedNext, FTMO, Funding Pips) quoting gold to TWO OR THREE
+# decimals depending on the firm and the server.
+#
+# `mirrored_brackets` is a straight swap, so a prop stop is sent to the hedge
+# broker exactly as the prop broker spelled it. One digit too many and MT5
+# answers 10015 INVALID_PRICE or 10016 INVALID_STOPS -- neither in _RETRYABLE
+# nor _VENUE_SHUT, so the pair goes `refused`, leaves the live set, and the
+# prop position runs uncovered for the rest of its life. F2's failure mode,
+# reachable by signing up with a different prop firm.
+# ==========================================================================
+claim("F16", "a price crossing brokers is rounded to the destination's digits",
+      "def _px(" in session and "int(self.symbol_spec(symbol).digits)" in session)
+claim("F16", "no outgoing bracket is sent raw",
+      'req["sl"] = float(sl)' not in session
+      and 'req["tp"] = float(tp)' not in session)
+claim("F16", "...nor a mirrored pending's resting price",
+      '"price": float(price),' not in session)
+claim("F16", "...nor a modification's",
+      '"sl": float(sl or 0.0)' not in session)
+claim("F16", "absence stays absence rather than becoming 0.0",
+      "if price is None:" + chr(10) + "            return None" in session)
+claim("F16", "the guard compares what it ASKED for, not the prop's spelling",
+      'px = getattr(self.role.session, "_px", None)' in hedge)
+claim("F16", "the host is told the unit instead of guessing it",
+      '"hedge_point"' in main and '"hedge_digits"' in main)
+# **SCOPED TO THE FUNCTION, NOT THE FILE.** `* 100.0` appears nine times in
+# `factory.py` and eight of them turn a ratio into a percentage, which is
+# nothing to do with this. The ninth is the docstring quoting the line that was
+# removed. A file-wide search is the grep theatre this script's own header
+# warns about: it was written, it failed, and this is the correction.
+_rb = _fn(factory, "_recompute_basis")
+claim("F16", "...and the x100 guess is gone from _recompute_basis",
+      _rb is not None and "100.0" not in _ast.unparse(_rb))
+claim("F16", "...replaced by a NULL and a named cause",
+      "basis_unmeasured" in factory)
+claim("F16", "the Phase 0 gate no longer shares the alarm's threshold",
+      'threshold = float(pol["basis_ready_points"])' in factory
+      and "basis_ready_points" in hedger)
+
+# ==========================================================================
 # Section 4 of the audit: what it said was SOUND must still be sound
 # ==========================================================================
 claim("§4", "Event.key dedupe is untouched",

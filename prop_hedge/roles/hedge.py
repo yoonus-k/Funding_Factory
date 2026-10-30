@@ -1483,6 +1483,31 @@ class PairGuard:
         want_sl, want_tp = mirrored_brackets(prop_sl=pair.prop_sl,
                                              prop_tp=pair.prop_tp)
         want_price = pair.prop_entry if is_order else None
+
+        # **COMPARE AGAINST THE PRICE WE ASKED FOR, NOT THE PROP BROKER'S.**
+        # `Session._px` rounds every outgoing price to the hedge symbol's own
+        # digits, because the two brokers do not quote to the same precision.
+        # So on a prop firm that carries more decimals than the hedge broker,
+        # the leg can only ever hold the rounded value -- and comparing it
+        # against the prop side's unrounded number is a disagreement that no
+        # number of re-sends can fix.
+        #
+        # `bracket_tolerance_points` absorbs it today, which is why this has
+        # never been seen, and relying on that is backwards: the tolerance
+        # exists for the brokers' quote noise, not to hide our own unit error.
+        # A digit difference of two would walk straight through it and
+        # re-send the same modification twenty times a second for the life of
+        # the trade -- the 18 Oct hammering, rebuilt out of decimal places.
+        px = getattr(self.role.session, "_px", None)
+        if px is not None:
+            try:
+                want_sl = px(pair.symbol, want_sl)
+                want_tp = px(pair.symbol, want_tp)
+                want_price = px(pair.symbol, want_price)
+            except Exception as exc:
+                log.debug("cannot round the wanted prices for %s: %s",
+                          pair.prop_ticket, exc)
+
         tol = self._tolerance(pair.symbol)
 
         # **AND THE VOLUME, WHICH NOTHING HAS EVER COMPARED.** Everything

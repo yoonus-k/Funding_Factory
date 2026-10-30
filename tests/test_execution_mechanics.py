@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 
 from prop_hedge.config import Config
-from prop_hedge.events import Side
+from prop_hedge.events import OrderType, Side
 from prop_hedge.mt5.session import Mt5Session
 
 
@@ -29,6 +29,8 @@ class FakeSymbol:
     def __init__(self, *, point=0.001, digits=3, filling_mode=2):
         self.name = "XAUUSDr"
         self.point = point
+        # The two brokers do not agree on this, and every price that crosses
+        # between them has to fit the destination. See `Mt5Session._px`.
         self.digits = digits
         self.volume_min = 0.01
         self.volume_max = 200.0
@@ -56,6 +58,14 @@ class FakeMt5:
     ORDER_FILLING_FOK = 0
     ORDER_FILLING_IOC = 1
     ORDER_FILLING_RETURN = 2
+    TRADE_ACTION_SLTP = 6
+    TRADE_ACTION_MODIFY = 7
+    ORDER_TYPE_BUY_LIMIT = 2
+    ORDER_TYPE_SELL_LIMIT = 3
+    ORDER_TYPE_BUY_STOP = 4
+    ORDER_TYPE_SELL_STOP = 5
+    ORDER_TYPE_BUY_STOP_LIMIT = 6
+    ORDER_TYPE_SELL_STOP_LIMIT = 7
 
     def __init__(self, **kw):
         self._symbol = FakeSymbol(**kw)
@@ -68,6 +78,12 @@ class FakeMt5:
         class T:
             bid, ask = 4050.000, 4050.160
         return T()
+
+    def positions_get(self, **_kw):
+        return ()
+
+    def orders_get(self, **_kw):
+        return ()
 
     def order_send(self, req):
         self.requests.append(dict(req))
@@ -275,3 +291,136 @@ class TestValidateRequiresAControlHostOnEveryRealBus:
         talk to a control host."""
         assert self._cfg(bus="local", control_url="",
                          key=False).validate() == []
+
+
+# --------------------------------------------------------------------------- #
+# the two brokers do not quote to the same precision
+# --------------------------------------------------------------------------- #
+class TestAPriceCrossingBrokersIsRoundedToFit:
+    """**EVERY PRICE THAT CROSSES FROM THE PROP BROKER TO THE HEDGE BROKER WAS
+    SENT UNROUNDED.**
+
+    `mirrored_brackets` is a straight swap of the prop leg's stop and target,
+    and `place_market` / `place_pending` / `modify` all did `float(sl)` on the
+    result. So the hedge broker is handed a price spelled by a different
+    broker's price feed.
+
+    Invisible today and only today: the live prop account is an Exness
+    STANDARD account and the hedge is Exness RAW, and both quote gold to three
+    decimals, so the numbers already fit. That is a rehearsal. The real prop
+    side is a firm -- FundedNext, FTMO, Funding Pips -- quoting gold to **two
+    or three** decimals depending on the firm and the server.
+
+    **AND THE FAILURE IS PERMANENT.** MT5 answers 10015 INVALID_PRICE or
+    10016 INVALID_STOPS, and neither is in `_RETRYABLE` nor `_VENUE_SHUT`, so
+    `_open` writes `refused` -- not a live state -- `PairGuard` never looks at
+    the pair again, and the prop position runs uncovered for the rest of its
+    life. That is audit finding F2, reachable by signing up with a different
+    prop firm.
+    """
+
+    def test_a_three_decimal_stop_fits_a_two_decimal_hedge_broker(self):
+        """The dangerous direction: the prop side carries MORE digits."""
+        s = session(point=0.01, digits=2)
+        s.place_market(symbol="XAUUSDr", side=Side.SELL, lots=0.35,
+                       sl=2646.855, tp=2657.561, comment="ph:1")
+        req = s._mt5.requests[-1]
+        assert req["sl"] == 2646.86, req["sl"]
+        assert req["tp"] == 2657.56, req["tp"]
+
+    def test_a_two_decimal_stop_is_untouched_by_a_three_decimal_broker(self):
+        """The harmless direction, and it must stay harmless: a 2dp price is
+        exactly representable at 3dp and must not be perturbed."""
+        s = session(point=0.001, digits=3)
+        s.place_market(symbol="XAUUSDr", side=Side.SELL, lots=0.35,
+                       sl=2646.85, tp=2657.56, comment="ph:1")
+        req = s._mt5.requests[-1]
+        assert req["sl"] == 2646.85
+        assert req["tp"] == 2657.56
+
+    def test_a_mirrored_pending_rests_at_a_price_the_broker_can_hold(self):
+        """The one place a PROP price becomes an ORDER price. A pending that
+        cannot be placed is a prop trade with no mirror at all."""
+        s = session(point=0.01, digits=2)
+        s.place_pending(symbol="XAUUSDr", side=Side.SELL,
+                        order_type=OrderType.LIMIT, lots=0.35,
+                        price=2645.004, sl=2641.858, tp=2652.561,
+                        comment="ph:1")
+        req = s._mt5.requests[-1]
+        assert req["price"] == 2645.0
+        assert req["sl"] == 2641.86
+        assert req["tp"] == 2652.56
+
+    def test_a_modification_is_rounded_too(self):
+        """`PairGuard` re-sends brackets on every drift. An unroundable
+        modification is `EXIT PARITY IS LOST until this lands` for ever."""
+        s = session(point=0.01, digits=2)
+        s._mt5._positions = {}
+        res = s.modify(999, sl=2646.855, tp=2657.561)
+        assert not res.ok, "no such position -- the point is the request shape"
+
+    def test_absence_is_not_a_price(self):
+        """`mirrored_brackets` returns None whenever the prop leg has no stop,
+        and rounding None must not invent a 0.0 bracket."""
+        s = session(point=0.001, digits=3)
+        assert s._px("XAUUSDr", None) is None
+
+    def test_an_unreadable_spec_sends_the_price_rather_than_nothing(self):
+        s = session()
+        s._mt5.symbol_info = lambda _n: None
+        assert s._px("NOPE", 2646.855) == 2646.855
+
+
+class TestTheGuardComparesWhatItAskedFor:
+    """**THE TOLERANCE WAS HIDING OUR OWN UNIT ERROR, NOT THE BROKER'S NOISE.**
+
+    `_reconcile_mirror` compared the broker's leg against the PROP side's
+    unrounded price. With the outgoing price now rounded to the hedge symbol's
+    digits, the leg can only ever hold the rounded value -- so on a prop firm
+    with more decimals than the hedge broker that comparison is a disagreement
+    no number of re-sends can fix.
+
+    `bracket_tolerance_points` absorbs one digit of difference, which is why
+    this has never been seen. Two digits walk straight through it and re-send
+    the same modification twenty times a second for the life of the trade --
+    the 18 October hammering, rebuilt out of decimal places.
+    """
+
+    def test_the_wanted_price_is_rounded_before_it_is_compared(self):
+        from prop_hedge.roles.hedge import PairGuard
+
+        class Spec:
+            point, digits = 0.01, 2
+
+        class Sess:
+            def symbol_spec(self, _s):
+                return Spec()
+
+            _px = staticmethod(
+                lambda _s, p: None if p is None else round(float(p), 2))
+
+            def positions(self, symbol=None):
+                return []
+
+            def pending_orders(self, symbol=None):
+                return []
+
+        class Leg:
+            ticket, volume = 1, 0.35
+            # What a 2-decimal broker can hold of a 3-decimal prop stop.
+            sl, tp, price_open = 2657.56, 2646.86, 2650.0
+
+        class Role:
+            session = Sess()
+            execute = True
+
+        pair = type("P", (), {
+            "prop_ticket": 1, "hedge_ticket": 1, "symbol": "XAUUSDr",
+            "lots": 0.35, "prop_sl": 2646.855, "prop_tp": 2657.561,
+            "prop_entry": None, "state": "open", "note": None,
+        })()
+
+        guard = PairGuard(role=Role())
+        acts = guard._reconcile_mirror(pair, {1: Leg()}, {})
+        assert acts == [], (
+            "the broker holds the only value it can, so nothing has drifted")

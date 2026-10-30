@@ -676,6 +676,50 @@ class Mt5Session:
             return 20
         return max(10, int(round(float(self.slippage_price) / point)))
 
+    def _px(self, symbol: str, price: float | None) -> float | None:
+        """A price from the PROP broker, rounded to what the HEDGE broker can
+        hold.
+
+        **THE TWO BROKERS DO NOT QUOTE TO THE SAME PRECISION, AND EVERY PRICE
+        THAT CROSSES BETWEEN THEM WAS SENT UNROUNDED.** `place_market`,
+        `place_pending` and `modify` all did `float(sl)` on a number that came
+        off the prop account, and `mirrored_brackets` is a straight swap -- so
+        the prop leg's stop is sent to the hedge broker exactly as the prop
+        broker spelled it.
+
+        That is invisible today and only today. Both accounts are Exness and
+        both quote gold to three decimals, so the numbers already fit. The
+        live prop account is a rehearsal: the real one is a prop firm --
+        FundedNext, FTMO, Funding Pips -- and those quote gold to **two or
+        three** decimals depending on the firm and the server. The first
+        2-decimal hedge symbol, or any pair where the prop side carries more
+        digits than the hedge side, turns `sl=2646.855` into a request the
+        broker cannot represent.
+
+        **AND THAT FAILURE IS PERMANENT, NOT TRANSIENT.** MT5 answers 10015
+        INVALID_PRICE or 10016 INVALID_STOPS, and neither is in `_RETRYABLE`
+        nor in `_VENUE_SHUT` -- so `_open` writes `refused`, which is not a
+        live state, `PairGuard` never looks at the pair again, and the prop
+        position runs uncovered for the rest of its life. That is exactly
+        finding F2 of the edge-case audit, reachable by nothing more than
+        signing up with a different prop firm.
+
+        Rounding here rather than at the call sites because there are six of
+        them across three request builders, and the one that gets forgotten is
+        the one that costs a trade. `None` passes through: an absent bracket is
+        not a price, and `mirrored_brackets` returns None whenever the prop leg
+        has no stop.
+        """
+        if price is None:
+            return None
+        try:
+            digits = int(self.symbol_spec(symbol).digits)
+        except Exception as exc:
+            log.debug("no digits for %s, sending the price as-is: %s",
+                      symbol, exc)
+            return float(price)
+        return round(float(price), digits)
+
     def _filling(self, symbol: str, *, pending: bool = False) -> int:
         """The fill policy this symbol will actually accept.
 
@@ -726,10 +770,12 @@ class Mt5Session:
             "type_time": self._mt5.ORDER_TIME_GTC,
             "type_filling": self._filling(symbol),
         }
+        # Rounded to what THIS broker can hold -- see `_px`. These numbers
+        # came off the prop account, which may quote to more decimals.
         if sl:
-            req["sl"] = float(sl)
+            req["sl"] = self._px(symbol, sl)
         if tp:
-            req["tp"] = float(tp)
+            req["tp"] = self._px(symbol, tp)
         return self._send(req)
 
     def place_pending(self, *, symbol, side, order_type, lots, price, sl, tp,
@@ -739,15 +785,17 @@ class Mt5Session:
             "symbol": symbol,
             "volume": float(lots),
             "type": self._pending_type(side, order_type),
-            "price": float(price),
+            # The mirrored pending rests at the PROP order's own price, so this
+            # is the one place a prop price becomes an order price. See `_px`.
+            "price": self._px(symbol, price),
             "comment": comment[:31],
             "type_time": self._mt5.ORDER_TIME_GTC,
             "type_filling": self._filling(symbol, pending=True),
         }
         if sl:
-            req["sl"] = float(sl)
+            req["sl"] = self._px(symbol, sl)
         if tp:
-            req["tp"] = float(tp)
+            req["tp"] = self._px(symbol, tp)
         return self._send(req)
 
     def modify(self, ticket: int, *, sl, tp, price=None) -> OrderResult:
@@ -781,8 +829,9 @@ class Mt5Session:
                                        f"{pos[0].price_open} - a position's "
                                        f"entry price cannot be moved"))
             req = {"action": self._mt5.TRADE_ACTION_SLTP, "position": int(ticket),
-                   "symbol": pos[0].symbol, "sl": float(sl or 0.0),
-                   "tp": float(tp or 0.0)}
+                   "symbol": pos[0].symbol,
+                   "sl": self._px(pos[0].symbol, sl) or 0.0,
+                   "tp": self._px(pos[0].symbol, tp) or 0.0}
             return self._send(req)
 
         resting = [o for o in self.pending_orders() if o.ticket == ticket]
@@ -790,8 +839,10 @@ class Mt5Session:
             o = resting[0]
             req = {"action": self._mt5.TRADE_ACTION_MODIFY, "order": int(ticket),
                    "symbol": o.symbol,
-                   "price": float(price if price is not None else o.price_open),
-                   "sl": float(sl or 0.0), "tp": float(tp or 0.0),
+                   "price": self._px(
+                       o.symbol, price if price is not None else o.price_open),
+                   "sl": self._px(o.symbol, sl) or 0.0,
+                   "tp": self._px(o.symbol, tp) or 0.0,
                    "type_time": self._mt5.ORDER_TIME_GTC, "expiration": 0}
             return self._send(req)
 

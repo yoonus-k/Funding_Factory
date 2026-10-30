@@ -288,6 +288,66 @@ already deliberately conservative about missing information.
 
 ---
 
+## F16 — the two brokers do not quote to the same precision
+
+**Not in the audit.** Found while closing F4, and it is the same fault one
+layer down.
+
+The live prop account is an Exness **Standard** account and the hedge is Exness
+**Raw** — both quote gold to three decimals, so every price that crosses
+between them already fits and nothing has ever bitten. **That pairing is a
+rehearsal.** The real prop side is a firm — FundedNext, FTMO, Funding Pips —
+quoting gold to **two or three** decimals depending on the firm and the server.
+
+`mirrored_brackets` is a straight swap, and `place_market`, `place_pending` and
+`modify` all did `float(sl)` on the result. So the hedge broker is handed a
+price spelled by a different broker's feed. One digit too many and MT5 answers
+**10015 INVALID_PRICE** or **10016 INVALID_STOPS** — and neither is in
+`_RETRYABLE` nor `_VENUE_SHUT`, so `_open` writes `refused`, which is not a
+live state, `PairGuard` never looks at the pair again, and **the prop position
+runs uncovered for the rest of its life.**
+
+That is F2's failure mode, reachable by nothing more than signing up with a
+different prop firm.
+
+**What was built:**
+
+1. **`Session._px(symbol, price)`** rounds every outgoing price to the hedge
+   symbol's own `digits`, applied at all six call sites across the three
+   request builders. `None` passes through, because an absent bracket is not a
+   price and `mirrored_brackets` returns `None` whenever the prop leg has no
+   stop.
+2. **The guard compares what it asked for.** `_reconcile_mirror` weighed the
+   broker's leg against the prop side's *unrounded* number. On a prop firm with
+   more decimals than the hedge broker that is a disagreement no re-send can
+   fix — and `bracket_tolerance_points` was absorbing it, which is backwards:
+   the tolerance exists for the brokers' quote noise, not to hide our own unit
+   error. A two-digit difference walks straight through it and re-sends the
+   same modification twenty times a second for the life of the trade — the
+   18 October hammering, rebuilt out of decimal places.
+3. **The `×100` guess is gone from the host.** `_recompute_basis` had no
+   correct constant available to it: the right divisor is the *hedge* broker's
+   point and the control host has no connection to that broker. It now records
+   **NULL** and raises `basis_unmeasured` naming the cause. A number in an
+   unknown unit is worse than no number — that is the whole of F4.
+4. **The agent reports the unit.** `hedge_point`, `hedge_digits`,
+   `hedge_contract_size` and `hedge_filling_mode` ride on the heartbeat, so the
+   host never has to guess any of them again.
+5. **The Phase 0 gate stopped sharing the alarm's threshold** (schema v33, and
+   the second half of F4). `readiness` read `basis_alert_points` — the level a
+   loose fill gets shouted about, 400 on this box — for *"basis tight enough
+   for the model's numbers to be achievable"*. So the exit gate was satisfied
+   by anything at all. With the basis finally in the right unit the two cannot
+   be reconciled: an alarm at 30 fires on every fill (the measured basis is
+   ~160 pts) and a gate at 300 passes a basis six times looser than the
+   figures the model's returns were computed against. `basis_ready_points`
+   defaults to the plan's 30; `basis_alert_points` defaults to 300.
+
+   The dashboard hint for that field read *"30 pts ≈ $0.30 on gold"*, which is
+   wrong by exactly ten and is very likely where the whole confusion began.
+   `XAUUSDr` quotes to three decimals: one point is $0.001 and thirty of them
+   are three cents.
+
 ## §7, the pattern underneath
 
 The audit named it: *a safety mechanism that is written, tested, and not wired
