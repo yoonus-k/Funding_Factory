@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 
 
 class SchemaVersionError(RuntimeError):
@@ -1185,6 +1185,13 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     hedge_min_leverage       INTEGER DEFAULT 2000,
     hedge_margin_level_warn  REAL    DEFAULT 300.0,
     hedge_margin_level_bad   REAL    DEFAULT 150.0,
+    hedge_news_cap_leverage  INTEGER DEFAULT 200,
+    -- **WHAT THE FLOAT CAN CARRY, AS OPPOSED TO WHAT POLICY PERMITS.** See
+    -- V32: `max_hedge_lots` above is a number somebody typed, and nothing
+    -- anywhere compared it with the hedge account's equity.
+    hedge_capacity_excursion     REAL DEFAULT 15.0,
+    hedge_capacity_equity_share  REAL DEFAULT 0.80,
+    hedge_capacity_action        TEXT DEFAULT 'warn',
     created_at              TEXT NOT NULL
 )
 """
@@ -1756,6 +1763,86 @@ V31 = [
           SET hedge_news_cap_leverage = COALESCE(hedge_news_cap_leverage, 200)""",
 ]
 
+V32 = [
+    # **THE HEDGE FLOAT COULD NOT CARRY THE HEDGES IT WAS BEING TOLD TO
+    # PLACE, AND NOTHING ANYWHERE WAS LOOKING.**
+    #
+    # 27 Oct 2026, the live numbers: hedge equity $1,362.48, margin free
+    # $1,159.64, one open lot of XAUUSDr, `max_hedge_lots` 6.0,
+    # `lots_per_prop_lot` 0.2020.
+    #
+    # One lot of gold is 100 oz: $100 of P&L per $1.00 of gold. Against
+    # $1,362 of equity that is **$13.62 of adverse movement to zero**, and
+    # that session's own prop entries spanned 4002.49 -> 4057.03 -- $54.54 in
+    # one session. At the policy ceiling it is far worse: 6 lots is $600 per
+    # dollar, so the number the system treats as its SAFETY LIMIT permitted a
+    # position that $2.27 of gold liquidates.
+    #
+    # `size_hedge` capped on `min(spec.max_lot, max_hedge_lots)` -- a broker
+    # limit and a typed-in number. `margin_free` and `equity` were reported
+    # by the agent, stored here, and read by nothing: there was no capacity
+    # check anywhere in the control plane. And the preflight row literally
+    # called "can the hedge account carry it" printed the equity and the
+    # factor side by side and passed UNCONDITIONALLY, which is precisely what
+    # `preflight`'s own docstring warns about.
+    #
+    # Why it is the worst of the fourteen: the hedge loses money exactly when
+    # the prop account WINS, so the float is drained by a prop winning streak
+    # -- the scenario nobody is watching for trouble in. And when the broker
+    # liquidates, every hedge closes at once, `PairGuard` branch 2 fires for
+    # every pair together, the float is gone, and the sunk-cost recovery that
+    # K promises goes with it.
+    #
+    # So: a ceiling DERIVED from the float's own equity rather than typed.
+    # `hedge_capacity_excursion` is the adverse move in dollars of the
+    # instrument the float must survive; `hedge_capacity_equity_share` is how
+    # much of equity that move may consume. 15.0 and 0.80 say "survive a $15
+    # move against the whole book on four fifths of equity", which is a
+    # little over a quarter of that session's range -- deliberately modest,
+    # because the honest answer on this float is that it is thin and the
+    # number should say so rather than be tuned until it stops.
+    #
+    # `hedge_capacity_action` is `warn`, NOT `refuse`. A refusal converts a
+    # thin float into no insurance at all, and an uncovered prop trade is the
+    # exposure this whole system exists to remove. Which of the two is worse
+    # depends on the float and on how the account is traded, and that is the
+    # operator's judgement -- so the number is measured, shipped on the
+    # mandate, drawn on the gate and alerted on, and the switch to a hard no
+    # is one field on the policy form.
+    "ALTER TABLE factory_policy ADD COLUMN hedge_capacity_excursion REAL",
+    "ALTER TABLE factory_policy ADD COLUMN hedge_capacity_equity_share REAL",
+    "ALTER TABLE factory_policy ADD COLUMN hedge_capacity_action TEXT",
+    """UPDATE factory_policy
+          SET hedge_capacity_excursion    = COALESCE(hedge_capacity_excursion,
+                                                     15.0),
+              hedge_capacity_equity_share = COALESCE(
+                                                hedge_capacity_equity_share,
+                                                0.80),
+              hedge_capacity_action       = COALESCE(hedge_capacity_action,
+                                                     'warn')""",
+
+    # **AND THE BASIS ALARM, WHICH HAS BEEN SET TEN TIMES TOO HIGH TO FIRE.**
+    #
+    # `_recompute_basis` stored the figure 10x too small -- the agent's
+    # correctly-measured 160 points was written as 16, because the only call
+    # that has both prices did not pass `reported` and fell through to a
+    # hardcoded x100. That is fixed in the same change as this.
+    #
+    # With the stored number correct, 400.0 is still a threshold nothing can
+    # reach: the observed basis is 160 points, so the alarm would stay silent
+    # on a hedge twice as loose as anything yet measured. 300 points is
+    # $0.30 of gold, which is the same slippage budget the agent's own
+    # `_deviation` now spends and about a tenth of a median stop -- loose
+    # enough not to fire on an ordinary fill, tight enough to mean something.
+    #
+    # It is an ALERT and nothing else: `on_basis_blowout` stays `alert`, so
+    # this cannot close a leg. Only the lower bound of what gets said out
+    # loud moves.
+    """UPDATE factory_policy
+          SET basis_alert_points = 300.0
+        WHERE basis_alert_points >= 400.0""",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1787,6 +1874,7 @@ MIGRATIONS: dict[int, list[str]] = {
     29: V29,
     30: V30,
     31: V31,
+    32: V32,
 }
 
 

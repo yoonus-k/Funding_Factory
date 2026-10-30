@@ -3784,6 +3784,398 @@ def test_a_hand_written_hedge_account_cannot_be_hedged_on():
           factory.hedge_account_create(conn, {}, actor="check").get("ok"), False)
 
 
+def test_the_float_is_measured_against_what_it_carries():
+    """**F1, THE WORST OF THE FOURTEEN: THE HEDGE FLOAT COULD NOT CARRY THE
+    HEDGES IT WAS BEING TOLD TO PLACE, AND NOTHING WAS LOOKING.**
+
+    27 Oct 2026: hedge equity $1,362.48, one open lot of XAUUSDr,
+    `max_hedge_lots` 6.0. One lot of gold is 100 oz -- $100 of P&L per $1.00
+    of gold -- so that is **$13.62 of adverse movement to zero**, in a session
+    whose own prop entries spanned 4002.49 -> 4057.03, $54.54. At the policy
+    ceiling it is $2.27.
+
+    `size_hedge` capped on `min(spec.max_lot, max_hedge_lots)`: a broker limit
+    and a typed-in number. `equity` and `margin_free` were reported on every
+    heartbeat, stored in this table, and read by NOTHING -- and the preflight
+    row literally called "can the hedge account carry it" printed the equity
+    and the factor side by side with `check(..., True, ...)`, passing
+    unconditionally.
+
+    Why it is the worst one: the hedge loses money exactly when the prop
+    account WINS, so the float is drained by a prop winning streak -- the
+    scenario nobody is watching for trouble in. And a liquidation closes every
+    hedge at once, so `PairGuard` branch 2 fires for every pair together and
+    the sunk-cost recovery goes with the money.
+    """
+    print("\n23d. the float is measured against what it carries")
+    conn = fresh(hedge_capacity_excursion=15.0,
+                 hedge_capacity_equity_share=0.80)
+    aid = open_one(conn)
+    conn.execute("UPDATE factory_policy SET execute=1, require_confirm=0")
+
+    def beat(**facts):
+        body = {"node_id": "hedge-1", "role": "hedge", "lineage_id": str(aid),
+                "session_alive": 1, "execute": 1, "at": _ago(1),
+                "trade_allowed": True, "balance": 1400.0, "equity": 1362.48,
+                "margin_free": 1159.64, "leverage": 2000,
+                "margin_level": 670.0, "margin_priced": True,
+                "margin_per_prop_lot": 203.0, "prop_lots_affordable": 2.85,
+                "effective_leverage": 2000, "margin_source": "server",
+                "margin_accepted": True, "lots_per_prop_lot": 0.2020,
+                "symbol_map": {"XAUUSD": "XAUUSDr"},
+                # One lot of gold open: 100 units of P&L per $1.00 of price.
+                "open_hedge_lots": 1.0, "open_value_per_dollar": 100.0,
+                "dollars_to_zero": 13.62}
+        body.update(facts)
+        factory.heartbeat(conn, body, node_id="hedge-1")
+
+    beat()
+    cap = hedger.capacity_lots(conn)
+
+    # 1362.48 x 0.80 / (15 x 100) = 0.7266 -> 0.72, rounded DOWN: a ceiling
+    # that rounds up is not a ceiling.
+    check("the ceiling is derived from the float's own equity",
+          cap["lots"], 0.72)
+    check("...and it is far under the number somebody typed",
+          cap["lots"] < 6.0, True)
+    check("...the $/point of the open book comes from the agent",
+          cap["value_per_dollar"], 100.0)
+    check("...and the action is advisory by default",
+          cap["action"], "warn")
+
+    # **AN AGENT THAT HAS NOT BEEN RESTARTED STILL GETS AN ANSWER.** It sends
+    # no `open_hedge_lots`, and reading only the heartbeat would make the whole
+    # check silent in exactly the state it most wants to answer. This host's
+    # own `hedge_position` is the fallback.
+    beat(open_hedge_lots=None, open_value_per_dollar=None)
+    conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id, state,
+                        hedge_ticket, lots, opened_at)
+                    VALUES (7799, ?, 'open', 8899, 1.0, ?)""",
+                 (aid, now_iso()))
+    old = hedger.capacity_lots(conn)
+    check("an older agent's open book is read off this host's ledger",
+          old["open_lots"], 1.0)
+    conn.execute("DELETE FROM hedge_position WHERE prop_ticket=7799")
+    beat()
+
+    # IT RIDES ON THE MANDATE, which is the only way the agent can apply it.
+    m = hedger.mandate(conn, aid)
+    check("the mandate carries the capacity ceiling", m["capacity_lots"], 0.72)
+    check("...and what to do about it", m["capacity_action"], "warn")
+    check("...alongside the policy ceiling, unchanged",
+          m["max_hedge_lots"], 6.0)
+
+    # THE ROW. Only when the book is past it -- a fourth permanent line in
+    # the margin tile is a line nobody reads, and `covers` already carries
+    # the healthy answer.
+    rows = {r["key"]: r for r in factory.preflight(conn)["rows"]}
+    check("one open lot against a 0.72 ceiling is drawn", "float" in rows, True)
+    check("...as a failure, not a note", rows["float"]["state"], "bad")
+    check("...naming both numbers", rows["float"]["value"],
+          "1.00 of 0.72 lots")
+    check("...and the dollars that end it",
+          "$13.62" in rows["float"]["detail"], True)
+
+    # AND THE ALERT, which answers while nobody has the page open.
+    factory._check_float(conn, aid)
+    a = conn.execute("SELECT * FROM alert WHERE kind='hedge_float_thin' "
+                     " AND cleared_at IS NULL").fetchone()
+    check("a float thinner than its book raises an alert", a is not None, True)
+    if a is not None:
+        check("...as a warning: it is a condition, not an emergency",
+              a["severity"], "warn")
+
+    # A BOOK INSIDE THE CEILING SAYS NOTHING AT ALL.
+    # ONE MORE PROP LOT WOULD TAKE IT OVER: amber, which is the state you can
+    # still do something about. 0.60 open + 0.2020 is 0.80 against 0.72.
+    beat(open_hedge_lots=0.60, open_value_per_dollar=60.0,
+         dollars_to_zero=22.71)
+    rows = {r["key"]: r for r in factory.preflight(conn)["rows"]}
+    check("one more prop lot crossing the ceiling is an amber",
+          rows.get("float", {}).get("state"), "warn")
+    check("...saying what the next trade would make it",
+          "would make it 0.80" in rows["float"]["detail"], True)
+
+    beat(open_hedge_lots=0.35, open_value_per_dollar=35.0,
+         dollars_to_zero=38.93)
+    factory._check_float(conn, aid)
+    rows = {r["key"]: r for r in factory.preflight(conn)["rows"]}
+    check("a book comfortably inside the ceiling draws no row",
+          "float" in rows, False)
+    check("...and takes the alert down",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       "WHERE kind='hedge_float_thin' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 0)
+
+    # MARGIN LEVEL: the number the broker liquidates on. There has been a ROW
+    # for it, which answers while the page is open; this is the alert.
+    beat(margin_level=120.0)
+    factory._check_float(conn, aid)
+    a = conn.execute("SELECT * FROM alert WHERE kind='hedge_margin_level' "
+                     " AND cleared_at IS NULL").fetchone()
+    check("a margin level under the floor is a critical",
+          None if a is None else a["severity"], "critical")
+    beat(margin_level=670.0)
+    factory._check_float(conn, aid)
+    check("...and it clears when the float recovers",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       "WHERE kind='hedge_margin_level' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 0)
+
+    # A DEAD AGENT'S LAST WORDS ARE NOT THE PRESENT TENSE. The agent rows on
+    # the gate already say it is gone, which is the louder fact.
+    beat(margin_level=120.0, open_hedge_lots=6.0)
+    factory._check_float(conn, aid)
+    conn.execute("UPDATE factory_heartbeat SET last_ping=? WHERE role='hedge'",
+                 (_ago(600),))
+    factory._check_float(conn, aid)
+    check("a stale heartbeat stops raising alarms about a float nobody trades",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE kind IN "
+                       "('hedge_margin_level','hedge_float_thin') "
+                       "AND cleared_at IS NULL").fetchone()["n"], 0)
+
+
+def test_the_basis_the_agent_measured_is_the_basis_that_is_stored():
+    """**THE CORRECT NUMBER WAS COMPUTED, SENT, RECEIVED AND DISCARDED.**
+
+    `_recompute_basis` prefers the agent's own figure, measured in the hedge
+    broker's published points, and its docstring is emphatic about why: the
+    first live fill was 316 points to the agent and 31.6 here. Three calls
+    reach it:
+
+      PROP_ORDER_FILLED  passes `reported` -- and returns early, because on a
+                         market entry the prop fill arrives first and
+                         `hedge_entry` is still NULL
+      PROP_MODIFIED      passes nothing
+      HEDGE_PLACED       the ONLY call that ever has both prices, and it
+                         passed nothing either
+
+    So every market entry fell through to a hardcoded x100, which is right
+    for a two-decimal quote and wrong for the three-decimal symbol being
+    traded. Measured on the live box, prop 2129870098: the payload said
+    159.99999999985 and the row said 15.99999999998. Exactly 10x, on the
+    column that feeds `lambda_basis`, the friction estimate, the cost-aware
+    denominator that sizes K, and the Phase 0 readiness gate.
+    """
+    print("\n23e. the basis is the agent's own measurement")
+    conn = fresh()
+    aid = open_one(conn)
+    conn.execute("UPDATE factory_policy SET execute=1, require_confirm=0")
+
+    # A market entry, exactly as production delivers it: the prop fill first,
+    # carrying the measured basis against a pair that has no hedge price yet.
+    factory.ingest(conn, [
+        {"kind": "PROP_ORDER_FILLED", "key": "pf:1", "at": now_iso(),
+         "source_role": "prop", "prop_ticket": 7701, "lineage_id": str(aid),
+         "symbol": "XAUUSD", "side": "buy", "order_type": "market",
+         "volume": 5.0, "price": 4057.03},
+    ], node_id="prop-1")
+    row = conn.execute("SELECT basis_points FROM hedge_position "
+                       "WHERE prop_ticket=7701").fetchone()
+    check("nothing is computed before both legs have a price",
+          row["basis_points"], None)
+
+    # ...and then the hedge, which carries the agent's figure: 0.16 of gold on
+    # a 0.001 point is 160 points.
+    factory.ingest(conn, [
+        {"kind": "HEDGE_PLACED", "key": "hp:1", "at": now_iso(),
+         "source_role": "hedge", "prop_ticket": 7701, "hedge_ticket": 8801,
+         "lineage_id": str(aid), "symbol": "XAUUSDr", "side": "sell",
+         "order_type": "market", "volume": 1.0, "price": 4056.87,
+         "basis_points": 159.99999999985448},
+    ], node_id="hedge-1")
+    row = conn.execute("SELECT basis_points FROM hedge_position "
+                       "WHERE prop_ticket=7701").fetchone()
+    check("the stored basis is the broker's own points",
+          round(float(row["basis_points"])), 160)
+    check("...and NOT the x100 guess, which is where the 10x came from",
+          round(float(row["basis_points"])) == 16, False)
+
+    # AND THE ALARM CAN NOW REACH IT. 400 was ten times higher than the only
+    # figure that could ever be stored, so it has never fired once.
+    pol = hedger.policy(conn)
+    check("the threshold is in the same unit as the measurement",
+          float(pol["basis_alert_points"]) < 400.0, True)
+
+
+def test_a_hedge_with_no_mirrored_exit_is_visible():
+    """**`hedge_sl` WAS NULL ON 57 OF 57 PAIRS EVER RECORDED.**
+
+        SELECT COUNT(*), SUM(hedge_sl IS NOT NULL), SUM(prop_sl IS NOT NULL)
+          FROM hedge_position;   ->  57 | 0 | 54
+
+    `HEDGE_PLACED` writes what the event carried, and on this account that is
+    nothing: the prop trade opens at market with no stop, so
+    `mirrored_brackets(None, None)` is `(None, None)`. The stop appears ten
+    seconds later and the agent mirrors it -- but the `PROP_MODIFIED` branch
+    wrote `prop_sl`/`prop_tp` and never the mirrored pair. So this host could
+    not answer "is this hedge bracketed?" for ANY pair, ever.
+
+    It is the question that decides whether the hedge survives the agent
+    dying -- and it is the premise `PairGuard` branch 4 cites when it closes a
+    hedge on a stale prop side: "mirrored brackets mean the hedge will still
+    exit where the prop trade would have". With the brackets absent that
+    sentence is false.
+    """
+    print("\n23f. a hedge with no mirrored exit")
+    conn = fresh()
+    aid = open_one(conn)
+    conn.execute("UPDATE factory_policy SET execute=1, require_confirm=0")
+
+    # The real sequence: a market fill with no stop, then the mirror.
+    factory.ingest(conn, [
+        {"kind": "PROP_ORDER_FILLED", "key": "pf:2", "at": now_iso(),
+         "source_role": "prop", "prop_ticket": 7702, "lineage_id": str(aid),
+         "symbol": "XAUUSD", "side": "buy", "order_type": "market",
+         "volume": 5.0, "price": 4057.03},
+        {"kind": "HEDGE_PLACED", "key": "hp:2", "at": now_iso(),
+         "source_role": "hedge", "prop_ticket": 7702, "hedge_ticket": 8802,
+         "lineage_id": str(aid), "symbol": "XAUUSDr", "side": "sell",
+         "order_type": "market", "volume": 1.0, "price": 4056.87},
+    ], node_id="prop-1")
+
+    row = conn.execute("SELECT hedge_sl, hedge_tp, state FROM hedge_position "
+                       "WHERE prop_ticket=7702").fetchone()
+    check("a prop trade with no stop leaves the mirror unbracketed",
+          (row["hedge_sl"], row["hedge_tp"]), (None, None))
+
+    factory._check_unbracketed(conn, aid)
+    a = conn.execute("SELECT * FROM alert WHERE kind='hedge_unbracketed' "
+                     " AND cleared_at IS NULL").fetchone()
+    check("which is raised rather than left invisible", a is not None, True)
+    if a is not None:
+        check("...as a warning: the hedge IS in place, the EXIT is missing",
+              a["severity"], "warn")
+    rows = {r["key"]: r for r in factory.preflight(conn)["rows"]}
+    check("...and drawn on the gate", rows.get("brackets", {}).get("state"),
+          "warn")
+
+    # THE TRADER SETS THE STOP. The mirror follows, and this host records it
+    # -- which is the half that was missing.
+    factory.ingest(conn, [
+        {"kind": "PROP_MODIFIED", "key": "pm:2", "at": now_iso(),
+         "source_role": "prop", "prop_ticket": 7702, "lineage_id": str(aid),
+         "symbol": "XAUUSD", "sl": 4050.00, "tp": 4070.00, "seq": 1},
+    ], node_id="prop-1")
+    row = conn.execute("SELECT prop_sl, prop_tp, hedge_sl, hedge_tp "
+                       "FROM hedge_position WHERE prop_ticket=7702").fetchone()
+    check("the prop brackets are recorded",
+          (row["prop_sl"], row["prop_tp"]), (4050.00, 4070.00))
+    check("...and the MIRROR's are, swapped: hedge_tp is where the prop stops",
+          (row["hedge_sl"], row["hedge_tp"]), (4070.00, 4050.00))
+
+    factory._check_unbracketed(conn, aid)
+    check("and the alert clears itself",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       "WHERE kind='hedge_unbracketed' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 0)
+    rows = {r["key"]: r for r in factory.preflight(conn)["rows"]}
+    check("...and the row goes with it", "brackets" in rows, False)
+
+    # A PAIR WITH NO MIRROR AT ALL IS NOT "UNBRACKETED". It is naked, which
+    # `_check_naked` says far more loudly, and the two must stay distinct.
+    factory.ingest(conn, [
+        {"kind": "PROP_ORDER_FILLED", "key": "pf:3", "at": now_iso(),
+         "source_role": "prop", "prop_ticket": 7703, "lineage_id": str(aid),
+         "symbol": "XAUUSD", "side": "buy", "order_type": "market",
+         "volume": 5.0, "price": 4057.03},
+    ], node_id="prop-1")
+    factory._check_unbracketed(conn, aid)
+    check("a pair with no hedge is not reported as an unbracketed one",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       "WHERE kind='hedge_unbracketed' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 0)
+
+
+def test_a_dropped_critical_is_not_silent():
+    """**`enqueue` WRITES `state='dropped'` AND NOBODY WAS COUNTING.**
+
+    `_would_send` returns false when `configured()` is false -- which is what
+    happens when the Telegram environment is not loaded -- and the row is
+    written `dropped`. One critical (`mt5_heal_failing:M`, 25 Oct) is already
+    in the table that way. A restart that loses the environment turns every
+    alert into a silent row, and `health` returned early on exactly that
+    condition: the one endpoint that could have said "a critical went to
+    nobody" was the one place guaranteed not to.
+
+    The distinction that makes this reportable without crying wolf: an
+    install that has NEVER delivered is unconfigured on purpose, and the
+    dropped row is the documented way to read what would have gone out. One
+    that HAS delivered and is now dropping has lost its environment.
+    """
+    print("\n23g. a dropped critical is not silent")
+    from wwa.live import notify
+
+    conn = fresh()
+    token, chat = notify.BOT_TOKEN, notify.CHAT_ID
+    try:
+        notify.BOT_TOKEN, notify.CHAT_ID = "", ""
+        notify.enqueue(conn, "alert", "chk:drop1", notify.TOPIC_ALERTS,
+                       "critical", "<b>naked</b>")
+        h = notify.health(conn)
+        check("an install that never configured the channel is not a fault",
+              h["status"], "unconfigured")
+        check("...but the dropped critical is COUNTED either way",
+              h["dropped_critical"], 1)
+
+        # Now it has delivered. That is the fact that changes the reading.
+        notify.BOT_TOKEN, notify.CHAT_ID = "test:token", "-100999"
+        conn.execute("INSERT INTO notification (kind, dedupe_key, topic, "
+                     "severity, body, state, message_id, attempts, "
+                     "created_at, queued_at) VALUES ('alert','chk:worked',"
+                     "'alerts','info','x','sent',4242,1,?,?)",
+                     (now_iso(), now_iso()))
+        notify.BOT_TOKEN, notify.CHAT_ID = "", ""
+        h = notify.health(conn)
+        check("a channel that HAS delivered and is now dropping is degraded",
+              h["status"], "degraded")
+        check("...and says which half of the environment is missing",
+              "no longer in this process's environment" in h.get("error", ""),
+              True)
+    finally:
+        notify.BOT_TOKEN, notify.CHAT_ID = token, chat
+
+
+def test_the_two_hosts_clocks_are_compared():
+    """**`_snapshot_covers` WEIGHS ONE HOST'S TIMESTAMP AGAINST THE OTHER'S.**
+
+    It asks "was the prop account looked at AFTER this pair existed" by
+    comparing `prop_seen_at` -- stamped by the PROP host -- with
+    `pair.opened_at`, stamped by the HEDGE host. Both roles are on one PC
+    today, so the comparison is exact and this is inert. It stops being inert
+    the moment either role moves, and the failure is the guard closing a live
+    pair early or never closing a dead one. Neither would look like a clock
+    problem from any other row on the page.
+
+    Measured, not assumed, and reported rather than corrected: a clock is not
+    something a control plane should be adjusting.
+    """
+    print("\n23h. the two hosts' clocks")
+    conn = fresh()
+    aid = open_one(conn)
+
+    def beat(role, node, at):
+        factory.heartbeat(conn, {"node_id": node, "role": role,
+                                 "lineage_id": str(aid), "session_alive": 1,
+                                 "execute": 1, "at": at,
+                                 "trade_allowed": role == "hedge",
+                                 "broker_login": 123}, node_id=node)
+
+    beat("prop", "prop-1", _ago(1))
+    beat("hedge", "hedge-1", _ago(1))
+    rows = {r["key"]: r for r in factory.preflight(conn)["rows"]}
+    check("two hosts in step say nothing", "clock" in rows, False)
+
+    # The prop host is five seconds behind -- one whole snapshot interval.
+    beat("prop", "prop-1", _ago(6))
+    rows = {r["key"]: r for r in factory.preflight(conn)["rows"]}
+    check("a skew of a snapshot interval is drawn", "clock" in rows, True)
+    if "clock" in rows:
+        check("...as a warning, not a block", rows["clock"]["state"], "warn")
+        check("...naming the milliseconds",
+              "ms apart" in rows["clock"]["value"], True)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -3840,6 +4232,11 @@ def main() -> int:
     test_an_alert_does_not_outlive_its_condition()
     test_the_ladder_cannot_reach_the_factorys_account()
     test_a_hand_written_hedge_account_cannot_be_hedged_on()
+    test_the_float_is_measured_against_what_it_carries()
+    test_the_basis_the_agent_measured_is_the_basis_that_is_stored()
+    test_a_hedge_with_no_mirrored_exit_is_visible()
+    test_a_dropped_critical_is_not_silent()
+    test_the_two_hosts_clocks_are_compared()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

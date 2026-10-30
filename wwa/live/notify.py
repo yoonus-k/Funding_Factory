@@ -417,10 +417,21 @@ def health(conn: sqlite3.Connection | None = None) -> dict:
     `stale_failed` is the rest of them, reported rather than dropped, so the
     count is visible without being an alarm.
     """
-    if not configured():
-        return {"status": "unconfigured", "queued": 0, "failed": 0,
-                "stale_failed": 0}
-    out = {"status": "ok", "queued": 0, "failed": 0, "stale_failed": 0}
+    # **A DROPPED CRITICAL IS COUNTED EVEN WHEN THE CHANNEL IS OFF.**
+    #
+    # `enqueue` writes `state='dropped'` whenever `_would_send` is false, and
+    # `_would_send` returns false if `configured()` is false -- which is what
+    # happens when the Telegram environment is not loaded. One critical
+    # (`mt5_heal_failing:M`, 25 Oct) is already `dropped` in the table. A
+    # restart that loses the environment turns EVERY alert into a silent row,
+    # and the old early return here meant the one endpoint that could have
+    # said so answered "unconfigured" and stopped counting.
+    #
+    # So the count is taken first and the status is decided after it, and the
+    # count is reported either way -- "visible" was the whole requirement.
+    out = {"status": "ok" if configured() else "unconfigured",
+           "queued": 0, "failed": 0, "stale_failed": 0,
+           "dropped_critical": 0}
     if conn is not None:
         try:
             cutoff = (_utcnow()
@@ -430,14 +441,49 @@ def health(conn: sqlite3.Connection | None = None) -> dict:
                        COALESCE(SUM(state='failed' AND created_at >= ?), 0)
                            AS failed,
                        COALESCE(SUM(state='failed' AND created_at < ?), 0)
-                           AS stale
+                           AS stale,
+                       COALESCE(SUM(state='dropped' AND severity='critical'
+                                    AND created_at >= ?), 0) AS dropped,
+                       COALESCE(SUM(state IN ('sent','edited')), 0) AS ever
                   FROM notification
-            """, (cutoff, cutoff)).fetchone()
+            """, (cutoff, cutoff, cutoff)).fetchone()
             out["queued"] = int(row["queued"] or 0)
             out["failed"] = int(row["failed"] or 0)
             out["stale_failed"] = int(row["stale"] or 0)
+            out["dropped_critical"] = int(row["dropped"] or 0)
+            out["delivered_ever"] = int(row["ever"] or 0) > 0
         except sqlite3.Error:
             pass
+
+    # **WHICH `unconfigured` IS THIS?** Two situations produce an identical
+    # `configured() is False` and they are not the same fact.
+    #
+    #   * Nobody has ever set the channel up. A dropped alert is then the
+    #     documented behaviour -- the row is kept so you can read what WOULD
+    #     have gone out before you turn it on -- and `unconfigured` is the
+    #     honest answer. Degrading on it would hold /health red on an install
+    #     that has made a deliberate choice, which is exactly the mistake
+    #     `FAILED_WINDOW_HOURS` above exists to undo.
+    #
+    #   * The channel HAS delivered from this database before and the
+    #     environment is no longer loaded. That is the real failure: alerts
+    #     are still raised, still written, and going nowhere. It is
+    #     indistinguishable from the first case without asking whether this
+    #     install has ever sent anything -- so that is what is asked.
+    #
+    # A drop while the channel IS configured is the severity floor doing its
+    # job, not a fault, which is why only a critical counts and only here.
+    if (out["dropped_critical"] and not configured()
+            and out.get("delivered_ever")):
+        out["status"] = "degraded"
+        out["error"] = (f"{out['dropped_critical']} CRITICAL alert(s) were "
+                        f"dropped unsent in the last {FAILED_WINDOW_HOURS}h. "
+                        f"This channel has delivered before, so the bot token "
+                        f"or chat id is no longer in this process's "
+                        f"environment")
+        return out
+    if not configured():
+        return out
     if out["failed"]:
         out["status"] = "degraded"
     if _last_error:

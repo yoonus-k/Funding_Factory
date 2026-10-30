@@ -899,10 +899,46 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # pair that re-paired perfectly at the new price read as tens of points
         # of basis, and a real divergence would have been indistinguishable
         # from it. COALESCE because a position's modification carries no price.
+        #
+        # **AND THE MIRROR'S OWN BRACKETS, WHICH WERE NULL ON EVERY PAIR EVER
+        # RECORDED.**
+        #
+        #     SELECT COUNT(*), SUM(hedge_sl IS NOT NULL),
+        #            SUM(prop_sl IS NOT NULL) FROM hedge_position;
+        #     -> 57 | 0 | 54
+        #
+        # `HEDGE_PLACED` writes only what the event carried, and on this
+        # account that is nothing: the prop trade is opened at market with no
+        # stop, so `mirrored_brackets(None, None)` is `(None, None)` and the
+        # mirror goes on unbracketed. The stop appears on the prop leg ten
+        # seconds later and the agent mirrors it -- but the branch that
+        # recorded that modification wrote `prop_sl`/`prop_tp` and never the
+        # mirrored pair. So the control host could not answer "is this hedge
+        # bracketed?" for ANY pair, ever.
+        #
+        # That is the single question that decides whether the hedge survives
+        # the agent dying. It also decides whether `PairGuard` branch 4 is
+        # justified: it closes a hedge when the prop side stops reporting,
+        # and reasons that "mirrored brackets mean the hedge will still exit
+        # where the prop trade would have". With the brackets absent that
+        # sentence is false and the branch is taking a real, irreversible
+        # action on a premise that does not hold.
+        #
+        # The mirror is the prop trade's brackets SWAPPED -- hedge_sl =
+        # prop_tp, hedge_tp = prop_sl, which is `sizing.mirrored_brackets` --
+        # and it is what the agent has just sent to the broker. Recorded here
+        # so the state is visible without waiting for the next HEDGE_PLACED,
+        # and only for a pair that HAS a mirror: writing brackets against a
+        # hedge that does not exist would be inventing cover.
         conn.execute("UPDATE hedge_position SET prop_sl=?, prop_tp=?, "
-                     "       prop_entry=COALESCE(?, prop_entry) "
+                     "       prop_entry=COALESCE(?, prop_entry), "
+                     "       hedge_sl=CASE WHEN hedge_ticket IS NOT NULL "
+                     "                     THEN ? ELSE hedge_sl END, "
+                     "       hedge_tp=CASE WHEN hedge_ticket IS NOT NULL "
+                     "                     THEN ? ELSE hedge_tp END "
                      "WHERE prop_ticket=?",
-                     (ev.get("sl"), ev.get("tp"), ev.get("price"), ticket))
+                     (ev.get("sl"), ev.get("tp"), ev.get("price"),
+                      ev.get("tp"), ev.get("sl"), ticket))
         _recompute_basis(conn, int(ticket))
 
     elif kind == "PROP_ORDER_CANCELLED" and ticket:
@@ -1026,7 +1062,30 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                          "SET hedge_account_id=COALESCE(hedge_account_id, ?) "
                          "WHERE prop_ticket=?",
                          (int(home["hedge_account_id"]), ticket))
-        _recompute_basis(conn, int(ticket))
+        # **`reported`, WHICH THIS CALL WAS THE ONLY ONE THAT COULD USE AND
+        # THE ONLY ONE THAT DID NOT PASS.**
+        #
+        # `_recompute_basis` prefers the agent's own figure, measured in the
+        # hedge broker's published points, and its docstring is emphatic
+        # about why: the first live fill was 316 points to the agent and 31.6
+        # here. Three calls reach it. The PROP_ORDER_FILLED one passes
+        # `reported` and returns immediately, because on a market entry the
+        # prop fill arrives FIRST and `hedge_entry` is still NULL. This one
+        # -- the only call that ever has both prices -- did not pass it, and
+        # fell through to the hardcoded x100 guess the docstring calls wrong.
+        #
+        # Measured on the live box, prop ticket 2129870098:
+        #
+        #     agent's HEDGE_PLACED payload : basis_points = 159.99999999985
+        #     hedge_position row           : basis_points =  15.99999999998
+        #
+        # Exactly 10x, on the column that feeds `lambda_basis`, the friction
+        # estimate, the cost-aware denominator that sizes K, and the Phase 0
+        # readiness gate ("median basis <= 30 pts"). All four have been
+        # running on a number an order of magnitude wrong, which means Phase 0
+        # would have been exited on evidence that did not mean what it said.
+        _recompute_basis(conn, int(ticket),
+                         reported=ev.get("basis_points"))
         # A hedge that arrived late is a refusal that is over. The agent drains
         # its queue and retries, so a `send failed` followed by a successful
         # HEDGE_PLACED on the same ticket is an ordinary sequence -- and the
@@ -1222,6 +1281,10 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # which is the other half of the pairing invariant. See `_check_naked`.
         _check_naked(conn, account_id, ev.get("open_tickets") or [])
         _check_gate(conn, account_id, ev.get("open_tickets") or [])
+        # Asked on the same five-second write, for the same reason: a read
+        # path would only answer while somebody had the page open.
+        _check_unbracketed(conn, account_id)
+        _check_float(conn, account_id)
 
     # Stamp the stage ONCE, here, rather than in each of the four inserts above:
     # COALESCE means a pair keeps the stage it was opened in, so a HEDGE_CLOSED
@@ -1460,6 +1523,27 @@ def outbound(conn: sqlite3.Connection, *, since: str, for_role: str) -> dict:
 
 
 def heartbeat(conn: sqlite3.Connection, body: dict, *, node_id: str) -> dict:
+    # **HOW FAR THIS AGENT'S CLOCK IS FROM THIS HOST'S.** Measured here, where
+    # both stamps exist, and stored in the agent's own facts so the preflight
+    # can compare the two agents with each other -- which is the comparison
+    # that matters: `PairGuard._snapshot_covers` weighs a timestamp from the
+    # PROP host against one from the HEDGE host, and neither of them against
+    # this one. See `CLOCK_SKEW_WARN_MS`.
+    #
+    # It is recorded rather than acted on. A clock is not something a control
+    # plane should be adjusting, and the guard's own reasoning is deliberately
+    # conservative about missing information already.
+    body = dict(body)
+    try:
+        said = body.get("at")
+        if said:
+            body["clock_skew_ms"] = round(
+                (datetime.fromisoformat(now())
+                 - datetime.fromisoformat(str(said).replace("Z", "+00:00")
+                                          ).replace(tzinfo=None)
+                 ).total_seconds() * 1000.0, 1)
+    except (ValueError, TypeError):
+        pass
     conn.execute("""
         INSERT INTO factory_heartbeat (node_id, role, lineage_id, session_alive,
             execute, poll_interval_ms, outbox_unsent, last_ping, facts)
@@ -2169,6 +2253,161 @@ def _age_seconds(stamp: str, against: str) -> float:
     return (b - a).total_seconds()
 
 
+def _check_unbracketed(conn: sqlite3.Connection, account_id: int) -> None:
+    """**IS THERE A LIVE HEDGE WITH NO STOP ON IT?**
+
+    `hedge_sl` was NULL on 57 of 57 pairs ever recorded, against `prop_sl`
+    set on 54 of them -- so this question has never once been answerable, let
+    alone asked. It is the question that decides whether the hedge survives
+    this system dying.
+
+    How the account actually trades, from prop 2129870098:
+
+        15:00:56.299  PROP_ORDER_FILLED  market, 5.0 lots  (no sl, no tp)
+        15:00:56.533  HEDGE_PLACED       market, 1.0 lot   (no sl, no tp)
+        15:01:06.157  PROP_MODIFIED      <- the stop appears, 10s later
+
+    `mirrored_brackets(None, None)` is `(None, None)`, so for those ten
+    seconds the hedge is a naked directional position whose only protection
+    is a Python process staying alive: exit parity does not exist, and if the
+    prop leg closes while the agent is down nothing closes the hedge. Ever.
+    The window is not bounded by anything here -- it is however long the
+    trader takes.
+
+    WARN, not critical, and only while the pair is live. The hedge IS in
+    place and it IS the right size and side; what is missing is the
+    self-terminating exit. A critical would sit beside `hedge_naked`, which
+    means something strictly worse, and the two must stay distinguishable.
+
+    It clears itself the moment the brackets land, which on this account is
+    seconds -- so an alert that stays up is a stop the trader never set.
+    """
+    was = {r["dedupe_key"] for r in conn.execute(
+        "SELECT dedupe_key FROM alert WHERE kind='hedge_unbracketed' "
+        " AND cleared_at IS NULL")}
+    still: set[str] = set()
+    # Scoped to the account the snapshot was for. The factory is sequential,
+    # so in practice there is one -- but attributing another lineage's pair to
+    # this account_id would file the alert against the wrong challenge, and
+    # `safety.clear_alert` is keyed on the ticket, so it would then never be
+    # cleared by the account that owns it.
+    rows = conn.execute("""
+        SELECT prop_ticket, hedge_ticket, lots, symbol, opened_at
+          FROM hedge_position
+         WHERE account_id = ?
+           AND state IN ('pending','open')
+           AND hedge_ticket IS NOT NULL
+           AND hedge_tp IS NULL
+    """, (account_id,)).fetchall()
+    for row in rows:
+        key = f"hedge_unbracketed:{int(row['prop_ticket'])}"
+        still.add(key)
+        safety.raise_alert(
+            conn, "hedge_unbracketed", "warn",
+            f"hedge {row['hedge_ticket']} on prop {row['prop_ticket']} has no "
+            f"mirrored exit - the prop trade has no stop, so there is nothing "
+            f"to mirror. The hedge will not self-terminate at the broker if "
+            f"the agent stops.",
+            dedupe_key=key, account_id=account_id,
+            detail={"prop_ticket": int(row["prop_ticket"]),
+                    "hedge_ticket": row["hedge_ticket"],
+                    "lots": row["lots"], "symbol": row["symbol"],
+                    "note": "set a stop on the prop trade and the mirror "
+                            "follows within one poll"})
+    for key in was - still:
+        safety.clear_alert(conn, key)
+
+
+def _check_float(conn: sqlite3.Connection, account_id: int) -> None:
+    """**IS THE SAFETY NET THIN ENOUGH TO BE THE NEXT PROBLEM?**
+
+    Two facts, both reported on every hedge heartbeat and both read by
+    nothing until now.
+
+    `margin_level` is equity as a percentage of margin in use -- the number
+    the broker liquidates on. There is a preflight ROW for it, which answers
+    while the page is open; this is the alert, which answers while it is not.
+
+    `dollars_to_zero` is equity divided by the book's P&L per $1.00 of the
+    instrument: how far gold can move against the whole float before there is
+    nothing left. On 27 Oct that was $13.62, against prop entries spanning
+    $54.54 in the same session.
+
+    The reason both matter more than they look: the hedge loses money exactly
+    when the prop account WINS. So the float is drained by a prop winning
+    streak -- the one scenario nobody is watching for trouble in -- and when
+    the broker liquidates, every hedge closes at once, every pair goes naked
+    together, and the sunk-cost recovery K promises goes with the money.
+
+    Monitoring only. Nothing here closes, locks or resizes anything.
+    """
+    hb = conn.execute(
+        "SELECT facts, last_ping FROM factory_heartbeat WHERE role='hedge' "
+        "ORDER BY last_ping DESC LIMIT 1").fetchone()
+    if hb is None:
+        return
+    try:
+        facts = json.loads(hb["facts"] or "{}") or {}
+    except (ValueError, TypeError):
+        return
+    # A photograph, not a window: a dead agent's last words must not keep
+    # raising alarms about a float nobody is trading. The agent rows on the
+    # gate already say the agent is gone, which is the louder fact.
+    age = _age(hb["last_ping"])
+    if age is not None and age > AGENT_STALE_SECONDS:
+        safety.clear_alert(conn, "hedge_margin_level")
+        safety.clear_alert(conn, "hedge_float_thin")
+        return
+
+    pol = hedger.policy(conn)
+    # `hedge_margin_level_bad` is one of the gate's own columns and is NOT in
+    # `POLICY_DEFAULTS`, so `policy()` does not carry it -- it has to come off
+    # the row, through `_pol`, which tolerates a column older than its
+    # migration. Reading it off `pol` returned None and silenced this alert.
+    pol_row = conn.execute(
+        "SELECT * FROM factory_policy ORDER BY version DESC LIMIT 1").fetchone()
+    level = facts.get("margin_level")
+    bad_at = float(_pol(pol_row, "hedge_margin_level_bad", 150.0))
+    if level is not None and float(level) < bad_at:
+        safety.raise_alert(
+            conn, "hedge_margin_level", "critical",
+            f"the hedge float's margin level is {float(level):.0f}%, under "
+            f"the {bad_at:.0f}% floor - the broker liquidates on this number, "
+            f"and a liquidation closes EVERY hedge at once and leaves every "
+            f"prop position naked together",
+            "hedge_margin_level", account_id=account_id,
+            detail={"margin_level": float(level), "floor": bad_at,
+                    "equity": facts.get("equity"),
+                    "margin": facts.get("margin")})
+    else:
+        safety.clear_alert(conn, "hedge_margin_level")
+
+    # The capacity ceiling against what is actually open. `capacity_lots`
+    # derives the ceiling from this same equity, so this says "the book is
+    # already past what the money carries" rather than predicting anything.
+    cap = hedger.capacity_lots(conn, pol)
+    open_lots = float(cap.get("open_lots") or 0.0)
+    ceiling = float(cap.get("lots") or 0.0)
+    if ceiling > 0 and open_lots > ceiling:
+        to_zero = cap.get("dollars_to_zero")
+        safety.raise_alert(
+            conn, "hedge_float_thin", "warn",
+            f"{open_lots:.2f} hedge lots are open against a float that "
+            f"carries {ceiling:.2f}"
+            + (f" - ${float(to_zero):,.2f} of adverse movement in the "
+               f"instrument takes the float to zero" if to_zero else "")
+            + ". The hedge account is the safety net and it is thinner than "
+              "the book it is carrying: add funds, or lower the hedge ratio.",
+            "hedge_float_thin", account_id=account_id,
+            detail={"open_lots": open_lots, "capacity_lots": ceiling,
+                    "equity": cap.get("equity"),
+                    "dollars_to_zero": to_zero,
+                    "excursion": cap.get("excursion"),
+                    "equity_share": cap.get("share")})
+    else:
+        safety.clear_alert(conn, "hedge_float_thin")
+
+
 def _check_daily(conn: sqlite3.Connection, account_id: int) -> None:
     """Raise -- and clear -- the daily-limit alert. IT DOES NOT ACT.
 
@@ -2230,6 +2469,13 @@ def _check_daily(conn: sqlite3.Connection, account_id: int) -> None:
 #  How stale a heartbeat may be before the agent counts as gone. Generous
 #  against the 5s heartbeat, because a missed ping is not a dead agent.
 AGENT_STALE_SECONDS = 30
+
+#: How far apart the two hosts' clocks may be before the guard's cross-host
+#: timestamp comparisons are worth a word. A snapshot interval is 5s and the
+#: hedge agent polls at 50ms, so a second of skew is already enough to make
+#: `_snapshot_covers` answer the wrong way round on a pair opened near a
+#: snapshot. Half of that, because a warning is cheap and the failure is not.
+CLOCK_SKEW_WARN_MS = 500.0
 
 
 def _hb(conn: sqlite3.Connection, role: str) -> dict | None:
@@ -2340,6 +2586,30 @@ def preflight(conn: sqlite3.Connection) -> dict:
             login = (hb["facts"] or {}).get("broker_login") or "?"
             check(f"{role}_agent", f"{role} terminal", True,
                   f"{login} - online", "", value=f"{login} online")
+
+    # **WHOSE CLOCK.** `PairGuard._snapshot_covers` compares `prop_seen_at`,
+    # stamped by the PROP host, against `pair.opened_at`, stamped by the HEDGE
+    # host -- "was the prop account looked at AFTER this pair existed". Both
+    # roles are on one PC today so the comparison is exact and this is inert;
+    # it stops being inert the moment either role moves, and the failure is
+    # the guard closing a live pair early or never closing a dead one. Neither
+    # would look like a clock problem from any other row on this page.
+    #
+    # `heartbeat()` measures each agent's own stamp against this host's clock,
+    # so the difference between the two is the skew that actually matters.
+    # Drawn only when it is big enough to reorder events a snapshot apart.
+    skews = {r: ((_hb(conn, r) or {}).get("facts") or {}).get("clock_skew_ms")
+             for r in ("prop", "hedge")}
+    if all(v is not None for v in skews.values()):
+        apart = abs(float(skews["prop"]) - float(skews["hedge"]))
+        if apart > CLOCK_SKEW_WARN_MS:
+            check("clock", "clocks", True,
+                  f"the prop and hedge hosts' clocks are {apart:,.0f}ms apart "
+                  f"- the guard decides whether a prop leg has gone by "
+                  f"comparing one host's timestamp with the other's",
+                  "sync both hosts to the same time source (w32tm /resync "
+                  "on Windows)",
+                  warn=True, value=f"{apart:,.0f}ms apart")
 
     # NO `prop is read-only` ROW. It used to sit here and it has been removed
     # deliberately: the investor login is belt to `ReadOnly`'s braces, and the
@@ -2660,6 +2930,58 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   warn=restricted,          # provenance is not a warning
                   value=f"1:{int(eff)}")
 
+        # **WHAT THE FLOAT CARRIES, AS OPPOSED TO WHAT IT CAN OPEN.**
+        #
+        # The `covers` row above is about MARGIN: can the next hedge be
+        # opened. This is about SURVIVAL: how far the instrument can move
+        # against the whole book before the float is gone. They are different
+        # questions and the second one has never been asked anywhere -- the
+        # row literally called "can the hedge account carry it" printed the
+        # equity and the factor and passed unconditionally.
+        #
+        # **DRAWN ONLY WHEN THE BOOK IS PAST IT.** A fourth permanent line in
+        # this tile is a line nobody reads, and the healthy answer is already
+        # carried by `covers`. Same rule as the broker-refusal row above it:
+        # it earns its space when the answer is no.
+        # **THIS HOST'S OWN NUMBER, NOT THE AGENT'S ECHO OF IT.** The
+        # ceiling is derived here, shipped on the mandate, and reported back
+        # in the heartbeat -- so reading it off `hf` would make the row
+        # silent against an agent that has not been restarted, which is the
+        # one state in which this question most wants answering.
+        _cap = hedger.capacity_lots(conn)
+        cap_lots = _cap["lots"]
+        held_lots = float(_cap.get("open_lots") or 0.0)
+        to_zero = _cap.get("dollars_to_zero")
+        # **THREE READINGS, AND THE MIDDLE ONE IS THE USEFUL WARNING.** Past
+        # the ceiling is a failure. One more prop lot taking it past is an
+        # amber, because that is the state you can still do something about
+        # and the one this row exists to catch before it becomes the first.
+        # Comfortably inside draws nothing at all.
+        #
+        # One prop lot is the unit for the same reason `covers` uses it: it is
+        # the size a person can reason about, and the real next trade's size
+        # is not knowable from here.
+        over = bool(cap_lots) and held_lots > float(cap_lots)
+        next_total = round(held_lots + factor, 2)
+        close_to = (bool(cap_lots) and not over
+                    and next_total > float(cap_lots))
+        if over or close_to:
+            room = (f"{held_lots:.2f} hedge lots are open against a float "
+                    f"that carries {float(cap_lots):.2f}" if over else
+                    f"{held_lots:.2f} of {float(cap_lots):.2f} hedge lots are "
+                    f"open, and one more prop lot would make it "
+                    f"{next_total:.2f}")
+            check("float", "float", not over,
+                  room
+                  + (f" - ${float(to_zero):,.2f} of adverse movement takes "
+                     f"the float to zero" if to_zero else "") + as_of,
+                  "the hedge account is the safety net and it is thinner "
+                  "than the book it carries. A liquidation closes EVERY "
+                  "hedge at once and leaves every prop trade naked together "
+                  "- add funds, or lower the hedge ratio",
+                  warn=close_to,
+                  value=f"{held_lots:.2f} of {float(cap_lots):.2f} lots")
+
         # Margin level: the number the broker liquidates on.
         lvl = hf.get("margin_level")
         if lvl is not None:
@@ -2671,6 +2993,34 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   "EVERY hedge at once and leaves every prop trade naked",
                   warn=bad_at <= float(lvl) < warn_at,
                   value=f"{float(lvl):,.0f}%")
+
+    # ---- a live hedge with no mirrored exit --------------------------------
+    #
+    # `hedge_tp = prop_sl` is what lets the hedge self-terminate AT THE BROKER
+    # if the agent dies, and `hedge_sl`/`hedge_tp` were NULL on 57 of 57 pairs
+    # ever recorded: the question has never been answerable. See
+    # `_check_unbracketed`, which is this same reading as an alert.
+    #
+    # Only when there is one. A row saying "all bracketed" on every poll is
+    # one nobody reads, and this account's pairs acquire their brackets within
+    # seconds of opening.
+    try:
+        bare = conn.execute("""
+            SELECT COUNT(*) n FROM hedge_position
+             WHERE state IN ('pending','open') AND hedge_ticket IS NOT NULL
+               AND hedge_tp IS NULL
+        """).fetchone()["n"]
+    except Exception:
+        bare = 0
+    if bare:
+        check("brackets", "mirrored exit", True,
+              f"{bare} live hedge(s) carry no mirrored exit - the prop trade "
+              f"has no stop, so there is nothing to mirror. The hedge is the "
+              f"right size and side; what is missing is the exit that fires "
+              f"without this system being alive",
+              "set a stop on the prop trade and the mirror follows within "
+              "one poll",
+              warn=True, value=f"{bare} unbracketed")
 
     # ---- is the hedge broker restricting leverage right now ----------------
     #
@@ -2741,17 +3091,21 @@ def preflight(conn: sqlite3.Connection) -> dict:
 GATE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     # `margin_check` leads when it is there at all: it only appears when the
     # broker says no, and that outranks anything about the price.
-    ("capacity", "margin", ("margin_check", "capacity", "margin_level")),
+    # `float` sits with the margin rows and only appears when the book is
+    # past what the float carries -- see the row itself for why it is not a
+    # permanent fourth line.
+    ("capacity", "margin", ("margin_check", "float", "capacity",
+                            "margin_level")),
     # TWO ROWS. The leverage in force, and the account's own tier.
     ("leverage", "leverage", ("restriction", "leverage")),
     ("news", "news", ("news", "news_feed")),
     ("venue", "venue", ("venue", "spread")),
     ("daily", "daily loss", ("daily_loss", "max_loss_room")),
     ("agents", "agents", ("prop_agent", "hedge_agent", "prop_terminal",
-                          "hedge_terminal", "hedge_can_trade")),
+                          "hedge_terminal", "hedge_can_trade", "clock")),
     ("mandate", "mandate", ("mandate", "mandate lineage", "max_loss")),
     ("symbol", "symbol", ("symbol_map", "prop_symbol")),
-    ("pairs", "pairs", ("naked", "unhedged", "drift")),
+    ("pairs", "pairs", ("naked", "unhedged", "brackets", "drift")),
     ("mode", "mode", ("mode", "bus")),
 )
 

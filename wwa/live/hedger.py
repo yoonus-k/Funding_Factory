@@ -94,6 +94,16 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # line: see `firm.daily_loss_pct`.
     "daily_warn_share": 0.50,
     "daily_danger_share": 0.70,
+    # **WHAT THE FLOAT CAN CARRY.** See `capacity_lots` and schema V32:
+    # `max_hedge_lots` above is a number somebody typed and nothing compared
+    # it with the hedge account's equity. `hedge_capacity_excursion` is the
+    # adverse move in dollars of the instrument the whole book must survive,
+    # `hedge_capacity_equity_share` is how much of equity it may consume, and
+    # the action is `warn` rather than `refuse` because refusing turns a thin
+    # float into no insurance at all.
+    "hedge_capacity_excursion": 15.0,
+    "hedge_capacity_equity_share": 0.80,
+    "hedge_capacity_action": "warn",
 }
 
 # Stage ordering, and the firm columns each stage reads its numbers from.
@@ -440,6 +450,91 @@ def policy(conn: sqlite3.Connection) -> dict:
         out[k] = bool(v) if isinstance(out[k], bool) else (
             type(out[k])(v) if not isinstance(out[k], str) else v)
     out["version"] = row["version"]
+    return out
+
+
+def capacity_lots(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
+    """**HOW MANY HEDGE LOTS THIS FLOAT CAN ACTUALLY CARRY.**
+
+    The whole of audit finding F1, as one number, derived rather than typed.
+
+    `max_hedge_lots` is a policy field. It bounds nothing about the account
+    the hedges are held on: on 27 Oct it stood at 6.0 against equity of
+    $1,362.48, and six lots of gold is $600 of P&L per $1.00 of gold -- so
+    the number the system treats as its SAFETY LIMIT permitted a position
+    that $2.27 of gold liquidates. The float's own equity and free margin
+    were reported on every heartbeat, stored, and read by nothing.
+
+    The derivation, which is deliberately the crude one:
+
+        lots = equity x share / (excursion x value_per_lot_per_dollar)
+
+    `value_per_lot_per_dollar` is the contract size -- 100 for gold, because
+    one lot is 100 ounces and therefore $100 of P&L per $1.00 of price. It is
+    taken from the agent's own report of what is open, so it is the hedge
+    broker's contract size rather than an assumption made here; with nothing
+    open it falls back to 100.0, which is right for the only instrument this
+    factory has ever traded and is named in the answer either way.
+
+    Crude on purpose. The precise version is "equity to the broker's stop-out
+    level", which depends on what is open, at what margin, under whatever
+    leverage rule is in force this second -- a number that moves for reasons
+    unrelated to the question. This one answers "how far can the instrument
+    go against the whole book before the float is gone", and a figure whose
+    job is to make somebody look is better crude and stable.
+
+    Returns the inputs as well as the answer, because a ceiling nobody can
+    see the working of is a ceiling nobody trusts.
+    """
+    pol = policy(conn) if pol is None else pol
+    excursion = float(pol.get("hedge_capacity_excursion") or 0.0)
+    share = float(pol.get("hedge_capacity_equity_share") or 0.0)
+    out = {"lots": 0.0, "excursion": excursion, "share": share,
+           "action": str(pol.get("hedge_capacity_action") or "warn"),
+           "equity": 0.0, "value_per_dollar": 0.0, "dollars_to_zero": None}
+
+    hb = conn.execute(
+        "SELECT facts FROM factory_heartbeat WHERE role='hedge' "
+        "ORDER BY last_ping DESC LIMIT 1").fetchone()
+    facts = {}
+    if hb is not None and hb["facts"]:
+        try:
+            facts = json.loads(hb["facts"]) or {}
+        except (ValueError, TypeError):
+            facts = {}
+    equity = float(facts.get("equity") or 0.0)
+    out["equity"] = equity
+    out["dollars_to_zero"] = facts.get("dollars_to_zero")
+
+    # **WHAT IS OPEN, FROM THIS HOST'S OWN LEDGER WHEN THE AGENT HAS NOT SAID.**
+    # `open_hedge_lots` is reported by an agent that has been restarted since
+    # the aggregate ceiling landed; an older one sends nothing, and reading
+    # only `facts` would make the whole check silent in exactly the state it
+    # most wants to answer. `hedge_position` is this host's own record of what
+    # the agent placed, so it is the honest fallback -- and the agent's figure
+    # is preferred when it is there because it is read off the broker.
+    open_lots = facts.get("open_hedge_lots")
+    if open_lots is None:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(lots), 0) AS lots FROM hedge_position "
+            " WHERE state IN ('pending','open','closing') "
+            "   AND hedge_ticket IS NOT NULL").fetchone()
+        open_lots = float(row["lots"] or 0.0)
+    out["open_lots"] = round(float(open_lots or 0.0), 2)
+
+    # $ of P&L per $1.00 of the instrument, PER LOT. The agent reports the
+    # total across what is open; divide back out to get the per-lot figure.
+    per_lot = 100.0
+    total = float(facts.get("open_value_per_dollar") or 0.0)
+    if total > 0 and out["open_lots"] > 0:
+        per_lot = total / out["open_lots"]
+    out["value_per_dollar"] = round(per_lot, 2)
+
+    if equity > 0 and excursion > 0 and share > 0 and per_lot > 0:
+        # Rounded DOWN to the lot step. A capacity ceiling that rounds up is
+        # not a ceiling, and 0.01 is the step on every symbol this trades.
+        raw = equity * share / (excursion * per_lot)
+        out["lots"] = float(int(raw * 100) / 100.0)
     return out
 
 
@@ -862,6 +957,7 @@ def mandate(conn: sqlite3.Connection,
     # attempt 14 failed at -9.162% without the agent noticing it was dead.
     # There is one number now, and it comes from the firm row.
     terms = _stage_terms(conn, account_id, led["stage"])
+    _capacity = capacity_lots(conn, pol)
     return {
         "lineage_id": str(account_id),
         "lots_per_prop_lot": lots_per_prop_lot,
@@ -876,6 +972,12 @@ def mandate(conn: sqlite3.Connection,
         "max_loss_points": (None if terms is None else
                             float(terms.mll_points)),
         "max_hedge_lots": float(pol["max_hedge_lots"]),
+        # **AND THE ONE DERIVED FROM THE FLOAT'S OWN EQUITY.** See
+        # `capacity_lots`: `max_hedge_lots` above is what policy permits and
+        # this is what the money can carry. The agent applies both; which one
+        # bites is whichever is smaller, and only this one moves on its own.
+        "capacity_lots": float(_capacity["lots"]),
+        "capacity_action": str(_capacity["action"]),
         "hedge_ratio": float(led["hedge_ratio"]),
         "version": int(led["mandate_version"]),
         "issued_at": _utcnow().isoformat(),

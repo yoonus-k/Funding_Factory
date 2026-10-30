@@ -3657,9 +3657,47 @@
                     </label>
                     <label>Max hedge lots<input name="max_hedge_lots" id="fp-maxlots"
                            type="number" step="0.5" min="0" style="width:7rem">
-                        <span class="hint">hard ceiling. The agent REFUSES above it rather
-                            than clamping — a clamp would report success while leaving the
-                            lineage under-hedged. Measured peak in backtest: 5.00</span>
+                        <span class="hint">hard ceiling, on the WHOLE BOOK rather than per
+                            trade. The agent REFUSES above it rather than clamping &mdash; a
+                            clamp would report success while leaving the lineage
+                            under-hedged. Measured peak in backtest: 5.00</span>
+                    </label>
+                </div>
+
+                <p class="form-section" style="margin-top:1.2rem;">What the float can carry</p>
+                <p class="hint">
+                    <strong>The ceiling above is a number you typed; this one is derived from
+                    the hedge account&rsquo;s own equity.</strong> On 27 Oct the float held
+                    $1,362 against one open lot of gold &mdash; $100 of P&amp;L per $1.00 of
+                    gold, so <strong>$13.62 of adverse movement to zero</strong>, in a session
+                    whose own prop entries spanned $54.54. At the 6.00 ceiling it is $2.27.
+                    Nothing anywhere compared the two numbers.
+                    The hedge loses exactly when the prop account <em>wins</em>, so the float is
+                    drained by a winning streak &mdash; and a liquidation closes every hedge at
+                    once, leaving every prop position naked together.
+                </p>
+                <div class="form-grid">
+                    <label>Survive a move of<input name="hedge_capacity_excursion"
+                           id="fp-capmove" type="number" step="1" min="0" style="width:7rem">
+                        <span class="hint">dollars of the instrument, against the whole book.
+                            15 is a little over a quarter of that session&rsquo;s range.</span>
+                    </label>
+                    <label>on this share of equity<input name="hedge_capacity_equity_share"
+                           id="fp-capshare" type="number" step="0.05" min="0" max="1"
+                           style="width:7rem">
+                        <span class="hint">0.80 = the move may consume four fifths of the
+                            float. Together these two give the lot ceiling the mandate
+                            carries.</span>
+                    </label>
+                    <label>Over capacity<select id="fp-capaction" style="width:11rem">
+                            <option value="warn">warn &mdash; hedge anyway</option>
+                            <option value="refuse">refuse the hedge</option>
+                        </select>
+                        <span class="hint"><strong>warn</strong> by default, and deliberately:
+                            refusing turns a thin float into no insurance at all, and an
+                            uncovered prop trade is the exposure this whole system exists to
+                            remove. Which is worse depends on your float &mdash; that is your
+                            call, not the agent&rsquo;s.</span>
                     </label>
                 </div>
 
@@ -9352,6 +9390,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             set('fp-symbols', pol.symbol_map);
             set('fp-basis', pol.basis_alert_points);
             set('fp-maxlots', pol.max_hedge_lots);
+            set('fp-capmove', pol.hedge_capacity_excursion);
+            set('fp-capshare', pol.hedge_capacity_equity_share);
             set('fp-deadman', pol.deadman_seconds);
             set('fp-alpha', pol.friction_alpha);
             set('fp-ttl', pol.mandate_ttl_seconds);
@@ -9362,6 +9402,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('fp-basislambda').checked = !!pol.include_basis_in_lambda;
             document.getElementById('fp-brackets').checked = !!pol.mirror_brackets;
             document.getElementById('fp-blowout').value = pol.on_basis_blowout || 'alert';
+            document.getElementById('fp-capaction').value =
+                pol.hedge_capacity_action || 'warn';
             document.getElementById('fp-version').textContent = 'current: v' + (pol.version ?? '-');
             document.getElementById('fp-note').value = '';
             openModal('dlg-factory-policy');
@@ -9375,7 +9417,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             [['fp-ratio', 'hedge_ratio'], ['fp-basis', 'basis_alert_points'],
              ['fp-maxlots', 'max_hedge_lots'], ['fp-deadman', 'deadman_seconds'],
              ['fp-alpha', 'friction_alpha'], ['fp-ttl', 'mandate_ttl_seconds'],
-             ['fp-refresh', 'mandate_refresh_seconds']].forEach(([id, key]) => {
+             ['fp-refresh', 'mandate_refresh_seconds'],
+             ['fp-capmove', 'hedge_capacity_excursion'],
+             ['fp-capshare', 'hedge_capacity_equity_share']].forEach(([id, key]) => {
                 const v = document.getElementById(id).value;
                 if (v !== '') body[key] = Number(v);
             });
@@ -9386,6 +9430,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             body.include_basis_in_lambda = document.getElementById('fp-basislambda').checked;
             body.mirror_brackets = document.getElementById('fp-brackets').checked;
             body.on_basis_blowout = document.getElementById('fp-blowout').value;
+            body.hedge_capacity_action =
+                document.getElementById('fp-capaction').value;
             const note = document.getElementById('fp-note').value.trim();
             if (note) body.note = note;
 

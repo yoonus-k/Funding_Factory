@@ -1258,7 +1258,16 @@ def health():
                  "halted": halted,
                  "news": news_state,
                  "notify": channel["status"],
-                 "notify_failed": channel.get("failed", 0)},
+                 "notify_failed": channel.get("failed", 0),
+                 # **A CRITICAL THAT WAS NEVER EVEN ATTEMPTED.** `enqueue`
+                 # writes `state='dropped'` when the channel is not configured
+                 # in this process's environment, and one critical is already
+                 # in the table that way. A failed send is on the Channel tab;
+                 # a dropped one was never tried, so this count is the only
+                 # place it can be seen. A count, not a reason, like the rest
+                 # of this endpoint -- `notify` carries whether it is a fault.
+                 "notify_dropped_critical": channel.get(
+                     "dropped_critical", 0)},
     )
 
 
