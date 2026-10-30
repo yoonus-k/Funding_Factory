@@ -1,5 +1,15 @@
 # Edge-case audit — the whole hedging system
 
+> **CLOSED 30 October 2026.** Every finding below is fixed; two are answered
+> differently from the way this document proposes, with the reasoning in full.
+> See **`edge_case_audit_2026-10-27_resolution.md`**, which is the companion to
+> this file and not a replacement for it — the arguments for WHY each of these
+> costs money are here and are not repeated there.
+>
+> This file is left exactly as it was written. A finding rewritten after the
+> fact to match what was built stops being evidence.
+
+
 **27 October 2026.** A full read of `Prop_Hedge/prop_hedge/` (7,750 lines), the
 hedging half of `wwa_simulator/wwa/live/`, and the live state of the control
 host, looking for every way this system can behave in a way nobody intended.
