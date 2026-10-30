@@ -4072,6 +4072,32 @@ def test_a_hedge_with_no_mirrored_exit_is_visible():
     rows = {r["key"]: r for r in factory.preflight(conn)["rows"]}
     check("...and the row goes with it", "brackets" in rows, False)
 
+    # **THE FALSE POSITIVE THIS FIRED ON THE LIVE BOX.** The first version
+    # asked `hedge_tp IS NULL` -- measure the mirror -- and raised against
+    # prop 2152920550 four minutes after the deploy, on a pair whose
+    # `prop_sl` was 3897.551 and `prop_tp` 3921.623. That hedge IS bracketed:
+    # `PairGuard._reconcile_mirror` compares the leg the broker holds against
+    # `mirrored_brackets(prop_sl, prop_tp)` every sweep and re-sends any
+    # disagreement. What was NULL was this host's COLUMN, which is only
+    # written from PROP_MODIFIED and had had no modification to write from.
+    #
+    # Which is F9's fault in a new place: a warning that fires on a healthy
+    # pair is one an operator learns to dismiss, and the real one goes with
+    # it. So the question asked is the one this host can answer from its own
+    # data -- is there anything to mirror?
+    conn.execute("""UPDATE hedge_position
+                       SET prop_sl=3897.551, prop_tp=3921.623,
+                           hedge_sl=NULL, hedge_tp=NULL
+                     WHERE prop_ticket=7702""")
+    factory._check_unbracketed(conn, aid)
+    check("a pair whose PROP leg has a stop is not called unbracketed",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       "WHERE kind='hedge_unbracketed' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 0)
+    rows = {r["key"]: r for r in factory.preflight(conn)["rows"]}
+    check("...and draws no row either, however blank our own column is",
+          "brackets" in rows, False)
+
     # A PAIR WITH NO MIRROR AT ALL IS NOT "UNBRACKETED". It is naked, which
     # `_check_naked` says far more loudly, and the two must stay distinct.
     factory.ingest(conn, [

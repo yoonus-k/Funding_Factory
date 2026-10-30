@@ -2281,6 +2281,28 @@ def _check_unbracketed(conn: sqlite3.Connection, account_id: int) -> None:
 
     It clears itself the moment the brackets land, which on this account is
     seconds -- so an alert that stays up is a stop the trader never set.
+
+    **THE CONDITION IS `prop_sl IS NULL`, NOT `hedge_tp IS NULL`, AND THE
+    FIRST VERSION OF THIS GOT IT WRONG ON THE LIVE BOX.**
+
+    It read `hedge_tp IS NULL` -- measure the mirror -- and raised against
+    prop 2152920550 within four minutes of the deploy, on a pair whose
+    `prop_sl` was 3897.551 and whose `prop_tp` was 3921.623. That hedge is
+    bracketed: `PairGuard._reconcile_mirror` compares the leg the BROKER
+    holds against `mirrored_brackets(prop_sl, prop_tp)` on every sweep and
+    re-sends any disagreement. What was NULL was this host's column, because
+    `hedge_tp` is only written from `PROP_MODIFIED` and no modification had
+    arrived since the deploy. The alert said "the hedge will not
+    self-terminate at the broker" about a hedge that would.
+
+    Which is the fault F9 is about, in a new place: a warning that fires on a
+    healthy pair is one an operator learns to dismiss, and then the real one
+    is dismissed with it. So the question asked is the one this host can
+    actually answer from its own data -- **is there anything to mirror?** A
+    prop trade with no stop has no exit for the hedge to copy, and that is
+    the whole of F5. When the prop leg DOES have a stop, the agent is the
+    authority on whether the mirror carries it, and the agent already warns
+    on its own account when the broker disagrees.
     """
     was = {r["dedupe_key"] for r in conn.execute(
         "SELECT dedupe_key FROM alert WHERE kind='hedge_unbracketed' "
@@ -2297,7 +2319,7 @@ def _check_unbracketed(conn: sqlite3.Connection, account_id: int) -> None:
          WHERE account_id = ?
            AND state IN ('pending','open')
            AND hedge_ticket IS NOT NULL
-           AND hedge_tp IS NULL
+           AND prop_sl IS NULL
     """, (account_id,)).fetchall()
     for row in rows:
         key = f"hedge_unbracketed:{int(row['prop_ticket'])}"
@@ -2999,7 +3021,10 @@ def preflight(conn: sqlite3.Connection) -> dict:
     # `hedge_tp = prop_sl` is what lets the hedge self-terminate AT THE BROKER
     # if the agent dies, and `hedge_sl`/`hedge_tp` were NULL on 57 of 57 pairs
     # ever recorded: the question has never been answerable. See
-    # `_check_unbracketed`, which is this same reading as an alert.
+    # `_check_unbracketed`, which is this same reading as an alert -- including
+    # why the condition is `prop_sl IS NULL` and not `hedge_tp IS NULL`. The
+    # second one fired on a perfectly bracketed pair four minutes after this
+    # shipped, because it measured this host's column rather than the mirror.
     #
     # Only when there is one. A row saying "all bracketed" on every poll is
     # one nobody reads, and this account's pairs acquire their brackets within
@@ -3008,7 +3033,7 @@ def preflight(conn: sqlite3.Connection) -> dict:
         bare = conn.execute("""
             SELECT COUNT(*) n FROM hedge_position
              WHERE state IN ('pending','open') AND hedge_ticket IS NOT NULL
-               AND hedge_tp IS NULL
+               AND prop_sl IS NULL
         """).fetchone()["n"]
     except Exception:
         bare = 0
