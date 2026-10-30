@@ -3774,23 +3774,25 @@
                 <div class="form-grid">
                     <label>Basis alarm, points<input name="basis_alert_points" id="fp-basis"
                            type="number" step="25" min="0" style="width:7rem">
-                        <span class="hint"><strong>300 pts = $0.30 on gold</strong>, which is
-                            about a tenth of a median $3.15 stop. This hint used to read
-                            &ldquo;30 pts ≈ $0.30&rdquo; and that is the units error itself:
-                            <code>XAUUSDr</code> quotes to three decimals, so one point is
-                            $0.001 and thirty of them are three cents. The measured basis on
-                            this account is ~160 pts, so an alarm at 30 would fire on every
-                            single fill.</span>
+                        <span class="hint">EACH FILL, against the shape of the distribution.
+                            Measured over 88 pairs: median 160, p90 325, max 693 — so
+                            <strong>500 pts ($0.50, a sixth of a median stop) fires on the top
+                            3%</strong>, where 300 would fire on one fill in seven. Background
+                            noise is how the one alert that matters gets muted. This hint once
+                            read &ldquo;30 pts ≈ $0.30&rdquo;, which is the units error
+                            itself: <code>XAUUSDr</code> quotes to three decimals, so a point
+                            is $0.001 and thirty of them are three cents.</span>
                     </label>
                     <label>Phase 0 gate, points<input name="basis_ready_points" id="fp-ready"
                            type="number" step="5" min="0" style="width:7rem">
-                        <span class="hint">A DIFFERENT question from the alarm beside it, and
-                            they shared one number until now — so the exit gate was satisfied
-                            by anything at all. The alarm asks &ldquo;how loose before we
-                            shout&rdquo;; this asks <strong>how tight before the model&rsquo;s
-                            economics are achievable</strong>. The plan says 30, and on
-                            today&rsquo;s fills that reads NOT READY. That is the gate doing
-                            its job, not a setting to relax.</span>
+                        <span class="hint">THE MEDIAN, against an economic bound — a different
+                            statistic and a different question from the alarm beside it, and
+                            the two shared one number until now, so the exit gate was
+                            satisfied by anything at all. The plan&rsquo;s requirement is
+                            <strong>10% of a median $3.15 stop = $0.315 = 315 pts</strong>;
+                            its literal &ldquo;30 pts&rdquo; is $0.03, the same unit error as
+                            the rest. Measured median: 160 pts = $0.16 = <strong>5.1% of the
+                            stop</strong>, half the bound.</span>
                     </label>
                     <label>On basis blowout<select id="fp-blowout" style="width:11rem">
                             <option value="alert">alert only</option>

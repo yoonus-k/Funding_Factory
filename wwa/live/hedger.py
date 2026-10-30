@@ -60,17 +60,14 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "max_friction_share": 0.50,
     "mandate_ttl_seconds": 900.0,
     "mandate_refresh_seconds": 60.0,
-    # **300, NOT 30, AND THE DIFFERENCE IS THE UNIT FIX.** This was 30 when
-    # `_recompute_basis` stored the figure ten times too small -- so it was
-    # 30 in a unit that did not exist. With the basis measured in the hedge
-    # broker's own points the observed value is ~160, and an alarm at 30
-    # fires on every single fill, which is how an alarm stops being read.
-    # 300 is $0.30 of gold: the same budget `Mt5Session._deviation` spends,
-    # and roughly a tenth of a median stop.
+    # **THE ALARM, SET OFF THE BODY OF THE MEASURED DISTRIBUTION.**
+    # 88 pairs: median 160, p75 160, p90 325, max 693. 15% are over 300 and
+    # 3.4% over 500. An alarm at 300 fires on one fill in seven, on an account
+    # whose hedge is demonstrably earning its keep -- that is background
+    # noise, and noise is how the one alert that matters gets muted.
     #
-    # The PHASE 0 GATE is `basis_ready_points` below and stays at the plan's
-    # 30. The two are different questions and this is the loud one.
-    "basis_alert_points": 300.0,
+    # 500 points is $0.50, about a sixth of a median stop. See schema V34.
+    "basis_alert_points": 500.0,
     "max_hedge_lots": 6.0,
     "deadman_seconds": 1800.0,
     "mirror_brackets": True,
@@ -114,11 +111,22 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "hedge_capacity_excursion": 15.0,
     "hedge_capacity_equity_share": 0.80,
     "hedge_capacity_action": "warn",
-    # **THE PHASE 0 GATE, NOT THE ALARM.** `basis_alert_points` above is "how
-    # loose before we shout"; this is "how tight before the model's economics
-    # are achievable". The readiness block read the first one for both, so the
-    # exit gate has been satisfied by anything at all. See schema V33.
-    "basis_ready_points": 30.0,
+    # **THE PHASE 0 GATE: THE PLAN'S ECONOMIC BOUND, IN THE RIGHT UNIT.**
+    #
+    # `basis_alert_points` above asks "was THIS FILL unusual" of each fill;
+    # this asks "is the MEDIAN tight enough for the model's returns to be
+    # achievable". Two statistics, two questions -- the readiness block read
+    # the alarm's column for both until V33, so the gate was satisfied by
+    # anything at all.
+    #
+    # The plan states the requirement economically and the dashboard spelled
+    # it out: "10% of a median $3.15 stop". That is $0.315, which on a
+    # 3-decimal symbol is 315 points -- not the literal "30 pts", which is
+    # $0.03 and is the same unit error as the hardcoded x100. Measured median:
+    # 160 points = $0.16 = 5.1% of the stop, half the requirement.
+    #
+    # 300 rather than 315: round, and slightly stricter. See schema V34.
+    "basis_ready_points": 300.0,
 }
 
 # Stage ordering, and the firm columns each stage reads its numbers from.

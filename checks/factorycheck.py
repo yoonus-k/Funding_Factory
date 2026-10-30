@@ -3994,8 +3994,11 @@ def test_the_basis_the_agent_measured_is_the_basis_that_is_stored():
     # AND THE ALARM CAN NOW REACH IT. 400 was ten times higher than the only
     # figure that could ever be stored, so it has never fired once.
     pol = hedger.policy(conn)
-    check("the threshold is in the same unit as the measurement",
-          float(pol["basis_alert_points"]) < 400.0, True)
+    # Not "< 400" -- that was about one live value at one moment. The property
+    # is that the alarm sits ABOVE the basis this account actually gets, so it
+    # describes an outlier instead of describing every fill.
+    check("the alarm is above the measured basis, so it means something",
+          float(pol["basis_alert_points"]) > 160.0, True)
 
     # **AN AGENT THAT SENDS NO MEASUREMENT GETS NO NUMBER INVENTED FOR IT.**
     #
@@ -4039,10 +4042,18 @@ def test_the_basis_the_agent_measured_is_the_basis_that_is_stored():
     # They cannot be reconciled. The measured basis is ~160-180 points, so an
     # ALARM at 30 fires on every fill and a GATE at 300 passes a basis six
     # times looser than the model's returns were computed against.
-    check("the gate's threshold is the plan's 30, not the alarm's",
-          float(pol["basis_ready_points"]), 30.0)
-    check("...and the alarm is set where it can still be read",
-          float(pol["basis_alert_points"]), 300.0)
+    # **THE PLAN'S BOUND IS ECONOMIC, AND 30 WAS THAT BOUND IN THE BROKEN
+    # UNIT.** "10% of a median $3.15 stop" is $0.315, which on a 3-decimal
+    # symbol is 315 points. The literal "30 pts" is $0.03 -- the same unit
+    # error as the hardcoded x100, and the first version of this check
+    # asserted it. Measured median: 160 pts = $0.16 = 5.1% of the stop.
+    check("the gate's threshold is the plan's bound in the RIGHT unit",
+          float(pol["basis_ready_points"]), 300.0)
+    # And the alarm sits off the body of the distribution: 88 pairs, median
+    # 160, p90 325, max 693. At 300 it fires on one fill in seven, which is
+    # background noise on an account whose hedge is earning its keep.
+    check("...and the alarm fires on the tail, not on one fill in seven",
+          float(pol["basis_alert_points"]), 500.0)
     # The claim is not that two defaults differ -- it is that the gate follows
     # its OWN column. Move them apart and see which one it obeys.
     factory.set_policy(conn, {"basis_ready_points": 500.0,
@@ -4050,21 +4061,32 @@ def test_the_basis_the_agent_measured_is_the_basis_that_is_stored():
     moved = factory.state(conn)["readiness"]
     check("the gate obeys basis_ready_points, not basis_alert_points",
           moved["basis_threshold"], 500.0)
-    factory.set_policy(conn, {"basis_ready_points": 30.0,
-                              "basis_alert_points": 300.0}, actor="check")
+    factory.set_policy(conn, {"basis_ready_points": 300.0,
+                              "basis_alert_points": 500.0}, actor="check")
 
-    # Twenty pairs at the basis this account actually gets, and a settled
-    # lineage, must still read NOT READY -- because 160 points is not 30.
+    # **THE GATE AGREES WITH THE MEASUREMENT NOW, WHICH IS THE POINT.**
+    # Twenty pairs at the basis this account actually gets is 5.1% of a median
+    # stop against a 10% bound, and `effectiveness` says the hedge is earning
+    # its keep over 17 settled lineages. A gate reading NOT READY beside that
+    # is an incoherent system.
     for t in range(7710, 7730):
         conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
                             state, symbol, basis_points, opened_at)
                         VALUES (?,?,'closed','XAUUSDr',160.0,?)""",
                      (t, aid, now_iso()))
     rd = factory.state(conn)["readiness"]
-    check("twenty pairs at the REAL basis do not open the gate",
+    check("the real basis is inside the plan's economic bound",
+          rd["median_basis"] <= rd["basis_threshold"], True)
+    # ...and a basis that is genuinely too loose still shuts it.
+    conn.execute("UPDATE hedge_position SET basis_points=900.0 "
+                 " WHERE prop_ticket BETWEEN 7710 AND 7730")
+    rd = factory.state(conn)["readiness"]
+    check("a basis three times the bound does NOT open the gate",
           rd["ready"], False)
     check("...and the reason names the gate's own threshold",
-          "/30 pts" in rd["why_not"], True)
+          "/300 pts" in rd["why_not"], True)
+    conn.execute("UPDATE hedge_position SET basis_points=160.0 "
+                 " WHERE prop_ticket BETWEEN 7710 AND 7730")
 
 
 def test_a_hedge_with_no_mirrored_exit_is_visible():

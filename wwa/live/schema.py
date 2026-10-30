@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 
 class SchemaVersionError(RuntimeError):
@@ -1194,7 +1194,7 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     hedge_capacity_action        TEXT DEFAULT 'warn',
     -- **THE PHASE 0 EXIT GATE'S OWN THRESHOLD.** See V33: it used to read
     -- `basis_alert_points`, and one number cannot answer both questions.
-    basis_ready_points           REAL DEFAULT 30.0,
+    basis_ready_points           REAL DEFAULT 300.0,
     created_at              TEXT NOT NULL
 )
 """
@@ -1879,6 +1879,59 @@ V33 = [
           SET basis_ready_points = COALESCE(basis_ready_points, 30.0)""",
 ]
 
+V34 = [
+    # **BOTH BASIS THRESHOLDS WERE STILL EXPRESSING A UNIT ERROR, INCLUDING
+    # THE ONE V33 ADDED TO FIX THE UNIT ERROR.**
+    #
+    # V33 gave the Phase 0 gate its own column and set it to 30, because the
+    # plan says "median basis <= 30 pts". But that 30 is itself in the broken
+    # unit -- the same family as the hardcoded x100. The plan's REQUIREMENT is
+    # economic and the dashboard spelled it out: "30 pts = $0.30 on gold = 10%
+    # of a median $3.15 stop". The arithmetic only closes if a point is $0.01.
+    # On the 3-decimal symbol actually hedged, a point is $0.001, so:
+    #
+    #     10% of a $3.15 stop  =  $0.315  =  315 points
+    #     the literal "30 pts" =  $0.03   =  under 1% of the stop
+    #
+    # And the measured median is 160 points = $0.16 = 5.1% of the median stop
+    # -- HALF the plan's requirement. The gate was failing a system that meets
+    # its own documented economic bound with two times the headroom.
+    #
+    # Confirmed independently, which is why this is a correction and not a
+    # threshold moved to turn a light green: `hedger.effectiveness` over 17
+    # settled lineages reports a 0.12 pass rate against a 0.18 break-even, a
+    # mean blown settlement of -$24.72 against -$600.00 unhedged, and
+    # "HEDGE IS EARNING ITS KEEP". A gate reading NOT READY beside that
+    # measurement is an incoherent system, and the incoherence was the gate.
+    #
+    # 300 rather than 315: a round number on a form, and slightly stricter
+    # than the stated bound.
+    "UPDATE factory_policy SET basis_ready_points = 300.0 "
+    " WHERE basis_ready_points IS NULL OR basis_ready_points <= 30.0",
+
+    # **AND THE ALARM MOVES OFF THE BODY OF THE DISTRIBUTION.**
+    #
+    # Measured over 88 pairs, now that the figures mean something:
+    #
+    #     median 160   p75 160   p90 325   max 693
+    #     13 of 88 over 300 (15%)      3 of 88 over 500 (3.4%)
+    #
+    # An alarm at 300 fires on one fill in seven, on an account whose hedge is
+    # demonstrably earning its keep. That is not an outlier alarm, it is
+    # background noise, and background noise is how the one alert that matters
+    # gets muted -- the same argument as `FAILED_WINDOW_HOURS` and the naked
+    # grace period.
+    #
+    # 500 points is $0.50, about a sixth of a median stop, and fires on the
+    # top 3%. THAT is a fill worth a sentence.
+    #
+    # So the two columns differ in what they measure as well as in value: the
+    # gate tests the MEDIAN against an economic bound, the alarm tests EACH
+    # FILL against the shape of the distribution.
+    "UPDATE factory_policy SET basis_alert_points = 500.0 "
+    " WHERE basis_alert_points IS NULL OR basis_alert_points <= 300.0",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -1912,6 +1965,7 @@ MIGRATIONS: dict[int, list[str]] = {
     31: V31,
     32: V32,
     33: V33,
+    34: V34,
 }
 
 
