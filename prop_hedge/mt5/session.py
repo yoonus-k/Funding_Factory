@@ -65,6 +65,14 @@ class SymbolSpec:
     #: caller falls back to IOC -- which is what every symbol this has ever
     #: run against accepts.
     filling_mode: int = 0
+    #: `trade_tick_size` -- the smallest price increment the broker will
+    #: ACCEPT, which is not always its `point`. Gold on this account has
+    #: tick == point == 0.001 (measured 30 Oct), so rounding to `digits`
+    #: already lands on a tick here. It is carried because a coarser tick is
+    #: the one version of the precision problem that can outrun the guard's
+    #: tolerance -- see `_px`. 0 means the terminal did not say, and `_px`
+    #: falls back to `digits`.
+    tick_size: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,7 +461,9 @@ class Mt5Session:
                           min_lot=s.volume_min, max_lot=s.volume_max,
                           lot_step=s.volume_step, contract_size=s.trade_contract_size,
                           point_value=ppp,
-                          filling_mode=int(getattr(s, "filling_mode", 0) or 0))
+                          filling_mode=int(getattr(s, "filling_mode", 0) or 0),
+                          tick_size=float(getattr(s, "trade_tick_size", 0.0)
+                                          or 0.0))
 
     def tick(self, symbol: str) -> tuple[float, float]:
         t = self._mt5.symbol_info_tick(symbol)
@@ -704,6 +714,31 @@ class Mt5Session:
         finding F2 of the edge-case audit, reachable by nothing more than
         signing up with a different prop firm.
 
+        **THE TICK, NOT ONLY THE DIGITS, AND THE DIFFERENCE IS THE ONE CASE
+        THAT CAN OUTRUN THE GUARD.** `trade_tick_size` is the smallest
+        increment the broker will accept and it is not always the `point`: a
+        symbol can quote five decimals and trade in half-pips. Rounding to
+        `digits` would send a price the broker still has to snap, and
+        `PairGuard` then compares its leg against a number it never held.
+        The arithmetic matters here --
+
+            rounding to the symbol's own DIGITS moves a price by at most
+            point/2, and the guard's tolerance is 1.0 x point. So a digit
+            mismatch, however many digits, is ALWAYS within half the
+            tolerance and can never make the guard re-send.
+
+            snapping to a TICK coarser than two points moves it by up to
+            tick/2, which exceeds that tolerance -- and then the guard asks
+            for a price the broker cannot hold, twenty times a second, for
+            the life of the trade.
+
+        The second is the 18 October hammering rebuilt, and it is the reason
+        this rounds to the tick. (An earlier version of this docstring claimed
+        a two-digit mismatch would do it. That was wrong: the ratio is always
+        1:2 regardless of the gap. Measured on `XAUUSDr` 30 Oct, tick == point
+        == 0.001, so this account is in the safe case today and the real prop
+        firms are the unknown.)
+
         Rounding here rather than at the call sites because there are six of
         them across three request builders, and the one that gets forgotten is
         the one that costs a trade. `None` passes through: an absent bracket is
@@ -713,11 +748,17 @@ class Mt5Session:
         if price is None:
             return None
         try:
-            digits = int(self.symbol_spec(symbol).digits)
+            spec = self.symbol_spec(symbol)
+            digits, tick = int(spec.digits), float(spec.tick_size or 0.0)
         except Exception as exc:
-            log.debug("no digits for %s, sending the price as-is: %s",
+            log.debug("no spec for %s, sending the price as-is: %s",
                       symbol, exc)
             return float(price)
+        if tick > 0:
+            # Snap to the tick, then trim to the digits: the division
+            # reintroduces binary noise (2646.86 / 0.01 is not exact) and a
+            # price carrying it is one more thing for the broker to reject.
+            return round(round(float(price) / tick) * tick, digits)
         return round(float(price), digits)
 
     def _filling(self, symbol: str, *, pending: bool = False) -> int:

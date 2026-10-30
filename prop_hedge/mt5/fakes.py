@@ -91,6 +91,33 @@ class FakeSession:
         # which is the case the caller has to fall back from.
         self.settled_pnl: float | None = None
 
+    # -- what this broker can hold --------------------------------------
+    def _px(self, symbol: str, price: float | None) -> float | None:
+        """Round a price to this broker's digits, exactly as `Mt5Session._px`.
+
+        **A FAKE THAT ACCEPTS A PRICE THE REAL BROKER WOULD REJECT IS NOT A
+        TEST DOUBLE.** This did not exist, and two things followed from that.
+
+        `Mt5Session` rounds every outgoing price because the prop broker and
+        the hedge broker do not quote to the same precision -- see its own
+        `_px`. The fake stored whatever it was handed, so the leg it held was
+        a price no broker could have held.
+
+        Worse, `PairGuard._reconcile_mirror` looks the method up with
+        `getattr(session, "_px", None)` and skips the rounding when it is
+        absent. So the rounding branch -- the one that stops the guard
+        chasing a precision the broker cannot represent -- was never once
+        executed by any test in this suite. The one bug neither the fake nor
+        the real session could show is the one where they agree, which is the
+        argument this file already makes about `modify` and a resting order.
+        """
+        if price is None:
+            return None
+        tick = float(getattr(self._spec, "tick_size", 0.0) or 0.0)
+        if tick > 0:
+            return round(round(float(price) / tick) * tick, self._spec.digits)
+        return round(float(price), self._spec.digits)
+
     # -- test controls ----------------------------------------------------
     def set_price(self, mid: float) -> list[int]:
         """Move the market. Returns tickets of pendings that triggered."""
@@ -256,8 +283,12 @@ class FakeSession:
         price = (self._ask + slip) if side is Side.BUY else (self._bid - slip)
         price = round(price, self._spec.digits)
         t = next(self._tickets)
+        # Rounded, like the real broker: the brackets came off the PROP
+        # account and this one may quote to fewer decimals.
         self._positions[t] = Position(ticket=t, symbol=symbol, side=side,
-                                      volume=lots, price_open=price, sl=sl, tp=tp,
+                                      volume=lots, price_open=price,
+                                      sl=self._px(symbol, sl),
+                                      tp=self._px(symbol, tp),
                                       profit=0.0, comment=comment)
         return OrderResult(ok=True, ticket=t, price=price, retcode=RETCODE_DONE)
 
@@ -270,9 +301,12 @@ class FakeSession:
         if (f := self._maybe_fail()):
             return f
         t = next(self._tickets)
+        price = self._px(symbol, price)
         self._pendings[t] = PendingOrder(ticket=t, symbol=symbol, side=side,
                                          order_type=order_type, volume=lots,
-                                         price_open=price, sl=sl, tp=tp,
+                                         price_open=price,
+                                         sl=self._px(symbol, sl),
+                                         tp=self._px(symbol, tp),
                                          comment=comment)
         return OrderResult(ok=True, ticket=t, price=price, retcode=RETCODE_DONE)
 
@@ -295,13 +329,15 @@ class FakeSession:
                     ok=False, comment=(f"position {ticket} is filled at "
                                        f"{p.price_open} - a position's entry "
                                        f"price cannot be moved"))
-            self._positions[ticket] = replace(p, sl=sl, tp=tp)
+            self._positions[ticket] = replace(p, sl=self._px(p.symbol, sl),
+                                              tp=self._px(p.symbol, tp))
             return OrderResult(ok=True, ticket=ticket, retcode=RETCODE_DONE)
         o = self._pendings.get(ticket)
         if o is not None:
             self._pendings[ticket] = replace(
-                o, sl=sl, tp=tp,
-                price_open=o.price_open if price is None else float(price))
+                o, sl=self._px(o.symbol, sl), tp=self._px(o.symbol, tp),
+                price_open=(o.price_open if price is None
+                            else self._px(o.symbol, price)))
             return OrderResult(ok=True, ticket=ticket, retcode=RETCODE_DONE)
         return OrderResult(ok=False,
                            comment=f"no position or order {ticket} to modify")

@@ -1492,12 +1492,27 @@ class PairGuard:
         # against the prop side's unrounded number is a disagreement that no
         # number of re-sends can fix.
         #
-        # `bracket_tolerance_points` absorbs it today, which is why this has
-        # never been seen, and relying on that is backwards: the tolerance
-        # exists for the brokers' quote noise, not to hide our own unit error.
-        # A digit difference of two would walk straight through it and
-        # re-send the same modification twenty times a second for the life of
-        # the trade -- the 18 Oct hammering, rebuilt out of decimal places.
+        # **WHAT THIS DOES AND DOES NOT PREVENT, stated precisely, because
+        # the first version of this comment overstated it.**
+        #
+        # Rounding to the symbol's own DIGITS moves a price by at most
+        # point/2, and `bracket_tolerance_points` is 1.0 x point -- so a digit
+        # mismatch is always within HALF the tolerance and can never make this
+        # branch re-send, however many digits the prop side carries. The
+        # earlier claim that two digits would walk through it was simply
+        # wrong: the ratio is 1:2 independent of the gap.
+        #
+        # What CAN outrun it is a `trade_tick_size` coarser than two points,
+        # which `_px` also snaps to. Then the broker holds a value up to
+        # tick/2 away from the prop side's number, the comparison below calls
+        # it a disagreement, and the guard asks again on the next sweep: at
+        # 50ms that is twenty modifications a second for the life of the
+        # trade, which is the 18 October hammering rebuilt.
+        #
+        # Either way, comparing against the price we ASKED for rather than the
+        # prop broker's spelling is the correct comparison, and leaning on the
+        # tolerance to absorb our own unit error is backwards -- that
+        # tolerance exists for the two brokers' quote noise.
         px = getattr(self.role.session, "_px", None)
         if px is not None:
             try:

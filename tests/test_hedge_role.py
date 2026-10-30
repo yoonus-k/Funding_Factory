@@ -1379,3 +1379,156 @@ class TestTheFloatIsNotBottomless:
         role.mandate.capacity_action = "refuse"
         assert [a.kind for a in role.handle(prop_market_fill(ticket=8105))] \
             == ["placed"]
+
+
+# ====================================================================== #
+# The prop broker and the hedge broker do not quote to the same precision
+# ====================================================================== #
+
+class TestTheHedgeBrokerQuotesToItsOwnPrecision:
+    """**THE WHOLE PATH, WITH THE TWO BROKERS DISAGREEING ON DECIMALS.**
+
+    Everything else in this file runs against a fake whose gold is
+    2-decimal, and every stop in the helpers above is already 2-decimal, so
+    the question has never been asked. Production is the other way round --
+    `XAUUSDr` is 3-decimal, measured 30 Oct -- and the live prop account is an
+    Exness STANDARD account, also 3-decimal, which is why nothing has bitten.
+
+    That pairing is a rehearsal. The real prop side is a firm (FundedNext,
+    FTMO, Funding Pips) quoting gold to two or three decimals depending on the
+    firm and the server. The dangerous combination is a prop leg carrying MORE
+    digits than the hedge broker can hold: `mirrored_brackets` is a straight
+    swap, so `sl=2646.855` is handed to a broker whose tick is 0.01.
+
+    MT5 answers 10015 INVALID_PRICE or 10016 INVALID_STOPS. **Neither is in
+    `_RETRYABLE` nor `_VENUE_SHUT`**, so `_open` writes `refused` -- not a
+    live state -- `PairGuard` never looks at the pair again, and the prop
+    position runs uncovered for the rest of its life. That is audit finding
+    F2's failure mode, reachable by signing up with a different prop firm.
+    """
+
+    def test_a_three_decimal_prop_stop_reaches_a_two_decimal_hedge_broker(
+            self, role, store):
+        """The mirror goes on, and it goes on with prices the broker can
+        hold."""
+        acts = role.handle(prop_market_fill(sl=2646.855, tp=2657.561))
+        assert [a.kind for a in acts] == ["placed"], acts
+
+        held = role.session.positions()[0]
+        # Swapped AND rounded: hedge_tp is where the prop STOPS OUT.
+        assert held.sl == 2657.56, held.sl
+        assert held.tp == 2646.86, held.tp
+
+    def test_the_guard_does_not_chase_a_precision_the_broker_cannot_hold(
+            self, role, store):
+        """**THE HAMMERING, REBUILT OUT OF DECIMAL PLACES.**
+
+        The pair record holds the PROP side's own numbers, and
+        `_reconcile_mirror` turns them into what the hedge leg must carry.
+        Comparing that against the broker's leg without rounding is a
+        disagreement no number of re-sends can fix: the broker holds the only
+        value it can, and the guard asks again on the next sweep. At 50ms that
+        is twenty modifications a second for the life of the trade -- which is
+        exactly what happened on 18 October for a different reason.
+
+        `bracket_tolerance_points` absorbs ONE digit of difference, which is
+        why this has never been seen. It is not a defence: the tolerance
+        exists for the two brokers' quote noise, and leaning on it to hide our
+        own unit error means a two-digit instrument walks straight through.
+        """
+        role.handle(prop_market_fill(sl=2646.855, tp=2657.561))
+        sent_on_open = len(role.session.sent)
+
+        guard = PairGuard(role=role)
+        for _ in range(5):
+            acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+            assert [a for a in acts if a.kind == "placed"] == [], (
+                "the mirror is where it belongs; re-sending it is the "
+                "18 October hammering")
+        assert len(role.session.sent) == sent_on_open, (
+            "not one modification should have been sent")
+
+    def test_a_coarse_tick_is_the_case_that_can_outrun_the_tolerance(self, store):
+        """**THE ONE VERSION OF THIS THAT THE TOLERANCE CANNOT ABSORB.**
+
+        The arithmetic, because the first version of this test could not fail
+        and the comment above it was wrong:
+
+          * rounding to the symbol's own DIGITS moves a price by at most
+            point/2, and `bracket_tolerance_points` is 1.0 x point -- so a
+            digit mismatch is always within HALF the tolerance and can never
+            make the guard re-send, however many digits the prop side carries;
+          * snapping to a `trade_tick_size` COARSER THAN TWO POINTS moves it
+            by up to tick/2, which exceeds the tolerance.
+
+        In the second case a guard that compares against the prop broker's
+        unrounded number asks for a price the broker cannot hold -- on every
+        sweep, twenty times a second, for the life of the trade. That is the
+        18 October hammering rebuilt out of price precision.
+
+        Measured on `XAUUSDr` 30 Oct: tick == point == 0.001, so this account
+        is in the safe case and the real prop firms are the unknown. A symbol
+        quoting five decimals and trading in half-pips is the shape here.
+        """
+        from prop_hedge.mt5.session import SymbolSpec
+
+        # Quotes to 3 decimals, but only trades in multiples of 0.05 --
+        # fifty times the point, so rounding moves a price by up to 0.025
+        # against a tolerance of 0.001.
+        coarse = SymbolSpec(name="XAUUSD", point=0.001, digits=3, min_lot=0.01,
+                            max_lot=200.0, lot_step=0.01, contract_size=100.0,
+                            point_value=1.0, tick_size=0.05)
+        role = HedgeRole(session=FakeSession(price=2650.0, spec=coarse),
+                         store=store, mandate=Mandate(
+                             lineage_id="L1", stage="eval1", k_per_percent=60.0,
+                             lots_per_prop_lot=0.06, starting_balance=100_000.0,
+                             max_loss_points=9.0, max_hedge_lots=6.0,
+                             version=1, issued_at=NOW()),
+                         execute=True, require_confirm=False,
+                         symbol_map={"XAUUSD": "XAUUSD"})
+
+        role.handle(prop_market_fill(sl=2646.843, tp=2657.561))
+        held = role.session.positions()[0]
+        # 2657.561 -> nearest 0.05 is 2657.55; 2646.843 -> 2646.85.
+        assert held.sl == 2657.55, held.sl
+        assert held.tp == 2646.85, held.tp
+
+        sent_on_open = len(role.session.sent)
+        guard = PairGuard(role=role)
+        for _ in range(5):
+            guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+        assert len(role.session.sent) == sent_on_open, (
+            "the broker holds the only price it can; asking again is the "
+            "hammering this rounding exists to prevent")
+
+    def test_a_mirrored_pending_rests_where_the_broker_can_rest_it(
+            self, role, store):
+        """A pending that the broker will not accept is a prop trade with no
+        mirror at all -- and the price is the one field that pairs the two
+        legs, so it cannot simply be dropped."""
+        acts = role.handle(prop_pending(price=2645.004, sl=2641.858,
+                                       tp=2652.561))
+        assert [a.kind for a in acts] == ["placed"], acts
+        resting = role.session.pending_orders()[0]
+        assert resting.price_open == 2645.0
+        assert resting.sl == 2652.56
+        assert resting.tp == 2641.86
+
+    def test_a_trailing_stop_is_mirrored_at_the_brokers_precision(
+            self, role, store):
+        """`_on_prop_modified` is the path that runs most often -- a trailing
+        stop moves every few seconds -- and every one of those is a price
+        crossing from one broker to the other."""
+        role.handle(prop_market_fill(sl=2646.855, tp=2657.561))
+        role.handle(Event(kind=Kind.PROP_MODIFIED, source_role="prop",
+                          prop_ticket=5001, lineage_id="L1", symbol="XAUUSD",
+                          sl=2648.123, tp=2657.561, seq=1))
+        held = role.session.positions()[0]
+        assert held.tp == 2648.12, held.tp
+
+    def test_a_prop_leg_with_no_stop_still_sends_no_brackets(self, role, store):
+        """Rounding must not turn an absent bracket into a 0.0 one. A hedge
+        with sl=0.0 is not unbracketed, it is a stop at zero."""
+        role.handle(prop_market_fill(sl=None, tp=None))
+        held = role.session.positions()[0]
+        assert held.sl is None and held.tp is None

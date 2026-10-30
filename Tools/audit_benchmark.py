@@ -64,6 +64,7 @@ supervisor = read(PH / "prop_hedge" / "supervisor.py")
 http = read(PH / "prop_hedge" / "bus" / "http.py")
 direct = read(PH / "prop_hedge" / "bus" / "direct.py")
 main = read(PH / "prop_hedge" / "__main__.py")
+fakes = read(PH / "prop_hedge" / "mt5" / "fakes.py")
 
 factory = read(WWA / "wwa" / "live" / "factory.py")
 hedger = read(WWA / "wwa" / "live" / "hedger.py")
@@ -321,8 +322,20 @@ claim("F15", "...reported, not corrected",
 # prop position runs uncovered for the rest of its life. F2's failure mode,
 # reachable by signing up with a different prop firm.
 # ==========================================================================
-claim("F16", "a price crossing brokers is rounded to the destination's digits",
-      "def _px(" in session and "int(self.symbol_spec(symbol).digits)" in session)
+claim("F16", "a price crossing brokers is rounded to the destination",
+      "def _px(" in session)
+# **THE TICK, NOT ONLY THE DIGITS.** Rounding to `digits` moves a price by at
+# most point/2, and the guard's tolerance is 1.0 x point -- so a digit
+# mismatch is always within HALF the tolerance and can never make the guard
+# re-send. A `trade_tick_size` coarser than two points moves it by up to
+# tick/2, which DOES exceed that tolerance, and is the only version of this
+# that can rebuild the 18 October hammering. An earlier claim here asserted
+# the digits spelling and passed while the tick was still ignored.
+claim("F16", "...and to the TICK, which is the case the tolerance cannot absorb",
+      "tick_size" in session
+      and "round(round(float(price) / tick) * tick, digits)" in session)
+claim("F16", "...with the fake obeying the same rule, or it proves nothing",
+      "tick_size" in fakes and "def _px(" in fakes)
 claim("F16", "no outgoing bracket is sent raw",
       'req["sl"] = float(sl)' not in session
       and 'req["tp"] = float(tp)' not in session)
