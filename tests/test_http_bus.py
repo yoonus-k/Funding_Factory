@@ -302,3 +302,63 @@ def test_no_lineage_at_all_is_still_a_refusal():
         got = acquire(bus, cfg)
         assert got.mandate is None
         assert got.stand_down is True
+
+
+# --------------------------------------------------------------------------- #
+# the stream stays in order
+# --------------------------------------------------------------------------- #
+def _ev(kind, ticket):
+    from prop_hedge.events import Event, Kind, Side
+    return Event(kind=kind, source_role="hedge", prop_ticket=ticket,
+                 hedge_ticket=ticket + 1, lineage_id="7", symbol="XAUUSDr",
+                 side=Side.SELL, volume=0.35, price=2650.0)
+
+
+def test_a_new_event_does_not_jump_the_queue(wire):
+    """**EVENTS COULD ARRIVE OUT OF ORDER AFTER AN OUTAGE, STRUCTURALLY.**
+
+    `publish` sent each new event immediately even while older ones sat
+    unsent, and left `drain` to catch up afterwards. So an outage did not
+    merely delay the stream, it REORDERED it -- and the control host has
+    already met one: a `HEDGE_PLACED` arriving nine minutes after the
+    `HEDGE_CLOSED` for the same ticket, which resurrected a settled pair.
+    That one case is handled on the server; the ordering was a property of
+    the transport, so every handler written since has had to know it.
+
+    With the queue drained in order first, an event can still arrive LATE but
+    it cannot arrive before something that was queued ahead of it.
+    """
+    from prop_hedge.events import Kind
+    bus, sent, reply = wire
+
+    # The link is down: the first event queues and nothing goes out.
+    reply["raise"] = "connection refused"
+    assert bus.publish(_ev(Kind.HEDGE_PLACED, 9001)) is False
+
+    # Still down, and a second event is published. It must not be posted
+    # ahead of the first.
+    assert bus.publish(_ev(Kind.HEDGE_CLOSED, 9001)) is False
+
+    # The link comes back and the next publish drains in order. Everything
+    # recorded before this line was an attempt that RAISED, so the delivered
+    # stream is what follows.
+    reply.pop("raise")
+    reply["body"] = {"ok": True}
+    before = len(sent)
+    assert bus.publish(_ev(Kind.HEDGE_PLACED, 9002)) is True
+
+    posted = [s.json() for s in sent[before:] if s.path.endswith("/events")]
+    kinds = [e["events"][0]["kind"] for e in posted]
+    assert kinds == ["HEDGE_PLACED", "HEDGE_CLOSED", "HEDGE_PLACED"], kinds
+    assert [e["events"][0]["prop_ticket"] for e in posted] == [9001, 9001, 9002]
+
+
+def test_an_empty_queue_is_still_one_post(wire):
+    """The common path must not get slower. Nothing is queued, so there is
+    nothing to drain and the event goes straight out."""
+    from prop_hedge.events import Kind
+    bus, sent, reply = wire
+    reply["body"] = {"ok": True}
+    before = len(sent)
+    assert bus.publish(_ev(Kind.HEDGE_PLACED, 9100)) is True
+    assert len([x for x in sent[before:] if x.path.endswith("/events")]) == 1

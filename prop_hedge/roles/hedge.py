@@ -33,6 +33,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from math import floor
 from time import monotonic
 
 from ..events import Event, Kind, OrderType, Side
@@ -262,6 +263,10 @@ class HedgeRole:
         stop_points = (abs(ref - ev.sl) / spec.point
                        if ev.sl is not None and ref is not None else 0.0)
 
+        # WHAT IS ALREADY ON THE BOOK, so the ceiling below is a limit on the
+        # total rather than on one trade at a time. See `size_hedge`.
+        open_lots = self.open_hedge_lots()
+
         sizing = size_hedge(
             k_per_percent=self.mandate.k_per_percent,
             stop_distance_points=stop_points,
@@ -271,14 +276,66 @@ class HedgeRole:
             prop_lots=float(ev.volume or 0.0),
             lots_per_prop_lot=self.mandate.lots_per_prop_lot,
             prop_contract_size=ev.contract_size,
+            already_open_lots=open_lots,
         )
         if not sizing.ok:
             return [Action("refused", ev.prop_ticket, detail=sizing.refusal,
                            severity="critical",
                            event=self._refusal(ev, sizing.refusal))]
 
+        # **CAN THE FLOAT CARRY IT, AS OPPOSED TO MAY IT?** A separate
+        # question from the ceiling above, answered from the hedge account's
+        # own equity by the control host. `capacity_action` decides what
+        # happens next, and it is `warn` by default -- see
+        # `Mandate.capacity_action` for why refusing is not obviously safer.
+        thin = self._over_capacity(sizing.lots, open_lots)
+        if thin and self.mandate.capacity_action == "refuse":
+            why = f"{thin} - refusing, capacity_action is 'refuse'"
+            return [Action("refused", ev.prop_ticket, detail=why,
+                           severity="critical",
+                           event=self._refusal(ev, why))]
+        capacity_warning: list[Action] = []
+        if thin:
+            capacity_warning = [Action(
+                "refused", ev.prop_ticket, severity="warning",
+                detail=(f"{thin}. Hedging anyway: an uncovered prop trade is "
+                        f"the exposure this system exists to remove. Set "
+                        f"capacity_action to 'refuse' on the policy to make "
+                        f"this a hard no"))]
+
         hedge_side = ev.side.opposite
         h_sl, h_tp = mirrored_brackets(prop_sl=ev.sl, prop_tp=ev.tp)
+
+        # **A PROP TRADE WITH NO STOP IS A HEDGE WITH NO BRACKETS, AND THAT
+        # WAS NEVER ONCE SAID OUT LOUD.** The comment above `stop_points`
+        # promises this -- "say so once per pair rather than silently" -- and
+        # nothing said it.
+        #
+        # It is how this account actually trades. Prop 2129870098, 27 Oct:
+        # filled 15:00:56.299 at market with no sl and no tp, hedged
+        # 15:00:56.533 with `mirrored_brackets(None, None)` -> (None, None),
+        # and the stop appeared at 15:01:06.157 -- ten seconds later, followed
+        # by two more modifications. For those ten seconds:
+        #
+        #   * exit parity did not exist. `hedge_tp = prop_sl` is the property
+        #     that lets the hedge self-terminate AT THE BROKER if this process
+        #     dies, and there was nothing for it to terminate at.
+        #   * the hedge had no stop loss of its own at all. One lot of gold,
+        #     unbracketed, on a float of about 1,360.
+        #
+        # The window is not bounded by anything in this system -- it is
+        # however long the trader takes to set the stop. `_on_prop_modified`
+        # mirrors it the moment it lands, which is the remedy; this is the
+        # notice, and it fires once because `_open` runs once per pair.
+        unbracketed = []
+        if ev.sl is None:
+            unbracketed = [Action(
+                "refused", ev.prop_ticket, severity="warning",
+                detail=("the prop trade has NO STOP, so the mirror is going "
+                        "on with no TP and no SL: there is no exit parity and "
+                        "the hedge cannot self-terminate at the broker if "
+                        "this agent dies. It is mirrored the moment a stop "
+                        "appears on the prop leg"))]
 
         pair = Pair(
             prop_ticket=ev.prop_ticket, symbol=hedge_symbol,
@@ -383,6 +440,7 @@ class HedgeRole:
                                       detect_latency_ms=pair.detect_latency_ms,
                                       fill_latency_ms=pair.fill_latency_ms))]
 
+        actions += unbracketed + capacity_warning
         if pair.basis_points and pair.basis_points > self.basis_alert_points:
             loose = (f"basis {pair.basis_points:.0f} pts over "
                      f"{self.basis_alert_points:.0f} - hedge is loose")
@@ -539,6 +597,43 @@ class HedgeRole:
     #: an order that is affordable to the last cent is one adverse tick from a
     #: margin call on the account that is supposed to be the safety net.
     margin_safety_share: float = 0.5
+
+    def open_hedge_lots(self) -> float:
+        """Hedge lots this agent currently has at the broker.
+
+        Read off the pair map rather than off the terminal, because this is
+        asked on the path between a fill and a hedge order and the map is a
+        local SQLite read. It is also the conservative reading: a pair in
+        `closing`, or one being held through the naked grace in `PairGuard`
+        branch 2, still counts -- so the ceiling errs towards less exposure,
+        which is the direction to err in.
+        """
+        try:
+            return round(sum(float(p.lots or 0.0)
+                             for p in self.store.live_pairs()
+                             if p.hedge_ticket is not None), 2)
+        except Exception as exc:
+            log.debug("cannot total the open hedge lots: %s", exc)
+            return 0.0
+
+    def _over_capacity(self, lots: float, open_lots: float) -> str | None:
+        """Would this hedge take the book past what the float can carry?
+
+        The ceiling arrives on the mandate (`Mandate.capacity_lots`) because
+        it is derived from the hedge account's equity and the control host is
+        where the equity is known for certain. 0 means the host said nothing,
+        and a limit nobody set is not a limit.
+        """
+        cap = float(self.mandate.capacity_lots or 0.0)
+        if cap <= 0:
+            return None
+        total = round(float(open_lots) + float(lots), 2)
+        if total <= cap:
+            return None
+        return (f"{total:.2f} hedge lots would be open ({open_lots:.2f} "
+                f"already + {lots:.2f} now) against a float that carries "
+                f"{cap:.2f} - THE HEDGE ACCOUNT IS THE SAFETY NET AND IT IS "
+                f"TOO THIN FOR THIS SIZE")
 
     def _margin_short(self, pair: Pair) -> str | None:
         """Can this account afford the order about to be sent?
@@ -738,17 +833,91 @@ class HedgeRole:
                    and ev.volume_closed < ev.volume)
         if partial:
             share = ev.volume_closed / ev.volume
-            lots = round(pair.lots * share, 2)
+            lots = self._to_step(pair.symbol, pair.lots * share)
             if lots <= 0:
                 return []
+            return self._reduce_hedge(
+                pair, lots, f"partial: {lots} lots to match prop")
+
+        return self._close_hedge(pair, "prop position closed")
+
+    def _to_step(self, symbol: str, lots: float) -> float:
+        """A volume the broker will accept, rounded DOWN to its own step.
+
+        `round(x, 2)` was hardcoded here, which is correct for gold today and
+        wrong the moment a symbol with a 0.1 step appears -- and rounding to
+        NEAREST is the wrong direction besides. A partial reduction that
+        rounds UP sheds more hedge than the prop leg shed, leaving the pair
+        UNDER-hedged; rounding down leaves it marginally over, which is the
+        error the final close then clears. Everywhere else in this system
+        rounds volume down for the same family of reasons -- see
+        `sizing.size_hedge`.
+        """
+        try:
+            step = float(self.session.symbol_spec(symbol).lot_step or 0.0)
+        except Exception as exc:
+            log.debug("no lot step for %s: %s", symbol, exc)
+            step = 0.0
+        if step <= 0:
+            return round(float(lots), 2)
+        return round(floor(float(lots) / step) * step, 8)
+
+    def _reduce_hedge(self, pair: Pair, lots: float, why: str) -> list[Action]:
+        """Shed `lots` from the hedge, and **believe the broker, not the
+        arithmetic.**
+
+        This read:
+
             if self.execute:
                 self.session.close(pair.hedge_ticket, lots=lots)
             pair.lots = round(pair.lots - lots, 2)
-            self.store.upsert_pair(pair)
-            return [Action("closed", ev.prop_ticket, pair.hedge_ticket,
-                           detail=f"partial: {lots} lots to match prop")]
 
-        return self._close_hedge(pair, "prop position closed")
+        The result was not checked. A requote, a shut venue or a busy server
+        left the position at the broker completely unchanged while the record
+        said it had shrunk -- so from that moment the agent believed it held
+        less hedge than it did. That is the OVER-hedged direction, which is
+        the one that matters: an over-hedged failure pays out more than was
+        sunk, which turns blowing up into a profit and breaks the invariant
+        the whole model rests on. And the eventual full close was sized from
+        the wrong figure, so the discrepancy survived the pair.
+
+        Nothing reconciled it either: `_reconcile_mirror` compares price and
+        brackets, never volume.
+
+        So `pair.lots` moves only on a yes. A no is recorded on the pair as
+        `reduce_lots` -- lots the hedge owes -- and `PairGuard` retries it on
+        the same back-off ladder as every other unfinished job.
+        """
+        if not self.execute:
+            pair.lots = max(0.0, self._to_step(pair.symbol, pair.lots - lots))
+            self.store.upsert_pair(pair)
+            return [Action("closed", pair.prop_ticket, pair.hedge_ticket,
+                           detail=f"shadow: {why}")]
+
+        res = self.session.close(pair.hedge_ticket, lots=lots)
+        if not res.ok:
+            pair.reduce_lots = round(float(pair.reduce_lots or 0.0) + lots, 2)
+            self.store.upsert_pair(pair)
+            shut = res.venue_shut
+            return [Action("waiting" if shut else "refused",
+                           pair.prop_ticket, pair.hedge_ticket,
+                           severity="warning" if shut else "critical",
+                           detail=(f"could not shed {lots} lots ({why}): "
+                                   f"{res.comment}. The hedge is OVER-SIZED "
+                                   f"against the remaining prop position by "
+                                   f"that much until this lands - PairGuard "
+                                   f"will keep trying"))]
+
+        pair.lots = max(0.0, self._to_step(pair.symbol, pair.lots - lots))
+        pair.reduce_lots = 0.0
+        self.store.upsert_pair(pair)
+        if pair.lots <= 0:
+            # The reduction took the whole thing. Nothing is left at the
+            # broker, so the pair is settled rather than half-open -- and
+            # `_close_hedge` is what books the P&L and tells the control host.
+            return self._close_hedge(pair, f"{why} - nothing left to hedge")
+        return [Action("closed", pair.prop_ticket, pair.hedge_ticket,
+                       detail=why)]
 
     def _on_prop_cancelled(self, ev: Event) -> list[Action]:
         """The prop order will never become a trade. Neither may ours.
@@ -1021,6 +1190,20 @@ class PairGuard:
     # timer lets any of them hide the others.
     _open_at: dict[int, float] = field(default_factory=dict)
     _open_in: dict[int, float] = field(default_factory=dict)
+    # And a fourth, for a hedge that is too BIG -- a partial close the broker
+    # would not take. Same argument as the three above.
+    _reduce_at: dict[int, float] = field(default_factory=dict)
+    _reduce_in: dict[int, float] = field(default_factory=dict)
+    #: How long a hedge may be gone from a still-open prop position before it
+    #: is called naked. See branch 2: exit parity closes both legs at the same
+    #: moment, so the first sweep after one of them lands sees exactly the
+    #: shape a genuine orphan has. Sixty seconds, matching the control host's
+    #: own `_check_naked`, so the two halves of the same judgement agree.
+    naked_grace_seconds: float = 60.0
+    #: When each pair was FIRST seen with its hedge gone and its prop leg
+    #: still open. In memory only, on purpose: a restart has not observed the
+    #: condition yet and starting the clock again is the honest reading.
+    _naked_since: dict[int, float] = field(default_factory=dict)
     _points: dict[str, float] = field(default_factory=dict)
     # WHEN THIS GUARD STARTED WATCHING. The dead-man is "nothing has reported
     # from the prop side for half an hour", and until this existed a process
@@ -1122,15 +1305,55 @@ class PairGuard:
             # 2. The hedge leg vanished on its own -- its SL/TP, margin, or a
             #    manual close. The prop trade is now NAKED and we cannot touch it
             #    (plan 4.3), so this is escalation, not remediation.
+            #
+            #    **BUT NOT ON THE FIRST SIGHT OF IT.** There was no grace
+            #    period here, and exit parity guarantees the two legs close at
+            #    the same price at the same moment -- so whichever lands
+            #    first, there is a window of up to one snapshot interval in
+            #    which the hedge is already gone and the prop ticket is still
+            #    in the newest snapshot we hold. EVERY pair that exits
+            #    hedge-first therefore raised `PROP TRADE IS UNHEDGED` as a
+            #    critical, on a pair that was closing exactly as designed.
+            #
+            #    That is the most expensive kind of false positive. It is the
+            #    one alert that means "you are carrying naked directional risk
+            #    right now", and a critical that cries wolf on every ordinary
+            #    exit teaches an operator to swipe it away -- so the real one,
+            #    when it comes, is swiped away too. The server-side
+            #    `_check_naked` already waits before escalating, for the same
+            #    reason; this is the agent-side half of the same decision.
+            #
+            #    The pair is HELD in its live state while the grace runs, not
+            #    closed, so nothing is lost by waiting: if the prop leg goes
+            #    in the meantime the next sweep settles the pair quietly
+            #    through the branch below, and if it is still there when the
+            #    grace is up the critical goes out with the delay named in it.
             if pair.hedge_ticket and not hedge_alive:
-                store.set_state(pair.prop_ticket, "closed", "hedge leg closed first")
-                if prop_live is not None and pair.prop_ticket in prop_live:
-                    actions.append(Action(
-                        "naked", pair.prop_ticket, pair.hedge_ticket,
-                        severity="critical",
-                        detail=("hedge closed while the prop position is still "
-                                "open - PROP TRADE IS UNHEDGED. The factory "
-                                "cannot close it; close it by hand.")))
+                naked = (prop_live is not None
+                         and pair.prop_ticket in prop_live)
+                if not naked:
+                    # The prop leg has gone too, or we cannot see it. Either
+                    # way there is nothing uncovered and nothing to shout
+                    # about: this is the ordinary parity exit.
+                    self._naked_since.pop(pair.prop_ticket, None)
+                    store.set_state(pair.prop_ticket, "closed",
+                                    "hedge leg closed first")
+                    continue
+                first = self._naked_since.setdefault(pair.prop_ticket,
+                                                     self.clock())
+                waited = self.clock() - first
+                if waited < self.naked_grace_seconds:
+                    continue
+                self._naked_since.pop(pair.prop_ticket, None)
+                store.set_state(pair.prop_ticket, "closed",
+                                "hedge leg closed first")
+                actions.append(Action(
+                    "naked", pair.prop_ticket, pair.hedge_ticket,
+                    severity="critical",
+                    detail=(f"hedge closed while the prop position is still "
+                            f"open, and still open {waited:.0f}s later - PROP "
+                            f"TRADE IS UNHEDGED. The factory cannot close it; "
+                            f"close it by hand.")))
                 continue
 
             # 3. The prop leg vanished and no event told us. This is the case the
@@ -1173,6 +1396,25 @@ class PairGuard:
                 if self.clock() < self._open_at.get(pair.prop_ticket, 0.0):
                     continue
                 actions += self._attempt_open(pair)
+                continue
+
+            # 3c. **THE HEDGE THAT IS TOO BIG.** The prop leg was partly
+            #     closed, the matching partial close of the hedge was refused,
+            #     and the pair owes the difference. Until this existed the
+            #     refusal was not even noticed: `pair.lots` was decremented
+            #     regardless, so the record shrank while the position did not
+            #     and the pair was silently OVER-hedged for the rest of its
+            #     life -- the direction that makes a blow-up pay out more than
+            #     was sunk. See `HedgeRole._reduce_hedge`.
+            #
+            #     After 3b, because a pair with no hedge at all is the more
+            #     urgent of the two, and only while the leg is actually there:
+            #     there is nothing to shed from a position that has gone, and
+            #     branch 2 deals with that.
+            if pair.reduce_lots and hedge_alive:
+                if self.clock() < self._reduce_at.get(pair.prop_ticket, 0.0):
+                    continue
+                actions += self._attempt_reduce(pair)
                 continue
 
             # 4. Nothing is reporting from the prop side. Mirrored brackets mean
@@ -1243,6 +1485,37 @@ class PairGuard:
         want_price = pair.prop_entry if is_order else None
         tol = self._tolerance(pair.symbol)
 
+        # **AND THE VOLUME, WHICH NOTHING HAS EVER COMPARED.** Everything
+        # below reconciles what the leg SAYS; this is what it IS. A failed
+        # partial close used to decrement the record and leave the position
+        # alone, and no check anywhere would have found the difference --
+        # `_reduce_hedge` now makes that case impossible, but a hand edit in
+        # the terminal or a partial fill still can, and over-hedged is the
+        # direction that breaks the model.
+        #
+        # REPORTED, NOT ACTED ON. Closing the difference automatically means
+        # trusting our own record over the broker's position, and if the
+        # record is the thing that is wrong that trade is irreversible. The
+        # operator and the dashboard get the number; a reduction only ever
+        # happens from a prop close that asked for one.
+        drift: list[Action] = []
+        held_volume = float(getattr(leg, "volume", 0.0) or 0.0)
+        if held_volume and abs(held_volume - float(pair.lots)) > 1e-9:
+            over = held_volume > float(pair.lots)
+            drift = [Action(
+                "refused", pair.prop_ticket, pair.hedge_ticket,
+                severity="warning",
+                detail=(f"the broker holds {held_volume} lots on this hedge "
+                        f"and the record says {pair.lots} - "
+                        + ("OVER-hedged by " if over else "UNDER-hedged by ")
+                        + f"{abs(held_volume - float(pair.lots)):.2f}. Not "
+                          f"corrected automatically: closing the difference "
+                          f"means trusting this record over the broker's own "
+                          f"position"))]
+            # The text is stable while the condition is, so `_report`'s
+            # `Standing` throttle says it once every five minutes rather than
+            # twenty times a second. See `__main__._SAID`.
+
         wrong = []
         if _apart(leg.sl, want_sl, tol):
             wrong.append(f"sl {leg.sl} should be {want_sl}")
@@ -1254,9 +1527,9 @@ class PairGuard:
         if not wrong:
             self._mirror_at.pop(pair.prop_ticket, None)
             self._mirror_in.pop(pair.prop_ticket, None)
-            return []
+            return drift
         if self.clock() < self._mirror_at.get(pair.prop_ticket, 0.0):
-            return []
+            return drift
 
         says = "; ".join(wrong)
         wait = min(max(self._mirror_in.get(pair.prop_ticket, 0.0) * 2.0,
@@ -1389,6 +1662,45 @@ class PairGuard:
         wait = min(max(self._open_in.get(ticket, 0.0) * 2.0, base), ceiling)
         self._open_in[ticket] = wait
         self._open_at[ticket] = self.clock() + wait
+        return acts
+
+    def _attempt_reduce(self, pair: Pair) -> list[Action]:
+        """Shed the lots this pair owes, and space out the retry.
+
+        The same shape as `_attempt_close` and `_attempt_open`, for the same
+        reason: at a 50ms poll an unconditional retry is twenty rejected
+        orders a second, and the conditions this exists for -- a requote
+        storm, a shut venue -- last minutes.
+
+        `_reduce_hedge` is what clears `reduce_lots`, on a yes from the
+        broker and nowhere else, so success takes the pair out of this branch
+        by itself.
+        """
+        ticket = pair.prop_ticket
+        owed = float(pair.reduce_lots or 0.0)
+        try:
+            pair.reduce_lots = 0.0           # re-set by the call if it fails
+            acts = self.role._reduce_hedge(
+                pair, owed, f"retrying a refused reduction of {owed} lots")
+        except Exception as exc:
+            # ONE PAIR MUST NOT TAKE THE SWEEP DOWN WITH IT. Same contract as
+            # the other two: put the debt back and come round again.
+            pair.reduce_lots = owed
+            self.role.store.upsert_pair(pair)
+            acts = [Action("refused", ticket, pair.hedge_ticket,
+                           severity="critical",
+                           detail=f"shedding {owed} lots raised: {exc!r}")]
+        done = not float(pair.reduce_lots or 0.0)
+        if done:
+            self._reduce_at.pop(ticket, None)
+            self._reduce_in.pop(ticket, None)
+            return acts
+        shut = any(a.kind == "waiting" for a in acts)
+        base = self.retry_shut_seconds if shut else self.retry_soon_seconds
+        ceiling = self.retry_shut_max_seconds if shut else self.retry_max_seconds
+        wait = min(max(self._reduce_in.get(ticket, 0.0) * 2.0, base), ceiling)
+        self._reduce_in[ticket] = wait
+        self._reduce_at[ticket] = self.clock() + wait
         return acts
 
     @staticmethod

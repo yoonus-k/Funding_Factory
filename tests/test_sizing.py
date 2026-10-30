@@ -277,3 +277,45 @@ def test_the_measured_basis_reaches_the_control_host():
     from prop_hedge.events import Event, Kind
     ev = Event(kind=Kind.HEDGE_PLACED, prop_ticket=1, basis_points=316.0)
     assert Event.from_dict(ev.to_dict()).basis_points == 316.0
+
+
+# --------------------------------------------------------------------------- #
+# the ceiling is aggregate
+# --------------------------------------------------------------------------- #
+def _spec():
+    from prop_hedge.sizing import LotSpec
+    return LotSpec(min_lot=0.01, max_lot=200.0, lot_step=0.01,
+                   point_value=1.0, contract_size=100.0)
+
+
+def _size(**kw):
+    from prop_hedge.sizing import size_hedge
+    base = dict(k_per_percent=60.0, stop_distance_points=315.0, spec=_spec(),
+                max_hedge_lots=1.0, prop_lots=5.0, lots_per_prop_lot=0.2,
+                prop_contract_size=100.0)
+    return size_hedge(**(base | kw))
+
+
+def test_the_ceiling_counts_what_is_already_open():
+    """**`max_hedge_lots` WAS PER TRADE AND NOTHING SUMMED THE BOOK.** Three
+    concurrent prop positions produced three independent hedges, each measured
+    against the same ceiling, with no limit at all on the total -- so a 6.00
+    "safety limit" permitted 18 lots. One lot of gold is $100 of P&L per $1.00
+    of gold; 18 is $1,800, against a float of about $1,360."""
+    assert _size(already_open_lots=0.0).lots == pytest.approx(1.0)
+    over = _size(already_open_lots=0.5)
+    assert not over.ok
+    assert "0.50 already open" in over.refusal
+    assert "0.50 lots of room left" in over.refusal
+
+
+def test_the_room_left_is_what_is_compared():
+    """1.00 of ceiling, 0.40 open, a 0.60 hedge: exactly fits."""
+    fits = _size(already_open_lots=0.4, prop_lots=3.0)
+    assert fits.ok and fits.lots == pytest.approx(0.6)
+
+
+def test_zero_open_is_the_old_behaviour_exactly():
+    """The default must not change how a single trade is sized -- every other
+    sizing test in this file relies on it."""
+    assert _size().lots == _size(already_open_lots=0.0).lots

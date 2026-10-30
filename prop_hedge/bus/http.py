@@ -100,7 +100,42 @@ class HttpBus:
         fresh = self.store.enqueue(ev)
         if not fresh:
             return True              # already known; replay, nothing to do
+
+        # **IN ORDER, OR NOT AT ALL.** This sent the new event immediately
+        # even while older ones sat unsent, and left `drain` to catch up
+        # afterwards -- so an outage reordered the stream structurally, not by
+        # accident. The control host has already met it once: a HEDGE_PLACED
+        # arriving nine minutes after the HEDGE_CLOSED for the same ticket,
+        # which resurrected a settled pair. Every handler on that side now
+        # has to be written in the knowledge that any event may arrive after
+        # one that logically follows it, and most of them were not.
+        #
+        # `unsent` is ordered by `created_at`, so draining is a send in order
+        # that includes this event. A queue that is already empty -- the
+        # overwhelming majority of calls -- is one row posted, exactly as
+        # before. A queue that is not stops at the first failure, so a link
+        # that is down does not get hammered with the backlog.
+        if self._queue_ahead(ev):
+            self.drain()
+            return not self._still_queued(ev)
         return self._flush_one(ev)
+
+    def _queue_ahead(self, ev: Event) -> bool:
+        """Is an event queued BEFORE this one still waiting to go?"""
+        try:
+            head = self.store.unsent(limit=1)
+        except Exception as exc:
+            log.debug("cannot read the outbox: %s", exc)
+            return False
+        return bool(head) and head[0].key != ev.key
+
+    def _still_queued(self, ev: Event) -> bool:
+        """Did THIS event get out? The caller asked about its own event, not
+        about whether the backlog cleared."""
+        try:
+            return any(q.key == ev.key for q in self.store.unsent(limit=1000))
+        except Exception:
+            return True
 
     def drain(self) -> int:
         sent = 0

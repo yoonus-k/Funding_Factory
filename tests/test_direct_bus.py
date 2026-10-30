@@ -39,8 +39,13 @@ PROP_PORT, HEDGE_PORT = 8791, 8792
 class FakeMirror:
     """Stands in for the http bus. Records what the control host is asked."""
 
-    def __init__(self, mandate=None):
+    def __init__(self, mandate=None, answered=True):
         self.mandate = mandate
+        # **WHETHER THE CONTROL HOST ANSWERED AT ALL**, which is a different
+        # fact from what it answered with. `HttpBus` sets this in four places
+        # and `DirectBus` did not forward it -- see the stand-down tests at
+        # the bottom of this file.
+        self.last_mandate_answered = answered
         self.heartbeats: list = []
         self.published: list = []
         self.drained = 0
@@ -234,3 +239,76 @@ def test_closing_closes_the_mirror_too(pair, tmp_path):
                     secret="", mirror=mirror_h)
     bus.close()
     assert mirror_h.closed
+
+
+# --------------------------------------------------------------------------- #
+# the stand-down, over the bus that actually runs in production
+# --------------------------------------------------------------------------- #
+def test_the_direct_bus_forwards_whether_the_host_answered(pair):
+    """**THE ONE-LINE HOLE THAT DISABLED THE STAND-DOWN IN PRODUCTION.**
+
+    `5e6f6bc` fixed a serious bug: a lineage settles, the operator resets the
+    demo and starts the next challenge, and for up to 900 seconds the agent is
+    still hedging from the DEAD attempt's K. A fresh eval1 (K ~72) mirrored at
+    a blown eval2's (~145) is a 2x over-hedge -- and an over-hedged failure
+    pays out MORE than was sunk, which turns blowing up into a profit. That is
+    the one invariant the whole model rests on.
+
+    The fix distinguishes three answers, and the distinction is carried
+    entirely by `last_mandate_answered`:
+
+        answered + a mandate   -> use it
+        answered + no mandate  -> STAND DOWN
+        not answered           -> the host is unreachable; keep the cache
+
+    `HttpBus` sets the flag. `DirectBus` forwarded `last_mandate_reason` and
+    stopped, so `mandate._answered()` -- which reads it with
+    `getattr(bus, ..., False)` -- got the default, for ever. `stand_down` is
+    `answered and mandate is None`, so it could never be true.
+
+    And `agents/hedge.yaml` and `agents/prop.yaml` both say `bus: direct`. The
+    fix was live in the code and inert in the deployment.
+    """
+    _prop, hedge, _mp, mirror_h = pair
+    assert hedge.last_mandate_answered is True
+
+    mirror_h.last_mandate_answered = False
+    assert hedge.last_mandate_answered is False, (
+        "a bus that cannot answer must not look like a host saying 'nothing "
+        "is open' -- that is the difference between keeping the cache and "
+        "standing down")
+
+
+def test_a_settled_lineage_stands_the_agent_down_over_the_direct_bus(pair):
+    """The behaviour, end to end, over the transport the agents run.
+
+    A test over `HttpBus` passed throughout the window in which this was
+    broken, which is the general lesson: **a safety behaviour proved against
+    one transport is not proved for the deployment.**
+    """
+    from prop_hedge.mandate import acquire
+
+    class Cfg:
+        lineage_id = "auto"
+
+        def pinned_lineage(self):
+            return None
+
+    _prop, hedge, _mp, mirror_h = pair
+    cfg = Cfg()
+
+    answer = acquire(hedge, cfg)
+    assert answer.mandate is not None
+    assert answer.stand_down is False
+
+    # The lineage settles: the host answers, and the answer is "nothing".
+    mirror_h.mandate = None
+    mirror_h.last_mandate_answered = True
+    assert acquire(hedge, cfg).stand_down is True, (
+        "the host said there is nothing open, so the cached K belongs to an "
+        "attempt that has ended")
+
+    # And the other direction: the host is simply unreachable.
+    mirror_h.last_mandate_answered = False
+    assert acquire(hedge, cfg).stand_down is False, (
+        "a dropped link is not a settled lineage")

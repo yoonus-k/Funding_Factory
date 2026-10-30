@@ -111,6 +111,7 @@ def size_hedge(
     prop_lots: float = 0.0,
     lots_per_prop_lot: float = 0.0,
     prop_contract_size: float | None = None,
+    already_open_lots: float = 0.0,
 ) -> Sizing:
     # K hits zero once payouts have retired everything sunk into the lineage.
     # That is the model working, not a fault: there is nothing left to recover,
@@ -167,15 +168,34 @@ def size_hedge(
             method=method,
         )
 
+    # **THE CEILING IS ON THE WHOLE BOOK, NOT ON ONE TRADE.**
+    #
+    # `max_hedge_lots` was applied per trade and nothing summed the hedges.
+    # Three concurrent prop positions produced three independent hedges, each
+    # measured against the same 6.00 ceiling, with no limit at all on the
+    # total -- so the number the system treats as its safety limit permitted
+    # 18 lots. At today's factor, a trader running three 5-lot positions is
+    # 3 lots of gold: $300 of P&L per $1.00 of gold, against a float of about
+    # $1,360. A $4.50 move liquidates it, and today's own prop entries span
+    # $54.54 in a single session.
+    #
+    # `already_open_lots` is what the hedge broker is holding for this agent
+    # right now, so the room left is the ceiling minus that. A refusal names
+    # both figures, because "over ceiling 6.00" on a 0.35-lot hedge reads as
+    # a bug until you know what else is open.
     ceiling = min(spec.max_lot, max_hedge_lots) if max_hedge_lots > 0 else spec.max_lot
-    if stepped > ceiling:
+    room = ceiling - max(0.0, float(already_open_lots))
+    if stepped > room:
         # Hard refusal, not a clamp. A clamp would place a position that does NOT
         # cover the sunk cost while reporting success; the operator would believe
         # they were hedged. Measured peak in backtest was 5.00 lots, so hitting
         # this means something is wrong upstream, not that the market moved.
+        held = (f" with {float(already_open_lots):.2f} already open"
+                if already_open_lots else "")
         return Sizing(
-            refusal=(f"sized {stepped:.2f} lots, over ceiling {ceiling:.2f} "
-                     f"- refusing rather than under-hedging silently"),
+            refusal=(f"sized {stepped:.2f} lots, over ceiling {ceiling:.2f}"
+                     f"{held} - {room:.2f} lots of room left, refusing "
+                     f"rather than under-hedging silently"),
             raw_lots=raw,
             hedge_per_trade=target,
             method=method,

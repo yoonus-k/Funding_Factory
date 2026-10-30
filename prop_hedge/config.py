@@ -152,9 +152,25 @@ class Config:
             bad.append("node_id is required - it is how the dashboard names this host")
         if not self.terminal.terminal_path:
             bad.append("terminal.terminal_path is required")
-        if self.bus in ("http",) and not self.control_url:
-            bad.append("control_url is required for the http bus")
-        if self.bus == "http" and not self.dashboard_key:
+        # **THE DIRECT BUS NEEDS A CONTROL HOST JUST AS MUCH.** This read
+        # `bus in ("http",)`, so a `direct` config with a blank `control_url`
+        # passed validation cleanly. But `build_bus` constructs an `HttpBus`
+        # MIRROR for the direct bus as well, and that mirror is the only
+        # source of the mandate and the only route for the heartbeat: what
+        # `direct` changes is where the EVENTS go, not where authority comes
+        # from.
+        #
+        # So the agent would start, build a bus whose every request fails,
+        # and run with no mandate -- refusing every hedge -- while the
+        # dashboard showed both agents dead, because the heartbeats were
+        # going nowhere either. Nothing in the logs would name the empty
+        # field. The only mode that genuinely needs neither is `local`, which
+        # is the in-process test bus.
+        if self.bus != "local" and not self.control_url:
+            bad.append(f"control_url is required for the {self.bus} bus - it "
+                       f"is where the mandate and the heartbeat go, whatever "
+                       f"carries the events")
+        if self.bus != "local" and not self.dashboard_key:
             bad.append(f"${self.dashboard_key_env} is not set")
         if self.bus == "direct" and self.role == "prop" and not self.direct_peer:
             bad.append("direct_peer is required for the prop role on the direct bus")

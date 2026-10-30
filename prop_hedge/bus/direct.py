@@ -160,6 +160,44 @@ class DirectBus:
     def last_mandate_reason(self) -> str:
         return getattr(self.mirror, "last_mandate_reason", "")
 
+    @property
+    def last_mandate_answered(self) -> bool:
+        """**DID THE CONTROL HOST ACTUALLY ANSWER THE LAST MANDATE REQUEST?**
+
+        `MandateCache` distinguishes three things, and the distinction is
+        carried entirely by this flag:
+
+          answered + a mandate   -> use it
+          answered + no mandate  -> STAND DOWN. The host says there is nothing
+                                    open, so the cached K belongs to a lineage
+                                    that has ended.
+          not answered           -> the host is unreachable. Keep the cached
+                                    mandate until its TTL runs out, because a
+                                    dropped link is not a settled lineage.
+
+        `_answered()` reads it off the bus with `getattr(..., False)`, and this
+        property DID NOT EXIST -- so on the `direct` bus it was the default,
+        for ever. `Answer.stand_down` is `answered and mandate is None`, which
+        could therefore never be true, and the agent could never stand down:
+        it coasted on the dead attempt's K for the full 900-second TTL,
+        exactly as it did before `5e6f6bc` was written to stop it. Long enough
+        for the operator to reset the demo and start the next challenge, whose
+        first trades were then mirrored at the blown attempt's K -- a 2x
+        over-hedge, and an over-hedged failure pays out MORE than was sunk,
+        which turns blowing up into a profit.
+
+        And both deployed agents run `bus: direct`. The fix was live in the
+        code and inert in the deployment.
+
+        The general lesson, worth more than the one line: **a safety behaviour
+        proved against one transport is not proved for the deployment.**
+        Anything read off a bus with `getattr(..., default)` degrades silently
+        to that default on a bus that has not been taught it, and a safety
+        flag whose default means "do nothing" degrades in the dangerous
+        direction.
+        """
+        return bool(getattr(self.mirror, "last_mandate_answered", False))
+
     def close(self) -> None:
         self._server.shutdown()
         self._server.server_close()

@@ -18,7 +18,9 @@ import pytest
 from prop_hedge.events import Event, Kind, OrderType, Side
 from prop_hedge.mandate import Mandate, MandateCache
 from prop_hedge.mt5.fakes import FakeSession
-from prop_hedge.mt5.session import ReadOnly, ReadOnlyViolation
+from prop_hedge.mt5.session import (
+    OrderResult, ReadOnly, ReadOnlyViolation,
+)
 from prop_hedge.roles.hedge import HedgeRole, PairGuard
 from prop_hedge.store import Store
 
@@ -119,9 +121,35 @@ class TestOpening:
         a missing stop costs is exit PARITY at the broker.
         """
         acts = role.handle(prop_market_fill(sl=None))
-        assert [a.kind for a in acts] == ["placed"]
+        assert [a.kind for a in acts] == ["placed", "refused"]
         assert store.get_pair(5001).lots == pytest.approx(0.06, abs=0.001)
         assert role.session.sent != []
+
+    def test_a_prop_trade_with_no_stop_says_so_once(self, role, store):
+        """**AND IT NEVER DID.** The comment above `stop_points` promises this
+        -- "say so once per pair rather than silently" -- and nothing said it,
+        on an account that opens at market and sets the stop ten seconds
+        later.
+
+        `mirrored_brackets(None, None)` is `(None, None)`, so for those
+        seconds the hedge carries no TP and no SL: exit parity does not exist
+        and the hedge cannot self-terminate at the broker if this process
+        dies. Branch 4 of `PairGuard` justifies closing a hedge on a stale
+        prop side with "mirrored brackets mean the hedge will still exit where
+        the prop trade would have", and that sentence is simply false here.
+        """
+        acts = role.handle(prop_market_fill(sl=None))
+        said = [a for a in acts if a.kind == "refused"]
+        assert len(said) == 1, "once per pair, not once per poll"
+        assert said[0].severity == "warning"
+        assert "NO STOP" in said[0].detail
+        assert "exit parity" in said[0].detail
+        # The hedge still went on. A missing stop costs parity, not cover.
+        assert any(a.kind == "placed" for a in acts)
+
+    def test_a_prop_trade_with_a_stop_says_nothing(self, role, store):
+        acts = role.handle(prop_market_fill())
+        assert [a.kind for a in acts] == ["placed"]
 
     def test_unusable_mandate_refuses_rather_than_guessing_k(self, role, store):
         role.mandate.issued_at = NOW() - timedelta(seconds=10_000)
@@ -290,18 +318,59 @@ class TestPairGuard:
 
     def test_hedge_closing_first_escalates_because_we_cannot_close_the_prop(
             self, role, store):
-        """Asymmetric by construction: plan 4.3 forbids touching the prop side."""
+        """Asymmetric by construction: plan 4.3 forbids touching the prop side.
+
+        **AFTER THE GRACE, NOT ON FIRST SIGHT.** See the next test for why the
+        delay is the point.
+        """
         role.handle(prop_market_fill())
         hedge_ticket = store.get_pair(5001).hedge_ticket
         role.session.drop(hedge_ticket)              # its SL hit, or margin call
 
-        guard = PairGuard(role=role)
+        clock = [1000.0]
+        guard = PairGuard(role=role, clock=lambda: clock[0])
+        guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+        clock[0] += guard.naked_grace_seconds + 1
         acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
 
         naked = [a for a in acts if a.kind == "naked"]
         assert len(naked) == 1
         assert naked[0].severity == "critical"
         assert "UNHEDGED" in naked[0].detail
+
+    def test_a_parity_exit_does_not_raise_the_naked_critical(self, role, store):
+        """**THE FALSE POSITIVE THAT WAS FIRING ON EVERY NORMAL EXIT.**
+
+        Exit parity closes both legs at the same price at the same moment, so
+        whichever lands first there is a window of up to one snapshot interval
+        in which the hedge is gone and the prop ticket is still in the newest
+        snapshot we hold. That is indistinguishable, in that instant, from a
+        genuine orphan -- and branch 2 had no grace period, so it raised
+        `PROP TRADE IS UNHEDGED` as a critical on every pair that exited
+        hedge-first.
+
+        An alarm that cries wolf on an ordinary exit is worse than no alarm:
+        it is the one that means "you are carrying naked directional risk
+        right now", and it trains you to swipe it away.
+        """
+        role.handle(prop_market_fill())
+        hedge_ticket = store.get_pair(5001).hedge_ticket
+        role.session.drop(hedge_ticket)
+
+        clock = [1000.0]
+        guard = PairGuard(role=role, clock=lambda: clock[0])
+
+        # Within the grace, the prop leg still showing: HELD, not escalated,
+        # and the pair is left live so nothing is lost by waiting.
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+        assert [a for a in acts if a.kind == "naked"] == []
+        assert store.get_pair(5001).state in ("open", "pending")
+
+        # The prop leg lands a moment later -- which is what parity means.
+        clock[0] += 1.0
+        acts = guard.sweep(prop_open_tickets=set(), prop_seen_at=NOW())
+        assert [a for a in acts if a.kind == "naked"] == []
+        assert store.get_pair(5001).state == "closed"
 
     def test_deadman_closes_when_the_prop_side_stops_reporting(self, role, store):
         role.handle(prop_market_fill())
@@ -1126,3 +1195,187 @@ class TestRefusalsBelongToTheRightAttempt:
         acts = role.handle(replace(prop_market_fill(ticket=7006),
                                    symbol="EURUSD", lineage_id=None))
         assert acts[0].event.lineage_id == "L1"
+
+
+# ====================================================================== #
+# What the float can carry, and what the broker actually did
+# ====================================================================== #
+
+class TestAFailedReductionIsNotAReduction:
+    """**THE RESULT OF A PARTIAL CLOSE WAS NEVER READ.**
+
+        if self.execute:
+            self.session.close(pair.hedge_ticket, lots=lots)
+        pair.lots = round(pair.lots - lots, 2)
+
+    A requote, a shut venue or a busy server left the position at the broker
+    completely unchanged while the record said it had shrunk. From that moment
+    the agent believed it held LESS hedge than it did -- the OVER-hedged
+    direction, which is the one that matters: an over-hedged failure pays out
+    more than was sunk, so blowing up becomes profitable. The eventual full
+    close was then sized from the wrong figure, and nothing anywhere
+    reconciled volume: `_reconcile_mirror` compares price and brackets.
+    """
+
+    def test_a_refused_partial_close_leaves_the_record_alone(self, role, store):
+        role.handle(prop_market_fill(volume=1.0))
+        before = store.get_pair(5001).lots
+        role.session.fail_every = OrderResult(
+            ok=False, retcode=10004, comment="Requote")
+
+        acts = role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=5001,
+                                 volume=1.0, volume_closed=0.5))
+
+        pair = store.get_pair(5001)
+        assert pair.lots == before, (
+            "the broker refused, so nothing was shed and the record must "
+            "not pretend otherwise")
+        assert pair.reduce_lots > 0, "the debt is remembered, not lost"
+        assert acts[0].severity == "critical"
+        assert "OVER-SIZED" in acts[0].detail
+
+    def test_the_guard_finishes_what_the_broker_refused(self, role, store):
+        role.handle(prop_market_fill(volume=1.0))
+        before = store.get_pair(5001).lots
+        role.session.fail_every = OrderResult(
+            ok=False, retcode=10004, comment="Requote")
+        role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=5001,
+                          volume=1.0, volume_closed=0.5))
+
+        role.session.fail_every = None               # the requote passes
+        clock = [1000.0]
+        guard = PairGuard(role=role, clock=lambda: clock[0])
+        clock[0] += 120.0
+        guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+
+        pair = store.get_pair(5001)
+        assert pair.reduce_lots == 0.0
+        assert pair.lots == pytest.approx(before / 2, abs=0.02)
+
+    def test_a_shut_venue_is_a_warning_not_a_critical(self, role, store):
+        """Nobody can shed a lot into a closed market, including the operator
+        this would be shouting at. Same three-answer rule as everywhere else."""
+        role.handle(prop_market_fill(volume=1.0))
+        role.session.fail_every = OrderResult(
+            ok=False, retcode=10018, comment="Market closed")
+
+        acts = role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=5001,
+                                 volume=1.0, volume_closed=0.5))
+        assert acts[0].kind == "waiting"
+        assert acts[0].severity == "warning"
+        assert store.get_pair(5001).reduce_lots > 0
+
+    def test_the_broker_holding_a_different_volume_is_reported(self, role, store):
+        """A hand edit in the terminal, or a partial fill. Reported, NOT
+        corrected: closing the difference means trusting this record over the
+        broker's own position, and if the record is what is wrong that trade
+        is irreversible."""
+        role.handle(prop_market_fill(volume=1.0))
+        pair = store.get_pair(5001)
+        pair.lots = round(pair.lots / 2, 2)          # the record drifts
+        store.upsert_pair(pair)
+
+        guard = PairGuard(role=role)
+        acts = guard.sweep(prop_open_tickets={5001}, prop_seen_at=NOW())
+        said = [a for a in acts if "OVER-hedged" in a.detail]
+        assert len(said) == 1
+        assert said[0].severity == "warning"
+        assert len(role.session.positions()) == 1, "nothing was closed"
+
+
+class TestTheCeilingIsOnTheWholeBook:
+    """**`max_hedge_lots` WAS PER TRADE AND NOTHING SUMMED THE HEDGES.**
+
+    Three concurrent prop positions produced three independent hedges, each
+    measured against the same 6.00 ceiling, with no limit on the total -- so
+    the number the system treats as its safety limit permitted 18 lots. One
+    lot of gold is $100 of P&L per $1.00 of gold; at the ceiling it is $600,
+    against a float of about $1,360. A $2.27 move liquidates it, and the
+    float's liquidation makes every prop position naked at the same instant.
+    """
+
+    def test_a_second_hedge_counts_the_first(self, role, store):
+        role.mandate.max_hedge_lots = 0.10
+        role.max_hedge_lots = 0.10
+        # 1.0 prop lot at 0.06 per lot -> 0.06 hedge lots. Fits.
+        assert [a.kind for a in role.handle(prop_market_fill(ticket=8001))] \
+            == ["placed"]
+        # The same again would make 0.12, over the 0.10 ceiling.
+        acts = role.handle(prop_market_fill(ticket=8002))
+        assert acts[0].kind == "refused"
+        assert "already open" in acts[0].detail
+        assert "room left" in acts[0].detail
+
+    def test_the_refusal_names_both_figures(self, role, store):
+        """"over ceiling 6.00" on a 0.06-lot hedge reads as a bug until you
+        know what else is open."""
+        role.mandate.max_hedge_lots = 0.10
+        role.max_hedge_lots = 0.10
+        role.handle(prop_market_fill(ticket=8003))
+        acts = role.handle(prop_market_fill(ticket=8004))
+        assert "0.10" in acts[0].detail and "0.06" in acts[0].detail
+
+    def test_open_lots_are_read_off_the_pair_map(self, role, store):
+        assert role.open_hedge_lots() == 0.0
+        role.handle(prop_market_fill(ticket=8005))
+        assert role.open_hedge_lots() == pytest.approx(0.06, abs=0.001)
+        role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=8005,
+                          volume=1.0, volume_closed=1.0))
+        assert role.open_hedge_lots() == 0.0
+
+
+class TestTheFloatIsNotBottomless:
+    """**F1: THE ONE THAT CAN TAKE EVERYTHING.**
+
+    27 Oct: hedge equity $1,362.48 with one lot of gold open -- $100 of P&L
+    per $1.00 of gold, so $13.62 of adverse movement to zero, against prop
+    entries spanning $54.54 in that same session. The hedge loses exactly when
+    the prop account WINS, so the float is drained by a prop winning streak:
+    the scenario nobody watches for trouble in. And nothing read `equity` or
+    `margin_free` for any purpose at all -- the preflight row literally called
+    "can the hedge account carry it" printed the two numbers and passed
+    unconditionally.
+
+    `capacity_lots` is the control host's answer, derived from that equity.
+    The agent applies it; `capacity_action` decides how hard.
+    """
+
+    def test_a_hedge_over_capacity_still_goes_on_by_default(self, role, store):
+        """**AND THAT IS DELIBERATE.** Refusing converts a thin float into no
+        insurance at all, and an uncovered prop trade is the exposure this
+        system exists to remove. Which is worse depends on the float and on
+        how the account is traded, and that is the operator's call."""
+        role.mandate.capacity_lots = 0.01
+        acts = role.handle(prop_market_fill(ticket=8101))
+        assert [a.kind for a in acts] == ["placed", "refused"]
+        warn = acts[1]
+        assert warn.severity == "warning"
+        assert "TOO THIN" in warn.detail
+        assert "capacity_action" in warn.detail
+        assert store.get_pair(8101).hedge_ticket is not None
+
+    def test_refuse_means_refuse(self, role, store):
+        role.mandate.capacity_lots = 0.01
+        role.mandate.capacity_action = "refuse"
+        acts = role.handle(prop_market_fill(ticket=8102))
+        assert acts[0].kind == "refused"
+        assert acts[0].severity == "critical"
+        assert "TOO THIN" in acts[0].detail
+        assert role.session.positions() == []
+
+    def test_capacity_counts_what_is_already_open(self, role, store):
+        role.mandate.capacity_lots = 0.10
+        role.mandate.capacity_action = "refuse"
+        assert [a.kind for a in role.handle(prop_market_fill(ticket=8103))] \
+            == ["placed"]
+        acts = role.handle(prop_market_fill(ticket=8104))
+        assert acts[0].kind == "refused"
+        assert "0.06 already" in acts[0].detail
+
+    def test_a_ceiling_nobody_set_is_not_a_ceiling(self, role, store):
+        """0 is what an older control plane sends, and a limit nobody set must
+        never become a refusal."""
+        role.mandate.capacity_lots = 0.0
+        role.mandate.capacity_action = "refuse"
+        assert [a.kind for a in role.handle(prop_market_fill(ticket=8105))] \
+            == ["placed"]

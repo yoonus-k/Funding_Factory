@@ -56,6 +56,15 @@ class SymbolSpec:
     lot_step: float
     contract_size: float
     point_value: float      # $ per point per lot
+    #: The broker's `SYMBOL_FILLING_*` BITMASK for this symbol -- which fill
+    #: policies it will accept. Carried because `type_filling` was hardcoded
+    #: to IOC on every send, and a symbol whose mask forbids IOC answers
+    #: 10030 UNSUPPORTED_FILLMODE: a retcode in neither `_RETRYABLE` nor
+    #: `_VENUE_SHUT`, so it reads as a permanent refusal and the prop trade
+    #: goes uncovered for good. 0 means the terminal did not say, and the
+    #: caller falls back to IOC -- which is what every symbol this has ever
+    #: run against accepts.
+    filling_mode: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,6 +365,10 @@ class Mt5Session:
         # that runs once per pair close -- and the alternative is booking a
         # profit of zero. See `_round_turn`.
         self.deal_wait_seconds: float = 2.0
+        # **HOW MUCH SLIPPAGE AN ORDER WILL ACCEPT, IN THE PRICE'S OWN UNITS.**
+        # See `_deviation`: this was 20 POINTS, hardcoded, which on a
+        # three-decimal gold symbol is two cents.
+        self.slippage_price: float = 0.40
 
     # -- lifecycle --------------------------------------------------------
     def connect(self) -> None:
@@ -439,7 +452,8 @@ class Mt5Session:
         return SymbolSpec(name=s.name, point=s.point, digits=s.digits,
                           min_lot=s.volume_min, max_lot=s.volume_max,
                           lot_step=s.volume_step, contract_size=s.trade_contract_size,
-                          point_value=ppp)
+                          point_value=ppp,
+                          filling_mode=int(getattr(s, "filling_mode", 0) or 0))
 
     def tick(self, symbol: str) -> tuple[float, float]:
         t = self._mt5.symbol_info_tick(symbol)
@@ -605,6 +619,78 @@ class Mt5Session:
         return MarginQuote(margin=float(need), accepted=accepted,
                            retcode=retcode, comment=comment, source="local")
 
+    # -- what an order is allowed to accept -------------------------------
+    def _deviation(self, symbol: str) -> int:
+        """The slippage budget, in POINTS of this symbol.
+
+        **`deviation` IS IN POINTS, AND IT WAS HARDCODED TO 20.** `XAUUSDr`
+        quotes to three decimals -- proved by arithmetic rather than assumed:
+        a measured price difference of 0.16 came back from the agent as 160
+        points, so one point is 0.001. Twenty points is therefore **two cents
+        of gold**, against an observed entry basis on the live pair of 160
+        points. Eight times the slippage the order was willing to accept.
+
+        It fills today only because `deviation` is measured against the hedge
+        broker's own quote at the moment of execution, not against the prop
+        leg. In a fast market, a news spike or the Sunday open, that quote
+        moves more than two cents between the request and the server, the
+        order comes back 10004 REQUOTE or 10021 PRICE_OFF -- and a rejected
+        OPEN is a prop trade running uncovered until `PairGuard` gets one in.
+        A rejected close is cheaper: the pair stays `closing` and is retried.
+
+        So the budget is expressed in money, where a person can judge it, and
+        converted to the symbol's own points here. Forty cents on gold is
+        about an eighth of the median stop and more than twice the worst entry
+        basis measured so far.
+
+        A floor of 10 points, because a symbol with a coarse point -- a
+        two-decimal index, say -- would otherwise get a budget of one or two,
+        which is the same bug in the other direction.
+        """
+        try:
+            point = float(self.symbol_spec(symbol).point or 0.0)
+        except Exception as exc:
+            log.debug("no spec to size the slippage for %s: %s", symbol, exc)
+            return 20
+        if point <= 0:
+            return 20
+        return max(10, int(round(float(self.slippage_price) / point)))
+
+    def _filling(self, symbol: str, *, pending: bool = False) -> int:
+        """The fill policy this symbol will actually accept.
+
+        **10030 UNSUPPORTED_FILLMODE IS A PERMANENT REFUSAL IN THIS
+        CODEBASE.** It is in neither `_RETRYABLE` nor `_VENUE_SHUT`, so
+        `_open` writes `refused` for it -- not a live state -- and the guard
+        never looks at the pair again. One symbol with a different fill mask
+        and every hedge against it is lost silently, for good.
+
+        Nothing about this account requires IOC: it was hardcoded because it
+        works on Exness's gold. The mask says which policies the broker will
+        take, so it is read instead of assumed. IOC first, because a partial
+        fill of a hedge beats none and the remainder is retried; then FOK.
+
+        A resting order is a different question: RETURN is the only policy
+        that means "leave the remainder on the book", which is what a pending
+        order is for, so that one keeps its own answer.
+        """
+        m = self._mt5
+        mask = 0
+        try:
+            mask = int(self.symbol_spec(symbol).filling_mode or 0)
+        except Exception as exc:
+            log.debug("no filling mask for %s: %s", symbol, exc)
+        if pending:
+            return m.ORDER_FILLING_RETURN
+        if mask & 2:                              # SYMBOL_FILLING_IOC
+            return m.ORDER_FILLING_IOC
+        if mask & 1:                              # SYMBOL_FILLING_FOK
+            return m.ORDER_FILLING_FOK
+        # The terminal said nothing, or said something this build does not
+        # know. IOC is what every symbol this has run against accepts, and it
+        # is what the code did unconditionally until now.
+        return m.ORDER_FILLING_IOC
+
     # -- writes -----------------------------------------------------------
     def place_market(self, *, symbol, side, lots, sl, tp, comment) -> OrderResult:
         bid, ask = self.tick(symbol)
@@ -615,10 +701,10 @@ class Mt5Session:
             "type": (self._mt5.ORDER_TYPE_BUY if side is Side.BUY
                      else self._mt5.ORDER_TYPE_SELL),
             "price": ask if side is Side.BUY else bid,
-            "deviation": 20,
+            "deviation": self._deviation(symbol),
             "comment": comment[:31],
             "type_time": self._mt5.ORDER_TIME_GTC,
-            "type_filling": self._mt5.ORDER_FILLING_IOC,
+            "type_filling": self._filling(symbol),
         }
         if sl:
             req["sl"] = float(sl)
@@ -636,7 +722,7 @@ class Mt5Session:
             "price": float(price),
             "comment": comment[:31],
             "type_time": self._mt5.ORDER_TIME_GTC,
-            "type_filling": self._mt5.ORDER_FILLING_RETURN,
+            "type_filling": self._filling(symbol, pending=True),
         }
         if sl:
             req["sl"] = float(sl)
@@ -708,10 +794,10 @@ class Mt5Session:
             "type": (self._mt5.ORDER_TYPE_SELL if p.side is Side.BUY
                      else self._mt5.ORDER_TYPE_BUY),
             "price": bid if p.side is Side.BUY else ask,
-            "deviation": 20,
+            "deviation": self._deviation(p.symbol),
             "comment": "ph-close",
             "type_time": self._mt5.ORDER_TIME_GTC,
-            "type_filling": self._mt5.ORDER_FILLING_IOC,
+            "type_filling": self._filling(p.symbol),
         }
         return self._send(req)
 

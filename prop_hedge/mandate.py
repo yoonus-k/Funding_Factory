@@ -64,6 +64,37 @@ class Mandate:
     # and this side simply never read it.
     starting_balance: float = 0.0
     max_hedge_lots: float = 0.0
+    # **THE LOTS THIS FLOAT CAN ACTUALLY CARRY, AS OPPOSED TO THE LOTS POLICY
+    # PERMITS.** `max_hedge_lots` is a number somebody typed into the
+    # dashboard; this one is derived by the control host from the hedge
+    # account's own equity -- the aggregate hedge size at which an adverse
+    # excursion of a configured number of dollars of the instrument consumes a
+    # stated share of that equity. See `hedger.capacity_lots`.
+    #
+    # It exists because nothing was comparing the two halves. 27 Oct: equity
+    # $1,362.48, one lot of gold open -- $100 of P&L per $1.00 of gold, so
+    # $13.62 of adverse movement to zero, against a session range of $54.54.
+    # At the policy ceiling of 6.00 lots it is $2.27 to a liquidation. The
+    # hedge loses exactly when the prop account WINS, so the float is drained
+    # by a prop winning streak: the scenario nobody is watching for trouble
+    # in. And a liquidation closes every hedge at once, which makes every
+    # prop position naked simultaneously and takes the sunk-cost recovery with
+    # it.
+    #
+    # 0 means the host did not say -- an older control plane, or a float it
+    # has no equity reading for -- and the agent then has nothing to apply.
+    capacity_lots: float = 0.0
+    # What the agent does when the next hedge would cross it: `warn` (the
+    # default) or `refuse`.
+    #
+    # **THE DEFAULT IS DELIBERATELY NOT `refuse`.** A refusal here converts a
+    # thin float into no insurance at all, and an uncovered prop trade is the
+    # exposure this whole system exists to remove. Which of the two is worse
+    # depends on the size of the float and on how the account is being traded,
+    # and that is the operator's judgement, not this process's -- so the
+    # number is measured, shipped, drawn on the gate and alerted on, and the
+    # switch to a hard refusal is one field on the policy form.
+    capacity_action: str = "warn"
     # K x 100 / starting_balance -- hedge lots per prop lot. Computed by the
     # control host where K is frozen, so the agent never divides by a balance it
     # would have to be told separately and could get wrong.
@@ -149,6 +180,8 @@ class Mandate:
             max_loss_points=float(d.get("max_loss_points") or 0.0),
             starting_balance=float(d.get("starting_balance") or 0.0),
             max_hedge_lots=float(d.get("max_hedge_lots", 0.0)),
+            capacity_lots=float(d.get("capacity_lots") or 0.0),
+            capacity_action=str(d.get("capacity_action") or "warn"),
             lots_per_prop_lot=float(d.get("lots_per_prop_lot", 0.0)),
             hedge_ratio=float(d.get("hedge_ratio", 1.0)),
             version=int(d.get("version", 0)),
@@ -172,6 +205,8 @@ class Mandate:
             "max_loss_points": self.max_loss_points,
             "starting_balance": self.starting_balance,
             "max_hedge_lots": self.max_hedge_lots,
+            "capacity_lots": self.capacity_lots,
+            "capacity_action": self.capacity_action,
             "lots_per_prop_lot": self.lots_per_prop_lot,
             "hedge_ratio": self.hedge_ratio, "version": self.version,
             "issued_at": self.issued_at.isoformat() if self.issued_at else None,

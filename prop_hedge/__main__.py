@@ -378,13 +378,42 @@ def _capacity_facts(session, role, mandate) -> dict:
     # evidence, not as a setting.
     try:
         notional = 0.0
+        value_per_dollar = 0.0
         for p in session.positions():
             spec = session.symbol_spec(p.symbol)
             notional += p.volume * spec.contract_size * p.price_open
+            # $ of P&L per $1.00 of the instrument. For gold, 100 oz a lot, so
+            # one lot is $100. This is the number the float lives or dies by
+            # and nothing was reporting it.
+            value_per_dollar += p.volume * spec.contract_size
         if notional > 0:
             out["open_notional"] = round(notional, 2)
+        if value_per_dollar > 0:
+            out["open_value_per_dollar"] = round(value_per_dollar, 2)
+            # **HOW FAR THE INSTRUMENT CAN MOVE AGAINST THIS FLOAT BEFORE
+            # THERE IS NOTHING LEFT.** Equity divided by the P&L per dollar of
+            # gold. Measured 27 Oct: equity 1,362.48 against one open lot ->
+            # $13.62, while that session's own prop entries spanned $54.54.
+            #
+            # It is the whole of F1 in one figure, and it is deliberately the
+            # crude version -- equity to zero, not equity to the broker's
+            # stop-out level, which is a margin calculation that depends on
+            # what is open at the time. Crude and honest beats precise and
+            # conditional for a number whose job is to make somebody look.
+            out["dollars_to_zero"] = round(
+                float(acct.equity or 0.0) / value_per_dollar, 2)
     except Exception as exc:
         log.debug("cannot total the notional of the open hedges: %s", exc)
+
+    # **THE AGGREGATE, WHICH IS WHAT THE CEILING IS NOW ON.** `max_hedge_lots`
+    # was applied per trade and nothing summed the book -- see
+    # `sizing.size_hedge`. Reported so the gate can draw the room left rather
+    # than the limit.
+    out["open_hedge_lots"] = role.open_hedge_lots()
+    out["capacity_lots"] = float(mandate.capacity_lots or 0.0)
+    out["capacity_action"] = str(mandate.capacity_action or "warn")
+    out["policy_max_hedge_lots"] = round(
+        min(role.max_hedge_lots, mandate.max_hedge_lots), 2)
 
     # Priced on the symbol a trade would actually be hedged with. One map, one
     # instrument today; the first entry is the right one to probe and the

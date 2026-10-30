@@ -67,6 +67,18 @@ CREATE TABLE IF NOT EXISTS pair (
     --            leg goes away. See LIVE_STATES.
     state         TEXT NOT NULL,
     note          TEXT,
+    -- **LOTS THE HEDGE STILL HAS TO SHED, AND HAS NOT.** A partial prop close
+    -- is matched by a partial hedge close, and the result of that close was
+    -- never checked: `pair.lots` was decremented whether or not the broker
+    -- took the order. A requote or a shut venue therefore left the hedge at
+    -- the broker unchanged while the record said it was smaller -- silently
+    -- OVER-hedged for the rest of the trade, with the final close sized from
+    -- the wrong figure, and nothing anywhere reconciling volume.
+    --
+    -- So the reduction is recorded as an unfinished job instead, and
+    -- `PairGuard` retries it on the same back-off ladder as everything else.
+    -- `pair.lots` only moves when the broker has actually said yes.
+    reduce_lots   REAL NOT NULL DEFAULT 0,
     opened_at     TEXT,
     closed_at     TEXT,
     detect_latency_ms REAL,
@@ -76,6 +88,19 @@ CREATE INDEX IF NOT EXISTS pair_state ON pair (state);
 
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
+
+#: Columns added to `pair` after the first agent shipped. `CREATE TABLE IF NOT
+#: EXISTS` builds a new database correctly and does NOTHING to one that
+#: already exists -- so without this an upgraded agent opens the live store,
+#: finds no `reduce_lots`, and every read of a pair raises. The agent that
+#: holds the live hedges is the one place where "it works on a fresh install"
+#: is worth nothing at all.
+#:
+#: Each entry is tried on its own and a duplicate-column error is the expected
+#: outcome on a store that already has it.
+MIGRATIONS = (
+    "ALTER TABLE pair ADD COLUMN reduce_lots REAL NOT NULL DEFAULT 0",
+)
 
 #: The states `PairGuard` still has work to do in.
 #:
@@ -113,6 +138,9 @@ class Pair:
     hedge_sl: float | None = None
     hedge_tp: float | None = None
     note: str | None = None
+    #: See the column comment: lots the hedge owes the prop leg, because a
+    #: partial close was refused. Zero on a healthy pair.
+    reduce_lots: float = 0.0
     opened_at: str | None = None
     closed_at: str | None = None
     detect_latency_ms: float | None = None
@@ -128,6 +156,11 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(SCHEMA)
+        for ddl in MIGRATIONS:
+            try:
+                self.conn.execute(ddl)
+            except sqlite3.OperationalError:
+                pass            # already there: the common case by far
 
     def close(self) -> None:
         self.conn.close()
@@ -200,9 +233,9 @@ class Store:
             INSERT INTO pair (prop_ticket, hedge_ticket, lineage_id, symbol,
                 prop_side, hedge_side, order_type, lots, k_at_open, prop_entry,
                 hedge_entry, basis_points, prop_sl, prop_tp, hedge_sl, hedge_tp,
-                state, note, opened_at, closed_at, detect_latency_ms,
-                fill_latency_ms)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                state, note, reduce_lots, opened_at, closed_at,
+                detect_latency_ms, fill_latency_ms)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(prop_ticket) DO UPDATE SET
                 hedge_ticket=excluded.hedge_ticket,
                 lineage_id=excluded.lineage_id,
@@ -213,6 +246,7 @@ class Store:
                 prop_sl=excluded.prop_sl, prop_tp=excluded.prop_tp,
                 hedge_sl=excluded.hedge_sl, hedge_tp=excluded.hedge_tp,
                 state=excluded.state, note=excluded.note,
+                reduce_lots=excluded.reduce_lots,
                 opened_at=COALESCE(pair.opened_at, excluded.opened_at),
                 closed_at=excluded.closed_at,
                 detect_latency_ms=COALESCE(excluded.detect_latency_ms, pair.detect_latency_ms),
@@ -221,7 +255,8 @@ class Store:
               p.prop_side.value, p.hedge_side.value, p.order_type.value, p.lots,
               p.k_at_open, p.prop_entry, p.hedge_entry, p.basis_points,
               p.prop_sl, p.prop_tp, p.hedge_sl, p.hedge_tp, p.state, p.note,
-              p.opened_at, p.closed_at, p.detect_latency_ms, p.fill_latency_ms))
+              p.reduce_lots, p.opened_at, p.closed_at, p.detect_latency_ms,
+              p.fill_latency_ms))
 
     def get_pair(self, prop_ticket: int) -> Pair | None:
         r = self.conn.execute("SELECT * FROM pair WHERE prop_ticket=?",
@@ -267,6 +302,11 @@ def _row_to_pair(r: sqlite3.Row) -> Pair:
         hedge_entry=r["hedge_entry"], basis_points=r["basis_points"],
         prop_sl=r["prop_sl"], prop_tp=r["prop_tp"],
         hedge_sl=r["hedge_sl"], hedge_tp=r["hedge_tp"],
-        state=r["state"], note=r["note"], opened_at=r["opened_at"],
+        state=r["state"], note=r["note"],
+        # `or 0.0`: a row written by an older build has NULL here even though
+        # the migration gives the column a default, because the default only
+        # applies to rows inserted after it.
+        reduce_lots=float(r["reduce_lots"] or 0.0),
+        opened_at=r["opened_at"],
         closed_at=r["closed_at"], detect_latency_ms=r["detect_latency_ms"],
         fill_latency_ms=r["fill_latency_ms"])

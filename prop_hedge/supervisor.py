@@ -78,6 +78,14 @@ class Supervisor:
         self._backoff = 1.0
         self._hb = Clock(cfg.heartbeat_seconds)
         self._drain = Clock(cfg.drain_seconds)
+        # **`Store.prune_sent` WAS DEFINED AND CALLED FROM NOWHERE.** The
+        # outbox grew for the life of the install, and every heartbeat runs
+        # `unsent(limit=1000)` against it. Not dangerous, but it is a table
+        # that only ever gets bigger on the host holding the live hedges, and
+        # the fix is one clock. Daily, because thirty days of delivered events
+        # is history nobody reads and the index on `sent_at IS NULL` is what
+        # makes the query cheap either way.
+        self._prune = Clock(86400.0)
         # A FAILURE THAT REPEATS EVERY POLL IS ONE FAILURE. Both handlers below
         # sit inside the loop, so a tick that raises every time wrote twenty
         # tracebacks a second -- the same traceback, for as long as the cause
@@ -149,6 +157,14 @@ class Supervisor:
                     log.debug("%s: drain deferred: %s", self.label, exc)
             if self._hb.due(now):
                 self._heartbeat()
+            if self._prune.due(now):
+                try:
+                    gone = self.store.prune_sent()
+                    if gone:
+                        log.info("%s: pruned %d delivered events from the "
+                                 "outbox", self.label, gone)
+                except Exception as exc:
+                    log.debug("%s: prune deferred: %s", self.label, exc)
 
             # Sleep the REMAINDER, so a slow tick does not stretch the interval
             # and quietly widen detection latency.
