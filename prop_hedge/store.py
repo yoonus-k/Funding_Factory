@@ -200,9 +200,19 @@ class Store:
         return cur.rowcount > 0 or not ev.dedupe
 
     def unsent(self, limit: int = 200) -> list[Event]:
+        """The queue, in the order it was written.
+
+        `created_at, rowid` rather than `created_at` alone: the stamp is an ISO
+        string and two events enqueued in the same microsecond tie, which
+        leaves SQLite free to return them either way round. That is now load
+        bearing -- `HttpBus.publish` drains in this order rather than posting a
+        new event past the backlog, so a tie decided the wrong way would be
+        the out-of-order delivery the drain exists to prevent. `rowid` is
+        insertion order and breaks it for nothing.
+        """
         rows = self.conn.execute(
             "SELECT payload FROM outbox WHERE sent_at IS NULL "
-            "ORDER BY created_at LIMIT ?", (limit,)).fetchall()
+            "ORDER BY created_at, rowid LIMIT ?", (limit,)).fetchall()
         return [Event.from_dict(json.loads(r["payload"])) for r in rows]
 
     def mark_sent(self, keys: list[str]) -> None:
