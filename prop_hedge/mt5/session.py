@@ -199,6 +199,35 @@ _RETRYABLE = {
     # Trading button -- which resending cannot fix and which belongs below.
     10024,  # TOO_MANY_REQUESTS
     10031,  # connection lost
+    # **A PRICE-RELATIVE REJECTION IS NOT A PERMANENT ONE, AND BOTH OF THESE
+    # WERE BEING TREATED AS PERMANENT.**
+    #
+    # Neither 10015 nor 10016 was in this set or in `_VENUE_SHUT`, so `_open`
+    # wrote `refused` for them -- which is not a live state, so `PairGuard`
+    # never looked at the pair again and the prop position ran uncovered for
+    # the rest of its life. That is finding F2 exactly, for a retcode class
+    # nobody had enumerated.
+    #
+    # And they are reached by ordinary conditions, not by a bug:
+    #
+    #   * a bracket closer to the market than the broker's
+    #     `trade_stops_level`, which is 0 on `XAUUSDr` (measured 30 Oct) and
+    #     is NOT zero on every broker -- a mirrored stop is placed wherever
+    #     the prop trade's stop happens to be, so nothing on our side
+    #     controls the distance;
+    #   * a price inside the freeze level;
+    #   * a price the broker cannot represent -- which `_px` now prevents,
+    #     but prevention and recovery are different jobs.
+    #
+    # Each of those clears as the market moves away, so retrying is the right
+    # answer; and the ladder doubles 0.25s -> 60s, so a cause that does NOT
+    # clear is one order a minute with a standing critical beside it, rather
+    # than twenty a second or a pair quietly abandoned.
+    #
+    # 10014 INVALID_VOLUME and 10013 INVALID_REQUEST stay OUT: those are our
+    # own bugs and no amount of waiting fixes them.
+    10015,  # INVALID_PRICE
+    10016,  # INVALID_STOPS
 }
 
 #: Not a rejection: a closed door. Wait, do not escalate, do not hammer.

@@ -318,13 +318,41 @@ different prop firm.
    price and `mirrored_brackets` returns `None` whenever the prop leg has no
    stop.
 2. **The guard compares what it asked for.** `_reconcile_mirror` weighed the
-   broker's leg against the prop side's *unrounded* number. On a prop firm with
-   more decimals than the hedge broker that is a disagreement no re-send can
-   fix — and `bracket_tolerance_points` was absorbing it, which is backwards:
-   the tolerance exists for the brokers' quote noise, not to hide our own unit
-   error. A two-digit difference walks straight through it and re-sends the
-   same modification twenty times a second for the life of the trade — the
-   18 October hammering, rebuilt out of decimal places.
+   broker's leg against the prop side's *unrounded* number, which is the wrong
+   comparison: the leg can only ever hold what we actually sent.
+
+   **A correction, because the first version of this section overstated it.**
+   It claimed a two-digit mismatch would walk through
+   `bracket_tolerance_points` and re-send the same modification twenty times a
+   second. It cannot:
+
+   | | moves a price by | tolerance | |
+   |---|---|---|---|
+   | rounding to `digits` | ≤ point/2 | 1.0 × point | **always within half** |
+   | snapping to a coarse `tick` | ≤ tick/2 | 1.0 × point | **exceeds it when tick > 2·point** |
+
+   A digit mismatch is always inside half the tolerance, independent of how
+   many digits the prop side carries — the ratio is 1:2 by construction. I
+   wrote the test for the hammering, it **passed with the fix removed**, and
+   that is how the error was caught. A claim that cannot fail is not a claim.
+
+   What *can* outrun the tolerance is `trade_tick_size` coarser than two
+   points — a symbol quoting five decimals and trading in half-pips. So `_px`
+   snaps to the tick and then trims to the digits, because the division
+   reintroduces binary noise. Measured on `XAUUSDr` 30 Oct: tick == point ==
+   0.001 and `stops_level` 0, so **this account is in the safe case today and
+   the prop firms are the unknown.** The new test uses a 0.05 tick against a
+   0.001 point and fails without the guard's rounding.
+
+   The *rejection* risk was never overstated and is unchanged: an unrounded
+   price is 10015/10016, neither retryable nor venue-shut, so `refused` and a
+   prop trade uncovered for life.
+
+   The fake also had no `_px` at all, so this branch had never been executed
+   by any test — and the fake's gold is 2-decimal while production's is 3, so
+   that divergence was there the whole time. Same argument the codebase
+   already makes about `modify` and a resting order: the one bug neither the
+   fake nor the real session can show is the one where they agree.
 3. **The `×100` guess is gone from the host.** `_recompute_basis` had no
    correct constant available to it: the right divisor is the *hedge* broker's
    point and the control host has no connection to that broker. It now records

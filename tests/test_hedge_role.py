@@ -1526,6 +1526,48 @@ class TestTheHedgeBrokerQuotesToItsOwnPrecision:
         held = role.session.positions()[0]
         assert held.tp == 2648.12, held.tp
 
+    def test_an_invalid_stop_is_retried_not_abandoned(self, role, store):
+        """**F2 FOR A RETCODE CLASS NOBODY HAD ENUMERATED.**
+
+        10015 INVALID_PRICE and 10016 INVALID_STOPS were in neither
+        `_RETRYABLE` nor `_VENUE_SHUT`, so `_open` wrote `refused` -- not a
+        live state -- `PairGuard` never looked at the pair again, and the prop
+        position ran uncovered for the rest of its life.
+
+        They are reached by ordinary conditions, not by a bug: a bracket
+        closer to the market than the broker's `trade_stops_level` (0 on
+        XAUUSDr, not zero everywhere), a price inside the freeze level, or a
+        price the broker cannot represent. A mirrored stop sits wherever the
+        PROP trade's stop happens to be, so nothing on our side controls the
+        distance. Each clears as the market moves away.
+        """
+        role.session.fail_every = OrderResult(
+            ok=False, retcode=10016, comment="Invalid stops")
+        acts = role.handle(prop_market_fill(ticket=5401))
+
+        pair = store.get_pair(5401)
+        assert pair.state == "unhedged", (
+            "refused is terminal; this pair must stay in the live set")
+        assert "retrying" in acts[0].detail
+        assert acts[0].severity == "critical"
+
+        # ...and the guard gets it in once the stop is placeable.
+        role.session.fail_every = None
+        clock = [1000.0]
+        guard = PairGuard(role=role, clock=lambda: clock[0])
+        clock[0] += 120.0
+        guard.sweep(prop_open_tickets={5401}, prop_seen_at=NOW())
+        assert store.get_pair(5401).state == "open"
+        assert store.get_pair(5401).hedge_ticket is not None
+
+    def test_our_own_bugs_stay_permanent(self, role, store):
+        """10014 INVALID_VOLUME is a sizing fault and no amount of waiting
+        fixes it. Retrying it forever would be a critical a minute for ever."""
+        role.session.fail_every = OrderResult(
+            ok=False, retcode=10014, comment="Invalid volume")
+        role.handle(prop_market_fill(ticket=5402))
+        assert store.get_pair(5402).state == "refused"
+
     def test_a_prop_leg_with_no_stop_still_sends_no_brackets(self, role, store):
         """Rounding must not turn an absent bracket into a 0.0 one. A hedge
         with sl=0.0 is not unbracketed, it is a stop at zero."""
