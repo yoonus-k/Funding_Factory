@@ -564,13 +564,33 @@ class Mt5Session:
         price = ask if buy else bid
         kind = (self._mt5.ORDER_TYPE_BUY if buy else self._mt5.ORDER_TYPE_SELL)
 
+        # **THE PROBE MUST BE THE ORDER WE WOULD ACTUALLY SEND.** This carried
+        # `deviation: 20` and a hardcoded IOC while `place_market` had been
+        # taught to ask the symbol -- so the verdict below was about a
+        # DIFFERENT request from the one the agent would place.
+        #
+        # It is not cosmetic. `order_check` VALIDATES `type_filling`: on a
+        # symbol whose mask forbids IOC it answers 10030 UNSUPPORTED_FILLMODE,
+        # which `accepted` reads as the broker declining -- so the gate would
+        # draw "the broker would REFUSE the next hedge" and BLOCK, over an
+        # order that `place_market` would now send as FOK and the broker would
+        # take. A false block is a prop trade nobody hedges because a screen
+        # said not to.
+        #
+        # Caught by benchmarking the fixes against the audit rather than
+        # against my own notes: F10 was applied to the send path and not to
+        # the path that asks the broker about it, which is the audit's own
+        # section 7 fault committed while closing the audit.
+        fill = self._filling(symbol)
+        slip = self._deviation(symbol)
+
         def ask_server(volume: float):
             try:
                 return self._mt5.order_check({
                     "action": self._mt5.TRADE_ACTION_DEAL, "symbol": symbol,
                     "volume": round(float(volume), 2), "type": kind,
-                    "price": price, "deviation": 20,
-                    "type_filling": self._mt5.ORDER_FILLING_IOC,
+                    "price": price, "deviation": slip,
+                    "type_filling": fill,
                     "type_time": self._mt5.ORDER_TIME_GTC})
             except Exception as exc:
                 log.debug("order_check failed for %s at %s: %s",

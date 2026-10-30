@@ -158,6 +158,28 @@ fill with no hedge price (nothing computed), then `HEDGE_PLACED` carrying
    brackets land. Warn and not critical on purpose: the hedge **is** in place
    and **is** the right size and side, and `hedge_naked` means something
    strictly worse. The two must stay distinguishable or neither is read.
+
+   **The condition is `prop_sl IS NULL`, and the first version shipped got
+   this wrong on the live box.** It asked `hedge_tp IS NULL` — measure the
+   mirror — and raised against prop `2152920550` four minutes after the
+   deploy, on a pair whose `prop_sl` was 3897.551 and `prop_tp` 3921.623.
+   That hedge *is* bracketed: `PairGuard._reconcile_mirror` compares the leg
+   the broker holds against `mirrored_brackets(prop_sl, prop_tp)` on every
+   sweep and re-sends any disagreement. What was NULL was **this host's
+   column**, which is only written from `PROP_MODIFIED` and had had no
+   modification to write from since the deploy. The alert said "the hedge will
+   not self-terminate at the broker" about a hedge that would.
+
+   That is F9's fault in a new place, and it was caught by reading the live
+   gate after deploying rather than by any test: a warning that fires on a
+   healthy pair is one an operator learns to dismiss, and the real one is
+   dismissed with it. So the question asked is the one this host can answer
+   from its own data — **is there anything to mirror?** A prop trade with no
+   stop has no exit for the hedge to copy, which is the whole of F5. When the
+   prop leg *does* have a stop, the agent is the authority on whether the
+   mirror carries it, and the agent already warns on its own account when the
+   broker disagrees. Both the false positive and the true positive are pinned
+   in `checks/factorycheck.py`.
 3. **The agent says it once per pair** when a prop trade arrives with no stop —
    which the comment above `stop_points` has promised all along and which
    nothing did.

@@ -185,6 +185,35 @@ class TestTheFillPolicyIsAskedNotAssumed:
         s = session(filling_mode=3)
         assert s.symbol_spec("XAUUSDr").filling_mode == 3
 
+    def test_the_margin_probe_asks_about_the_SAME_order(self):
+        """**AND IT DID NOT, WHICH WOULD HAVE BLOCKED THE GATE FALSELY.**
+
+        `margin_quote` runs `order_check` to get the broker's verdict on the
+        hedge the agent would send. The probe carried `deviation: 20` and a
+        hardcoded IOC while `place_market` had been taught to ask the symbol,
+        so the verdict was about a DIFFERENT request.
+
+        `order_check` validates `type_filling`. On a symbol whose mask forbids
+        IOC it answers 10030 UNSUPPORTED_FILLMODE, `accepted` reads that as
+        the broker declining, and the gate draws "the broker would REFUSE the
+        next hedge" and BLOCKS -- over an order `place_market` would send as
+        FOK and the broker would take. A false block is a prop trade nobody
+        hedges because a screen said not to.
+        """
+        s = session(filling_mode=1, point=0.001)      # FOK only
+        checked: list[dict] = []
+        s._mt5.order_check = lambda req: checked.append(dict(req))
+
+        s.margin_quote("XAUUSDr", Side.SELL, 0.35)
+
+        assert checked, "the server must actually be asked"
+        for req in checked:
+            assert req["type_filling"] == FakeMt5.ORDER_FILLING_FOK, (
+                "the probe asked about an IOC order the symbol forbids")
+            assert req["deviation"] == 400, (
+                "and about two cents of slippage the real order would not "
+                "accept")
+
 
 # --------------------------------------------------------------------------- #
 # F11 -- the direct bus needs a control host too
