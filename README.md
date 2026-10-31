@@ -167,12 +167,22 @@ Two rows are worth understanding because they are how this system fails quietly:
 
 ```powershell
 pip install -r requirements-dev.txt
-python -m pytest -q        # 221 passed
+python -m pytest -q        # 331 passed
+
+python Tools/audit_benchmark.py . ../wwa_simulator    # 83 claims
 ```
 
 No terminal and no MT5 install needed — everything runs against
 `prop_hedge/mt5/fakes.py`. `tests/test_setup_gui.py` builds the real window
 offscreen, so it needs a desktop session.
+
+`audit_benchmark.py` is a second, different net. Each of its claims restates
+the BROKEN behaviour one of the edge-case audit's sixteen findings described
+and asserts the code no longer does it — so the tests prove behaviour and that
+proves the **wiring** is still there: a fix removed, a condition quietly
+loosened, a guard left computing the right answer with nothing acting on it.
+Run it before touching any of the code it names. See
+`docs/edge_case_audit_2026-10-27_resolution.md`.
 
 ---
 

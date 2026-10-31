@@ -216,6 +216,22 @@ went wrong:
                    add "XAUUSDm:XAUUSDr" in Factory settings → symbol map
 ```
 
+> **SHIPPED, and the row list grew.** `GET /factory/preflight` is live on the
+> Factory tab's header strip and in the setup window's Cockpit. The mockup
+> above is the shape; the rows actually drawn, grouped by chip, are:
+> **margin** (`margin_check`, `float`, `capacity`, `margin_level`) ·
+> **leverage** (`restriction`, `leverage`) · **news** · **venue** (`venue`,
+> `spread`) · **daily loss** (`daily_loss`, `max_loss_room`) ·
+> **agents** (prop/hedge agent, terminals, `hedge_can_trade`, `clock`) ·
+> **mandate** (`mandate`, `mandate lineage`, `max_loss`) · **symbol** ·
+> **pairs** (`naked`, `unhedged`, `brackets`, `drift`) · **mode**
+> (`mode`, `bus`).
+>
+> Several are drawn **only when the answer is bad** — `margin_check`, `float`,
+> `brackets`, `clock` — because a row that reads "fine" on every poll is a
+> line nobody reads twice, and the healthy answer is already carried by the
+> chip's colour.
+
 This single panel would have caught **seven of the eight failures above** before
 a trade was placed. It is worth more than every other item in Part 2 combined,
 and it should be built first.

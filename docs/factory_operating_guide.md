@@ -180,8 +180,20 @@ prop 1.00 lots  →  hedge 0.0667 lots      prop 5.00 lots  →  hedge 0.3333 lo
 ```
 
 `hedge_lots = prop_lots × lots_per_prop_lot`. No stop distance is involved —
-the price move cancels on both sides — and `max_hedge_lots` (6.0) is the hard
-ceiling.
+the price move cancels on both sides.
+
+**Two ceilings, and they answer different questions.**
+
+| | | |
+|---|---|---|
+| `max_hedge_lots` | **6.0**, typed into the policy form | What policy permits. Applies to the **whole book**, not per trade — it was per trade until 30 Oct 2026, so three concurrent positions made a 6.00 "safety limit" permit 18 lots. Refuses, never clamps. |
+| `capacity_lots` | **derived** from the hedge float's equity | What the money can actually carry: the lots at which a $15 adverse move in gold consumes 80% of equity. `max_hedge_lots` bounds nothing about the account the hedges are *held on* — at $1,362 of equity a single lot of gold is liquidated by $13.62. Computed by the control host, shipped on the mandate, drawn on the gate. |
+
+`capacity_action` is **`warn`** by default, not `refuse`: a refusal does not
+remove the risk, it moves it — the prop trade happens either way, so refusing
+converts "a hedge on a thin float" into *no hedge at all*. Which is worse
+depends on your float, so it is one field on the policy form rather than a
+decision the agent makes for you.
 
 ---
 
@@ -308,7 +320,10 @@ the second and places the mirrors.
    assumes (3 losses = the 9% max loss).
    * After each fill, look at **Now → Live pairs**: the prop ticket, the hedge
      ticket, and the **basis** between the two fills. Basis is the one number
-     that says the hedge is tracking.
+     that says the hedge is tracking. It is counted in the **hedge broker's
+     points** — one point of `XAUUSDr` is $0.001 — so the measured median of
+     160 pts is $0.16, about 5% of a median $3.15 stop. The Phase 0 gate wants
+     the median under 300; the per-fill alarm sits at 500.
 4. **At 110,000, press ▲ PASSED.** Then do at the broker what the system has
    just done to its own books: **reset the Exness balance to 100,000.** That is
    exactly the step you are already doing, and it is correct — a real firm

@@ -31,9 +31,30 @@ fix at all.
 | F13 | 🟢 | **fixed** — a daily clock in the supervisor | agent |
 | F14 | 🟢 | **fixed** — `publish` drains in order instead of jumping the queue | agent |
 | F15 | 🟢 | **fixed** — measured on the heartbeat, drawn when it matters | host |
+| **F16** | 🔴 | **NOT in the audit** — the two brokers do not quote to the same precision, and an unrounded price is F2's failure mode reachable by changing prop firm | agent |
 
-Agent: `f11e82c`, 39 new tests, 315 pass.
-Control plane: schema **v32**, five new invariant suites in `factorycheck`.
+**Agent** — 331 tests, plus `Tools/audit_benchmark.py`: **83 claims, each a
+restatement of a finding's broken behaviour.** Run it before touching any of
+the code it names; it caught two bugs in these fixes that the unit tests did
+not.
+
+**Control plane** — schema **v34**, all ten `checks/` suites green, five new
+invariant suites in `factorycheck`.
+
+The schema sequence, because it is one unit error being chased out and the
+intermediate steps are confusing on their own:
+
+| | |
+|---|---|
+| **v32** | capacity ceiling columns; `basis_alert_points` 400 → 300 |
+| **v33** | `basis_ready_points` added at 30 — the Phase 0 gate stops sharing the alarm's column |
+| **v34** | gate → **300**, alarm → **500**. The v33 literal was the plan's own unit error; see §F4. |
+
+**Measured outcome, 1 Nov 2026.** The model's core claim is no longer a
+backtest figure: over **17 settled lineages**, a blown attempt settles at
+**−$24.72** against **−$600.00** unhedged — 96% of the fee recovered, fifteen
+times. Pass rate 0.12 against a 0.18 break-even, so hedging is EV-positive by
+a $3,243 swing, and `effectiveness` reads *"HEDGE IS EARNING ITS KEEP"*.
 
 ---
 
@@ -137,15 +158,51 @@ direction.*
 the only call that ever has both prices, and the only one that was not passing
 it.
 
-And the threshold: `basis_alert_points` 400 → **300** in schema v32, for rows
-at or above 400. 160 points is $0.16 and passes; 300 is $0.30, the same
-slippage budget `Mt5Session._deviation` now spends. `on_basis_blowout` stays
-`alert`, so nothing here can close a leg — only the lower bound of what gets
-said out loud has moved.
-
 Pinned in `checks/factorycheck.py` by delivering the real sequence: a market
 fill with no hedge price (nothing computed), then `HEDGE_PLACED` carrying
 `159.99999999985448`, and asserting the row reads **160**, not 16.
+
+**The guess is gone entirely** (schema v33). There is no constant that could
+fix the fallback: the right divisor is the *hedge* broker's point and the
+control host has no connection to that broker. The column now stays NULL and
+`basis_unmeasured` names the cause, because a number in an unknown unit is
+worse than no number. The one exception needs no unit — identical prices are
+zero points apart whatever a point is, which is the mirrored pending's
+designed happy path, and the first version of this refused even that.
+
+### The blast radius was narrower than the audit said — a correction
+
+The audit says this column feeds *"`lambda_basis`, the friction estimate, the
+cost-aware denominator that sizes K, and the Phase 0 readiness gate… all four
+running on a number that is an order of magnitude wrong."* **Three of those
+four are untrue**, and I repeated the claim in three comments in `factory.py`
+before checking it.
+
+`lambda_basis` is a **ratio**, and `observe_trade` is handed price units on
+both sides — derived from `prop_entry`/`hedge_entry`/`prop_sl` at the
+`HEDGE_CLOSED` call site, precisely so the two halves cannot drift apart. It
+never reads `basis_points` at all. **K, the friction allowance and the
+cost-aware denominator were never touched by this.**
+
+What was actually wrong: the column itself, the threshold compared against it,
+and the Phase 0 exit gate. That is bad enough without the embellishment, and
+the corrected comments are in `_recompute_basis` and its two call sites.
+
+### And both thresholds were still wrong after v32 — see also the arithmetic
+
+`basis_alert_points` went 400 → 300 in v32 and then → **500** in v34;
+`basis_ready_points` arrived at 30 in v33 and became **300** in v34. The whole
+sequence is one unit error being chased out:
+
+| | | |
+|---|---|---|
+| **gate** (`basis_ready_points`) | **300** | the MEDIAN, against the plan's economic bound: 10% of a median $3.15 stop = $0.315 = 315 pts. The plan's literal "30 pts" is $0.03 — the same unit error as the ×100. |
+| **alarm** (`basis_alert_points`) | **500** | EACH FILL, against the measured distribution: 88 pairs, median 160, p90 325, max 693. At 300 it fired on one fill in seven, which is noise. $0.50 is about a sixth of a median stop and fires on the top 3%. |
+
+Two statistics, two questions, two columns — the readiness block read the
+alarm's column for both until v33, so the exit gate was satisfied by anything
+at all. `on_basis_blowout` stays `alert` throughout, so none of this can close
+a leg.
 
 ## F5 — the hedge is unbracketed for the opening seconds 🟠 **CHANGED**
 

@@ -136,7 +136,8 @@ All of these are non-negotiable and each gets a check:
 | λ̂ requires samples | ≥ 20, else 0 | three trades is not a sample |
 | D capped | ≤ 0.5 × sunk | a deficit bigger than half the fee is a broken assumption, not something to trade out of |
 | per-trade cap | `K × remaining_MLL%` | **cannot recover more than the prop has left to lose** |
-| `max_hedge_lots` | refuses, never clamps | existing rule, unchanged |
+| `max_hedge_lots` | refuses, never clamps | existing rule. **Aggregate since 30 Oct 2026** — it is a ceiling on the whole book, not per trade (audit F8), so a dynamic top-up competes for the same room as everything already open |
+| `capacity_lots` | warns by default | a SECOND ceiling, derived from the hedge float's equity rather than typed (audit F1). A deficit top-up is exactly the path that walks into it, because D grows while the float is being drained |
 | D resets | at stage boundaries | it is a stage-level account |
 
 The per-trade cap matters for the case the rehearsal actually reached. At 9.07%

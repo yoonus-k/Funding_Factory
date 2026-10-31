@@ -367,9 +367,9 @@ What you are actually measuring:
 
 | number | where | why it decides everything |
 |---|---|---|
-| **median basis** | Factory tab / `status` | how far apart the two legs open. On a $3.15 stop, 30 pts is ~10% of the hedge's whole value. |
+| **median basis** | Factory tab / `status` | how far apart the two legs open, in the HEDGE broker's points. On a $3.15 stop, **$0.30 is ~10% of the hedge's whole value — which is 300 points on a three-decimal symbol, not 30.** Measured median: 160 pts = $0.16 = 5.1% of the stop. |
 | `lambda_exec` | ledger strip | real spread + slippage + commission per round turn |
-| `lambda_basis` | ledger strip | entry slippage — the assumption I could not verify |
+| `lambda_basis` | ledger strip | entry slippage as a RATIO of the stop distance. Computed from price units on both sides, so it is immune to the points-unit error that hit `basis_points` — K and the friction allowance were never affected by it. |
 | detect / fill latency | ledger strip | whether 250 ms polling is enough for your entry style |
 | reconnects per day | `prop.log` | MT5 session stability |
 
@@ -385,8 +385,13 @@ Tell the agents the stage outcomes as they happen:
 true at once — not a judgement call:
 
 1. ≥ 20 hedge pairs observed
-2. median basis ≤ `basis_alert_points` (30 pts)
+2. median basis ≤ `basis_ready_points` (**300 pts = $0.30**, ~10% of a median
+   stop). Its own column since schema v33 — this read `basis_alert_points`,
+   which is the per-fill alarm, so the gate was satisfied by anything at all.
+   And 300 rather than 30: one point of `XAUUSDr` is $0.001, not $0.01.
 3. ≥ 1 lineage settled end to end
+
+As of 1 Nov 2026 all three hold: **88 pairs, median basis 160/300, 17 settled.**
 
 And run the parity check against the backtest:
 
@@ -461,9 +466,10 @@ the lever is `--ratio`.
 | agent logs `mandate unusable: no mandate received yet` | `lineage_id` in the YAML does not match an open lineage. `fleetctl.py factory mandate` shows what the server would send. |
 | `hedge terminal reports trade_allowed=False` | Algo Trading is off in that terminal. The agent refuses rather than silently not hedging. |
 | `prop terminal reports trade_allowed=True` | you logged in with the MASTER password. Use the investor one — read-only by construction beats read-only by intention. |
-| `prop trade has no stop loss - cannot size a hedge` | exactly that. Every prop trade needs a stop. |
-| `sized N lots, over ceiling` | stop was unusually tight. It refuses rather than place a position that does not cover the sunk cost while reporting success. |
-| basis consistently > 30 pts | place prop entries as **pendings** — the mirror then rests at the same price and both fill at the same number by construction. |
+| `the prop trade has NO STOP, so the mirror is going on with no TP and no SL` | **It still hedges.** Sizing is lot-proportional, so a stop is not needed to size — the price move cancels. What a missing stop costs is exit PARITY: `hedge_tp = prop_sl` is what lets the hedge self-terminate at the broker if the agent dies, and there is nothing to mirror. Said once per pair, and the control host raises `hedge_unbracketed` until a stop appears. The older message, "cannot size a hedge", is gone: it was the stop-distance fallback failing, and that path no longer exists. |
+| `sized N lots, over ceiling C with X already open - R lots of room left` | The ceiling is on the **whole book**, not per trade (audit F8 — it was per trade until 30 Oct, so three concurrent positions made a 6.00 limit permit 18 lots). It refuses rather than place a position that does not cover the sunk cost while reporting success. |
+| `N hedge lots would be open against a float that carries C` | A *second*, separate ceiling, derived from the hedge account's own equity rather than typed (audit F1). A **warning** by default, not a refusal: `capacity_action` is `warn`, because refusing turns a thin float into no insurance at all and which is worse is the operator's call. Set it to `refuse` on the policy form to make it a hard no. |
+| basis consistently > 300 pts | place prop entries as **pendings** — the mirror then rests at the prop order's own price and both fill at the same number by construction, so the basis is zero rather than small. (300, not 30: see the median-basis row above.) |
 | `PROP TRADE IS UNHEDGED` (critical) | the hedge leg closed first (its SL, or margin). The factory cannot close a prop trade by design — **close it by hand.** |
 | `this process is already bound to terminal '...'` | you ran both roles in one process. They must be two. |
 | agent runs, dashboard shows nothing | wrong `control_url`, or `PH_MASTER_KEY` ≠ the VPS's `WWA_MASTER_KEY`. 401s do not stop the heartbeat, so it can look healthy. |

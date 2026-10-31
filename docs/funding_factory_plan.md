@@ -81,6 +81,32 @@ commission combined. Measured friction is already λ = 8.09% per round turn, and
 
 **Price parity is the #1 engineering requirement.** §6 exists to serve it.
 
+> **CORRECTION, 1 Nov 2026 — the dollars here are right and the POINTS were
+> not, everywhere in this document.**
+>
+> The reasoning above is sound: $0.30 of basis on a $3.15 stop is ~10% of the
+> hedge's value, and that is the bound. What was wrong is the translation into
+> points, which this plan wrote as **30** and which several tables below
+> repeat. One point of `XAUUSDr` is **$0.001** — measured, 30 Oct 2026, on the
+> live symbol — so:
+>
+> | | |
+> |---|---|
+> | the bound, in dollars | **$0.315** (10% of a $3.15 stop) |
+> | the bound, in `XAUUSDr` points | **315** |
+> | what this plan said | 30 pts, which is **$0.03** |
+>
+> "30 pts ≈ $0.30" only closes if a point is $0.01, i.e. a 2-decimal gold
+> symbol. The hedge broker quotes three. The same assumption was hardcoded in
+> the control host as a `× 100` and put the stored `basis_points` column out
+> by exactly ten for the life of the ledger.
+>
+> **Measured once the column was corrected: median basis 160 pts = $0.16 =
+> 5.1% of a median stop** — half this plan's own bound. Live settings are now
+> `basis_ready_points` 300 (the Phase 0 gate, on the median) and
+> `basis_alert_points` 500 (the per-fill alarm, set off the tail of the
+> distribution). See `edge_case_audit_2026-10-27_resolution.md` §F4/§F16.
+
 ---
 
 ## 4. Topology — one package, two roles
@@ -407,7 +433,9 @@ style costs.
 | market, `direct` bus, colocated hosts | ≤ poll | ~1–5 ms | 50–200 ms | ~150–300 ms | ~$0.01–0.06 |
 | market, `http` bus, split hosts | ≤ poll | 60–200 ms | 50–200 ms | ~400 ms–1 s | ~$0.03–0.30 |
 
-On a $3.15 stop, $0.30 is **~10% of the hedge's value**. So:
+On a $3.15 stop, $0.30 is **~10% of the hedge's value** — which on the hedge
+broker's three-decimal quote is **300 points, not 30**; see the correction in
+§3.3. So:
 
 - **Pending mode: host anything anywhere, `http` bus is fine.**
 - **Market mode: colocate the hedge and prop roles and use the `direct` bus.** Polling
@@ -554,9 +582,11 @@ from the same policy, delivered in the mandate, so there is one place to change 
 | `spread_points`, `slippage_per_side`, `commission_per_side`, `point_value` | firm/broker | §12 | Cost model |
 | `stale_after_seconds` | global | inherit fleet | Role liveness |
 | `deadman_seconds` | global | **1800** | Hedge open with no prop heartbeat for 30 min → close it. A backstop behind the mirrored brackets (§6.5), consistent with §4.9: never sit on an unsupervised leg. |
-| `basis_alert_points` | account | **30** | ≈$0.30 on gold ≈ 10% of a median stop. Above this, alert. |
+| `basis_alert_points` | account | **500** | The per-fill ALARM, in the hedge broker's points. $0.50, about a sixth of a median stop. Set off the tail of the measured distribution (88 pairs: median 160, p90 325, max 693) — at 300 it fired on one fill in seven, which is noise. Was **30**, which is $0.03: see §3.3. |
+| `basis_ready_points` | account | **300** | The PHASE 0 GATE, on the **median** rather than on each fill — a different question, and the two shared one column until schema v33. $0.30 ≈ 10% of a median stop, which is this plan's own bound in the right unit. |
 | `on_basis_blowout` | global | **`alert`** | `alert` \| `close_both`. Default keeps the pair, because closing the hedge alone *creates* a one-legged position (§4.9) — the thing this system exists to avoid. |
-| `max_hedge_lots` | account | **6.0** | Measured peak was 5.00. Hard ceiling; refuse rather than place. |
+| `max_hedge_lots` | account | **6.0** | Measured peak was 5.00. Hard ceiling; refuse rather than place. **Applies to the whole book, not per trade** — it was per trade until 30 Oct 2026, so three concurrent positions made a 6.00 "safety limit" permit 18 lots (audit F8). |
+| `hedge_capacity_excursion` / `hedge_capacity_equity_share` / `hedge_capacity_action` | account | **15.0 / 0.80 / `warn`** | A SECOND ceiling, derived from the hedge float's own equity rather than typed: the lots at which a $15 adverse move consumes 80% of equity. `max_hedge_lots` bounds nothing about the account the hedges are actually held on — audit F1. `warn` by default because refusing turns a thin float into no insurance at all; that is the operator's call. |
 | `symbol_map` | broker pair | `XAUUSD → XAUUSDm` | Instrument mapping |
 
 > **On `hedge_ratio = 0.50`.** Full cover (1.0) is what makes "failing costs $0" true,
@@ -771,7 +801,7 @@ Graduated accounts appear as available; you seat them.
 | `mandate_ttl_seconds` | **900**, refreshed every **60** (§9) |
 | Basis blowout | **`alert`** by default; closing the hedge alone would create the one-legged position §4.9 forbids |
 | `deadman_seconds` | **1800** — close the hedge; a backstop behind mirrored brackets |
-| Phase 0 exit | **A readiness badge on the Factory tab**, not a judgement call: ≥20 observed pairs, median basis under `basis_alert_points`, zero parity breaks for 14 days. The dashboard says ready or not ready and why. |
+| Phase 0 exit | **A readiness badge on the Factory tab**, not a judgement call: ≥20 observed pairs, median basis under `basis_ready_points`, and ≥1 settled lineage. The dashboard says ready or not ready and why. |
 | Entry mode | **Observed per order, not configured** (§6.0) |
 | Python / service | **3.11+**; NSSM on Windows, systemd on Linux |
 | Prop-side credentials | **Always read-only, no setting** (§4.3) |
@@ -782,8 +812,11 @@ Shadow mode logs what the hedge *would* have done. It is finished when the Facto
 readiness badge turns green, which needs three things to be true at once:
 
 1. **At least 20 hedge pairs observed** — fewer is not a sample.
-2. **Median basis below `basis_alert_points` (30 pts ≈ $0.30)** — the hedge is landing
-   close enough to the prop fill that the model's numbers are achievable.
+2. **Median basis below `basis_ready_points` (300 pts = $0.30)** — the hedge is
+   landing close enough to the prop fill that the model's numbers are achievable.
+   Its own column since schema v33: this read `basis_alert_points` until then, which
+   is the per-fill alarm and was 400 on the live host, so the gate was satisfied by
+   anything at all. The threshold is 300 and not 30 for the reason in §3.3.
 3. **No unexplained parity breaks for 14 consecutive days** — the live ledger agrees
    with the simulator step for step (§14).
 

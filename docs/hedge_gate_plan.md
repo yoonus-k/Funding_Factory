@@ -52,6 +52,15 @@ revisits it. **The prop trade stays unhedged for the rest of its life.** News
 periods are therefore not merely a degraded window — they are the single most
 likely way to produce a permanently naked prop position.
 
+> **FIXED, 30 Oct 2026.** `LIVE_STATES` is now
+> `("pending", "open", "closing", "unhedged")`. A send that fails for a reason
+> that can change — a requote, a busy server, a shut venue, not enough margin
+> this minute, and since 1 Nov also `10015 INVALID_PRICE` / `10016
+> INVALID_STOPS` — writes **`unhedged`**, which is live, and `PairGuard`
+> branch 3b retries the open on a 0.25s→60s ladder. `refused` is reserved for
+> answers that will not change: no mandate, the wrong account, an unmapped
+> symbol, a size over the ceiling, an invalid volume.
+
 ### 1.2 But "leverage below 1:2000" is the right instinct and the wrong instrument
 
 Your proposed test was *"the leverage in the hedge account dropped below
@@ -83,6 +92,46 @@ So both checks ship, and they answer different questions:
 * **nominal leverage < 1:2000** — *has the account's own setting changed?*
   Catches a broker-side change, an account-type migration, or an Exness
   leverage-tier reset. A warning, not a block.
+
+> ### ⚠ SUPERSEDED, 28–30 Oct 2026 — the paragraph above is wrong
+>
+> **`order_calc_margin` is a LOCAL formula and cannot see a server-side rule
+> at all.** The terminal reads the symbol specification and the account
+> leverage and divides for itself. On this broker `margin_initial` is 0.0, so
+> it reduces to `notional / account_leverage` and returns the account tier for
+> ever.
+>
+> Measured on the live float at 17:59 UTC on 28 Oct, one minute before an FOMC
+> release: **a flat 1:2000 at every size from 0.01 to 5 lots.** The row built
+> on this claim reported "matches the account tier" from inside the very
+> window it was written to catch.
+>
+> It cost three wrong versions of the dashboard before it was measured rather
+> than reasoned about:
+>
+> 1. inverting `order_calc_margin` — pinned to the account tier by construction;
+> 2. asserting Exness's published 1:200 news cap — **disproved by a real fill
+>    inside the window**: 28 Oct 18:27:39 UTC, 0.35 lots, 141,268 notional,
+>    70.63 margin. 1:2000. A published rule is not a reading;
+> 3. a single `order_check` — which returns the **account's total margin after
+>    the order**, netted against open positions when `margin_hedged = 0`. With
+>    a BUY 0.35 open, `SELL 0.35` answered 0.00. Taking that as the order's
+>    cost made the gate report **1:3080**, a leverage above the account's own
+>    tier, which is impossible and is what gave it away.
+>
+> **What ships instead:** the *marginal* margin of one lot, measured on the
+> server — two `order_check` calls a lot apart, both clear of open volume. The
+> difference is the server's own per-lot rate under whatever rule is in force,
+> and `MarginQuote.source` says whether the answer came from the server
+> (`order_check`) or fell back to the local formula. The broker's accept/refuse
+> verdict is asked separately at the size that would really be sent, because a
+> "no money" on a 2-lot probe says nothing about a 0.07-lot hedge.
+>
+> Verified live: `margin 14.34, source server, accepted True, notional
+> 28,677.70, implied 1:2000, tier 1:2000`.
+>
+> See `Mt5Session.margin_quote` for the measurements, and
+> `edge_case_audit_2026-10-27_resolution.md`.
 
 ### 1.3 The news calendar is live and usable — but it is filtered for the wrong broker
 
@@ -130,11 +179,12 @@ wrong. **WARN** means it will work but something needs attention.
 
 | # | Factor | Threshold | Source | Level |
 |---|---|---|---|---|
-| A1 | **Margin for the next hedge exceeds free margin** | `order_calc_margin(lots) > margin_free` | agent probe, every heartbeat | 🔴 BLOCK |
+| A1 | **Margin for the next hedge exceeds free margin** | `order_check`, differenced a lot apart — NOT `order_calc_margin`; see the correction in §1.2 | agent probe, every heartbeat | 🔴 BLOCK |
+| A1b | **The broker would refuse the order outright** | `order_check` retcode at the real size. Drawn only when the answer is NO — an order can be priced perfectly and still be declined, which `order_calc_margin` has no verdict to report | agent | 🔴 BLOCK |
 | A2 | Headroom thin | need > 50% of free margin | same | 🟠 WARN |
 | A3 | **Nominal leverage below 1:2000** | `account_info().leverage < 2000` | agent, new field | 🟠 WARN |
 | A4 | **Margin level near stop-out** | `equity / margin * 100 < 300%` | agent, derived | 🟠 WARN (🔴 below 150%) |
-| A5 | **Equity below the adverse-excursion floor** | equity < lots × 100 × *X* dollars of gold | server, from audit F1 | 🔴 BLOCK |
+| A5 | **The book is past what the float can carry** | `open_hedge_lots > capacity_lots`, where capacity = `equity × share ÷ (excursion × $-per-$1-per-lot)` | server, audit F1 | 🔴 BLOCK (🟠 when one more prop lot would cross it) |
 
 A5 is finding **F1** of the edge-case audit and belongs here: at $1,362 of
 equity, a 1.00-lot hedge is liquidated by **$13.62** of gold. This gate is the
