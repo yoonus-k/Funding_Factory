@@ -2711,6 +2711,43 @@ def _touch(conn, aid, balance, equity, stamp):
                         (aid,)).fetchone()
 
 
+class _frozen:
+    """Hold `now()` still for the duration of a block.
+
+    **A CHECK THAT ONLY PASSES BEFORE 21:00 UTC IS A CHECK THAT TELLS YOU
+    NOTHING AFTER IT.** `test_moving_the_rollover_hour_forgives_nothing` moved
+    the firm's hour from 0 to 21 and asserted the day was re-keyed. Whether it
+    IS re-keyed depends on the wall clock: `fleet.trading_day` labels a stamp
+    `(t - H hours).date()`, so hour 0 and hour 21 give the SAME label once the
+    clock passes 21:00 -- and "unchanged" is then the correct answer, not a
+    regression. The suite failed for an hour a day and blamed the code.
+
+    Found 31 Oct 2026 at 21:22 UTC, after the run three hours earlier had been
+    green. It is the same fault `doctrine.py` sat in for two months, and the
+    reference doc's own rule applies: a suite failing for a known reason is
+    not a reason to leave it failing, it is a reason to make it ask a question
+    that is still worth answering.
+
+    `fleet.now` is what `rekey_the_day` reads and `factory.now` is what
+    `_as_today` and `daily_room` read, so both are held.
+    """
+
+    def __init__(self, stamp: str):
+        self.stamp = stamp
+        self._saved = {}
+
+    def __enter__(self):
+        for mod in (fleet, factory):
+            self._saved[mod] = mod.now
+            mod.now = lambda _s=self.stamp: _s
+        return self
+
+    def __exit__(self, *_exc):
+        for mod, original in self._saved.items():
+            mod.now = original
+        return False
+
+
 def _as_today(conn, aid, **cols):
     """Put the account on the CURRENT window, then set whatever is asked.
 
@@ -3126,6 +3163,25 @@ def test_moving_the_rollover_hour_forgives_nothing():
     aid = open_one(conn)
     _traded(conn, aid)
 
+    # **NOON, FROZEN.** See `_frozen`: the outcome of moving the hour depends
+    # on where the clock is relative to it, so a live clock makes this test
+    # mean different things at different times of day -- and it was failing
+    # after 21:00 UTC on a correct codebase. Noon with hours 0 -> 15 -> 3
+    # keeps every label unambiguous:
+    #
+    #   key(0)  at 12:00 -> today        key(15) at 12:00 -> yesterday
+    #   key(3)  at 12:00 -> today
+    noon = datetime.now(timezone.utc).strftime("%Y-%m-%dT12:00:00")
+    frozen = _frozen(noon)
+    frozen.__enter__()
+    try:
+        _rollover_body(conn, aid)
+    finally:
+        frozen.__exit__()
+
+
+def _rollover_body(conn, aid):
+
     # A day that has lost 1,900 and whose books were opened INSIDE the window
     # the new hour creates. Nothing happened before that window began, so the
     # anchor and the lows describe exactly the right stretch of time -- only
@@ -3137,7 +3193,7 @@ def test_moving_the_rollover_hour_forgives_nothing():
     before = factory.daily_room(conn, acc)
     old_key = acc["day_rollover_date"]
 
-    r = control.firm_set(conn, "wb", {"daily_reset_hour_utc": 21})
+    r = control.firm_set(conn, "wb", {"daily_reset_hour_utc": 15})
     check("the hour is set", r.get("ok"), True)
     check("...and the live account is RE-KEYED, not re-anchored",
           r["day"].get(aid), "rekeyed")
@@ -3156,12 +3212,12 @@ def test_moving_the_rollover_hour_forgives_nothing():
     check("...and the day still counts what it lost",
           after["worst_lost"], before["worst_lost"])
     check("the day now ends at the firm's hour",
-          after["resets_at"][11:16], "21:00")
+          after["resets_at"][11:16], "15:00")
 
     # AND THE CASE IT MUST REFUSE. Books opened BEFORE the new window, with
     # ground already lost: no record here says what the balance was when that
     # window opened, so re-anchoring would be a guess that erases a breach.
-    conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=15 WHERE firm_id='wb'")
     _as_today(conn, aid, daily_start_balance=100_000.0,
               balance=94_000.0, equity=94_000.0,
               day_low_balance=94_000.0, day_low_equity=94_000.0,

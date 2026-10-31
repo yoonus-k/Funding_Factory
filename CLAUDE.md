@@ -51,12 +51,17 @@ cd .. && streamlit run wwa_simulator/dashboard.py   # from Trading/
 
 python simulate.py --profile bleeder --cycles 12 --no-sweep --monte-carlo-runs 50
 
-python checks/run_all.py     # all five suites (~50s)
+python -m checks.run_all     # all TEN suites (~3m30s)
 python checks/parity.py      # CLI and dashboard must be one model, one set of defaults
 python checks/grid.py        # the fleet revolves, one trader/one trade, the ladder, cells
 python checks/doctrine.py    # the field guide's own numbers: thresholds, rotation, archetypes
 python checks/store.py       # ledger round-trip, migrations, schema guards
 python checks/app.py         # exception sweep over ~55 dashboard states
+python checks/css.py         # the stylesheet: tokens resolve, both themes whole
+python checks/livecheck.py   # a live fleet renders through the simulator's derivations
+python checks/controlcheck.py  # the control centre end to end, every button, over HTTP
+python checks/factorycheck.py  # the hedge factory: ledger, K, the daily line, alerts
+python checks/hedgeparity.py   # the live ledger and the agent agree with the workbook
 
 python tools/calibrate_profiles.py           # report the archetype solve
 python tools/calibrate_profiles.py --write   # and rewrite wwa/config/profiles/*.yaml

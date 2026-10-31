@@ -1079,11 +1079,23 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         #     agent's HEDGE_PLACED payload : basis_points = 159.99999999985
         #     hedge_position row           : basis_points =  15.99999999998
         #
-        # Exactly 10x, on the column that feeds `lambda_basis`, the friction
+        # Exactly 10x. **AND THE BLAST RADIUS IS NARROWER THAN THE AUDIT
+        # SAID, WHICH IS WORTH STATING BECAUSE THE WRONG VERSION IS SCARIER
+        # AND WAS REPEATED THREE TIMES IN THIS FILE.**
+        #
+        # The audit said this column feeds `lambda_basis`, the friction
         # estimate, the cost-aware denominator that sizes K, and the Phase 0
-        # readiness gate ("median basis <= 30 pts"). All four have been
-        # running on a number an order of magnitude wrong, which means Phase 0
-        # would have been exited on evidence that did not mean what it said.
+        # gate -- "all four running on a number an order of magnitude wrong".
+        # Three of those four are untrue. `lambda_basis` is a RATIO and
+        # `observe_trade` is handed PRICE UNITS on both sides, derived from
+        # `prop_entry`/`hedge_entry`/`prop_sl` at the HEDGE_CLOSED call site
+        # below -- it never reads `basis_points` at all, precisely so the two
+        # halves cannot drift apart. So K, the friction allowance and the
+        # cost-aware denominator were never touched by this.
+        #
+        # What WAS wrong: this column, every threshold compared against it,
+        # and the Phase 0 exit gate -- which would have been passed on
+        # evidence that did not mean what it said. That is quite bad enough.
         _recompute_basis(conn, int(ticket),
                          reported=ev.get("basis_points"))
         # A hedge that arrived late is a refusal that is over. The agent drains
@@ -1461,9 +1473,14 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
     function used to multiply the price difference by a hardcoded 100 with the
     comment "Gold's point is 0.01", which is true of a 2-decimal quote and false
     of the 3-decimal raw symbol being traded: the first live fill was 316 points
-    to the agent and 31.6 here. The alert threshold, the readiness gate and
-    lambda_basis all read this column, so the ledger was out by 10x on the
-    number the whole model is calibrated against.
+    to the agent and 31.6 here.
+
+    **WHAT READS THIS COLUMN, EXACTLY.** The alert threshold
+    (`basis_alert_points`) and the Phase 0 exit gate (`basis_ready_points`) --
+    and nothing else. `lambda_basis` does NOT, despite three comments in this
+    file having said so: it is a ratio, and `observe_trade` is handed price
+    units on both sides so the halves cannot drift apart. K and the friction
+    allowance were never affected.
 
     The fallback stays for an older agent that sends no basis, but it is a
     guess and is only reached when there is nothing better.
@@ -1493,12 +1510,14 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
         #
         # This was `abs(prop_entry - hedge_entry) * 100.0`, with the comment
         # "Gold's point is 0.01". That is true of a 2-decimal quote and false
-        # of the 3-decimal symbol being hedged, and it put the whole ledger
-        # out by 10x on the one column the model is calibrated against -- the
-        # column that feeds `lambda_basis`, the friction estimate, the
-        # cost-aware denominator that sizes K, and the Phase 0 exit gate. All
-        # four read a figure that meant nothing, and the gate would have been
-        # passed on it.
+        # of the 3-decimal symbol being hedged, and it put this column out by
+        # 10x -- the column the alert threshold and the Phase 0 exit gate are
+        # compared against, and nothing else. `lambda_basis` is a RATIO fed
+        # price units on both sides at the HEDGE_CLOSED call site and never
+        # reads this column, so K and the friction allowance were untouched.
+        # Three comments in this file used to claim otherwise. The gate would
+        # still have been passed on a figure that meant nothing, which is bad
+        # enough without the embellishment.
         #
         # There is no constant that fixes it, because the right divisor is the
         # HEDGE broker's point and this host has no connection to that broker.

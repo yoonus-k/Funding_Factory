@@ -116,7 +116,12 @@ The friction allowance is what makes the promise true in the real world, and
 until 18 Oct 2026 it was built from a parts list:
 
 - `lambda_exec` — commission and swap, read off `exec_cost`
-- `lambda_basis` — the gap between the two **entry** fills, read off `basis_points`
+- `lambda_basis` — the gap between the two **entry** fills, as a RATIO of the
+  stop distance. Computed from `prop_entry`/`hedge_entry`/`prop_sl` in **price
+  units on both sides**, which is why it survived the points-unit error that
+  put the stored `basis_points` column out by 10x: a ratio needs no unit, only
+  the same one twice. K and the friction allowance were never affected by it —
+  three comments in `factory.py` claimed otherwise and have been corrected.
 
 Neither prices **the exit**, which crosses the spread a second time, nor either
 leg filling away from the quote it was sized against. Measured over the six
@@ -283,7 +288,27 @@ firm's or yours.
 
 - `hedge_refused` clears on the prop ticket closing, **or** on a late
   `HEDGE_PLACED`. A refused pair never receives a `HEDGE_CLOSED`, because there
-  is no hedge to close, so nothing else would ever clear it.
+  is no hedge to close, so nothing else would ever clear it. Since 30 Oct a
+  late `HEDGE_PLACED` is the *expected* sequence rather than a rarity: a
+  transient refusal now leaves the agent's pair in **`unhedged`**, which is a
+  LIVE state the guard retries on a 0.25s→60s ladder, so "refused then placed
+  three seconds later" is ordinary. `refused` is reserved for answers that
+  will not change — no mandate, the wrong account, an unmapped symbol, a size
+  over the ceiling. See audit F2.
+- `hedge_unbracketed` (warn) is raised for a live pair whose **prop leg has no
+  stop**, so there is no exit for the mirror to copy, and cleared the moment
+  one appears. It asks `prop_sl IS NULL` and not `hedge_tp IS NULL`: the
+  second measured this host's own column, which is written only from
+  `PROP_MODIFIED`, and fired on a perfectly bracketed pair four minutes after
+  it shipped.
+- `hedge_float_thin` (warn) and `hedge_margin_level` (critical) watch the
+  hedge account itself — the book against what the float can carry, and the
+  number the broker liquidates on. Both go quiet when the hedge heartbeat is
+  stale: a dead agent's last words are not the present tense.
+- `basis_unmeasured` (warn) is raised when a pair has both entry prices and no
+  basis measurement from the agent. This host cannot derive one — the divisor
+  is the hedge broker's point and it has no connection to that broker — so the
+  column stays NULL rather than carrying a guess.
 - `hedge_ledger_drift` is **raised** only when the hedge balance moved — the
   ledger moves on ingest and the balance a few seconds later, so any other
   trigger fires spuriously on every settled trade. It is **cleared** on any
@@ -343,17 +368,52 @@ ssh <vps> "cd /opt/tradesync && venv/bin/python /tmp/<tool>.py /opt/tradesync/tr
 The rehearsal copy is made with `sqlite3.Connection.backup`, never
 `shutil.copy` — the latter takes the main file and leaves the `-wal` behind, so
 the rehearsal runs against a database missing every write since the last
-checkpoint.
+checkpoint. `VACUUM INTO '<path>'` does the same job in one statement and is
+what the 30 Oct backups used.
+
+**Set a busy timeout or the write fails instantly.** The service writes every
+few seconds — heartbeats, snapshots — and the `sqlite3` CLI defaults to a
+busy timeout of **zero**, so an `UPDATE` against the live file comes straight
+back with `Error: stepping, database is locked (5)`. It is not a stuck lock
+and waiting does not help; the statement simply never retried. Put the pragma
+first, in the same invocation:
+
+```bash
+ssh <vps> "sqlite3 /opt/tradesync/tradesync.db \"
+  PRAGMA busy_timeout=30000;
+  UPDATE ... ;
+  SELECT 'rows: ' || changes();\""
+```
+
+**And make the WHERE clause prove what it is correcting.** The 30 Oct basis
+backfill multiplied 87 rows by ten, and the clause it used was
+`ABS(basis_points - ABS(prop_entry-hedge_entry)*100.0) < 0.01` — i.e. *only
+rows that match the formula being replaced*. That way a row already correct, or
+written by the fixed code, cannot be touched twice, and the result is
+verifiable afterwards against the formula that should hold:
+
+```sql
+SELECT COUNT(*), SUM(ABS(basis_points - ABS(prop_entry-hedge_entry)*1000.0) < 0.02)
+  FROM hedge_position WHERE basis_points IS NOT NULL;   -- must be equal
+```
 
 ### Checking it
 
 ```bash
-python checks/run_all.py            # nine suites, in the order a failure is cheapest to diagnose
-python checks/factorycheck.py       # the factory alone: ledger, K, the daily line, alerts
-python -m pytest -q                 # in Prop_Hedge: 221 tests, no MT5 needed
+python -m checks.run_all            # TEN suites, in the order a failure is cheapest to diagnose
+python -m checks.factorycheck       # the factory alone: ledger, K, the daily line, alerts
+python -m pytest -q                 # in Prop_Hedge: 331 tests, no MT5 needed
+python Tools/audit_benchmark.py . ../wwa_simulator   # in Prop_Hedge: 83 claims
 ```
 
-`run_all.py` must exit 0. If a suite is failing for a known, deliberate reason,
+`audit_benchmark.py` is a different kind of net and worth knowing about: each of
+its 83 claims restates the BROKEN behaviour one of the edge-case audit's
+sixteen findings described and asserts the code no longer does it. The unit
+tests prove behaviour; that one proves the **wiring** is still there — a fix
+removed, a condition quietly loosened, a guard left computing the right answer
+with nothing acting on it. It caught two bugs in the fixes themselves.
+
+`run_all` must exit 0. If a suite is failing for a known, deliberate reason,
 that is not a reason to leave it failing — it is a reason to make it ask a
 question that is still worth answering. `checks/doctrine.py` spent two months in
 that state and told nobody anything; it now runs against
@@ -397,6 +457,14 @@ and a doctrine suite that had failed every run since August.
 
 ## 7. Open, and deliberately not changed
 
+> Re-read 1 Nov 2026 after the edge-case audit. The four items below still
+> stand as written. What changed since: sixteen findings closed (see
+> `../../Prop_Hedge/docs/edge_case_audit_2026-10-27_resolution.md`), schema
+> **v34**, and the model's core claim measured on real settlements for the
+> first time — 17 settled lineages, **mean blown settlement -$24.72 against
+> -$600 unhedged**, pass rate 0.12 against a 0.18 break-even, verdict "hedge
+> is earning its keep".
+
 - **The daily allowance is `daily_start_balance × pct`.** FTMO publishes it as a
   percent of the **initial** balance, with the day's opening balance as the
   reference level only. They agree whenever the day opens at the starting
@@ -408,6 +476,8 @@ and a doctrine suite that had failed every run since August.
 - **A hedge stuck in `closing` produces no event**, so the control host never
   hears about it. `/health` read `ok` with zero criticals for two days while the
   hedge agent was unable to close a position. The right fix is an event and an
-  alert, not a louder log.
+  alert, not a louder log. **Still open as of 1 Nov 2026**, and `_check_naked`
+  does not cover it: that check treats `closing` as live, so a hedge stuck
+  there with its prop leg already gone is invisible on this side.
 - **The `wwa` firm's shipped numbers are not the field guide's**, deliberately
   (145424c). `DOCTRINE_BASELINE` holds the guide's, so both stay checked.
