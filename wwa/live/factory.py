@@ -1548,6 +1548,14 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
         # fault as the first `hedge_unbracketed`, which measured this host's
         # own column instead of asking whether there was anything to mirror.
         if row["basis_points"] is not None:
+            # **AND CLEAR IT, or it outlives its condition.** The guard above
+            # stops a NEW raise, and that is not the same as taking down the
+            # one already there: a pair whose basis was measured at placement
+            # and whose stop then moved got the alert, and the pair is closed
+            # now, so no further event will ever reach this function to clear
+            # it. It would sit open for ever against a figure that is correct.
+            # Observed on prop 2153560067 -- basis 693.0, right all along.
+            safety.clear_alert(conn, f"basis_unmeasured:{ticket}")
             return
         pair_sym = row["symbol"] or "?"
         safety.raise_alert(

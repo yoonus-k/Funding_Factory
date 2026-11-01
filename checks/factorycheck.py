@@ -4114,6 +4114,23 @@ def test_the_basis_the_agent_measured_is_the_basis_that_is_stored():
                        "dedupe_key='basis_unmeasured:7701' "
                        "  AND cleared_at IS NULL").fetchone()["n"], 0)
 
+    # **AND TAKES DOWN ONE ALREADY RAISED.** Not raising again is not the same
+    # as clearing: the live pair 2153560067 had the alert from before the
+    # guard existed, and it is CLOSED -- no further event will ever reach
+    # `_recompute_basis` to clear it, so it would sit open for ever against a
+    # figure that was right all along.
+    safety.raise_alert(conn, "basis_unmeasured", "warn", "stale", 
+                       "basis_unmeasured:7701")
+    factory.ingest(conn, [
+        {"kind": "PROP_MODIFIED", "key": "pm:1c", "at": now_iso(),
+         "source_role": "prop", "prop_ticket": 7701, "lineage_id": str(aid),
+         "symbol": "XAUUSD", "sl": 4051.0, "tp": 4071.0, "seq": 2},
+    ], node_id="prop-1")
+    check("...and clears one that was already raised",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE "
+                       "dedupe_key='basis_unmeasured:7701' "
+                       "  AND cleared_at IS NULL").fetchone()["n"], 0)
+
     # **AND THE PHASE 0 GATE HAS ITS OWN THRESHOLD, BECAUSE ONE NUMBER CANNOT
     # ANSWER BOTH QUESTIONS.**
     #
