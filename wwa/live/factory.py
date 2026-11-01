@@ -1297,7 +1297,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # path would only answer while somebody had the page open.
         _check_unbracketed(conn, account_id)
         _check_float(conn, account_id)
-        _check_the_firms_clock(conn, account_id)
+        _check_the_firms_clock(conn)
 
     # Stamp the stage ONCE, here, rather than in each of the four inserts above:
     # COALESCE means a pair keeps the stage it was opened in, so a HEDGE_CLOSED
@@ -1486,7 +1486,7 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
     The fallback stays for an older agent that sends no basis, but it is a
     guess and is only reached when there is nothing better.
     """
-    row = conn.execute("""SELECT prop_entry, hedge_entry, symbol
+    row = conn.execute("""SELECT prop_entry, hedge_entry, symbol, basis_points
                            FROM hedge_position WHERE prop_ticket=?""",
                        (ticket,)).fetchone()
     if not row or not row["prop_entry"] or not row["hedge_entry"]:
@@ -1534,6 +1534,21 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
         # NULL, which every reader already treats as "not measured", and an
         # alert names the cause. An agent old enough not to send the figure is
         # old enough to be worth restarting.
+        #
+        # **UNLESS THE COLUMN ALREADY HOLDS ONE, which is the ordinary case and
+        # raised a false alert on the live box within minutes of shipping.**
+        # Three call sites reach this function and only HEDGE_PLACED carries a
+        # measurement; `PROP_MODIFIED` has none to carry, by nature -- it is a
+        # bracket change. So a pair measured perfectly well at placement got
+        # the alert the moment its stop moved: prop 2153560067, basis 693.0
+        # already stored and correct, |3917.79 - 3918.483| = 0.693.
+        #
+        # The question this alert asks is "we have both prices and NEVER got a
+        # measurement", not "this particular call had nothing to add". Same
+        # fault as the first `hedge_unbracketed`, which measured this host's
+        # own column instead of asking whether there was anything to mirror.
+        if row["basis_points"] is not None:
+            return
         pair_sym = row["symbol"] or "?"
         safety.raise_alert(
             conn, "basis_unmeasured", "warn",
@@ -2547,7 +2562,7 @@ def last_dst_transition(when: date) -> tuple[date, str] | None:
     return prior[-1] if prior else None
 
 
-def _check_the_firms_clock(conn: sqlite3.Connection, account_id: int) -> None:
+def _check_the_firms_clock(conn: sqlite3.Connection) -> None:
     """**HAS THE BROKER'S CLOCK MOVED UNDER THE DAILY LOSS LINE?**
 
     `firm.daily_reset_hour_utc` is the firm's Maximum Daily Loss reset --
@@ -2604,26 +2619,57 @@ def _check_the_firms_clock(conn: sqlite3.Connection, account_id: int) -> None:
     account, and an operator who sees yellow for that learns to ignore
     yellow.
     """
-    firm_row = conn.execute(
-        "SELECT f.* FROM prop_account a JOIN firm f USING (firm_id) "
-        " WHERE a.account_id=?", (account_id,)).fetchone()
-    if firm_row is None:
+    # **EVERY FIRM WITH AN OPEN ACCOUNT, NOT JUST THE ONE THAT REPORTED.**
+    #
+    # This took an `account_id` and looked up that account's firm, which meant
+    # it only ever asked about whichever firm happened to be posting
+    # PROP_SNAPSHOT -- the Funding Factory's own lineage. The ladder accounts
+    # are the ones this matters most for: 3, 4 and 5 are live FundedNext
+    # accounts and none of them posts a factory snapshot, so the firm whose
+    # clock actually moved was the one firm that could never have been asked.
+    #
+    # Checked off any snapshot, for all of them. It is a handful of rows and
+    # the work is idempotent.
+    try:
+        today = datetime.fromisoformat(now()).date()
+    except ValueError:
         return
+    # **AND AN ALERT DOES NOT OUTLIVE ITS CONDITION.** A firm whose last
+    # account closes drops out of the set below, so without this its alert
+    # would sit open for ever with nothing left to examine it -- the fault
+    # this codebase names in `safety.raise_alert` and fixes in `_check_naked`
+    # and `_check_unbracketed` with exactly this shape.
+    was = {r["dedupe_key"] for r in conn.execute(
+        "SELECT dedupe_key FROM alert WHERE kind='firm_clock_review' "
+        " AND cleared_at IS NULL")}
+    still: set[str] = set()
+    for firm_row in conn.execute(
+            "SELECT f.* FROM firm f "
+            " WHERE EXISTS (SELECT 1 FROM prop_account a "
+            "                WHERE a.firm_id = f.firm_id "
+            "                  AND a.closed_at IS NULL)").fetchall():
+        if _ask_one_firms_clock(conn, firm_row, today):
+            still.add(f"firm_clock_review:{firm_row['firm_id']}")
+    for key in was - still:
+        safety.clear_alert(conn, key)
+
+
+def _ask_one_firms_clock(conn: sqlite3.Connection, firm_row, today) -> bool:
+    """One firm's reset hour, against the last changeover. See the caller.
+
+    True when the question is still open, which is what the caller uses to
+    decide whose alert to clear.
+    """
     firm_id = str(firm_row["firm_id"])
     key = f"firm_clock_review:{firm_id}"
 
     # A firm with no daily rule has no daily boundary to be wrong about.
     if not firm_row["daily_loss_pct"]:
         safety.clear_alert(conn, key)
-        return
-
-    try:
-        today = datetime.fromisoformat(now()).date()
-    except ValueError:
-        return
+        return False
     transition = last_dst_transition(today)
     if transition is None:
-        return
+        return False
     changed_on, what = transition
 
     touched = None
@@ -2636,7 +2682,7 @@ def _check_the_firms_clock(conn: sqlite3.Connection, account_id: int) -> None:
 
     if touched is not None and touched >= changed_on:
         safety.clear_alert(conn, key)
-        return
+        return False
 
     hour = int(firm_row["daily_reset_hour_utc"] or 0)
     implied = (24 - hour) % 24
@@ -2651,7 +2697,7 @@ def _check_the_firms_clock(conn: sqlite3.Connection, account_id: int) -> None:
         f"server clock in that terminal's Market Watch, then set the hour on "
         f"the Firms table to confirm it -- that clears this even if the number "
         f"does not change.",
-        key, account_id=account_id,
+        key,
         detail={"firm_id": firm_id, "reset_hour_utc": hour,
                 "implies_server_offset": f"GMT+{implied}",
                 "transition": what, "transition_date": changed_on.isoformat(),
@@ -2659,6 +2705,7 @@ def _check_the_firms_clock(conn: sqlite3.Connection, account_id: int) -> None:
                 "note": "the column is the FIRM's server midnight, not the "
                         "trader's local midnight -- those were equal only "
                         "while the server ran GMT+3"})
+    return True
 
 
 def _check_daily(conn: sqlite3.Connection, account_id: int) -> None:

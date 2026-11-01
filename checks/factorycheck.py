@@ -4092,6 +4092,28 @@ def test_the_basis_the_agent_measured_is_the_basis_that_is_stored():
     check("...and the cause is named rather than silent",
           None if a is None else a["severity"], "warn")
 
+    # **AND A PAIR THAT WAS MEASURED IS NEVER ASKED AGAIN, which is the
+    # ordinary case and raised a false alert on the live box within minutes of
+    # shipping.** Three call sites reach `_recompute_basis` and only
+    # HEDGE_PLACED carries a measurement -- `PROP_MODIFIED` has none to carry,
+    # by nature. So a pair measured perfectly at placement got the alert the
+    # moment its stop moved: prop 2153560067, basis 693.0 already stored and
+    # correct. The question is "we have both prices and NEVER got a
+    # measurement", not "this call had nothing to add".
+    factory.ingest(conn, [
+        {"kind": "PROP_MODIFIED", "key": "pm:1b", "at": now_iso(),
+         "source_role": "prop", "prop_ticket": 7701, "lineage_id": str(aid),
+         "symbol": "XAUUSD", "sl": 4050.0, "tp": 4070.0, "seq": 1},
+    ], node_id="prop-1")
+    row = conn.execute("SELECT basis_points FROM hedge_position "
+                       "WHERE prop_ticket=7701").fetchone()
+    check("a bracket change does not disturb the measurement",
+          round(float(row["basis_points"])), 160)
+    check("...and does not raise against a pair that HAS one",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE "
+                       "dedupe_key='basis_unmeasured:7701' "
+                       "  AND cleared_at IS NULL").fetchone()["n"], 0)
+
     # **AND THE PHASE 0 GATE HAS ITS OWN THRESHOLD, BECAUSE ONE NUMBER CANNOT
     # ANSWER BOTH QUESTIONS.**
     #
@@ -4398,7 +4420,7 @@ def test_a_brokers_clock_moving_under_the_daily_line_is_noticed():
     # A firm row last touched BEFORE the changeover is unconfirmed.
     conn.execute("UPDATE firm SET daily_reset_hour_utc=21, "
                  "  updated_at='2026-10-01T00:00:00' WHERE firm_id='wb'")
-    factory._check_the_firms_clock(conn, aid)
+    factory._check_the_firms_clock(conn)
     a = conn.execute("SELECT * FROM alert WHERE kind='firm_clock_review' "
                      " AND cleared_at IS NULL").fetchone()
     check("an unconfirmed changeover is raised", a is not None, True)
@@ -4423,16 +4445,46 @@ def test_a_brokers_clock_moving_under_the_daily_line_is_noticed():
     r = control.firm_set(conn, "wb", {"daily_reset_hour_utc": 22})
     check("the hour is set through the path that re-keys safely",
           r.get("ok"), True)
-    factory._check_the_firms_clock(conn, aid)
+    factory._check_the_firms_clock(conn)
     check("confirming clears it",
           conn.execute("SELECT COUNT(*) n FROM alert "
                        "WHERE kind='firm_clock_review' AND cleared_at IS NULL"
                        ).fetchone()["n"], 0)
 
+    # **EVERY FIRM WITH AN OPEN ACCOUNT, not just the one that reported.**
+    # The first version took an account_id and asked about THAT account's
+    # firm, which is whichever one is posting PROP_SNAPSHOT -- the factory's
+    # own lineage. The ladder accounts are what this matters most for: 3, 4
+    # and 5 are live FundedNext accounts and none of them posts a factory
+    # snapshot, so the firm whose clock actually moved was the one firm that
+    # could never have been asked.
+    conn.execute("""INSERT INTO firm (firm_id, label, eval_fee,
+                        eval_start_balance, eval_p1_target_pct,
+                        eval_p2_target_pct, eval_fail_pct,
+                        funded_start_balance, funded_lock_pct, funded_fail_pct,
+                        funded_profit_split_pct, daily_loss_pct, updated_at)
+                    VALUES ('other','Other Firm',600,100000,8,5,10,100000,5,10,
+                            80,5,'2026-09-01T00:00:00')""")
+    conn.execute("UPDATE prop_account SET firm_id='other' WHERE account_id=?",
+                 (aid,))
+    factory._check_the_firms_clock(conn)
+    check("a firm nobody is reporting for is still asked",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE "
+                       "dedupe_key='firm_clock_review:other' "
+                       "  AND cleared_at IS NULL").fetchone()["n"], 1)
+    # ...and when that firm's last account goes, so does the question.
+    conn.execute("UPDATE prop_account SET firm_id='wb' WHERE account_id=?",
+                 (aid,))
+    factory._check_the_firms_clock(conn)
+    check("...and the alert goes when its last account does",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE "
+                       "dedupe_key='firm_clock_review:other' "
+                       "  AND cleared_at IS NULL").fetchone()["n"], 0)
+
     # A firm with no daily rule has no boundary to be wrong about.
     conn.execute("UPDATE firm SET daily_loss_pct=NULL, "
                  "  updated_at='2026-01-01T00:00:00' WHERE firm_id='wb'")
-    factory._check_the_firms_clock(conn, aid)
+    factory._check_the_firms_clock(conn)
     check("a firm with no daily rule is never asked",
           conn.execute("SELECT COUNT(*) n FROM alert "
                        "WHERE kind='firm_clock_review' AND cleared_at IS NULL"
