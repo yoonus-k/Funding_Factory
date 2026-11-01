@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from . import control, db, fleet, hedger, news, safety
 
@@ -1297,6 +1297,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # path would only answer while somebody had the page open.
         _check_unbracketed(conn, account_id)
         _check_float(conn, account_id)
+        _check_the_firms_clock(conn, account_id)
 
     # Stamp the stage ONCE, here, rather than in each of the four inserts above:
     # COALESCE means a pair keeps the stage it was opened in, so a HEDGE_CLOSED
@@ -2501,6 +2502,163 @@ def _check_float(conn: sqlite3.Connection, account_id: int) -> None:
                     "equity_share": cap.get("share")})
     else:
         safety.clear_alert(conn, "hedge_float_thin")
+
+
+#: When the two daylight-saving rules a broker might follow change over. Dates
+#: rather than instants: this is used to ask "has a transition happened since
+#: somebody last looked at this firm row", and a few hours either side of a
+#: Sunday morning does not change the answer.
+#:
+#:   US  -- second Sunday in March, first Sunday in November
+#:   EU  -- last Sunday in March, last Sunday in October
+#:
+#: Computed rather than tabulated so it does not expire. FundedNext follows the
+#: US rule and said so; FTMO's servers run EET/EEST, which is the EU rule; and
+#: the two are a week apart in autumn and three in spring, which is exactly the
+#: window in which a firm's day boundary and ours disagree.
+def _nth_sunday(year: int, month: int, nth: int) -> date:
+    first = date(year, month, 1)
+    first_sunday = first + timedelta(days=(6 - first.weekday()) % 7)
+    return first_sunday + timedelta(weeks=nth - 1)
+
+
+def _last_sunday(year: int, month: int) -> date:
+    nxt = date(year + (month == 12), (month % 12) + 1, 1)
+    last = nxt - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() + 1) % 7)
+
+
+def dst_transitions(year: int) -> list[tuple[date, str]]:
+    """Both rules' changeover dates for a year, oldest first."""
+    return sorted([
+        (_nth_sunday(year, 3, 2), "US DST begins"),
+        (_nth_sunday(year, 11, 1), "US DST ends"),
+        (_last_sunday(year, 3), "EU DST begins"),
+        (_last_sunday(year, 10), "EU DST ends"),
+    ])
+
+
+def last_dst_transition(when: date) -> tuple[date, str] | None:
+    """The most recent changeover on or before `when`, either rule."""
+    past = [t for t in dst_transitions(when.year) if t[0] <= when]
+    if past:
+        return past[-1]
+    prior = dst_transitions(when.year - 1)
+    return prior[-1] if prior else None
+
+
+def _check_the_firms_clock(conn: sqlite3.Connection, account_id: int) -> None:
+    """**HAS THE BROKER'S CLOCK MOVED UNDER THE DAILY LOSS LINE?**
+
+    `firm.daily_reset_hour_utc` is the firm's Maximum Daily Loss reset --
+    midnight on the firm's own server -- expressed in UTC. It is a fixed
+    integer, and a broker's server offset is NOT fixed: it follows a daylight
+    saving rule.
+
+        server GMT+3 -> 00:00 server = 21:00 UTC -> the column is 21
+        server GMT+2 -> 00:00 server = 22:00 UTC -> the column is 22
+
+    FundedNext, by email on 1 Nov 2026: *"in accordance with the end of the US
+    Daylight Saving Time, the server time ... will be adjusted from GMT+3 to
+    GMT+2 ... Traders should take this time shift into consideration,
+    especially when planning for the reset time of the Maximum Daily Loss."*
+
+    **AND IT FAILS IN THE DANGEROUS DIRECTION.** An hour-early boundary makes
+    this host report a fresh allowance before the firm grants one: 4% down at
+    20:00, we roll at 21:15 and show the full 5% again, the trader takes
+    another 3%, and the firm sees 7% in one day. The guard never acts, so it
+    cannot stop that -- it can only have told the truth, which is the entire
+    job of `daily_room`.
+
+    **WHY A COINCIDENCE HID IT FOR MONTHS.** `retire_n_2026-10-22.py`
+    justified 21 as "21:00 UTC is midnight in Riyadh, which is where this
+    fleet trades", and `daily_room`'s docstring repeats it. Riyadh is UTC+3 all
+    year -- Saudi Arabia keeps no daylight saving -- so Riyadh midnight is
+    21:00 UTC always, and FundedNext's GMT+3 server midnight was also 21:00
+    UTC. Two numbers, equal for unrelated reasons, now come apart. The column
+    means the FIRM's reset; it sits on the firm row beside `daily_loss_pct`.
+
+    **THIS ASKS A QUESTION; IT DOES NOT MOVE THE LINE.** Deriving the hour
+    from a stored timezone was the alternative and is rejected: a broker's
+    offset is its own business, brokers differ on which rule they follow (US
+    and EU are a week apart in autumn, three in spring), and silently
+    re-deriving the one line that fails an account in a session -- from a rule
+    nobody confirmed -- is how a breach gets erased. `rekey_the_day` already
+    refuses to guess in exactly this situation. So the operator is told, with
+    the arithmetic, and `firm_set` applies it through the path that re-keys
+    without forgiving anything.
+
+    Raised when a changeover has happened since the firm row was last touched,
+    and cleared by touching it -- `firm_set` stamps `updated_at`, so
+    confirming the hour clears this whether or not the number changed.
+
+    **AN ALERT AND NOT A PREFLIGHT ROW.** It was both for an afternoon, and
+    the hedge gate went `degraded` over it. That gate answers exactly one
+    question -- *will the next prop trade be hedged* -- and an unconfirmed
+    daily-reset hour does not bear on it: the hedge is placed, at the right
+    size, on the right side, either way. What is at stake is the accuracy of
+    the DAILY CARD, which is a different claim on a different screen.
+    Degrading the hedge light for it is the same fault as lighting the header
+    amber because `margin_source` fell back to the local formula -- a warning
+    about our own bookkeeping in the place reserved for the broker and the
+    account, and an operator who sees yellow for that learns to ignore
+    yellow.
+    """
+    firm_row = conn.execute(
+        "SELECT f.* FROM prop_account a JOIN firm f USING (firm_id) "
+        " WHERE a.account_id=?", (account_id,)).fetchone()
+    if firm_row is None:
+        return
+    firm_id = str(firm_row["firm_id"])
+    key = f"firm_clock_review:{firm_id}"
+
+    # A firm with no daily rule has no daily boundary to be wrong about.
+    if not firm_row["daily_loss_pct"]:
+        safety.clear_alert(conn, key)
+        return
+
+    try:
+        today = datetime.fromisoformat(now()).date()
+    except ValueError:
+        return
+    transition = last_dst_transition(today)
+    if transition is None:
+        return
+    changed_on, what = transition
+
+    touched = None
+    try:
+        raw = firm_row["updated_at"]
+        if raw:
+            touched = datetime.fromisoformat(str(raw).replace("Z", "")).date()
+    except (ValueError, TypeError, IndexError, KeyError):
+        touched = None
+
+    if touched is not None and touched >= changed_on:
+        safety.clear_alert(conn, key)
+        return
+
+    hour = int(firm_row["daily_reset_hour_utc"] or 0)
+    implied = (24 - hour) % 24
+    safety.raise_alert(
+        conn, "firm_clock_review", "warn",
+        f"{what} on {changed_on.isoformat()} and {firm_id}'s daily-reset hour "
+        f"has not been confirmed since. It is still {hour}:00 UTC, which is "
+        f"midnight on a GMT+{implied} server. If the broker moved its clock, "
+        f"the Maximum Daily Loss now resets an hour {'later' if implied == 3 else 'earlier'} "
+        f"than this host thinks, and the daily card is wrong by that hour in "
+        f"the direction that reports room the firm has not granted. Read the "
+        f"server clock in that terminal's Market Watch, then set the hour on "
+        f"the Firms table to confirm it -- that clears this even if the number "
+        f"does not change.",
+        key, account_id=account_id,
+        detail={"firm_id": firm_id, "reset_hour_utc": hour,
+                "implies_server_offset": f"GMT+{implied}",
+                "transition": what, "transition_date": changed_on.isoformat(),
+                "firm_updated_at": None if touched is None else touched.isoformat(),
+                "note": "the column is the FIRM's server midnight, not the "
+                        "trader's local midnight -- those were equal only "
+                        "while the server ran GMT+3"})
 
 
 def _check_daily(conn: sqlite3.Connection, account_id: int) -> None:

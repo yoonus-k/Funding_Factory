@@ -247,6 +247,52 @@ sources: the pair map, the hedge terminal's actual positions, and the prop
 terminal's last reported tickets. It is the only component allowed to close a
 position without being asked.
 
+### The daily reset hour is the FIRM's server midnight, not Riyadh's
+
+`firm.daily_reset_hour_utc` is when the firm's Maximum Daily Loss resets —
+midnight on the firm's own server — expressed in UTC:
+
+```
+server GMT+3  ->  00:00 server = 21:00 UTC  ->  the column is 21
+server GMT+2  ->  00:00 server = 22:00 UTC  ->  the column is 22
+```
+
+**A coincidence hid the meaning for months.** `retire_n_2026-10-22.py`
+justified 21 as *"21:00 UTC is midnight in Riyadh, which is where this fleet
+trades"*, and `daily_room`'s docstring repeats the parenthetical. Saudi Arabia
+keeps no daylight saving, so Riyadh midnight is 21:00 UTC **always** — and
+FundedNext's GMT+3 server midnight was *also* 21:00 UTC. Two numbers, equal
+for unrelated reasons.
+
+They came apart on 1 Nov 2026, when FundedNext moved its servers to GMT+2 at
+the end of US DST. **Do not read this column as the trader's local midnight**
+— it would hold at 21 all winter, and an hour-early boundary reports a fresh
+allowance before the firm grants one: 4% down at 20:00, we roll at 21:15 and
+show the full 5% again, three more percent taken, and the firm sees 7% in one
+day. K is sized so that failing *at the max loss* returns the sunk cost, so an
+account killed by a **daily** breach at 7% against a 9% line settles below
+zero.
+
+**The hour is not derived from a timezone, on purpose.** Brokers differ on
+which rule they follow — US DST ended 1 Nov 2026 and EU DST on 25 Oct, a week
+apart in autumn and three in spring — so a derived offset is a guess, and
+silently re-deriving the one line that fails an account in a session is how a
+breach gets erased. `rekey_the_day` already refuses to guess in exactly this
+situation.
+
+So the system **asks**. `_check_the_firms_clock` raises `firm_clock_review`
+(warn) when a changeover has passed without the firm's hour being confirmed,
+naming the server offset the stored hour implies. Confirming it clears the
+alert **even if the number does not change** — the question is whether anybody
+looked, and `firm_set` stamps `updated_at`, so the one path that re-keys the
+day safely is also the one that clears this. The changeover dates are computed
+rather than tabulated, so they do not expire.
+
+It is an alert and **not** a preflight row: the hedge gate answers *will the
+next prop trade be hedged*, and an unconfirmed reset hour does not bear on it.
+Degrading that light for this is the same fault as lighting the header amber
+because `margin_source` fell back to the local formula.
+
 ### The daily line is a price, not a distance
 
 The firm's floor is `day_open − allowance` and it is **fixed when the day

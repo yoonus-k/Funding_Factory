@@ -66,7 +66,13 @@ def fresh(**policy) -> sqlite3.Connection:
                         eval_p2_target_pct, eval_fail_pct, funded_start_balance,
                         funded_lock_pct, funded_fail_pct,
                         funded_profit_split_pct, daily_loss_pct, updated_at)
-                    VALUES ('wb','Workbook',600,100000,8,5,10,100000,5,10,80,5,'x')""")
+                    VALUES ('wb','Workbook',600,100000,8,5,10,100000,5,10,80,5,?)""",
+                 # A REAL STAMP, not 'x'. `_check_the_firms_clock` asks whether
+                 # anybody has confirmed the daily-reset hour since the last
+                 # daylight-saving changeover, and an unparseable stamp is
+                 # indistinguishable from "never" -- so every test in this file
+                 # carried that alert and the hedge-gate test read `degraded`.
+                 (now_iso(),))
     base = {"hedge_ratio": 1.0, "cost_aware_sizing": False, "execute": False,
             "require_confirm": False}
     base.update(policy)
@@ -4349,6 +4355,90 @@ def test_the_two_hosts_clocks_are_compared():
               "ms apart" in rows["clock"]["value"], True)
 
 
+def test_a_brokers_clock_moving_under_the_daily_line_is_noticed():
+    """**THE DAILY RESET HOUR IS A FIXED INTEGER AND A BROKER'S OFFSET IS NOT.**
+
+    FundedNext, 1 Nov 2026: *"in accordance with the end of the US Daylight
+    Saving Time, the server time ... will be adjusted from GMT+3 to GMT+2 ...
+    Traders should take this time shift into consideration, especially when
+    planning for the reset time of the Maximum Daily Loss."*
+
+        server GMT+3 -> 00:00 server = 21:00 UTC -> the column is 21
+        server GMT+2 -> 00:00 server = 22:00 UTC -> the column is 22
+
+    Every firm row was 21, so from Monday's open the boundary is an hour early
+    against the firm's -- and an hour-early boundary REPORTS A FRESH ALLOWANCE
+    BEFORE THE FIRM GRANTS ONE. 4% down at 20:00, we roll at 21:15 and show
+    the full 5% again, the trader takes another 3%, the firm sees 7% in one
+    day. The guard never acts, so all it can do is tell the truth.
+
+    A coincidence hid it: Riyadh is UTC+3 all year, so Riyadh midnight is
+    21:00 UTC always, and the GMT+3 server midnight was also 21:00 UTC. Two
+    numbers equal for unrelated reasons.
+
+    This asks a question rather than re-deriving the line -- see
+    `_check_the_firms_clock` for why guessing a broker's rule is how a breach
+    gets erased.
+    """
+    print(chr(10) + "27h. the broker's clock moved under the daily line")
+    conn = fresh()
+    aid = open_one(conn)
+    _traded(conn, aid)
+
+    # The dates, computed rather than tabulated so they do not expire.
+    ts = dict((w, d) for d, w in factory.dst_transitions(2026))
+    check("US DST ends on the first Sunday in November",
+          ts["US DST ends"].isoformat(), "2026-11-01")
+    check("...and EU DST a week earlier, which is the window they disagree in",
+          ts["EU DST ends"].isoformat(), "2026-10-25")
+    check("US DST resumes on the second Sunday in March",
+          dict((w, d) for d, w in factory.dst_transitions(2027))
+          ["US DST begins"].isoformat(), "2027-03-14")
+
+    # A firm row last touched BEFORE the changeover is unconfirmed.
+    conn.execute("UPDATE firm SET daily_reset_hour_utc=21, "
+                 "  updated_at='2026-10-01T00:00:00' WHERE firm_id='wb'")
+    factory._check_the_firms_clock(conn, aid)
+    a = conn.execute("SELECT * FROM alert WHERE kind='firm_clock_review' "
+                     " AND cleared_at IS NULL").fetchone()
+    check("an unconfirmed changeover is raised", a is not None, True)
+    if a is not None:
+        check("...as a warning: it is a question, not a breach", a["severity"],
+              "warn")
+    # **AN ALERT, AND DELIBERATELY NOT A PREFLIGHT ROW.** It was both for an
+    # afternoon and the hedge gate went `degraded` over it. That gate answers
+    # one question -- will the next prop trade be hedged -- and an unconfirmed
+    # reset hour does not bear on it: the hedge goes on at the right size and
+    # side either way. What is at stake is the DAILY CARD's accuracy.
+    check("...and NOT on the hedge gate, which answers a different question",
+          "firm_clock" in {r["key"] for r in factory.preflight(conn)["rows"]},
+          False)
+    check("...naming the server offset the hour implies",
+          "GMT+3" in (a["detail"] or ""), True)
+
+    # **CONFIRMING IT CLEARS IT, EVEN IF THE NUMBER DOES NOT MOVE.** The
+    # question is "has somebody looked", so the answer is a touched row --
+    # and `firm_set` stamps `updated_at`, so the one path that re-keys the day
+    # safely is also the one that clears this.
+    r = control.firm_set(conn, "wb", {"daily_reset_hour_utc": 22})
+    check("the hour is set through the path that re-keys safely",
+          r.get("ok"), True)
+    factory._check_the_firms_clock(conn, aid)
+    check("confirming clears it",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       "WHERE kind='firm_clock_review' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 0)
+
+    # A firm with no daily rule has no boundary to be wrong about.
+    conn.execute("UPDATE firm SET daily_loss_pct=NULL, "
+                 "  updated_at='2026-01-01T00:00:00' WHERE firm_id='wb'")
+    factory._check_the_firms_clock(conn, aid)
+    check("a firm with no daily rule is never asked",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       "WHERE kind='firm_clock_review' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 0)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -4410,6 +4500,7 @@ def main() -> int:
     test_a_hedge_with_no_mirrored_exit_is_visible()
     test_a_dropped_critical_is_not_silent()
     test_the_two_hosts_clocks_are_compared()
+    test_a_brokers_clock_moving_under_the_daily_line_is_noticed()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")
