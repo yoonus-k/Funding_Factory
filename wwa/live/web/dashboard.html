@@ -457,15 +457,35 @@
             border-radius:999px; background:var(--warn); color:#111;
             font-size:.68rem; line-height:1.05rem; text-align:center;
         }
+        /* **FIXED, NOT ABSOLUTE, AND POSITIONED IN SCRIPT.**
+           Absolute inside the header put it behind the page: `.next-badge`
+           is `position:relative`, which opens a stacking context, and a
+           z-index set inside one cannot climb out of it -- so the panel was
+           painted under the tab content and the last line of the step was
+           cut off mid-sentence. Raising the number does nothing; the only
+           reliable fix is to leave the ancestor chain entirely.
+
+           `position:fixed` takes it out of flow, and `placeNextPop` sets the
+           coordinates from the badge's own rect on every open, so it also
+           flips ABOVE the badge when the viewport has no room below. The
+           backdrop-filter on the panels below would clip it too; fixed
+           escapes that as well.
+
+           It is also opaque rather than translucent: the page behind it is a
+           dense table and a glass panel over one is unreadable. */
         .next-pop {
-            position:absolute; top:calc(100% + .55rem); inset-inline-end:0;
+            position:fixed; top:0; inset-inline-start:0;
             width:min(26rem, 78vw); padding:.85rem 1rem;
             border-radius:.6rem; border:1px solid var(--panel-border);
-            background:var(--panel-bg); box-shadow:var(--shadow-lg);
+            /* `--bg-color` is the page's own opaque colour; `--panel-bg`
+               is translucent by design and a glass panel floating over a
+               dense table cannot be read. Both exist in both themes. */
+            background:var(--bg-color);
+            box-shadow:var(--shadow-lg);
             text-align:start; font-weight:400; color:var(--text-main);
             opacity:0; visibility:hidden; transform:translateY(-4px);
             transition:opacity .15s, transform .15s, visibility .15s;
-            z-index:60; cursor:default;
+            z-index:2147483000; cursor:default;
         }
         /* Hover OR focus, and it stays open while the pointer is inside it
            so a long step can actually be read. */
@@ -4793,6 +4813,39 @@
                               'btn-hedge-withdraw', 'btn-hedge-fund',
                               'btn-offer-record'];
 
+        /* WHERE THE PANEL GOES, measured rather than guessed. Below the
+           badge when the viewport has room, above it when it does not --
+           which is what "put it where I can read it" actually requires on a
+           header that sits at the top on a desktop and wraps on a phone.
+           Called on open rather than on the poll, so a panel nobody is
+           looking at costs nothing. */
+        function placeNextPop() {
+            const badge = document.getElementById('next-badge');
+            const pop = document.getElementById('next-pop');
+            if (!badge || !pop) return;
+            // Measure with it laid out but still invisible, or the height is
+            // zero and the flip decision is made on nothing.
+            pop.style.visibility = 'hidden';
+            pop.style.display = 'block';
+            const b = badge.getBoundingClientRect();
+            const h = pop.offsetHeight;
+            const w = pop.offsetWidth;
+            const pad = 8;
+            const below = b.bottom + pad;
+            const room = window.innerHeight - below;
+            // Below if it fits; otherwise above; and if neither fits, pin it
+            // to the top edge rather than let it run off the screen.
+            let top = (h <= room) ? below : (b.top - pad - h);
+            top = Math.max(pad, Math.min(top, window.innerHeight - h - pad));
+            let left = b.right - w;
+            left = Math.max(pad, Math.min(left, window.innerWidth - w - pad));
+            pop.style.top = top + 'px';
+            pop.style.left = left + 'px';
+            pop.style.insetInlineStart = '';
+            pop.style.display = '';
+            pop.style.visibility = '';
+        }
+
         function renderNextStep(steps) {
             steps = Array.isArray(steps) ? steps : [];
             const badge = document.getElementById('next-badge');
@@ -4842,6 +4895,20 @@
                     .forEach(c => el.classList.remove(c));
             });
         }
+
+        /* Hover, focus and touch all open it, and all three measure first.
+           A CSS-only :hover could not position a fixed panel. */
+        ['mouseenter', 'focusin'].forEach(evt =>
+            document.getElementById('next-badge')
+                ?.addEventListener(evt, placeNextPop));
+        document.getElementById('next-badge')
+            ?.addEventListener('click', placeNextPop);
+        // A resize or a scroll moves the badge; a panel left behind at the
+        // old coordinates is worse than one that is closed.
+        window.addEventListener('resize', () => {
+            const badge = document.getElementById('next-badge');
+            if (badge && badge.matches(':hover, :focus-within')) placeNextPop();
+        });
 
         async function fetchDashboardData() {
             try {

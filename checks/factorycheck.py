@@ -3764,9 +3764,18 @@ def test_the_next_step_is_named_on_every_path():
     check("...and it names the button to press",
           one("buy_challenge")["button"], "btn-factory-open")
 
-    # ---- a float with profit in it is pulled FIRST -----------------------
-    # The order is the order of the work: the ledger shows the profit coming
-    # back and then the fee going out, every cycle.
+    # ---- THE TRANSFER FOLLOWS THE ENDING, NOT THE FLOAT'S LEVEL ---------
+    #
+    # The first version of this asked "is the book above or below
+    # `hedge_float_target`" and offered a pull or a top-up either way. That
+    # is not this system: it would nag to drain the float mid-cycle over
+    # three dollars and ask for capital nobody has earned.
+    #
+    # The ledger states the real rule, eight closings for eight: a challenge
+    # FAILS, so the hedge has been paid for the fall and that profit buys the
+    # next challenge; a funded account PAYS OUT, so there is new money and
+    # some goes back into the float. Each move follows its ending by under a
+    # minute, and nothing moves at any other time.
     def beat(balance):
         factory.heartbeat(conn, {"role": "hedge", "session_alive": True,
                                  "execute": True, "broker_login": 474741214,
@@ -3777,40 +3786,86 @@ def test_the_next_step_is_named_on_every_path():
     beat(3000.0)
     hid = int(factory.hedge_accounts(conn)[0]["hedge_account_id"])
     factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
-                                  "amount": 3000.0}, actor="check")
+                                  "amount": 3000.0,
+                                  "duplicate_ok": True}, actor="check")
     beat(3000.0)
-    check("a float on its target asks for nothing", ids(), ["buy_challenge"])
+    check("a float on its level asks for nothing", ids(), ["buy_challenge"])
 
-    # Profit earned by the float, recorded -- so the book moves with it and
-    # this is NOT a drift.
-    aid_tmp = open_one(conn)
-    hedge_settled(conn, aid_tmp, 562.36)
-    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+    # **A FAT FLOAT IS NOT A REASON TO MOVE MONEY.** Nothing has ended, so
+    # there is nothing to pull -- this is the assertion the old shape failed.
+    beat(3600.0)
+    factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
+                                  "amount": 600.0,
+                                  "duplicate_ok": True}, actor="check")
+    beat(3600.0)
+    check("a float above its level, with nothing ended, is left alone",
+          ids(), ["buy_challenge"])
+
+    # ...and a thin one is not a reason either. The float is topped up out of
+    # a payout, not out of nothing between attempts.
+    factory.hedge_movement(conn, {"hedge_account_id": hid,
+                                  "kind": "withdrawal", "amount": 1100.0,
+                                   "duplicate_ok": True},
+                           actor="check")
+    beat(2500.0)
+    check("a thin float, with nothing ended, is still left alone",
+          ids(), ["buy_challenge"])
+
+    # ---- a challenge FAILS: the hedge profit comes back ------------------
+    factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
+                                  "amount": 500.0,
+                                  "duplicate_ok": True}, actor="check")
+    beat(3000.0)
+    aid_b = open_one(conn)
+    hedge_settled(conn, aid_b, 562.36)
     beat(3562.36)
-    check("profit above the float you keep is pulled first",
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+    check("a failed challenge calls for the hedge profit",
           ids(), ["pull_profit", "buy_challenge"])
     check("...naming the withdraw button",
           one("pull_profit")["button"], "btn-hedge-withdraw")
-    check("...and buying drops to 'soon' behind it",
+    check("...and buying drops behind it",
           one("buy_challenge")["urgency"], "soon")
-    check("...with the amount above the line in the sentence",
+    check("...with the profit, not the gap to a round number",
           "562.36" in one("pull_profit")["what"], True)
+    check("...and it says which attempt it came from",
+          ("Attempt " + str(aid_b)) in one("pull_profit")["what"], True)
 
-    # ---- a float BELOW the line is topped up before the next attempt -----
+    # **RECORDING IT CLEARS IT.** The question is "has the move this ending
+    # calls for been made", which stops asking the moment it has -- rather
+    # than "is the book on a round number", which never does.
     factory.hedge_movement(conn, {"hedge_account_id": hid,
-                                  "kind": "withdrawal", "amount": 1062.36},
+                                  "kind": "withdrawal", "amount": 562.36,
+                                   "duplicate_ok": True},
+                           actor="check")
+    beat(3000.0)
+    check("recording the pull retires the step", ids(), ["buy_challenge"])
+
+    # ---- and a PAYOUT is the only thing that funds the float -------------
+    aid_p = open_one(conn)
+    conn.execute("UPDATE prop_account SET phase='funded', status='funded' "
+                 "WHERE account_id=?", (aid_p,))
+    hedger.start_stage(conn, aid_p, stage="funded")
+    assert factory.graduate(conn, {}, actor="check")["ok"]
+    # The float is below its level and an account has just paid out, which is
+    # the one time capital goes back in.
+    factory.hedge_movement(conn, {"hedge_account_id": hid,
+                                  "kind": "withdrawal", "amount": 500.0,
+                                   "duplicate_ok": True},
                            actor="check")
     beat(2500.0)
-    check("a thin float is topped up, not pulled",
+    check("a payout is what funds the float",
           ids(), ["top_up_float", "buy_challenge"])
     check("...naming the fund button",
           one("top_up_float")["button"], "btn-hedge-fund")
-
-    # Back to the line, so the lineage paths below are read on their own.
+    check("...and saying the payout is where the capital came from",
+          "paid out" in one("top_up_float")["what"], True)
     factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
-                                  "amount": 500.0}, actor="check")
+                                  "amount": 500.0,
+                                  "duplicate_ok": True}, actor="check")
     beat(3000.0)
-    check("and back on the line it is quiet again", ids(), ["buy_challenge"])
+    check("recording the top-up retires that one too",
+          ids(), ["buy_challenge"])
 
     # ---- an attempt at its target ---------------------------------------
     aid = open_one(conn)

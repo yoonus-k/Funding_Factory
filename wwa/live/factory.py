@@ -3985,38 +3985,103 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
                "Hedge tab.",
              tab="hedge", button="btn-offer-record")
 
-    # ---- 4. THE TURNAROUND, IN THE ORDER IT HAPPENS ----------------------
+    # ---- 4. THE MONEY MOVE THE ENDING CALLS FOR --------------------------
     #
-    # Only with nothing on the line. The float is the insurance while an
-    # attempt runs and is not drained or topped up mid-attempt -- and a card
-    # that nags about it during one is a card that gets ignored during one.
-    # With the attempt settled these are the actual to-do list, in the order
-    # the ledger shows them being done: pull the profit, then buy.
+    # **A TRANSFER IS TRIGGERED BY WHAT JUST HAPPENED, NOT BY THE FLOAT'S
+    # LEVEL.** The first version of this asked "is the book above or below
+    # `hedge_float_target`" and offered a pull or a top-up either way, which
+    # is not how this system works at all: it would have nagged to drain the
+    # float mid-cycle over three dollars, and asked for capital that has not
+    # been earned yet.
+    #
+    # The ledger states the real rule without ambiguity. Every factory
+    # lineage that has ever closed, against the movement that followed it:
+    #
+    #   34 blown    04 Nov 00:37:08  ->  withdrawal  571.14   (+30s)
+    #   33 paid_out 02 Nov 15:27:31  ->  funding   2,442.28   (+2m)
+    #   32 blown    30 Oct 14:39:42  ->  withdrawal  625.57   (+17s)
+    #   31 blown    30 Oct 14:07:38  ->  withdrawal  571.47   (+12s)
+    #   30 blown    30 Oct 13:32:52  ->  withdrawal  555.61   (+37s)
+    #   29 blown    30 Oct 10:46:49  ->  withdrawal  572.88   (+24s)
+    #   28 blown    29 Oct 16:12:29  ->  withdrawal  556.02   (+41s)
+    #   27 blown    28 Oct 19:07:03  ->  withdrawal  589.52   (+19s)
+    #
+    # Eight for eight. **A CHALLENGE FAILS, so the hedge has been paid for
+    # the fall, and that profit comes back to buy the next challenge. A
+    # FUNDED ACCOUNT PAYS OUT, so there is new money, and some of it goes
+    # back into the float.** Those are the only two transfers in the cycle
+    # and each follows its ending within a minute.
+    #
+    # So the question is "has the move this ending calls for been recorded
+    # yet", which self-clears the moment it has -- rather than "is the book
+    # on a round number", which never stops asking.
     hedge_row = active_hedge_account(conn)
     if lineage is None and hedge_row is not None and not offer:
-        acct = _hedge_account_row(conn, hedge_row)
-        book = acct.get("book")
-        if target and book is not None:
-            gap = round(float(book) - target, 2)
-            # A dollar is not a transfer worth making -- the same floor
-            # `reconcile` calls agreement.
-            if gap >= 1.0:
-                step("pull_profit", "now", "Pull the hedge profit",
-                     str(acct["label"]) + " holds " + format(float(book), ",.2f")
-                     + ", which is " + format(gap, ",.2f") + " above the "
-                     + format(target, ",.2f") + " you keep in it. Take it "
-                     "back "
-                     "to the bankroll, where it pays for the next challenge.",
-                     tab="hedge", button="btn-hedge-withdraw")
-            elif gap <= -1.0:
-                step("top_up_float", "now", "Top the float up",
-                     str(acct["label"]) + " holds " + format(float(book), ",.2f")
-                     + ", " + format(abs(gap), ",.2f") + " below the "
-                     + format(target, ",.2f") + " you keep in it. Fund it "
-                     "before "
-                     "the next attempt, or the cover is thinner than the "
-                     "book it carries.",
-                     tab="hedge", button="btn-hedge-fund")
+        # The LAST factory lineage to close. The join is the same one
+        # `active_lineage` makes and matters for the same reason: the
+        # ladder's own accounts are in this table and are not this cycle.
+        last = conn.execute("""
+            SELECT a.account_id, a.phase, a.close_reason, a.closed_at
+              FROM prop_account a JOIN hedge_ledger l USING (account_id)
+             WHERE a.closed_at IS NOT NULL
+             ORDER BY a.closed_at DESC LIMIT 1""").fetchone()
+        if last is not None:
+            hid = int(hedge_row["hedge_account_id"])
+            acct = _hedge_account_row(conn, hedge_row)
+            book = acct.get("book")
+
+            def moved_since(kind: str) -> bool:
+                """Has that transfer already been recorded for this ending?"""
+                return conn.execute(
+                    "SELECT 1 FROM cash_flow WHERE hedge_account_id=? "
+                    "  AND kind=? AND at_ts >= ? LIMIT 1",
+                    (hid, kind, last["closed_at"])).fetchone() is not None
+
+            if (last["close_reason"] == "blown"
+                    and not moved_since("hedge_withdrawal")
+                    and book is not None and target):
+                # **THE LEVEL THE FLOAT RUNS AT IS THE BASIS, NOT `opening`.**
+                # `opening` is every funding row added together, so on a
+                # float that has been topped up after a drawdown it reads far
+                # above what is standing in it -- the fault `factory.hedge`
+                # documents, where it showed 5,635.81 on a float of 3,000 and
+                # made the Withdraw form offer nothing to take. Here it made
+                # the profit come out NEGATIVE and the step vanish.
+                #
+                # `hedge_float_target` is the right basis and the ledger
+                # agrees: fourteen of fifteen pulls land the book on exactly
+                # it. The target is not a TRIGGER -- the ending is -- but it
+                # is the line the pull measures from.
+                profit = round(float(book) - target, 2)
+                if profit >= 1.0:
+                    step("pull_profit", "now", "Pull the hedge profit",
+                         "Attempt " + str(last["account_id"]) + " failed at "
+                         + str(last["phase"]) + ", so the hedge has been paid "
+                         "for the fall: " + str(acct["label"]) + " holds "
+                         + format(float(book), ",.2f") + ", which is "
+                         + format(profit, ",.2f") + " above the "
+                         + format(target, ",.2f") + " it runs on. Take that "
+                         "back to the bankroll - it is what pays for the "
+                         "next challenge.",
+                         tab="hedge", button="btn-hedge-withdraw")
+
+            elif (last["close_reason"] == "paid_out"
+                    and not moved_since("hedge_funding")
+                    and book is not None and target):
+                # A PAYOUT IS THE ONLY SOURCE OF NEW CAPITAL for the float.
+                # It is not topped up out of nothing between attempts; it is
+                # topped up when an account has actually paid.
+                short = round(target - float(book), 2)
+                if short >= 1.0:
+                    step("top_up_float", "now", "Put the float back up",
+                         "Attempt " + str(last["account_id"]) + " paid out, "
+                         "so there is new capital. " + str(acct["label"])
+                         + " holds " + format(float(book), ",.2f") + ", "
+                         + format(short, ",.2f") + " below the "
+                         + format(target, ",.2f") + " it runs on. Fund it "
+                         "before the next attempt, or the cover is thinner "
+                         "than the book it carries.",
+                         tab="hedge", button="btn-hedge-fund")
 
     # ---- 5. AND THEN BUY THE NEXT ONE ------------------------------------
     if lineage is None:
