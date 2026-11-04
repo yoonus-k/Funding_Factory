@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 
 from . import control
 from . import executions
+from . import factory
 from . import fleet
 from . import news
 from . import router
@@ -1163,10 +1164,25 @@ def get_dashboard_data():
         except router.NoPolicy:
             news_state = None
 
+        # **WHAT TO DO NEXT, ON THE POLL THE PAGE ALREADY MAKES.** The badge
+        # it feeds sits in the header, which is on every tab, so it cannot be
+        # gated behind `/factory/state` -- that is fetched only while the
+        # Factory tab is open, which is the one place the operator would have
+        # seen the condition anyway. Same reasoning as the halt switch below.
+        #
+        # A failure here must not take the whole poll down: the dashboard is
+        # how an operator sees a halted fleet, and an advisory list is the
+        # least important thing on it.
+        try:
+            factory_next = factory.state(conn)["next_step"]
+        except Exception:
+            factory_next = []
+
         return {
             "master_accounts": masters,
             "last_signal": last_signal,
             "news": news_state,
+            "factory_next_step": factory_next,
             "slave_accounts": slaves,
             "master_live_trades": master_lived,
             "active_signals": active_signals,

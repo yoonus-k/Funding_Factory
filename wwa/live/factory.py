@@ -3856,6 +3856,179 @@ def _pol(pol, column: str, fallback):
 # Dashboard payload
 # ---------------------------------------------------------------------------
 
+#: The buttons, as the operator sees them. Named rather than pasted inline so
+#: a sentence that says "press X" and the button it means cannot come apart,
+#: and written as code points so the source stays ASCII -- this file is read
+#: and patched by tooling that has mangled a glyph before.
+_UP = chr(0x25B2)           # book the stage
+_DOWN = chr(0x25BC)         # settle a blown attempt
+_BAG = chr(0x1F4B0)         # take the payout
+_PLUS = chr(0xFF0B)         # buy the next challenge (fullwidth plus)
+
+
+def next_step(conn: sqlite3.Connection, lineage: dict | None,
+              daily: dict | None, pol: dict) -> list[dict]:
+    """**WHAT TO DO NEXT, IN ORDER, FROM ONE PLACE.**
+
+    The turnaround between one attempt and the next is the most repeated
+    operation here -- twenty of them in three weeks, three on 28 Oct inside
+    two hours -- and until now it existed only in the operator's head:
+
+        settle the attempt -> pull the hedge profit back -> reset the account
+        at the broker -> buy the next challenge
+
+    Four steps across three systems, and this dashboard owned three of them
+    behind four unrelated buttons that look identical whether it is their
+    turn or not. Nothing knew they belonged to one cycle, so nothing could
+    say "you settled it twenty minutes ago and never pulled the profit".
+
+    **ONE FUNCTION, AND EVERYTHING ELSE READS IT.** The badge in the header
+    and the glow on a button both come from this list, so a new path is one
+    entry here rather than a condition copied into three renderers that then
+    drift apart. That drift is a fault this repository has shipped more than
+    once: a light computed from one column while the sentence beside it was
+    computed from another.
+
+    **IT IS A POINTER AND NEVER AN ACTION.** Nothing here closes, settles,
+    transfers or buys. It says what to look at, in the order the work
+    actually happens, and the operator presses the button.
+
+    The order IS the order of the work, so the list doubles as the checklist
+    for the cycle -- with an attempt just settled it reads "pull the profit,
+    then buy the next challenge", and each line goes as it is done.
+    """
+    steps: list[dict] = []
+
+    def step(sid, urgency, title, what, tab=None, button=None):
+        steps.append({"id": sid, "urgency": urgency, "title": title,
+                      "what": what, "tab": tab, "button": button})
+
+    target = float(pol.get("hedge_float_target") or 0.0)
+    dead_margin = float(pol.get("lineage_dead_margin_pct") or 0.0)
+
+    # ---- 1. THE CARD IS NOT A READING ------------------------------------
+    #
+    # Ranked above everything, a dead account included, because every other
+    # figure on the page is the opening books rather than something the
+    # broker said -- so every judgement made from them is provisional.
+    # `fleet.roll_the_day` freezes a snapshot that disagrees with books
+    # nothing could have changed: the terminal still showing the PREVIOUS
+    # stage, in the minutes between passing one and resetting the account.
+    # See the comment there for the day it anchored a new stage at the old
+    # one's closing balance and called it failed by 9.25%.
+    if lineage and daily and daily.get("awaiting_broker"):
+        seen = daily.get("unproven_reading")
+        opened = float(lineage.get("balance") or 0.0)
+        seen_txt = "" if seen is None else format(float(seen), ",.2f")
+        step("broker_reset", "now", "Reset the account at the broker",
+             "The terminal is still reporting " + seen_txt + ", which this "
+             "stage cannot have produced, so the reading is being ignored "
+             "and every figure on the card is the opening books. Set account "
+             + str(lineage["account_id"]) + " back to " + format(opened, ",.2f")
+             + " at the broker; it clears itself on the next snapshot that "
+             "agrees.",
+             tab="factory")
+
+    # ---- 2. THE ATTEMPT IS OVER, ONE WAY OR THE OTHER --------------------
+    if lineage:
+        to_fail = float(lineage.get("to_max_loss_pct") or 0.0)
+        to_target = float(lineage.get("to_target_pct") or 0.0)
+        day_gone = bool(daily and daily.get("breached"))
+        tgt = float(lineage.get("target_pct") or 0.0)
+        # FAILURE WINS A TIE. An account can be past both lines at once, and
+        # the firm settles that question in its own favour.
+        if to_fail <= dead_margin or day_gone:
+            net = lineage.get("net_if_it_fails_now")
+            why = ("past its daily line - the firm counts this attempt over"
+                   if day_gone else
+                   ("%.2f%% from its fail line" % to_fail))
+            tail = ("" if net is None
+                    else "; the model says it lands at about "
+                    + format(net, "+,.2f"))
+            step("settle_blown", "now", "Settle the attempt",
+                 "Account " + str(lineage["account_id"]) + " is " + why
+                 + ". Press " + _DOWN + " to settle it" + tail + ".",
+                 tab="factory", button="btn-factory-blown")
+        elif to_target <= 0:
+            if lineage.get("stage") == "funded":
+                # A FUNDED ACCOUNT DOES NOT ADVANCE, IT PAYS OUT. Different
+                # button and a different consequence: the account leaves the
+                # factory for the ladder and its ledger is retired.
+                step("take_payout", "now", "Take the payout",
+                     "Account " + str(lineage["account_id"]) + " has made "
+                     "its " + ("%.1f%%" % tgt) + ". Press " + _BAG + " to "
+                     "book the first payout; the account leaves the factory "
+                     "and hedging it stops.",
+                     tab="factory", button="btn-factory-graduate")
+            else:
+                start = float(lineage.get("starting_balance") or 0.0)
+                step("book_stage", "now", "Book the stage",
+                     "Account " + str(lineage["account_id"]) + " has made "
+                     "its " + ("%.1f%%" % tgt) + " at "
+                     + str(lineage.get("stage")) + ". Press " + _UP + " to "
+                     "book it; the books reset to " + format(start, ",.0f")
+                     + " and K re-freezes for the next stage.",
+                     tab="factory", button="btn-factory-passed")
+
+    # ---- 3. MONEY THAT MOVED AND WAS NOT WRITTEN DOWN --------------------
+    #
+    # Above the float steps below, because those are measured FROM the book
+    # and the book is wrong until this one is answered.
+    offer = transfer_offer(conn)
+    if offer:
+        step("record_transfer", "now", "Record the transfer",
+             format(offer["amount"], ",.2f") + " went " + offer["direction"]
+             + " and is not recorded. The broker says "
+             + format(float(offer["broker_balance"]), ",.2f")
+             + "; the books say " + format(float(offer["book"]), ",.2f")
+             + ". The amount is measured, not typed - one click on the "
+               "Hedge tab.",
+             tab="hedge", button="btn-offer-record")
+
+    # ---- 4. THE TURNAROUND, IN THE ORDER IT HAPPENS ----------------------
+    #
+    # Only with nothing on the line. The float is the insurance while an
+    # attempt runs and is not drained or topped up mid-attempt -- and a card
+    # that nags about it during one is a card that gets ignored during one.
+    # With the attempt settled these are the actual to-do list, in the order
+    # the ledger shows them being done: pull the profit, then buy.
+    hedge_row = active_hedge_account(conn)
+    if lineage is None and hedge_row is not None and not offer:
+        acct = _hedge_account_row(conn, hedge_row)
+        book = acct.get("book")
+        if target and book is not None:
+            gap = round(float(book) - target, 2)
+            # A dollar is not a transfer worth making -- the same floor
+            # `reconcile` calls agreement.
+            if gap >= 1.0:
+                step("pull_profit", "now", "Pull the hedge profit",
+                     str(acct["label"]) + " holds " + format(float(book), ",.2f")
+                     + ", which is " + format(gap, ",.2f") + " above the "
+                     + format(target, ",.2f") + " you keep in it. Take it "
+                     "back "
+                     "to the bankroll, where it pays for the next challenge.",
+                     tab="hedge", button="btn-hedge-withdraw")
+            elif gap <= -1.0:
+                step("top_up_float", "now", "Top the float up",
+                     str(acct["label"]) + " holds " + format(float(book), ",.2f")
+                     + ", " + format(abs(gap), ",.2f") + " below the "
+                     + format(target, ",.2f") + " you keep in it. Fund it "
+                     "before "
+                     "the next attempt, or the cover is thinner than the "
+                     "book it carries.",
+                     tab="hedge", button="btn-hedge-fund")
+
+    # ---- 5. AND THEN BUY THE NEXT ONE ------------------------------------
+    if lineage is None:
+        step("buy_challenge", "soon" if steps else "now",
+             "Buy the next challenge",
+             "Nothing is on the line. Press " + _PLUS + " to buy a challenge "
+             "and freeze K for its first stage.",
+             tab="factory", button="btn-factory-open")
+
+    return steps
+
+
 def state(conn: sqlite3.Connection) -> dict:
     """Everything the Factory tab draws.
 
@@ -4153,13 +4326,20 @@ def state(conn: sqlite3.Connection) -> dict:
         "accounts": conn.execute(
             "SELECT COUNT(*) n FROM hedge_account").fetchone()["n"],
     }
+    _daily = daily_room(conn, account, pol, led)
     return {"lineage": header, "pairs": pairs, "history": history,
             "roles": roles, "policy": pol, "effectiveness": eff,
             # TODAY, on the same 4-second poll. No new endpoint and no second
             # clock: the daily limit is part of "what is on the line", and a
             # card fetched separately is a card that disagrees with the one
             # beside it for four seconds at a time.
-            "daily": daily_room(conn, account, pol, led),
+            "daily": _daily,
+            # **WHAT TO DO NEXT, FROM THE FIGURES ALREADY ON THIS PAYLOAD.**
+            # Passed the header and the daily card rather than recomputing
+            # them, so the advice and the cards cannot disagree -- a drift
+            # this repository has shipped before, where a light read one
+            # column and the sentence beside it read another.
+            "next_step": next_step(conn, header, _daily, pol),
             # **THE OPERATIONAL LIGHT, ON THE 4-SECOND POLL.** Not the same
             # question as `readiness`, which is Phase 0's exit gate -- that
             # asks whether the EXPERIMENT has run long enough, and this asks

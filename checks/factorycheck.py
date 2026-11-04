@@ -3727,6 +3727,150 @@ def test_the_drift_is_offered_as_a_movement_to_record():
           o2["lands_on_target"], True)
 
 
+def test_the_next_step_is_named_on_every_path():
+    """**36c. THE TURNAROUND, WRITTEN DOWN INSTEAD OF REMEMBERED.**
+
+    Settle the attempt, pull the hedge profit back, reset the account at the
+    broker, buy the next challenge. Four steps across three systems, twenty
+    times in three weeks, and the dashboard owned three of them behind four
+    buttons that looked identical whether it was their turn or not.
+
+    `next_step` is the one place that answers it; the header badge and every
+    button glow read that list, so a path added later is one entry rather
+    than a condition copied into three renderers that drift apart.
+
+    **EVERY BRANCH IS WALKED HERE**, because each one only runs when
+    something needs doing -- so the first time an untested branch is read is
+    the first time it matters. Three of them held a `%,.2f`, which is not
+    valid %-formatting and raises ValueError, and nothing would have touched
+    them until the day an account hit its target.
+    """
+    print(chr(10) + "36c. the next step is named on every path")
+    conn = fresh()
+    pol = hedger.policy(conn)
+
+    def steps():
+        return factory.state(conn)["next_step"]
+
+    def ids():
+        return [x["id"] for x in steps()]
+
+    def one(sid):
+        return next((x for x in steps() if x["id"] == sid), None)
+
+    # ---- nothing on the line, and no float either ------------------------
+    check("with nothing running, the step is to buy one",
+          ids(), ["buy_challenge"])
+    check("...and it names the button to press",
+          one("buy_challenge")["button"], "btn-factory-open")
+
+    # ---- a float with profit in it is pulled FIRST -----------------------
+    # The order is the order of the work: the ledger shows the profit coming
+    # back and then the fee going out, every cycle.
+    def beat(balance):
+        factory.heartbeat(conn, {"role": "hedge", "session_alive": True,
+                                 "execute": True, "broker_login": 474741214,
+                                 "currency": "USD", "balance": balance,
+                                 "equity": balance, "margin_free": balance},
+                          node_id="hedge-pc-1")
+
+    beat(3000.0)
+    hid = int(factory.hedge_accounts(conn)[0]["hedge_account_id"])
+    factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
+                                  "amount": 3000.0}, actor="check")
+    beat(3000.0)
+    check("a float on its target asks for nothing", ids(), ["buy_challenge"])
+
+    # Profit earned by the float, recorded -- so the book moves with it and
+    # this is NOT a drift.
+    aid_tmp = open_one(conn)
+    hedge_settled(conn, aid_tmp, 562.36)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+    beat(3562.36)
+    check("profit above the float you keep is pulled first",
+          ids(), ["pull_profit", "buy_challenge"])
+    check("...naming the withdraw button",
+          one("pull_profit")["button"], "btn-hedge-withdraw")
+    check("...and buying drops to 'soon' behind it",
+          one("buy_challenge")["urgency"], "soon")
+    check("...with the amount above the line in the sentence",
+          "562.36" in one("pull_profit")["what"], True)
+
+    # ---- a float BELOW the line is topped up before the next attempt -----
+    factory.hedge_movement(conn, {"hedge_account_id": hid,
+                                  "kind": "withdrawal", "amount": 1062.36},
+                           actor="check")
+    beat(2500.0)
+    check("a thin float is topped up, not pulled",
+          ids(), ["top_up_float", "buy_challenge"])
+    check("...naming the fund button",
+          one("top_up_float")["button"], "btn-hedge-fund")
+
+    # Back to the line, so the lineage paths below are read on their own.
+    factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
+                                  "amount": 500.0}, actor="check")
+    beat(3000.0)
+    check("and back on the line it is quiet again", ids(), ["buy_challenge"])
+
+    # ---- an attempt at its target ---------------------------------------
+    aid = open_one(conn)
+    acct = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                        (aid,)).fetchone()
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (acct["firm_id"],)).fetchone()
+    p = hedger.stage_params(conn, firm, acct["phase"])
+    start = float(acct["starting_balance"])
+    check("a fresh attempt asks for nothing", ids(), [])
+
+    up = start * (1 + p.target_points / 100.0)
+    _as_today(conn, aid, balance=up, equity=up,
+              day_low_balance=up, day_low_equity=up,
+              daily_start_balance=start)
+    check("at target, the stage is booked", ids(), ["book_stage"])
+    check("...with the UP button named",
+          one("book_stage")["button"], "btn-factory-passed")
+
+    # ---- and one at its fail line ---------------------------------------
+    # FAILURE WINS A TIE, so this must replace the target step rather than
+    # join it -- an account can be past both lines at once.
+    margin = float(pol["lineage_dead_margin_pct"])
+    down = start * (1 - (p.mll_points - margin / 2.0) / 100.0)
+    _as_today(conn, aid, balance=down, equity=down,
+              day_low_balance=down, day_low_equity=down,
+              daily_start_balance=start)
+    check("inside the dead margin, the attempt is settled",
+          ids(), ["settle_blown"])
+    check("...with the DOWN button named",
+          one("settle_blown")["button"], "btn-factory-blown")
+
+    # ---- a FUNDED account pays out; it does not advance ------------------
+    conn.execute("UPDATE prop_account SET phase='funded', status='funded' "
+                 "WHERE account_id=?", (aid,))
+    hedger.start_stage(conn, aid, stage="funded")
+    pf = hedger.stage_params(conn, firm, "funded")
+    up2 = start * (1 + pf.target_points / 100.0)
+    _as_today(conn, aid, balance=up2, equity=up2,
+              day_low_balance=up2, day_low_equity=up2,
+              daily_start_balance=start)
+    check("a funded account at its target takes the payout",
+          ids(), ["take_payout"])
+    check("...with the money bag named, not the UP button",
+          one("take_payout")["button"], "btn-factory-graduate")
+
+    # ---- the broker has not been reset yet -------------------------------
+    # Ranked above everything: until it clears, no figure on the card is a
+    # reading. See `fleet.roll_the_day`.
+    conn.execute("UPDATE prop_account SET unproven_reading=? "
+                 "WHERE account_id=?", (up2 + 5000.0, aid))
+    first = steps()[0]
+    check("an unreset broker outranks even a payout",
+          first["id"], "broker_reset")
+    check("...and names no button, because the fix is at the broker",
+          first["button"], None)
+    check("...the payout is still listed behind it",
+          "take_payout" in ids(), True)
+
+
 def test_k_learns_what_the_hedge_actually_paid():
     print(chr(10) + "35. the parts list is not the bill")
     # 12-16 Oct 2026. Six settled stages returned 2,902.54 against the
@@ -4813,6 +4957,7 @@ def main() -> int:
     test_the_same_transfer_twice_is_questioned()
     test_a_drift_clears_when_the_books_catch_up()
     test_the_drift_is_offered_as_a_movement_to_record()
+    test_the_next_step_is_named_on_every_path()
     test_an_alert_does_not_outlive_its_condition()
     test_the_ladder_cannot_reach_the_factorys_account()
     test_a_hand_written_hedge_account_cannot_be_hedged_on()

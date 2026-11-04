@@ -418,16 +418,84 @@
             0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--bad-soft) 55%, transparent); }
             50%     { box-shadow:0 0 0 7px color-mix(in srgb, var(--bad-soft) 0%, transparent); }
         }
-        .act.call-good {
-            color:var(--good); border-color:var(--good);
+        /* NOT `.act.call-good`. The three lifecycle buttons are `.act`, but
+           Fund, Withdraw and the plus are `.icon-btn` -- scoping the glow to
+           one of them meant the money half of the turnaround could never be
+           pointed at. Class-only, so anything `next_step` names can light up. */
+        .call-good {
+            color:var(--good) !important; border-color:var(--good) !important;
             animation:act-glow-good 1.8s ease-in-out infinite;
         }
-        .act.call-bad {
-            color:var(--bad-soft); border-color:var(--bad-soft);
+        .call-bad {
+            color:var(--bad-soft) !important; border-color:var(--bad-soft) !important;
             animation:act-glow-bad 1.8s ease-in-out infinite;
         }
         @media (prefers-reduced-motion: reduce) {
-            .act.call-good, .act.call-bad { animation:none; }
+            .call-good, .call-bad { animation:none; }
+        }
+
+        /* ---- WHAT TO DO NEXT -------------------------------------------
+           Always present, so the header does not reflow as work appears and
+           disappears -- a control that moves is a control you hunt for. It
+           is DIM when there is nothing waiting and lit when there is, which
+           is the opposite of a permanent "all fine" nobody reads. */
+        .next-badge {
+            position:relative; display:inline-flex; align-items:center;
+            justify-content:center; gap:.25rem;
+            width:2rem; height:2rem; border-radius:999px;
+            border:1px solid var(--panel-border); background:var(--panel-bg);
+            color:var(--text-dim); font-weight:700; cursor:default;
+            user-select:none; transition:color .2s, border-color .2s;
+        }
+        .next-badge.has-work {
+            color:var(--warn); border-color:var(--warn);
+            animation:act-glow-warn 2.4s ease-in-out infinite;
+        }
+        .next-badge .next-count {
+            position:absolute; top:-.3rem; inset-inline-end:-.3rem;
+            min-width:1.05rem; height:1.05rem; padding:0 .2rem;
+            border-radius:999px; background:var(--warn); color:#111;
+            font-size:.68rem; line-height:1.05rem; text-align:center;
+        }
+        .next-pop {
+            position:absolute; top:calc(100% + .55rem); inset-inline-end:0;
+            width:min(26rem, 78vw); padding:.85rem 1rem;
+            border-radius:.6rem; border:1px solid var(--panel-border);
+            background:var(--panel-bg); box-shadow:var(--shadow-lg);
+            text-align:start; font-weight:400; color:var(--text-main);
+            opacity:0; visibility:hidden; transform:translateY(-4px);
+            transition:opacity .15s, transform .15s, visibility .15s;
+            z-index:60; cursor:default;
+        }
+        /* Hover OR focus, and it stays open while the pointer is inside it
+           so a long step can actually be read. */
+        .next-badge:hover .next-pop,
+        .next-badge:focus-visible .next-pop,
+        .next-badge:focus-within .next-pop {
+            opacity:1; visibility:visible; transform:translateY(0);
+        }
+        .next-pop .step { padding:.5rem 0; border-top:1px solid var(--panel-border); }
+        .next-pop .step:first-child { border-top:0; padding-top:0; }
+        .next-pop .step-title { font-weight:600; margin-bottom:.15rem; }
+        .next-pop .step-title .n {
+            display:inline-block; min-width:1.2rem; color:var(--warn);
+        }
+        .next-pop .step.soon .step-title { color:var(--text-dim); }
+        .next-pop .step-what { font-size:.86rem; color:var(--text-dim);
+                               line-height:1.45; }
+        .next-pop .step-where { font-size:.78rem; color:var(--text-dim);
+                                opacity:.8; margin-top:.2rem; }
+
+        @keyframes act-glow-warn {
+            0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--warn) 50%, transparent); }
+            50%     { box-shadow:0 0 0 6px color-mix(in srgb, var(--warn) 0%, transparent); }
+        }
+        .call-warn {
+            color:var(--warn) !important; border-color:var(--warn) !important;
+            animation:act-glow-warn 1.8s ease-in-out infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .next-badge.has-work, .call-warn { animation:none; }
         }
 
         /* The drift, asked as a question. Deliberately not an alert colour:
@@ -2180,6 +2248,22 @@
         <div class="status-wrapper">
             <!-- TWO LETTERS, NOT A DROPDOWN. There are two languages and the
                  one you are not in is the only thing worth offering. -->
+            <!-- WHAT TO DO NEXT, ON EVERY TAB.
+                 The turnaround between attempts is four steps across three
+                 systems and it lived in the operator's head. This is the one
+                 place that answers it, fed by `factory.next_step` on the
+                 two-second poll so it is right wherever you are standing --
+                 the Factory tab is the one place you would have seen the
+                 condition anyway, so a badge only live there is no badge.
+                 Hover or focus it; keyboard-reachable because a pointer-only
+                 affordance for the one hint on the page is not a hint. -->
+            <div class="next-badge" id="next-badge" tabindex="0" role="button"
+                 aria-describedby="next-pop"
+                 aria-label="What to do next in the funding factory">
+                <span id="next-badge-glyph">!</span>
+                <span class="next-count" id="next-count" style="display:none"></span>
+                <div class="next-pop" id="next-pop" role="tooltip"></div>
+            </div>
             <!-- ONE BUTTON SHOWING THE THING YOU ARE NOT IN, the same rule
                  as the language switch beside it: there are two themes and
                  the one you are looking at needs no offering. -->
@@ -4680,6 +4764,85 @@
                    + 'loop draws. ' + (syncHealth.why || ''));
         }
 
+        /* ---- WHAT TO DO NEXT -------------------------------------------
+           ONE LIST, AND EVERYTHING READS IT. The badge and every button glow
+           come from `factory.next_step`, so a path added later is one entry
+           on the server rather than a condition copied into three renderers
+           that drift apart -- which is a fault this page has shipped before,
+           a light computed from one column while the sentence beside it came
+           from another.
+
+           It rides `/dashboard/data`, the two-second poll that runs on every
+           tab, because the Factory tab is the one place the condition would
+           have been visible anyway. */
+
+        /* Which tone a step's button wears. The two buttons that mean the
+           attempt WON are green, the one that means it is over is red, and
+           the money and admin steps are amber -- they are work, not news. */
+        const NEXT_TONE = {
+            'btn-factory-passed': 'call-good',
+            'btn-factory-graduate': 'call-good',
+            'btn-factory-blown': 'call-bad',
+        };
+        /* Every button this can ever light, so the class is cleared from the
+           others on each pass. A glow left behind on a button whose turn has
+           passed is worse than no glow: it is an instruction to do something
+           already done. */
+        const NEXT_BUTTONS = ['btn-factory-passed', 'btn-factory-graduate',
+                              'btn-factory-blown', 'btn-factory-open',
+                              'btn-hedge-withdraw', 'btn-hedge-fund',
+                              'btn-offer-record'];
+
+        function renderNextStep(steps) {
+            steps = Array.isArray(steps) ? steps : [];
+            const badge = document.getElementById('next-badge');
+            const pop = document.getElementById('next-pop');
+            const count = document.getElementById('next-count');
+            if (!badge || !pop) return;
+
+            const now = steps.filter(x => x.urgency === 'now');
+            badge.classList.toggle('has-work', now.length > 0);
+            if (now.length > 1) {
+                count.style.display = ''; count.textContent = String(now.length);
+            } else {
+                count.style.display = 'none';
+            }
+            badge.title = steps.length
+                ? (steps[0].title + ' — hover for the rest')
+                : 'Nothing waiting';
+
+            pop.innerHTML = steps.length
+                ? steps.map((x, i) => `<div class="step ${x.urgency === 'soon' ? 'soon' : ''}">
+                        <div class="step-title"><span class="n">${i + 1}.</span>
+                            ${escapeHtml(x.title)}</div>
+                        <div class="step-what">${escapeHtml(x.what)}</div>
+                        ${x.tab ? `<div class="step-where">on the ${escapeHtml(x.tab)} tab</div>` : ''}
+                    </div>`).join('')
+                : `<div class="step"><div class="step-title">Nothing waiting</div>
+                     <div class="step-what">No attempt needs settling and the
+                     books agree. If one is running, the next thing to do is
+                     trade it.</div></div>`;
+
+            /* ONE BUTTON AT A TIME. The list is ordered by the order the work
+               actually happens, so lighting all of them at once would point
+               at step three while step one is undone. The first step that
+               names a button gets it; `broker_reset` names none, because the
+               fix for that one is at the broker and no button here does it. */
+            const lit = (now.find(x => x.button) || {}).button || null;
+            NEXT_BUTTONS.forEach(id => {
+                const el = document.getElementById(id);
+                if (!el) return;              // not every tab is built yet
+                const want = (id === lit);
+                const tone = NEXT_TONE[id] || 'call-warn';
+                el.classList.toggle(tone, want);
+                // ...and strip the other two, so a button that changes
+                // meaning between polls cannot keep yesterday's colour.
+                ['call-good', 'call-bad', 'call-warn']
+                    .filter(c => c !== tone)
+                    .forEach(c => el.classList.remove(c));
+            });
+        }
+
         async function fetchDashboardData() {
             try {
                 const response = await fetch('/dashboard/data', {
@@ -4698,6 +4861,8 @@
 
                 const data = await response.json();
                 syncStatus('data', true);
+                // The header badge and every button glow, on every tab.
+                renderNextStep(data.factory_next_step);
                 renderDashboard(data);
             } catch (error) {
                 console.error("Dashboard Sync Failed:", error);
@@ -7847,17 +8012,18 @@ reset ${reset.accounts} account(s) to eval1 and `
                      : fCard('Nothing on the line', '—',
                              'press ＋ to buy a challenge and freeze K for Phase 1'));
 
-            // **AND THE BUTTON THAT ENDS IT LIGHTS UP.** The colour on the
-            // card says what happened; this says what to press, so there is
-            // no hunting along a row of five glyphs. Only ever one of them,
-            // and never both. The pulse is off under
-            // `prefers-reduced-motion` -- the colour is the information.
-            const passBtn = document.getElementById('btn-factory-passed');
-            const blownBtn = document.getElementById('btn-factory-blown');
-            if (passBtn && blownBtn) {
-                passBtn.classList.toggle('call-good', hitTarget && !hitFail);
-                blownBtn.classList.toggle('call-bad', hitFail);
-            }
+            // **THE BUTTON GLOW IS NOT DECIDED HERE.** It was, for one
+            // commit, from `hitTarget`/`hitFail` computed in this function --
+            // and then `next_step` arrived on the server knowing about the
+            // payout button, the float and the unreset broker as well. Two
+            // places deciding one thing is exactly the drift that put a light
+            // and the sentence under it on different columns once already.
+            // `renderNextStep` owns every glow; this function owns the card
+            // TONE, which describes the lineage rather than the work.
+            //
+            // The two agree by construction: both read `to_target_pct`,
+            // `to_max_loss_pct` and `lineage_dead_margin_pct`, and the server
+            // computes the list from the same header this card is drawn from.
 
             // -- row 2: what it costs, what it returns, what is exposed --------
             // `Open pairs` joins them because it is the only one of the four
