@@ -3639,6 +3639,94 @@ def test_a_drift_clears_when_the_books_catch_up():
     check("a quiet fleet stays quiet", drifting(), 0)
 
 
+def test_the_drift_is_offered_as_a_movement_to_record():
+    """**36b. THE BOOKS CAN SEE THE TRANSFER NOBODY WROTE DOWN.**
+
+    Recording a transfer is two actions in two systems -- move the money at
+    the broker, then describe it here -- and nothing binds the pair. So the
+    record can exist without the movement (4 Nov: a funding of 571.14 that
+    was never meant, the right amount through the wrong button) or the
+    movement without the record (82 `hedge_ledger_drift` alerts).
+
+    `reconcile` has been computing the answer all along and phrasing it as an
+    accusation. This asks it as a question instead: the amount is MEASURED
+    from the balance rather than typed, and the direction comes from which
+    way the balance moved rather than from which button was pressed.
+
+    It OFFERS and never books -- a swap, a correction or an unmeasured pair
+    move a balance too.
+    """
+    print(chr(10) + "36b. the drift, asked as a question")
+    conn = fresh()
+    acct = open_one(conn)
+
+    def beat(balance):
+        factory.heartbeat(conn, {"role": "hedge", "lineage_id": str(acct),
+                                 "session_alive": True, "execute": True,
+                                 "broker_login": 474741214, "currency": "USD",
+                                 "balance": balance, "equity": balance,
+                                 "margin_free": balance}, node_id="hedge-pc-1")
+
+    def age_the_drift():
+        """The drift has to STAND before it is trusted -- the ledger and the
+        balance move seconds apart and a young difference is usually a race
+        resolving itself. Backdated here rather than slept through."""
+        conn.execute(
+            "UPDATE alert SET raised_at=? WHERE kind='hedge_ledger_drift' "
+            "  AND cleared_at IS NULL",
+            ((datetime.utcnow() - timedelta(minutes=5)).isoformat(),))
+
+    beat(3000.0)
+    hid = int(factory.hedge_accounts(conn)[0]["hedge_account_id"])
+    factory.hedge_movement(conn, {"hedge_account_id": hid, "kind": "funding",
+                                  "amount": 3000.0}, actor="check")
+    beat(3000.0)
+    check("books that agree offer nothing",
+          factory.transfer_offer(conn, hid), None)
+
+    # ---- money LEFT the float and nobody said so -------------------------
+    beat(2437.64)                       # 562.36 pulled at the broker
+    check("a drift this young is not trusted yet",
+          factory.transfer_offer(conn, hid), None)
+    age_the_drift()
+    o = factory.transfer_offer(conn, hid)
+    check("...but one that has stood is offered", bool(o), True)
+    check("...as money OUT, because the balance fell",
+          o["kind"], "hedge_withdrawal")
+    check("...for the amount the broker's own balance says",
+          o["amount"], 562.36)
+    check("...and recording it would bring the books to the balance",
+          o["book_after"], 2437.64)
+
+    # **THE SENTENCE THAT MAKES A WRONG SUGGESTION OBVIOUS.** The float is
+    # kept at 3,000 and this pull does not land there, so it must not claim
+    # it does.
+    check("the float's house level is carried", o["float_target"], 3000.0)
+    check("...and this one does NOT land on it", o["lands_on_target"], False)
+
+    # ---- and it is still the operator who writes it ----------------------
+    r = factory.hedge_movement(conn, {"hedge_account_id": hid,
+                                      "kind": "withdrawal",
+                                      "amount": o["amount"]}, actor="check")
+    check("the offer is recorded through the ordinary path", r["ok"], True)
+    beat(2437.64)
+    check("...and the books agree afterwards", r["drift"], 0.0)
+    check("...so nothing is offered any more",
+          factory.transfer_offer(conn, hid), None)
+
+    # ---- the other direction ---------------------------------------------
+    # Money ARRIVING is the same question with the sign reversed, and the
+    # 4 Nov error was a direction error, so it is worth its own assertion.
+    beat(3000.0)
+    age_the_drift()
+    o2 = factory.transfer_offer(conn, hid)
+    check("money arriving is offered as capital IN",
+          o2["kind"], "hedge_funding")
+    check("...for what the balance gained", o2["amount"], 562.36)
+    check("...and this one DOES land on the float you keep",
+          o2["lands_on_target"], True)
+
+
 def test_k_learns_what_the_hedge_actually_paid():
     print(chr(10) + "35. the parts list is not the bill")
     # 12-16 Oct 2026. Six settled stages returned 2,902.54 against the
@@ -4724,6 +4812,7 @@ def main() -> int:
     test_the_recovery_card_counts_what_the_hedge_already_made()
     test_the_same_transfer_twice_is_questioned()
     test_a_drift_clears_when_the_books_catch_up()
+    test_the_drift_is_offered_as_a_movement_to_record()
     test_an_alert_does_not_outlive_its_condition()
     test_the_ladder_cannot_reach_the_factorys_account()
     test_a_hand_written_hedge_account_cannot_be_hedged_on()

@@ -1470,6 +1470,106 @@ def _check_reconciliation(conn: sqlite3.Connection,
                         "the Hedge tab and this clears itself."})
 
 
+#: How long a drift has to stand before it is offered as a transfer to
+#: record. The ledger and the balance move at different instants -- see
+#: `_check_reconciliation` -- so a drift seconds old is very often a race
+#: that is about to resolve itself. One that has survived this long is not.
+DRIFT_SETTLES_SECONDS = 45.0
+
+
+def transfer_offer(conn: sqlite3.Connection,
+                   hedge_account_id: int | None = None) -> dict | None:
+    """**THE MOVEMENT THE BOOKS CAN SEE BUT NOBODY HAS WRITTEN DOWN.**
+
+    Recording a transfer is two actions in two systems: move the money at the
+    broker, then describe it here. Nothing binds the pair, so the record can
+    exist without the movement or the movement without the record -- and the
+    operator is the only thing holding the halves together.
+
+    But the broker's balance arrives on every heartbeat, and `reconcile`
+    already computes `book - balance` to the cent. **It has been working out
+    the answer and phrasing it as an accusation**: `hedge_ledger_drift` says
+    "the books are off by 571.14" where it could say "571.14 left the float
+    and is not recorded -- shall I write it down?".
+
+    That difference removes a whole class of error at once. The amount is
+    MEASURED rather than typed; the direction comes from which way the
+    balance moved rather than from which button was pressed; and a second,
+    duplicate record cannot be offered because there is no second balance
+    step behind it. On 4 Nov a funding of 571.14 was recorded that was never
+    meant -- the right amount, through the wrong button -- and the books
+    agreed afterwards because an operator undid it by hand.
+
+    **IT OFFERS. IT NEVER BOOKS.** A swap, a broker correction, a bonus or a
+    pair whose P&L went unmeasured all move the balance too, and the ledger
+    must not invent a story for them. What this returns is a suggestion with
+    its working shown; `hedge_movement` still does the writing, through the
+    same path and the same audit row as a typed one.
+
+    Returns None when the books agree, when the drift is too young to trust,
+    or when there is nothing to compare.
+    """
+    r = reconcile(conn, hedge_account_id)
+    if not r.get("checked") or r.get("agrees"):
+        return None
+    hid = int(r["hedge_account_id"])
+
+    # **AGE, TAKEN FROM THE ALERT'S OWN ROW.** The race this has to survive is
+    # already documented in `_check_reconciliation`: the ledger moves when
+    # HEDGE_CLOSED is ingested and the balance when the agent next reports,
+    # seconds apart. Rather than keep a second clock, this reads how long the
+    # drift alert has been standing -- it is raised on the balance's arrival,
+    # so if it is still open a minute later the ledger has had every chance to
+    # catch up and has not.
+    row = conn.execute(
+        "SELECT raised_at FROM alert WHERE dedupe_key=? AND cleared_at IS NULL",
+        (f"hedge_ledger_drift:{hid}",)).fetchone()
+    if row is None:
+        return None
+    try:
+        age = (datetime.fromisoformat(now())
+               - datetime.fromisoformat(str(row["raised_at"]))).total_seconds()
+    except (ValueError, TypeError):
+        return None
+    if age < DRIFT_SETTLES_SECONDS:
+        return None
+
+    # **WHICH WAY.** `drift` is `balance - book` -- the BROKER first; see
+    # `_hedge_account_row`. So a NEGATIVE drift means the broker holds less
+    # than this host thinks, which is money that LEFT without a record: a
+    # withdrawal. Positive means money ARRIVED: a funding. Recording either
+    # brings the book to the balance, which is the whole of the arithmetic
+    # and is asserted below.
+    #
+    # Worth stating in full because getting it backwards costs nothing at
+    # the time and produces a confidently-worded suggestion to book a
+    # transfer in the wrong direction -- which is the exact fault this whole
+    # function exists to remove. Suite 36b asserts both signs.
+    drift = float(r["drift"])
+    amount = round(abs(drift), 2)
+    kind = "hedge_withdrawal" if drift < 0 else "hedge_funding"
+    pol = hedger.policy(conn)
+    target = float(pol.get("hedge_float_target") or 0.0)
+    after = round(float(r["broker_balance"]), 2)
+    return {
+        "hedge_account_id": hid, "label": r["label"],
+        "kind": kind,
+        "direction": "out of the float" if drift < 0 else "into the float",
+        "amount": amount,
+        "book": r["book"], "broker_balance": r["broker_balance"],
+        "drift": drift, "tolerance": r["tolerance"],
+        "book_after": after,
+        # So the card can say "and that puts it back on the float you keep",
+        # which is the sentence that makes a wrong suggestion obvious.
+        "float_target": target or None,
+        "lands_on_target": bool(target) and abs(after - target) < 0.01,
+        "standing_for_seconds": int(age),
+        "as_of": r["as_of"],
+        "note": "measured from the broker's own balance, not typed. Nothing "
+                "is written until you say so.",
+    }
+
+
 def _recompute_basis(conn: sqlite3.Connection, ticket: int,
                      reported: float | None = None) -> None:
     """Entry basis in points, once both legs have a price.
@@ -4907,7 +5007,8 @@ def hedge(conn: sqlite3.Connection, hedge_account_id: int | None = None) -> dict
     """
     accounts = hedge_accounts(conn)
     if not accounts:
-        return {"accounts": [], "selected": None, "bankroll": _factory_bankroll(conn)}
+        return {"accounts": [], "selected": None, "transfer_offer": None,
+                "bankroll": _factory_bankroll(conn)}
     chosen = None
     if hedge_account_id:
         chosen = next((a for a in accounts
@@ -4953,6 +5054,10 @@ def hedge(conn: sqlite3.Connection, hedge_account_id: int | None = None) -> dict
         "curve_unplaced": _unplaced_movements(events, movements),
         "movements": movements,
         "reconciliation": reconcile(conn, hid),
+        # **THE DRIFT, PHRASED AS A QUESTION RATHER THAN AN ACCUSATION.**
+        # Same arithmetic as `reconciliation` above; see `transfer_offer`
+        # for why that difference removes a whole class of error.
+        "transfer_offer": transfer_offer(conn, hid),
         "bankroll": _factory_bankroll(conn),
         # Which attempts this account carried, so "what did it earn, and on
         # what" is one question rather than two tabs.

@@ -381,6 +381,67 @@
         .metric-card.tone-danger { border-left:3px solid var(--bad-soft);
                                    background:rgba(224,132,132,.09); }
         .metric-card.tone-stale  { border-left:3px solid var(--text-dim); opacity:.8; }
+
+        /* ---- THE TWO STATES WORTH LOOKING UP FROM YOUR WORK FOR ----------
+           A lineage reaching its target, and one reaching the fail line.
+           Both end the attempt, both need a button pressed, and both used to
+           be a two-decimal number in a hint among five other two-decimal
+           numbers. The whole card carries it so it is readable from across
+           the room, and the matching button pulses so there is no hunting
+           for which one.
+
+           `prefers-reduced-motion` turns the pulse off and leaves the colour,
+           because the colour is the information and the movement is only
+           what makes you look. */
+        .metric-card.tone-hit {
+            border-left:3px solid var(--good);
+            background:linear-gradient(180deg,
+                color-mix(in srgb, var(--good) 16%, transparent),
+                color-mix(in srgb, var(--good) 4%, transparent));
+            box-shadow:0 0 0 1px color-mix(in srgb, var(--good) 35%, transparent) inset;
+        }
+        .metric-card.tone-hit  .metric-value { color:var(--good); }
+        .metric-card.tone-dead {
+            border-left:3px solid var(--bad-soft);
+            background:linear-gradient(180deg,
+                color-mix(in srgb, var(--bad-soft) 18%, transparent),
+                color-mix(in srgb, var(--bad-soft) 4%, transparent));
+            box-shadow:0 0 0 1px color-mix(in srgb, var(--bad-soft) 38%, transparent) inset;
+        }
+        .metric-card.tone-dead .metric-value { color:var(--bad-soft); }
+
+        @keyframes act-glow-good {
+            0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--good) 55%, transparent); }
+            50%     { box-shadow:0 0 0 7px color-mix(in srgb, var(--good) 0%, transparent); }
+        }
+        @keyframes act-glow-bad {
+            0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--bad-soft) 55%, transparent); }
+            50%     { box-shadow:0 0 0 7px color-mix(in srgb, var(--bad-soft) 0%, transparent); }
+        }
+        .act.call-good {
+            color:var(--good); border-color:var(--good);
+            animation:act-glow-good 1.8s ease-in-out infinite;
+        }
+        .act.call-bad {
+            color:var(--bad-soft); border-color:var(--bad-soft);
+            animation:act-glow-bad 1.8s ease-in-out infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .act.call-good, .act.call-bad { animation:none; }
+        }
+
+        /* The drift, asked as a question. Deliberately not an alert colour:
+           nothing is wrong yet, something is unrecorded. */
+        .offer-card {
+            padding:1rem 1.1rem;
+            border-left:3px solid var(--warn);
+            background:linear-gradient(180deg,
+                color-mix(in srgb, var(--warn) 12%, transparent),
+                color-mix(in srgb, var(--warn) 3%, transparent));
+        }
+        .offer-lead { font-weight:600; margin-bottom:.35rem; }
+        .offer-acts { margin-top:.7rem; display:flex; gap:.8rem;
+                      align-items:center; flex-wrap:wrap; }
         /* THE BOTTOM ROW IS NOT THE HEADLINE. Same card, two thirds of the
            type: a hedge ratio set once a month should not be the biggest
            number on a page about an account that is live right now. */
@@ -3032,6 +3093,16 @@
             </div>
             <div class="modal-body">
 
+        <!-- THE MOVEMENT THE BOOKS CAN SEE AND NOBODY WROTE DOWN.
+             Recording a transfer is two actions in two systems and nothing
+             binds them, so the record can exist without the movement or the
+             movement without the record. The broker's balance arrives every
+             heartbeat and `reconcile` already computes the difference to the
+             cent -- this is that same arithmetic asked as a question instead
+             of reported as a fault. Hidden whenever the books agree, which
+             is almost always. See `factory.transfer_offer`. -->
+        <div id="hedge-offer" style="display:none; margin-bottom:1.5rem;"></div>
+
         <div class="portfolio-grid" id="hedge-selected" style="margin-bottom:1.5rem;"></div>
 
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
@@ -3677,6 +3748,29 @@
                     once, leaving every prop position naked together.
                 </p>
                 <div class="form-grid">
+                    <!-- NEITHER OF THESE REFUSES ANYTHING. One is a sentence
+                         next to a figure being typed; the other decides when
+                         a card turns red. Both exist because the operator was
+                         carrying them in their head. -->
+                    <label>Keep this in the float<input name="hedge_float_target"
+                           id="fp-floattarget" type="number" step="50" min="0"
+                           style="width:7rem">
+                        <span class="hint">the level a profit pull takes it back to.
+                            Fourteen of fifteen withdrawals in this ledger land the
+                            book on 3,000 &mdash; this is that rule, written down, so
+                            the Fund and Withdraw forms can say it while you type.
+                            Nothing is refused on it.</span>
+                    </label>
+                    <label>Call it dead within<input name="lineage_dead_margin_pct"
+                           id="fp-deadmargin" type="number" step="0.05" min="0"
+                           style="width:7rem">
+                        <span class="hint">points of the fail line. 0.25 on a 100,000
+                            account failing at 9% turns the card red at 91,250.
+                            The last fraction of a point is not recovered, and waiting
+                            for the exact figure means the card never fires &mdash;
+                            account 35 sat 0.013% away for seven hours. A POINTER:
+                            nothing closes.</span>
+                    </label>
                     <label>Survive a move of<input name="hedge_capacity_excursion"
                            id="fp-capmove" type="number" step="1" min="0" style="width:7rem">
                         <span class="hint">dollars of the instrument, against the whole book.
@@ -5185,6 +5279,13 @@
            Number and is rejected before it is returned if it is not finite,
            which is the specific hole that let a payout be posted as `null`. */
         let askResolve = null;
+
+        /* A blank line between paragraphs in a `confirmDialog` body,
+           which renders with white-space:pre-wrap. Named rather than
+           written inline: an escape sequence in a long concatenation is
+           one editing accident away from a real newline inside a string
+           literal, which ends the whole page script. */
+        const PARA = '\n\n';
 
         /* A yes/no on the dialog `ask` already owns, so ESC, the cross and
            Cancel all answer the waiting caller through the one path that
@@ -7685,7 +7786,36 @@ reset ${reset.accounts} account(s) to eval1 and `
                 : 'nothing on the line';
 
             // -- row 1: what is on the line, right now -------------------------
+            //
+            // **THE TWO STATES THAT END AN ATTEMPT.** Reaching the target and
+            // reaching the fail line both finish the lineage and both need a
+            // button pressed, and both used to be a two-decimal number in a
+            // hint beside five other two-decimal numbers. Account 35 sat
+            // 0.013% from its fail line for seven hours on 4 Nov and nothing
+            // on the page looked any different.
+            //
+            // TARGET is exact: `to_target_pct` is clamped at zero, so zero
+            // means reached. It is measured on `fleet.the_mark` -- the WORSE
+            // of balance and equity -- like every other figure on this card,
+            // so the colour can never contradict the number printed under it.
+            //
+            // FAIL has a margin, because the last fraction of a point is not
+            // recovered in practice and waiting for the exact figure means
+            // the card never fires. `lineage_dead_margin_pct` is that margin
+            // in points of the starting balance: 0.25 on a 100,000 account
+            // failing at 9% calls anything at or below 91,250.
+            //
+            // A DAILY BREACH COUNTS TOO. The firm has already failed the day,
+            // so the attempt is over whatever the max-loss line says -- and
+            // on 4 Nov that was the true state of account 35.
             const live = pairs_open(d.pairs);
+            const deadMargin = pol.lineage_dead_margin_pct ?? 0.25;
+            const dayGone = !!(d.daily && d.daily.breached);
+            const hitTarget = !!L && L.to_target_pct <= 0;
+            const hitFail = !!L && (L.to_max_loss_pct <= deadMargin || dayGone);
+            // Failure wins a tie: an account can be past both lines at once,
+            // and the firm settles that question in its own favour.
+            const lineTone = hitFail ? 'dead' : (hitTarget ? 'hit' : null);
             document.getElementById('factory-now').innerHTML =
                 fCard('Live', pol.execute
                         ? '<span class="bad">LIVE</span>'
@@ -7699,12 +7829,35 @@ reset ${reset.accounts} account(s) to eval1 and `
                     line, and the fail line is the one K is sized from. */
                 + (L ? fCard(`Account #${L.account_id}`, L.stage,
                         `${L.firm_id} · target +${fNum(L.target_pct, 1)}%`
-                        + ` · fails at -${fNum(L.max_loss_pct, 2)}%`)
+                        + ` · fails at -${fNum(L.max_loss_pct, 2)}%`,
+                        lineTone)
                      + fCard('Equity', fNum(L.equity, 0),
-                        `of ${fNum(L.starting_balance, 0)} · ${fNum(L.to_target_pct, 2)}%`
-                        + ` to target · ${fNum(L.to_max_loss_pct, 2)}% to max loss`)
+                        hitFail
+                            ? `<b>FAILED</b> — ${dayGone
+                                ? 'the day is lost; the firm counts this attempt over'
+                                : `${fNum(L.to_max_loss_pct, 2)}% from the `
+                                  + `${fNum(L.starting_balance * (1 - L.max_loss_pct / 100), 0)} line`}`
+                              + ' · press ▼ to settle it'
+                        : hitTarget
+                            ? `<b>TARGET REACHED</b> — ${fNum(L.starting_balance * (1 + L.target_pct / 100), 0)}`
+                              + ' is made · press ▲ to book the stage'
+                        : `of ${fNum(L.starting_balance, 0)} · ${fNum(L.to_target_pct, 2)}%`
+                          + ` to target · ${fNum(L.to_max_loss_pct, 2)}% to max loss`,
+                        lineTone)
                      : fCard('Nothing on the line', '—',
                              'press ＋ to buy a challenge and freeze K for Phase 1'));
+
+            // **AND THE BUTTON THAT ENDS IT LIGHTS UP.** The colour on the
+            // card says what happened; this says what to press, so there is
+            // no hunting along a row of five glyphs. Only ever one of them,
+            // and never both. The pulse is off under
+            // `prefers-reduced-motion` -- the colour is the information.
+            const passBtn = document.getElementById('btn-factory-passed');
+            const blownBtn = document.getElementById('btn-factory-blown');
+            if (passBtn && blownBtn) {
+                passBtn.classList.toggle('call-good', hitTarget && !hitFail);
+                blownBtn.classList.toggle('call-bad', hitFail);
+            }
 
             // -- row 2: what it costs, what it returns, what is exposed --------
             // `Open pairs` joins them because it is the only one of the four
@@ -8337,6 +8490,10 @@ reset ${reset.accounts} account(s) to eval1 and `
            more points than the 4-second poll can carry. */
         let hedgeAt = 0;
         let hedgePick = Number(localStorage.getItem('wwa_hedge_pick')) || null;
+        /* The suggestion currently on screen, so the button records the
+           figure the operator READ rather than one re-fetched behind them.
+           Re-checked against a fresh offer before anything is written. */
+        let hedgeOffer = null;
         // Whether the detail dialog is up. The Vega chart inside it is the
         // expensive part and re-embedding it under the operator's cursor is
         // the thing the open-dialog rule exists to prevent, so the curve is
@@ -8442,6 +8599,40 @@ reset ${reset.accounts} account(s) to eval1 and `
                     .forEach(id => document.getElementById(id).innerHTML = '');
                 document.getElementById('hedge-curve').innerHTML = '';
                 return;
+            }
+
+            // -- the movement nobody wrote down ------------------------------
+            const offer = d.transfer_offer;
+            const offerEl = document.getElementById('hedge-offer');
+            if (offer) {
+                hedgeOffer = offer;
+                const out = offer.kind === 'hedge_withdrawal';
+                offerEl.style.display = '';
+                offerEl.innerHTML = `<div class="glass-panel panel offer-card">
+                    <div class="offer-lead">⟳ ${fNum(offer.amount, 2)} went
+                        ${escapeHtml(offer.direction)} and is not recorded</div>
+                    <div class="hint">The broker says
+                        ${fNum(offer.broker_balance, 2)}; the books say
+                        ${fNum(offer.book, 2)}. Recording it as
+                        <b>${out ? 'money out' : 'capital in'}</b> brings them
+                        together at ${fNum(offer.book_after, 2)}${
+                            offer.lands_on_target
+                                ? ', which is the float you keep' : ''}.
+                        The amount is measured from the balance, not typed —
+                        nothing is written until you say so.</div>
+                    <div class="offer-acts">
+                        <button class="act" id="btn-offer-record">Record
+                            ${out ? 'money out' : 'capital in'} of
+                            ${fNum(offer.amount, 2)}</button>
+                        <span class="hint">standing for
+                            ${Math.round(offer.standing_for_seconds / 60)} min ·
+                            or use the buttons below if this was something
+                            else</span>
+                    </div></div>`;
+            } else {
+                hedgeOffer = null;
+                offerEl.style.display = 'none';
+                offerEl.innerHTML = '';
             }
 
             // -- the selected account ----------------------------------------
@@ -8644,9 +8835,19 @@ reset ${reset.accounts} account(s) to eval1 and `
             renderFactory();
         }
 
+        /* The float's house level, for the two dialogs that move money into
+           and out of it. `factoryCache` is the 4-second poll's payload; a
+           missing policy simply means no sentence, never a wrong one. */
+        function hedgeFloatTarget() {
+            const p = (factoryCache && factoryCache.policy) || {};
+            const t = Number(p.hedge_float_target || 0);
+            return t > 0 ? t : null;
+        }
+
         document.getElementById('btn-hedge-fund').addEventListener('click', async () => {
             const a = await hedgeAccountNow();
             if (!a) { toast('no hedge account selected', 'warn'); return; }
+            const floatTarget = hedgeFloatTarget();
             /* Prefilled with the first balance when nothing has been recorded
                yet, because "what was it holding when we first saw it" is the
                answer almost every time. */
@@ -8655,12 +8856,30 @@ reset ${reset.accounts} account(s) to eval1 and `
             // took the amount as a STRING -- a typo travelled as NaN into a
             // ledger entry about real money.
             const got = await ask('💵 Fund ' + a.label, [
+                /* **AND WHAT THE FLOAT IS KEPT AT.** On 4 Nov this form
+                   took 571.14 into a float that was already 571.14 above
+                   the line -- the right amount through the wrong button,
+                   recorded without anything on screen contradicting it.
+                   The house rule was in the data (fourteen of fifteen
+                   withdrawals land the book on 3,000.00) and nowhere in the
+                   product. It is a SENTENCE, not a limit: nothing refuses,
+                   but a funding that takes the float further from the
+                   number you keep now says so while you are typing it. */
                 { name: 'amount', label: 'Capital IN', type: 'number',
                   required: true,
                   value: a.funded ? '' : (a.first_balance ?? ''),
                   hint: 'it holds ' + fNum(a.balance, 2) + ' and the books say '
                         + fNum(a.book, 2) + '. This moves money from the bankroll '
-                        + 'to the broker — it is not spent, it becomes float.' },
+                        + 'to the broker — it is not spent, it becomes float.'
+                        + (floatTarget
+                            ? ' You keep ' + fNum(floatTarget, 2)
+                              + ' in this float'
+                              + (a.book > floatTarget + 0.005
+                                  ? ', and it is already '
+                                    + fNum(a.book - floatTarget, 2)
+                                    + ' above that — did you mean Withdraw?'
+                                  : '.')
+                            : '') },
                 { name: 'note', label: 'A note, if it helps later',
                   value: a.funded ? 'more capital' : 'initial funding' },
             ], 'Record it');
@@ -8669,9 +8888,52 @@ reset ${reset.accounts} account(s) to eval1 and `
             await recordMovement('funding', a, amount, note);
         });
 
+        /* **IT OFFERS, IT NEVER BOOKS.** The amount is measured from the
+           broker's own balance and the direction from which way it moved, so
+           neither can be mistyped -- but a swap, a correction or a pair whose
+           P&L went unmeasured also move a balance, and the ledger must not
+           invent a story for them. So this is one click on a figure that is
+           already on screen, through `hedge_movement` like any typed
+           movement, with the same audit row. See `factory.transfer_offer`. */
+        document.getElementById('hedge-offer').addEventListener('click', async (event) => {
+            if (!event.target.closest('#btn-offer-record')) return;
+            const o = hedgeOffer;
+            if (!o) { toast('the books agree now — nothing to record', 'warn'); return; }
+            const a = await hedgeAccountNow();
+            if (!a) { toast('no hedge account selected', 'warn'); return; }
+            /* **THE FIGURE MAY HAVE MOVED WHILE THE CARD SAT THERE.** The
+               poll redraws every few seconds and a settling trade changes
+               the drift, so the offer is re-read and compared before it is
+               written -- recording a stale amount would create exactly the
+               drift this exists to remove. */
+            const fresh = await getJSON('/factory/hedge?hedge_account_id='
+                                        + o.hedge_account_id);
+            const now_ = fresh && fresh.transfer_offer;
+            if (!now_ || now_.kind !== o.kind
+                || Math.abs(now_.amount - o.amount) > 0.005) {
+                toast('that figure has changed — look again', 'warn');
+                hedgeAt = 0; maybeRenderHedge(true);
+                return;
+            }
+            const out = o.kind === 'hedge_withdrawal';
+            const ok = await confirmDialog(
+                out ? '🏧 Record money out?' : '💵 Record capital in?',
+                fNum(o.amount, 2) + ' ' + o.direction + '.' + PARA
+                + 'The broker says ' + fNum(o.broker_balance, 2)
+                + ' and the books say ' + fNum(o.book, 2)
+                + '. Recording this brings them together at '
+                + fNum(o.book_after, 2) + '.' + PARA
+                + 'Only do this if the money really moved.',
+                'Record it');
+            if (!ok) return;
+            await recordMovement(out ? 'withdrawal' : 'funding', a, o.amount,
+                                 out ? 'profit taken' : 'more capital');
+        });
+
         document.getElementById('btn-hedge-withdraw').addEventListener('click', async () => {
             const a = await hedgeAccountNow();
             if (!a) { toast('no hedge account selected', 'warn'); return; }
+            const floatTarget = hedgeFloatTarget();
             /* THE PROFIT, prefilled: "take it back to what I put in" is what a
                withdrawal almost always is, and it is the number that is
                tedious to work out by hand. Anything else can be typed over it. */
@@ -8694,7 +8956,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                               + fNum(basis, 2) + ' of capital in it'
                             : '')
                         + '. This goes back to the bankroll, where it can pay '
-                        + 'for the next challenge.' },
+                        + 'for the next challenge.'
+                        + (floatTarget
+                            ? ' You keep ' + fNum(floatTarget, 2)
+                              + ' in this float.' : '') },
                 { name: 'note', label: 'A note, if it helps later',
                   value: profit > 0 ? 'profit taken' : '' },
             ], 'Record it');
@@ -9455,6 +9720,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             set('fp-basis', pol.basis_alert_points);
             set('fp-ready', pol.basis_ready_points);
             set('fp-maxlots', pol.max_hedge_lots);
+            set('fp-floattarget', pol.hedge_float_target);
+            set('fp-deadmargin', pol.lineage_dead_margin_pct);
             set('fp-capmove', pol.hedge_capacity_excursion);
             set('fp-capshare', pol.hedge_capacity_equity_share);
             set('fp-deadman', pol.deadman_seconds);
@@ -9485,6 +9752,8 @@ reset ${reset.accounts} account(s) to eval1 and `
              ['fp-alpha', 'friction_alpha'], ['fp-ttl', 'mandate_ttl_seconds'],
              ['fp-refresh', 'mandate_refresh_seconds'],
              ['fp-capmove', 'hedge_capacity_excursion'],
+             ['fp-floattarget', 'hedge_float_target'],
+             ['fp-deadmargin', 'lineage_dead_margin_pct'],
              ['fp-capshare', 'hedge_capacity_equity_share']].forEach(([id, key]) => {
                 const v = document.getElementById(id).value;
                 if (v !== '') body[key] = Number(v);

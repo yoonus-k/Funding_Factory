@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 
 
 class SchemaVersionError(RuntimeError):
@@ -1189,6 +1189,8 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     -- **WHAT THE FLOAT CAN CARRY, AS OPPOSED TO WHAT POLICY PERMITS.** See
     -- V32: `max_hedge_lots` above is a number somebody typed, and nothing
     -- anywhere compared it with the hedge account's equity.
+    hedge_float_target           REAL DEFAULT 3000.0,
+    lineage_dead_margin_pct      REAL DEFAULT 0.25,
     hedge_capacity_excursion     REAL DEFAULT 15.0,
     hedge_capacity_equity_share  REAL DEFAULT 0.80,
     hedge_capacity_action        TEXT DEFAULT 'warn',
@@ -1879,6 +1881,36 @@ V33 = [
           SET basis_ready_points = COALESCE(basis_ready_points, 30.0)""",
 ]
 
+V36 = [
+    # **THE HOUSE RULE THE DATA HAS AND THE CODE DID NOT.**
+    #
+    # Fourteen of the fifteen withdrawals in this ledger take the float's
+    # book to exactly 3,000.00. That is a decision somebody makes every
+    # cycle, and because it was written down nowhere, every dialog about
+    # moving money had to be read without it -- including the one on 4 Nov
+    # that funded 571.14 into a float already above the line, through the
+    # wrong button, at the right amount.
+    #
+    # It is NOT a limit. Nothing refuses on it and no number is derived from
+    # it. It buys one sentence -- "you keep 3,000.00 in this float" -- next
+    # to the figure being typed, and gives `transfer_offer` something to
+    # check a measured suggestion against.
+    "ALTER TABLE factory_policy ADD COLUMN hedge_float_target REAL",
+    """UPDATE factory_policy
+          SET hedge_float_target = COALESCE(hedge_float_target, 3000.0)""",
+
+    # **AND HOW CLOSE TO THE FAIL LINE COUNTS AS DEAD.** The Factory card
+    # turns red and the BLOWN button lights at `max_loss% - this`. A lineage
+    # does not recover the last quarter point, and waiting for the exact
+    # figure means the card never fires -- account 35 sat at 0.013% from the
+    # line for seven hours. It is a POINTER and not an action: nothing
+    # closes, and the operator still presses the button.
+    "ALTER TABLE factory_policy ADD COLUMN lineage_dead_margin_pct REAL",
+    """UPDATE factory_policy
+          SET lineage_dead_margin_pct = COALESCE(lineage_dead_margin_pct,
+                                                 0.25)""",
+]
+
 V35 = [
     # **SIX ALERTS THAT COULD NEVER CLEAR, ABOUT SIX PAIRS THAT ARE CLOSED.**
     #
@@ -1998,6 +2030,7 @@ MIGRATIONS: dict[int, list[str]] = {
     33: V33,
     34: V34,
     35: V35,
+    36: V36,
 }
 
 

@@ -68,6 +68,24 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     #
     # 500 points is $0.50, about a sixth of a median stop. See schema V34.
     "basis_alert_points": 500.0,
+    # **WHAT THE FLOAT IS KEPT AT.** Fourteen of the fifteen withdrawals in
+    # the live ledger take the book to exactly 3,000.00 -- a real house rule,
+    # visible in the data and written down nowhere, so every dialog about
+    # moving money had to be read without it. It is not a limit and nothing
+    # refuses on it: it is the sentence that makes a wrong direction obvious
+    # before the button is pressed, and the figure `transfer_offer` checks a
+    # suggested transfer against.
+    "hedge_float_target": 3000.0,
+    # **HOW CLOSE TO THE FAIL LINE COUNTS AS DEAD**, in points of the
+    # starting balance. The Factory card turns red and the BLOWN button
+    # lights up at `max_loss% - this`: on a 100,000 account failing at 9%,
+    # 0.25 means the line is 91,000 and anything at or below 91,250 is
+    # called. A lineage does not recover the last quarter point in practice
+    # and waiting for the exact figure means the card never fires -- but it
+    # is a POINTER, not an action: nothing closes, and the operator still
+    # presses the button. Raise it to be told earlier, lower it to be told
+    # only at the line.
+    "lineage_dead_margin_pct": 0.25,
     "max_hedge_lots": 6.0,
     "deadman_seconds": 1800.0,
     "mirror_brackets": True,
