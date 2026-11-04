@@ -487,11 +487,10 @@
             transition:opacity .15s, transform .15s, visibility .15s;
             z-index:2147483000; cursor:default;
         }
-        /* Hover OR focus, and it stays open while the pointer is inside it
-           so a long step can actually be read. */
-        .next-badge:hover .next-pop,
-        .next-badge:focus-visible .next-pop,
-        .next-badge:focus-within .next-pop {
+        /* **THE PANEL IS MOVED TO <body>, so it is no longer a descendant
+           of the badge and a :hover selector on the badge cannot reach it.**
+           Opened and closed by script instead -- see `placeNextPop`. */
+        .next-pop.open {
             opacity:1; visibility:visible; transform:translateY(0);
         }
         .next-pop .step { padding:.5rem 0; border-top:1px solid var(--panel-border); }
@@ -4823,6 +4822,20 @@
             const badge = document.getElementById('next-badge');
             const pop = document.getElementById('next-pop');
             if (!badge || !pop) return;
+            /* **PORTALLED TO <body> ON FIRST OPEN.**
+               position:fixed was not enough and z-index never could be. An
+               ancestor of the badge opens a stacking context -- a
+               backdrop-filter, a transform or an opacity anywhere up the
+               chain is enough, and no position property is required -- and a
+               z-index set INSIDE one is clamped to it however large the
+               number. The panel kept painting under the gate chips with
+               z-index 2147483000.
+               Moving the node out from under every ancestor is the only fix
+               that does not depend on auditing the whole chain, and it stays
+               moved: this runs once. */
+            if (pop.parentElement !== document.body) {
+                document.body.appendChild(pop);
+            }
             // Measure with it laid out but still invisible, or the height is
             // zero and the flip decision is made on nothing.
             pop.style.visibility = 'hidden';
@@ -4897,18 +4910,50 @@
         }
 
         /* Hover, focus and touch all open it, and all three measure first.
-           A CSS-only :hover could not position a fixed panel. */
-        ['mouseenter', 'focusin'].forEach(evt =>
-            document.getElementById('next-badge')
-                ?.addEventListener(evt, placeNextPop));
-        document.getElementById('next-badge')
-            ?.addEventListener('click', placeNextPop);
-        // A resize or a scroll moves the badge; a panel left behind at the
-        // old coordinates is worse than one that is closed.
-        window.addEventListener('resize', () => {
+           The panel lives on <body> now, so opening and closing is ours to
+           do -- and it stays open while the pointer is over the PANEL, or a
+           three-line step could never be read. */
+        function openNextPop() {
+            const pop = document.getElementById('next-pop');
+            if (!pop) return;
+            placeNextPop();
+            pop.classList.add('open');
+        }
+        function closeNextPop() {
+            document.getElementById('next-pop')?.classList.remove('open');
+        }
+        (function wireNextPop() {
             const badge = document.getElementById('next-badge');
-            if (badge && badge.matches(':hover, :focus-within')) placeNextPop();
-        });
+            const pop = document.getElementById('next-pop');
+            if (!badge || !pop) return;
+            badge.addEventListener('mouseenter', openNextPop);
+            badge.addEventListener('focusin', openNextPop);
+            badge.addEventListener('click', openNextPop);
+            // A short grace period, so crossing the gap between the badge
+            // and the panel does not close it.
+            let timer = null;
+            const leave = () => {
+                clearTimeout(timer);
+                timer = setTimeout(() => {
+                    if (!badge.matches(':hover') && !pop.matches(':hover')
+                        && !badge.matches(':focus-within')) closeNextPop();
+                }, 180);
+            };
+            badge.addEventListener('mouseleave', leave);
+            badge.addEventListener('focusout', leave);
+            pop.addEventListener('mouseenter', () => clearTimeout(timer));
+            pop.addEventListener('mouseleave', leave);
+            document.addEventListener('keydown',
+                e => { if (e.key === 'Escape') closeNextPop(); });
+            // The badge moves on a resize or a scroll; a panel left at the
+            // old coordinates is worse than one that is closed.
+            window.addEventListener('resize', () => {
+                if (pop.classList.contains('open')) placeNextPop();
+            });
+            window.addEventListener('scroll', () => {
+                if (pop.classList.contains('open')) placeNextPop();
+            }, { passive: true });
+        })();
 
         async function fetchDashboardData() {
             try {
