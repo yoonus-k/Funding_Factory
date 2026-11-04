@@ -1565,15 +1565,49 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
             # Observed on prop 2153560067 -- basis 693.0, right all along.
             safety.clear_alert(conn, f"basis_unmeasured:{ticket}")
             return
+        # **ONE ALERT, ABOUT THE AGENT -- NOT ONE PER TICKET.**
+        #
+        # The condition is "the hedge agent is not sending a basis", which is
+        # a property of the AGENT and is the same fact however many pairs it
+        # happens to. Keyed per ticket it had two faults, and the live box
+        # showed both inside two days:
+        #
+        #   * **It could never clear.** The pair closes, no further event
+        #     ever reaches this function, and the row sits open for ever
+        #     against a measurement that is now impossible by definition.
+        #     Six of them were standing on 4 Nov, every one about a closed
+        #     pair nobody can do anything about. This repository's own rule
+        #     is that an alert does not outlive its condition, and a
+        #     condition that is permanently true is not an alert, it is
+        #     history.
+        #   * **It said the same thing six times.** The fix is one restart,
+        #     whether it happened to one pair or fifty.
+        #
+        # Standing and self-clearing: the next pair that arrives WITH the
+        # agent's own figure takes it down, which is exactly the event that
+        # means the restart worked. The window on this box was 2 Nov 12:30
+        # to 3 Nov 16:49 -- after the host stopped guessing the unit and
+        # before the agent that reports it was restarted -- and it closed by
+        # itself when the new agent's first fill landed.
         pair_sym = row["symbol"] or "?"
+        gap = conn.execute(
+            "SELECT COUNT(*) n, MIN(opened_at) since FROM hedge_position "
+            " WHERE basis_points IS NULL AND prop_entry IS NOT NULL "
+            "   AND hedge_entry IS NOT NULL").fetchone()
+        n = int(gap["n"] or 0) or 1
         safety.raise_alert(
             conn, "basis_unmeasured", "warn",
-            f"prop ticket {ticket} ({pair_sym}) has both entry prices and no "
-            f"basis measurement from the agent, so none is recorded. This "
-            f"host cannot derive it: the divisor is the HEDGE broker's point "
-            f"and only the agent can read it. Restart the hedge agent.",
-            f"basis_unmeasured:{ticket}",
-            detail={"prop_entry": row["prop_entry"],
+            f"the hedge agent is not reporting an entry basis: "
+            f"{n} pair(s) since {str(gap['since'] or '')[:16]} have both "
+            f"entry prices and no measurement, the latest being prop ticket "
+            f"{ticket} ({pair_sym}). This host cannot derive it -- the "
+            f"divisor is the HEDGE broker's point and only the agent can "
+            f"read it. Restart the hedge agent; the next measured fill "
+            f"clears this.",
+            "basis_unmeasured",
+            detail={"latest_ticket": ticket, "unmeasured_pairs": n,
+                    "since": gap["since"],
+                    "prop_entry": row["prop_entry"],
                     "hedge_entry": row["hedge_entry"],
                     "price_difference": abs(row["prop_entry"]
                                             - row["hedge_entry"]),
@@ -1583,7 +1617,16 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
         return
     conn.execute("UPDATE hedge_position SET basis_points=? WHERE prop_ticket=?",
                  (basis, ticket))
-    safety.clear_alert(conn, f"basis_unmeasured:{ticket}")
+    safety.clear_alert(conn, f"basis_unmeasured:{ticket}")   # pre-v35 keys
+    if reported is not None:
+        # **ONLY THE AGENT'S OWN FIGURE CLEARS THE STANDING ALERT.** The
+        # zero-difference branch above also stores a basis, and it is
+        # correct -- identical prices are zero points apart whatever a point
+        # is -- but it is arithmetic done HERE and says nothing about
+        # whether the agent is reporting. Clearing on it would take the
+        # alert down on the strength of a mirrored pending while the agent
+        # that cannot measure anything is still the one running.
+        safety.clear_alert(conn, "basis_unmeasured")
     threshold = float(hedger.policy(conn)["basis_alert_points"])
     if basis > threshold:
         safety.raise_alert(

@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 
 
 class SchemaVersionError(RuntimeError):
@@ -1879,6 +1879,37 @@ V33 = [
           SET basis_ready_points = COALESCE(basis_ready_points, 30.0)""",
 ]
 
+V35 = [
+    # **SIX ALERTS THAT COULD NEVER CLEAR, ABOUT SIX PAIRS THAT ARE CLOSED.**
+    #
+    # `_recompute_basis` raised `basis_unmeasured:<ticket>` whenever a pair
+    # had both entry prices and no measurement from the agent. The condition
+    # is real -- this host cannot derive the basis, because the divisor is
+    # the HEDGE broker's point and only the agent can read it -- but the KEY
+    # was wrong, and keyed per ticket the alert outlived its condition by
+    # construction: the pair closes, no further event ever reaches that
+    # function, and the row stands for ever against a measurement that is
+    # now impossible rather than merely missing.
+    #
+    # The live window was 2 Nov 12:30 to 3 Nov 16:49: after the host stopped
+    # guessing the unit (V32, and see `_recompute_basis`) and before the
+    # agent that reports it was restarted. Five pairs fell in it, plus one
+    # older row from the PROP_MODIFIED fault. Every 4 Nov pair is measured,
+    # so the condition has been false for a day and the alerts were still
+    # ringing.
+    #
+    # The alert is now ONE standing key about the AGENT, cleared by the next
+    # pair that arrives with the agent's own figure. These are its orphans.
+    # Cleared with a plain UPDATE rather than `safety.clear_alert` on
+    # purpose: that function posts a resolution line, and there is nothing to
+    # announce -- nobody acted on these, the shape was wrong.
+    """UPDATE alert
+          SET cleared_at = COALESCE(cleared_at, datetime('now'))
+        WHERE kind = 'basis_unmeasured'
+          AND cleared_at IS NULL
+          AND dedupe_key LIKE 'basis_unmeasured:%'""",
+]
+
 V34 = [
     # **BOTH BASIS THRESHOLDS WERE STILL EXPRESSING A UNIT ERROR, INCLUDING
     # THE ONE V33 ADDED TO FIX THE UNIT ERROR.**
@@ -1966,6 +1997,7 @@ MIGRATIONS: dict[int, list[str]] = {
     32: V32,
     33: V33,
     34: V34,
+    35: V35,
 }
 
 

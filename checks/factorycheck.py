@@ -4213,11 +4213,45 @@ def test_the_basis_the_agent_measured_is_the_basis_that_is_stored():
                        "WHERE prop_ticket=7791").fetchone()
     check("an unmeasured basis stays NULL rather than being guessed",
           row["basis_points"], None)
-    a = conn.execute("SELECT severity FROM alert "
-                     "WHERE dedupe_key='basis_unmeasured:7791' "
+    # **ONE ALERT, ABOUT THE AGENT -- NOT ONE PER TICKET.** Keyed per ticket
+    # it could never clear: the pair closes, no further event ever reaches
+    # `_recompute_basis`, and the row stands for ever against a measurement
+    # that is now impossible rather than merely missing. Six were open on the
+    # live box on 4 Nov, every one about a closed pair, all saying the same
+    # thing -- restart the agent.
+    # `summary` is notified, not stored -- `detail` is the row's payload.
+    a = conn.execute("SELECT severity, detail FROM alert "
+                     "WHERE dedupe_key='basis_unmeasured' "
                      "  AND cleared_at IS NULL").fetchone()
     check("...and the cause is named rather than silent",
           None if a is None else a["severity"], "warn")
+    check("...counting the pairs it covers, not one row each",
+          json.loads(a["detail"])["unmeasured_pairs"], 1)
+    check("...and naming the latest, so there is something to look at",
+          json.loads(a["detail"])["latest_ticket"], 7791)
+    check("...and exactly one of them, however many pairs it happens to",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE kind="
+                       "'basis_unmeasured' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 1)
+
+    # **AND THE NEXT MEASURED FILL TAKES IT DOWN**, which is exactly the
+    # event that means the restart worked. Self-clearing by construction,
+    # so this cannot become another permanently-ringing warning.
+    factory.ingest(conn, [
+        {"kind": "PROP_ORDER_FILLED", "key": "pf:10", "at": now_iso(),
+         "source_role": "prop", "prop_ticket": 7792, "lineage_id": str(aid),
+         "symbol": "XAUUSD", "side": "buy", "order_type": "market",
+         "volume": 1.0, "price": 4057.03},
+        {"kind": "HEDGE_PLACED", "key": "hp:10", "at": now_iso(),
+         "source_role": "hedge", "prop_ticket": 7792, "hedge_ticket": 8892,
+         "lineage_id": str(aid), "symbol": "XAUUSDr", "side": "sell",
+         "order_type": "market", "volume": 1.0, "price": 4056.87,
+         "basis_points": 160.0},
+    ], node_id="hedge-1")
+    check("a measured fill clears the standing alert",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE dedupe_key="
+                       "'basis_unmeasured' AND cleared_at IS NULL"
+                       ).fetchone()["n"], 0)
 
     # **AND A PAIR THAT WAS MEASURED IS NEVER ASKED AGAIN, which is the
     # ordinary case and raised a false alert on the live box within minutes of
