@@ -64,6 +64,14 @@ OPEN_STATUSES = ("eval1", "eval2", "funded")
 from .db import now
 
 
+#: How recently an identical hedge transfer has to have been recorded before
+#: `hedge_movement` asks whether it was meant twice. Short on purpose: two
+#: deliberate transfers of the same size minutes apart are an ordinary thing,
+#: and a guard that argues with ordinary things gets clicked through. See the
+#: comment in `hedge_movement` for the 4 Nov 2026 double pull it is named for.
+DUPLICATE_TRANSFER_SECONDS = 180.0
+
+
 def _refuse(why: str, **extra) -> dict:
     return {"ok": False, "reason": why, **extra}
 
@@ -3742,7 +3750,83 @@ def state(conn: sqlite3.Connection) -> dict:
         # exactly the allowance that was added to make it true. The card whose
         # own hint reads "the number the whole design is about -- should read
         # ~0" was showing +32.95 on an untouched lineage.
-        recovered_now = k * remaining * (1.0 - max(0.0, fr.shortfall))
+        to_come = k * remaining * (1.0 - max(0.0, fr.shortfall))
+
+        # **AND THE MONEY THE HEDGE HAS ALREADY MADE ON THE WAY DOWN.**
+        #
+        # `K x remaining` prices the fall that has NOT happened yet. On its
+        # own it answers "what is still to come", and the card is titled
+        # "recovered if it fails now" -- which is the whole fall, the part
+        # already travelled included. Every point the account has already
+        # given up has been paid for by a hedge that settled, and that money
+        # is sitting in `stage_hedge_pnl`.
+        #
+        # **WHAT IT LOOKED LIKE.** Account 35 on 4 Nov 2026, 8.99% down
+        # against a 9% line, with three settled round turns worth 1,146.76
+        # banked against a sunk cost of 1,167.88 -- the design working
+        # exactly as drawn. The card read:
+        #
+        #     RECOVERED IF IT FAILS NOW    32.44
+        #     NET IF IT FAILS NOW      -1,135.44   "should read ~0"
+        #
+        # It was quoting the last 0.25% of the fall and silently discarding
+        # the first 8.75%. The closer a lineage came to failing -- the one
+        # moment this card exists for -- the worse it lied, and it read ~0
+        # only on an untouched account, where both terms are nearly their
+        # whole selves. **A card that is only right when nothing has
+        # happened is not a check on the model, it is a restatement of how K
+        # was sized.** Both prior tests of this figure ran on fresh
+        # lineages, which is why neither saw it.
+        #
+        # NET OF WHAT WAS ACTUALLY PAID TO EARN IT. `stage_hedge_pnl` is
+        # gross: `observe_hedge_result` accumulates the position's realised
+        # P&L and the commission separately, and `_hedge_account_row` books
+        # the float the same way, `realised_pnl - exec_cost`. The friction
+        # allowance `phi` is the MODELLED cost and belongs only on the
+        # modelled leg; the travelled leg carries its real bill instead, so
+        # the two are never charged to the same dollar twice.
+        banked = (float(led["stage_hedge_pnl"] or 0.0)
+                  - float(led["friction_accrued"] or 0.0)) if led else 0.0
+
+        # **AND WHAT IS OPEN RIGHT NOW, WHICH IS NEITHER OF THE ABOVE.**
+        #
+        # `drawdown_points` is measured on `fleet.the_mark`, which takes the
+        # WORSE of balance and equity -- so an open prop position in loss has
+        # already shrunk `remaining` and already moved this card. Its mirror's
+        # offsetting gain, though, is in no closed pair and no ledger: it is
+        # unrealised. Leaving it out makes the card dip exactly when a hedged
+        # position is running against the prop account, which is the state in
+        # which the hedge is doing its job.
+        #
+        # Taken from the float's own equity-minus-balance, and ONLY when this
+        # host's ledger says every open hedge belongs to this lineage. The
+        # float carries nothing but factory hedges by design, but "by design"
+        # is not a measurement, and attributing a stranger's open position to
+        # this lineage's recovery would be this card lying in the other
+        # direction.
+        unrealised = 0.0
+        try:
+            others = conn.execute(
+                "SELECT COUNT(*) n FROM hedge_position "
+                " WHERE state IN ('pending','open','closing','held') "
+                "   AND account_id <> ?", (account["account_id"],)
+            ).fetchone()["n"]
+            mine = conn.execute(
+                "SELECT COUNT(*) n FROM hedge_position "
+                " WHERE state IN ('pending','open','closing','held') "
+                "   AND account_id = ?", (account["account_id"],)
+            ).fetchone()["n"]
+            if mine and not others:
+                hrow = active_hedge_account(conn)
+                if hrow is not None:
+                    hacct = _hedge_account_row(conn, hrow)
+                    eq, bal = hacct.get("equity"), hacct.get("balance")
+                    if eq is not None and bal is not None:
+                        unrealised = float(eq) - float(bal)
+        except Exception:
+            unrealised = 0.0          # a card must never break the payload
+
+        recovered_now = banked + unrealised + to_come
         # What was actually PAID, which is not the same as what has been sunk:
         # sunk also carries the friction each passed stage really cost. The edit
         # dialog corrects the price, so it has to show the price.
@@ -3772,6 +3856,12 @@ def state(conn: sqlite3.Connection) -> dict:
             # so a trade's cover is K times that trade's own size.
             "target_pct": p.target_points, "max_loss_pct": p.mll_points,
             "recovered_if_it_fails_now": recovered_now,
+            # THE THREE LEGS, because a figure nobody can take apart is a
+            # figure nobody argues with -- and this one was wrong for months
+            # while being quoted to the cent.
+            "recovered_banked": banked,
+            "recovered_unrealised": unrealised,
+            "recovered_to_come": to_come,
             # The number the whole design is about. It should read ~0.
             "net_if_it_fails_now": recovered_now - sunk,
             "friction_allowance": float(led["friction_allowance"]) if led else 0.0,
@@ -5026,6 +5116,53 @@ def hedge_movement(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
             return _refuse(
                 f"{acct['label']} holds {held:,.2f}; {amount:,.2f} cannot come "
                 f"out of it.")
+
+    # **THE SAME MOVEMENT TWICE IS A CLICK, NOT A DECISION.**
+    #
+    # 4 Nov 2026, 00:40: two `hedge_withdrawal` rows of 571.14 on account 1,
+    # fifteen seconds apart, both noted "pull", two minutes after funding the
+    # float 571.14. Both went through, because each one on its own was
+    # legitimate -- the float held the money, so the balance ceiling above
+    # passed, and the books reconciled to the cent afterwards because the
+    # money really had moved twice. **A correct ledger of a mistake is still
+    # a mistake**, and this one drains the float, which is the account whose
+    # thinness the capacity ceiling exists to shout about.
+    #
+    # Nothing is blocked outright: the operator says yes and it goes
+    # through. What is refused is the SILENT repeat, which is the only form
+    # the fault takes. Amounts are compared to the cent because a genuine
+    # second pull of a different profit is a different number, and the
+    # window is deliberately short -- two deliberate transfers of the same
+    # size minutes apart are a real thing, a double-click is not.
+    if not body.get("duplicate_ok"):
+        prior = conn.execute(
+            "SELECT flow_id, amount, at_ts, note FROM cash_flow "
+            " WHERE hedge_account_id=? AND kind=? "
+            "   AND ABS(ABS(amount) - ?) < 0.005 "
+            " ORDER BY at_ts DESC, flow_id DESC LIMIT 1",
+            (int(hid), kind, amount)).fetchone()
+        if prior is not None:
+            try:
+                age = (datetime.fromisoformat(now())
+                       - datetime.fromisoformat(str(prior["at_ts"]))
+                       ).total_seconds()
+            except (ValueError, TypeError):
+                age = None
+            if age is not None and 0 <= age <= DUPLICATE_TRANSFER_SECONDS:
+                word = ("funded" if kind == "hedge_funding" else "withdrew")
+                return _refuse(
+                    f"{acct['label']} already {word} {amount:,.2f} "
+                    f"{int(age)}s ago (#{prior['flow_id']}"
+                    + (f", '{prior['note']}'" if prior["note"] else "")
+                    + "). Two identical transfers a few seconds apart are "
+                      "almost always one click counted twice, and this one "
+                      "moves real money out of the float. Send it again to "
+                      "record it deliberately.",
+                    duplicate={"flow_id": int(prior["flow_id"]),
+                               "amount": abs(float(prior["amount"])),
+                               "at_ts": str(prior["at_ts"]),
+                               "seconds_ago": int(age),
+                               "note": prior["note"]})
 
     booked = control.cash_add(
         conn, kind=kind, amount=amount, hedge_account_id=int(hid),

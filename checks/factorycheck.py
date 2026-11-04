@@ -1213,9 +1213,15 @@ def test_one_mark_for_every_line_that_can_fail_an_account():
           fleet.the_mark(96_027.5, 0.0), 96_027.5)
     # And the figure the whole design is checked against follows the mark.
     fr = hedger.Friction.load(conn)
-    check("recovered-if-it-fails-now is computed from that same room",
-          L["recovered_if_it_fails_now"],
+    check("the leg still to come is computed from that same room",
+          L["recovered_to_come"],
           L["k_per_percent"] * L["to_max_loss_pct"] * (1 - max(0.0, fr.shortfall)))
+    # Nothing has settled on this lineage, so the banked leg is zero and the
+    # total is the modelled leg alone -- which is precisely the state in which
+    # the missing term was invisible. See suite 35c.
+    check("...and with nothing settled, that is the whole of it",
+          L["recovered_if_it_fails_now"], L["recovered_to_come"])
+    check("nothing banked yet", L["recovered_banked"], 0.0)
 
 
 def test_a_prop_position_with_nothing_behind_it_is_raised():
@@ -3467,6 +3473,127 @@ def test_economics_reports_measurements_and_not_placeholders():
           header["net_if_it_fails_now"], 0.0, tol=0.5)
 
 
+def test_the_recovery_card_counts_what_the_hedge_already_made():
+    """**35c. THE CARD WAS QUOTING THE LAST POINT AND DROPPING THE FIRST EIGHT.**
+
+    `recovered_if_it_fails_now` was `K x room-left`, which prices only the
+    fall that has NOT happened yet. Every point already given up was paid for
+    by a hedge that settled, and that money sits in `stage_hedge_pnl`.
+
+    Account 35 on 4 Nov 2026, 8.99% down against a 9% line with 1,146.76
+    banked against 1,167.88 sunk -- the design working -- was drawn as:
+
+        RECOVERED IF IT FAILS NOW    32.44
+        NET IF IT FAILS NOW      -1,135.44   "should read ~0"
+
+    **The closer a lineage came to failing, the worse it lied**, and it read
+    ~0 only on an untouched account. Both prior checks of this figure opened
+    a lineage and read the card, so neither could see it. This one walks the
+    account down and settles the hedges that paid for the walk.
+    """
+    print(chr(10) + "35c. the recovery card counts the money already made")
+    conn = fresh()
+    aid = open_one(conn)
+    led = hedger.read_ledger(conn, aid)
+    k = float(led["k_per_percent"])
+    sunk = float(led["sunk_cost"])
+    fr = hedger.Friction.load(conn)
+    phi = max(0.0, fr.shortfall)
+
+    acct = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                        (aid,)).fetchone()
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (acct["firm_id"],)).fetchone()
+    mll = hedger.stage_params(conn, firm, acct["phase"]).mll_points
+    start = float(acct["starting_balance"])
+
+    # Fall ALMOST the whole way -- the state the card exists for -- and settle
+    # the hedges that covered the fall, at what K promised net of friction.
+    fallen = mll - 0.25
+    down = start * (1 - fallen / 100.0)
+    conn.execute("UPDATE prop_account SET balance=?, equity=? WHERE account_id=?",
+                 (down, down, aid))
+    hedge_settled(conn, aid, k * fallen * (1 - phi))
+
+    L = factory.state(conn)["lineage"]
+    check("the account is at the edge of the line",
+          round(L["to_max_loss_pct"], 2), 0.25)
+    check("the money already made is counted",
+          round(L["recovered_banked"], 2), round(k * fallen * (1 - phi), 2))
+    check("...and the last quarter point is still priced",
+          round(L["recovered_to_come"], 2), round(k * 0.25 * (1 - phi), 2))
+    # THE WHOLE POINT. Before the fix this read `K x 0.25 x (1 - phi)`.
+    check("so the recovery is the whole fall, not the remainder of it",
+          round(L["recovered_if_it_fails_now"], 2), round(sunk, 2), tol=0.5)
+    check("...and the number the design is about reads zero AT THE EDGE",
+          L["net_if_it_fails_now"], 0.0, tol=0.5)
+
+    # ...and it still reads zero on an untouched lineage, which is the only
+    # state the old formula was ever right in.
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+    open_one(conn)
+    fresh_card = factory.state(conn)["lineage"]
+    check("an untouched lineage still reads zero",
+          fresh_card["net_if_it_fails_now"], 0.0, tol=0.5)
+    check("...with nothing banked", fresh_card["recovered_banked"], 0.0)
+
+
+def test_the_same_transfer_twice_is_questioned():
+    """**35d. A CORRECT LEDGER OF A MISTAKE IS STILL A MISTAKE.**
+
+    4 Nov 2026, 00:40: two `hedge_withdrawal` rows of 571.14 on the float,
+    fifteen seconds apart, both noted "pull". Both went through -- each on
+    its own was legitimate, the float held the money, and the books
+    reconciled to the cent afterwards because the money really had moved
+    twice. The reconciliation cannot catch this BY DESIGN: it compares the
+    book with the broker, and both agreed.
+
+    Nothing is blocked. What is refused is the SILENT repeat.
+    """
+    print(chr(10) + "35d. the same transfer twice is questioned, not blocked")
+    conn = fresh()
+    open_one(conn)
+    conn.execute("""INSERT INTO hedge_account (hedge_account_id, broker_login,
+                        currency, status, first_seen, first_balance)
+                    VALUES (1,'474724154','USD','active',?,3000.0)""",
+                 (factory.now(),))
+
+    def move(kind, amount, **extra):
+        return factory.hedge_movement(
+            conn, {"hedge_account_id": 1, "kind": kind, "amount": amount,
+                   **extra}, actor="check")
+
+    check("the first funding is recorded", move("funding", 571.14)["ok"], True)
+    second = move("funding", 571.14)
+    check("...and an identical one seconds later is questioned",
+          second["ok"], False)
+    check("...naming the row it matches",
+          bool(second.get("duplicate", {}).get("flow_id")), True)
+    check("...and nothing was written",
+          conn.execute("SELECT COUNT(*) n FROM cash_flow "
+                       "WHERE kind='hedge_funding'").fetchone()["n"], 1)
+
+    # ANSWERABLE, NOT BLOCKING. The operator says yes and it goes through.
+    check("the operator can say it was meant twice",
+          move("funding", 571.14, duplicate_ok=True)["ok"], True)
+    check("...and then it IS written",
+          conn.execute("SELECT COUNT(*) n FROM cash_flow "
+                       "WHERE kind='hedge_funding'").fetchone()["n"], 2)
+
+    # A DIFFERENT AMOUNT IS A DIFFERENT DECISION, and so is the other
+    # direction: the guard must not argue with ordinary work.
+    check("a different amount is not a duplicate",
+          move("funding", 400.0)["ok"], True)
+    check("...nor is the opposite direction at the same size",
+          move("withdrawal", 571.14)["ok"], True)
+
+    # ...and an old one of the same size is just history.
+    conn.execute("UPDATE cash_flow SET at_ts=? WHERE kind='hedge_withdrawal'",
+                 ((datetime.utcnow() - timedelta(hours=2)).isoformat(),))
+    check("an identical transfer hours ago is not questioned",
+          move("withdrawal", 571.14)["ok"], True)
+
+
 def test_a_drift_clears_when_the_books_catch_up():
     print(chr(10) + "36. agreeing is a state, not an event")
     conn = fresh()
@@ -4560,6 +4687,8 @@ def main() -> int:
     test_a_phase_reset_is_not_a_loss()
     test_k_learns_what_the_hedge_actually_paid()
     test_economics_reports_measurements_and_not_placeholders()
+    test_the_recovery_card_counts_what_the_hedge_already_made()
+    test_the_same_transfer_twice_is_questioned()
     test_a_drift_clears_when_the_books_catch_up()
     test_an_alert_does_not_outlive_its_condition()
     test_the_ladder_cannot_reach_the_factorys_account()

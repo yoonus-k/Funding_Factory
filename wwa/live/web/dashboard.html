@@ -4985,12 +4985,18 @@
            surfaced instead of being swallowed. The API returns
            {ok:false, error:"..."} with a 400 -- that error text is written for
            a person to read, so show it verbatim. */
-        async function post(path, body) {
+        /* `quiet` hands a structured refusal back to the caller instead of
+           toasting it. Only for a refusal the caller can ANSWER -- the
+           duplicate-transfer guard asks a question, and a toast is not a
+           place to answer one. Everything else keeps the old behaviour, so
+           no refusal can go silent by accident. */
+        async function post(path, body, opts) {
             const response = await api(path, { method: 'POST', body: JSON.stringify(body || {}) });
             let data = {};
             try { data = await response.json(); } catch (e) { /* empty body */ }
             if (!response.ok || data.ok === false) {
-                toast(data.error || ('HTTP ' + response.status), 'bad');
+                if (opts && opts.quiet && data && data.ok === false) return data;
+                toast(data.error || data.reason || ('HTTP ' + response.status), 'bad');
                 return null;
             }
             return data;
@@ -5179,6 +5185,21 @@
            Number and is rejected before it is returned if it is not finite,
            which is the specific hole that let a payout be posted as `null`. */
         let askResolve = null;
+
+        /* A yes/no on the dialog `ask` already owns, so ESC, the cross and
+           Cancel all answer the waiting caller through the one path that
+           already exists. `ask` renders inputs; this renders a sentence.
+           Resolves truthy on OK and null on every dismissal. */
+        function confirmDialog(title, message, okLabel) {
+            document.getElementById('ask-title').textContent = title;
+            document.getElementById('ask-ok').textContent = okLabel || 'Yes';
+            document.getElementById('ask-body').innerHTML =
+                '<p class="hint" style="white-space:pre-wrap">'
+                + escapeHtml(String(message)) + '</p>';
+            if (lang === 'ar') translateTree(dlg('dlg-ask'));
+            openModal('dlg-ask');
+            return new Promise(resolve => { askResolve = resolve; });
+        }
 
         function ask(title, fields, okLabel) {
             document.getElementById('ask-title').textContent = title;
@@ -7694,8 +7715,19 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-header').innerHTML = L ? (
                   fCard('Sunk cost', fNum(L.sunk_cost),
                         'fee + what each passed stage actually cost the hedge')
+                /* THREE LEGS, NAMED. This read `K × room left` alone, which
+                   prices only the fall that has not happened yet -- so on a
+                   lineage 8.99% down with 1,146.76 already banked it showed
+                   32.44 and the NET card showed -1,135.44 under a hint
+                   reading "should read ~0". The money the hedge has already
+                   made is the larger half of the answer by the time anyone
+                   looks at this card. See `factory.state`. */
                 + fCard('Recovered if it fails now', fNum(L.recovered_if_it_fails_now),
-                        `K ${fNum(L.k_per_percent)} × ${fNum(L.to_max_loss_pct, 2)}% of room left`
+                        `${fNum(L.recovered_banked)} banked`
+                        + (L.recovered_unrealised
+                            ? ` + ${fNum(L.recovered_unrealised)} open` : '')
+                        + ` + K ${fNum(L.k_per_percent)} × `
+                        + `${fNum(L.to_max_loss_pct, 2)}% still to fall`
                         + (L.shortfall ? `, less the ${fNum(L.shortfall * 100, 2)}% `
                                          + 'friction K is grossed up for' : ''))
                 + fCard('NET if it fails now', fSigned(L.net_if_it_fails_now),
@@ -8582,9 +8614,24 @@ reset ${reset.accounts} account(s) to eval1 and `
         }
 
         async function recordMovement(kind, a, amount, note) {
-            const r = await post('/factory/hedge/movement', {
-                hedge_account_id: a.hedge_account_id, kind: kind,
-                amount: Number(amount), note: note || null });
+            const body = { hedge_account_id: a.hedge_account_id, kind: kind,
+                           amount: Number(amount), note: note || null };
+            let r = await post('/factory/hedge/movement', body, { quiet: true });
+            /* THE GUARD HAS TO BE ANSWERABLE. The host refuses an identical
+               transfer recorded seconds ago -- see `factory.hedge_movement`
+               -- and a refusal with no way to say "yes, twice" would just
+               teach people to work around it. Asked once, in the operator's
+               own words, and then sent deliberately. */
+            if (r && r.ok === false && r.duplicate) {
+                const ok = await confirmDialog('⚠️ Record this twice?',
+                    r.reason + '\n\nThis moves real money. Record it anyway?');
+                if (!ok) { toast('not recorded', 'warn'); return; }
+                body.duplicate_ok = true;
+                r = await post('/factory/hedge/movement', body);
+            } else if (r && r.ok === false) {
+                toast(r.reason || 'refused', 'bad');
+                return;
+            }
             if (!r) return;
             const agrees = Math.abs(r.drift || 0) < 1;
             toast((kind === 'funding' ? 'funded ' : 'withdrew ')

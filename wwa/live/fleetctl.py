@@ -1257,7 +1257,14 @@ def cmd_factory_status(_args) -> int:
         print(f"    K (hedge $/1%) {L['k_per_percent']:.2f}   "
               f"-> a {L['max_loss_pct']:.0f}% fall returns "
               f"{L['k_per_percent'] * L['max_loss_pct']:,.2f}")
-        # The line the whole model exists to make true.
+        # The line the whole model exists to make true, and the three legs
+        # it is made of -- the first of which was missing entirely until
+        # 4 Nov 2026. See `factory.state`.
+        print(f"    recovered     {L['recovered_if_it_fails_now']:,.2f}"
+              f"   = {L['recovered_banked']:,.2f} banked"
+              + (f" + {L['recovered_unrealised']:,.2f} open"
+                 if L.get("recovered_unrealised") else "")
+              + f" + {L['recovered_to_come']:,.2f} still to fall")
         print(f"    NET if it fails now   {L['net_if_it_fails_now']:+,.2f}"
               f"   <- should read ~0")
         print(f"    mandate       v{L['mandate_version']}"
