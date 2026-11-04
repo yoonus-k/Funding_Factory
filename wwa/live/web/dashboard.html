@@ -10045,7 +10045,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <td><span class="pill kind-${f.kind}">${CASH_LABEL[f.kind] || f.kind}</span></td>
                 <td>${f.account_id
                         ? `${f.account_label || ''} <span class="hint">#${f.account_id}</span>`
-                        : '<span class="unset">—</span>'}</td>
+                        : (f.hedge_account_id
+                            ? `${f.hedge_label || 'hedge float'}`
+                              + ` <span class="hint">· its own book is on`
+                              + ` the Hedge tab</span>`
+                            : '<span class="unset">—</span>')}</td>
                 <td class="num ${f.amount < 0 ? 'bad' : 'good'}">${money(f.amount, 2)}</td>
                 <td class="num">${money(f.running, 2)}</td>
                 <td class="hint">${f.reference || f.note || ''}</td>
@@ -10059,6 +10063,14 @@ reset ${reset.accounts} account(s) to eval1 and `
             deposit: 'money in', withdrawal: 'money out', eval_fee: 'evaluation fee',
             fee_refund: 'fee refunded', payout: 'payout', chargeback: 'chargeback',
             adjustment: 'adjustment',
+            /* THESE TWO WERE DRAWN AS COLUMN NAMES, and the account column
+               was a dash -- so a transfer to the hedge float read as a
+               movement with no counterparty. On 4 Nov a funding and two
+               pulls of 571.14 within three minutes looked like a
+               double-booking; they were the float being topped up and then
+               walked back to its 3,000 house level, which the row could not
+               say because it never named the float at all. */
+            hedge_funding: 'into the float', hedge_withdrawal: 'out of the float',
         };
 
         document.getElementById('payout-tbody').addEventListener('click', async (event) => {
