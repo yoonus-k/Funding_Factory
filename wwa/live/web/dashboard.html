@@ -527,6 +527,23 @@
                 color-mix(in srgb, var(--warn) 3%, transparent));
         }
         .offer-lead { font-weight:600; margin-bottom:.35rem; }
+        /* **`.act` IS 30x30.** It is the icon button the tables use, and a
+           sentence-length label inside one is crammed into a 30px column and
+           spills out of the card -- which is exactly what it did. A text
+           button needs its own size. */
+        .offer-btn {
+            background:var(--ov-05); border:1px solid var(--ov-10);
+            color:var(--text-main); border-radius:8px; cursor:pointer;
+            font-size:.88rem; line-height:1; padding:.55rem .9rem;
+            white-space:nowrap; font-family:inherit;
+            transition:background .13s ease, border-color .13s ease;
+        }
+        .offer-btn:hover {
+            background:rgba(94,129,244,.26); border-color:rgba(94,129,244,.5);
+        }
+        .offer-btn:focus-visible {
+            outline:2px solid var(--accent-blue); outline-offset:2px;
+        }
         .offer-acts { margin-top:.7rem; display:flex; gap:.8rem;
                       align-items:center; flex-wrap:wrap; }
         /* THE BOTTOM ROW IS NOT THE HEADLINE. Same card, two thirds of the
@@ -8882,7 +8899,36 @@ reset ${reset.accounts} account(s) to eval1 and `
             // -- the movement nobody wrote down ------------------------------
             const offer = d.transfer_offer;
             const offerEl = document.getElementById('hedge-offer');
-            if (offer) {
+            if (offer && offer.action === 'settle_at_broker') {
+                /* **THE MONEY HAS NOT MOVED YET, so there is nothing to
+                   record and NO BUTTON.** A drift means one of two things
+                   and they look identical in arithmetic: the money moved and
+                   nobody wrote it down, or it was written down and the money
+                   has not. On 4 Nov a withdrawal was recorded here before
+                   the transfer was made at Exness, and the card offered to
+                   book a DEPOSIT of the same size -- which would have left
+                   the books agreeing by accident with two invented
+                   movements in them. Nothing on this page moves money at the
+                   broker, so a button here would be the worst control on it. */
+                hedgeOffer = null;
+                const out = offer.kind === 'hedge_withdrawal';
+                offerEl.style.display = '';
+                offerEl.innerHTML = `<div class="glass-panel panel offer-card">
+                    <div class="offer-lead">⟳ ${fNum(offer.amount, 2)} is
+                        recorded here but has not moved at the broker</div>
+                    <div class="hint">The books show the
+                        ${out ? 'withdrawal' : 'deposit'} and read
+                        ${fNum(offer.book, 2)}; ${escapeHtml(offer.label)}
+                        still holds ${fNum(offer.broker_balance, 2)}.
+                        <b>Make the transfer at the broker</b> — this clears
+                        itself when the balance catches up. Nothing here can
+                        do it for you.</div>
+                    <div class="offer-acts">
+                        <span class="hint">recorded
+                            ${Math.round(offer.standing_for_seconds / 60)} min ago${
+                            offer.note ? ' · ' + escapeHtml(offer.note) : ''}</span>
+                    </div></div>`;
+            } else if (offer) {
                 hedgeOffer = offer;
                 const out = offer.kind === 'hedge_withdrawal';
                 offerEl.style.display = '';
@@ -8899,7 +8945,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                         The amount is measured from the balance, not typed —
                         nothing is written until you say so.</div>
                     <div class="offer-acts">
-                        <button class="act" id="btn-offer-record">Record
+                        <button class="offer-btn" id="btn-offer-record">Record
                             ${out ? 'money out' : 'capital in'} of
                             ${fNum(offer.amount, 2)}</button>
                         <span class="hint">standing for

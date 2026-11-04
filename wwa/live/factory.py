@@ -1548,11 +1548,70 @@ def transfer_offer(conn: sqlite3.Connection,
     drift = float(r["drift"])
     amount = round(abs(drift), 2)
     kind = "hedge_withdrawal" if drift < 0 else "hedge_funding"
+
+    # **THE OTHER THING A DRIFT CAN MEAN, AND IT IS THE COMMON ONE HERE.**
+    #
+    # A difference between the book and the broker has TWO causes and they
+    # produce identical arithmetic:
+    #
+    #   the money moved and nobody wrote it down     -> write it down
+    #   it was written down and the money has not    -> go and move it
+    #
+    # 4 Nov: a withdrawal of 562.36 was recorded on the Hedge tab and the
+    # transfer at Exness had not been made yet. The book went to 3,000.00,
+    # the broker still held 3,562.36, and this function read the resulting
+    # +562.36 as money ARRIVING and offered to record a funding -- which
+    # would have booked a deposit that never happened on top of a withdrawal
+    # that never happened, leaving the books agreeing with the broker by
+    # accident and 562.36 of pure fiction in the ledger.
+    #
+    # The two are told apart by the LAST movement on the account. Recording
+    # a withdrawal that has not landed moves the book DOWN and leaves the
+    # balance, so the drift goes positive by exactly that amount; a funding
+    # that has not landed does the mirror. So a most-recent row whose size
+    # matches the drift and whose direction explains it is not a transfer to
+    # record -- it is one to go and make.
+    #
+    # Only the most recent row, and only to the cent. An older movement of a
+    # coincidentally equal size is not evidence, and this is the direction
+    # in which a wrong guess invents money.
+    last = conn.execute(
+        "SELECT kind, amount, at_ts, note FROM cash_flow "
+        " WHERE hedge_account_id=? AND kind IN ('hedge_funding',"
+        "       'hedge_withdrawal') ORDER BY at_ts DESC, flow_id DESC LIMIT 1",
+        (hid,)).fetchone()
+    unlanded = None
+    if last is not None and abs(abs(float(last["amount"])) - amount) < 0.005:
+        if drift > 0 and last["kind"] == "hedge_withdrawal":
+            unlanded = "hedge_withdrawal"
+        elif drift < 0 and last["kind"] == "hedge_funding":
+            unlanded = "hedge_funding"
     pol = hedger.policy(conn)
     target = float(pol.get("hedge_float_target") or 0.0)
     after = round(float(r["broker_balance"]), 2)
+    if unlanded is not None:
+        out_ = (unlanded == "hedge_withdrawal")
+        return {
+            "hedge_account_id": hid, "label": r["label"],
+            # **NOT A THING TO RECORD. A thing to go and do.** The dashboard
+            # must not offer a button for this: no button here moves money
+            # at Exness, and one that looked as though it did would be the
+            # worst control on the page.
+            "action": "settle_at_broker",
+            "kind": unlanded,
+            "direction": "out of the float" if out_ else "into the float",
+            "amount": amount,
+            "book": r["book"], "broker_balance": r["broker_balance"],
+            "drift": drift, "tolerance": r["tolerance"],
+            "recorded_at": last["at_ts"],
+            "note": last["note"],
+            "standing_for_seconds": int(age),
+            "as_of": r["as_of"],
+        }
+
     return {
         "hedge_account_id": hid, "label": r["label"],
+        "action": "record",
         "kind": kind,
         "direction": "out of the float" if drift < 0 else "into the float",
         "amount": amount,
@@ -3975,7 +4034,21 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
     # Above the float steps below, because those are measured FROM the book
     # and the book is wrong until this one is answered.
     offer = transfer_offer(conn)
-    if offer:
+    if offer and offer.get("action") == "settle_at_broker":
+        # **THE MONEY HAS NOT MOVED YET.** Nothing on this page can move it,
+        # so this names no button -- the same rule as `broker_reset`.
+        out_ = offer["kind"] == "hedge_withdrawal"
+        step("settle_at_broker", "now",
+             "Make the transfer at the broker",
+             ("A withdrawal" if out_ else "A deposit") + " of "
+             + format(offer["amount"], ",.2f") + " is recorded here but "
+             + str(offer["label"]) + " still holds "
+             + format(float(offer["broker_balance"]), ",.2f")
+             + " against books of " + format(float(offer["book"]), ",.2f")
+             + ". Move the money at the broker; the books already show it, "
+             "and this clears itself when the balance catches up.",
+             tab="hedge")
+    elif offer:
         step("record_transfer", "now", "Record the transfer",
              format(offer["amount"], ",.2f") + " went " + offer["direction"]
              + " and is not recorded. The broker says "
