@@ -580,6 +580,13 @@ def _orphans(conn: sqlite3.Connection, account_id: int, broker_trades) -> list[d
 # Limit breaches
 # ---------------------------------------------------------------------------
 
+#: The exact reason string a daily-breach lock carries, so the release below
+#: can tell it from a fail-line lock or one a human set. Named rather than
+#: repeated: two copies of a string that must match is a bug waiting for a
+#: typo, and the thing it would silently stop doing is releasing the lock.
+DAILY_LOCK_REASON = "daily loss limit breached"
+
+
 def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
                  headroom: dict) -> list[str]:
     """Has this account crossed a line the firm cares about?
@@ -605,7 +612,7 @@ def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
 
     if headroom.get("daily") is not None and headroom["daily"] <= 0:
         breached.append(DAILY_BREACH)
-        lock_account(conn, account_id, "daily loss limit breached")
+        lock_account(conn, account_id, DAILY_LOCK_REASON)
         raise_alert(
             conn, DAILY_BREACH, "critical",
             f"daily loss limit breached (-{firm['daily_loss_pct']}% of the "
@@ -616,6 +623,25 @@ def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
             detail={"balance": account["balance"], "headroom": headroom})
     else:
         clear_alert(conn, f"{DAILY_BREACH}:{account_id}")
+        # **AND LET THE LOCK GO WITH IT.** A lock that outlives its
+        # condition is the same fault as an alert that does, and this one
+        # was worse: the alert cleared on the next tick while the lock stayed
+        # for ever, so an account read "online" with no alert against it and
+        # quietly took no trades. Four of them sat like that from 22:00:02 on
+        # 4 Nov.
+        #
+        # ONLY THE DAILY LOCK. The daily allowance genuinely resets -- that
+        # is what makes it daily -- so a day with room again is a real
+        # answer to the question that locked it. A FAIL-line lock is not
+        # released here and must not be: that line does not reset, and the
+        # firm's verdict is not something this can infer from a balance
+        # ticking back up. `routing_lock_reason` is what tells them apart, so
+        # a lock set by a human or by any other rule is left exactly alone.
+        row = conn.execute(
+            "SELECT routing_lock_reason FROM prop_account WHERE account_id=?",
+            (account_id,)).fetchone()
+        if row is not None and row["routing_lock_reason"] == DAILY_LOCK_REASON:
+            unlock_account(conn, account_id, "safety")
 
     # THE ONLY LINE THAT WAS WATCHED IN ONE DIRECTION. Two of this account's
     # three lines killed it and alerted; the third one PASSES it and said

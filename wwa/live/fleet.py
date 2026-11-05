@@ -595,14 +595,45 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
         # balance is the level it is measured down from. See `daily_allowance`.
         daily_floor = account["daily_start_balance"] - (daily_allowance(
             column(account, "starting_balance"), firm["daily_loss_pct"]) or 0.0)
-        # A non-positive equity is a MISSING reading, not a real state. The
-        # column is nullable and only telemetry fills it, so an account that has
-        # never synced carries None -- and a zero arriving from a half-built
-        # payload would otherwise read as a total wipeout and lock a healthy
-        # account through `safety.check_limits`. Falling back to balance is the
-        # safe direction: the fail line still catches a genuinely dead account.
-        mark = the_mark(balance, column(account, "equity"))
-        daily = mark - daily_floor
+        # **THE DAILY LINE IS MEASURED ON EQUITY, NOT ON `the_mark`.**
+        #
+        # `touch_account` anchors the day at the HIGHER of balance and equity
+        # -- deliberately, because that is how the firms word it and it is
+        # the reading that gives the trader least room. This then measured
+        # the current point with `the_mark`, which is the LOWER of the two.
+        # Anchor on the max, measure on the min, and an account that merely
+        # carries an open WINNER across the rollover is instantly reported as
+        # having lost exactly its floating profit -- with no trade, at the
+        # second of the roll.
+        #
+        # 4 Nov 22:00:02, the moment the day turned. Four ladder accounts
+        # holding profitable positions whose master had already closed:
+        #
+        #   acct 1  anchor 100,779.32 (= its equity)   balance 92,685.82
+        #           floor  95,779.32   mark 92,685.82  ->  -3,093.50  LOCKED
+        #   acct 3  anchor 102,447.14                  balance 94,544.95
+        #           floor  97,447.14   mark 94,544.95  ->  -2,902.19  LOCKED
+        #
+        # Both were UP on the day in the only terms the rule is written in.
+        # Every firm that publishes a daily loss limit measures it on the sum
+        # of closed trades AND the floating P&L of open ones -- that is
+        # equity -- and the anchor above already assumes it. Measuring the
+        # two ends of one subtraction on different bases is the whole bug.
+        #
+        # `the_mark` is still right for the FAIL line below: overall
+        # drawdown is a high-water-mark rule and a realised loss does not
+        # come back because an open trade happens to be in profit. The daily
+        # rule is a difference between two points in one day, and both points
+        # have to be the same kind of number.
+        #
+        # A non-positive equity is a MISSING reading, not a real state -- the
+        # column is nullable, only telemetry fills it, and a zero from a
+        # half-built payload would read as a wipeout and lock a healthy
+        # account through `safety.check_limits`. Balance is the fallback.
+        equity_now = column(account, "equity")
+        day_mark = (balance if not equity_now or float(equity_now) <= 0
+                    else float(equity_now))
+        daily = day_mark - daily_floor
 
     target = base * (1 + target_pct / 100.0) - balance
     fail = the_mark(balance, column(account, "equity")) \
