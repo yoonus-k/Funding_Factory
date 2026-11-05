@@ -1580,12 +1580,31 @@ def transfer_offer(conn: sqlite3.Connection,
         " WHERE hedge_account_id=? AND kind IN ('hedge_funding',"
         "       'hedge_withdrawal') ORDER BY at_ts DESC, flow_id DESC LIMIT 1",
         (hid,)).fetchone()
+    #
+    # **AND THE BOOKS MUST NOT HAVE AGREED SINCE.** Size and direction alone
+    # are not enough, because a movement that LANDED leaves exactly the same
+    # evidence once a second, opposite one of the same size follows it:
+    # withdraw 562.36 (it lands, the books agree), then 562.36 arrives from
+    # somewhere else, and the last row is still a withdrawal of 562.36 against
+    # a positive drift. Reading that as unlanded would tell the operator to go
+    # and make a transfer that was made days ago, and would hide a real
+    # deposit while it did so. Suite 36b builds exactly that sequence.
+    #
+    # What settles it is whether the books and the broker ever agreed after
+    # that row was written: `hedge_ledger_drift` is cleared the moment they do
+    # (see `_check_reconciliation`), so a clear stamped after the movement is
+    # proof it landed, and the drift standing now is a different one.
     unlanded = None
     if last is not None and abs(abs(float(last["amount"])) - amount) < 0.005:
-        if drift > 0 and last["kind"] == "hedge_withdrawal":
-            unlanded = "hedge_withdrawal"
-        elif drift < 0 and last["kind"] == "hedge_funding":
-            unlanded = "hedge_funding"
+        agreed = conn.execute(
+            "SELECT 1 FROM alert WHERE dedupe_key=? AND cleared_at IS NOT NULL"
+            "   AND cleared_at >= ? LIMIT 1",
+            (f"hedge_ledger_drift:{hid}", last["at_ts"])).fetchone()
+        if agreed is None:
+            if drift > 0 and last["kind"] == "hedge_withdrawal":
+                unlanded = "hedge_withdrawal"
+            elif drift < 0 and last["kind"] == "hedge_funding":
+                unlanded = "hedge_funding"
     pol = hedger.policy(conn)
     target = float(pol.get("hedge_float_target") or 0.0)
     after = round(float(r["broker_balance"]), 2)
@@ -2399,8 +2418,17 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
         status = "ok"
 
     whys = {
+        # RECOVERED IS NOT CLEARED, but it is not the same sentence either.
+        # An account sitting 8,214.50 UP on the day, under a flag reading
+        # "the firm counts this day as failed", invites the reader to decide
+        # the card is simply broken -- and the next thing it says that they
+        # need is disbelieved too.
         "breached": (f"the day's worst point was {worst_lost:,.2f} down, past the "
-                     f"{float(rule):g}% line — the firm counts this day as failed"),
+                     f"{float(rule):g}% line — most firms fail the day on that "
+                     f"tick, so check theirs"
+                     + (f"; it has since recovered to {mark:,.2f}, "
+                        f"{left:,.2f} above the {floor:,.2f} line"
+                        if left > 0 else "")),
         "stale": "these figures are as stale as the prop agent's last heartbeat",
         "danger": f"{used * 100:,.0f}% of today's allowance is gone",
         "warn": f"{used * 100:,.0f}% of today's allowance is gone",
@@ -3994,13 +4022,27 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
         to_target = float(lineage.get("to_target_pct") or 0.0)
         day_gone = bool(daily and daily.get("breached"))
         tgt = float(lineage.get("target_pct") or 0.0)
-        # FAILURE WINS A TIE. An account can be past both lines at once, and
-        # the firm settles that question in its own favour.
-        if to_fail <= dead_margin or day_gone:
+        # **A BREACHED DAY DOES NOT SETTLE THE ATTEMPT HERE, and it used to.**
+        #
+        # 5 Nov, account 36: equity 108,214.50 against a 108,000 target -- the
+        # stage was PASSED -- while the day's worst tick had been 7,923.50
+        # down, past a 5,000 line, hours earlier. The card went red, the hint
+        # read "FAILED - the day is lost", and the glow sat on the button that
+        # writes `blown`. One press and a passed stage would have been settled
+        # as a failure, the lineage closed, the fee written off and the hedge
+        # profit pulled -- on an account the firm's own dashboard shows at
+        # +8.2%.
+        #
+        # The max-loss line is this host's to judge: it is a price, the books
+        # are its own, and crossing it is permanent. The DAILY line is not.
+        # It is reconstructed from `day_low_equity`, a MIN over raw terminal
+        # ticks, so one bad print from the feed fails the day for the rest of
+        # it and nothing afterwards can clear it -- and the firm's own
+        # verdict, which is the only one that counts, may simply differ.
+        # Evidence worth a step of its own; not grounds to write `blown`.
+        if to_fail <= dead_margin:
             net = lineage.get("net_if_it_fails_now")
-            why = ("past its daily line - the firm counts this attempt over"
-                   if day_gone else
-                   ("%.2f%% from its fail line" % to_fail))
+            why = ("%.2f%% from its fail line" % to_fail)
             tail = ("" if net is None
                     else "; the model says it lands at about "
                     + format(net, "+,.2f"))
@@ -4028,6 +4070,31 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
                      "book it; the books reset to " + format(start, ",.0f")
                      + " and K re-freezes for the next stage.",
                      tab="factory", button="btn-factory-passed")
+
+        # **SAID, NOT ACTED ON.** Ranked below the two endings above because
+        # it names no button and settles nothing: whether the firm has failed
+        # the day is a question for the firm's dashboard, and the answer
+        # changes which of the buttons above is the right one rather than
+        # being a third ending. It is still said every time, because an
+        # operator about to press the UP button on a day the firm has already
+        # written off needs to know that before they press it.
+        if day_gone and daily:
+            worst = float(daily.get("worst_lost") or 0.0)
+            left_now = daily.get("left")
+            back = ("" if left_now is None or float(left_now) <= 0 else
+                    " It is back above that line now, at "
+                    + format(float(daily.get("mark") or 0.0), ",.2f") + ".")
+            step("day_breached", "soon", "Check the day with the firm",
+                 "Today's worst tick on account " + str(lineage["account_id"])
+                 + " was " + format(worst, ",.2f") + " down, past the "
+                 + format(float(daily.get("rule_pct") or 0.0), "g")
+                 + "% daily line at "
+                 + format(float(daily.get("floor") or 0.0), ",.2f")
+                 + "." + back + " Most firms fail the day on the worst tick, "
+                 "so open their dashboard before settling this attempt "
+                 "either way - this reading is built from terminal ticks and "
+                 "their verdict is the one that counts.",
+                 tab="factory")
 
     # ---- 3. MONEY THAT MOVED AND WAS NOT WRITTEN DOWN --------------------
     #

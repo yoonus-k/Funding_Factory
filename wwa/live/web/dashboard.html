@@ -8099,14 +8099,26 @@ reset ${reset.accounts} account(s) to eval1 and `
             // in points of the starting balance: 0.25 on a 100,000 account
             // failing at 9% calls anything at or below 91,250.
             //
-            // A DAILY BREACH COUNTS TOO. The firm has already failed the day,
-            // so the attempt is over whatever the max-loss line says -- and
-            // on 4 Nov that was the true state of account 35.
+            // **A BREACHED DAY IS NOT ONE OF THE TWO.** It was, and on
+            // 5 Nov account 36 sat at 108,214.50 against a 108,000 target --
+            // the stage PASSED -- painted red, captioned "FAILED, the day is
+            // lost", with the glow on the button that writes `blown`.
+            //
+            // The max-loss line is this host's to judge: a fixed price, its
+            // own books, permanent once crossed. The daily line is not. It is
+            // rebuilt from `day_low_equity`, a MIN over raw terminal ticks,
+            // so one bad print fails the day for the rest of it and nothing
+            // clears it -- and the firm's verdict, the only one that settles
+            // an attempt, may differ. It is said in `dayNote` and carried as
+            // its own step; it does not colour the lineage.
             const live = pairs_open(d.pairs);
             const deadMargin = pol.lineage_dead_margin_pct ?? 0.25;
             const dayGone = !!(d.daily && d.daily.breached);
+            const dayNote = dayGone
+                ? ` · ⚠ today's worst tick passed the daily line — check the firm`
+                : '';
             const hitTarget = !!L && L.to_target_pct <= 0;
-            const hitFail = !!L && (L.to_max_loss_pct <= deadMargin || dayGone);
+            const hitFail = !!L && L.to_max_loss_pct <= deadMargin;
             // Failure wins a tie: an account can be past both lines at once,
             // and the firm settles that question in its own favour.
             const lineTone = hitFail ? 'dead' : (hitTarget ? 'hit' : null);
@@ -8126,17 +8138,16 @@ reset ${reset.accounts} account(s) to eval1 and `
                         + ` · fails at -${fNum(L.max_loss_pct, 2)}%`,
                         lineTone)
                      + fCard('Equity', fNum(L.equity, 0),
-                        hitFail
-                            ? `<b>FAILED</b> — ${dayGone
-                                ? 'the day is lost; the firm counts this attempt over'
-                                : `${fNum(L.to_max_loss_pct, 2)}% from the `
-                                  + `${fNum(L.starting_balance * (1 - L.max_loss_pct / 100), 0)} line`}`
+                        (hitFail
+                            ? `<b>FAILED</b> — ${fNum(L.to_max_loss_pct, 2)}% from the `
+                              + `${fNum(L.starting_balance * (1 - L.max_loss_pct / 100), 0)} line`
                               + ' · press ▼ to settle it'
                         : hitTarget
                             ? `<b>TARGET REACHED</b> — ${fNum(L.starting_balance * (1 + L.target_pct / 100), 0)}`
                               + ' is made · press ▲ to book the stage'
                         : `of ${fNum(L.starting_balance, 0)} · ${fNum(L.to_target_pct, 2)}%`
-                          + ` to target · ${fNum(L.to_max_loss_pct, 2)}% to max loss`,
+                          + ` to target · ${fNum(L.to_max_loss_pct, 2)}% to max loss`)
+                        + dayNote,
                         lineTone)
                      : fCard('Nothing on the line', '—',
                              'press ＋ to buy a challenge and freeze K for Phase 1'));
@@ -8575,7 +8586,9 @@ reset ${reset.accounts} account(s) to eval1 and `
               <div class="glass-panel metric-card daily-card tone-${tone}">
                 <div class="metric-title">${banked ? "Today's gain" : "Today's loss"}
                     <span class="metric-note">${q.breached
-                        ? '<span class="daily-flag">LIMIT BREACHED</span> · '
+                        ? `<span class="daily-flag">${(q.left || 0) > 0
+                            ? 'LIMIT BREACHED EARLIER' : 'LIMIT BREACHED'
+                          }</span> · `
                         : ''}resets ${q.reset_label} in ${hhmm(q.seconds_to_reset)}</span>
                 </div>
                 <div class="metric-value">${banked
