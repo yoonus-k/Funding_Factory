@@ -529,7 +529,9 @@
         /* The preview half of the purchase dialog: a plain two-column
            readout, because every line of it is "name: number" and a table
            that says so is easier to scan than prose. */
-        .buy-preview { margin-top:.9rem; }
+        /* The readout sits BELOW the fields, full width, and must not be
+           squeezed by the column's `max-width` the inputs carry. */
+        .buy-preview { margin-top:.2rem; max-width:none; }
         .buy-preview .bp-head {
             font-size:.72rem; letter-spacing:.08em; text-transform:uppercase;
             color:var(--text-dim); margin:.9rem 0 .35rem;
@@ -1830,32 +1832,49 @@
            to the money, and the fee field's runs to four lines -- and a
            two-column grid puts that beside a one-line hint and leaves the
            eye hunting for which control belongs to which sentence. */
-        #ask-body { display:flex; flex-direction:column; gap:1.15rem; }
-        #ask-body label {
+        /* **A STACKED FORM: label, its own hint, then the field.**
+           `.form-grid` is the other shape -- a two-column grid of short
+           labels -- and it has no room for a hint per field, which is why
+           `.form-grid .hint` spans the whole row as a sibling instead.
+           Where every field needs its own sentence, this is the one to use.
+
+           It was written as `#ask-body`, private to one dialog, and the next
+           form that needed it got no layout at all: `dlg-buy` rendered its
+           labels, hints and inputs as one run-on paragraph with the inputs
+           wedged into the middle of sentences. An id is a bad home for a
+           layout two things want. */
+        #ask-body, .stack-form {
+            display:flex; flex-direction:column; gap:1.15rem;
+        }
+        #ask-body label, .stack-form label {
             display:flex; flex-direction:column; gap:.4rem;
             font-size:.95rem; font-weight:600; color:var(--text,var(--ink-bright));
         }
-        #ask-body label .hint {
+        #ask-body label .hint, .stack-form label .hint {
             font-size:.79rem; font-weight:400; line-height:1.5;
             color:var(--text-dim,var(--text-dim)); max-width:70ch; margin:0;
         }
-        #ask-body input, #ask-body select {
+        #ask-body input, #ask-body select,
+        .stack-form input, .stack-form select {
             background:var(--field-bg); border:1px solid var(--ov-12);
             color:var(--text-main); padding:.55rem .65rem; border-radius:8px;
             font-size:.95rem; font-family:inherit; font-weight:400;
             width:100%; max-width:26rem;
         }
-        #ask-body input:focus-visible, #ask-body select:focus-visible {
+        #ask-body input:focus-visible, #ask-body select:focus-visible,
+        .stack-form input:focus-visible, .stack-form select:focus-visible {
             outline:none; border-color:rgba(94,129,244,.75);
             box-shadow:0 0 0 3px rgba(94,129,244,.2);
         }
         /* A required field that is empty should say so where the eye already
            is, not only in the browser's own bubble. */
-        #ask-body input:required:invalid, #ask-body select:required:invalid {
+        #ask-body input:required:invalid, #ask-body select:required:invalid,
+        .stack-form input:required:invalid, .stack-form select:required:invalid {
             border-color:rgba(224,132,132,.5);
         }
         @media (max-width:620px) {
-            #ask-body input, #ask-body select { max-width:none; }
+            #ask-body input, #ask-body select,
+            .stack-form input, .stack-form select { max-width:none; }
         }
 
         .modal-body .form-grid { padding:0; background:none; border:none; box-shadow:none; }
@@ -4397,7 +4416,7 @@
                 <span class="modal-title">＋ Buy a challenge</span>
                 <button type="button" class="modal-x" data-close>✕</button>
             </div>
-            <div class="modal-body">
+            <div class="modal-body stack-form">
                 <label>Which firm
                     <span class="hint">its numbers ARE the stage parameters —
                         the target, the fail line, the daily limit and K all
