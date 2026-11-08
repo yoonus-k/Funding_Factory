@@ -462,6 +462,21 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
     # It goes in THIS query and not in the four callers because `evaluate` is
     # the single definition of a routing decision: `route` writes from it,
     # `forecast` draws the ghost column from it, and `rehearse` replays it.
+    #
+    # **AND A CLOSED ACCOUNT IS NOT A CANDIDATE AT ALL.** It was skipped
+    # rather than excluded, which was harmless only because nothing closed
+    # was ever in the set: the factory's settled lineages were filtered out
+    # by the clause above, and the ladder rarely closes one. Dropping that
+    # clause put TWELVE dead lineages -- accounts 25 to 36, every attempt
+    # this factory has ever settled -- into the forecast, and because
+    # `node_unbound` is checked BEFORE `closed_at` they arrived as a
+    # permanent "no terminal bound" in the calendar's fault tally. That is
+    # the precise warning suite 32 already calls one nobody reads.
+    #
+    # A closed account cannot be routed to under any condition, so it is not
+    # an answer to "who would copy the next trade" and does not belong in
+    # the list the question returns.
+    #
     # IMPORTED HERE, NOT AT THE TOP. `factory` imports `control`, and
     # `control` imports this module -- so a module-level import would close
     # the ring and whichever of the three loaded first would win. One local
@@ -483,6 +498,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
           LEFT JOIN occupancy o
                  ON o.account_id = a.account_id AND o.to_seq IS NULL
           LEFT JOIN node n ON n.account_id = a.account_id AND n.role = 'slave'
+         WHERE a.closed_at IS NULL
          ORDER BY a.account_id
     """).fetchall()
     if guard is None:
@@ -536,6 +552,9 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
             verdicts.append(skip(SKIP_NODE_STALE))
             continue
         if row["closed_at"]:
+            # Unreachable while the query filters them, and kept because the
+            # query is the kind of thing that gets edited. A closed account
+            # reaching here is a bug, and saying so costs one comparison.
             verdicts.append(skip(SKIP_ACCOUNT_CLOSED))
             continue
         if row["routing_locked"]:
