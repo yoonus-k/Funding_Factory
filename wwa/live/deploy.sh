@@ -579,8 +579,7 @@ if [ -f "$APP_DIR/wwa/live/mt5.sh" ]; then
     # file not found", which names neither the file nor the reason. The
     # watchdog then cannot run either, so the one thing that would have said
     # the launcher was broken is broken by the same change.
-    sed 's/
-$//' "$APP_DIR/wwa/live/mt5.sh" > /tmp/mt5.install
+    sed 's/$//' "$APP_DIR/wwa/live/mt5.sh" > /tmp/mt5.install
     if bash -n /tmp/mt5.install 2>/dev/null; then
         install -m 755 /tmp/mt5.install /usr/local/bin/mt5
         echo "      /usr/local/bin/mt5 installed"
