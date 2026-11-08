@@ -2840,16 +2840,22 @@ def test_todays_room_comes_from_the_firm():
     conn.execute("UPDATE firm SET daily_reset_hour_utc=21 WHERE firm_id='wb'")
     aid = open_one(conn)
     acc = _as_today(conn, aid, daily_start_balance=100_000.0,
-                    balance=97_000.0, equity=101_000.0,
+                    balance=97_000.0, equity=97_000.0,
                     day_low_balance=97_000.0, day_low_equity=97_000.0)
 
     room = factory.daily_room(conn, acc)
     check("the rule is the firm's, not ours", room["rule_pct"], 5.0)
     check("the allowance is that percent of the day's opening",
           room["allowance"], 5_000.0)
-    # FLOATING PROFIT DOES NOT BUY BACK WHAT THE DAY HAS SPENT. 101,000 of
-    # equity on a 97,000 balance is still 3,000 of the day's allowance gone.
-    check("the mark is the WORSE of balance and equity", room["mark"], 97_000.0)
+    # **THE MARK IS EQUITY, which is the figure the firm fails the day on.**
+    # It used to be the worse of balance and equity -- right for the FAIL
+    # line, which is a high-water-mark rule, and wrong for this one, which is
+    # a distance between two points on ONE day. `touch_account` anchors that
+    # day at the HIGHER of the two, so measuring with the lower is two ends of
+    # one subtraction on different bases: on 4 Nov at 22:00:02 it reported
+    # four accounts carrying open WINNERS as down by exactly their floating
+    # profit, and locked all four.
+    check("the mark is equity, the figure the firm judges", room["mark"], 97_000.0)
     check("lost today is measured from the day's opening", room["lost"], 3_000.0)
     check("...as a percent of it", room["lost_pct"], 3.0)
     check("left is what the allowance has not spent", room["left"], 2_000.0)
@@ -2863,11 +2869,27 @@ def test_todays_room_comes_from_the_firm():
     check("a floating loss spends the allowance before it settles",
           factory.daily_room(conn, acc)["lost"], 4_000.0)
 
+    # ...and floating PROFIT is distance, not spending. 101,000 of equity on a
+    # 97,000 balance is 6,000 clear of a 95,000 floor, and none of it banked:
+    # the balance is 3,000 DOWN, so a close would take the room with it.
+    acc = _as_today(conn, aid, balance=97_000.0, equity=101_000.0,
+                    day_low_balance=97_000.0, day_low_equity=97_000.0)
+    room = factory.daily_room(conn, acc)
+    check("floating profit is distance from the floor", room["left"], 6_000.0)
+    check("...and spends nothing", room["lost"], 0.0)
+    check("...and banks nothing, because the balance is DOWN 3,000",
+          room["banked_closed"], 0.0)
+    # The DAY is up 1,000 (equity 101,000 against a 100,000 open), all of it
+    # floating. The 4,000 is the position's own P&L, which is a different
+    # quantity and not what this card measures.
+    check("...the 1,000 the day is up being entirely floating",
+          room["banked_floating"], 1_000.0)
+
     # THE LINES MOVE WITH THE FIRM'S RULE. Same 3,000 lost, a 4% firm: now
     # 75% of the allowance is gone and the card is red rather than amber. This
     # is the whole reason the thresholds are shares and not percentages.
     conn.execute("UPDATE firm SET daily_loss_pct=4 WHERE firm_id='wb'")
-    acc = _as_today(conn, aid, balance=97_000.0, equity=101_000.0,
+    acc = _as_today(conn, aid, balance=97_000.0, equity=97_000.0,
                     day_low_balance=97_000.0, day_low_equity=97_000.0)
     room = factory.daily_room(conn, acc)
     check("a tighter firm rule tightens the allowance", room["allowance"], 4_000.0)
@@ -2991,15 +3013,31 @@ def test_a_banked_gain_is_room_the_day_earned():
     check("...and the same share of the opening",
           fleet.headroom(acc, firm)["daily_pct"], room["left_pct"])
 
-    # A FLOATING gain buys nothing. The mark is the worse of balance and
-    # equity, so 104,000 of equity on a 100,000 balance is still a day with
-    # exactly the firm's 5% of room -- unrealised profit can evaporate before
-    # it is ever room, and the firms do not grant it either.
+    # **A FLOATING GAIN IS DISTANCE, AND IT IS NOT BANKED. Both halves, and
+    # they used to be the same answer.**
+    #
+    # This asserted 5,000 of room on 104,000 of equity -- the worse of the two
+    # -- and that rule is right for the FAIL line and wrong for this one. The
+    # floor is a FIXED PRICE and the firm fails the day when EQUITY falls
+    # through it, so an account at 104,000 against a 95,000 floor is 9,000
+    # from failing. Measuring with the min while `touch_account` anchors with
+    # the max is what locked four healthy accounts on 4 Nov.
+    #
+    # What the old assertion was really protecting is still protected, and now
+    # by its own name: `banked_closed`. A balance only moves when a position
+    # CLOSES, so that is the realised half by definition, and it is 0 here.
+    # The card prints the gap so nobody reads floating profit as earned room.
     acc = _as_today(conn, aid, balance=100_000.0, equity=104_000.0,
                     day_low_balance=100_000.0, day_low_equity=100_000.0)
     room = factory.daily_room(conn, acc)
-    check("a floating gain banks nothing", room["banked"], 0.0)
-    check("...and the room is the firm's rule", room["left"], 5_000.0)
+    check("a floating gain banks nothing", room["banked_closed"], 0.0)
+    check("...and is reported as floating, to the cent",
+          room["banked_floating"], 4_000.0)
+    check("...while the room is the real distance to the floor",
+          room["left"], 9_000.0)
+    check("...which is what the fleet table says too, or the two halves of "
+          "the page disagree about the line that kills an account",
+          fleet.headroom(acc, firm)["daily"], room["left"])
 
     # Give it back and the floor has not moved: 104,000 down to 96,000 is
     # 4,000 of the allowance gone, not a day still 9,000 clear.
@@ -3037,7 +3075,16 @@ def test_the_worst_point_is_what_failed_it():
                     balance=96_984.0, equity=100_077.0,
                     day_low_balance=96_080.5, day_low_equity=91_741.0)
     room = factory.daily_room(conn, acc)
-    check("the current figure alone looks survivable", room["lost"], 3_016.0)
+    # Equity is 100,077 -- the realised 3,016 loss is more than covered by an
+    # open position 3,093 up, so RIGHT NOW the day is 77 ahead and has spent
+    # nothing. That is the whole reason `worst_lost` exists: the firm judges
+    # the worst tick, and the current figure not merely understates the
+    # danger here, it denies it outright.
+    check("the current figure says the day has spent nothing",
+          room["lost"], 0.0)
+    check("...and is up, on equity", room["banked"], 77.0)
+    check("...none of which is closed; the balance is 3,016 DOWN",
+          room["banked_closed"], 0.0)
     check("the day's worst point does not", room["worst_lost"], 8_259.0)
     check("...which is 8.26% of the day's opening", room["worst_pct"], 8.259)
     check("so the day is breached", room["breached"], True)

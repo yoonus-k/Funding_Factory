@@ -2306,7 +2306,8 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
         "danger_share": float(pol.get("daily_danger_share") or 0.0),
         "anchor": None, "balance": None, "equity": None, "mark": None,
         "floor": None, "lost": None, "lost_pct": None,
-        "banked": None, "banked_pct": None, "allowance": None,
+        "banked": None, "banked_closed": None, "banked_floating": None,
+        "banked_pct": None, "allowance": None,
         "limit": None, "limit_pct": None,
         "left": None, "left_pct": None, "used_share": None,
         "worst_mark": None, "worst_lost": None, "worst_pct": None,
@@ -2343,10 +2344,35 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
                       " — today's opening balance is not known yet")
         return out
 
-    # The worse of the two, which is how every firm publishing a daily rule
-    # counts it: floating LOSS spends the allowance the moment it exists, and
-    # floating PROFIT does not buy back what the day has already spent.
-    mark = balance if equity is None else min(balance, equity)
+    # **EQUITY, IN BOTH DIRECTIONS -- and this used to be the worse of the
+    # two.**
+    #
+    # `fleet.touch_account` anchors the day at the HIGHER of balance and
+    # equity because that is how the firms word it. `fleet.headroom` measures
+    # the current point on equity for the same reason, after anchoring on the
+    # max and measuring on the min manufactured a loss out of nothing on
+    # 4 Nov at 22:00:02 -- four ladder accounts carrying open WINNERS across
+    # the rollover, each reported down by exactly its floating profit, all
+    # four locked.
+    #
+    # THIS FUNCTION WAS NOT CHANGED WITH IT, so for five days the fleet table
+    # and the Factory card disagreed about the one line that can kill an
+    # account inside a session: on a floating profit of 8,000 the table read
+    # 13,000 of room and the card read 5,000. That is the exact split the
+    # comment below the floor already warns about, re-opened.
+    #
+    # The floor is a FIXED PRICE and the firm fails the day when EQUITY falls
+    # through it, so the distance to it is an equity reading. The
+    # conservative half is unchanged and is the half that protects the
+    # account: a floating LOSS still spends the allowance the moment it
+    # exists, because `equity` is already below `balance` there.
+    #
+    # One mark for all of it, rather than one for the distance and another
+    # for the shares, so `left == limit - lost` stays an identity instead of
+    # becoming an approximation. What that costs is the WORD "banked": a gain
+    # that is still floating is counted here, so `banked_closed` is reported
+    # beside it and the card says which part is real.
+    mark = balance if equity is None else equity
     # A PERCENT OF THE INITIAL BALANCE, not of the day's opening one. See
     # `fleet.daily_allowance`: the two agree only while a day opens exactly
     # where the account started, and this one reports room the firm grants.
@@ -2375,7 +2401,11 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
     # it is ever room.
     floor = anchor - allowance
     lost = max(0.0, anchor - mark)
-    banked = max(0.0, mark - anchor)        # closed and settled, today
+    banked = max(0.0, mark - anchor)        # what the day is up, floating too
+    # ...and how much of that a CLOSE actually put there. A balance only
+    # moves when a position closes, so this is the realised half by
+    # definition, and it is what the card means when it says "banked".
+    banked_closed = max(0.0, balance - anchor)
     limit = allowance + banked              # what today may lose in total
     left = mark - floor                     # == limit - lost, by construction
 
@@ -2433,8 +2463,10 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
         "danger": f"{used * 100:,.0f}% of today's allowance is gone",
         "warn": f"{used * 100:,.0f}% of today's allowance is gone",
         "ok": (f"{left:,.2f} of room left before {floor:,.2f} fails the day"
-               + (f" — the firm's {allowance:,.2f} plus {banked:,.2f} banked "
-                  f"today" if banked > 0.005 else "")),
+               + (f" — the firm's {allowance:,.2f} plus {banked:,.2f} the day "
+                  f"is up" if banked > 0.005 else "")
+               + (f", of which {banked - banked_closed:,.2f} is still floating"
+                  if banked - banked_closed > 0.005 else "")),
     }
     # **EVERY PERCENT ON THIS CARD IS A SHARE OF THE STARTING BALANCE**, which
     # is the unit the firm publishes its rule in and now the unit the
@@ -2455,6 +2487,8 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
         "floor": round(floor, 2),
         "lost": round(lost, 2), "lost_pct": round(lost / span * 100.0, 4),
         "banked": round(banked, 2),
+        "banked_closed": round(banked_closed, 2),
+        "banked_floating": round(max(0.0, banked - banked_closed), 2),
         "banked_pct": round(banked / span * 100.0, 4),
         "allowance": round(allowance, 2),
         "limit": round(limit, 2), "limit_pct": round(limit / span * 100.0, 4),

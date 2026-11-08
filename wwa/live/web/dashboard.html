@@ -8644,6 +8644,15 @@ reset ${reset.accounts} account(s) to eval1 and `
                is the worse of balance and equity, so floating profit is never
                counted as room. */
             const banked = (q.banked || 0) > 0.005;
+            /* **HOW MUCH OF IT IS REAL.** The server measures the day on
+               EQUITY in both directions, so `banked` counts a gain that is
+               still floating -- correct for the distance to the floor, which
+               is the number this card is for, and wrong for the word
+               "banked". `banked_closed` is the part a close actually put
+               there, and the gap between them is said out loud rather than
+               left for the reader to be surprised by when the position
+               reverses. */
+            const floating = Math.max(0, (q.banked || 0) - (q.banked_closed || 0));
             /* ONE CARD, not a banner. Everything the wide strip carried is
                still here -- it is two hint lines and a bar instead of five
                columns across the page. */
@@ -8665,14 +8674,24 @@ reset ${reset.accounts} account(s) to eval1 and `
                 </div>
                 <div class="hint" title="The day fails below
                     ${fNum(q.floor, 2)} — ${fNum(q.anchor, 2)} at the open,
-                    less the firm's ${q.rule_pct}%. That price is fixed when
-                    the day opens, so a gain closed today is room on top of
-                    it."><b>${fNum(q.left, 2)}</b> of room — ${banked
+                    less the firm's ${q.rule_pct}%. That price is FIXED when
+                    the day opens and does not move, so the room left is the
+                    distance from where the account stands now down to it —
+                    measured on equity, the same figure the firm fails the
+                    day on."><b>${fNum(q.left, 2)}</b> of room — ${banked
                     ? `today's limit is <b>${fNum(q.limit_pct, 2)}%</b>, the
                        firm's ${q.rule_pct}% plus ${fNum(q.banked_pct, 2)}%
-                       banked today`
+                       the day is up`
                     : `the firm's ${q.rule_pct}% of ${fNum(q.anchor, 0)}`}
                     · fails below <b>${fNum(q.floor, 2)}</b></div>
+                ${floating > 0.005 ? `<div class="hint"
+                    title="A balance only moves when a position closes, so
+                    anything above it is still in the market. This much of
+                    today's gain goes away if the open position reverses, and
+                    the room above takes it with it."
+                    >${fNum(floating, 2)} of that is still floating${
+                    (q.banked_closed || 0) > 0.005
+                        ? ` · ${fNum(q.banked_closed, 2)} is closed` : ''}</div>` : ''}
                 ${q.awaiting_broker ? `<div class="hint" style="color:var(--accent-amber)"
                     title="A balance cannot move without a trade, so a reading
                     that disagrees with freshly-stated books is the terminal
