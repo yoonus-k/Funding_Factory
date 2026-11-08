@@ -3893,10 +3893,19 @@ def test_the_next_step_is_named_on_every_path():
     _as_today(conn, aid, balance=down, equity=down,
               day_low_balance=down, day_low_equity=down,
               daily_start_balance=start)
+    # ...and the day is gone too, because this drop is 8.875% against a 5%
+    # daily allowance. Both are true, and they are DIFFERENT KINDS of true:
+    # the fail line is this host's own books and is permanent, the daily line
+    # is rebuilt from terminal ticks and is the firm's to judge. So the
+    # advisory rides along BELOW the settle step rather than replacing it or
+    # being hidden by it.
     check("inside the dead margin, the attempt is settled",
-          ids(), ["settle_blown"])
+          ids(), ["settle_blown", "day_breached"])
+    check("...settling comes FIRST", ids()[0], "settle_blown")
     check("...with the DOWN button named",
           one("settle_blown")["button"], "btn-factory-blown")
+    check("...and the day's advisory names NO button, because nothing on "
+          "this page settles a day", one("day_breached")["button"], None)
 
     # ---- a FUNDED account pays out; it does not advance ------------------
     conn.execute("UPDATE prop_account SET phase='funded', status='funded' "
@@ -4956,6 +4965,142 @@ def test_a_brokers_clock_moving_under_the_daily_line_is_noticed():
                        ).fetchone()["n"], 0)
 
 
+def test_k_is_sized_on_the_fall_that_is_left():
+    """**38a. A stage opened above its starting balance has further to fall.**
+
+    K is `sunk / (the fall still available - friction)`, and until v38 "the
+    fall still available" was read off the firm as its max-loss percentage.
+    That is right for every lineage bought fresh -- `advance` resets the books
+    to the stage's starting balance and `open_lineage` creates the account at
+    it, so the stage always opens exactly where the firm measures from.
+
+    It stops being right the moment a lineage opens part-way up, and it fails
+    in the one direction `hedger.mandate` names as forbidden: the hedge pays
+    out MORE than was sunk, and failing the challenge becomes profitable.
+
+    The first half of this is the no-op proof, and it has to be EXACT rather
+    than within a tolerance -- `100000 * (1 - 0.10)` is not reliably 90000.0 in
+    binary floating point, which is why `_spans_for` returns the firm's own
+    figures untouched when nothing has moved.
+    """
+    conn = fresh()
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id='wb'").fetchone()
+    p = hedger.stage_params(conn, firm, "eval1")
+
+    aid = open_one(conn)
+    base = hedger.start_stage(conn, aid, "eval1", sunk_cost=600.0)
+    # Stating the starting balance explicitly must change NOTHING.
+    same = hedger.start_stage(conn, aid, "eval1", sunk_cost=600.0,
+                              entry_balance=100000.0)
+    check("stating the starting balance changes no K at all",
+          same["k_per_percent"] == base["k_per_percent"], True)
+    check("...and the spans ARE the firm's own two numbers",
+          (base["cover_points"], base["climb_points"]),
+          (p.mll_points, p.target_points))
+    check("...exactly, not to a tolerance",
+          base["cover_points"] == p.mll_points
+          and base["climb_points"] == p.target_points, True)
+
+    # ---- and now one that opens 1.5 points up ---------------------------
+    up = hedger.start_stage(conn, aid, "eval1", sunk_cost=600.0,
+                            entry_balance=101500.0)
+    check("the fall available is measured to the fail line",
+          up["cover_points"], 11.5)
+    check("...and the climb only to what is left of the target",
+          up["climb_points"], 6.5)
+    check("K is smaller, because there is further to fall",
+          up["k_per_percent"] < base["k_per_percent"], True)
+
+    # **THE WHOLE POINT.** A blow-up returns what was sunk, grossed up for the
+    # friction K was grossed up for -- not 15% more.
+    ratio = float(hedger.policy(conn)["hedge_ratio"])
+    check("a blow-up from there returns the sunk cost, not more",
+          up["expected_fail_gain"], ratio * 600.0 * up["cover_points"]
+          / (up["cover_points"] - up["friction_allowance"]))
+    check("...where the OLD span would have overpaid by the ratio of the two",
+          base["k_per_percent"] * up["cover_points"]
+          > up["expected_fail_gain"] * 1.1, True)
+
+    # ---- the stage row records where it actually started ----------------
+    row = hedger.open_stage(conn, aid)
+    check("the stage row keeps the entry balance", row["entry_balance"], 101500.0)
+    check("...and `prop_balance_in` is that too, so the friction estimator "
+          "measures only the move the hedge was present for",
+          row["prop_balance_in"], 101500.0)
+    check("...and both spans are frozen with it",
+          (row["cover_points"], row["climb_points"]), (11.5, 6.5))
+
+    # ---- the pass premium is charged over the climb, not the target -----
+    conn.execute("UPDATE prop_account SET balance=? WHERE account_id=?",
+                 (108000.0, aid))
+    settled = hedger.close_stage(conn, aid, outcome="passed")
+    check("a pass is charged over the climb it actually made",
+          settled["booked_pass_cost"],
+          up["k_per_percent"] * 6.5, tol=0.02)
+
+
+def test_a_pass_is_a_new_set_of_books():
+    """**38b. `promote` left the ladder reading the old stage's balance.**
+
+    The firm does not hand back the same account at a higher level, it issues
+    a fresh one starting at the stage's own balance. `control.promote` changed
+    the phase, re-seated the account and left `balance`, `equity` and the
+    daily window where the PREVIOUS stage ended -- so an account promoted
+    after passing at 108,000 read 108,000 at eval2 against a starting balance
+    of 100,000.
+
+    `factory.advance` has always done this correctly. This is the same three
+    lines on the ladder's path, so both now agree on what a pass IS.
+    """
+    conn = fresh()
+    # `fresh()` imports the FACTORY policy; seating and promotion need the
+    # FLEET one, which is a different table and a different question.
+    imported = control.policy_import(
+        conn, Path(__file__).resolve().parents[1] / "wwa" / "config"
+        / "defaults.yaml", actor="check")
+    check("the fleet policy is loaded", imported.get("ok", True), True)
+    r = control.account_add(conn, firm_id="wb", login="L1", server="S",
+                            phase="eval1", actor="check")
+    aid = int(r["account_id"])
+    seated = control.seat(conn, aid, "eval1", actor="check")
+    check("...and the account takes a seat", seated.get("ok", True), True)
+    # It passed at 108,000, and the ladder's books still say so.
+    conn.execute("""UPDATE prop_account SET balance=108000, equity=108000,
+                        peak_balance=108000, max_drawdown_pct=4.0
+                    WHERE account_id=?""", (aid,))
+
+    out = control.promote(conn, aid, "eval2", actor="check")
+    check("the promotion is recorded", out["ok"], True)
+
+    a = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                     (aid,)).fetchone()
+    check("the books are restated to the new stage's own balance",
+          a["balance"], 100000.0)
+    check("...and the equity with them, or the fail line reads the old "
+          "stage's floating P&L", a["equity"], 100000.0)
+    check("...and the peak, or a trailing rule measures from a balance that "
+          "no longer exists", a["peak_balance"], 100000.0)
+    check("...and the drawdown accumulator is the new stage's, not the "
+          "old one's", a["max_drawdown_pct"], 0.0)
+    check("the daily window opens there too", a["daily_start_balance"], 100000.0)
+    check("...with no low carried over from the stage before",
+          (a["day_low_balance"], a["day_low_equity"]), (100000.0, 100000.0))
+    # The one that makes the next snapshot answerable rather than believed.
+    check("...and the books are stated, so a stale terminal reading is "
+          "frozen rather than trusted", a["books_opened_at"] is not None, True)
+    check("the phase moved", a["phase"], "eval2")
+
+    # AND THE REASON THIS MATTERS HERE: a lineage opened on those books now
+    # freezes K against the fall that really exists.
+    hedger.start_stage(conn, aid, "eval2", sunk_cost=600.0)
+    led = hedger.read_ledger(conn, aid)
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id='wb'").fetchone()
+    p2 = hedger.stage_params(conn, firm, "eval2")
+    check("so a lineage opened on them sizes K on the firm's own span, "
+          "not on 18 points of fall that do not exist",
+          led["cover_points"], p2.mll_points)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -5022,6 +5167,8 @@ def main() -> int:
     test_a_dropped_critical_is_not_silent()
     test_the_two_hosts_clocks_are_compared()
     test_a_brokers_clock_moving_under_the_daily_line_is_noticed()
+    test_k_is_sized_on_the_fall_that_is_left()
+    test_a_pass_is_a_new_set_of_books()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

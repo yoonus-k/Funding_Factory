@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 
 
 class SchemaVersionError(RuntimeError):
@@ -2033,6 +2033,43 @@ V37 = [
     "DROP INDEX IF EXISTS ix_snapshot_node_ts",
 ]
 
+V38 = [
+    # **THE TWO SPANS K IS FROZEN AGAINST, written down rather than assumed.**
+    #
+    # K is `sunk / (the fall still available - friction)`, and until now "the
+    # fall still available" was read off the firm as its max-loss percentage.
+    # That is correct for every lineage that has ever run here, because
+    # `advance` resets the books to the stage's starting balance before
+    # freezing K and `open_lineage` creates the account at it -- so the stage
+    # always opened exactly where the firm measures from.
+    #
+    # It stops being correct the moment a lineage opens part-way up, and it
+    # fails in the one direction that matters: a stage opened at 101,500
+    # against a 90,000 line has 11.5 points of fall, and K sized on 10 pays
+    # 672.90 on a blow-up against 550 sunk. Failing the challenge becomes the
+    # profitable outcome.
+    #
+    # So both spans are stored with the K they produced:
+    #     cover_points  entry -> the fail line    what a blow-up must return
+    #     climb_points  entry -> the target       what a pass will cost
+    #
+    # NULL on every existing row, deliberately. `close_stage` and the readers
+    # fall back to the firm's own figures when the column is NULL, which is
+    # precisely what those rows have always meant -- so nothing is restated
+    # and no historical K moves.
+    "ALTER TABLE hedge_ledger ADD COLUMN cover_points REAL",
+    "ALTER TABLE hedge_ledger ADD COLUMN climb_points REAL",
+    "ALTER TABLE hedge_stage  ADD COLUMN cover_points REAL",
+    "ALTER TABLE hedge_stage  ADD COLUMN climb_points REAL",
+    # ...and where the stage actually opened. `prop_balance_in` already holds
+    # it going forward -- this is the same figure under a name that says what
+    # it is, and it is backfilled from that column because on every row
+    # written so far the two are the same thing.
+    "ALTER TABLE hedge_stage  ADD COLUMN entry_balance REAL",
+    "UPDATE hedge_stage SET entry_balance = prop_balance_in "
+    " WHERE entry_balance IS NULL",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2070,6 +2107,7 @@ MIGRATIONS: dict[int, list[str]] = {
     35: V35,
     36: V36,
     37: V37,
+    38: V38,
 }
 
 

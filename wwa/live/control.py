@@ -1745,7 +1745,8 @@ def promote(conn: sqlite3.Connection, account_id: int, to_phase: str,
     The default is the last signal that has actually happened, which is right for
     the ordinary case: an email arrives between trades.
     """
-    row = conn.execute("SELECT phase, balance FROM prop_account WHERE account_id=?",
+    row = conn.execute("SELECT phase, balance, starting_balance "
+                       "  FROM prop_account WHERE account_id=?",
                        (account_id,)).fetchone()
     if row is None:
         return _fail(f"no account {account_id}")
@@ -1771,14 +1772,51 @@ def promote(conn: sqlite3.Connection, account_id: int, to_phase: str,
     if not result["seated"]:
         return _fail(result["error"] + " -- the account is now unseated")
 
+    stamp = now()
     conn.execute("""
         INSERT INTO phase_transition (account_id, from_phase, to_phase, reason,
                                       at_seq, at_ts, balance_at, confirmed_by,
                                       evidence_ref)
         VALUES (?,?,?,?,?,?,?,?,?)
     """, (account_id, row["phase"], to_phase, reason,
-          at_seq if at_seq >= 0 else None, now(),
+          at_seq if at_seq >= 0 else None, stamp,
           row["balance"], actor, evidence))
+
+    # **A PASS IS A NEW SET OF BOOKS, AND THIS DID NOT SAY SO.**
+    #
+    # The firm does not hand back the same account at a higher level -- it
+    # issues a fresh one, starting at the stage's own balance. This function
+    # changed the phase, re-seated the account, and left `balance`, `equity`
+    # and the daily window exactly where the PREVIOUS stage ended. So an
+    # account promoted after passing at 107,900 read 107,900 at eval2 against
+    # a `starting_balance` of 100,000, until whenever the new terminal
+    # happened to report.
+    #
+    # Everything downstream reads those figures. `fleet.headroom` measured the
+    # new stage's target and fail line from a balance belonging to the old
+    # one; `daily_room` anchored the day on it; and `hedger.start_stage` would
+    # freeze K against 17.9 points of fall that do not exist -- the one
+    # direction the sizing must never drift in.
+    #
+    # `factory.advance` has always done this correctly for a factory lineage,
+    # and says why in its own comment. These are the same three lines, so the
+    # ladder path and the factory path now agree on what a pass IS.
+    #
+    # `open_a_fresh_day` rather than nulling the rollover date, because it
+    # sets `books_opened_at` -- which is what makes `touch_account` FREEZE a
+    # snapshot that contradicts freshly stated books until the account
+    # trades. Without it the first tick after the promotion is the OLD
+    # terminal's and the day is anchored on it: 16 Oct, account 16, a 9.25%
+    # critical on a stage that had not placed a trade.
+    start = float(row["starting_balance"] or 0.0)
+    if start > 0:
+        conn.execute("""UPDATE prop_account
+                           SET balance=?, equity=?, peak_balance=?,
+                               trough_balance=?, max_drawdown_pct=0,
+                               activated_at=?, updated_at=?
+                         WHERE account_id=?""",
+                     (start, start, start, start, stamp, stamp, account_id))
+        fleet.open_a_fresh_day(conn, int(account_id), start, stamp=stamp)
     if login or server:
         account_credentials(conn, account_id, login, server, actor)
     # An account that reached its target was LOCKED so the pass could not be

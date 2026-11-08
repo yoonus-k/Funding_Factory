@@ -619,7 +619,10 @@ def open_stage(conn: sqlite3.Connection,
 
 def _record_stage_start(conn: sqlite3.Connection, account_id: int, stage: str,
                         *, sunk: float, k: float, ratio: float,
-                        allowance: float, start_balance: float) -> None:
+                        allowance: float, start_balance: float,
+                        entry_balance: float | None = None,
+                        cover_points: float | None = None,
+                        climb_points: float | None = None) -> None:
     """Open a stage row, or re-freeze the one already open.
 
     Re-freezing is `edit_lineage` correcting the purchase price: same stage, new
@@ -628,14 +631,26 @@ def _record_stage_start(conn: sqlite3.Connection, account_id: int, stage: str,
     `hedge_position` still holds every one of them -- erasing the count here
     would make the journey disagree with the rows it is summarising.
     """
+    # **THE LOTS RATIO IS OFF THE STARTING BALANCE, NOT THE ENTRY.** It has to
+    # match `mandate`, which computes `k * 100 / starting_balance`, and K is
+    # per percentage point OF THE STARTING BALANCE whatever the stage happened
+    # to open at. The entry balance belongs to `prop_balance_in` and to the
+    # spans; it has no business in this line.
     lots = (k * 100.0 / start_balance) if start_balance > 0 else 0.0
+    entry = start_balance if entry_balance is None else float(entry_balance)
     row = open_stage(conn, account_id)
     if row is not None and row["stage"] == stage:
+        # `prop_balance_in` moves with the entry balance, because they are
+        # the same fact under two names and the friction estimator reads the
+        # first one. The MEASUREMENTS -- pairs, refusals, hedge_pnl -- are
+        # still deliberately left alone: those trades really happened.
         conn.execute("""UPDATE hedge_stage SET sunk_at_entry=?, k_per_percent=?,
                             hedge_ratio=?, friction_allowance=?,
-                            lots_per_prop_lot=?
+                            lots_per_prop_lot=?, entry_balance=?,
+                            prop_balance_in=?, cover_points=?, climb_points=?
                         WHERE stage_id=?""",
-                     (sunk, k, ratio, allowance, lots, row["stage_id"]))
+                     (sunk, k, ratio, allowance, lots, entry, entry,
+                      cover_points, climb_points, row["stage_id"]))
         return
     seq = int(conn.execute(
         "SELECT COALESCE(MAX(seq),0) + 1 AS n FROM hedge_stage "
@@ -649,13 +664,21 @@ def _record_stage_start(conn: sqlite3.Connection, account_id: int, stage: str,
     home = conn.execute(
         "SELECT hedge_account_id FROM hedge_account "
         " ORDER BY status='active' DESC, last_seen DESC LIMIT 1").fetchone()
+    # **`prop_balance_in` IS WHERE THE HEDGE STARTED, NOT WHERE THE STAGE
+    # NOMINALLY DOES.** `close_stage` feeds the friction estimator
+    # `moved_points = (bal_out - bal_in) / start * 100`, and the hedge was only
+    # present from the entry balance onward. Opening a stage at 101,500 and
+    # recording 100,000 here would hand the estimator 1,500 of movement no
+    # hedge ever covered, and `Friction.observe_stage_result` is the thing that
+    # learns what hedging actually costs.
     conn.execute("""INSERT INTO hedge_stage (account_id, stage, seq,
                         sunk_at_entry, k_per_percent, hedge_ratio,
                         friction_allowance, lots_per_prop_lot,
-                        prop_balance_in, hedge_account_id, outcome, opened_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,'running',?)""",
+                        prop_balance_in, entry_balance, cover_points,
+                        climb_points, hedge_account_id, outcome, opened_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'running',?)""",
                  (account_id, stage, seq, sunk, k, ratio, allowance,
-                  lots, start_balance,
+                  lots, entry, entry, cover_points, climb_points,
                   home["hedge_account_id"] if home else None, now()))
 
 
@@ -672,12 +695,61 @@ def bump_stage(conn: sqlite3.Connection, account_id: int, *,
                  (pairs, refusals, hedge_pnl, exec_cost, row["stage_id"]))
 
 
+def _spans_for(p: StageParams, start_balance: float,
+               entry_balance: float | None) -> tuple[float, float, float]:
+    """`(entry, cover_points, climb_points)` -- the two spans K is frozen on.
+
+    In percentage points of the STARTING balance, the unit everything else in
+    this module is in:
+
+        cover_points  entry -> the fail line      what a blow-up must return
+        climb_points  entry -> the target         what a pass will cost
+
+    **AT THE STARTING BALANCE THEY ARE THE FIRM'S OWN TWO NUMBERS, and they are
+    returned as exactly those rather than recomputed.** Not an optimisation --
+    a correctness one. `100000 * (1 - 0.09)` is `91000.00000000001` in binary
+    floating point, so the arithmetic below would hand back `8.999999999999`
+    where the firm says 9, and every K in the system would shift in the
+    fifteenth decimal place for no reason. Returning the firm's figures when
+    nothing has moved makes "a fresh lineage is unchanged" true by
+    construction instead of true to a tolerance.
+
+    Below the starting balance is NOT refused here. This function answers an
+    arithmetic question; whether a lineage may open there is a policy question
+    and belongs to the caller, which is where it is enforced and where it can
+    be explained.
+    """
+    entry = start_balance if entry_balance is None else float(entry_balance)
+    if start_balance <= 0 or abs(entry - start_balance) < 0.005:
+        return start_balance if start_balance > 0 else entry, \
+            p.mll_points, p.target_points
+    fail_price = start_balance * (1.0 - p.max_loss_pct)
+    target_price = start_balance * (1.0 + p.target_pct)
+    return (entry,
+            (entry - fail_price) / start_balance * 100.0,
+            (target_price - entry) / start_balance * 100.0)
+
+
 def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
-                sunk_cost: float | None = None, actor: str = "system") -> dict:
+                sunk_cost: float | None = None,
+                entry_balance: float | None = None,
+                actor: str = "system") -> dict:
     """Freeze K for a stage. The ONLY place K is computed.
 
     `sunk_cost` None carries the ledger's current figure forward, which is the
     normal path. Pass it explicitly only when seeding a lineage.
+
+    **`entry_balance` IS THE BALANCE THE STAGE ACTUALLY OPENS AT**, and None
+    means the starting balance, which is every path that exists today:
+    `advance` resets the books to the stage's own start before calling this,
+    and `open_lineage` creates the account at it. It is passed only when a
+    lineage begins part-way up -- a Phase 2 account bought already in profit,
+    or one moved in from the ladder.
+
+    When it differs, THE SPAN K IS SIZED AGAINST DIFFERS WITH IT. See
+    `_spans_for`: K is `sunk / (the fall still available)`, and at the
+    starting balance that fall IS the firm's max loss, which is why this has
+    been right without the distinction until now.
     """
     account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
                            (account_id,)).fetchone()
@@ -703,10 +775,43 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
         p, cost_aware=bool(pol["cost_aware_sizing"]),
         include_basis=bool(pol["include_basis_in_lambda"]),
         max_share=float(pol["max_friction_share"]))
-    denom = p.mll_points - allowance
+
+    start_balance = float(account["starting_balance"] or 0.0)
+    # **A RE-FREEZE KEEPS THE STAGE'S REAL OPENING.** `edit_lineage` calls
+    # this again on a stage that is already running, to correct the purchase
+    # price -- and it passes no entry balance, because it is not changing
+    # where the stage began. Defaulting to `starting_balance` there would
+    # silently re-size K on a span the stage never had: a lineage opened at
+    # 101,500 and then corrected from 550 to 600 would come back with the
+    # firm's 10 points instead of its own 11.5, which is the whole bug this
+    # column exists to prevent, arriving through the back door.
+    if entry_balance is None:
+        open_row = open_stage(conn, account_id)
+        if open_row is not None and open_row["stage"] == stage:
+            held = open_row["entry_balance"]
+            if held is not None:
+                entry_balance = float(held)
+    entry, cover_points, climb_points = _spans_for(p, start_balance,
+                                                   entry_balance)
+
+    # **THE FALL THAT IS ACTUALLY LEFT, NOT THE FIRM'S PERCENTAGE.** They are
+    # the same number on every path that exists today and they stop being the
+    # same the moment a stage opens above its starting balance -- and the
+    # error runs in the one direction this system must never drift in. Open at
+    # 101,500 against a 90,000 fail line with 550 sunk:
+    #
+    #     K on the firm's 10 points  = 58.51/pt -> a blow-up pays 672.90
+    #     K on the 11.5 available    = 50.46/pt -> a blow-up pays 580.00
+    #
+    # The first makes FAILING THE CHALLENGE PROFITABLE, which `mandate` names
+    # as the one direction this must never go. The second returns the sunk
+    # cost plus the friction it was grossed up for, which is the whole claim.
+    denom = cover_points - allowance
     # Re-assert the floor here too: an under-floored denominator is the shape of
-    # the runaway-K bug and must not be reachable from any caller.
-    denom = max(denom, p.mll_points * 0.5)
+    # the runaway-K bug and must not be reachable from any caller. Re-based on
+    # the span actually in use, or a short span would slip under a floor set
+    # from a longer one.
+    denom = max(denom, cover_points * 0.5)
 
     ratio = max(0.0, float(pol["hedge_ratio"]))
     k = ratio * sunk / denom if denom > 0 else 0.0
@@ -716,8 +821,8 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
         INSERT INTO hedge_ledger (account_id, stage, sunk_cost, k_per_percent,
             friction_allowance, friction_accrued, lambda_exec, lambda_basis,
             friction_state, stage_hedge_pnl, stage_trades, hedge_ratio,
-            mandate_version, revoked, updated_at)
-        VALUES (?,?,?,?,?,0,?,?,?,0,0,?,?,0,?)
+            mandate_version, revoked, cover_points, climb_points, updated_at)
+        VALUES (?,?,?,?,?,0,?,?,?,0,0,?,?,0,?,?,?)
         ON CONFLICT(account_id) DO UPDATE SET
             stage=excluded.stage, sunk_cost=excluded.sunk_cost,
             k_per_percent=excluded.k_per_percent,
@@ -728,22 +833,30 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
             friction_state=excluded.friction_state,
             hedge_ratio=excluded.hedge_ratio,
             mandate_version=excluded.mandate_version,
+            cover_points=excluded.cover_points,
+            climb_points=excluded.climb_points,
             revoked=0, updated_at=excluded.updated_at
     """, (account_id, stage, sunk, k, allowance, fr.lam, fr.lam_basis,
-          fr.state_json(), ratio, version, now()))
+          fr.state_json(), ratio, version, cover_points, climb_points, now()))
 
     # The journey's row for this stage, from the numbers just decided. Here
     # rather than in the callers because this is the one function that knows
     # them, and a wrapper that recomputed K would be a second sizing authority.
     _record_stage_start(conn, account_id, stage, sunk=sunk, k=k, ratio=ratio,
-                        allowance=allowance,
-                        start_balance=float(account["starting_balance"] or 0.0))
+                        allowance=allowance, start_balance=start_balance,
+                        entry_balance=entry, cover_points=cover_points,
+                        climb_points=climb_points)
 
     return {"account_id": account_id, "stage": stage, "sunk_cost": sunk,
             "k_per_percent": k, "friction_allowance": allowance,
             "mandate_version": version,
-            "expected_fail_gain": k * p.mll_points,
-            "expected_pass_cost": k * p.target_points}
+            "entry_balance": entry,
+            "cover_points": cover_points, "climb_points": climb_points,
+            # Against the spans actually frozen, not the firm's -- these two
+            # are what the dashboard prints as "if it blows" and "if it
+            # passes", and they have to describe this lineage.
+            "expected_fail_gain": k * cover_points,
+            "expected_pass_cost": k * climb_points}
 
 
 def observe_trade(conn: sqlite3.Connection, account_id: int, *,
@@ -848,7 +961,19 @@ def close_stage(conn: sqlite3.Connection, account_id: int, *,
     sunk = float(led["sunk_cost"])
     booked = 0.0
     if outcome == "passed":
-        theoretical = float(led["k_per_percent"]) * p.target_points
+        # **THE CLIMB THIS STAGE ACTUALLY MADE, not the firm's target.** They
+        # are equal whenever the stage opened at its starting balance, which
+        # is every lineage bought fresh. A stage opened part-way up had less
+        # ground to cover, so the hedge paid premium over less of it, and
+        # charging the full target would overstate the sunk cost carried into
+        # the next stage -- which oversizes the next K, which is the
+        # compounding this clamp exists to stop.
+        #
+        # COALESCE over the column, because a ledger row written before v38
+        # has no span on it and the firm's target is exactly what it meant.
+        climb = led["climb_points"] if "climb_points" in led.keys() else None
+        climb = p.target_points if climb is None else float(climb)
+        theoretical = float(led["k_per_percent"]) * climb
         actual = -float(led["stage_hedge_pnl"] or 0.0)
         booked = max(theoretical, actual)
         if theoretical > 0:

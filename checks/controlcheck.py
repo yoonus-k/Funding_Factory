@@ -1767,9 +1767,39 @@ try:
     ok("an open loss spends the day's allowance before it closes",
        fleet_mod.headroom(floating, firm_rules)["daily"] == 2000.0,
        str(fleet_mod.headroom(floating, firm_rules)["daily"]))
-    ok("...and an open PROFIT does not inflate it",
-       fleet_mod.headroom({**account, "equity": 108000.0}, firm_rules)["daily"] == 5000.0,
-       "the worse of the two, never the better")
+    # **AND AN OPEN PROFIT DOES MOVE IT, WHICH THIS USED TO DENY.**
+    #
+    # It asserted 5,000 here -- "the worse of the two, never the better" --
+    # and that rule is right for the FAIL line and wrong for this one.
+    #
+    # `fleet.touch_account` anchors the day at the HIGHER of balance and
+    # equity, because that is how the firms word it. Anchoring on the max and
+    # then measuring with the min is two ends of one subtraction on different
+    # bases, and on 4 Nov at 22:00:02 it manufactured a loss out of nothing:
+    # four ladder accounts carrying open WINNERS across the rollover were
+    # reported as down by exactly their floating profit, with no trade, and
+    # `safety.check_limits` locked all four.
+    #
+    # The floor is a FIXED PRICE -- the day's opening less the allowance --
+    # and the firm fails the day when EQUITY falls through it. An account at
+    # 108,000 of equity against a 95,000 floor is 13,000 from failing. That is
+    # not optimism, it is the distance, and it shrinks again the moment the
+    # open position gives the profit back.
+    ok("...and an open PROFIT moves it, because the floor is a fixed price",
+       fleet_mod.headroom({**account, "equity": 108000.0}, firm_rules)["daily"] == 13000.0,
+       "equity 108,000 against a 95,000 floor is 13,000 of room")
+    # The conservative direction is unchanged, and that is the half that
+    # protects the account: a floating LOSS spends the allowance at once.
+    ok("...while an open LOSS still spends it immediately",
+       fleet_mod.headroom({**account, "equity": 97000.0}, firm_rules)["daily"] == 2000.0,
+       "the equity reading, in both directions")
+    # The FAIL line keeps the old rule, and must: overall drawdown is a
+    # high-water-mark question, and a realised loss does not come back
+    # because some other position happens to be in profit.
+    ok("...and the FAIL line is still measured on the worse of the two",
+       fleet_mod.headroom({**account, "balance": 96000.0, "equity": 99000.0},
+                          firm_rules)["fail"] == 6000.0,
+       "min(96,000, 99,000) - 90,000")
     ok("the basis says when the day rolls, so the number can be checked",
        fleet_mod.headroom(account, firm_rules)["daily_basis"] == "utc_midnight"
        and fleet_mod.headroom(
