@@ -81,7 +81,11 @@ LIVE_ONLY_FIRM_FIELDS = (
 #: A SQL fragment, for the queries that must exclude these rows wholesale.
 #: Correlate it against whatever the surrounding query calls the account, e.g.
 #: ``f"WHERE a.account_id NOT IN ({FACTORY_OWNED_IDS})"``.
-FACTORY_OWNED_IDS = "SELECT account_id FROM hedge_ledger"
+#: **WHILE the factory is running it, not for ever.** A graduated account
+#: goes back to the ladder -- that is the whole shape of the system, and the
+#: ledger row it leaves behind is a record rather than a claim. See V39.
+FACTORY_OWNED_IDS = ("SELECT account_id FROM hedge_ledger "
+                     " WHERE retired_at IS NULL")
 
 
 def is_factory_account(conn: sqlite3.Connection, account_id: int) -> bool:

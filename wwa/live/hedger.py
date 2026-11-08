@@ -1116,7 +1116,7 @@ def mandate(conn: sqlite3.Connection,
         row = conn.execute("""
             SELECT a.account_id FROM prop_account a
               JOIN hedge_ledger l USING (account_id)
-             WHERE a.closed_at IS NULL
+             WHERE a.closed_at IS NULL AND l.retired_at IS NULL
              ORDER BY a.account_id DESC LIMIT 1""").fetchone()
         if row is None:
             return None
@@ -1138,6 +1138,11 @@ def mandate(conn: sqlite3.Connection,
     closed = conn.execute("SELECT closed_at FROM prop_account WHERE account_id=?",
                           (account_id,)).fetchone()
     if closed is not None and closed["closed_at"] is not None:
+        return None
+    # ...and a GRADUATED one authorises nothing either, though its account is
+    # deliberately still open: it belongs to the ladder now, and the ladder
+    # is not hedged. Same reasoning as the line above, different column.
+    if led["retired_at"] is not None:
         return None
     pol = policy(conn)
 

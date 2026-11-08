@@ -216,7 +216,21 @@ def test_full_journey():
     check("awaiting ladder seating", r["awaiting_seating"], True)
     row = conn.execute("SELECT status, close_reason FROM prop_account "
                        "WHERE account_id=?", (acct,)).fetchone()
-    check("account status", row["status"], "completed")
+    # **FUNDED, NOT COMPLETED, AND STILL OPEN.** A graduated account is
+    # handed to the LADDER -- that is the whole shape of the system -- so it
+    # keeps its phase and waits for a seat. It used to be closed here, which
+    # is what made `awaiting_seating` a state nothing could reach. See V39.
+    check("account status", row["status"], "funded")
+    check("...and the account is still OPEN, for the ladder to pick up",
+          conn.execute("SELECT closed_at FROM prop_account WHERE account_id=?",
+                       (acct,)).fetchone()["closed_at"], None)
+    check("...while the FACTORY is finished with it",
+          conn.execute("SELECT retired_at IS NOT NULL r FROM hedge_ledger "
+                       "WHERE account_id=?", (acct,)).fetchone()["r"], 1)
+    check("...so it is no longer the active lineage",
+          factory.active_lineage(conn), None)
+    check("...and the ladder can see it again",
+          fleet.is_factory_account(conn, acct), False)
     check("close reason", row["close_reason"], "paid_out")
 
 

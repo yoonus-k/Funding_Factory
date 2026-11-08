@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 
 
 class SchemaVersionError(RuntimeError):
@@ -2070,6 +2070,35 @@ V38 = [
     " WHERE entry_balance IS NULL",
 ]
 
+V39 = [
+    # **`closed_at` WAS DOING TWO JOBS.**
+    #
+    # "This account is finished" and "the factory is done with it" were the
+    # same column, and they are the same thing for a blown lineage and not
+    # for a graduated one. `factory.graduate`'s own docstring says the row
+    # CHANGES HANDS rather than being recreated and that
+    # `close_reason='paid_out'` is what the ladder picks up -- and then it
+    # called `account_close`, which sets `closed_at`, which `evaluate` skips
+    # on. `UNIQUE (firm_id, broker_login, broker_server)` binds closed rows
+    # too, so no replacement row could be made either. The handover the
+    # docstring describes has never once been reachable.
+    #
+    # So the factory's claim gets its own column. The ledger ROW survives
+    # retirement -- it is the record of what the hedge paid, and every
+    # history query that joins it goes on working -- but
+    # `FACTORY_OWNED_IDS`, `active_lineage` and the mandate lookup all read
+    # `retired_at IS NULL`, which is the question they were actually asking.
+    #
+    # Backfilled from `closed_at`, because on every row written so far a
+    # settled lineage IS a closed account. Nothing on the box reads
+    # differently after this than before it.
+    "ALTER TABLE hedge_ledger ADD COLUMN retired_at TEXT",
+    "UPDATE hedge_ledger SET retired_at = ("
+    "  SELECT a.closed_at FROM prop_account a"
+    "   WHERE a.account_id = hedge_ledger.account_id)"
+    " WHERE retired_at IS NULL",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2108,6 +2137,7 @@ MIGRATIONS: dict[int, list[str]] = {
     36: V36,
     37: V37,
     38: V38,
+    39: V39,
 }
 
 

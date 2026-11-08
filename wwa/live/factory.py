@@ -91,10 +91,16 @@ def active_lineage(conn: sqlite3.Connection) -> sqlite3.Row | None:
     join matters: the ladder's own funded accounts are in this table too and must
     never be picked up as something to hedge.
     """
+    # `retired_at` AND `closed_at`, and both are load-bearing. A blown
+    # lineage closes the account; a graduated one hands it back open, at
+    # `funded`, for the ladder to seat. Without the first clause that
+    # handed-back account stays the active lineage for ever -- the Factory
+    # tab goes on drawing it, `advance` would settle it a second time, and
+    # the next challenge cannot be bought because one is "still live".
     return conn.execute("""
         SELECT a.* FROM prop_account a
           JOIN hedge_ledger l USING (account_id)
-         WHERE a.closed_at IS NULL
+         WHERE a.closed_at IS NULL AND l.retired_at IS NULL
          ORDER BY a.account_id DESC LIMIT 1""").fetchone()
 
 
@@ -713,6 +719,13 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
         if not closed.get("ok", True):
             return closed
         hedger.revoke(conn, int(account_id), "lineage blown")
+        # Retired as well as closed, so the two readings agree: a blown
+        # account is finished in both senses, and `FACTORY_OWNED_IDS` would
+        # otherwise go on claiming it against a `closed_at` that already
+        # says it is over.
+        conn.execute("UPDATE hedge_ledger SET retired_at=?, updated_at=? "
+                     "WHERE account_id=? AND retired_at IS NULL",
+                     (now(), now(), account_id))
         net = _lineage_net(conn, int(account_id))
         safety.audit(conn, actor, "factory.blown", "prop_account", account_id,
                      after={"stage": stage, "net_result": net, **settled})
@@ -815,11 +828,28 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                                  record_as="paid_out")
     hedger.revoke(conn, int(account_id), "graduated: first payout taken")
 
-    closed = control.account_close(conn, int(account_id), "paid_out", actor=actor,
-                                  at_seq=body.get("at_seq"),
-                                  allow_factory=True)
-    if not closed.get("ok", True):
-        return closed
+    # **HANDED OVER, NOT CLOSED.** This used to call `account_close`, which
+    # sets `closed_at` -- and `router.evaluate` drops anything with a
+    # `closed_at`, while `UNIQUE (firm_id, broker_login, broker_server)`
+    # forbids a replacement row even after the account is shut. So
+    # `awaiting_seating: True`, two lines below, named a state nothing could
+    # reach: the account was retired from the factory and could not be
+    # picked up by anything else.
+    #
+    # The row stays OPEN, at `funded`, with no seat. `close_reason` is still
+    # stamped because that is what `effectiveness` and the float's own
+    # next-step read to tell a payout from a blow-up, and it means "how its
+    # factory life ended" rather than "this account is over".
+    #
+    # A BLOWN lineage still closes, in `advance`, and must: it is finished in
+    # both senses.
+    stamp = now()
+    conn.execute("UPDATE prop_account SET close_reason='paid_out', "
+                 "       updated_at=? WHERE account_id=?",
+                 (stamp, account_id))
+    conn.execute("UPDATE hedge_ledger SET retired_at=?, updated_at=? "
+                 "WHERE account_id=? AND retired_at IS NULL",
+                 (stamp, stamp, account_id))
 
     net_result = _lineage_net(conn, int(account_id))
     safety.audit(conn, actor, "factory.graduate", "prop_account", account_id,
@@ -4451,10 +4481,11 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
         # `active_lineage` makes and matters for the same reason: the
         # ladder's own accounts are in this table and are not this cycle.
         last = conn.execute("""
-            SELECT a.account_id, a.phase, a.close_reason, a.closed_at
+            SELECT a.account_id, a.phase, a.close_reason,
+                   l.retired_at AS closed_at
               FROM prop_account a JOIN hedge_ledger l USING (account_id)
-             WHERE a.closed_at IS NOT NULL
-             ORDER BY a.closed_at DESC LIMIT 1""").fetchone()
+             WHERE l.retired_at IS NOT NULL
+             ORDER BY l.retired_at DESC LIMIT 1""").fetchone()
         if last is not None:
             hid = int(hedge_row["hedge_account_id"])
             acct = _hedge_account_row(conn, hedge_row)
@@ -4982,7 +5013,15 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
     rows = conn.execute("""
         SELECT a.account_id, a.firm_id, a.label, a.phase, a.status,
                a.close_reason, a.starting_balance, a.balance, a.equity,
-               a.activated_at, a.created_at, a.closed_at
+               a.activated_at, a.created_at,
+               -- **WHEN THE FACTORY FINISHED WITH IT, not when the account
+               -- did.** They were the same date until a graduated lineage
+               -- started being handed back OPEN, for the ladder to seat; see
+               -- V39. An attempt that paid out is settled history here even
+               -- though its account is alive and trading somewhere else, and
+               -- reading `a.closed_at` would file it for ever under
+               -- "running".
+               COALESCE(l.retired_at, a.closed_at) AS closed_at
           FROM prop_account a JOIN hedge_ledger l USING (account_id)
          ORDER BY a.account_id DESC LIMIT ?""", (max(1, min(int(limit), 200)),)
     ).fetchall()
