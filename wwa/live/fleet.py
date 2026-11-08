@@ -183,9 +183,25 @@ def bind_node(conn: sqlite3.Connection, node_id: str, account_id: int) -> dict:
     # Seed the account's cached state from the node's most recent telemetry, so
     # `account list` and `/fleet` are right immediately instead of showing blank
     # balances and a null daily limit until the next sync arrives.
+    # **BY `snapshot_id`, NOT BY `ts`.** Two reasons, and the second is the
+    # one that matters.
+    #
+    # `snapshot_id` is AUTOINCREMENT, so it is the order the rows ARRIVED.
+    # `ts` comes off the agent's own payload and is only as good as that
+    # machine's clock -- both agents currently report a clock skew of about
+    # -1,850 ms against this host. "The newest telemetry we have" is a
+    # question about arrival, so arrival is what it should be ordered by.
+    #
+    # And it lets `ix_snapshot_node_ts (node_id, ts)` go. That index existed
+    # for this one query; every other `node_id` lookup in the codebase --
+    # `executions.last_snapshot`, the node-cache deletes -- already uses
+    # `ix_snapshot_latest (node_id, snapshot_id DESC)`, which serves this one
+    # identically. Measured on the live database, 8 Nov 2026: 12.16 MB of
+    # index, four index writes per row on a table taking 65,000 rows a day,
+    # and EXPLAIN QUERY PLAN unchanged for every other query once it is gone.
     latest = conn.execute(
         "SELECT balance, equity, ts FROM account_snapshot WHERE node_id=? "
-        "ORDER BY ts DESC LIMIT 1", (node_id,)).fetchone()
+        "ORDER BY snapshot_id DESC LIMIT 1", (node_id,)).fetchone()
     if latest:
         # AND BINDING IS THE PROOF THE FREEZE WAS WAITING FOR. `touch_account`
         # ignores a snapshot that contradicts freshly-stated books until the

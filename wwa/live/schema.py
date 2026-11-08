@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
 
 
 class SchemaVersionError(RuntimeError):
@@ -170,7 +170,9 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_execution_master ON execution(master_ticket)",
     "CREATE INDEX IF NOT EXISTS ix_execution_opened ON execution(opened_at)",
     "CREATE INDEX IF NOT EXISTS ix_close_at ON execution_close(closed_at)",
-    "CREATE INDEX IF NOT EXISTS ix_snapshot_node_ts ON account_snapshot(node_id, ts)",
+    # NO `(node_id, ts)` INDEX. It was dropped in V37 -- see there. Every
+    # `node_id` lookup is served by `ix_snapshot_latest (node_id,
+    # snapshot_id DESC)`, which is created further down.
     "CREATE INDEX IF NOT EXISTS ix_snapshot_ts ON account_snapshot(ts)",
     "CREATE INDEX IF NOT EXISTS ix_signal_event_ticket ON signal_event(master_ticket, at_ts)",
 ]
@@ -1995,6 +1997,42 @@ V34 = [
     " WHERE basis_alert_points IS NULL OR basis_alert_points <= 300.0",
 ]
 
+V37 = [
+    # **FOUR INDEXES ON THE HOTTEST TABLE IN THE DATABASE, AND TWO OF THEM
+    # ANSWERED THE SAME QUESTION.**
+    #
+    # `account_snapshot` takes ~65,000 rows a day while positions are open --
+    # telemetry is written on change, and with a floating position "on change"
+    # is every five-second tick. Measured on the live database 8 Nov 2026:
+    #
+    #     table data                     21.0 MB
+    #     ix_snapshot_node_ts            12.2 MB    <- this one
+    #     ix_snapshot_account            10.1 MB
+    #     ix_snapshot_latest              9.9 MB
+    #     ix_snapshot_ts                  9.9 MB
+    #
+    # More index than table, and every insert paid for all four.
+    #
+    # `ix_snapshot_node_ts (node_id, ts)` and `ix_snapshot_latest (node_id,
+    # snapshot_id DESC)` both answer "the newest row for this node". Only one
+    # query in the codebase preferred the first -- `fleet.node_bind`'s seed
+    # read -- and it has been changed to order by `snapshot_id`, which is a
+    # better question anyway: see the comment there.
+    #
+    # Verified on a restored copy before this was written. EXPLAIN QUERY PLAN
+    # is UNCHANGED for every other query against this table once the index is
+    # gone: the node-cache delete and `executions.last_snapshot` were already
+    # choosing `ix_snapshot_latest`, and the pruner's `ts < ?` scan was
+    # already a covering scan of `ix_snapshot_ts`.
+    #
+    # NOT VACUUMED HERE. Dropping an index frees pages to the freelist; the
+    # file keeps its high-water mark until something rewrites it. A VACUUM of
+    # a 100 MB database inside a migration would hold a write lock on the
+    # control host at startup, which is a worse trade than 12 MB of freelist
+    # that the next week of inserts will use up anyway.
+    "DROP INDEX IF EXISTS ix_snapshot_node_ts",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2031,6 +2069,7 @@ MIGRATIONS: dict[int, list[str]] = {
     34: V34,
     35: V35,
     36: V36,
+    37: V37,
 }
 
 
