@@ -166,11 +166,35 @@ def bind_node(conn: sqlite3.Connection, node_id: str, account_id: int) -> dict:
     #
     # Here rather than only in `control.node_bind`, because the rule belongs
     # next to the write it protects: `rehearse` reaches this function directly.
+    # **BINDING A SLAVE TO A FACTORY ACCOUNT IS NOW HOW YOU TURN COPYING ON,
+    # and it used to raise.**
+    #
+    # The refusal was right while the hedge agent could not see slave-EA
+    # fills: a copied trade was naked prop exposure moving the very drawdown
+    # the hedge is sized against. With the prop agent on that terminal it
+    # sees them -- `roles/prop.py` diffs the whole position set every tick and
+    # does not care who opened a position.
+    #
+    # So the binding IS the switch, and there is no new flag for it: bind a
+    # slave and the factory account copies, leave it unbound and
+    # `SKIP_NODE_UNBOUND` already means it receives nothing and you trade the
+    # terminal by hand. Both modes, one control, and the control is a thing
+    # that physically exists.
+    #
+    # The guard survives as a condition. Binding a slave to an account the
+    # prop agent is NOT watching would recreate the original fault exactly,
+    # so that is still refused -- and refused here rather than only at
+    # routing time, because an operator who has just bound a terminal should
+    # be told now, not by a skip row later.
     if is_factory_account(conn, account_id):
-        raise ValueError(
-            f"account {account_id} belongs to the Funding Factory. Its prop "
-            "terminal reports as role 'prop' and is read-only by design -- the "
-            "copier must never send it an order. Bind a ladder account instead.")
+        from . import factory          # see `router.evaluate` on the ring
+        watching, why = factory.prop_is_watching(conn, account_id)
+        if not watching:
+            raise ValueError(
+                f"account {account_id} belongs to the Funding Factory, and "
+                f"{why}. Binding a slave to it now would let the copier trade "
+                "an account whose fills nothing is mirroring. Point the prop "
+                "agent at this account's terminal first.")
 
     conn.execute("UPDATE node SET account_id=? WHERE node_id=?", (account_id, node_id))
     executions = conn.execute(

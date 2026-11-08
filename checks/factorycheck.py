@@ -4167,18 +4167,91 @@ def test_the_ladder_cannot_reach_the_factorys_account():
     }, actor="check")
     assert pol.get("ok", True), pol
 
-    seen = {v["account_id"] for v in router.evaluate(
-        conn, 0, router.current_policy(conn), False, None)}
-    check("the ladder's account is a routing candidate", lad in seen, True)
-    check("THE FACTORY'S IS NOT", fac in seen, False)
+    # **THE FACTORY'S ACCOUNT IS A CANDIDATE NOW, AND IT USED TO BE
+    # EXCLUDED FROM THE QUERY.**
+    #
+    # The exclusion was right while the hedge agent could not see slave-EA
+    # fills. With the prop agent on that terminal it can, so the rule is a
+    # CONDITION -- and the condition is what this asserts, in both
+    # directions. Nothing is watching it yet, so it is offered the signal and
+    # refused by name.
+    init_risk(conn)
+
+    def verdict_for(acct):
+        for v in router.evaluate(conn, 0, router.current_policy(conn),
+                                 False, None):
+            if v["account_id"] == acct:
+                return v
+        return None
+
+    check("the ladder's account is a routing candidate",
+          verdict_for(lad) is not None, True)
+    fv = verdict_for(fac)
+    check("and so is the factory's, where it used to be excluded outright",
+          fv is not None, True)
+    check("...though with no terminal bound it still receives nothing",
+          fv["reason"], router.SKIP_NODE_UNBOUND)
+
+    # ---- wire it up the way the runbook says ----------------------------
+    # credentials, then the agents, then the slave. In that order, because
+    # `node_bind` refuses while nothing is watching -- which is the whole
+    # point of the condition.
+    control.account_credentials(conn, fac, login="777111", server="s",
+                                actor="check")
+    for role, node in (("prop", "prop-pc-1"), ("hedge", "hedge-pc-1")):
+        factory.heartbeat(conn, {"role": role, "session_alive": True,
+                                 "execute": True, "broker_login": 777111,
+                                 "currency": "USD", "balance": 100000.0,
+                                 "equity": 100000.0, "margin_free": 100000.0},
+                          node_id=node)
+    fleet.register_node(conn, "slave-f", "slave", "test", now_iso())
+    bound = control.node_bind(conn, "slave-f", fac, actor="check")
+    check("a slave can be bound once the prop agent is on it",
+          bound.get("ok", True), True)
+    # Nothing is routed to anything until it has reported since the process
+    # started -- a restart must not re-issue an hour of stale signals. Both
+    # accounts need one, and the factory's is no exception.
+    safety.mark_boot(conn)
+    for acct in (lad, fac):
+        conn.execute("""INSERT INTO reconciliation (account_id, at_ts,
+                            our_balance, broker_balance, balance_delta,
+                            our_open_count, broker_open_count, orphan_count,
+                            verdict, detail)
+                        VALUES (?,?,100000,100000,0,0,0,0,'match','check')""",
+                     (acct, now_iso()))
+
+    fv = verdict_for(fac)
+    check("and then the factory's account copies", fv["decision"], "copy")
+    check("...with NO seat, because it never needed one",
+          fv["seat_index"], None)
+    check("...and no rotation slot either", fv["rotation_offset"], None)
+    check("...sized off its own risk percent",
+          fv["computed_risk_pct"] is not None, True)
+
+    # ---- and the moment the agent wanders off, it stops ------------------
+    factory.heartbeat(conn, {"role": "prop", "session_alive": True,
+                             "execute": True, "broker_login": 999999,
+                             "currency": "USD", "balance": 100000.0,
+                             "equity": 100000.0, "margin_free": 100000.0},
+                      node_id="prop-pc-1")
+    fv = verdict_for(fac)
+    check("a prop agent on the WRONG login stops the copying",
+          fv["reason"], router.SKIP_FACTORY_UNWATCHED)
+    check("...and says which login it is actually on",
+          "999999" in str(fv.get("detail", "")), True)
+    # Put it back, so the rest of this test runs against a watched account.
+    factory.heartbeat(conn, {"role": "prop", "session_alive": True,
+                             "execute": True, "broker_login": 777111,
+                             "currency": "USD", "balance": 100000.0,
+                             "equity": 100000.0, "margin_free": 100000.0},
+                      node_id="prop-pc-1")
 
     # The ghost column is the same function, so the calendar's fault tally
     # cannot disagree with what was just asserted.
-    # `forecast` reads the halt flag, which lives outside `schema.ensure`.
-    init_risk(conn)
-    check("...and the forecast the calendar draws never mentions it",
-          fac in {v["account_id"] for v in router.forecast(conn)["verdicts"]},
-          False)
+    check("...and the forecast the calendar draws agrees",
+          fac in {v["account_id"]
+                  for v in router.forecast(conn)["verdicts"]},
+          True)
 
     # -- the five verbs ---------------------------------------------------
     # Each refusal names the door that IS correct. The assertion is on the
@@ -4188,9 +4261,34 @@ def test_the_ladder_cannot_reach_the_factorys_account():
     check("...and the refusal names the Factory tab",
           "Factory tab" in str(seated.get("error", "")), True)
 
+    # Binding is no longer one of the refusals -- it is the switch that turns
+    # copying on, and it was exercised above. Two refusals survive around it.
     fleet.register_node(conn, "slave-x", "slave", "test", now_iso())
+    second = control.node_bind(conn, "slave-x", fac, actor="check")
+    check("a SECOND terminal on it -> refused, as on any account",
+          second.get("ok"), False)
+    check("...because two terminals double every trade",
+          "double every trade" in str(second.get("error", "")), True)
+
+    # ...and the one this plan added: binding to an account NOTHING is
+    # watching would recreate the original fault exactly -- the copier
+    # trading a hedged account whose fills nobody mirrors.
+    conn.execute("UPDATE node SET account_id=NULL WHERE node_id='slave-f'")
+    conn.execute("UPDATE factory_heartbeat SET session_alive=0 "
+                 "WHERE role='prop'")
     bound = control.node_bind(conn, "slave-x", fac, actor="check")
-    check("bind a slave terminal to it -> refused", bound.get("ok"), False)
+    check("binding a slave while the prop terminal is down -> refused",
+          bound.get("ok"), False)
+    check("...and the refusal says to point the agent at it first",
+          "prop agent" in str(bound.get("error", "")), True)
+    conn.execute("UPDATE factory_heartbeat SET session_alive=1 "
+                 "WHERE role='prop'")
+    # ...and put its terminal back, because the fleet has to be HEALTHY for
+    # the forecast assertion at the end of this test: an account left unbound
+    # here would show up there as the very fault that assertion exists to
+    # prove has gone.
+    back = control.node_bind(conn, 'slave-f', fac, actor='check')
+    check('...and it binds again once the terminal is up', back.get('ok'), True)
 
     moved = control.promote(conn, fac, "eval2", actor="check")
     check("record a pass on it -> refused", moved.get("ok"), False)

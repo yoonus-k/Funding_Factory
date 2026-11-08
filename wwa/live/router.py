@@ -63,6 +63,10 @@ SKIP_ACCOUNT_CLOSED = "account_closed"
 SKIP_ACCOUNT_LOCKED = "account_locked"
 SKIP_AWAITING_RECON = "awaiting_reconciliation"
 SKIP_FLEET_RISK_CAP = "fleet_risk_cap"
+# A factory account that the hedge agent is not actually watching. See
+# `factory.prop_is_watching`: the copier may feed a hedged account, but only
+# while the prop agent is on that account's own broker login.
+SKIP_FACTORY_UNWATCHED = "factory_unwatched"
 COPY_ON_DUTY = "on_duty"
 
 # The same verdicts, in words for an operator.
@@ -93,6 +97,7 @@ REASON_LABEL = {
     SKIP_ACCOUNT_LOCKED: "routing locked by hand",
     SKIP_AWAITING_RECON: "not reconciled since restart",
     SKIP_FLEET_RISK_CAP: "fleet risk cap reached",
+    SKIP_FACTORY_UNWATCHED: "hedged, but the prop agent is not on it",
     COPY_ON_DUTY: "on duty",
 }
 
@@ -432,21 +437,39 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
     two different instants. It is built here when a caller does not supply one,
     which keeps every existing call site working.
     """
-    # **THE FUNDING FACTORY'S LINEAGES ARE NOT ROUTING CANDIDATES.**
+    # **A FACTORY LINEAGE IS A CANDIDATE NOW, AND IT USED TO BE EXCLUDED
+    # OUTRIGHT.**
     #
-    # `prop_account` is shared with the factory -- see `fleet.FACTORY_OWNED_IDS`
-    # for why -- and without this clause every hedged lineage was offered every
-    # signal. Nothing was ever sent, because the prop agent registers as role
-    # `prop` and the LEFT JOIN below wants `slave`, so each one came back
-    # unbound and drew a `node_unbound` skip. That is a safety rule resting on a
-    # join condition. It belongs in the candidate set.
+    # The clause that lived here read `NOT IN (FACTORY_OWNED_IDS)`, because a
+    # hedged account the copier traded was naked prop exposure -- the hedge
+    # agent could not see slave-EA fills, so the mirror never happened and the
+    # drawdown the hedge is sized against moved anyway.
+    #
+    # That premise is gone. `roles/prop.py` diffs the whole position set every
+    # tick and does not care who opened a position, so with the prop agent on
+    # the account's terminal a copied fill is mirrored exactly as a
+    # hand-placed one is. The rule survives as a CONDITION rather than a ban:
+    # `factory.prop_is_watching`, checked below, per account, per signal, and
+    # failing closed -- lose the agent and the next signal is skipped with the
+    # reason named.
+    #
+    # What this does NOT change is the ladder. A factory account takes no
+    # seat, no rung and no rotation slot: those exist to share one signal
+    # across many accounts and the factory has one. `router.seat_account` and
+    # `control.seat` still refuse it, unchanged, because it never needs a seat
+    # -- the three gates are skipped for it below instead.
     #
     # It goes in THIS query and not in the four callers because `evaluate` is
     # the single definition of a routing decision: `route` writes from it,
-    # `forecast` draws the ghost column from it, and `rehearse` replays it. One
-    # clause here fixes the live routing, the calendar's fault tally -- which
-    # had been reporting a permanent `3x no terminal bound` on a healthy fleet
-    # -- the rehearsal and the trades-history account filter together.
+    # `forecast` draws the ghost column from it, and `rehearse` replays it.
+    # IMPORTED HERE, NOT AT THE TOP. `factory` imports `control`, and
+    # `control` imports this module -- so a module-level import would close
+    # the ring and whichever of the three loaded first would win. One local
+    # import on a path that already takes a database round trip costs
+    # nothing and keeps the ring open.
+    from . import factory
+
+    factory_ids = fleet.factory_account_ids(conn)
     rows = conn.execute(f"""
         SELECT a.*, f.daily_loss_pct, f.drawdown_is_trailing,
                f.eval_p1_target_pct, f.eval_p2_target_pct, f.eval_fail_pct,
@@ -460,7 +483,6 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
           LEFT JOIN occupancy o
                  ON o.account_id = a.account_id AND o.to_seq IS NULL
           LEFT JOIN node n ON n.account_id = a.account_id AND n.role = 'slave'
-         WHERE a.account_id NOT IN ({fleet.FACTORY_OWNED_IDS})
          ORDER BY a.account_id
     """).fetchall()
     if guard is None:
@@ -523,19 +545,39 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
         if row["account_id"] not in reconciled:
             verdicts.append(skip(SKIP_AWAITING_RECON))
             continue
-        if seat_index is None:
-            verdicts.append(skip(SKIP_NOT_SEATED))
-            continue
-        if seq < int(row["start_seq"]):
-            # THE LADDER. Bought and paid for, but its rung has not come up.
-            verdicts.append(skip(SKIP_PENDING_LADDER))
-            continue
 
-        on, off = PolicyShim(policy).rotation_for(phase)
-        if not on_duty(seq, offset, on, off):
-            # THE DUTY CYCLE. The mechanism the strategy is named after.
-            verdicts.append(skip(SKIP_RESTING))
-            continue
+        # **THE FACTORY'S ONE ACCOUNT SKIPS THE THREE LADDER GATES AND NO
+        # OTHERS.** Seating, the rung and the rotation all answer the same
+        # question -- how to share one signal across many accounts -- and the
+        # factory has one. Every gate that is about SAFETY stays: the news
+        # blackout and the terminal checks are above, the daily room and the
+        # fail-line proximity are below, and this account passes all of them
+        # like any other.
+        #
+        # In their place, the one question that is specific to it.
+        if row["account_id"] in factory_ids:
+            watching, why = factory.prop_is_watching(conn, row["account_id"])
+            if not watching:
+                # The reason travels, because "the prop agent is on login
+                # 472872008, not this account's 511372903" is a thing to go
+                # and fix and "factory_unwatched" is not.
+                verdict["detail"] = why
+                verdicts.append(skip(SKIP_FACTORY_UNWATCHED))
+                continue
+        else:
+            if seat_index is None:
+                verdicts.append(skip(SKIP_NOT_SEATED))
+                continue
+            if seq < int(row["start_seq"]):
+                # THE LADDER. Bought and paid for, but its rung has not come up.
+                verdicts.append(skip(SKIP_PENDING_LADDER))
+                continue
+
+            on, off = PolicyShim(policy).rotation_for(phase)
+            if not on_duty(seq, offset, on, off):
+                # THE DUTY CYCLE. The mechanism the strategy is named after.
+                verdicts.append(skip(SKIP_RESTING))
+                continue
 
         room = fleet.headroom(row, row)
         base = float(row["starting_balance"] or 0.0)

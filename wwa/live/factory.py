@@ -3264,6 +3264,80 @@ def _age(stamp: str | None) -> float | None:
         return None
 
 
+def prop_is_watching(conn: sqlite3.Connection,
+                     account_id: int) -> tuple[bool, str]:
+    """Is the hedge actually going to see this account's trades?
+
+    **THE CONDITION THAT REPLACED A BAN.** The copier refused a factory
+    account in four places, and `fleet.node_bind` gave the reason plainest:
+
+        bind a slave here and the copier trades the hedged prop account. The
+        hedge agent is not watching those trades and will not mirror them, so
+        they are naked prop exposure moving the very drawdown arithmetic the
+        hedge is sized against.
+
+    Read the PREMISE, not the conclusion. The rule exists because the hedge
+    agent could not see slave-EA trades. With the prop agent attached to that
+    same terminal it can: `roles/prop.py` diffs the full position set every
+    tick and does not care who opened a position -- a trade placed by hand, by
+    a slave EA, or by anything else is a new row in `positions_get()` and is
+    mirrored. So the ban becomes a question, asked per signal.
+
+    **THE BROKER LOGIN IS THE REAL CHECK.** A live `prop` heartbeat proves an
+    agent is running; it does not prove it is pointed HERE. An agent left on
+    yesterday's demo would report healthy all day while the account it is
+    supposedly covering trades unhedged -- which is the exact failure the ban
+    existed to prevent, wearing a green light. The login has to match.
+
+    Returns `(ok, why_not)`. `why_not` is empty when ok, and is written to be
+    read on a skip row, so it names the thing to go and fix.
+    """
+    account = conn.execute(
+        "SELECT broker_login FROM prop_account WHERE account_id=?",
+        (account_id,)).fetchone()
+    if account is None:
+        return False, f"no account {account_id}"
+    want = str(account["broker_login"] or "").strip()
+    if not want or want.startswith("pending-"):
+        return False, ("account {} has no broker login on file, so there is "
+                       "no way to tell whether the prop agent is on it"
+                       .format(account_id))
+
+    prop = _hb(conn, "prop")
+    if prop is None:
+        return False, "no prop agent has ever reported"
+    age = _age(prop["last_ping"])
+    if age is None or age > fleet.STALE_AFTER_SECONDS:
+        return False, ("the prop agent last reported {} ago"
+                       .format("never" if age is None
+                               else f"{int(age)}s"))
+    if not prop["session_alive"]:
+        return False, "the prop agent is running but its terminal is down"
+    seen = str((prop.get("facts") or {}).get("broker_login") or "").strip()
+    if seen != want:
+        return False, ("the prop agent is watching login {}, not this "
+                       "account's {}".format(seen or "nothing", want))
+
+    hedge = _hb(conn, "hedge")
+    if hedge is None:
+        return False, "no hedge agent has ever reported"
+    h_age = _age(hedge["last_ping"])
+    if h_age is None or h_age > fleet.STALE_AFTER_SECONDS:
+        return False, ("the hedge agent last reported {} ago"
+                       .format("never" if h_age is None else f"{int(h_age)}s"))
+    if not hedge["session_alive"]:
+        return False, "the hedge agent is running but its terminal is down"
+
+    led = hedger.read_ledger(conn, account_id)
+    if led is None:
+        return False, f"account {account_id} has no hedge ledger"
+    if led["revoked"]:
+        return False, "the hedge mandate is revoked"
+    if float(led["k_per_percent"] or 0.0) <= 0:
+        return False, "K is zero, so nothing would be mirrored"
+    return True, ""
+
+
 def preflight(conn: sqlite3.Connection) -> dict:
     """Will the next prop trade be hedged, and if not, why not?
 
