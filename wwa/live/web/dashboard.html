@@ -1280,6 +1280,10 @@
         }
         .toast.bad { border-color:rgba(239,83,80,.6); }
         .toast.good { border-color:rgba(38,166,154,.6); }
+        /* A third tone, for "it worked, and there is something you should
+           know" -- a risk stored above the policy cap is not a failure and
+           is not a clean success either. */
+        .toast.warn { border-color:var(--accent-amber); }
 
         /* ---- panels with a toolbar ---------------------------------------
            A card whose first row is its own title, its current settings and
@@ -5945,7 +5949,10 @@
             "Broker credentials": "بيانات الوسيط",
             "Unseat it": "أخرجه من المقعد",
             "Record a pass": "سجّل اجتيازًا",
-            "Resume routing": "استئناف التوجيه",
+            "Resume copying": "استئناف النسخ",
+            "Pause copying": "إيقاف النسخ مؤقتًا",
+            "Pause it": "أوقفه مؤقتًا",
+            "Why": "لماذا",
             "Close the evaluation": "إغلاق التقييم",
             "Delete permanently": "حذف نهائي",
             "Open in the Factory": "افتح في المصنع",
@@ -6387,13 +6394,28 @@
                 { act: 'promote', icon: '\u2b06', label: 'Record a pass',
                   value: 'from ' + (a.phase || '?') },
             ];
-            // Only on a locked row, and the two locks are not the same thing --
-            // a target lock is a WIN being protected, so resuming it risks a
-            // pass already earned. The menu says which one it is.
+            /* **PAUSE AND RESUME ARE ONE PAIR, AND ONLY HALF OF IT WAS HERE.**
+               The menu could resume routing and could not stop it: pausing an
+               account meant `fleetctl lock` in a terminal, which is not a
+               thing an operator should have to reach for to stop a live
+               account taking the next trade.
+
+               PAUSE, NOT UNSEAT. They look alike on the row and are not the
+               same act -- `unseat` frees the seat for something else, which is
+               what you want when swapping an account out for good; a pause
+               keeps the seat, the history and the phase, and is undone with
+               one click. `control.unseat`'s own docstring draws the line.
+               Both are in the menu; the values say which is which. */
             if (a.routing_locked) {
-                items.push({ act: 'unlock', icon: '\ud83d\udd13', label: 'Resume routing',
+                // The two locks are not the same thing -- a target lock is a
+                // WIN being protected, so resuming it risks a pass already
+                // earned. The menu says which one it is.
+                items.push({ act: 'unlock', icon: '\u25b6', label: 'Resume copying',
                     value: a.awaiting_pass ? 'risks the pass' : 'lock resolved elsewhere',
                     tone: a.awaiting_pass ? 'warn' : '' });
+            } else {
+                items.push({ act: 'pause', icon: '\u23f8', label: 'Pause copying',
+                    value: 'keeps ' + (seated ? seatName(a.seat) : 'its place') });
             }
             items.push({ rule: true }, { group: 'Ending it' },
                 { act: 'close', icon: '\ud83d\udeab', label: 'Close the evaluation',
@@ -6605,6 +6627,25 @@
                                   + (login ? `, login ${login}`
                                            : ' — set its new login with the “login” button'),
                                   'good');
+            } else if (button.dataset.act === 'pause') {
+                /* The reason is REQUIRED and pre-filled rather than optional.
+                   It is written to `routing_lock_reason`, which the Fleet row
+                   then shows -- and a paused account with no reason on it is
+                   the one that stays paused for a week because nobody
+                   remembers why. The default says the only thing always true
+                   about it: who did it and when. */
+                const today = new Date().toISOString().slice(0, 10);
+                const got = await ask('\u23f8 Pause copying', [
+                    { name: 'reason', label: 'Why', type: 'text',
+                      value: 'paused by hand ' + today, required: true,
+                      hint: 'shown on the row until it is resumed' },
+                ], 'Pause it');
+                if (!got || !got.reason) return;
+                const result = await post(`/control/accounts/${id}/lock`,
+                                          { reason: got.reason });
+                if (result) toast(`account ${id} paused — it takes no new `
+                                  + `signals. Its seat and open trades are `
+                                  + `untouched.`, 'good');
             } else if (button.dataset.act === 'unlock') {
                 const account = accountsCache.find(a => String(a.account_id) === String(id));
                 // Spelling out what the lock was FOR, because the two reasons
@@ -6615,26 +6656,50 @@
                     ? 'This account is holding a PASS it already earned. Resuming '
                       + 'trading risks it. If the firm has confirmed the pass, use '
                       + '⬆ instead — that unlocks by itself.\n\nResume anyway?'
-                    : `Resume routing to account ${id}?\n\n`
+                    : `Resume copying to account ${id}?\n\n`
                       + (account && account.routing_lock_reason
-                         ? `It was locked: ${account.routing_lock_reason}` : '');
+                         ? `It was paused: ${account.routing_lock_reason}` : '');
                 if (!confirm(why)) return;
                 const result = await post(`/control/accounts/${id}/unlock`, {});
-                if (result) toast(`account ${id} unlocked — it takes the next signal`, 'good');
+                if (result) toast(`account ${id} resumed — it takes the next signal`, 'good');
             } else if (button.dataset.act === 'risk') {
                 const account = accountsCache.find(a => String(a.account_id) === String(id));
                 const current = account && account.risk_pct != null ? account.risk_pct : 1;
+                /* **THE POLICY CLIPS THIS AND SAID NOTHING.** `risk_pct_for`
+                   is `min(account.risk_pct, policy.max_risk_pct)`, so typing 5
+                   against a ceiling of 4.5 stores 5, routes 4.5, and the row
+                   goes on reading 5.00% for ever. The ceiling is read here so
+                   the dialog can say so BEFORE the number is typed, and the
+                   toast can say so again if it still happens. */
+                let cap = null;
+                try {
+                    const pol = await getJSON('/control/policy');
+                    // `policy_show` nests it: { risk: { cap, eval1, ... } }.
+                    if (pol && pol.risk && pol.risk.cap != null) cap = Number(pol.risk.cap);
+                } catch (e) { /* the edit does not depend on knowing */ }
                 const got = await ask('◎ Risk per trade', [
                     { name: 'risk_pct', label: 'Percent of balance ONE trade may lose',
                       type: 'number', value: current, required: true,
                       hint: 'applies to the next signal — open positions keep the '
-                            + 'size they opened at' },
+                            + 'size they opened at.'
+                            + (cap === null ? ''
+                               : ' The fleet policy caps routing at '
+                                 + fNum(cap, 2) + '%, so anything above that is '
+                                 + 'stored but sent at the cap — raise the cap on '
+                                 + 'the policy form if you mean it.') },
                 ], 'Set it');
                 if (!got || got.risk_pct === null) return;
                 const result = await post(`/control/accounts/${id}/risk`,
                                           { risk_pct: got.risk_pct });
-                if (result) toast(`account ${id}: risk ${result.previous.toFixed(2)}% → `
-                                  + `${result.risk_pct.toFixed(2)}% per trade`, 'good');
+                if (result) {
+                    const clipped = cap !== null && result.risk_pct > cap;
+                    toast(`account ${id}: risk ${result.previous.toFixed(2)}% → `
+                          + `${result.risk_pct.toFixed(2)}% per trade`
+                          + (clipped ? ` — but the policy caps routing at `
+                                       + `${fNum(cap, 2)}%, so it will send `
+                                       + `${fNum(cap, 2)}%` : ''),
+                          clipped ? 'warn' : 'good');
+                }
             } else if (button.dataset.act === 'login') {
                 const account = accountsCache.find(a => String(a.account_id) === String(id));
                 const login = prompt('New broker login', account ? account.broker_login : '');
