@@ -404,13 +404,55 @@ chmod +x /usr/local/bin/tradesync
 # 8. Backups -- every 15 minutes, kept for 7 days
 echo "[8/8] Installing backup timer..."
 mkdir -p /var/backups/tradesync
+# **ONE A DAY, GZIPPED, SEVEN KEPT. It was ninety-six a day, uncompressed,
+# eight days kept -- and this script put that back on every deploy.**
+#
+# 8 Nov 2026, Hostinger warning: /var/backups/tradesync held 769 full copies
+# at 59 GB of an 80 GB used disk, on 96 GB total. Nothing was broken, which is
+# why nothing caught it. The timer fired every 15 minutes and retention
+# deleted at 8 days, both exactly as written: 96 x 8 = 768 files. The policy
+# was sized when the database was 5 MB -- the August copies still in
+# $APP_DIR are 5.6 MB -- and at 100 MB a copy it is 77 GB in steady state.
+#
+# The database is in steady state too and its size is also by design:
+# telemetry is written on change, and with a floating position open "on
+# change" is every five-second tick. 65,000 rows a day during a trading week,
+# 1,713 on the Saturday when nothing moved.
+#
+# Measured here: 104,407,040 -> 22,495,173 gzipped. Seven days costs 154 MB.
+#
+# AND THIS BLOCK IS WHY IT CAME BACK. The first fix was applied to the box;
+# the next deploy rewrote the script and the timer from here and restored the
+# 15-minute policy within the hour. A machine fixed by hand is fixed until the
+# next deploy; the fix has to live where the file is written.
 cat > /usr/local/bin/tradesync-backup <<EOF
 #!/bin/bash
 set -e
+DIR=/var/backups/tradesync
+KEEP=7
+STAMP=\$(date -u +%Y%m%dT%H%M%SZ)
+TMP="\$DIR/.\$STAMP.db"        # dot-prefixed: the retention below never sees
+                               # a half-written file, and nor does a restore.
+
 # .backup is the only safe way to copy a live SQLite file; cp of a WAL
 # database mid-write gives you a torn snapshot.
-sqlite3 "$APP_DIR/tradesync.db" ".backup '/var/backups/tradesync/\$(date -u +%Y%m%dT%H%M%SZ).db'"
-find /var/backups/tradesync -name '*.db' -mtime +7 -delete
+sqlite3 "$APP_DIR/tradesync.db" ".backup '\$TMP'"
+
+# TO RESTORE:  zcat /var/backups/tradesync/<stamp>.db.gz > /tmp/restore.db
+#              sqlite3 /tmp/restore.db "PRAGMA integrity_check;"
+nice -n 10 gzip -6 "\$TMP"
+mv "\$TMP.gz" "\$DIR/\$STAMP.db.gz"
+
+# SEVEN AND NOT ONE. A backup protects against two different things: losing
+# the box, where the latest copy is all you need -- and finding out that the
+# data went wrong some time ago, where the latest copy is the broken one.
+# At 22 MB apiece the extra six days cost 132 MB.
+#
+# BY COUNT, NOT BY AGE. An mtime rule deletes every copy you own if the box
+# has been off for a week, which is the one moment you would want them.
+ls -1t "\$DIR"/2*T*Z.db.gz 2>/dev/null | tail -n +\$((KEEP + 1)) | xargs -r rm -f
+# ...and any uncompressed leftover from the old policy.
+find "\$DIR" -maxdepth 1 -name '2*T*Z.db' -delete
 EOF
 chmod +x /usr/local/bin/tradesync-backup
 cat > /etc/systemd/system/tradesync-backup.service <<'EOF'
@@ -422,9 +464,11 @@ ExecStart=/usr/local/bin/tradesync-backup
 EOF
 cat > /etc/systemd/system/tradesync-backup.timer <<'EOF'
 [Unit]
-Description=Trade Sync DB backup every 15 minutes
+Description=Trade Sync DB backup, once a day
 [Timer]
-OnCalendar=*:0/15
+# 21:55 UTC, five minutes before the trading day rolls over at 22:00 UTC
+# (01:00 Riyadh), so each file holds one complete settled trading day.
+OnCalendar=*-*-* 21:55:00
 Persistent=true
 [Install]
 WantedBy=timers.target
@@ -535,7 +579,8 @@ if [ -f "$APP_DIR/wwa/live/mt5.sh" ]; then
     # file not found", which names neither the file nor the reason. The
     # watchdog then cannot run either, so the one thing that would have said
     # the launcher was broken is broken by the same change.
-    sed 's/$//' "$APP_DIR/wwa/live/mt5.sh" > /tmp/mt5.install
+    sed 's/
+$//' "$APP_DIR/wwa/live/mt5.sh" > /tmp/mt5.install
     if bash -n /tmp/mt5.install 2>/dev/null; then
         install -m 755 /tmp/mt5.install /usr/local/bin/mt5
         echo "      /usr/local/bin/mt5 installed"
@@ -638,7 +683,7 @@ cat <<EOF
   Local health  : $HEALTH
   Health        : curl $BASE/health
   Logs          : journalctl -u tradesync -f
-  Backups       : /var/backups/tradesync (every 15 min, 7 day retention)
+  Backups       : /var/backups/tradesync (daily 21:55 UTC, gzipped, 7 kept)
   Rollback      : systemctl stop tradesync && rm -rf $APP_DIR/wwa \\
                     && mv $APP_DIR/wwa.old $APP_DIR/wwa && systemctl start tradesync
 EOF
@@ -701,5 +746,6 @@ A master trade with no stop loss cannot be sized and is SKIPPED, unless the
 slave's NO_STOP_LOTS input says otherwise.
 
 REHEARSE A RESTORE before trading this:
-  sqlite3 /tmp/restore-test.db ".restore '/var/backups/tradesync/<file>.db'"
+  zcat /var/backups/tradesync/<file>.db.gz > /tmp/restore-test.db
+  sqlite3 /tmp/restore-test.db "PRAGMA integrity_check;"
 EOF
