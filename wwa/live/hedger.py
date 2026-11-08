@@ -730,6 +730,78 @@ def _spans_for(p: StageParams, start_balance: float,
             (target_price - entry) / start_balance * 100.0)
 
 
+def quote(conn: sqlite3.Connection, firm, stage: str, *,
+          sunk_cost: float, start_balance: float,
+          entry_balance: float | None = None) -> dict:
+    """What K WOULD be. `start_stage` without the writes.
+
+    **It exists so the dialog that asks for a fee can show what the fee buys,
+    off the same arithmetic that will freeze it.** The alternative is a second
+    copy of the sizing in JavaScript or in the preview endpoint, and two
+    places that compute K is the one thing this module has never allowed:
+    `start_stage`'s docstring calls itself THE ONLY PLACE K IS COMPUTED, and
+    it still is -- it now calls this.
+
+    Takes a firm row and a starting balance rather than an account, because
+    the account does not exist yet when the question is asked.
+    """
+    p = stage_params(conn, firm, stage)
+    pol = policy(conn)
+    fr = Friction.load(conn)
+    fr.alpha = float(pol["friction_alpha"])
+
+    # Floors at zero: once payouts have returned more than has been sunk there
+    # is nothing left to recover, K becomes 0 and the hedge simply stops
+    # trading. Self-limiting by construction.
+    sunk = max(0.0, float(sunk_cost))
+    allowance = fr.per_unit_k(
+        p, cost_aware=bool(pol["cost_aware_sizing"]),
+        include_basis=bool(pol["include_basis_in_lambda"]),
+        max_share=float(pol["max_friction_share"]))
+    entry, cover_points, climb_points = _spans_for(p, start_balance,
+                                                   entry_balance)
+
+    # **THE FALL THAT IS ACTUALLY LEFT, NOT THE FIRM'S PERCENTAGE.** They are
+    # the same number on every path bought fresh, and they stop being the same
+    # the moment a stage opens above its starting balance -- and the error
+    # runs in the one direction this system must never drift in. Open at
+    # 101,500 against a 90,000 fail line with 550 sunk:
+    #
+    #     K on the firm's 10 points  = 58.51/pt -> a blow-up pays 672.90
+    #     K on the 11.5 available    = 50.46/pt -> a blow-up pays 580.00
+    #
+    # The first makes FAILING THE CHALLENGE PROFITABLE, which `mandate` names
+    # as the one direction this must never go. The second returns the sunk
+    # cost plus the friction it was grossed up for, which is the whole claim.
+    denom = cover_points - allowance
+    # Re-assert the floor here too: an under-floored denominator is the shape
+    # of the runaway-K bug and must not be reachable from any caller. Re-based
+    # on the span actually in use, or a short span would slip under a floor
+    # set from a longer one.
+    denom = max(denom, cover_points * 0.5)
+
+    ratio = max(0.0, float(pol["hedge_ratio"]))
+    k = ratio * sunk / denom if denom > 0 else 0.0
+    return {
+        "stage": stage, "sunk_cost": sunk, "k_per_percent": k,
+        "friction_allowance": allowance, "hedge_ratio": ratio,
+        "entry_balance": entry, "starting_balance": start_balance,
+        "cover_points": cover_points, "climb_points": climb_points,
+        "fail_price": start_balance * (1.0 - p.max_loss_pct),
+        "target_price": start_balance * (1.0 + p.target_pct),
+        # The whole mirror in one number; see `mandate` for the derivation.
+        "lots_per_prop_lot": (k * 100.0 / start_balance)
+                             if start_balance > 0 else 0.0,
+        # Against the spans actually frozen, not the firm's. These two are
+        # what the dialog prints as "if it blows" and "if it passes", and
+        # they have to describe THIS lineage.
+        "expected_fail_gain": k * cover_points,
+        "expected_pass_cost": k * climb_points,
+        "lambda_exec": fr.lam, "lambda_basis": fr.lam_basis,
+        "friction_state": fr.state_json(),
+    }
+
+
 def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
                 sunk_cost: float | None = None,
                 entry_balance: float | None = None,
@@ -758,23 +830,10 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
     firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
                         (account["firm_id"],)).fetchone()
     p = stage_params(conn, firm, stage)
-    pol = policy(conn)
-    fr = Friction.load(conn)
-    fr.alpha = float(pol["friction_alpha"])
 
     prev = read_ledger(conn, account_id)
     if sunk_cost is None:
         sunk_cost = float(prev["sunk_cost"]) if prev else 0.0
-
-    # Floors at zero: once payouts have returned more than has been sunk there is
-    # nothing left to recover, K becomes 0 and the hedge simply stops trading.
-    # Self-limiting by construction.
-    sunk = max(0.0, float(sunk_cost))
-
-    allowance = fr.per_unit_k(
-        p, cost_aware=bool(pol["cost_aware_sizing"]),
-        include_basis=bool(pol["include_basis_in_lambda"]),
-        max_share=float(pol["max_friction_share"]))
 
     start_balance = float(account["starting_balance"] or 0.0)
     # **A RE-FREEZE KEEPS THE STAGE'S REAL OPENING.** `edit_lineage` calls
@@ -791,30 +850,17 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
             held = open_row["entry_balance"]
             if held is not None:
                 entry_balance = float(held)
-    entry, cover_points, climb_points = _spans_for(p, start_balance,
-                                                   entry_balance)
-
-    # **THE FALL THAT IS ACTUALLY LEFT, NOT THE FIRM'S PERCENTAGE.** They are
-    # the same number on every path that exists today and they stop being the
-    # same the moment a stage opens above its starting balance -- and the
-    # error runs in the one direction this system must never drift in. Open at
-    # 101,500 against a 90,000 fail line with 550 sunk:
-    #
-    #     K on the firm's 10 points  = 58.51/pt -> a blow-up pays 672.90
-    #     K on the 11.5 available    = 50.46/pt -> a blow-up pays 580.00
-    #
-    # The first makes FAILING THE CHALLENGE PROFITABLE, which `mandate` names
-    # as the one direction this must never go. The second returns the sunk
-    # cost plus the friction it was grossed up for, which is the whole claim.
-    denom = cover_points - allowance
-    # Re-assert the floor here too: an under-floored denominator is the shape of
-    # the runaway-K bug and must not be reachable from any caller. Re-based on
-    # the span actually in use, or a short span would slip under a floor set
-    # from a longer one.
-    denom = max(denom, cover_points * 0.5)
-
-    ratio = max(0.0, float(pol["hedge_ratio"]))
-    k = ratio * sunk / denom if denom > 0 else 0.0
+    # ONE SIZING AUTHORITY. `quote` is this function's own arithmetic, lifted
+    # out so the purchase dialog can show what a fee buys before it is paid.
+    q = quote(conn, firm, stage, sunk_cost=sunk_cost,
+              start_balance=start_balance, entry_balance=entry_balance)
+    sunk = q["sunk_cost"]
+    allowance = q["friction_allowance"]
+    ratio = q["hedge_ratio"]
+    k = q["k_per_percent"]
+    entry = q["entry_balance"]
+    cover_points = q["cover_points"]
+    climb_points = q["climb_points"]
 
     version = (int(prev["mandate_version"]) if prev else 0) + 1
     conn.execute("""
@@ -836,8 +882,9 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
             cover_points=excluded.cover_points,
             climb_points=excluded.climb_points,
             revoked=0, updated_at=excluded.updated_at
-    """, (account_id, stage, sunk, k, allowance, fr.lam, fr.lam_basis,
-          fr.state_json(), ratio, version, cover_points, climb_points, now()))
+    """, (account_id, stage, sunk, k, allowance, q["lambda_exec"],
+          q["lambda_basis"], q["friction_state"], ratio, version,
+          cover_points, climb_points, now()))
 
     # The journey's row for this stage, from the numbers just decided. Here
     # rather than in the callers because this is the one function that knows

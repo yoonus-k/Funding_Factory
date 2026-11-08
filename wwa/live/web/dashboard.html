@@ -526,6 +526,31 @@
                 color-mix(in srgb, var(--warn) 12%, transparent),
                 color-mix(in srgb, var(--warn) 3%, transparent));
         }
+        /* The preview half of the purchase dialog: a plain two-column
+           readout, because every line of it is "name: number" and a table
+           that says so is easier to scan than prose. */
+        .buy-preview { margin-top:.9rem; }
+        .buy-preview .bp-head {
+            font-size:.72rem; letter-spacing:.08em; text-transform:uppercase;
+            color:var(--text-dim); margin:.9rem 0 .35rem;
+        }
+        .buy-preview .bp-row {
+            display:flex; justify-content:space-between; gap:1rem;
+            padding:.2rem 0; font-size:.88rem;
+        }
+        .buy-preview .bp-row span:first-child { color:var(--text-dim); }
+        .buy-preview .bp-row b { font-weight:600; font-variant-numeric:tabular-nums; }
+        .buy-preview .bp-note {
+            margin-top:.6rem; padding:.55rem .7rem; border-radius:8px;
+            font-size:.84rem; line-height:1.45;
+            background:var(--ov-05); border:1px solid var(--ov-10);
+        }
+        .buy-preview .bp-note.warn {
+            border-color:var(--accent-amber); color:var(--text-main);
+        }
+        .buy-preview .bp-note.bad {
+            border-color:var(--bad-soft); color:var(--text-main);
+        }
         .offer-lead { font-weight:600; margin-bottom:.35rem; }
         /* **`.act` IS 30x30.** It is the icon button the tables use, and a
            sentence-length label inside one is crammed into a 30px column and
@@ -4361,6 +4386,60 @@
         </form>
     </dialog>
 
+    <!-- **BUYING A CHALLENGE NEEDED ITS OWN DIALOG.** `ask()` renders a
+         static list of fields, and every number this screen exists to show
+         changes when the firm, the phase, the opening balance or the sunk
+         cost above it changes. The old form asked for a firm and a fee and
+         showed neither the K it froze nor what the K would return. -->
+    <dialog class="modal form-modal" id="dlg-buy">
+        <form class="modal-card" id="form-buy" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">＋ Buy a challenge</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <label>Which firm
+                    <span class="hint">its numbers ARE the stage parameters —
+                        the target, the fail line, the daily limit and K all
+                        read off this row</span>
+                    <select id="buy-firm" name="firm_id" required></select>
+                </label>
+                <label>Which phase
+                    <span class="hint">a lineage does not have to start at
+                        Phase 1 to be worth hedging</span>
+                    <select id="buy-phase" name="phase">
+                        <option value="eval1" selected>eval1</option>
+                        <option value="eval2">eval2</option>
+                        <option value="funded">funded</option>
+                    </select>
+                </label>
+                <label>Fee you actually PAID
+                    <span class="hint" id="buy-fee-hint"></span>
+                    <input type="number" step="any" id="buy-fee" name="fee">
+                </label>
+                <label>Opens at
+                    <span class="hint">blank is the firm's own starting
+                        balance. Higher if the account is already in profit;
+                        below it is refused.</span>
+                    <input type="number" step="any" id="buy-open"
+                           name="opening_balance">
+                </label>
+                <label>Sunk cost to insure
+                    <span class="hint">blank is the fee. Raise it only if the
+                        hedge carried this account's earlier stages off the
+                        books — off the float's statement, and round DOWN.</span>
+                    <input type="number" step="any" id="buy-sunk"
+                           name="sunk_cost">
+                </label>
+                <div id="buy-preview" class="buy-preview"></div>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn ghost" data-close>Cancel</button>
+                <button type="submit" class="btn" id="buy-ok">Buy it</button>
+            </div>
+        </form>
+    </dialog>
+
     <dialog class="modal trade" id="dlg-trade">
         <div class="modal-card">
             <div class="modal-head">
@@ -5950,6 +6029,13 @@
             "Unseat it": "أخرجه من المقعد",
             "Record a pass": "سجّل اجتيازًا",
             "Resume copying": "استئناف النسخ",
+            "Which phase": "أي مرحلة",
+            "Opens at": "يبدأ عند",
+            "Sunk cost to insure": "التكلفة الغارقة المراد تأمينها",
+            "What will be frozen": "ما سيتم تثبيته",
+            "What it means": "ماذا يعني ذلك",
+            "If it blows": "إذا سقط",
+            "If it passes": "إذا نجح",
             "Pause copying": "إيقاف النسخ مؤقتًا",
             "Pause it": "أوقفه مؤقتًا",
             "Why": "لماذا",
@@ -9911,81 +9997,189 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
         });
 
+        /* ---- BUYING A CHALLENGE ----------------------------------------
+
+           **The old form asked for a firm and a fee and showed neither the K
+           it was about to freeze nor what that K would return.** Its own hint
+           said the fee IS the sunk cost K is derived from and that a wrong
+           price is a wrong hedge size for the whole lineage -- and then the
+           number went into a box and the account existed. You found out what
+           it bought from a toast, afterwards.
+
+           Changing the firm changed the target, the fail line and the list
+           price, and nothing on the screen moved, because `ask()` renders a
+           static list of fields and cannot re-read anything.
+
+           So: its own dialog, and every figure below the fold comes from
+           `/factory/lineage/preview`, which is `hedger.quote` -- the same
+           arithmetic `start_stage` will freeze. The screen cannot disagree
+           with the button. */
+        let buyFirms = [];
+        let buyPreview = null;
+        let buyTimer = null;
+
+        function buyBody() {
+            const num = (id) => {
+                const v = document.getElementById(id).value.trim();
+                if (v === '') return null;
+                const n = Number(v);
+                return Number.isFinite(n) ? n : null;
+            };
+            const body = { firm_id: document.getElementById('buy-firm').value,
+                           phase: document.getElementById('buy-phase').value };
+            const fee = num('buy-fee'), open_ = num('buy-open'),
+                  sunk = num('buy-sunk');
+            if (fee !== null) body.fee = fee;
+            if (open_ !== null) body.opening_balance = open_;
+            if (sunk !== null) body.sunk_cost = sunk;
+            return body;
+        }
+
+        function buyRow(label, value) {
+            return `<div class="bp-row"><span>${label}</span><b>${value}</b></div>`;
+        }
+
+        async function refreshBuyPreview() {
+            const el = document.getElementById('buy-preview');
+            const ok = document.getElementById('buy-ok');
+            if (!el) return;
+            let p = null;
+            try {
+                p = await post('/factory/lineage/preview', buyBody(),
+                               { quiet: true });
+            } catch (e) { /* reported below */ }
+            buyPreview = p;
+            if (!p || !p.ok) {
+                el.innerHTML = '<div class="bp-note bad">'
+                    + escapeHtml(p && p.reason ? p.reason
+                                 : 'the preview could not be read')
+                    + '</div>';
+                ok.disabled = true;
+                return;
+            }
+            const fail = p.starting_balance * (1 - p.max_loss_pct / 100);
+            const target = p.starting_balance * (1 + p.target_pct / 100);
+            const lots = p.prop_lots_affordable;
+            el.innerHTML =
+                `<div class="bp-head">What will be frozen</div>`
+                + buyRow('Stage', `${escapeHtml(p.stage)} · target +${fNum(p.target_pct, 1)}%`
+                         + ` · fails at −${fNum(p.max_loss_pct, 2)}%`)
+                + buyRow('Opens at', fNum(p.opening_balance, 2))
+                + buyRow('Fall it can cover',
+                         `${fNum(p.cover_points, 2)} pts · down to ${fNum(fail, 2)}`)
+                + buyRow('Climb to its target',
+                         `${fNum(p.climb_points, 2)} pts · up to ${fNum(target, 2)}`)
+                + buyRow('K', `${fNum(p.k_per_percent, 2)} per point`)
+                + buyRow('Hedge per prop lot', fNum(p.lots_per_prop_lot, 4) + ' lots')
+                + buyRow('The float can carry',
+                         `${fNum(p.capacity_lots, 2)} lots`
+                         + (lots ? ` → about ${fNum(lots, 0)} prop lots` : ''))
+                + `<div class="bp-head">What it means</div>`
+                /* THE TWO LINES THE WHOLE SCREEN IS FOR. The model's claim,
+                   stated before you commit rather than discovered after. */
+                + buyRow('If it blows',
+                         `the hedge returns about ${fNum(p.expected_fail_gain, 2)}`
+                         + ` against ${fNum(p.sunk_cost, 2)} sunk`)
+                + buyRow('If it passes',
+                         `the premium is about ${fNum(p.expected_pass_cost, 2)},`
+                         + ' booked into sunk')
+                + (p.blocked
+                    ? `<div class="bp-note bad">${escapeHtml(p.blocked)}</div>` : '')
+                /* The sunk cost is the one field on this form that can invert
+                   the model's incentive, so the moment it claims more was
+                   spent than this purchase costs, it says so. */
+                + (p.claimed_over_fee > 0.005
+                    ? `<div class="bp-note warn">This claims
+                       <b>${fNum(p.claimed_over_fee, 2)}</b> more was spent than
+                       the fee. That is right only if the hedge carried this
+                       account's earlier stages off the books — if it did not,
+                       a blow-up returns ${fNum(p.expected_fail_gain, 2)} against
+                       ${fNum(p.fee, 2)} really spent, and failing this account
+                       becomes the profitable outcome.</div>` : '')
+                + (p.bankroll !== null && p.bankroll !== undefined
+                    ? `<div class="bp-note">Bankroll ${fNum(p.bankroll, 2)} —
+                       the fee is charged against it whatever it holds, and
+                       goes negative if it is short. Only the FEE is booked;
+                       the sunk cost sizes the hedge and writes no cash row.</div>`
+                    : '');
+            ok.disabled = !!p.blocked;
+        }
+
+        function buyPreviewSoon() {
+            clearTimeout(buyTimer);
+            buyTimer = setTimeout(refreshBuyPreview, 180);
+        }
+
         document.getElementById('btn-factory-open').addEventListener('click', async () => {
-            // The firm is the only thing that cannot be defaulted -- its numbers
-            // ARE the stage parameters, so a wrong row reads healthy right up
-            // until the account is closed. Offer the ones that exist.
-            // A FOREIGN KEY AND A PRICE, BOTH TYPED AS FREE TEXT. The
-            // firm_id was asked for with the valid ones listed inside the
-            // prompt's own body, which is a dropdown with extra steps -- and
-            // the list price, the number the fee field should default to,
-            // could only be read back off that same string. Both come off
-            // `/control/firms` now: one as the options, one as the placeholder.
-            let firms = [];
             try {
                 const f = await getJSON('/control/firms');
-                firms = f.firms || [];
-            } catch (e) { /* reported below */ }
-            if (!firms.length) {
+                buyFirms = f.firms || [];
+            } catch (e) { buyFirms = []; }
+            if (!buyFirms.length) {
                 toast('no firms on file — add one on the Fleet tab first', 'bad');
                 return;
             }
-            /* WHAT THE BANKROLL HOLDS, read BEFORE the dialog so the
-               figure is in the dialog rather than in a second box after it.
-               A fee larger than the cash on hand is not refused — it shows as
-               a negative `available` until a withdrawal or a deposit covers
-               it, which is what the operator asked for. */
-            let bank = null;
-            try {
-                const h = await getJSON('/factory/hedge');
-                bank = h && h.bankroll;
-            } catch (e) { /* the purchase does not depend on knowing */ }
-            const have = bank && bank.available !== undefined && bank.available !== null
-                ? bank.available : null;
+            const sel = document.getElementById('buy-firm');
+            sel.innerHTML = buyFirms.map(x => {
+                const bits = [x.firm_id];
+                if (x.eval_start_balance) bits.push(fNum(x.eval_start_balance, 0));
+                if (x.eval_p1_target_pct != null && x.eval_fail_pct != null) {
+                    bits.push(`+${fNum(x.eval_p1_target_pct, 1)}%`
+                              + ` / −${fNum(x.eval_fail_pct, 2)}%`);
+                }
+                if (x.eval_fee) bits.push('list ' + fNum(x.eval_fee, 2));
+                return `<option value="${escapeHtml(x.firm_id)}">`
+                       + escapeHtml(bits.join('  ·  ')) + '</option>';
+            }).join('');
+            document.getElementById('buy-phase').value = 'eval1';
+            ['buy-fee', 'buy-open', 'buy-sunk']
+                .forEach(id => { document.getElementById(id).value = ''; });
+            syncBuyFeePlaceholder();
+            openModal('dlg-buy');
+            refreshBuyPreview();
+        });
 
-            const got = await ask('＋ Buy a challenge', [
-                { name: 'firm_id', label: 'Which firm', type: 'select',
-                  value: firms[0].firm_id, required: true,
-                  hint: 'its numbers ARE the stage parameters — the target, the '
-                        + 'fail line, the daily limit and K all read off this row',
-                  options: firms.map(x => [x.firm_id,
-                      x.firm_id + (x.eval_fee ? ' — list ' + fNum(x.eval_fee, 2) : '')]) },
-                { name: 'fee', label: 'Fee you actually PAID', type: 'number',
-                  hint: "blank takes the firm's list price. This is the sunk cost "
-                        + 'K is derived from, so a wrong price is a wrong hedge '
-                        + 'size for the whole lineage.'
-                        + (have === null ? ''
-                           : ' The bankroll holds ' + fNum(have, 2)
-                             + ' — the fee is charged against it whatever it '
-                             + 'holds, and goes negative if it is short. To '
-                             + 'move money out of a hedge float, record that '
-                             + 'withdrawal on the Hedge tab: it is a real '
-                             + 'transfer at the broker.') },
-            ], 'Buy it');
-            if (!got) return;
-            const body = { firm_id: got.firm_id };
-            if (got.fee !== null) body.fee = got.fee;
-
-            /* AND NOTHING IS ASKED ABOUT THE FLOAT. The fee is a bankroll
-               expense, full stop: a prop firm is paid by card, out of your own
-               money, and moving the float to the bankroll is a real act at the
-               broker that belongs on its own row.
-
-               Both of the other designs failed on the same day. Booking the
-               fee against the float left the books reading 2,400 against a
-               broker holding 3,000. Recording a withdrawal first was correct
-               bookkeeping and still wrong, because nothing moved at the broker
-               either: buying attempt 17 wrote a 600 withdrawal that never
-               happened, the attempt was deleted minutes later, and the
-               bankroll came out 600 richer with the float's book 600 short. */
-            const result = await post('/factory/lineage', body);
-            if (result) {
-                toast(`lineage #${result.account_id} open, K ${fNum(result.k_per_percent, 2)}`,
-                      'good');
-                renderFactory();
-                journeyAt = 0; maybeRenderJourney(true);
-                hedgeAt = 0; maybeRenderHedge(true);
+        function syncBuyFeePlaceholder() {
+            const id = document.getElementById('buy-firm').value;
+            const firm = buyFirms.find(x => x.firm_id === id);
+            const hint = document.getElementById('buy-fee-hint');
+            const box = document.getElementById('buy-fee');
+            if (firm && firm.eval_fee) {
+                box.placeholder = fNum(firm.eval_fee, 2);
+                hint.textContent = 'blank takes the list price of '
+                    + fNum(firm.eval_fee, 2) + ' — change it for a discount, '
+                    + 'a promo or a reset';
+            } else {
+                box.placeholder = '0.00';
+                hint.textContent = 'this firm has no list price on file';
             }
+        }
+
+        ['buy-firm', 'buy-phase'].forEach(id =>
+            document.getElementById(id).addEventListener('change', () => {
+                if (id === 'buy-firm') syncBuyFeePlaceholder();
+                refreshBuyPreview();
+            }));
+        ['buy-fee', 'buy-open', 'buy-sunk'].forEach(id =>
+            document.getElementById(id).addEventListener('input', buyPreviewSoon));
+
+        document.getElementById('form-buy').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            /* THE PREVIEW IS THE GATE. It is the same body and the same
+               arithmetic, so if it says blocked the server would refuse --
+               and being told why here beats a red toast. */
+            if (buyPreview && buyPreview.blocked) {
+                toast(buyPreview.blocked, 'bad');
+                return;
+            }
+            const result = await post('/factory/lineage', buyBody());
+            if (!result) return;
+            closeModal('dlg-buy');
+            toast(`lineage #${result.account_id} open at ${result.stage}, `
+                  + `K ${fNum(result.k_per_percent, 2)}`, 'good');
+            renderFactory();
+            journeyAt = 0; maybeRenderJourney(true);
+            hedgeAt = 0; maybeRenderHedge(true);
         });
 
         /* Correct, and erase. Deliberately NOT part of the lifecycle row above:

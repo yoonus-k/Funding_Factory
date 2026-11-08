@@ -112,9 +112,24 @@ def journey(limit: int = 40):
         return factory.journey(conn, limit=limit)
 
 
+@router.post("/factory/lineage/preview", dependencies=[DASHBOARD])
+def lineage_preview(body: dict):
+    """What buying this would freeze. Writes nothing.
+
+    POST rather than GET because it takes the same body as the purchase, and
+    one shape for both is what keeps the screen and the button in step.
+    """
+    with get_db() as conn:
+        return factory.open_preview(conn, body)
+
+
 @router.post("/factory/lineage")
 def lineage_open(body: dict, actor: str = ACTOR):
-    """Buy a challenge: create the account, record the fee, freeze K for P1."""
+    """Buy a challenge: create the account, record the fee, freeze K.
+
+    `{firm_id, fee?, phase?, starting_balance?, opening_balance?, sunk_cost?}`.
+    Everything but `firm_id` defaults to a freshly bought Phase 1 account.
+    """
     with get_db() as conn:
         return _apply(factory.open_lineage(conn, body, actor=actor), conn)
 

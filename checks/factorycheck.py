@@ -5148,6 +5148,113 @@ def test_a_pass_is_a_new_set_of_books():
           led["cover_points"], p2.mll_points)
 
 
+def test_a_lineage_can_begin_at_any_phase():
+    """**38c. `open_lineage` was eval1, the firm's balance, and the fee.**
+
+    All three are still the defaults, so an ordinary purchase is unchanged --
+    that is the first thing asserted. What they stopped being is the only
+    answer: an evaluation that reached Phase 2 before anyone hedged it still
+    has a fee to win back and a fall to be insured against.
+    """
+    conn = fresh()
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id='wb'").fetchone()
+
+    # ---- the default is exactly what it always was ----------------------
+    plain = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
+    check("a plain purchase still opens at eval1", plain["stage"], "eval1")
+    p1 = hedger.stage_params(conn, firm, "eval1")
+    check("...on the firm's own span", plain["cover_points"], p1.mll_points)
+    check("...with the fee as the sunk cost", plain["sunk_cost"], 600.0)
+    acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (plain["account_id"],)).fetchone()
+    check("...and the books at the firm's start balance",
+          acc["balance"], 100_000.0)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    # ---- a Phase 2 account, opened at its own starting balance ----------
+    two = factory.open_lineage(conn, {"firm_id": "wb", "phase": "eval2",
+                                      "fee": 600.0}, actor="check")
+    check("a lineage can begin at eval2", two["stage"], "eval2")
+    p2 = hedger.stage_params(conn, firm, "eval2")
+    check("...reading eval2's own target", two["climb_points"], p2.target_points)
+    check("...and eval2's own fail line", two["cover_points"], p2.mll_points)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    # ---- and one that is already in profit ------------------------------
+    up = factory.open_lineage(conn, {"firm_id": "wb", "phase": "eval2",
+                                     "fee": 600.0,
+                                     "opening_balance": 101_500.0},
+                              actor="check")
+    check("opening above the start lengthens the fall", up["cover_points"], 11.5)
+    check("...and shortens the climb", up["climb_points"], 3.5)
+    acc = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (up["account_id"],)).fetchone()
+    check("the books open where it was bought", acc["balance"], 101_500.0)
+    check("...and the day with them", acc["daily_start_balance"], 101_500.0)
+    check("...while the STARTING balance stays the firm's, because that is "
+          "what every line is measured from", acc["starting_balance"], 100_000.0)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    # ---- the two refusals ----------------------------------------------
+    low = factory.open_lineage(conn, {"firm_id": "wb", "phase": "eval1",
+                                      "opening_balance": 98_000.0},
+                               actor="check")
+    check("below the starting balance is refused", low["ok"], False)
+    check("...naming how far below", "2,000.00 below" in low["reason"], True)
+
+    done = factory.open_lineage(conn, {"firm_id": "wb", "phase": "eval1",
+                                       "opening_balance": 109_000.0},
+                                actor="check")
+    check("at or past the target is refused too", done["ok"], False)
+    bad = factory.open_lineage(conn, {"firm_id": "wb", "phase": "p3"},
+                               actor="check")
+    check("and a phase the firm has no terms for", bad["ok"], False)
+
+
+def test_the_fee_and_the_sunk_cost_are_two_numbers():
+    """**38d. A funded account that cost 600 and 1,800 of hedge premium.**
+
+    The case this was built for, end to end: an account bought for 600, hedged
+    off the factory's books through both evaluations at a cost of 600 and
+    1,200, now funded and going in.
+
+      fee        600    what left the CARD   -> a bankroll row
+      sunk     2,400    what the hedge must win back -> the ledger only
+
+    The 1,800 left the FLOAT weeks ago and is already in the float's balance.
+    Writing it as a cash flow now would count it twice.
+    """
+    conn = fresh()
+    bank_before = fleet.bankroll(conn)["available"]
+
+    r = factory.open_lineage(conn, {"firm_id": "wb", "phase": "funded",
+                                    "fee": 600.0, "sunk_cost": 2_400.0},
+                             actor="check")
+    check("it opens funded", r["stage"], "funded")
+    check("the hedge is sized on everything spent", r["sunk_cost"], 2_400.0)
+
+    # **ONLY THE FEE IS MONEY MOVING TODAY.**
+    aid = int(r["account_id"])
+    fees = conn.execute("SELECT COALESCE(SUM(ABS(amount)),0) f FROM cash_flow "
+                        " WHERE account_id=? AND kind='eval_fee'",
+                        (aid,)).fetchone()["f"]
+    check("the bankroll is charged the FEE, not the sunk cost", fees, 600.0)
+    check("...so it moves by exactly the fee",
+          round(bank_before - fleet.bankroll(conn)["available"], 2), 600.0)
+    rows = conn.execute("SELECT COUNT(*) n FROM cash_flow WHERE account_id=?",
+                        (aid,)).fetchone()["n"]
+    check("...and nothing else is written", rows, 1)
+
+    # ...and the hedge is four times the size it would have been on the fee.
+    thin = hedger.start_stage(conn, aid, "funded", sunk_cost=600.0)
+    check("on the fee alone K would be a quarter of it",
+          round(r["k_per_percent"] / thin["k_per_percent"], 4), 4.0)
+    # Put it back and settle: a blow-up returns what was really spent.
+    again = hedger.start_stage(conn, aid, "funded", sunk_cost=2_400.0)
+    check("and a blow-up returns the 2,400, not the 600",
+          again["expected_fail_gain"], 2_400.0)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -5216,6 +5323,8 @@ def main() -> int:
     test_a_brokers_clock_moving_under_the_daily_line_is_noticed()
     test_k_is_sized_on_the_fall_that_is_left()
     test_a_pass_is_a_new_set_of_books()
+    test_a_lineage_can_begin_at_any_phase()
+    test_the_fee_and_the_sunk_cost_are_two_numbers()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURE(S):")

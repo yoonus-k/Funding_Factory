@@ -99,7 +99,14 @@ def active_lineage(conn: sqlite3.Connection) -> sqlite3.Row | None:
 
 
 def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
-    """Buy a challenge, and freeze K for Phase 1.
+    """Buy a challenge, and freeze K for it.
+
+    `phase`, `opening_balance` and `sunk_cost` all default to what a freshly
+    bought Phase 1 account means -- eval1, the firm's start balance, and the
+    fee -- so the ordinary purchase is still two fields. They exist because an
+    evaluation does not have to be hedged from its first trade to be worth
+    hedging, and one that reached Phase 2 unhedged still has a fee to win back
+    and a fall to be insured against.
 
     SEQUENTIAL: refuses while one is still live. One account at a time is the
     whole design -- concurrency belongs to the ladder, downstream of graduation.
@@ -122,7 +129,68 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
 
     fee = body.get("fee")
     fee = abs(float(fee)) if fee is not None else abs(float(firm["eval_fee"] or 0))
-    p1 = hedger.stage_params(conn, firm, "eval1")
+
+    # **WHICH STAGE, AND WHERE IT OPENS.** Both were `eval1` and "the firm's
+    # start balance" until now, because every lineage was bought fresh. An
+    # evaluation that reached Phase 2 before anyone thought to hedge it is
+    # still a thing worth hedging, and it does not begin at Phase 1.
+    stage = str(body.get("phase") or "eval1").strip().lower()
+    if stage not in hedger.STAGES:
+        return _refuse(f"phase must be one of {', '.join(hedger.STAGES)}, "
+                       f"not {stage!r}")
+    p1 = hedger.stage_params(conn, firm, stage)
+
+    default_start = float(
+        (firm["funded_start_balance"] if stage == "funded"
+         else firm["eval_start_balance"]) or 0.0)
+    start = body.get("starting_balance")
+    start = default_start if start in (None, "") else abs(float(start))
+
+    # **NEVER BELOW THE STARTING BALANCE.** The house rule, and it is also the
+    # only direction the arithmetic is safe in: K is sized on the fall still
+    # available, so opening BELOW the start leaves less of it than the firm's
+    # max loss and a blow-up returns less than was sunk. Opening above leaves
+    # more, which `hedger._spans_for` prices correctly. Refused rather than
+    # priced, because an account already down is a worse bet than a fresh one
+    # at the same fee and the hedge cannot fix that.
+    opening = body.get("opening_balance")
+    opening = start if opening in (None, "") else abs(float(opening))
+    if start > 0 and opening < start - 0.005:
+        return _refuse(
+            "an account opens in the factory at its starting balance or "
+            "better. {} is {:,.2f} below the {:,.2f} this {} starts at -- the "
+            "hedge would be sized on a shorter fall than the fee it has to "
+            "win back.".format(format(opening, ",.2f"), start - opening,
+                               start, stage),
+            opening_balance=opening, starting_balance=start)
+
+    target_price = start * (1.0 + p1.target_pct)
+    if start > 0 and opening >= target_price - 0.005:
+        return _refuse(
+            "{} is already at or past the {} target of {}. There is nothing "
+            "for a hedge to cover; book the stage instead.".format(
+                format(opening, ",.2f"), stage, format(target_price, ",.2f")),
+            opening_balance=opening, target=round(target_price, 2))
+
+    # **THE FEE AND THE SUNK COST ARE TWO DIFFERENT NUMBERS, and they have
+    # been the same one since day one because a fresh lineage has only ever
+    # spent the fee.**
+    #
+    #   fee        what left your CARD          -> a bankroll cash_flow row
+    #   sunk_cost  what the hedge must WIN BACK -> the ledger, and nothing else
+    #
+    # They part company the moment a lineage starts at a later stage. An
+    # account that cost 600, where the hedge lost 600 in Phase 1 and 1,200 in
+    # Phase 2 and is now funded, has 2,400 to win back -- and 1,800 of that
+    # left the FLOAT weeks ago and is already in the float's balance. Writing
+    # it as a cash flow now would count it twice and leave the bankroll wrong
+    # by 1,800. Only the fee is money moving today.
+    #
+    # Left at the 600 default instead, K would be a quarter of what it should
+    # be, a blow-up would return 638, and the system would report a lineage
+    # that settled at zero while 1,762 of it did not come back.
+    sunk = body.get("sunk_cost")
+    sunk = fee if sunk in (None, "") else abs(float(sunk))
 
     # **THERE IS NO SECOND ANSWER TO "WHAT PAID FOR THIS".** A prop firm is
     # paid by card, out of your own money. The hedge float is money sitting at
@@ -168,8 +236,8 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # happened, which is the one failure a ledger cannot recover from.
     added = control.account_add(
         conn, firm_id=firm_id, login=login, server=server,
-        label=body.get("label") or "factory", phase="eval1",
-        starting_balance=body.get("starting_balance"),
+        label=body.get("label") or "factory", phase=stage,
+        starting_balance=start,
         charge_fee=True, fee=fee,
         # NO `risk_pct` FROM HERE. It used to be seeded with the stage's
         # nominal max-loss/N, which no longer exists -- and it never belonged
@@ -183,15 +251,129 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
         return added
     account_id = int(added["account_id"])
 
-    # The fee IS the initial sunk cost: everything the hedge must recover starts
-    # here. Workbook row 10, K = sunk / MLL%.
-    started = hedger.start_stage(conn, account_id, "eval1", sunk_cost=fee)
+    # **THE BOOKS OPEN WHERE THE OPERATOR SAYS, NOT AT THE FIRM'S START.**
+    # `account_add` seeds every balance from `starting_balance` and opens the
+    # day there, which is right for a fresh account and wrong for one that
+    # begins at 101,500. Restated here rather than threaded through
+    # `account_add`, because this is the only caller that can open anywhere
+    # else and the ladder's own path must keep its one meaning.
+    if abs(opening - start) >= 0.005:
+        stamp = now()
+        conn.execute("""UPDATE prop_account SET balance=?, equity=?,
+                            peak_balance=?, trough_balance=?, updated_at=?
+                          WHERE account_id=?""",
+                     (opening, opening, opening, opening, stamp, account_id))
+        fleet.open_a_fresh_day(conn, account_id, opening, stamp=stamp)
+
+    # The sunk cost is everything the hedge must recover. On a fresh lineage
+    # that is the fee and nothing else; see the note above for when it is not.
+    started = hedger.start_stage(conn, account_id, stage, sunk_cost=sunk,
+                                 entry_balance=opening)
     safety.audit(conn, actor, "factory.open_lineage", "prop_account", account_id,
-                 after={"fee": fee, "k_per_percent": started["k_per_percent"],
+                 after={"fee": fee, "sunk_cost": sunk, "phase": stage,
+                        "starting_balance": start, "opening_balance": opening,
+                        "k_per_percent": started["k_per_percent"],
+                        "cover_points": started["cover_points"],
+                        "climb_points": started["climb_points"],
                         "max_loss_pct": p1.mll_points,
                         "paid_from": "bankroll"})
     return {"ok": True, "account_id": account_id, "fee": fee,
             "paid_from": "bankroll", **started}
+
+
+def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
+    """What buying this would freeze, before a row is written.
+
+    **THE PURCHASE DIALOG NEVER SHOWED WHAT THE FEE BOUGHT.** Its own hint
+    said the fee is the sunk cost K is derived from and that a wrong price is
+    a wrong hedge size for the whole lineage -- and then the number was typed
+    into a box and the account existed. K arrived afterwards, in a toast.
+    Changing the firm changed the target, the fail line and the list price,
+    and nothing on the screen moved.
+
+    Every figure here comes from `hedger.quote`, which IS `start_stage`'s
+    arithmetic, so the screen cannot disagree with what the button does.
+    Writes nothing and takes no lock.
+    """
+    firm_id = body.get("firm_id")
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (firm_id,)).fetchone() if firm_id else None
+    if firm is None:
+        return _refuse(f"no such firm {firm_id!r}")
+
+    stage = str(body.get("phase") or "eval1").strip().lower()
+    if stage not in hedger.STAGES:
+        return _refuse(f"phase must be one of {', '.join(hedger.STAGES)}")
+
+    fee = body.get("fee")
+    fee = abs(float(firm["eval_fee"] or 0)) if fee in (None, "") \
+        else abs(float(fee))
+    start = float((firm["funded_start_balance"] if stage == "funded"
+                   else firm["eval_start_balance"]) or 0.0)
+    given = body.get("starting_balance")
+    if given not in (None, ""):
+        start = abs(float(given))
+    opening = body.get("opening_balance")
+    opening = start if opening in (None, "") else abs(float(opening))
+    sunk = body.get("sunk_cost")
+    sunk = fee if sunk in (None, "") else abs(float(sunk))
+
+    q = hedger.quote(conn, firm, stage, sunk_cost=sunk,
+                     start_balance=start, entry_balance=opening)
+
+    # What the float can carry, which is the one figure nothing else on the
+    # page would have told you until the first trade was refused.
+    cap = hedger.capacity_lots(conn)
+    lots = float(q["lots_per_prop_lot"])
+    bank = _factory_bankroll(conn)
+
+    # **WHAT CANNOT BE DETECTED HERE, AND WHAT CAN.**
+    #
+    # A blow-up now returns the sunk cost BY CONSTRUCTION -- that is what
+    # sizing K on the real span means -- so comparing the two can never find
+    # anything. The danger has moved: it is no longer a wrong span, it is a
+    # wrong SUNK COST. Claim 2,400 was spent on an account that cost 600 and
+    # the hedge is four times the size it should be, a blow-up returns 2,400
+    # of which 1,800 is profit, and failing the challenge becomes the outcome
+    # worth having.
+    #
+    # The system cannot know what the hedge really spent off its own books.
+    # What it knows is the fee, so the EXCESS over the fee is what it reports
+    # and the dialog colours. Claiming it is legitimate -- that is the whole
+    # point of the field -- but it is a claim, and it is the one number on
+    # that form that can quietly invert the model's incentive.
+    claimed = round(max(0.0, sunk - fee), 2)
+
+    # And what a lineage may NOT open at. Reported rather than refused,
+    # because a preview whose job is to explain cannot answer "no" and stop
+    # there -- the dialog disables the button and shows this.
+    # `open_lineage` refuses for real, on the same two conditions.
+    blocked = None
+    if start > 0 and opening < start - 0.005:
+        blocked = ("{:,.2f} is {:,.2f} below the {:,.2f} this {} starts at. "
+                   "An account opens in the factory at its starting balance "
+                   "or better.").format(opening, start - opening, start, stage)
+    elif start > 0 and opening >= q["target_price"] - 0.005:
+        blocked = ("{:,.2f} is already at or past the {} target of {:,.2f}. "
+                   "There is nothing for a hedge to cover.").format(
+                       opening, stage, q["target_price"])
+
+    p = hedger.stage_params(conn, firm, stage)
+    # The quote already carries stage, sunk_cost, starting_balance and
+    # entry_balance, so they are spread in rather than named twice -- two
+    # sources for one figure on a screen whose whole job is to be trusted.
+    return _ok(
+        firm_id=firm["firm_id"], fee=fee, opening_balance=opening,
+        target_pct=p.target_points, max_loss_pct=p.mll_points,
+        list_fee=float(firm["eval_fee"] or 0),
+        bankroll=bank.get("available"),
+        blocked=blocked,
+        claimed_over_fee=claimed,
+        capacity_lots=float(cap["lots"]),
+        capacity_action=str(cap["action"]),
+        prop_lots_affordable=(float(cap["lots"]) / lots) if lots > 0 else None,
+        **{k: v for k, v in q.items()
+           if k not in ("friction_state", "lambda_exec", "lambda_basis")})
 
 
 def edit_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
