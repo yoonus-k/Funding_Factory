@@ -2921,6 +2921,53 @@ def _check_unbracketed(conn: sqlite3.Connection, account_id: int) -> None:
         safety.clear_alert(conn, key)
 
 
+#: **HOW FAR BACK UNDER THE CEILING THE BOOK MUST COME BEFORE THE FLOAT IS
+#: CALLED HEALTHY AGAIN.** A share of the ceiling, not a lot count, because
+#: the ceiling is what moves.
+#:
+#: 9 Nov: 30 `hedge_float_thin` alerts and 28 `hedge_gate_blocked` criticals
+#: in eleven hours, each raised and cleared within ten seconds, each pair
+#: sending two Telegram messages. 65 notifications in a day, almost all of
+#: them "CLEARED ... open 0m, seen 1x".
+#:
+#: Nothing was wrong with the readings. `open_lots` was a flat 0.94 all
+#: morning; the CEILING was 0.87, 0.93, 0.92, 0.93, because
+#: `hedger.capacity_lots` derives it from the float's LIVE EQUITY and the
+#: float was carrying an open position. The book sat on the line and a bare
+#: `>` flipped it every tick.
+#:
+#: So the condition has a deadband, and it is deliberately wide: the observed
+#: equity noise moved the ceiling about 6.5%, so 10% is outside it. Coming
+#: back under the ceiling by a tenth means a position closed or the float was
+#: funded -- something actually happened -- rather than gold moving a dollar.
+FLOAT_THIN_CLEAR_SHARE = 0.90
+
+
+def _float_is_thin(conn: sqlite3.Connection, cap: dict) -> bool:
+    """Is the book past what the float carries? With hysteresis.
+
+    **THE STATE IS THE ALERT, which is the only thing that already remembers.**
+    Not raised: it takes going over the ceiling. Already raised: it takes
+    coming back a tenth under it. In between, the answer is whatever it was
+    last time, which is the entire point.
+
+    Both readers go through here -- the alert in `_check_float` and the gate
+    row in `_trading_rows` -- so the chip and the channel cannot disagree
+    about whether the float is thin, which they would the moment one of them
+    had a deadband and the other did not.
+    """
+    ceiling = float(cap.get("lots") or 0.0)
+    open_lots = float(cap.get("open_lots") or 0.0)
+    if ceiling <= 0:
+        return False
+    standing = conn.execute(
+        "SELECT 1 FROM alert WHERE dedupe_key='hedge_float_thin' "
+        "  AND cleared_at IS NULL").fetchone() is not None
+    if standing:
+        return open_lots >= ceiling * FLOAT_THIN_CLEAR_SHARE
+    return open_lots > ceiling
+
+
 def _check_float(conn: sqlite3.Connection, account_id: int) -> None:
     """**IS THE SAFETY NET THIN ENOUGH TO BE THE NEXT PROBLEM?**
 
@@ -2991,7 +3038,7 @@ def _check_float(conn: sqlite3.Connection, account_id: int) -> None:
     cap = hedger.capacity_lots(conn, pol)
     open_lots = float(cap.get("open_lots") or 0.0)
     ceiling = float(cap.get("lots") or 0.0)
-    if ceiling > 0 and open_lots > ceiling:
+    if _float_is_thin(conn, cap):
         to_zero = cap.get("dollars_to_zero")
         safety.raise_alert(
             conn, "hedge_float_thin", "warn",
@@ -3827,7 +3874,11 @@ def preflight(conn: sqlite3.Connection) -> dict:
         # One prop lot is the unit for the same reason `covers` uses it: it is
         # the size a person can reason about, and the real next trade's size
         # is not knowable from here.
-        over = bool(cap_lots) and held_lots > float(cap_lots)
+        # The same deadband the alert uses -- see `_float_is_thin`. Without
+        # it the chip flickered red and green every five seconds beside an
+        # alert that was doing the same thing, and neither agreed with the
+        # other at any given moment.
+        over = _float_is_thin(conn, _cap)
         next_total = round(held_lots + factor, 2)
         close_to = (bool(cap_lots) and not over
                     and next_total > float(cap_lots))

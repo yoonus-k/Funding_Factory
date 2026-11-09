@@ -202,6 +202,13 @@ def _announce(conn: sqlite3.Connection, kind: str, severity: str, summary: str,
                      (stamp, alert_id))
 
 
+#: Below this, a non-critical alert's resolution is not worth a message --
+#: see `clear_alert`. Two minutes: long enough that anything a person could
+#: have reacted to still reports its ending, short enough that a condition
+#: flickering on its threshold stays off the channel.
+QUIET_CLEAR_SECONDS = 120
+
+
 def clear_alert(conn: sqlite3.Connection, dedupe_key: str) -> int:
     """Close a live alert whose condition has gone away.
 
@@ -215,7 +222,7 @@ def clear_alert(conn: sqlite3.Connection, dedupe_key: str) -> int:
     lookup and writes nothing.
     """
     row = conn.execute(
-        "SELECT alert_id, kind, raised_at, seen_count FROM alert "
+        "SELECT alert_id, kind, severity, raised_at, seen_count FROM alert "
         "WHERE dedupe_key=? AND cleared_at IS NULL", (dedupe_key,)).fetchone()
     stamp = now()
     changed = conn.execute(
@@ -225,13 +232,39 @@ def clear_alert(conn: sqlite3.Connection, dedupe_key: str) -> int:
         notify.stop_escalating(conn, f"alert:{dedupe_key}")
         raised = _parse(row["raised_at"])
         held = (_utcnow() - raised).total_seconds() if raised else 0
-        notify.enqueue(
-            conn, "alert", f"alert:{dedupe_key}:cleared:{row['alert_id']}",
-            notify.TOPIC_ALERTS, "info",
-            notify.block(f"✅ CLEARED  {row['kind']}", [
-                f"{dedupe_key} · open {notify.age(held)} "
-                f"· seen {row['seen_count']:,}×",
-            ]), reply_to_key=f"alert:{dedupe_key}")
+        # **A RESOLUTION NOBODY NEEDED IS STILL A MESSAGE.** The clear
+        # exists so you can stop watching -- and an alert that lived ten
+        # seconds never gave you anything to watch. On 9 Nov a condition
+        # sitting on its threshold raised and cleared 30 times in a morning
+        # and sent 60 messages, every one of them reading "open 0m · seen
+        # 1×".
+        #
+        # The flap itself is fixed where it belongs, in the condition (see
+        # `factory._float_is_thin`). This is the backstop for the next one,
+        # because there will be a next one: any condition compared against a
+        # live number can sit on its line.
+        #
+        # A CRITICAL always announces its clear, however short. That one is
+        # worth a message precisely because it is the one you went and
+        # looked at.
+        quiet = (row["severity"] != "critical"
+                 and held < QUIET_CLEAR_SECONDS)
+        if quiet:
+            # ...and if the RAISE has not gone out yet, take it back too, so
+            # the pair is silent rather than half-reported. Already sent, it
+            # stands: an unexplained alert is better than a retracted one.
+            conn.execute(
+                "UPDATE notification SET state='dropped' "
+                " WHERE dedupe_key=? AND state='queued'",
+                (f"alert:{dedupe_key}",))
+        else:
+            notify.enqueue(
+                conn, "alert", f"alert:{dedupe_key}:cleared:{row['alert_id']}",
+                notify.TOPIC_ALERTS, "info",
+                notify.block(f"✅ CLEARED  {row['kind']}", [
+                    f"{dedupe_key} · open {notify.age(held)} "
+                    f"· seen {row['seen_count']:,}×",
+                ]), reply_to_key=f"alert:{dedupe_key}")
     return changed
 
 
