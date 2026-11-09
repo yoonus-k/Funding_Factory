@@ -127,8 +127,15 @@ def lineage_preview(body: dict):
 def lineage_open(body: dict, actor: str = ACTOR):
     """Buy a challenge: create the account, record the fee, freeze K.
 
-    `{firm_id, fee?, phase?, starting_balance?, opening_balance?, sunk_cost?}`.
-    Everything but `firm_id` defaults to a freshly bought Phase 1 account.
+    `{firm_id, fee?, phase?, starting_balance?, opening_balance?,
+    carried_in?}`. Everything but `firm_id` defaults to a freshly bought
+    Phase 1 account.
+
+    `carried_in` is hedge losses this account took in phases played before it
+    entered the factory -- real money, already out of the float, with no row
+    anywhere on this account. The stake is `fee + carried_in`, and K is sized
+    on that. `sunk_cost` is still accepted as the whole stake INCLUDING the
+    fee; see `factory._resolve_stake` for why the dialog stopped sending it.
     """
     with get_db() as conn:
         return _apply(factory.open_lineage(conn, body, actor=actor), conn)

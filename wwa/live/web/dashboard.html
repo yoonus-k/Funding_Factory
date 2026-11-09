@@ -3833,12 +3833,21 @@
                 <div class="form-grid">
                     <label>Fee<input name="fee" id="fe-fee" type="number"
                            step="0.01" min="0" style="width:9rem">
-                        <span class="hint">The fee <strong>is</strong> the sunk cost, and
-                            K is derived from it — a lineage opened at the wrong price
-                            hedges at the wrong size for its whole life, and every number
-                            downstream stays self-consistent, so nothing looks wrong.
-                            Changing this re-freezes K and bumps the mandate; agents pick
-                            it up on their next refresh.</span>
+                        <span class="hint">What you actually paid, and the part of
+                            the stake that moves the bankroll. A lineage opened at the
+                            wrong price hedges at the wrong size for its whole life,
+                            and every number downstream stays self-consistent, so
+                            nothing looks wrong. Changing this re-freezes K and bumps
+                            the mandate; agents pick it up on their next refresh.</span>
+                    </label>
+                    <label>Hedge losses carried in<input name="carried_in"
+                           id="fe-carried" type="number" step="0.01" min="0"
+                           style="width:9rem">
+                        <span class="hint">Zero for a challenge bought fresh. The
+                            rest of the stake for one that entered at a later phase —
+                            <strong>fee + this</strong> is what K is sized on. It
+                            writes no cash row: that money left the float when it was
+                            lost. Changing it re-freezes K too.</span>
                     </label>
                 </div>
 
@@ -4443,12 +4452,15 @@
                     <input type="number" step="any" id="buy-open"
                            name="opening_balance">
                 </label>
-                <label>Sunk cost to insure
-                    <span class="hint">blank is the fee. Raise it only if the
-                        hedge carried this account's earlier stages off the
-                        books — off the float's statement, and round DOWN.</span>
-                    <input type="number" step="any" id="buy-sunk"
-                           name="sunk_cost">
+                <label>Hedge losses already taken on this account
+                    <span class="hint">leave blank for a challenge you are
+                        buying now — there are none yet. Fill it in only when
+                        the account played earlier phases whose hedge losses
+                        are NOT on this system's books: read them off the
+                        float's statement and round DOWN. The fee does not go
+                        here; it is added for you.</span>
+                    <input type="number" step="any" id="buy-carried"
+                           name="carried_in" placeholder="0.00">
                 </label>
                 <div id="buy-preview" class="buy-preview"></div>
             </div>
@@ -10061,10 +10073,15 @@ reset ${reset.accounts} account(s) to eval1 and `
             const body = { firm_id: document.getElementById('buy-firm').value,
                            phase: document.getElementById('buy-phase').value };
             const fee = num('buy-fee'), open_ = num('buy-open'),
-                  sunk = num('buy-sunk');
+                  carried = num('buy-carried');
             if (fee !== null) body.fee = fee;
             if (open_ !== null) body.opening_balance = open_;
-            if (sunk !== null) body.sunk_cost = sunk;
+            /* `carried_in`, never `sunk_cost`: the server adds the fee. See
+               `factory._resolve_stake` -- it still takes `sunk_cost` for the
+               CLI and anything already posting to the API, but a screen that
+               sends a total nobody typed is how the two spellings got
+               confused in the first place. */
+            if (carried !== null) body.carried_in = carried;
             return body;
         }
 
@@ -10095,6 +10112,17 @@ reset ${reset.accounts} account(s) to eval1 and `
             const lots = p.prop_lots_affordable;
             el.innerHTML =
                 `<div class="bp-head">What will be frozen</div>`
+                /* **THE SUM, SPELLED OUT.** The form used to take the fee and
+                   the TOTAL sunk cost, and nothing said whether the total
+                   included the fee. It did. Now it takes the fee and the
+                   part that happened elsewhere, and the addition is on the
+                   screen so there is nothing left to assume. */
+                + buyRow('Total to win back',
+                         `${fNum(p.sunk_cost, 2)}`
+                         + (p.carried_in > 0.005
+                             ? `  =  ${fNum(p.fee, 2)} fee + `
+                               + `${fNum(p.carried_in, 2)} already lost`
+                             : '  =  the fee, and nothing else yet'))
                 + buyRow('Stage', `${escapeHtml(p.stage)} · target +${fNum(p.target_pct, 1)}%`
                          + ` · fails at −${fNum(p.max_loss_pct, 2)}%`)
                 + buyRow('Opens at', fNum(p.opening_balance, 2))
@@ -10112,7 +10140,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                    stated before you commit rather than discovered after. */
                 + buyRow('If it blows',
                          `the hedge returns about ${fNum(p.expected_fail_gain, 2)}`
-                         + ` against ${fNum(p.sunk_cost, 2)} sunk`)
+                         + ` against the ${fNum(p.sunk_cost, 2)} at stake`)
                 + buyRow('If it passes',
                          `the premium is about ${fNum(p.expected_pass_cost, 2)},`
                          + ' booked into sunk')
@@ -10121,19 +10149,23 @@ reset ${reset.accounts} account(s) to eval1 and `
                 /* The sunk cost is the one field on this form that can invert
                    the model's incentive, so the moment it claims more was
                    spent than this purchase costs, it says so. */
-                + (p.claimed_over_fee > 0.005
-                    ? `<div class="bp-note warn">This claims
-                       <b>${fNum(p.claimed_over_fee, 2)}</b> more was spent than
-                       the fee. That is right only if the hedge carried this
-                       account's earlier stages off the books — if it did not,
-                       a blow-up returns ${fNum(p.expected_fail_gain, 2)} against
+                + (p.carried_in > 0.005
+                    ? `<div class="bp-note warn">This says the hedge already
+                       lost <b>${fNum(p.carried_in, 2)}</b> on this account
+                       before today, on top of the ${fNum(p.fee, 2)} fee. That
+                       money has to be real and already out of the float. If
+                       it is not, the hedge is sized
+                       ${fNum(p.sunk_cost / Math.max(p.fee, 1), 1)}× too big, a
+                       blow-up returns ${fNum(p.expected_fail_gain, 2)} against
                        ${fNum(p.fee, 2)} really spent, and failing this account
-                       becomes the profitable outcome.</div>` : '')
+                       becomes the outcome worth having.</div>` : '')
                 + (p.bankroll !== null && p.bankroll !== undefined
                     ? `<div class="bp-note">Bankroll ${fNum(p.bankroll, 2)} —
                        the fee is charged against it whatever it holds, and
-                       goes negative if it is short. Only the FEE is booked;
-                       the sunk cost sizes the hedge and writes no cash row.</div>`
+                       goes negative if it is short. Only the FEE is
+                       booked: money already lost in earlier phases left the
+                       float when it was lost, so it sizes the hedge and
+                       writes no cash row today.</div>`
                     : '');
             ok.disabled = !!p.blocked;
         }
@@ -10165,7 +10197,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                        + escapeHtml(bits.join('  ·  ')) + '</option>';
             }).join('');
             document.getElementById('buy-phase').value = 'eval1';
-            ['buy-fee', 'buy-open', 'buy-sunk']
+            ['buy-fee', 'buy-open', 'buy-carried']
                 .forEach(id => { document.getElementById(id).value = ''; });
             syncBuyFeePlaceholder();
             openModal('dlg-buy');
@@ -10193,7 +10225,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (id === 'buy-firm') syncBuyFeePlaceholder();
                 refreshBuyPreview();
             }));
-        ['buy-fee', 'buy-open', 'buy-sunk'].forEach(id =>
+        ['buy-fee', 'buy-open', 'buy-carried'].forEach(id =>
             document.getElementById(id).addEventListener('input', buyPreviewSoon));
 
         document.getElementById('form-buy').addEventListener('submit', async (event) => {
@@ -10229,6 +10261,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             // Pre-filled with what is there, so the dialog shows the current
             // truth rather than asking you to remember it.
             document.getElementById('fe-fee').value = (L.fee_paid ?? 0).toFixed(2);
+            document.getElementById('fe-carried').value =
+                (L.carried_in ?? 0).toFixed(2);
             document.getElementById('fe-label').value = L.label || '';
             document.getElementById('fe-login').value = L.broker_login || '';
             document.getElementById('fe-server').value = L.broker_server || '';
@@ -10249,15 +10283,21 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (fee !== '' && Math.abs(Number(fee) - (L.fee_paid ?? 0)) > 0.005) {
                 body.fee = Number(fee);
             }
+            const carried = val('fe-carried');
+            if (carried !== ''
+                    && Math.abs(Number(carried) - (L.carried_in ?? 0)) > 0.005) {
+                body.carried_in = Number(carried);
+            }
             [['fe-label', 'label'], ['fe-login', 'broker_login'],
              ['fe-server', 'broker_server'], ['fe-note', 'note']].forEach(([id, key]) => {
                 const v = val(id);
                 if (v !== '') body[key] = v;
             });
 
-            if (body.fee !== undefined && L.stage !== 'eval1'
+            if ((body.fee !== undefined || body.carried_in !== undefined)
+                && L.stage !== 'eval1'
                 && !confirm(`This lineage is at ${L.stage}.\n\n`
-                    + `Changing the fee shifts the sunk cost and re-freezes K `
+                    + `Changing the stake shifts the sunk cost and re-freezes K `
                     + `mid-lineage. Friction already booked by a passed stage is `
                     + `kept — only the price moves.`)) return;
 

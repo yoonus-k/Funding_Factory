@@ -104,6 +104,35 @@ def active_lineage(conn: sqlite3.Connection) -> sqlite3.Row | None:
          ORDER BY a.account_id DESC LIMIT 1""").fetchone()
 
 
+def _resolve_stake(body: dict, fee: float) -> tuple[float, float]:
+    """`(sunk, carried_in)` from whatever the caller spelled it as.
+
+    **THE FORM ASKS FOR THE PART IT CANNOT KNOW, not the total.** It used to
+    ask for the fee AND the total sunk cost, with the second one defaulting to
+    the first, and nothing on the screen said whether the total included the
+    fee or sat on top of it. It included it -- so "600 fee, 1,800 sunk" and
+    "600 fee, 1,200 of hedge losses" were the same purchase typed two ways,
+    and only one of them was right.
+
+    Now there is one unknown, `carried_in`, and
+
+        sunk = fee + carried_in
+
+    is stated on the screen as it is typed. `sunk_cost` is still accepted,
+    because `fleetctl` and anything already posting to the API spell it that
+    way; given it, `carried_in` is whatever it has over the fee.
+    """
+    carried = body.get("carried_in")
+    if carried not in (None, ""):
+        carried = abs(float(carried))
+        return fee + carried, carried
+    sunk = body.get("sunk_cost")
+    if sunk in (None, ""):
+        return fee, 0.0
+    sunk = abs(float(sunk))
+    return sunk, max(0.0, sunk - fee)
+
+
 def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     """Buy a challenge, and freeze K for it.
 
@@ -195,8 +224,7 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # Left at the 600 default instead, K would be a quarter of what it should
     # be, a blow-up would return 638, and the system would report a lineage
     # that settled at zero while 1,762 of it did not come back.
-    sunk = body.get("sunk_cost")
-    sunk = fee if sunk in (None, "") else abs(float(sunk))
+    sunk, carried = _resolve_stake(body, fee)
 
     # **THERE IS NO SECOND ANSWER TO "WHAT PAID FOR THIS".** A prop firm is
     # paid by card, out of your own money. The hedge float is money sitting at
@@ -275,8 +303,16 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # that is the fee and nothing else; see the note above for when it is not.
     started = hedger.start_stage(conn, account_id, stage, sunk_cost=sunk,
                                  entry_balance=opening)
+    # **AND THE PART OF IT THAT HAPPENED ELSEWHERE, on the ledger, once.** It
+    # is not a stage fact: `start_stage` runs again every time K is re-frozen
+    # and this must not move when it does. Everything that reports a RESULT
+    # reads it -- `_lineage_net`, `journey`, the Hedge tab's history and
+    # `hedger.effectiveness` -- because it is the only component of the stake
+    # with no row of its own anywhere else.
+    hedger.set_carried_in(conn, account_id, carried)
     safety.audit(conn, actor, "factory.open_lineage", "prop_account", account_id,
-                 after={"fee": fee, "sunk_cost": sunk, "phase": stage,
+                 after={"fee": fee, "sunk_cost": sunk, "carried_in": carried,
+                        "phase": stage,
                         "starting_balance": start, "opening_balance": opening,
                         "k_per_percent": started["k_per_percent"],
                         "cover_points": started["cover_points"],
@@ -321,8 +357,7 @@ def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
         start = abs(float(given))
     opening = body.get("opening_balance")
     opening = start if opening in (None, "") else abs(float(opening))
-    sunk = body.get("sunk_cost")
-    sunk = fee if sunk in (None, "") else abs(float(sunk))
+    sunk, carried = _resolve_stake(body, fee)
 
     q = hedger.quote(conn, firm, stage, sunk_cost=sunk,
                      start_balance=start, entry_balance=opening)
@@ -348,7 +383,7 @@ def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
     # and the dialog colours. Claiming it is legitimate -- that is the whole
     # point of the field -- but it is a claim, and it is the one number on
     # that form that can quietly invert the model's incentive.
-    claimed = round(max(0.0, sunk - fee), 2)
+    claimed = round(carried, 2)
 
     # And what a lineage may NOT open at. Reported rather than refused,
     # because a preview whose job is to explain cannot answer "no" and stop
@@ -374,7 +409,7 @@ def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
         list_fee=float(firm["eval_fee"] or 0),
         bankroll=bank.get("available"),
         blocked=blocked,
-        claimed_over_fee=claimed,
+        claimed_over_fee=claimed, carried_in=claimed,
         capacity_lots=float(cap["lots"]),
         capacity_action=str(cap["action"]),
         prop_lots_affordable=(float(cap["lots"]) / lots) if lots > 0 else None,
@@ -391,14 +426,19 @@ def edit_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     purchase and can simply have got wrong: the fee, the label, and the broker
     login, which usually arrives by email a day after the account does.
 
-    The fee is the one with teeth. It IS the sunk cost, so K is derived from it
-    -- an account opened at the wrong price hedges at the wrong size for its
-    entire life, and the error is invisible because every number downstream of
-    it stays self-consistent. Correcting it does three things at once:
+    The two money fields are the ones with teeth. The stake is
+    `fee + carried_in` and K is derived from it, so an account opened at the
+    wrong price hedges at the wrong size for its entire life -- and the error
+    is invisible, because every number downstream of it stays
+    self-consistent. (`carried_in` is hedge losses taken in phases played
+    before the factory saw the account; it is zero for anything bought
+    fresh.) Correcting either does three things at once:
 
       * rewrites the `eval_fee` cash-flow row so the bankroll matches the card
         statement, with the old figure kept in the audit log -- the same repair
-        `control.account_credentials` makes for a mistyped login;
+        `control.account_credentials` makes for a mistyped login. **Only the
+        fee does this**: money lost hedging an earlier phase left the float
+        when it was lost, and booking it today would count it twice;
       * shifts the ledger's sunk cost by the DELTA rather than resetting it, so
         friction a passed stage has already booked survives the correction;
       * re-freezes K through `hedger.start_stage`, which bumps the mandate
@@ -483,8 +523,31 @@ def edit_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
             before["k_per_percent"] = float(led["k_per_percent"])
             after["k_per_percent"] = started["k_per_percent"]
 
+    # **THE OTHER HALF OF THE STAKE.** Same delta treatment as the fee and
+    # for the same reason: `sunk_cost` has each passed stage's measured
+    # friction booked into it by now, and a correction to what was typed at
+    # purchase has no business erasing a measurement. Without this the only
+    # way to fix a mistyped carried-in was to delete the lineage and buy it
+    # again, which throws away the hedge history with it.
+    want = body.get("carried_in")
+    if want not in (None, ""):
+        want = abs(float(want))
+        had = float(led["carried_in"] or 0.0)
+        if abs(want - had) > 1e-9:
+            sunk = max(0.0, float(conn.execute(
+                "SELECT sunk_cost FROM hedge_ledger WHERE account_id=?",
+                (account_id,)).fetchone()["sunk_cost"]) + (want - had))
+            hedger.set_carried_in(conn, int(account_id), want)
+            started = hedger.start_stage(conn, int(account_id),
+                                         account["phase"], sunk_cost=sunk,
+                                         actor=actor)
+            before["carried_in"], after["carried_in"] = had, want
+            after["sunk_cost"] = sunk
+            after["k_per_percent"] = started["k_per_percent"]
+
     if not after:
-        return _refuse("nothing to change - give a fee, label, login or server")
+        return _refuse("nothing to change - give a fee, carried-in, label, "
+                       "login or server")
 
     note = body.get("note")
     if note is not None:
@@ -749,6 +812,23 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # issued them.
     stamp = now()
     start = float(account["starting_balance"] or 0)
+    # **A FUNDED ACCOUNT OPENS AT THE FUNDED START, if the firm says they
+    # differ.** `open_lineage` already picks `funded_start_balance` when a
+    # lineage is bought straight into funded, so without this the same firm
+    # could open a funded stage at two different balances depending on which
+    # door the account came through. A no-op on all five firms on this box --
+    # every one of them has the two set equal -- which is exactly why it would
+    # have sat here unnoticed until the first firm that does not.
+    #
+    # Guarded on > 0: an unset column must not reset a live account to zero.
+    if nxt == "funded":
+        frm = conn.execute("SELECT funded_start_balance FROM firm WHERE firm_id=?",
+                           (account["firm_id"],)).fetchone()
+        funded_start = float((frm["funded_start_balance"] if frm else 0) or 0)
+        if funded_start > 0:
+            start = funded_start
+            conn.execute("UPDATE prop_account SET starting_balance=? "
+                         "WHERE account_id=?", (start, account_id))
     # EVERY FIGURE THE OLD STAGE LEFT BEHIND. `equity` and `max_drawdown_pct`
     # were missing: the first read eval1's floating P&L on an account whose
     # books had just been zeroed, and the second is a MAX accumulator, so the
@@ -4636,6 +4716,9 @@ def state(conn: sqlite3.Connection) -> dict:
         drawdown_points = ((start - mark) / start * 100.0) if start else 0.0
         k = float(led["k_per_percent"]) if led else 0.0
         sunk = float(led["sunk_cost"]) if led else 0.0
+        # The part of it with no row of its own. The edit dialog pre-fills
+        # from this, so a correction starts from what is actually stored.
+        carried = float(led["carried_in"] or 0.0) if led else 0.0
         remaining = max(0.0, p.mll_points - drawdown_points)
         # NET OF WHAT THE COVER COSTS TO RUN. K is grossed up by the friction
         # allowance precisely so that `K x MLL x (1 - phi)` comes to the sunk
@@ -4739,7 +4822,7 @@ def state(conn: sqlite3.Connection) -> dict:
             "drawdown_pct": drawdown_points,
             "to_target_pct": max(0.0, p.target_points + drawdown_points),
             "to_max_loss_pct": remaining,
-            "sunk_cost": sunk, "k_per_percent": k,
+            "sunk_cost": sunk, "carried_in": carried, "k_per_percent": k,
             # NO `hedge_per_trade`, `risk_pct_points`, `rr` OR
             # `trades_to_fail`. All four were computed from a trades-to-fail
             # divisor the trader does not trade to, and the first of them was
@@ -5090,7 +5173,7 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
                    (SELECT COALESCE(SUM(exec_cost),0) FROM hedge_position
                      WHERE account_id=?) AS exec_cost,
                    """ + _CARRIED_IN_SQL.format(acct="?") + """ AS carried
-        """, (acct,) * 7).fetchone()
+        """, (acct,) * 5).fetchone()
 
         stages = []
         for s in conn.execute(
@@ -6196,42 +6279,12 @@ def _active_id(conn: sqlite3.Connection) -> int | None:
     return int(row["account_id"]) if row else None
 
 
-#: **WHAT THE LINEAGE WALKED IN OWING, over and above the fee.**
-#:
-#: A lineage bought fresh starts its first stage owing exactly the fee, and
-#: everything it goes on to owe it LOSES HERE -- the climb through Phase 1 and
-#: Phase 2 is a run of negative `hedge_pnl` rows on this same account, so
-#: `sum(hedge_pnl) - fee` already has the whole cost of the attempt in it and
-#: this is zero.
-#:
-#: A lineage that ENTERS at Phase 2 or funded did its climbing somewhere else.
-#: Its opening `sunk_cost` carries losses that have no row on this account --
-#: real money, already gone from the float, but gone before this attempt
-#: existed. K is sized on the full figure, correctly; the net was not
-#: subtracting it at all.
-#:
-#: 9 Nov 2026, account 37: entered funded owing 1,800 (600 fee + 1,200 of
-#: hedge losses from its evaluations), blew, and the hedge returned 1,867.13
-#: against 6.58 of friction. The honest result is +60.55 -- it got its stake
-#: back and a little over. The row read **+1,260.55**, because the only thing
-#: subtracted was the 600 that had a `cash_flow` row.
-#:
-#: Read off the FIRST stage, not the ledger: `hedge_ledger.sunk_cost`
-#: accumulates as stages settle, so by the time an attempt ends it is the
-#: whole debt and subtracting it would double-count every loss already in
-#: `hedge_pnl`. `sunk_at_entry` on seq 1 is frozen at the moment the lineage
-#: opened, before it had placed a single trade, which is exactly the question
-#: being asked. The ledger is the fallback for the instant between opening a
-#: lineage and its first stage existing.
-_CARRIED_IN_SQL = """
-    MAX(0, COALESCE(
-        (SELECT s.sunk_at_entry FROM hedge_stage s
-          WHERE s.account_id = {acct} ORDER BY s.seq LIMIT 1),
-        (SELECT l2.sunk_cost FROM hedge_ledger l2
-          WHERE l2.account_id = {acct}), 0)
-      - (SELECT COALESCE(SUM(ABS(c2.amount)),0) FROM cash_flow c2
-          WHERE c2.account_id = {acct} AND c2.kind='eval_fee'))
-"""
+#: Defined in `hedger` -- see `hedger.CARRIED_IN_SQL` for what it is and
+#: why it reads the FIRST stage rather than the ledger. Aliased here
+#: because three queries in this module need it and `hedger.effectiveness`
+#: needs the same one; two copies of this particular definition is exactly
+#: how the bug it fixes would come back.
+_CARRIED_IN_SQL = hedger.CARRIED_IN_SQL
 
 
 def _lineage_net(conn: sqlite3.Connection, account_id: int) -> float:
@@ -6259,7 +6312,7 @@ def _lineage_net(conn: sqlite3.Connection, account_id: int) -> float:
                (SELECT COALESCE(SUM(exec_cost),0) FROM hedge_position
                  WHERE account_id=?) AS cost,
                """ + _CARRIED_IN_SQL.format(acct="?") + """ AS carried
-    """, (account_id,) * 7).fetchone()
+    """, (account_id,) * 5).fetchone()
     return (float(row["hedge"]) - float(row["cost"])
             + float(row["payout"]) - float(row["fee"])
             - float(row["carried"]))

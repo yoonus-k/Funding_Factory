@@ -1216,6 +1216,60 @@ def mandate(conn: sqlite3.Connection,
 # Effectiveness: was the insurance worth it?
 # ---------------------------------------------------------------------------
 
+#: **WHAT A LINEAGE WALKED IN OWING, over and above the fee.**
+#:
+#: A lineage bought fresh starts its first stage owing exactly the fee, and
+#: everything it goes on to owe it LOSES HERE -- the climb through Phase 1 and
+#: Phase 2 is a run of negative `hedge_pnl` rows on this same account, so
+#: `sum(hedge_pnl) - fee` already has the whole cost of the attempt in it and
+#: this is zero.
+#:
+#: A lineage that ENTERS at Phase 2 or funded did its climbing somewhere else.
+#: Its opening `sunk_cost` carries losses that have no row on this account --
+#: real money, already gone from the float, but gone before this attempt
+#: existed. K is sized on the full figure, correctly; nothing that reported a
+#: RESULT was subtracting it.
+#:
+#: 9 Nov 2026, account 37: entered funded owing 1,800 (600 fee + 1,200 of
+#: hedge losses from its evaluations), blew, and the hedge returned 1,867.13
+#: against 6.58 of friction. The honest result is +60.55 -- it got its stake
+#: back and a little over. The journey row read **+1,260.55**, because the
+#: only thing subtracted was the 600 that had a `cash_flow` row.
+#:
+#: Read off the FIRST stage, not the ledger: `hedge_ledger.sunk_cost`
+#: accumulates as stages settle, so by the time an attempt ends it is the
+#: whole debt and subtracting that would double-count every loss already in
+#: `hedge_pnl`. `sunk_at_entry` on seq 1 is frozen at the moment the lineage
+#: opened, before it had placed a single trade, which is exactly the question
+#: being asked. The ledger is the fallback for the instant between opening a
+#: lineage and its first stage existing.
+#:
+#: Stored rather than derived since v40 -- `factory.edit_lineage` rewrites a
+#: stage's `sunk_at_entry` when a fee is corrected, so the first stage stopped
+#: being a safe place to read it from. `{acct}` is substituted with `?` or
+#: with an outer column, so the one definition serves a standalone lookup and
+#: a correlated subquery alike. **It lives HERE, in the module that owns
+#: `hedge_ledger`, because `hedger.effectiveness` needs it as much as
+#: `factory` does** -- and `hedger` cannot import `factory`.
+CARRIED_IN_SQL = """
+    COALESCE((SELECT l2.carried_in FROM hedge_ledger l2
+               WHERE l2.account_id = {acct}), 0)
+"""
+
+
+def set_carried_in(conn: sqlite3.Connection, account_id: int,
+                   amount: float) -> float:
+    """Record what this lineage walked in owing. Once, at open.
+
+    Separate from `start_stage` on purpose: a stage is re-frozen whenever K
+    moves, and this must not move with it. It is a fact about the LINEAGE.
+    """
+    amount = max(0.0, float(amount or 0.0))
+    conn.execute("UPDATE hedge_ledger SET carried_in=? WHERE account_id=?",
+                 (amount, int(account_id)))
+    return amount
+
+
 def effectiveness(conn: sqlite3.Connection) -> dict:
     """Hedged vs the counterfactual of not hedging, measured on real rows.
 
@@ -1244,6 +1298,16 @@ def effectiveness(conn: sqlite3.Connection) -> dict:
                  WHERE c.account_id = a.account_id AND c.kind='eval_fee') AS fees,
                (SELECT COALESCE(SUM(amount),0) FROM cash_flow c
                  WHERE c.account_id = a.account_id AND c.kind='payout') AS payout,
+               -- **THE REST OF THE STAKE.** Zero for a lineage bought fresh;
+               -- for one that entered at a later phase it is the hedge losses
+               -- it walked in owing. `b0`, the UNHEDGED counterfactual of a
+               -- blow-up, is "you lose what you put in" -- and what account 37
+               -- put in was 1,800, not the 600 that happened to be a card
+               -- charge. Without this the solve reads an imported lineage as
+               -- having risked a third of what it did AND as having returned
+               -- far more than it did, which pushes p* in both directions at
+               -- once.
+               """ + CARRIED_IN_SQL.format(acct="a.account_id") + """ AS carried,
                -- Net of friction, matching `factory._lineage_net` and the
                -- model's own "FAIL returns sunk NET of friction".
                (SELECT COALESCE(SUM(realised_pnl - exec_cost),0)
@@ -1276,10 +1340,17 @@ def effectiveness(conn: sqlite3.Connection) -> dict:
         xs = list(xs)
         return sum(xs) / len(xs) if xs else 0.0
 
-    b = mean(r["hedge_pnl"] + r["payout"] - abs(r["fees"]) for r in blown)
-    g = mean(r["hedge_pnl"] + r["payout"] - abs(r["fees"]) for r in grad)
-    b0 = mean(-abs(r["fees"]) for r in blown)
-    g0 = mean(r["payout"] - abs(r["fees"]) for r in grad)
+    # The stake is the fee PLUS whatever the lineage carried in -- see
+    # `CARRIED_IN_SQL`. Both the hedged outcome and the counterfactual are
+    # measured against the same number, which is the only way the difference
+    # between them means anything.
+    def stake(r):
+        return abs(r["fees"]) + float(r["carried"] or 0.0)
+
+    b = mean(r["hedge_pnl"] + r["payout"] - stake(r) for r in blown)
+    g = mean(r["hedge_pnl"] + r["payout"] - stake(r) for r in grad)
+    b0 = mean(-stake(r) for r in blown)
+    g0 = mean(r["payout"] - stake(r) for r in grad)
 
     settled = n_b + n_g
     pass_rate = (n_g / settled) if settled else 0.0

@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 
 
 class SchemaVersionError(RuntimeError):
@@ -1093,10 +1093,17 @@ HEDGE_LEDGER_DDL = """
 CREATE TABLE IF NOT EXISTS hedge_ledger (
     account_id         INTEGER PRIMARY KEY REFERENCES prop_account(account_id),
     stage              TEXT    NOT NULL,
-    -- Everything sunk into this lineage: fee + each passed stage's REALISED
-    -- hedge cost - payouts credited. Floors at zero, at which point K is 0 and
-    -- the hedge correctly stops trading.
+    -- Everything sunk into this lineage: fee + carried_in + each passed
+    -- stage's REALISED hedge cost - payouts credited. Floors at zero, at which
+    -- point K is 0 and the hedge correctly stops trading.
     sunk_cost          REAL    NOT NULL DEFAULT 0,
+    -- **THE PART OF THE STAKE THAT HAPPENED SOMEWHERE ELSE.** Hedge losses
+    -- this account took in phases it played before it entered the factory.
+    -- Real money, already out of the float, with no `hedge_position` row and
+    -- no `cash_flow` row on this account -- so it is the one component of
+    -- `sunk_cost` that nothing else could reconstruct. Zero for every
+    -- lineage bought fresh at Phase 1. See `hedger.CARRIED_IN_SQL`.
+    carried_in         REAL    NOT NULL DEFAULT 0,
     -- Hedge/% = sunk / (MLL% - friction_allowance). FROZEN for the stage: it is
     -- written by hedger.start_stage and by nothing else.
     k_per_percent      REAL    NOT NULL DEFAULT 0,
@@ -2099,6 +2106,34 @@ V39 = [
     " WHERE retired_at IS NULL",
 ]
 
+V40 = [
+    # **THE STAKE HAD A COMPONENT NOTHING RECORDED.**
+    #
+    # `sunk_cost` is what the hedge must win back, and for a lineage that
+    # entered at Phase 2 or funded part of it is hedge losses taken before the
+    # factory ever saw the account. Those have no `hedge_position` row and no
+    # `cash_flow` row here, so every report that asked "what did this attempt
+    # cost" answered with the fee alone. Account 37 blew owing 1,800, the
+    # hedge returned 1,867.13, and the journey said +1,260.55 instead of
+    # +60.55.
+    #
+    # It WAS derivable -- first stage `sunk_at_entry` less the fee -- and that
+    # is how this backfills. Derivation is not good enough to keep, because
+    # `factory.edit_lineage` moves `sunk_at_entry` by the fee delta when a
+    # price is corrected: correct a native lineage's fee DOWNWARD at Phase 2
+    # and the first stage's frozen 600 against a new 400 fee would invent 200
+    # of carried-in out of nothing. A stake component that cannot be
+    # reconstructed from anything else is a column.
+    "ALTER TABLE hedge_ledger ADD COLUMN carried_in REAL NOT NULL DEFAULT 0",
+    "UPDATE hedge_ledger SET carried_in = MAX(0, COALESCE("
+    "    (SELECT s.sunk_at_entry FROM hedge_stage s"
+    "      WHERE s.account_id = hedge_ledger.account_id"
+    "      ORDER BY s.seq LIMIT 1), hedge_ledger.sunk_cost, 0)"
+    "  - (SELECT COALESCE(SUM(ABS(c.amount)),0) FROM cash_flow c"
+    "      WHERE c.account_id = hedge_ledger.account_id"
+    "        AND c.kind='eval_fee'))",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2138,6 +2173,7 @@ MIGRATIONS: dict[int, list[str]] = {
     37: V37,
     38: V38,
     39: V39,
+    40: V40,
 }
 
 
