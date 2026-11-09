@@ -429,6 +429,24 @@ if [ -n "$TERM_EMU" ]; then
 fi
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
+# **AND START IT WITH THE DESKTOP.** A desktop icon is no use when a maximised
+# terminal is covering the desktop, and the taskbar only lists windows that are
+# already open -- which is exactly how the terminals are reached. So the window
+# runs all the time, like they do. mt5-desktop.service runs `startxfce4`, which
+# reads this directory.
+mkdir -p /root/.config/autostart
+cat > /root/.config/autostart/funding-factory.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Funding Factory
+Comment=The hedge agents: cockpit, config, start and stop
+Exec=/usr/local/bin/factory gui
+Icon=utilities-system-monitor
+Terminal=false
+X-GNOME-Autostart-enabled=true
+StartupNotify=false
+EOF
+
 echo "[8/8] Reloading systemd"
 systemctl daemon-reload
 echo
