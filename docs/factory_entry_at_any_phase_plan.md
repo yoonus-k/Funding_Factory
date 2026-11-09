@@ -10,12 +10,44 @@ work rather than code.
 | § | What | Where it landed |
 |---|---|---|
 | 2.3 | K sized on the fall that is left | `hedger._spans_for`, `quote`, `start_stage`, `close_stage` · schema **v38** |
-| 2.1 / 2.2 | `open_lineage` takes `phase`, `opening_balance`, `sunk_cost` | `factory.open_lineage`, `open_preview`, `POST /factory/lineage/preview` |
+| 2.1 / 2.2 | `open_lineage` takes `phase`, `opening_balance`, `carried_in` | `factory.open_lineage`, `_resolve_stake`, `open_preview`, `POST /factory/lineage/preview` |
+| 2.2 | **the stake is `fee + carried_in`, stored and subtracted** | `hedger.CARRIED_IN_SQL`, `set_carried_in`, `effectiveness`, `factory._lineage_net`, `journey`, `edit_lineage` · schema **v40** |
 | 2.4 | risk per trade, on the row menu, with the policy cap said out loud | `dashboard.html` |
 | 2.5 | the copier may feed a factory account | `factory.prop_is_watching`, `router.evaluate`, `fleet.node_bind` |
 | 2.6 | `graduate` hands the account to the ladder | `factory.graduate`, `active_lineage`, `journey`, `hedger.mandate`, `FACTORY_OWNED_IDS` · schema **v39** |
 | — | pause / resume copying, from the row menu | `dashboard.html` |
 | — | the ＋ dialog shows K, the spans and both outcomes before you commit | `dlg-buy` |
+
+### The one this plan got wrong
+
+§2.2 said the ＋ dialog should take a **sunk cost**, defaulting to the
+fee. It shipped that way, and it was two mistakes in one field.
+
+* **Nothing subtracted it.** Every report of a RESULT -- `_lineage_net`,
+  the journey row, the Hedge tab's history, and the break-even solve in
+  `hedger.effectiveness` -- measured the cost of an attempt as its
+  `eval_fee` cash flow. For a lineage bought fresh that is exact: the
+  climb through Phase 1 and Phase 2 is a run of negative `hedge_pnl`
+  rows on the same account, so the fee is genuinely the only part of the
+  stake without a row. A lineage entering at Phase 2 or funded breaks
+  that, and nothing noticed. Account 37 blew owing 1,800, the hedge
+  returned 1,867.13, and the journey reported **+1,260.55** instead of
+  +60.55.
+* **The form was ambiguous.** It asked for the fee AND the sunk cost,
+  and said nowhere whether the second included the first. It did. So
+  "600 fee, 1,800 sunk" and "600 fee, 1,200 of hedge losses" were the
+  same purchase typed two ways, and one of them sizes K at a third of
+  what it should be.
+
+Both are fixed by asking for the one thing the system cannot know. The
+field is now **hedge losses already taken on this account**, it defaults
+to zero, and the readout's first line is `Total to win back  1,800.00 =
+600.00 fee + 1,200.00 already lost` -- the addition is on the screen as
+it is typed. `carried_in` is a column on `hedge_ledger` (v40) rather
+than a derivation, because `edit_lineage` moves a stage's
+`sunk_at_entry` when a fee is corrected and would have invented a
+carried-in out of a price cut. Both halves of the stake are correctable
+from the edit dialog; only the fee writes a cash row.
 
 Four adjacent bugs were found and fixed on the way, none of them in scope
 when this was written:
