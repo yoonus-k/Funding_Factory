@@ -390,12 +390,15 @@ class Mt5Session:
 
     def __init__(self, *, terminal_path: str, login: int | None = None,
                  password: str | None = None, server: str | None = None,
-                 label: str = "mt5") -> None:
+                 label: str = "mt5", attach_only: bool = False) -> None:
         self.terminal_path = terminal_path
         self.label = label
         self._login = login
         self._password = password
         self._server = server
+        # See `TerminalConfig.attach_only`: do not hand credentials to
+        # `initialize`, because that re-logs the TERMINAL, not this process.
+        self.attach_only = bool(attach_only)
         self._mt5 = None
         # How long `_round_turn` waits for the CLOSING deal to file. Two
         # seconds against a thing that normally takes milliseconds, on a path
@@ -421,7 +424,7 @@ class Mt5Session:
         self._mt5 = mt5
 
         kw = {"path": self.terminal_path}
-        if self._login is not None:
+        if self._login is not None and not self.attach_only:
             kw |= {"login": int(self._login), "password": self._password,
                    "server": self._server}
         if not mt5.initialize(**kw):
@@ -429,8 +432,32 @@ class Mt5Session:
 
         _PROCESS_BOUND = self.label
         info = self.account()
-        log.info("%s connected: login=%s balance=%.2f trade_allowed=%s",
-                 self.label, info.login, info.balance, info.trade_allowed)
+
+        # **THE ACCOUNT MUST BE THE ONE WE WERE TOLD TO USE.**
+        #
+        # Until now `login` was only ever an instruction to `initialize`, and
+        # nothing afterwards checked that it had been obeyed -- so an attach
+        # that landed somewhere else, or a terminal somebody had re-logged by
+        # hand, came up looking perfectly healthy. `HedgeRole._wrong_account`
+        # catches it at order time, which is the right last line of defence and
+        # the wrong first one: by then the agent has been reporting heartbeats
+        # about the wrong account for however long it has been up.
+        #
+        # Refusing here costs a restart. Not refusing costs an agent that
+        # believes it is hedging and is not, or -- with `execute` on and a
+        # shared Wine prefix -- one placing orders on a prop account.
+        if self._login is not None and int(info.login or 0) != int(self._login):
+            mt5.shutdown()
+            _PROCESS_BOUND = None
+            raise SessionError(
+                f"{self.label}: terminal {self.terminal_path} is logged into "
+                f"{info.login}, not the configured {self._login}. Refusing to "
+                f"run against an account this agent was not told to use."
+            )
+
+        log.info("%s connected: login=%s balance=%.2f trade_allowed=%s%s",
+                 self.label, info.login, info.balance, info.trade_allowed,
+                 " (attached, not logged in)" if self.attach_only else "")
 
     def shutdown(self) -> None:
         global _PROCESS_BOUND

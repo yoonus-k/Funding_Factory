@@ -54,6 +54,67 @@ SECRETS = ("PH_MASTER_KEY", "PH_PROP_PASSWORD", "PH_HEDGE_PASSWORD")
 
 
 # ---------------------------------------------------------------------------
+# WHICH HOST THIS WINDOW IS RUNNING ON
+# ---------------------------------------------------------------------------
+# Two of them, and the differences are not cosmetic:
+#
+#   the PC     terminals are native installs; a probe runs in this
+#              interpreter's own python; secrets live in HKCU; and the window
+#              owns the two agents as its own child processes.
+#
+#   the VPS    the terminals are six portable MT5 installs inside ONE Wine
+#              prefix, SHARED with a copy-trading fleet. Only the Wine python
+#              can speak to them. systemd owns the agents, because a window
+#              cannot own a process that has to survive a reboot. And there is
+#              no registry, so secrets come from a root-only env file.
+#
+# Every branch below tests for the Wine python being present, never for the
+# platform on its own: a Linux box without the prefix is not a fleet host, and
+# should keep failing the way it always did rather than half-working.
+
+WINE_PREFIX = Path(os.environ.get("WINEPREFIX") or "/root/.wine")
+WINE_PY = WINE_PREFIX / "drive_c" / "PyFactory" / "python.exe"
+ENV_FILE = Path("/opt/prop_hedge/prop_hedge.env")
+UNITS = {"prop": "prop-hedge-prop.service", "hedge": "prop-hedge-hedge.service"}
+
+ON_FLEET_HOST = os.name != "nt" and WINE_PY.exists()
+
+
+def py_cmd() -> list[str]:
+    """The interpreter that can reach a terminal, as a command prefix."""
+    return ["wine", str(WINE_PY)] if ON_FLEET_HOST else [PY]
+
+
+def _env_file() -> dict[str, str]:
+    """`KEY=value` lines. Comments and blanks ignored; no shell expansion."""
+    out: dict[str, str] = {}
+    try:
+        text = ENV_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def _sub_env() -> dict:
+    """The environment a probe or an agent child needs, secrets included."""
+    env = dict(os.environ)
+    if ON_FLEET_HOST:
+        env.setdefault("WINEPREFIX", str(WINE_PREFIX))
+        env.setdefault("WINEDEBUG", "-all")
+    for name in SECRETS:
+        value = stored_secret(name) or env.get(name, "")
+        if value:
+            env[name] = value
+    return env
+
+
+# ---------------------------------------------------------------------------
 # Finding terminals
 # ---------------------------------------------------------------------------
 
@@ -64,6 +125,15 @@ def find_terminals() -> list[str]:
     needs, because the read-only login must not share a terminal with the one
     you trade -- usually goes somewhere ad hoc. Both are searched.
     """
+    if ON_FLEET_HOST:
+        # The fleet's portable installs, spelled the way the WINE side sees
+        # them. The agent runs inside the prefix, so `C:\MT5-4\terminal64.exe`
+        # is the only form that means anything to it -- handing it the unix
+        # path would fail at `initialize` with an unhelpful error.
+        return [f"C:\\{p.name}\\terminal64.exe"
+                for p in sorted((WINE_PREFIX / "drive_c").glob("MT5-*"))
+                if (p / "terminal64.exe").is_file()]
+
     found: list[str] = []
     roots = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
              Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
@@ -99,8 +169,12 @@ try:
 except ImportError:
     print(json.dumps({"ok": False, "error": "MetaTrader5 is not installed in this venv"})); raise SystemExit
 path, login, password, server = sys.argv[1:5]
+attach = len(sys.argv) > 6 and sys.argv[6] == "attach"
 kw = {"path": path}
-if login and login != "0":
+# ATTACH MODE NEVER SENDS CREDENTIALS. `initialize(login=...)` re-logs the
+# TERMINAL, not the caller, so on a host whose terminals belong to something
+# else a probe would quietly sign one out. See `TerminalConfig.attach_only`.
+if login and login != "0" and not attach:
     kw.update(login=int(login), password=password, server=server)
 if not mt5.initialize(**kw):
     print(json.dumps({"ok": False, "error": "could not connect: %s" % (mt5.last_error(),)})); raise SystemExit
@@ -117,7 +191,8 @@ if sym:
         ppp = s.trade_tick_value * (s.point / s.trade_tick_size) if s.trade_tick_size else 0.0
         spec = {"name": s.name, "point": s.point, "lot_step": s.volume_step,
                 "min_lot": s.volume_min, "point_value": round(ppp, 4)}
-out = {"ok": True, "login": a.login, "balance": a.balance, "equity": a.equity,
+out = {"ok": True, "attached": attach,
+       "login": a.login, "balance": a.balance, "equity": a.equity,
        "currency": a.currency, "server": a.server, "trade_allowed": bool(a.trade_allowed),
        "leverage": a.leverage, "positions": len(mt5.positions_get() or ()),
        "symbol": spec}
@@ -127,14 +202,21 @@ print(json.dumps(out))
 
 
 def probe(path: str, login: str, password: str, server: str,
-          symbol: str = "") -> dict:
+          symbol: str = "", attach: bool | None = None) -> dict:
     """Connect, answer one question, exit. Blocks for up to a minute -- call it
-    on a worker, never on the UI thread."""
+    on a worker, never on the UI thread.
+
+    `attach` defaults to ON on a fleet host, where logging a terminal in would
+    disturb an account that belongs to something else.
+    """
+    if attach is None:
+        attach = ON_FLEET_HOST
     try:
-        r = subprocess.run([PY, "-c", PROBE, path, login or "0", password or "",
-                            server or "", symbol],
+        r = subprocess.run(py_cmd() + ["-c", PROBE, path, login or "0",
+                                       password or "", server or "", symbol,
+                                       "attach" if attach else "login"],
                            capture_output=True, text=True, timeout=60,
-                           creationflags=NO_WINDOW)
+                           creationflags=NO_WINDOW, env=_sub_env())
     except subprocess.TimeoutExpired:
         return {"ok": False,
                 "error": "timed out \u2014 is the terminal running and logged in?"}
@@ -191,6 +273,11 @@ def stored_secret(name: str) -> str:
     Reading the registry makes the window show what is really saved, whatever
     shell it was started from. Falls back to the snapshot off Windows.
     """
+    if ON_FLEET_HOST:
+        # No registry -- and nothing a desktop session exported would reach a
+        # unit systemd started at boot anyway. The env file is the one place
+        # both this window and `EnvironmentFile=` read from.
+        return _env_file().get(name, "") or os.environ.get(name, "")
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
@@ -204,6 +291,20 @@ def store_secret(name: str, value: str) -> None:
     """User scope, so no admin prompt. setx truncates past 1024 chars, which
     none of these come close to."""
     if not value:
+        return
+    if ON_FLEET_HOST:
+        current = _env_file()
+        current[name] = value
+        ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+        body = ("# Secrets for the Funding Factory agents. Written by the\n"
+                "# setup window, read by systemd (EnvironmentFile=) and by\n"
+                "# the window itself. Root-only on purpose.\n"
+                + "".join(f"{k}={v}\n" for k, v in sorted(current.items())))
+        tmp = ENV_FILE.with_name(ENV_FILE.name + ".tmp")
+        tmp.write_text(body, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(ENV_FILE)         # atomic: a crash cannot truncate it
+        os.environ[name] = value
         return
     subprocess.run(["setx", name, value], capture_output=True,
                    creationflags=NO_WINDOW)
@@ -245,16 +346,12 @@ class Agent:
         # The child inherits THIS process's environment, so the secrets are
         # re-read from the registry and passed explicitly rather than trusted to
         # whatever block the window happened to start with.
-        env = dict(os.environ)
-        for name in SECRETS:
-            value = stored_secret(name) or env.get(name, "")
-            if value:
-                env[name] = value
+        env = _sub_env()
         self.stopping = False
         self.last_exit = ""
         self.proc = subprocess.Popen(
-            [PY, "-u", "-m", "prop_hedge", "--role", self.role,
-             "--config", str(self.cfg)],
+            py_cmd() + ["-u", "-m", "prop_hedge", "--role", self.role,
+                        "--config", str(self.cfg)],
             cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, bufsize=1, creationflags=NO_WINDOW, env=env)
         self.started_at = time.time()
@@ -286,6 +383,142 @@ class Agent:
             self.proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+
+
+class SystemdAgent:
+    """The same three verbs as `Agent`, answered by systemd instead.
+
+    **A WINDOW CANNOT OWN A PROCESS THAT HAS TO SURVIVE A REBOOT.** That is the
+    whole reason this class exists. `Agent` holds its role as a child process,
+    which is right on a PC you are sitting at and wrong on a box whose entire
+    job is to keep hedging while nobody is logged in: closing the window, or
+    the VNC session dropping, would take the hedge down with it.
+
+    So on the fleet host the agents are units. Start and Stop here are
+    `systemctl`, uptime comes off the unit rather than off a timestamp this
+    window happened to record, and the log pane follows journald rather than a
+    pipe. Closing the window now changes nothing, which is the point.
+
+    It deliberately presents the identical surface -- `role`, `cfg`, `running`,
+    `uptime`, `last_exit`, `start()`, `stop()` -- so the window needs no idea
+    which kind it is holding. See `make_agent`.
+    """
+
+    def __init__(self, role: str, cfg: Path, out: queue.Queue):
+        self.role, self.cfg, self.out = role, cfg, out
+        self.unit = UNITS[role]
+        self.stopping = False
+        self._tail: subprocess.Popen | None = None
+        self._follow()
+
+    # -- asking systemd ---------------------------------------------------
+    def _show(self, prop: str) -> str:
+        try:
+            r = subprocess.run(["systemctl", "show", self.unit, "-p", prop,
+                                "--value"],
+                               capture_output=True, text=True, timeout=5)
+            return (r.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    def _do(self, verb: str) -> None:
+        try:
+            r = subprocess.run(["systemctl", verb, self.unit],
+                               capture_output=True, text=True, timeout=30)
+            if r.returncode:
+                self.out.put((self.role,
+                              f"\u2014 systemctl {verb} {self.unit}: "
+                              f"{(r.stderr or r.stdout or '').strip()[:200]}"))
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.out.put((self.role, f"\u2014 systemctl {verb} failed: {exc}"))
+
+    # -- the surface the window uses --------------------------------------
+    @property
+    def running(self) -> bool:
+        return self._show("ActiveState") == "active"
+
+    @property
+    def uptime(self) -> str:
+        # The MONOTONIC timestamp, not the wall-clock one: it is an integer of
+        # microseconds since boot and needs no date parsing and no locale.
+        raw = self._show("ActiveEnterTimestampMonotonic")
+        try:
+            since = int(raw) / 1_000_000.0
+            with open("/proc/uptime", encoding="ascii") as fh:
+                now = float(fh.read().split()[0])
+        except (ValueError, OSError, IndexError):
+            return ""
+        s = int(now - since)
+        if s < 0:
+            return ""
+        if s < 60:
+            return f"{s}s"
+        if s < 3600:
+            return f"{s // 60}m {s % 60}s"
+        return f"{s // 3600}h {(s % 3600) // 60}m"
+
+    @property
+    def last_exit(self) -> str:
+        """Empty while it is up. The window styles on this, so the words
+        matter: it tests `startswith("exited")` to decide red versus grey."""
+        if self.running:
+            return ""
+        if self.stopping or self._show("Result") == "success":
+            return "stopped"
+        code = self._show("ExecMainStatus")
+        if code and code != "0":
+            return f"exited ({code})"
+        result = self._show("Result")
+        return f"exited ({result})" if result else "stopped"
+
+    def start(self) -> None:
+        self.stopping = False
+        self._do("start")
+
+    def stop(self) -> None:
+        # `systemctl stop` sends SIGTERM, which is what the supervisor needs to
+        # flush its outbox and leave the hedges on their mirrored brackets --
+        # the same signal `Agent.stop` sends. See supervisor._shutdown.
+        self.stopping = True
+        self._do("stop")
+
+    # -- the log pane -----------------------------------------------------
+    def _follow(self) -> None:
+        """Tail journald for this unit, for as long as the window lives.
+
+        Started at construction rather than at Start, because on this host the
+        agent is very often ALREADY running when the window opens -- that is
+        the normal case, not the exception, and a log pane that stayed empty
+        until you pressed a button would be reporting the wrong thing.
+        """
+        def run() -> None:
+            try:
+                p = subprocess.Popen(
+                    ["journalctl", "-u", self.unit, "-n", "40", "-f",
+                     "--output=cat", "--no-pager"],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, bufsize=1)
+            except OSError as exc:
+                self.out.put((self.role, f"\u2014 cannot read the journal: {exc}"))
+                return
+            self._tail = p
+            for line in p.stdout:
+                self.out.put((self.role, line.rstrip()))
+
+        threading.Thread(target=run, daemon=True).start()
+
+
+def make_agent(role: str, cfg: Path, out: queue.Queue):
+    """`Agent` on a PC; `SystemdAgent` where a unit owns the role.
+
+    Both tests have to pass. A fleet host whose units have not been installed
+    yet should still be able to start an agent from the window -- that is how
+    the thing is brought up the first time -- and a unit file lying around on a
+    machine with no Wine prefix means nothing at all.
+    """
+    if ON_FLEET_HOST and Path("/etc/systemd/system", UNITS[role]).exists():
+        return SystemdAgent(role, cfg, out)
+    return Agent(role, cfg, out)
 
 
 # ---------------------------------------------------------------------------

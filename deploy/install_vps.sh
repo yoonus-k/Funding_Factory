@@ -1,0 +1,442 @@
+#!/bin/bash
+# The Funding Factory agents on the fleet VPS. Run from the directory holding
+# `prop_hedge/`:
+#
+#     bash deploy/install_vps.sh
+#
+# Idempotent: run it again after every code change. It never overwrites the
+# agent YAML or the secrets file once they exist, because those are the two
+# things an operator edits.
+#
+#
+# WHY THE APP LIVES INSIDE THE WINE PREFIX
+# ----------------------------------------
+# The agents must talk to MetaTrader 5, whose Python package is Windows-only,
+# so they run under a Windows Python inside the prefix (`C:\PyFactory`). The
+# app therefore sits at `C:\FundingFactory` -- one tree that BOTH interpreters
+# can see: the Wine python by its Windows path, and the Linux python (which
+# runs the setup window, because Tk and systemctl both work properly there) by
+# its unix path. Two trees would drift.
+#
+# WHY THE SECRETS DO NOT
+# ----------------------
+# `/opt/prop_hedge/prop_hedge.env` is outside the app tree precisely so that
+# redeploying the app cannot touch it. It is 0600 and read by three things:
+# systemd's `EnvironmentFile=`, the setup window, and nothing else.
+#
+# WHY THE TERMINALS ARE NEVER LOGGED IN
+# -------------------------------------
+# Six MT5 terminals share this prefix and they belong to a copy-trading fleet.
+# `mt5.initialize(login=...)` re-logs the TERMINAL, not the caller, so an agent
+# with credentials would sign one of them out at boot with nobody watching.
+# Every config written here sets `attach_only: true`, which makes the agent
+# attach to whatever account the terminal already holds and treat `login` as an
+# assertion instead. See `TerminalConfig.attach_only`.
+set -euo pipefail
+
+APP=/root/.wine/drive_c/FundingFactory
+SECRET_DIR=/opt/prop_hedge
+ENV_FILE=$SECRET_DIR/prop_hedge.env
+WINE_PY='C:\PyFactory\python.exe'
+WINE_PY_UNIX=/root/.wine/drive_c/PyFactory/python.exe
+PREFIX=/root/.wine
+
+[ -d prop_hedge ] || { echo "!! run from the directory holding prop_hedge/: bash deploy/install_vps.sh" >&2; exit 1; }
+# -f, not -x: the interpreter is launched through `wine`, which does not
+# care about the unix execute bit, and the NuGet zip it came out of does not
+# set one.
+[ -f "$WINE_PY_UNIX" ] || { echo "!! no Wine python at $WINE_PY_UNIX" >&2; exit 1; }
+
+echo "[1/8] Staging the app into $APP"
+STAGE=$APP.stage
+rm -rf "$STAGE" && mkdir -p "$STAGE"
+cp -r prop_hedge "$STAGE/"
+[ -d tests ] && cp -r tests "$STAGE/" || true
+[ -d deploy ] && cp -r deploy "$STAGE/" || true
+# Tools/ and the .bat are Windows-desktop helpers this host never runs, but
+# two tests read them to check the launcher has not drifted. Shipping them is
+# cheaper than a suite with two permanent failures nobody reads any more.
+[ -d Tools ] && cp -r Tools "$STAGE/" || true
+cp "Funding Factory.bat" factory.ico "$STAGE/" 2>/dev/null || true
+cp pyproject.toml "$STAGE/" 2>/dev/null || true
+find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+# The configs are operator state: carry the existing ones across the swap.
+mkdir -p "$STAGE/agents"
+if [ -d "$APP/agents" ]; then cp -a "$APP/agents/." "$STAGE/agents/" 2>/dev/null || true; fi
+# Stage and SWAP, never copy over the top: a merge leaves deleted modules behind
+# and a half-written tree is a running agent's import error.
+rm -rf "$APP.old"
+[ -d "$APP" ] && mv "$APP" "$APP.old"
+mv "$STAGE" "$APP"
+mkdir -p "$PREFIX/drive_c/ProgramData/prop_hedge"
+
+echo "[2/8] Secrets at $ENV_FILE"
+mkdir -p "$SECRET_DIR"
+ln -sfn "$APP" "$SECRET_DIR/app"
+if [ ! -f "$ENV_FILE" ]; then
+    # The agents authenticate with the MASTER key, which this box already has
+    # under its wwa name. Seeding it here means the install needs no secret
+    # typed in, and the dashboard key is deliberately NOT copied: it opens
+    # different doors and the two get confused constantly.
+    MK=$(sed -n 's/^WWA_MASTER_KEY=//p' /opt/tradesync/tradesync.env | head -1)
+    {
+        echo "# Secrets for the Funding Factory agents. Root-only."
+        echo "# Read by systemd (EnvironmentFile=) and by the setup window."
+        echo "PH_MASTER_KEY=${MK}"
+        echo "# The hedge terminal's password. Only needed if attach_only is"
+        echo "# ever turned off -- an attaching agent never logs anything in."
+        echo "PH_HEDGE_PASSWORD="
+        echo "PH_PROP_PASSWORD="
+    } > "$ENV_FILE"
+fi
+chmod 600 "$ENV_FILE"
+grep -q '^PH_MASTER_KEY=.\+' "$ENV_FILE" && echo "      PH_MASTER_KEY present" \
+    || echo "      !! PH_MASTER_KEY is EMPTY - the agents cannot authenticate"
+
+echo "[3/8] Wine python dependencies"
+# numpy is PINNED. 2.x calls ucrtbase.crealf, which Wine 10 does not implement,
+# and the MetaTrader5 import dies with an unimplemented-function abort.
+WINEPREFIX=$PREFIX WINEDEBUG=-all wine "$WINE_PY_UNIX" -m pip install --quiet \
+    "numpy==1.26.4" "MetaTrader5>=5.0.45" PyYAML < /dev/null 2>&1 | tail -2 || true
+WINEPREFIX=$PREFIX WINEDEBUG=-all wine "$WINE_PY_UNIX" -c \
+    "import MetaTrader5, yaml, numpy; print('      MT5', MetaTrader5.__version__, 'numpy', numpy.__version__)" \
+    < /dev/null 2>&1 | grep -v '^wine:' | tail -1
+
+echo "[4/8] Agent configs (written once, never overwritten)"
+mkdir -p "$APP/agents"
+if [ ! -f "$APP/agents/prop.yaml" ]; then
+cat > "$APP/agents/prop.yaml" <<'EOF'
+# The PROP side: read-only, and read-only twice over. `ReadOnly` raises in this
+# process before any write can reach a broker, and `attach_only` means the
+# agent never logs the terminal in either.
+#
+# MT5-4 is FTMO 100K #1. It is a copy-fleet slave as well, so its trades arrive
+# from the master -- those are exactly the trades the hedge mirrors.
+role: prop
+node_id: prop-vps-ftmo1
+# The control host is on this same box. Loopback skips Caddy, TLS and DNS, so
+# the agents keep working if any of those break.
+control_url: http://127.0.0.1:8080
+dashboard_key_env: PH_MASTER_KEY
+bus: direct
+poll_interval_ms: 50
+lineage_id: auto
+state_dir: C:\ProgramData\prop_hedge
+log_level: INFO
+direct_bind: 127.0.0.1:8772
+direct_peer: http://127.0.0.1:8771
+watch_symbol: XAUUSD
+starting_balance: 100000
+max_loss_pct: 0.10
+terminal:
+  terminal_path: C:\MT5-4\terminal64.exe
+  login: 511372903
+  attach_only: true
+EOF
+echo "      wrote agents/prop.yaml  (MT5-4, FTMO #1, 511372903)"
+else
+echo "      agents/prop.yaml exists - left alone"
+fi
+
+if [ ! -f "$APP/agents/hedge.yaml" ]; then
+cat > "$APP/agents/hedge.yaml" <<'EOF'
+# The HEDGE side.
+#
+# `login` IS DELIBERATELY BLANK. MT5-5 still holds FTMO 100k #2; the Exness raw
+# account has not been put on it yet. Leaving this empty makes the config fail
+# validation with "terminal.login is required when terminal.attach_only is set",
+# which is the correct outcome: with `execute: true` an agent that attached to
+# whatever happened to be on that terminal would place hedge orders on a PROP
+# account. Fill in the Exness login after the swap -- the setup window's Hedge
+# page writes it for you -- and `factory go`.
+role: hedge
+node_id: hedge-vps-exness
+control_url: http://127.0.0.1:8080
+dashboard_key_env: PH_MASTER_KEY
+bus: direct
+poll_interval_ms: 50
+lineage_id: auto
+state_dir: C:\ProgramData\prop_hedge
+log_level: INFO
+direct_bind: 127.0.0.1:8771
+execute: true
+require_confirm: false
+# FTMO quotes gold as XAUUSD to TWO decimals; Exness raw is XAUUSDr to three.
+# `Session._px` rounds every crossing to the destination's digits.
+symbol_map: XAUUSD:XAUUSDr
+terminal:
+  terminal_path: C:\MT5-5\terminal64.exe
+  login:
+  attach_only: true
+EOF
+echo "      wrote agents/hedge.yaml (MT5-5, login BLANK until the Exness swap)"
+else
+echo "      agents/hedge.yaml exists - left alone"
+fi
+
+echo "[5/8] systemd units"
+for ROLE in prop hedge; do
+cat > /etc/systemd/system/prop-hedge-$ROLE.service <<EOF
+[Unit]
+Description=Funding Factory $ROLE agent
+# The terminal has to exist before anything can attach to it. tradesync is
+# Wants, not Requires: an agent that starts while the API is down should come
+# up and keep retrying, not refuse to exist.
+After=mt5-fleet.service tradesync.service
+Requires=mt5-fleet.service
+Wants=tradesync.service
+# on-failure plus a burst limit, not always: a role that cannot start should
+# stay down and be VISIBLE. prop-hedge-heal.timer is what picks it back up,
+# and it logs when it does.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=$APP
+Environment=WINEPREFIX=$PREFIX
+Environment=WINEDEBUG=-all
+Environment=DISPLAY=:20
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=$ENV_FILE
+ExecStart=/usr/bin/wine $WINE_PY_UNIX -u -m prop_hedge --role $ROLE --config agents/$ROLE.yaml
+# SIGTERM and time to use it. The supervisor flushes its outbox on the way out
+# and leaves the hedges sitting on their mirrored brackets, so a hard kill is
+# the difference between a clean handover and an unaccounted position.
+KillSignal=SIGTERM
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+done
+
+cat > /etc/systemd/system/prop-hedge-heal.service <<'EOF'
+[Unit]
+# Restart=on-failure gives up after its burst limit, and that is on purpose --
+# but a unit that has given up is a unit that is down for good with no human in
+# the path. This is the thing that notices. It only ever touches a unit that is
+# ENABLED, so an agent deliberately switched off stays off.
+Description=Restart a Funding Factory agent that has given up
+After=prop-hedge-prop.service prop-hedge-hedge.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/factory heal
+EOF
+
+cat > /etc/systemd/system/prop-hedge-heal.timer <<'EOF'
+[Unit]
+Description=Check every two minutes that both Funding Factory agents are up
+
+[Timer]
+# Not at boot: the terminals need time to come up before anything concludes an
+# agent has failed to attach to one.
+OnBootSec=10min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+EOF
+
+echo "[6/8] /usr/local/bin/factory"
+cat > /usr/local/bin/factory <<'EOF'
+#!/bin/bash
+# The Funding Factory agents: start them, stop them, say why they are not up.
+#
+# One entry point so that the desktop icons, the heal timer and a human at a
+# prompt all go through the same code -- the alternative is three slightly
+# different opinions about what "running" means.
+set -uo pipefail
+APP=/root/.wine/drive_c/FundingFactory
+ENV_FILE=/opt/prop_hedge/prop_hedge.env
+UNITS=(prop-hedge-prop.service prop-hedge-hedge.service)
+export WINEPREFIX=/root/.wine WINEDEBUG=-all DISPLAY=${DISPLAY:-:20}
+# The agents get these from systemd's `EnvironmentFile=`. Anything this script
+# runs in the FOREGROUND -- doctor's config check, the setup window -- has to
+# load them itself, or it reports a missing master key that is not missing.
+set -a; . "$ENV_FILE" 2>/dev/null || true; set +a
+
+unit_for() { case "$1" in prop) echo prop-hedge-prop.service;;
+                          hedge) echo prop-hedge-hedge.service;;
+                          *) echo "$1";; esac; }
+
+targets() { if [ $# -ge 1 ] && [ -n "$1" ]; then unit_for "$1"; else printf '%s\n' "${UNITS[@]}"; fi; }
+
+case "${1:-status}" in
+
+status)
+    for u in "${UNITS[@]}"; do
+        # `systemctl is-enabled` PRINTS "disabled" and ALSO exits non-zero, so
+        # an `|| echo -` fallback fires as well and the substitution comes back
+        # two lines long, which tears the columns apart. Capture, then default.
+        en=$(systemctl is-enabled "$u" 2>/dev/null); en=${en:-unknown}
+        ac=$(systemctl is-active  "$u" 2>/dev/null); ac=${ac:-unknown}
+        st=$(systemctl show "$u" -p ExecMainStatus --value 2>/dev/null)
+        printf '%-28s %-9s %-11s exit=%s\n' "$u" "$en" "$ac" "${st:-?}"
+    done
+    echo
+    echo "terminals: $(pgrep -c -f terminal64.exe) running"
+    echo "control  : $(systemctl is-active tradesync)"
+    ;;
+
+start|stop|restart)
+    verb=$1; shift || true
+    for u in $(targets "${1:-}"); do systemctl "$verb" "$u" && echo "$verb $u"; done
+    ;;
+
+logs)
+    shift || true
+    if [ -n "${1:-}" ]; then journalctl -u "$(unit_for "$1")" -n 200 -f --output=cat
+    else journalctl -u prop-hedge-prop -u prop-hedge-hedge -n 200 -f; fi
+    ;;
+
+go)
+    # The go-live step. Deliberately not done by the installer: enabling these
+    # is what makes them start at boot, and that must be a decision someone
+    # made rather than a side effect of deploying code.
+    /usr/local/bin/factory doctor || { echo; echo "refusing to enable - fix the above first"; exit 1; }
+    systemctl enable --now "${UNITS[@]}"
+    systemctl enable --now prop-hedge-heal.timer
+    echo "enabled and started; they will come back after a reboot"
+    ;;
+
+off)
+    systemctl disable --now "${UNITS[@]}" 2>/dev/null
+    systemctl disable --now prop-hedge-heal.timer 2>/dev/null
+    echo "disabled and stopped"
+    ;;
+
+heal)
+    # ONLY ever touches a unit that is ENABLED: an agent switched off on
+    # purpose must stay off.
+    #
+    # Two different failures, and the second is the dangerous one:
+    #
+    #   DEAD    the unit is not active. Restart=on-failure has given up after
+    #           its burst limit, which is correct and also means nobody is
+    #           coming. `reset-failed` first or `start` refuses.
+    #
+    #   QUIET   the process is alive and has stopped talking to the control
+    #           host. Every outward sign reads healthy while nothing is being
+    #           hedged -- this is exactly what happened to the terminals on 1
+    #           and 2 September, and it is the reason this check exists rather
+    #           than just a liveness one.
+    DB=${WWA_TRADESYNC_DB:-/opt/tradesync/tradesync.db}
+    STALE=${FACTORY_STALE_S:-180}
+    for u in "${UNITS[@]}"; do
+        systemctl is-enabled "$u" >/dev/null 2>&1 || continue
+        role=prop; [ "$u" = prop-hedge-hedge.service ] && role=hedge
+
+        if ! systemctl is-active "$u" >/dev/null 2>&1; then
+            logger -t factory-heal "$u is enabled but not active - restarting"
+            echo "healing $u (not active)"
+            systemctl reset-failed "$u" 2>/dev/null
+            systemctl start "$u"
+            continue
+        fi
+
+        # Give a freshly started agent longer than STALE to file its first
+        # heartbeat, or heal restarts it in a loop it can never win.
+        mono=$(systemctl show "$u" -p ActiveEnterTimestampMonotonic --value 2>/dev/null)
+        up=$(awk -v m="${mono:-0}" '{printf "%d", $1 - m/1000000}' /proc/uptime)
+        [ "${up:-0}" -lt "$((STALE * 2))" ] && continue
+
+        node=$(sed -n 's/^node_id: *//p' "$APP/agents/$role.yaml" | head -1)
+        [ -n "$node" ] || continue
+        age=$(sqlite3 "$DB" "PRAGMA busy_timeout=5000;
+              SELECT CAST((julianday('now') - julianday(MAX(last_ping)))*86400 AS INT)
+                FROM factory_heartbeat WHERE node_id='$node';" 2>/dev/null)
+        # No row at all means it has never reported; that is a setup problem,
+        # not something a restart fixes, so leave it alone and visible.
+        case "$age" in ''|*[!0-9]*) continue;; esac
+        if [ "$age" -gt "$STALE" ]; then
+            logger -t factory-heal "$u is up but silent for ${age}s - restarting"
+            echo "healing $u (silent ${age}s)"
+            systemctl restart "$u"
+        fi
+    done
+    ;;
+
+doctor)
+    # Says what is stopping the agents from running, in the order you would
+    # have to fix them. A green tick beside a thing that is not true is how you
+    # come to believe you are hedged when you are not, so each line is checked,
+    # never assumed.
+    bad=0
+    chk() { if [ "$1" = ok ]; then printf '  ok    %s\n' "$2"; else printf '  FAIL  %s\n' "$2"; bad=1; fi; }
+    [ -f /root/.wine/drive_c/PyFactory/python.exe ] && chk ok "Wine python installed" || chk no "Wine python missing"
+    grep -q '^PH_MASTER_KEY=.\+' "$ENV_FILE" 2>/dev/null && chk ok "PH_MASTER_KEY present" || chk no "PH_MASTER_KEY empty in $ENV_FILE"
+    [ "$(systemctl is-active tradesync)" = active ] && chk ok "control host up" || chk no "tradesync is not active"
+    [ "$(pgrep -c -f terminal64.exe)" -ge 2 ] && chk ok "terminals running ($(pgrep -c -f terminal64.exe))" || chk no "fewer than 2 terminals running"
+    for r in prop hedge; do
+        # `--check` validates and exits. Never start a prop agent to find out
+        # whether it starts: it would attach to a terminal and begin filing
+        # events against whichever lineage happens to be live.
+        out=$(cd "$APP" && wine /root/.wine/drive_c/PyFactory/python.exe -u                 -m prop_hedge --role "$r" --config "agents/$r.yaml" --check                 < /dev/null 2>&1 | grep -v '^wine:' | tail -1)
+        case "$out" in OK*) chk ok "$r config: ${out#OK }";;
+                       *)   chk no "$r config: $out";; esac
+    done
+    exit $bad
+    ;;
+
+gui)
+    # The setup window runs on the LINUX python: native Tk, and it can drive
+    # systemd, which a process inside the prefix cannot.
+    cd "$APP" || exit 1
+    set -a; . "$ENV_FILE" 2>/dev/null; set +a
+    exec python3 -m prop_hedge.setup_gui
+    ;;
+
+*)
+    echo "usage: factory {status|start|stop|restart|logs|go|off|heal|doctor|gui} [prop|hedge]" >&2
+    exit 2
+    ;;
+esac
+EOF
+chmod +x /usr/local/bin/factory
+
+echo "[7/8] Desktop and menu entries"
+mkdir -p /usr/share/applications /root/Desktop
+TERM_EMU=$(command -v xfce4-terminal || command -v x-terminal-emulator || echo "")
+mk_entry() {   # name, comment, exec, icon, file
+cat > "/usr/share/applications/$5.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$1
+Comment=$2
+Exec=$3
+Icon=$4
+Terminal=false
+StartupNotify=true
+Categories=Office;Finance;
+EOF
+cp "/usr/share/applications/$5.desktop" "/root/Desktop/$1.desktop"
+chmod +x "/root/Desktop/$1.desktop"
+}
+mk_entry "Funding Factory" "The hedge agents: cockpit, config, start and stop" \
+         "/usr/local/bin/factory gui" "utilities-system-monitor" "funding-factory"
+if [ -n "$TERM_EMU" ]; then
+    mk_entry "Factory Status" "Are both agents up, and why not" \
+             "$TERM_EMU --title='Factory status' --hold -e '/usr/local/bin/factory doctor; echo; /usr/local/bin/factory status'" \
+             "dialog-information" "funding-factory-status"
+    mk_entry "Factory Logs" "Follow both agents' logs" \
+             "$TERM_EMU --title='Factory logs' -e '/usr/local/bin/factory logs'" \
+             "utilities-terminal" "funding-factory-logs"
+fi
+update-desktop-database /usr/share/applications 2>/dev/null || true
+
+echo "[8/8] Reloading systemd"
+systemctl daemon-reload
+echo
+echo "installed. The agents are NOT enabled yet - that is the go-live step:"
+echo
+/usr/local/bin/factory doctor || true
+echo
+echo "  factory doctor     why they are not ready"
+echo "  factory go         enable + start both, and at every boot after"
+echo "  factory status     where things stand"
+echo "  factory gui        the setup window on :20"

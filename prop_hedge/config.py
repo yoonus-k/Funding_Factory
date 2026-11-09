@@ -26,6 +26,20 @@ class TerminalConfig:
     login: int | None = None
     password_env: str = ""        # NAME of the env var, never the password
     server: str = ""
+    #: **NEVER LOG THE TERMINAL IN. ATTACH TO WHOEVER IS ALREADY THERE.**
+    #:
+    #: `mt5.initialize(login=...)` does not merely authenticate this process --
+    #: it SWITCHES THE TERMINAL'S ACCOUNT. That is harmless on a box whose
+    #: terminals exist only for this agent, and is not harmless anywhere else:
+    #: the VPS runs a copy-trading fleet of six terminals in the same Wine
+    #: prefix, so an agent starting up with a login configured would log one of
+    #: them out from under the fleet -- at boot, unattended, with nobody
+    #: watching.
+    #:
+    #: With this set, `connect()` passes only the path, and `login` stops being
+    #: an instruction and becomes an ASSERTION: the account the terminal is
+    #: already holding must be that one, or the session refuses to open.
+    attach_only: bool = False
 
     @property
     def password(self) -> str | None:
@@ -152,6 +166,15 @@ class Config:
             bad.append("node_id is required - it is how the dashboard names this host")
         if not self.terminal.terminal_path:
             bad.append("terminal.terminal_path is required")
+        # Attaching without saying WHICH account is the dangerous half of
+        # `attach_only`: the agent would adopt whatever the terminal happens to
+        # be holding, and for a hedge role with `execute` on, "whatever" can be
+        # a prop account. The login is the only thing that distinguishes a
+        # correct attach from an attach to the wrong account.
+        if self.terminal.attach_only and not self.terminal.login:
+            bad.append("terminal.login is required when terminal.attach_only "
+                       "is set - without it nothing can tell a correct attach "
+                       "from an attach to the wrong account")
         # **THE DIRECT BUS NEEDS A CONTROL HOST JUST AS MUCH.** This read
         # `bus in ("http",)`, so a `direct` config with a blank `control_url`
         # passed validation cleanly. But `build_bus` constructs an `HttpBus`

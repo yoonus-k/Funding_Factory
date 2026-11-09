@@ -52,8 +52,12 @@ class App(tk.Tk):
 
         self.logq: queue.Queue = queue.Queue()
         self.jobq: queue.Queue = queue.Queue()
-        self.prop_agent = sys_.Agent("prop", sys_.AGENTS / "prop.yaml", self.logq)
-        self.hedge_agent = sys_.Agent("hedge", sys_.AGENTS / "hedge.yaml", self.logq)
+        # `make_agent`, not `Agent`: on the VPS these are systemd units, so
+        # closing this window must not take the hedge down with it.
+        self.prop_agent = sys_.make_agent("prop", sys_.AGENTS / "prop.yaml",
+                                          self.logq)
+        self.hedge_agent = sys_.make_agent("hedge", sys_.AGENTS / "hedge.yaml",
+                                           self.logq)
         self.terminals: list[str] = []
 
         self.v = {k: tk.StringVar() for k in (

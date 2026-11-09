@@ -31,6 +31,28 @@ from prop_hedge.gui import system as sysmod          # noqa: E402
 from prop_hedge.gui.system import REPO               # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _no_modal_dialogs(monkeypatch):
+    """**A MODAL DIALOG IN A HEADLESS RUN WAITS FOR A CLICK NOBODY MAKES.**
+
+    On Windows these happened to return; on the VPS's XFCE display they open a
+    real window and the suite stops dead. `tkinter.messagebox._show` blocking
+    inside `test_opening_a_challenge_does_not_pin_an_auto_agent` is what found
+    it -- the run reached 30 tests and hung there for as long as it was given.
+
+    Recorded rather than silenced, so a test can still assert on what the
+    window tried to say. `askyesno` answers the conservative way, and a test
+    needing a yes overrides it afterwards, which monkeypatch ordering allows.
+    """
+    said: list[tuple[str, str, str]] = []
+    for kind in ("showinfo", "showerror", "showwarning"):
+        monkeypatch.setattr(f"tkinter.messagebox.{kind}",
+                            lambda title="", message="", _k=kind, **kw:
+                                said.append((_k, title, message)))
+    monkeypatch.setattr("tkinter.messagebox.askyesno", lambda *a, **k: False)
+    return said
+
+
 def _new_app(App, attempts: int = 6):
     """Build the window, retrying a transient Tcl read.
 
@@ -252,10 +274,26 @@ def test_no_password_ever_reaches_the_yaml_or_the_settings_file(app, tmp_path):
         (tmp_path / "prop.yaml").read_text(encoding="utf-8")
 
 
-def test_a_blank_secret_means_unchanged_never_erase(monkeypatch):
+def test_a_blank_secret_means_unchanged_never_erase(monkeypatch, tmp_path):
     """Re-saving after opening the window would otherwise wipe the passwords
     it did not display. The guard is in `store_secret`, so that is where it is
-    checked -- a blank value must never reach `setx`."""
+    checked -- and it has to hold on BOTH hosts, which write to different
+    places and only one of which is a registry.
+
+    **ENV_FILE IS REDIRECTED BEFORE ANYTHING ELSE HAPPENS.** On the VPS the
+    real one is `/opt/prop_hedge/prop_hedge.env`, and the first un-isolated run
+    of this test there put a junk hedge password straight into the live
+    secrets file. `setx` does not exist on that host, so nothing failed loudly;
+    it just wrote.
+    """
+    monkeypatch.setattr(sysmod, "ENV_FILE", tmp_path / "prop_hedge.env")
+    # store_secret also pokes os.environ. Claiming the names through
+    # monkeypatch first means teardown puts them back.
+    for name in sysmod.SECRETS:
+        monkeypatch.setenv(name, os.environ.get(name, ""))
+
+    # the PC: setx, and a blank must never reach it
+    monkeypatch.setattr(sysmod, "ON_FLEET_HOST", False)
     calls: list[list[str]] = []
     monkeypatch.setattr(sysmod.subprocess, "run",
                         lambda cmd, **k: calls.append(cmd))
@@ -263,6 +301,13 @@ def test_a_blank_secret_means_unchanged_never_erase(monkeypatch):
     assert calls == []
     sysmod.store_secret("PH_HEDGE_PASSWORD", "hpw")
     assert calls and calls[0][:2] == ["setx", "PH_HEDGE_PASSWORD"]
+
+    # the fleet host: the env file, and a blank must never reach that either
+    monkeypatch.setattr(sysmod, "ON_FLEET_HOST", True)
+    sysmod.store_secret("PH_PROP_PASSWORD", "")
+    assert not sysmod.ENV_FILE.exists(), "a blank created the file"
+    sysmod.store_secret("PH_PROP_PASSWORD", "ppw")
+    assert "PH_PROP_PASSWORD=ppw" in sysmod.ENV_FILE.read_text(encoding="utf-8")
 
 
 def test_editing_marks_the_window_dirty_and_saving_clears_it(app):

@@ -57,7 +57,7 @@ def run_prop(cfg) -> int:
     session = ReadOnly(Mt5Session(
         terminal_path=cfg.terminal.terminal_path, login=cfg.terminal.login,
         password=cfg.terminal.password, server=cfg.terminal.server,
-        label="prop"))
+        label="prop", attach_only=cfg.terminal.attach_only))
 
     role = PropRole(session=session, lineage_id=(cfg.pinned_lineage() or ""),
                     symbol=cfg.watch_symbol,
@@ -173,7 +173,7 @@ def run_hedge(cfg) -> int:
     session = Mt5Session(
         terminal_path=cfg.terminal.terminal_path, login=cfg.terminal.login,
         password=cfg.terminal.password, server=cfg.terminal.server,
-        label="hedge")
+        label="hedge", attach_only=cfg.terminal.attach_only)
 
     role = HedgeRole(session=session, store=store, mandate=mandates.current,
                      symbol_map=cfg.symbol_map,
@@ -547,10 +547,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-confirm", dest="require_confirm", action="store_false",
                     default=None, help="do not wait for operator confirmation")
     ap.add_argument("--log-level", dest="log_level")
+    # **VALIDATE AND EXIT, TOUCHING NOTHING.** A prop agent cannot be started
+    # just to see whether it would start: it binds to a terminal and begins
+    # filing events against whatever lineage is live. So the only safe way to
+    # ask "is this config sound" is a mode that answers without running, and
+    # that is what the fleet host's `factory doctor` and its desktop entries
+    # call.
+    ap.add_argument("--check", action="store_true",
+                    help="validate the config and exit; starts nothing")
     args = ap.parse_args(argv)
 
+    check_only = bool(args.check)
     cfg = config_mod.load(args.config, **{
-        k: v for k, v in vars(args).items() if k != "config" and v is not None})
+        k: v for k, v in vars(args).items()
+        if k not in ("config", "check") and v is not None})
 
     logging.basicConfig(
         level=getattr(logging, cfg.log_level.upper(), logging.INFO),
@@ -560,6 +570,13 @@ def main(argv: list[str] | None = None) -> int:
         for p in problems:
             log.error("config: %s", p)
         return 2
+
+    if check_only:
+        print(f"OK {cfg.role} {cfg.node_id} -> {cfg.terminal.terminal_path} "
+              f"login={cfg.terminal.login or '-'} "
+              f"{'attach' if cfg.terminal.attach_only else 'login'} "
+              f"execute={cfg.execute} control={cfg.control_url}")
+        return 0
 
     if cfg.execute and cfg.role == "hedge":
         # No ratio here on purpose: the agent does not have one yet. Sizing
