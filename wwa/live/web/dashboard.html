@@ -9846,6 +9846,20 @@ reset ${reset.accounts} account(s) to eval1 and `
                     +     ((a.stages || []).length === 1 ? '' : 's') + '</span>'
                     +   '<span class="jspacer"></span>'
                     +   '<span class="jfirm">fee ' + fNum(a.fee, 0) + '</span>'
+                    // **A STAKE WITH NO CASH-FLOW ROW STILL HAS TO BE VISIBLE.**
+                    // A lineage that entered at Phase 2 or funded was already
+                    // owing hedge losses from the evaluations it did
+                    // elsewhere. That money is gone from the float and is part
+                    // of what this attempt had to win back, but it never
+                    // passed through a `cash_flow` row -- so without this the
+                    // net looks like it quietly ignored 1,200.
+                    +   (a.carried_in > 0.005
+                            ? '<span class="jfirm" title="hedge losses carried '
+                              + 'in from earlier phases \u2014 already out of '
+                              + 'the float, and part of the stake this attempt '
+                              + 'had to win back">carried '
+                              + fNum(a.carried_in, 0) + '</span>'
+                            : '')
                     +   '<span class="jnet">' + fSigned(a.net_result) + '</span>'
                     + '</div>'
                     + '<div class="jbody">' + stages + note + '</div>'

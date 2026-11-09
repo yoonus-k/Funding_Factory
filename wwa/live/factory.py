@@ -4794,7 +4794,8 @@ def state(conn: sqlite3.Connection) -> dict:
                  WHERE h.account_id=a.account_id) AS exec_cost,
                (SELECT COUNT(*) FROM hedge_position h
                  WHERE h.account_id=a.account_id
-                   AND h.hedge_ticket IS NOT NULL) AS hedge_trades
+                   AND h.hedge_ticket IS NOT NULL) AS hedge_trades,
+               """ + _CARRIED_IN_SQL.format(acct="a.account_id") + """ AS carried_in
           FROM prop_account a JOIN hedge_ledger l USING (account_id)
          WHERE a.closed_at IS NOT NULL
          ORDER BY a.account_id DESC LIMIT 100
@@ -4804,7 +4805,7 @@ def state(conn: sqlite3.Connection) -> dict:
         # endpoints return. Two spellings of "net" on one page is how a number
         # the operator reads as the answer stops being it.
         h["net_result"] = (h["hedge_pnl"] - h["exec_cost"]
-                           + h["payout"] - h["fee"])
+                           + h["payout"] - h["fee"] - h["carried_in"])
 
     # The facts are parsed HERE. They arrive as JSON on every heartbeat and
     # carry what only the agent can see -- the login it is actually on, the
@@ -5087,8 +5088,9 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
                    (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position
                      WHERE account_id=?) AS hedge_pnl,
                    (SELECT COALESCE(SUM(exec_cost),0) FROM hedge_position
-                     WHERE account_id=?) AS exec_cost
-        """, (acct, acct, acct, acct)).fetchone()
+                     WHERE account_id=?) AS exec_cost,
+                   """ + _CARRIED_IN_SQL.format(acct="?") + """ AS carried
+        """, (acct,) * 7).fetchone()
 
         stages = []
         for s in conn.execute(
@@ -5135,6 +5137,11 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
         payout = float(money["payout"] or 0.0)
         hedge_pnl = float(money["hedge_pnl"] or 0.0)
         exec_cost = float(money["exec_cost"] or 0.0)
+        # What it was already owing when it walked in -- see `_CARRIED_IN_SQL`.
+        # Reported beside the fee rather than folded silently into the net,
+        # because a stake that never passed through a `cash_flow` row is the
+        # one number on this row nothing else on the page can explain.
+        carried = float(money["carried"] or 0.0)
         outcome = ("running" if a["closed_at"] is None
                    else (a["close_reason"] or a["status"] or "closed"))
         attempts.append({
@@ -5144,8 +5151,8 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
             "balance": float(a["balance"] or 0.0),
             "equity": float(a["equity"] or a["balance"] or 0.0),
             "fee": fee, "payout": payout, "hedge_pnl": hedge_pnl,
-            "exec_cost": exec_cost,
-            "net_result": hedge_pnl - exec_cost + payout - fee,
+            "exec_cost": exec_cost, "carried_in": carried,
+            "net_result": hedge_pnl - exec_cost + payout - fee - carried,
             "opened_at": a["activated_at"] or a["created_at"],
             "closed_at": a["closed_at"],
             "stages": stages,
@@ -5160,6 +5167,7 @@ def journey(conn: sqlite3.Connection, limit: int = 40) -> dict:
         "settled": sum(1 for x in attempts if x["closed_at"]),
         "running": sum(1 for x in attempts if not x["closed_at"]),
         "fee": sum(x["fee"] for x in attempts),
+        "carried_in": sum(x["carried_in"] for x in attempts),
         "payout": sum(x["payout"] for x in attempts),
         "hedge_pnl": sum(x["hedge_pnl"] for x in attempts),
         "net": sum(x["net_result"] for x in attempts),
@@ -6188,6 +6196,44 @@ def _active_id(conn: sqlite3.Connection) -> int | None:
     return int(row["account_id"]) if row else None
 
 
+#: **WHAT THE LINEAGE WALKED IN OWING, over and above the fee.**
+#:
+#: A lineage bought fresh starts its first stage owing exactly the fee, and
+#: everything it goes on to owe it LOSES HERE -- the climb through Phase 1 and
+#: Phase 2 is a run of negative `hedge_pnl` rows on this same account, so
+#: `sum(hedge_pnl) - fee` already has the whole cost of the attempt in it and
+#: this is zero.
+#:
+#: A lineage that ENTERS at Phase 2 or funded did its climbing somewhere else.
+#: Its opening `sunk_cost` carries losses that have no row on this account --
+#: real money, already gone from the float, but gone before this attempt
+#: existed. K is sized on the full figure, correctly; the net was not
+#: subtracting it at all.
+#:
+#: 9 Nov 2026, account 37: entered funded owing 1,800 (600 fee + 1,200 of
+#: hedge losses from its evaluations), blew, and the hedge returned 1,867.13
+#: against 6.58 of friction. The honest result is +60.55 -- it got its stake
+#: back and a little over. The row read **+1,260.55**, because the only thing
+#: subtracted was the 600 that had a `cash_flow` row.
+#:
+#: Read off the FIRST stage, not the ledger: `hedge_ledger.sunk_cost`
+#: accumulates as stages settle, so by the time an attempt ends it is the
+#: whole debt and subtracting it would double-count every loss already in
+#: `hedge_pnl`. `sunk_at_entry` on seq 1 is frozen at the moment the lineage
+#: opened, before it had placed a single trade, which is exactly the question
+#: being asked. The ledger is the fallback for the instant between opening a
+#: lineage and its first stage existing.
+_CARRIED_IN_SQL = """
+    MAX(0, COALESCE(
+        (SELECT s.sunk_at_entry FROM hedge_stage s
+          WHERE s.account_id = {acct} ORDER BY s.seq LIMIT 1),
+        (SELECT l2.sunk_cost FROM hedge_ledger l2
+          WHERE l2.account_id = {acct}), 0)
+      - (SELECT COALESCE(SUM(ABS(c2.amount)),0) FROM cash_flow c2
+          WHERE c2.account_id = {acct} AND c2.kind='eval_fee'))
+"""
+
+
 def _lineage_net(conn: sqlite3.Connection, account_id: int) -> float:
     """Fee out, payouts in, hedge P&L less what the hedging cost. ~0 on a blow-up.
 
@@ -6198,6 +6244,10 @@ def _lineage_net(conn: sqlite3.Connection, account_id: int) -> float:
     purpose of the cost-aware K denominator is to gross K up so that identity
     holds, so a net that ignored friction would be measuring a different claim
     from the one the sizing makes.
+
+    `carried` is the rest of the stake for a lineage that did not start at
+    Phase 1 -- see `_CARRIED_IN_SQL`. Zero for every lineage bought fresh,
+    which is why this read correctly for twenty-one attempts and then did not.
     """
     row = conn.execute("""
         SELECT (SELECT COALESCE(SUM(ABS(amount)),0) FROM cash_flow
@@ -6207,7 +6257,9 @@ def _lineage_net(conn: sqlite3.Connection, account_id: int) -> float:
                (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position
                  WHERE account_id=?) AS hedge,
                (SELECT COALESCE(SUM(exec_cost),0) FROM hedge_position
-                 WHERE account_id=?) AS cost
-    """, (account_id, account_id, account_id, account_id)).fetchone()
+                 WHERE account_id=?) AS cost,
+               """ + _CARRIED_IN_SQL.format(acct="?") + """ AS carried
+    """, (account_id,) * 7).fetchone()
     return (float(row["hedge"]) - float(row["cost"])
-            + float(row["payout"]) - float(row["fee"]))
+            + float(row["payout"]) - float(row["fee"])
+            - float(row["carried"]))
