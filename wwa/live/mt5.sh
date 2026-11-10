@@ -98,6 +98,17 @@ HEAL_COOLDOWN_SECONDS=${HEAL_COOLDOWN_SECONDS:-900}   # never a restart loop
 HEAL_DRY=${HEAL_DRY:-}      # set to 1 to say what it would do and stop
 HEAL_STATE=/var/lib/mt5-heal
 HEAL_INHIBIT=/opt/tradesync/no-heal   # touch this and heal does nothing
+# **A TERMINAL THAT IS DOWN ON PURPOSE.**
+#
+# The watchdog cannot tell "a human stopped this" from "this died", so until
+# now there was no way to take ONE terminal out of service: stop it and heal
+# started it again within two minutes. That mattered the day Hostinger capped
+# the box at 30% CPU and six terminals wanted sixty-six.
+#
+# `mt5 stop N` parks it, `mt5 start N` releases it. A bare `mt5 start` or
+# `mt5 stop` -- which is what mt5-fleet.service runs at boot and shutdown --
+# changes nothing here, so a parking decision survives a reboot.
+PARK_DIR=/opt/tradesync/parked
 TRADESYNC_ENV=/opt/tradesync/tradesync.env
 # **A RESTART THAT NEVER WORKS IS NOT A REPAIR.** After this many consecutive
 # restarts with the terminal still not reporting, the watchdog stops calling
@@ -344,10 +355,34 @@ case "${1:-status}" in
   start)
     have_wmctrl || echo "note: wmctrl is not installed, so the terminals cannot be" \
                         "ordered or labelled reliably. apt install -y wmctrl" >&2
+    # NAMING one releases it; starting the fleet does not. `mt5 start` with no
+    # argument is what systemd runs at boot and it must not silently undo a
+    # parking decision -- but `mt5 start 4` is a person asking for that one.
+    mkdir -p "$PARK_DIR"
+    for n in ${2:-}; do rm -f "$PARK_DIR/$n"; done
     # One at a time, each waited for. This is what puts them left to right.
-    for n in ${2:-$ALL}; do start_one $n && wait_for_window $n; done ;;
-  stop)  for n in ${2:-$ALL}; do stop_one  $n; done ;;
-  restart) $0 stop "${2:-$ALL}"; sleep 5; $0 start "${2:-$ALL}" ;;
+    for n in ${2:-$ALL}; do
+        if [ -e "$PARK_DIR/$n" ]; then
+            echo "MT5-$n  parked -- 'mt5 start $n' brings it back"; continue
+        fi
+        start_one $n && wait_for_window $n
+    done ;;
+  stop)
+    # Naming one PARKS it. Stopping the whole fleet does not, because that is
+    # mt5-fleet.service's ExecStop and a reboot is not a decision.
+    mkdir -p "$PARK_DIR"
+    for n in ${2:-}; do touch "$PARK_DIR/$n"; done
+    for n in ${2:-$ALL}; do stop_one  $n; done ;;
+  unpark)
+    mkdir -p "$PARK_DIR"
+    for n in ${2:-$ALL}; do rm -f "$PARK_DIR/$n"; done
+    echo "parked now: $(ls "$PARK_DIR" 2>/dev/null | tr '\n' ' ')" ;;
+  parked) ls "$PARK_DIR" 2>/dev/null | tr '\n' ' '; echo ;;
+  restart)
+    # Bare `mt5 restart` must not unpark the fleet, so it calls through with no
+    # argument rather than expanding $ALL into an explicit list.
+    if [ -n "${2:-}" ]; then $0 stop "$2"; sleep 5; $0 start "$2"
+    else $0 stop; sleep 5; $0 start; fi ;;
   label)
     # Re-title the terminals that are already up, without restarting anything.
     # Fixes "which of these five is MT5-3?"; does NOT reorder the taskbar, since
@@ -458,6 +493,12 @@ case "${1:-status}" in
     for n in ${2:-$ALL}; do
         node=$(node_of "$n")
         [ -z "$node" ] && continue
+        # Parked on purpose. This watchdog exists to notice a terminal that
+        # DIED; one taken out of service is not a fault, and restarting it is
+        # the opposite of what was asked for.
+        if [ -e "$PARK_DIR/$n" ]; then
+            echo "MT5-$n  parked -- not healing"; continue
+        fi
         row=$(sqlite3 "$db" "SELECT CAST((julianday('now') -
                  julianday(last_ping)) * 86400 AS INT),
                  COALESCE(account_id, 0) FROM node WHERE node_id='$node'"               2>/dev/null)
