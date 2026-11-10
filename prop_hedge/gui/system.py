@@ -404,24 +404,58 @@ class SystemdAgent:
     which kind it is holding. See `make_agent`.
     """
 
+    #: **ONE ANSWER, REUSED.** The window reads `running`, `uptime` and
+    #: `last_exit` on every tick, for both agents. One `systemctl show` per
+    #: property meant six subprocesses a tick -- and each one makes systemd
+    #: load its whole unit tree and then garbage-collect it again.
+    #:
+    #: Measured on the VPS, 540 units: PID 1 at 31% of a core, 510 UnitNew
+    #: plus 510 UnitRemoved plus 1,224 PropertiesChanged every ten seconds.
+    #: That is a third of a 2-vCPU box spent asking whether two services are
+    #: up, and it ran for a day before the host capped the machine. Batched
+    #: into one call behind this TTL, PID 1 measures 0%.
+    TTL_SECONDS = 2.0
+
+    #: Everything the window needs, fetched together.
+    _PROPS = ("ActiveState", "ActiveEnterTimestampMonotonic",
+              "ExecMainStatus", "Result")
+
     def __init__(self, role: str, cfg: Path, out: queue.Queue):
         self.role, self.cfg, self.out = role, cfg, out
         self.unit = UNITS[role]
         self.stopping = False
         self._tail: subprocess.Popen | None = None
+        self._cache: dict[str, str] = {}
+        self._cache_at = 0.0
         self._follow()
 
     # -- asking systemd ---------------------------------------------------
-    def _show(self, prop: str) -> str:
+    def _props(self) -> dict[str, str]:
+        now = time.monotonic()
+        if self._cache and now - self._cache_at < self.TTL_SECONDS:
+            return self._cache
+        argv = ["systemctl", "show", self.unit]
+        for p in self._PROPS:
+            argv += ["-p", p]
+        out: dict[str, str] = {}
         try:
-            r = subprocess.run(["systemctl", "show", self.unit, "-p", prop,
-                                "--value"],
-                               capture_output=True, text=True, timeout=5)
-            return (r.stdout or "").strip()
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=5)
+            for line in (r.stdout or "").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    out[k.strip()] = v.strip()
         except (OSError, subprocess.SubprocessError):
-            return ""
+            out = {}
+        self._cache, self._cache_at = out, now
+        return out
+
+    def _show(self, prop: str) -> str:
+        return self._props().get(prop, "")
 
     def _do(self, verb: str) -> None:
+        # The cached answer is about to be wrong, and the window repaints
+        # immediately after a button press.
+        self._cache, self._cache_at = {}, 0.0
         try:
             r = subprocess.run(["systemctl", verb, self.unit],
                                capture_output=True, text=True, timeout=30)

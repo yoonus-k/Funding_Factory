@@ -108,16 +108,20 @@ def _fake_systemctl(monkeypatch, values, record=None):
         if record is not None:
             record.append(cmd)
         if cmd[:2] == ["systemctl", "show"]:
-            prop = cmd[cmd.index("-p") + 1]
-            return types.SimpleNamespace(stdout=values.get(prop, ""),
-                                         stderr="", returncode=0)
+            # One call now asks for every property at once, so the stand-in
+            # answers the way systemd does without --value: KEY=value lines.
+            asked = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-p"]
+            body = "".join(f"{p}={values.get(p, '')}\n" for p in asked)
+            return types.SimpleNamespace(stdout=body, stderr="", returncode=0)
         return types.SimpleNamespace(stdout="", stderr="", returncode=0)
     monkeypatch.setattr(subprocess, "run", run)
 
 
 def _agent(monkeypatch):
     monkeypatch.setattr(S.SystemdAgent, "_follow", lambda self: None)
-    return S.SystemdAgent("hedge", S.AGENTS / "hedge.yaml", queue.Queue())
+    a = S.SystemdAgent("hedge", S.AGENTS / "hedge.yaml", queue.Queue())
+    a.TTL_SECONDS = 0          # these tests change the answer mid-test
+    return a
 
 
 def test_running_reads_the_unit_not_a_child_process(monkeypatch):
