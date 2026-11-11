@@ -491,13 +491,44 @@ case "${1:-status}" in
     mkdir -p "$HEAL_STATE"
     now=$(date -u +%s)
     for n in ${2:-$ALL}; do
-        node=$(node_of "$n")
-        [ -z "$node" ] && continue
         # Parked on purpose. This watchdog exists to notice a terminal that
         # DIED; one taken out of service is not a fault, and restarting it is
-        # the opposite of what was asked for.
+        # the opposite of what was asked for. Asked FIRST, because a parked
+        # terminal is left alone whether or not it is a fleet node.
         if [ -e "$PARK_DIR/$n" ]; then
             echo "MT5-$n  parked -- not healing"; continue
+        fi
+
+        node=$(node_of "$n")
+        if [ -z "$node" ]; then
+            # **A FACTORY TERMINAL IS NOT A SILENT SLAVE.**
+            #
+            # MT5-1 and MT5-2 carry the funding factory's prop and hedge
+            # accounts. They have no Trade_S, so no preset, so no node, so
+            # nothing of theirs ever writes `last_ping` -- and on 11 Nov 2026
+            # that read as death: their OLD slave rows (Slave_01, Slave_02)
+            # went stale the moment the EA came off, and this watchdog stopped
+            # both terminals every sixteen minutes to cure it.
+            #
+            # It got worse than a flap. One stop raced the prop agent's
+            # reconnect, and `MetaTrader5.initialize(path=...)` starts a
+            # terminal it cannot reach -- without `/config:startup.ini`, so
+            # without credentials. MT5-1 came back sitting on a login dialog.
+            # (The agent now refuses to be that second starter; see
+            # `_terminal_is_running` in prop_hedge/mt5/session.py.)
+            #
+            # So for a terminal with no node, staleness cannot be the test and
+            # being alive is: start it if it is down, and otherwise say
+            # nothing. `start_one` is the only thing that knows about
+            # startup.ini, which is the whole point.
+            if [ -n "$(pid_of "$n")" ]; then continue; fi
+            echo "MT5-$n  down, no fleet node -- starting it"
+            if [ -n "$HEAL_DRY" ]; then
+                echo "  (dry run, nothing started)"; continue
+            fi
+            logger -t mt5-heal "MT5-$n was not running and is not parked; started it"
+            start_one "$n" >/dev/null && wait_for_window "$n" >/dev/null
+            continue
         fi
         row=$(sqlite3 "$db" "SELECT CAST((julianday('now') -
                  julianday(last_ping)) * 86400 AS INT),
