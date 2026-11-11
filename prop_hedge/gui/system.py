@@ -572,19 +572,77 @@ def missing_fields(v: dict[str, str]) -> list[tuple[str, str]]:
     return [(k, lbl) for k, lbl in REQUIRED if not (v.get(k) or "").strip()]
 
 
+#: Keys this window does NOT own, carried across a save.
+#:
+#: **11 November 2026, 18:57.** Saving from this window on the fleet host
+#: rewrote both configs into their PC shape: `node_id: prop-pc-1`, a state dir
+#: of `C:/prop_hedge`, and -- the one that cost an account -- `password_env`
+#: and `server` in place of `attach_only: true`. The agent then handed
+#: credentials to `mt5.initialize`, which does not authenticate a caller, it
+#: **re-logs the terminal**; and the server it was given, "FundedNext-Server2",
+#: is not the name that terminal knows ("FundedNext-Server 2", with a space).
+#: Every agent start logged a live prop account out of its broker.
+#:
+#: A field this window has no input for is a field it has no business
+#: overwriting. It reads them back off disk and writes them again.
+_CARRIED = ("node_id", "state_dir")
+
+
+def _carried(cfg: Path) -> dict[str, str]:
+    """Top-level `key: value` lines worth preserving, plus attach_only."""
+    out: dict[str, str] = {}
+    try:
+        text = cfg.read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        if line.startswith(" ") or line.startswith("#") or ":" not in line:
+            # `attach_only` is INDENTED -- it lives under `terminal:` -- so it
+            # is read here rather than skipped with the rest of the block.
+            if line.strip().startswith("attach_only:"):
+                out["attach_only"] = line.split(":", 1)[1].strip()
+            continue
+        key, _, value = line.partition(":")
+        if key.strip() in _CARRIED:
+            out[key.strip()] = value.strip()
+    return out
+
+
+def _terminal_block(prefix: str, v: dict[str, str], carried: dict[str, str],
+                    env_name: str) -> str:
+    """The `terminal:` block, with or without credentials.
+
+    With `attach_only` the agent attaches to a terminal somebody else logged
+    in, so a password and a server name are not merely unused -- handing them
+    to `initialize` is the act that logs the terminal out.
+    """
+    block = ("terminal:\n"
+             f"  terminal_path: {(v.get(prefix + '_path') or '').strip()}\n"
+             f"  login: {(v.get(prefix + '_login') or '').strip()}\n")
+    if carried.get("attach_only") == "true":
+        return block + "  attach_only: true\n"
+    return block + (f"  password_env: {env_name}\n"
+                    f"  server: {(v.get(prefix + '_server') or '').strip()}\n")
+
+
 def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
                   local: bool) -> None:
     """agents/prop.yaml and agents/hedge.yaml, byte for byte as before."""
     AGENTS.mkdir(exist_ok=True)
+    keep_p = _carried(AGENTS / "prop.yaml")
+    keep_h = _carried(AGENTS / "hedge.yaml")
     hedge_sym = (v.get("symbol") or "").strip() or "XAUUSD"
     prop_sym = (v.get("p_symbol") or "").strip() or hedge_sym
     common = (f"control_url: {(v.get('control') or '').strip()}\n"
               f"dashboard_key_env: PH_MASTER_KEY\n"
               f"bus: {'direct' if local else 'http'}\n"
               f"poll_interval_ms: {LOCAL_POLL_MS if local else ONLINE_POLL_MS}\n"
-              f"lineage_id: {(v.get('lineage') or '').strip() or 'auto'}\n"
-              f"state_dir: {Path(os.environ.get('ProgramData', 'C:/')) / 'prop_hedge'}\n"
-              f"log_level: INFO\n")
+              f"lineage_id: {(v.get('lineage') or '').strip() or 'auto'}\n")
+
+    def tail(keep: dict[str, str]) -> str:
+        state = keep.get("state_dir") or str(
+            Path(os.environ.get("ProgramData", "C:/")) / "prop_hedge")
+        return f"state_dir: {state}\nlog_level: INFO\n"
 
     # Only the prop side gets a peer: the hedge role is the consumer and
     # listens. Blank in online mode so a stale address cannot be used.
@@ -593,16 +651,14 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
     hedge_direct = f"direct_bind: 127.0.0.1:{HEDGE_PORT}\n" if local else ""
 
     (AGENTS / "prop.yaml").write_text(
-        HEAD + "role: prop\nnode_id: prop-pc-1\n" + common + prop_direct +
+        HEAD + f"role: prop\nnode_id: {keep_p.get('node_id') or 'prop-pc-1'}\n"
+        + common + tail(keep_p) + prop_direct +
         f"watch_symbol: {prop_sym}\nstarting_balance: 100000\nmax_loss_pct: 0.10\n"
-        "terminal:\n"
-        f"  terminal_path: {(v.get('p_path') or '').strip()}\n"
-        f"  login: {(v.get('p_login') or '').strip()}\n"
-        f"  password_env: PH_PROP_PASSWORD\n"
-        f"  server: {(v.get('p_server') or '').strip()}\n", encoding="utf-8")
+        + _terminal_block("p", v, keep_p, "PH_PROP_PASSWORD"), encoding="utf-8")
 
     (AGENTS / "hedge.yaml").write_text(
-        HEAD + "role: hedge\nnode_id: hedge-pc-1\n" + common + hedge_direct +
+        HEAD + f"role: hedge\nnode_id: {keep_h.get('node_id') or 'hedge-pc-1'}\n"
+        + common + tail(keep_h) + hedge_direct +
         # Whatever the Cockpit shows -- which on a first run is shadow, and
         # afterwards is whatever was last chosen. Both the server and this file
         # must say execute before an order goes out, so this is one of two
@@ -610,11 +666,7 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
         f"execute: {str(execute).lower()}\n"
         f"require_confirm: {str(confirm).lower()}\n"
         f"symbol_map: {prop_sym}:{hedge_sym}\n"
-        "terminal:\n"
-        f"  terminal_path: {(v.get('h_path') or '').strip()}\n"
-        f"  login: {(v.get('h_login') or '').strip()}\n"
-        f"  password_env: PH_HEDGE_PASSWORD\n"
-        f"  server: {(v.get('h_server') or '').strip()}\n", encoding="utf-8")
+        + _terminal_block("h", v, keep_h, "PH_HEDGE_PASSWORD"), encoding="utf-8")
 
 
 def read_configs() -> dict:

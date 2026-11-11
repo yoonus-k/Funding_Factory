@@ -172,3 +172,94 @@ def test_the_probe_script_can_be_told_not_to_log_the_terminal_in():
     """The flag the fleet host depends on, asserted on the script text."""
     assert 'attach = len(sys.argv) > 6 and sys.argv[6] == "attach"' in S.PROBE
     assert 'if login and login != "0" and not attach:' in S.PROBE
+
+
+# ---------------------------------------------------------------------------
+# SAVING FROM THE WINDOW MUST NOT REWRITE THE FLEET HOST INTO A PC
+# ---------------------------------------------------------------------------
+# 11 Nov 2026, 18:57. A save on the VPS rewrote both configs into their PC
+# shape -- `node_id: prop-pc-1`, `state_dir: C:/prop_hedge`, and in place of
+# `attach_only: true` a `password_env` and a `server`. The agent then handed
+# credentials to `mt5.initialize`, which does not authenticate a caller, it
+# re-logs the TERMINAL; and the server it was handed, "FundedNext-Server2",
+# is not the name that terminal knows ("FundedNext-Server 2"). Every agent
+# start logged a live prop account out of its broker.
+
+_FLEET_PROP = """# written by hand
+role: prop
+node_id: prop-vps-fn-p2
+control_url: http://127.0.0.1:8080
+state_dir: C:\\ProgramData\\prop_hedge
+log_level: INFO
+terminal:
+  terminal_path: C:\\MT5-1\\terminal64.exe
+  login: 14390230
+  attach_only: true
+"""
+
+_FLEET_HEDGE = """role: hedge
+node_id: hedge-vps-exness
+state_dir: C:\\ProgramData\\prop_hedge
+terminal:
+  terminal_path: C:\\MT5-2\\terminal64.exe
+  login: 252899743
+  attach_only: true
+"""
+
+_VALUES = {"p_path": r"C:\MT5-1\terminal64.exe", "p_login": "14390230",
+           "p_server": "FundedNext-Server2",
+           "h_path": r"C:\MT5-2\terminal64.exe", "h_login": "252899743",
+           "h_server": "Exness-MT5Real33",
+           "control": "http://127.0.0.1:8080"}
+
+
+def _save_over(tmp_path, monkeypatch, prop_text, hedge_text):
+    monkeypatch.setattr(S, "AGENTS", tmp_path)
+    (tmp_path / "prop.yaml").write_text(prop_text, encoding="utf-8")
+    (tmp_path / "hedge.yaml").write_text(hedge_text, encoding="utf-8")
+    S.write_configs(_VALUES, execute=True, confirm=False, local=True)
+    return ((tmp_path / "prop.yaml").read_text(encoding="utf-8"),
+            (tmp_path / "hedge.yaml").read_text(encoding="utf-8"))
+
+
+def test_a_save_keeps_attach_only_and_writes_no_credentials(tmp_path, monkeypatch):
+    prop, hedge = _save_over(tmp_path, monkeypatch, _FLEET_PROP, _FLEET_HEDGE)
+    for role, text in (("prop", prop), ("hedge", hedge)):
+        assert "attach_only: true" in text, role
+        assert "password_env" not in text, f"{role} got a password back"
+        assert "server:" not in text, f"{role} got a server back"
+
+
+def test_a_save_keeps_the_node_id_this_host_already_had(tmp_path, monkeypatch):
+    """The window has no node_id field, so it has no business inventing one."""
+    prop, hedge = _save_over(tmp_path, monkeypatch, _FLEET_PROP, _FLEET_HEDGE)
+    assert "node_id: prop-vps-fn-p2" in prop
+    assert "node_id: hedge-vps-exness" in hedge
+    assert "prop-pc-1" not in prop and "hedge-pc-1" not in hedge
+
+
+def test_a_save_keeps_the_state_dir(tmp_path, monkeypatch):
+    """It holds the agent's outbox. Moving it loses whatever had not been sent."""
+    prop, _ = _save_over(tmp_path, monkeypatch, _FLEET_PROP, _FLEET_HEDGE)
+    assert r"state_dir: C:\ProgramData\prop_hedge" in prop
+
+
+def test_a_first_run_still_writes_the_pc_shape(tmp_path, monkeypatch):
+    """Nothing on disk to carry: credentials, because a PC agent logs in."""
+    monkeypatch.setattr(S, "AGENTS", tmp_path)
+    S.write_configs(_VALUES, execute=False, confirm=True, local=True)
+    prop = (tmp_path / "prop.yaml").read_text(encoding="utf-8")
+    assert "node_id: prop-pc-1" in prop
+    assert "password_env: PH_PROP_PASSWORD" in prop
+    assert "server: FundedNext-Server2" in prop
+    assert "attach_only" not in prop
+
+
+def test_the_saved_config_still_loads(tmp_path, monkeypatch):
+    """The real test of a config writer: config.py has to accept it."""
+    from prop_hedge import config
+    prop, _ = _save_over(tmp_path, monkeypatch, _FLEET_PROP, _FLEET_HEDGE)
+    cfg = config.load(tmp_path / "prop.yaml")
+    assert cfg.terminal.attach_only is True
+    assert int(cfg.terminal.login) == 14390230
+    assert cfg.node_id == "prop-vps-fn-p2"
