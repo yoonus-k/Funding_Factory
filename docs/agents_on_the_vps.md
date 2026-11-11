@@ -16,11 +16,11 @@ It is idempotent and never overwrites `agents/*.yaml` or the secrets file.
 Since 11 November 2026 the box runs **three** terminals, not six, and two of
 them belong to the factory:
 
-| | account | role |
-|---|---|---|
-| **MT5-1** | FundedNext STLR 2-Step **Phase 2**, 14390230, 100,000.00 | the prop account, watched read-only |
-| **MT5-2** | Exness-MT5Real33 252899743 "Prop-Hedge", hedging, 1:2000 | the hedge account, the only one written to |
-| **MT5-M** | MetaQuotes-Demo 112809239 | the copy fleet's signal source, untouched |
+| | account | chart | EA | role |
+|---|---|---|---|---|
+| **MT5-M** | MetaQuotes-Demo 112809239 | XAUUSD H1 | `Trade_M` as `Master_VPS` | the signal source |
+| **MT5-1** | FundedNext STLR 2-Step **Phase 2**, 14390230, 100,000.00 | XAUUSD H1 | `Trade_S` as `Slave_FN_P2` | the prop account: the copier fills it, the prop agent watches it read-only |
+| **MT5-2** | Exness-MT5Real33 252899743 "Prop-Hedge", hedging, 1:2000 | XAUUSD H1 | none | the hedge account, the only one written to |
 
 MT5-3, MT5-4 and MT5-5 are **parked** (`mt5 parked`): stopped, and stopped in a
 way `mt5 heal` will not undo. Their accounts — FundedNext #3, FTMO #1, FTMO #2 —
@@ -28,12 +28,26 @@ keep their balances at the broker and their rows on the control host; they are
 simply no longer running on this box, which is what took the load off it after
 Hostinger capped the machine at 30% CPU.
 
-**Neither factory terminal carries an EA.** Their `startup.ini` has no
-`[StartUp]` block and there is no template under `/opt/tradesync/mt5-templates`
-for them, so `clean_profile()` wipes the charts at every launch and nothing
-re-attaches. That is deliberate: a `Trade_S` on MT5-1 would copy the master down
-onto the very account the factory is hedging, which is two sources of truth for
-one position. The factory's prop account is traded **by hand**.
+**Every one of those three lines is in a `startup.ini`, not in a saved
+profile.** `clean_profile()` wipes the charts before every launch precisely so
+that the file, and not whatever was last on screen, decides what a terminal
+comes back as. An EA attached by hand in the GUI is lost the moment the process
+is killed, and a terminal that comes back without it looks perfectly healthy
+while copying nothing.
+
+MT5-2's `[StartUp]` has **no `Expert=` line**, and that is the point of that
+terminal: its orders come from the hedge agent, which mirrors the prop account.
+A `Trade_S` there would also copy the master down onto it -- the same
+direction, not the opposite -- and cancel out the thing it is meant to hedge.
+
+**`Slave_FN_P2`, not `Slave_01`.** That id is FundedNext 100k #1 (account 3)
+and every execution and snapshot it has ever filed is keyed to it; pointing it
+at a different broker account would merge two accounts' histories.
+
+The node starts **unbound**, which means `SKIP_NODE_UNBOUND`: it reports and
+receives nothing. Binding it is what turns copying on -- see
+`fleet.bind_node`, which allows a slave on a factory account exactly when the
+prop agent is watching that account, and refuses otherwise.
 
 Measured: the agent's 50 ms poll loop costs **1.4% of one core**, p50 2 ms /
 p95 8 ms.

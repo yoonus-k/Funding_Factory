@@ -111,14 +111,14 @@ cat > "$APP/agents/prop.yaml" <<'EOF'
 # agent never logs the terminal in either.
 #
 # MT5-1 is the FundedNext STLR 2-Step **Phase 2** account, 14390230, opened
-# 11 Nov 2026 at 100,000.00. It is NOT a copy-fleet slave: its startup.ini
-# carries no [StartUp] block, so no Trade_S is attached and nothing copies the
-# master down onto it. The factory's prop account is traded by hand; this agent
-# only watches what that hand does, so the hedge can mirror it.
+# 11 Nov 2026 at 100,000.00. Its startup.ini attaches `Trade_S` on XAUUSD H1 as
+# `Slave_FN_P2`, so the copy fleet's master fills it -- and those fills are
+# exactly what this agent watches and the hedge mirrors. Whether the copier
+# actually sends anything is NOT decided here: an unbound node receives
+# nothing, and `fleet.bind_node` is the switch (it permits a slave on a factory
+# account only while the prop agent is watching it).
 #
-# It used to be MT5-4 and FTMO 100K #1, which WAS a fleet slave. That is the
-# difference to keep in mind reading the rest of this file: two sources of
-# truth for one position is the thing being avoided.
+# It used to be MT5-4, FTMO 100K #1.
 role: prop
 node_id: prop-vps-fn-p2
 # The control host is on this same box. Loopback skips Caddy, TLS and DNS, so
