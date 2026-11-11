@@ -22,6 +22,7 @@ the one path that cannot afford it.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from time import monotonic, sleep
 from typing import Protocol, runtime_checkable
@@ -377,6 +378,82 @@ class ReadOnly:
 
 
 # ---------------------------------------------------------------------------
+# IS THE TERMINAL ALREADY THERE?
+# ---------------------------------------------------------------------------
+# `MetaTrader5.initialize(path=...)` does not only attach. If it cannot reach
+# that terminal's IPC it **launches** one -- bare: no `/portable`, no
+# `/config:startup.ini`, and therefore no credentials.
+#
+# 11 November 2026, MT5-1. The terminal was briefly busy synchronising, the
+# prop agent's reconnect timed out, the package started a second copy of it,
+# and the box came back with a terminal sitting on a login dialog asking for a
+# password that lives in a file it was never handed. Every retry after that
+# timed out against the dialog, so the agent could not heal itself either.
+#
+# `attach_only` is the promise that this agent never logs a terminal in.
+# Starting one without its config breaks that promise from the other side: not
+# the wrong account, but no account at all. So the promise is kept by refusing
+# to call `initialize` when the terminal is not already running -- the launcher
+# owns terminals (`mt5 start N`, `mt5 heal`), and it is the only thing that
+# knows about `startup.ini`.
+#
+# **A CAPABILITY TEST, NOT A PLATFORM TEST.** The agent runs under the Wine
+# python, where `os.name` is "nt" and `/proc` is readable anyway and lists the
+# Windows command lines (`C:\MT5-1\terminal64.exe /portable /config:...`).
+# A host that cannot answer -- a native Windows PC -- returns None, and nothing
+# is enforced there, which leaves that setup exactly as it was.
+
+def _running_terminal_cmdlines() -> list[list[str]] | None:
+    """Every running MT5 terminal's argv, or None if we cannot tell.
+
+    Our own process is skipped. A command line that merely MENTIONS a terminal
+    -- this function's own test run, an editor, a `grep` -- is not a terminal.
+    """
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return None
+    me = str(os.getpid())
+    out: list[list[str]] = []
+    for pid in pids:
+        if pid == me:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                raw = fh.read()
+        except OSError:          # it exited between listdir and open
+            continue
+        if b"terminal64.exe" not in raw:
+            continue
+        out.append([a for a in raw.decode("utf-8", "replace").split("\x00") if a])
+    return out
+
+
+def _terminal_is_running(path: str) -> bool | None:
+    """True / False / None for "cannot tell on this host".
+
+    **THE TERMINAL IS WHAT argv[0] SAYS IT IS.** A running terminal looks like
+    `C:\MT5-1\terminal64.exe /portable /config:C:\MT5-1\startup.ini`, so the
+    path is argv[0] and nothing else has to be true.
+
+    Two looser tests were tried and both say yes to things that are not a
+    terminal: a SUBSTRING test matched the program doing the asking, whose own
+    `-c` source named the path, and an ANY-ARGUMENT test matched
+    `grep -r C:\MT5-1\terminal64.exe /etc`. The `start.exe /exec <path>`
+    wrapper wine leaves beside each terminal is deliberately not counted
+    either: if the wrapper outlives the terminal, "running" is exactly the
+    wrong answer, because the point of asking is to stop the MetaTrader5
+    package starting a replacement of its own.
+    """
+    argvs = _running_terminal_cmdlines()
+    if argvs is None:
+        return None
+    want = path.replace("/", "\\").lower()
+    return any(argv and argv[0].replace("/", "\\").lower() == want
+               for argv in argvs)
+
+
+# ---------------------------------------------------------------------------
 # The real thing
 # ---------------------------------------------------------------------------
 
@@ -418,6 +495,18 @@ class Mt5Session:
                 f"this process is already bound to terminal '{_PROCESS_BOUND}'. "
                 f"The MetaTrader5 package is a per-process singleton: run the "
                 f"prop and hedge roles as separate processes (plan 4.2)."
+            )
+
+        # See `_terminal_is_running`: refused BEFORE the import, because the
+        # damage is done by `initialize` itself.
+        if self.attach_only and _terminal_is_running(self.terminal_path) is False:
+            raise SessionError(
+                f"{self.label}: {self.terminal_path} is not running, and this "
+                f"agent attaches to terminals -- it never starts one. "
+                f"`MetaTrader5.initialize` would launch it without its startup "
+                f"config, and it would come up on a login dialog with no "
+                f"credentials. Start it with `mt5 start N`, or leave it to "
+                f"`mt5 heal`; this agent connects on its next retry."
             )
 
         import MetaTrader5 as mt5     # noqa: N813  (vendor casing)

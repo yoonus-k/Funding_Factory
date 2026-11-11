@@ -43,8 +43,16 @@ def _fake_mt5(login_present):
 
 @pytest.fixture(autouse=True)
 def _unbind(monkeypatch):
-    """`connect()` sets a module global; a leaked one fails the next test."""
+    """`connect()` sets a module global; a leaked one fails the next test.
+
+    It also answers "is that terminal running?" with "cannot tell", which is
+    what a host without `/proc` says. Otherwise these tests would pass on a
+    PC and fail on the fleet host, where `/proc` is readable from the Wine
+    python and `C:\MT5-5` is emphatically not running. The tests that are
+    ABOUT that question say so themselves.
+    """
     S._PROCESS_BOUND = None
+    monkeypatch.setattr(S, "_running_terminal_cmdlines", lambda: None)
     yield
     S._PROCESS_BOUND = None
 
@@ -165,3 +173,82 @@ def test_check_reports_a_bad_config_instead_of_starting(tmp_path, monkeypatch):
         "  attach_only: true\n", encoding="utf-8")
 
     assert m.main(["--config", str(cfg), "--check"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# AND IT MUST NOT START ONE EITHER
+# ---------------------------------------------------------------------------
+# `initialize(path=...)` launches the terminal when it cannot reach it, bare --
+# no `/config:startup.ini`, so no credentials, so a login dialog. That is how
+# MT5-1 spent twenty minutes on 11 Nov 2026 asking for a password that was
+# sitting in a file nobody had handed it.
+
+_MT5_5 = r"C:\MT5-5\terminal64.exe"
+
+
+def _cmdlines(*lines):
+    """argv lists, the way /proc hands them over."""
+    return lambda: [line.split() for line in lines]
+
+
+def test_attach_only_refuses_when_its_terminal_is_not_running(monkeypatch):
+    """Another terminal running is not this terminal running."""
+    monkeypatch.setattr(S, "_running_terminal_cmdlines",
+                        _cmdlines(r"C:\MT5-1\terminal64.exe /portable"))
+    m = _fake_mt5(474724154)
+    with pytest.raises(S.SessionError, match="never starts one"):
+        _connect(m, login=474724154, attach_only=True, label="hedge")
+    # The point of refusing early: the vendor call is what does the damage.
+    assert m.calls == []
+
+
+def test_attach_only_connects_when_its_terminal_is_running(monkeypatch):
+    monkeypatch.setattr(S, "_running_terminal_cmdlines", _cmdlines(
+        r"start.exe /exec C:\MT5-5\terminal64.exe /portable",
+        r"C:\MT5-5\terminal64.exe /portable /config:C:\MT5-5\startup.ini"))
+    m = _fake_mt5(474724154)
+    _connect(m, login=474724154, attach_only=True, label="hedge")
+    assert m.calls == [{"path": _MT5_5}], m.calls
+
+
+def test_a_host_that_cannot_tell_is_left_exactly_as_it_was(monkeypatch):
+    """A native Windows PC has no /proc. Nothing is enforced there."""
+    monkeypatch.setattr(S, "_running_terminal_cmdlines", lambda: None)
+    m = _fake_mt5(474724154)
+    _connect(m, login=474724154, attach_only=True, label="hedge")
+    assert m.calls == [{"path": _MT5_5}]
+
+
+def test_a_credentialled_session_is_not_guarded(monkeypatch):
+    """Without `attach_only` the config HAS the password, so a terminal the
+    package starts logs itself in. That path is deliberately unchanged."""
+    monkeypatch.setattr(S, "_running_terminal_cmdlines", _cmdlines())
+    m = _fake_mt5(474724154)
+    _connect(m, login=474724154, password="s3cret", server="Exness-Real",
+             attach_only=False, label="hedge")
+    assert m.calls and m.calls[0]["password"] == "s3cret"
+
+
+def test_a_mention_is_not_a_terminal(monkeypatch):
+    """The path inside somebody else's argument does not mean it is running.
+
+    Measured: asking about a PARKED MT5-4 from a `python -c` whose own source
+    named it came back True, because the test was a substring test and the
+    asking process was in the list.
+    """
+    monkeypatch.setattr(S, "_running_terminal_cmdlines", lambda: [
+        ["python", "-c", r"print(r'C:\MT5-5\terminal64.exe')"],
+        ["grep", "-r", r"C:\MT5-5\terminal64.exe", "/etc"],
+    ])
+    assert S._terminal_is_running(_MT5_5) is False
+
+
+def test_the_real_reader_answers_without_raising(monkeypatch):
+    """On any host: argv lists, or None for "cannot tell". Never an exception.
+
+    Unpatched on purpose -- this is the one test that calls the real thing.
+    """
+    monkeypatch.undo()
+    out = S._running_terminal_cmdlines()
+    assert out is None or all(isinstance(argv, list) for argv in out)
+    assert S._terminal_is_running(_MT5_5) in (True, False, None)
