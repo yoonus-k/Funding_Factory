@@ -6478,10 +6478,25 @@
                themselves. This menu is for clarity, never for safety -- a page
                is not a permission system. */
             if (a.factory) {
+                /* **RISK IS NOT ONE OF THE REFUSED VERBS, and it was dropped
+                   with them anyway.** The five above each check
+                   `fleet.is_factory_account` and say no; `control.account_risk`
+                   does not, and on 11 Nov 2026 the reason it matters arrived:
+                   a slave node was bound to the factory's own account, which is
+                   how copying is switched on. `prop_account.risk_pct` is what
+                   the SLAVE EA sizes a copied trade to, so for a factory
+                   account the copier feeds, this is the one number that turns
+                   the master's trade into money at stake -- and it was
+                   reachable only from a terminal. `factory.open_lineage` said
+                   so in its own comment: "`fleetctl account risk` sets it if
+                   this account is ever put on the copier." */
                 return [
                     { group: 'What you typed' },
                     { act: 'edit', icon: '✎', label: 'Edit details',
                       value: a.firm_label || a.firm_id },
+                    { act: 'risk', icon: '◎', label: 'Risk per trade',
+                      value: (a.risk_pct === null || a.risk_pct === undefined)
+                          ? 'not set' : Number(a.risk_pct).toFixed(2) + '%' },
                     { act: 'login', icon: '🔑', label: 'Broker credentials',
                       value: a.broker_login || 'none on file' },
                     { rule: true },
