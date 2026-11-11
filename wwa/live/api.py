@@ -501,6 +501,21 @@ def _for_node(rows: list[dict], allowed: dict[int, dict]) -> list[dict]:
     instead of the master's, because everything it wins past the line is erased
     when it promotes -- see `router.trimmed_tp`. A funded account, and an
     evaluation not yet in reach, get the master's own number untouched.
+
+    **AND THE TRIM IS A CEILING, NOT A REPLACEMENT.** It used to be the latter:
+    once a ticket had an override, every later `tp` on the row was discarded in
+    favour of a number frozen at routing time. The master could move a take
+    profit all day and the fleet would never hear of it -- while a stop moved on
+    the same order arrived within the poll, because nothing overrides `sl`.
+    Reported from the live fleet on 11 Nov 2026, on a resting order; it was
+    never only pendings, because `/trades/active` comes through here too and an
+    open position's take profit was just as deaf.
+
+    `trimmed_tp` already states the rule this restores -- "Never extends a
+    target the trader set closer than ours ... this shortens trades, it never
+    lengthens them" -- and it could only apply it to the TP it saw at entry. Ask
+    it of every poll instead: the trim stands when the master is reaching past
+    the line, and the master wins whenever it is asking for less.
     """
     out = []
     for row in rows:
@@ -510,9 +525,36 @@ def _for_node(rows: list[dict], allowed: dict[int, dict]) -> list[dict]:
             continue
         row = {**row, "risk_pct": terms["risk_pct"]}
         if terms.get("tp") is not None:
-            row["tp"] = terms["tp"]
+            row["tp"] = _nearer_tp(row.get("order_type"), row.get("tp"),
+                                   float(terms["tp"]))
         out.append(row)
     return out
+
+
+def _nearer_tp(order_type, master_tp, trimmed: float) -> float:
+    """Whichever take profit is nearer, in the trade's own direction.
+
+    Direction from the MT5 order type, where every buy is even and every sell
+    is odd: buy 0, sell 1, buy limit 2, sell limit 3, buy stop 4, sell stop 5,
+    buy stop limit 6, sell stop limit 7. A buy takes the lower of the two, a
+    sell the higher.
+
+    A master TP of 0 means "no take profit", which is not nearer than anything
+    -- the trim is the only number there is. An order type that cannot be read
+    keeps the trim too: the target line is the thing that must not be
+    overshot, so it is what an unknown falls back to.
+    """
+    try:
+        master = float(master_tp or 0.0)
+    except (TypeError, ValueError):
+        return trimmed
+    if master <= 0:
+        return trimmed
+    try:
+        is_buy = int(order_type) % 2 == 0
+    except (TypeError, ValueError):
+        return trimmed
+    return min(master, trimmed) if is_buy else max(master, trimmed)
 
 
 @app.get("/trades/active", response_model=List[TradeResponse])

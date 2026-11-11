@@ -889,6 +889,65 @@ try:
        bool(served) and trimmed is not None and abs(served[0]["tp"] - trimmed) < 1e-9,
        f"served {served[0]['tp'] if served else '-'}")
 
+    # -----------------------------------------------------------------------
+    # **THE TRIM IS A CEILING, NOT A REPLACEMENT.** It was the latter, and the
+    # fleet went deaf to every take profit the master moved afterwards: the
+    # override was frozen at routing time and `_for_node` handed it out in
+    # place of whatever the row now said. A stop moved on the same order
+    # arrived within the poll, because nothing overrides `sl` -- which is
+    # exactly how it was reported on 11 Nov 2026: "the sl change is working".
+    # -----------------------------------------------------------------------
+    def served_tp(ticket, where="/trades/active"):
+        rows = call(where, SLAVE, key=None)[1] or []
+        hit = [t for t in rows if t["master_ticket"] == ticket]
+        return hit[0]["tp"] if hit else None
+
+    call("/trades/modify", MASTER,
+         {"master_ticket": 7301, "sl": 1.0900, "tp": 1.1150})
+    now_served = served_tp(7301)
+    ok("a master who moves the take profit NEARER is followed",
+       now_served is not None and abs(now_served - 1.1150) < 1e-9,
+       f"served {now_served} after the master moved it to 1.1150")
+
+    call("/trades/modify", MASTER,
+         {"master_ticket": 7301, "sl": 1.0900, "tp": 1.1400})
+    now_served = served_tp(7301)
+    ok("...and one who reaches PAST the line is still trimmed to it",
+       now_served is not None and trimmed is not None
+       and abs(now_served - trimmed) < 1e-9,
+       f"served {now_served} against the master's 1.1400")
+
+    # The same code serves both lists, so a resting order has to prove it too:
+    # this was first seen on a pending. The open position goes first -- an
+    # account already holding one is skipped for the next signal, and a ticket
+    # that was never routed proves nothing about what routing serves.
+    call("/trades/close", MASTER, {"master_ticket": 7301})
+    # And the duty cycle is taken out of it: whether this one account is
+    # RESTING on this particular step says nothing about what the serving code
+    # does with a take profit, and letting the rotation decide would make the
+    # check pass or fail on the seq it happened to run at.
+    call("/control/policy", ADMIN,
+         {"settings": {"eval1_rotation_off_trades": 0,
+                       "eval2_rotation_off_trades": 0}, "reseat": False})
+    call("/orders/place", MASTER, {
+        "master_ticket": 7305, "symbol": "EURUSD", "order_type": 2,
+        "lot_size": 1.0, "price": 1.1000, "sl": 1.0900, "tp": 1.1300})
+    before_tp = served_tp(7305, "/orders/pending")
+    call("/orders/modify", MASTER,
+         {"master_ticket": 7305, "price": 1.1000, "sl": 1.0900, "tp": 1.1150,
+          "stoplimit": 0})
+    after_tp = served_tp(7305, "/orders/pending")
+    ok("a resting order's take profit follows the master too",
+       after_tp is not None and abs(after_tp - 1.1150) < 1e-9,
+       f"{before_tp} -> {after_tp} (master asked for 1.1150)")
+
+    # And the stop, which always worked, must keep working.
+    rows = call("/orders/pending", SLAVE, key=None)[1] or []
+    hit = [o for o in rows if o["master_ticket"] == 7305]
+    ok("...and so does its stop",
+       bool(hit) and abs(hit[0]["sl"] - 1.0900) < 1e-9,
+       f"sl {hit[0]['sl'] if hit else '-'}")
+
     # This shortens trades; it never lengthens them.
     call("/trades/open", MASTER, {
         "master_ticket": 7302, "symbol": "EURUSD", "order_type": 0, "lot_size": 1.0,
