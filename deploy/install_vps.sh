@@ -110,10 +110,17 @@ cat > "$APP/agents/prop.yaml" <<'EOF'
 # process before any write can reach a broker, and `attach_only` means the
 # agent never logs the terminal in either.
 #
-# MT5-4 is FTMO 100K #1. It is a copy-fleet slave as well, so its trades arrive
-# from the master -- those are exactly the trades the hedge mirrors.
+# MT5-1 is the FundedNext STLR 2-Step **Phase 2** account, 14390230, opened
+# 11 Nov 2026 at 100,000.00. It is NOT a copy-fleet slave: its startup.ini
+# carries no [StartUp] block, so no Trade_S is attached and nothing copies the
+# master down onto it. The factory's prop account is traded by hand; this agent
+# only watches what that hand does, so the hedge can mirror it.
+#
+# It used to be MT5-4 and FTMO 100K #1, which WAS a fleet slave. That is the
+# difference to keep in mind reading the rest of this file: two sources of
+# truth for one position is the thing being avoided.
 role: prop
-node_id: prop-vps-ftmo1
+node_id: prop-vps-fn-p2
 # The control host is on this same box. Loopback skips Caddy, TLS and DNS, so
 # the agents keep working if any of those break.
 control_url: http://127.0.0.1:8080
@@ -127,28 +134,25 @@ direct_bind: 127.0.0.1:8772
 direct_peer: http://127.0.0.1:8771
 watch_symbol: XAUUSD
 starting_balance: 100000
+# FundedNext 2-Step: 10% total max loss. The DAILY limit is not here on
+# purpose -- that one comes from the firm's own row on the control host.
 max_loss_pct: 0.10
 terminal:
-  terminal_path: C:\MT5-4\terminal64.exe
-  login: 511372903
+  terminal_path: C:\MT5-1\terminal64.exe
+  login: 14390230
   attach_only: true
 EOF
-echo "      wrote agents/prop.yaml  (MT5-4, FTMO #1, 511372903)"
+echo "      wrote agents/prop.yaml  (MT5-1, FundedNext P2, 14390230)"
 else
 echo "      agents/prop.yaml exists - left alone"
 fi
 
 if [ ! -f "$APP/agents/hedge.yaml" ]; then
 cat > "$APP/agents/hedge.yaml" <<'EOF'
-# The HEDGE side.
+# The HEDGE side. The only account in this system anything writes to.
 #
-# `login` IS DELIBERATELY BLANK. MT5-5 still holds FTMO 100k #2; the Exness raw
-# account has not been put on it yet. Leaving this empty makes the config fail
-# validation with "terminal.login is required when terminal.attach_only is set",
-# which is the correct outcome: with `execute: true` an agent that attached to
-# whatever happened to be on that terminal would place hedge orders on a PROP
-# account. Fill in the Exness login after the swap -- the setup window's Hedge
-# page writes it for you -- and `factory go`.
+# MT5-2 is Exness-MT5Real33 252899743 ("Prop-Hedge"), a REAL account, hedging,
+# 1:2000. It replaced FTMO 100k #2 on that terminal on 11 Nov 2026.
 role: hedge
 node_id: hedge-vps-exness
 control_url: http://127.0.0.1:8080
@@ -161,15 +165,22 @@ log_level: INFO
 direct_bind: 127.0.0.1:8771
 execute: true
 require_confirm: false
-# FTMO quotes gold as XAUUSD to TWO decimals; Exness raw is XAUUSDr to three.
-# `Session._px` rounds every crossing to the destination's digits.
-symbol_map: XAUUSD:XAUUSDr
+# **THE IDENTITY MAP IS STATED, NOT OMITTED.** An absent map warns that the
+# two brokers probably do not name symbols alike -- "Exness usually does not"
+# -- and this file used to carry `XAUUSD:XAUUSDr` on exactly that assumption.
+# Asked on 11 Nov 2026, the live account answers with six XAU symbols and the
+# gold one is plainly `XAUUSD`; there is no XAUUSDr on it, and a map pointing
+# at a symbol that does not exist is a hedge that cannot be placed.
+#
+# What DOES differ is the quote: FundedNext prices gold to 2 decimals, Exness
+# to 3. `Session._px` rounds every crossing to the destination's digits.
+symbol_map: XAUUSD:XAUUSD
 terminal:
-  terminal_path: C:\MT5-5\terminal64.exe
-  login:
+  terminal_path: C:\MT5-2\terminal64.exe
+  login: 252899743
   attach_only: true
 EOF
-echo "      wrote agents/hedge.yaml (MT5-5, login BLANK until the Exness swap)"
+echo "      wrote agents/hedge.yaml (MT5-2, Exness 252899743)"
 else
 echo "      agents/hedge.yaml exists - left alone"
 fi
@@ -371,7 +382,13 @@ doctor)
     [ -f /root/.wine/drive_c/PyFactory/python.exe ] && chk ok "Wine python installed" || chk no "Wine python missing"
     grep -q '^PH_MASTER_KEY=.\+' "$ENV_FILE" 2>/dev/null && chk ok "PH_MASTER_KEY present" || chk no "PH_MASTER_KEY empty in $ENV_FILE"
     [ "$(systemctl is-active tradesync)" = active ] && chk ok "control host up" || chk no "tradesync is not active"
-    [ "$(pgrep -c -f terminal64.exe)" -ge 2 ] && chk ok "terminals running ($(pgrep -c -f terminal64.exe))" || chk no "fewer than 2 terminals running"
+    # ONE TERMINAL IS ONE MT5-N, not one process. `wine` leaves a `start.exe`
+    # wrapper beside each terminal it launches, so counting processes reported
+    # five on a box running three.
+    live=$(pgrep -af 'MT5-[0-9M].terminal64.exe' 2>/dev/null \
+           | grep -o 'MT5-[0-9M]' | sort -u | tr '\n' ' ')
+    n=$(printf '%s' "$live" | wc -w)
+    [ "$n" -ge 2 ] && chk ok "terminals running ($n: $live)" || chk no "fewer than 2 terminals running ($n)"
     for r in prop hedge; do
         # `--check` validates and exits. Never start a prop agent to find out
         # whether it starts: it would attach to a terminal and begin filing

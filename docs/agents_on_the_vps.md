@@ -11,20 +11,32 @@ bash deploy/install_vps.sh
 
 It is idempotent and never overwrites `agents/*.yaml` or the secrets file.
 
-## Why it needs no extra terminal
+## Which terminal is which
 
-Five of the six MT5 terminals already hold real prop accounts and already
-report to the control host. So the prop side costs nothing: the agent attaches
-to **MT5-4**, which is FTMO 100K #1, the only account currently sitting at its
-starting balance and therefore the only one eligible to enter the factory. Its
-trades arrive from the copy master, and those are exactly the trades the hedge
-mirrors.
+Since 11 November 2026 the box runs **three** terminals, not six, and two of
+them belong to the factory:
 
-Only the hedge needs a terminal that does not exist yet. **MT5-5** is the one
-to repurpose — FTMO 100k #2, furthest below its start and last in the migration
-queue — which keeps the count at six and the load unchanged. Measured: the
-agent's 50 ms poll loop costs **1.4% of one core**, p50 2 ms / p95 8 ms, against
-the six terminals' combined ~45%.
+| | account | role |
+|---|---|---|
+| **MT5-1** | FundedNext STLR 2-Step **Phase 2**, 14390230, 100,000.00 | the prop account, watched read-only |
+| **MT5-2** | Exness-MT5Real33 252899743 "Prop-Hedge", hedging, 1:2000 | the hedge account, the only one written to |
+| **MT5-M** | MetaQuotes-Demo 112809239 | the copy fleet's signal source, untouched |
+
+MT5-3, MT5-4 and MT5-5 are **parked** (`mt5 parked`): stopped, and stopped in a
+way `mt5 heal` will not undo. Their accounts — FundedNext #3, FTMO #1, FTMO #2 —
+keep their balances at the broker and their rows on the control host; they are
+simply no longer running on this box, which is what took the load off it after
+Hostinger capped the machine at 30% CPU.
+
+**Neither factory terminal carries an EA.** Their `startup.ini` has no
+`[StartUp]` block and there is no template under `/opt/tradesync/mt5-templates`
+for them, so `clean_profile()` wipes the charts at every launch and nothing
+re-attaches. That is deliberate: a `Trade_S` on MT5-1 would copy the master down
+onto the very account the factory is hedging, which is two sources of truth for
+one position. The factory's prop account is traded **by hand**.
+
+Measured: the agent's 50 ms poll loop costs **1.4% of one core**, p50 2 ms /
+p95 8 ms.
 
 ## The pieces
 
@@ -107,10 +119,22 @@ and in attach mode so a probe cannot sign a terminal out either.
 
 ## What is left
 
-1. Put the Exness raw account on **MT5-5** and fill in `terminal.login` in
-   `agents/hedge.yaml` (the window's Hedge page writes it).
-2. Migrate **FTMO #1** into the factory as a lineage. Until then the prop agent
-   must stay down: `factory._apply_event` binds every event to the *active*
-   lineage, which today is a `demo` one, so a real FTMO trade would be recorded
-   against it.
-3. `factory go`.
+Both agents are enabled and running. Two things still block a real hedge, and
+neither of them is on this box.
+
+1. **Exness has the hedge account disabled.** The terminal authorises fine and
+   then the journal says `trading has been disabled - disabled on server` and
+   `balance management has been disabled`. `account_info` agrees: balance 0.00,
+   `trade_allowed=False`, `limit_orders=0` — while the terminal's own
+   AutoTrading toggle is on, so this is Exness's side, not MT5's. It needs
+   funding or reactivating in the Personal Area. Until then the hedge agent
+   loops on `connect failed: hedge terminal reports trade_allowed=False`, which
+   is the correct refusal: it will not run while hedging nothing.
+2. **No lineage is open.** `active_lineage` finds none (account 36 is open but
+   its ledger is retired), so the prop agent reports
+   `the control host has no lineage to hedge` and keeps watching. **Open the
+   lineage before trading the phase 2 account**: with no active lineage
+   `_apply_event` still records a `hedge_position`, with a NULL `account_id`.
+   The lineage is `fundednext-100k`, phase `eval2`, starting 100,000 — and the
+   stake is the Phase 1 fee already paid, so `fee: 0` with the sunk cost
+   *carried*, not charged to the bankroll again.
