@@ -290,7 +290,9 @@ status)
         printf '%-28s %-9s %-11s exit=%s\n' "$u" "$en" "$ac" "${st:-?}"
     done
     echo
-    echo "terminals: $(pgrep -c -f terminal64.exe) running"
+    # MT5-N, not processes: see the same count in `doctor`.
+    echo "terminals: $(pgrep -af 'MT5-[0-9M].terminal64.exe' 2>/dev/null                        | grep -o 'MT5-[0-9M]' | sort -u | tr '
+' ' ')"
     echo "control  : $(systemctl is-active tradesync)"
     ;;
 
