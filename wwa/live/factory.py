@@ -2806,6 +2806,26 @@ def daily_room(conn: sqlite3.Connection, account, pol: dict | None = None,
 NAKED_GRACE_SECONDS = 60.0
 
 
+def _mirrors_still_resting(conn: sqlite3.Connection) -> set[int]:
+    """Prop tickets the hedge agent says are mirrored by an ORDER, not a position.
+
+    Read from the hedge role's own heartbeat because it is the only process
+    that can see the hedge broker. Anything unreadable -- no heartbeat yet, an
+    agent too old to report it, malformed JSON -- answers "none", which is the
+    behaviour this check had before the fact existed.
+    """
+    row = conn.execute(
+        "SELECT facts FROM factory_heartbeat WHERE role='hedge' "
+        " ORDER BY last_ping DESC LIMIT 1").fetchone()
+    if row is None or not row["facts"]:
+        return set()
+    try:
+        return {int(t) for t in (json.loads(row["facts"]).get("mirrors_resting")
+                                 or []) if t is not None}
+    except (ValueError, TypeError, AttributeError):
+        return set()
+
+
 def _check_naked(conn: sqlite3.Connection, account_id: int,
                  open_tickets) -> None:
     """Is every open prop position still covered by a live hedge?
@@ -2839,6 +2859,18 @@ def _check_naked(conn: sqlite3.Connection, account_id: int,
     """
     live = {int(t) for t in open_tickets if t is not None}
     stamp = now()
+    # **A RESTING ORDER IS NOT A POSITION**, and the test below could not tell
+    # the difference: `hedge_ticket IS NOT NULL` is satisfied by a mirrored
+    # order that has never triggered, and `state` on THIS side is set to
+    # `open` when the PROP leg fills, not when the mirror does. So a prop
+    # position whose hedge was still resting read as covered, by the one check
+    # that exists to notice it is not.
+    #
+    # The agent is the only process that can see which is which, so it says so
+    # in its heartbeat (`PairGuard.mirrors_resting`). A missing or stale fact
+    # leaves the set empty, which is the old behaviour -- this can only ever
+    # find MORE uncovered positions, never fewer.
+    resting = _mirrors_still_resting(conn)
     was = {r["dedupe_key"]: r for r in conn.execute(
         "SELECT dedupe_key FROM alert WHERE kind='hedge_naked' "
         " AND cleared_at IS NULL")}
@@ -2849,7 +2881,8 @@ def _check_naked(conn: sqlite3.Connection, account_id: int,
             "SELECT state, hedge_ticket, opened_at, closed_at, note "
             "  FROM hedge_position WHERE prop_ticket=?", (ticket,)).fetchone()
         if (pair is not None and pair["hedge_ticket"]
-                and str(pair["state"]) not in ("closed", "refused")):
+                and str(pair["state"]) not in ("closed", "refused")
+                and ticket not in resting):
             continue
         # HOW LONG IT HAS BEEN UNCOVERED. For a pair that was closed, that is
         # from the close; for one that never existed, from the fill event, so
@@ -2876,7 +2909,10 @@ def _check_naked(conn: sqlite3.Connection, account_id: int,
         key = f"hedge_naked:{ticket}"
         still.add(key)
         state = str(pair["state"]) if pair is not None else "no record"
-        if state == "closed":
+        if ticket in resting:
+            why = (f"its mirror {pair['hedge_ticket']} is still a RESTING "
+                   f"ORDER and has not triggered - an order is not cover")
+        elif state == "closed":
             why = f"its hedge {pair['hedge_ticket']} was CLOSED"
         elif state == "refused":
             why = "the hedge was REFUSED"
@@ -4686,6 +4722,52 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
     return steps
 
 
+def _sizing_guidance(conn: sqlite3.Connection, account) -> dict | None:
+    """How much room is left, what one trade would cost, and the last verdict.
+
+    **THE GATES BECOME ADVICE.** `router.evaluate` refuses an order that does
+    not fit the room; it cannot refuse one the trader places by hand, and that
+    is where prop accounts are going. The arithmetic does not stop being true
+    when nothing acts on it, so it is put where the trader reads it.
+
+    `risk_amount` is a percent of the STARTING balance -- see
+    `router.risk_amount_for` -- which is the same base the room itself is
+    measured from, so the two numbers can be compared directly.
+    """
+    if account is None:
+        return None
+    try:
+        from . import router
+        pol = router.current_policy(conn)
+    except Exception:
+        return None
+    room = fleet.headroom(account, account)
+    wanted = router.risk_amount_for(account, pol)
+    verdict = conn.execute(
+        "SELECT d.decision, d.reason, d.computed_volume, d.decided_at, "
+        "       s.master_ticket "
+        "  FROM routing_decision d JOIN signal s USING (signal_id) "
+        " WHERE d.account_id=? ORDER BY d.decision_id DESC LIMIT 1",
+        (account["account_id"],)).fetchone()
+    fits = [r for r in (room.get("daily"), room.get("fail")) if r is not None]
+    return {
+        "room_daily": room.get("daily"),
+        "room_fail": room.get("fail"),
+        "risk_amount": wanted,
+        "risk_pct": float(account["risk_pct"] or 0.0),
+        # True when one trade at the operator's own setting no longer fits
+        # under the nearest line. The copier would cap it; a hand-placed
+        # trade will not be capped by anything, so this is the warning.
+        "over_room": bool(fits) and wanted > min(fits),
+        "fits_in": min(fits) if fits else None,
+        "last": None if verdict is None else {
+            "master_ticket": verdict["master_ticket"],
+            "decision": verdict["decision"], "reason": verdict["reason"],
+            "risk_amount": verdict["computed_volume"],
+            "at": verdict["decided_at"]},
+    }
+
+
 def state(conn: sqlite3.Connection) -> dict:
     """Everything the Factory tab draws.
 
@@ -5008,6 +5090,14 @@ def state(conn: sqlite3.Connection) -> dict:
             # hedged. Carried here rather than fetched separately so the
             # header never has a stale light next to fresh numbers.
             "hedge_gate": _hedge_gate(conn),
+            # **THE ROOM, AND THE LAST THING THE ROUTER DECIDED.** Both were
+            # computable here all along and neither was shown: the room only
+            # ever existed to let the router refuse an order, and the verdict
+            # only ever rendered in the Pipeline calendar. Once prop accounts
+            # stop allowing algo trading, nothing refuses anything -- the
+            # trader sizes by hand -- so these numbers have to be in front of
+            # them BEFORE the trade rather than inside a gate afterwards.
+            "sizing": _sizing_guidance(conn, account),
             "bankroll": _factory_bankroll(conn), "readiness": readiness,
             "refusals": refusals, "hedge": hedge_badge,
             "latency": {"n": n_basis,

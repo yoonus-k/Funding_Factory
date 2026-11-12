@@ -3106,6 +3106,16 @@
             <div id="factory-daily" style="display:contents"></div>
         </div>
 
+        <!-- WHAT THE NEXT TRADE MAY RISK, AND WHAT THE LAST ONE WAS TOLD.
+             The room was only ever used to let the router refuse an order and
+             the verdict only ever rendered in the Pipeline calendar -- so an
+             operator watching THIS tab saw a master trade not arrive and had
+             nothing to read. Once prop accounts stop allowing algo trading
+             nothing refuses anything either, and these two numbers are all
+             there is between the trader and the fail line. -->
+        <div id="factory-sizing" class="muted"
+             style="margin:-0.75rem 0 1.25rem; font-size:0.85rem;"></div>
+
         <!-- What this attempt costs, what it returns, and the one thing on
              the page that means money is exposed RIGHT NOW. The instrument --
              hedge ratio, K, the sample size, the median basis -- used to sit
@@ -8319,6 +8329,26 @@ reset ${reset.accounts} account(s) to eval1 and `
             // Failure wins a tie: an account can be past both lines at once,
             // and the firm settles that question in its own favour.
             const lineTone = hitFail ? 'dead' : (hitTarget ? 'hit' : null);
+            const SZ = state.sizing;
+            document.getElementById('factory-sizing').innerHTML = !SZ ? '' : (
+                [SZ.room_daily == null ? null
+                    : 'room today <b>' + fNum(SZ.room_daily, 2) + '</b>',
+                 SZ.room_fail == null ? null
+                    : 'to the fail line <b>' + fNum(SZ.room_fail, 2) + '</b>',
+                 'a ' + fNum(SZ.risk_pct, 2) + '% trade risks <b>'
+                    + fNum(SZ.risk_amount, 2) + '</b>']
+                    .filter(Boolean).join(' &middot; ')
+                + (SZ.over_room
+                    ? ' &nbsp;<span class="bad">— that is more than the '
+                      + fNum(SZ.fits_in, 2) + ' left. A copied trade is sized '
+                      + 'down to fit; a hand-placed one is not.</span>' : '')
+                + (!SZ.last ? '' :
+                    '<br>last signal #' + SZ.last.master_ticket + ': <b>'
+                    + (SZ.last.decision === 'copy'
+                        ? 'copied at ' + fNum(SZ.last.risk_amount, 2)
+                        : 'not copied — ' + String(SZ.last.reason || '')
+                            .replace(/_/g, ' '))
+                    + '</b>'));
             document.getElementById('factory-now').innerHTML =
                 fCard('Live', pol.execute
                         ? '<span class="bad">LIVE</span>'

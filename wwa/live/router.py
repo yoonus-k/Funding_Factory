@@ -297,6 +297,97 @@ def risk_pct_for(account: sqlite3.Row, policy: sqlite3.Row) -> float:
                float(policy["max_risk_pct"] or 100.0))
 
 
+def risk_amount_for(account, policy) -> float:
+    """What one trade on this account may lose, in account currency.
+
+    **A PERCENT OF THE STARTING BALANCE, NOT OF THE BALANCE TODAY.** Both
+    halves of this system used to size from the balance as it stood -- here,
+    and `RawRiskLots` in the slave EA -- while every line that number is
+    measured against is fixed to the opening figure: the fail line, the daily
+    line, the profit target, and K itself, which `hedger.start_stage`
+    denominates "per percentage point OF THE STARTING BALANCE".
+
+    So "3.33%" meant a different sum on every trade, and the arithmetic the
+    whole model is explained with never closed:
+
+        off the balance today            off the starting balance
+          1: 3,330.00 -> 96,670.00         1: 3,330.00 -> 96,670.00
+          2: 3,219.11 -> 93,450.89         2: 3,330.00 -> 93,340.00
+          3: 3,111.91 -> 90,338.97         3: 3,330.00 -> 90,010.00
+          total 9.66%, still alive         total 9.99%, blown as intended
+
+    Three losses at the operator's number are supposed to be the whole
+    allowance and the whole sunk cost back. On the left they are nine tenths
+    of it, and the stage returns nine tenths of what it was priced to return.
+
+    Falls back to the balance only when there is no starting figure at all,
+    which is an account that has never been given one.
+    """
+    base = float(account["starting_balance"] or 0.0)
+    if base <= 0:
+        base = float(account["balance"] or 0.0)
+    return round(base * risk_pct_for(account, policy) / 100.0, 2)
+
+
+def wire_risk_pct(amount: float, balance: float) -> float:
+    """The percent to SEND so the terminal arrives at `amount`.
+
+    The slave multiplies what it is sent by its own balance
+    (`RawRiskLots`: `ACCOUNT_BALANCE * risk_pct / 100`), so a figure meant as
+    a percent of the STARTING balance -- or a cap computed in currency -- has
+    to be re-expressed before it goes on the wire:
+
+        sent = amount / balance x 100
+        3,330.00 / 96,652.96 x 100 = 3.4453%  ->  the EA places 3,330.00
+
+    **This is the only reason the number on the wire differs from the number
+    on the card**, and it is a unit conversion, not a decision. The operator's
+    own figure stays in `prop_account.risk_pct` and is what the dashboard
+    shows; this is what makes the terminal honour it. Doing it here rather
+    than in the EA is deliberate: algo trading is going away on prop accounts,
+    and a fix that needs an EA redistributed is a fix that does not land.
+    """
+    if balance <= 0:
+        return 0.0
+    return round(amount / balance * 100.0, 4)
+
+
+def proximity_floor(allowance: float, pct) -> float:
+    """Room below which routing stops altogether, whatever the trade's size.
+
+    Separated from `daily_floor` because the two halves answer different
+    questions and only one of them survived the move to capping: "is there
+    enough room for THIS trade" is now a cap, and "are we too close to the
+    line to be trading at all" is still a refusal. The operator sets how close
+    is too close.
+    """
+    return allowance * (float(pct or 0.0) / 100.0)
+
+
+def cap_to_room(wanted: float, room: float, cushion: float) -> float:
+    """The most this trade may risk against one line, in account currency.
+
+    **CAP, DO NOT SKIP.** Refusing the trade leaves the account parked short
+    of its line taking nothing, and -- the case that actually breaks the model
+    -- it does nothing about a stop that sits BEYOND the line. Price walks
+    down, the account breaches its limit and the firm fails it while the
+    position is still open, because its stop has not been reached; the hedge's
+    take profit is a mirror of that stop, so the hedge does not pay out at the
+    moment the account dies. It is left running against a dead account, and
+    returning the sunk cost at the moment of failure is the one thing it
+    exists to do.
+
+    Sizing so the loss AT THE MASTER'S OWN STOP equals the room left puts the
+    account on the line at the same price the stop sits at -- and that is the
+    same price as the hedge's take profit. The account's death and the hedge's
+    payout become one event, which is what makes the cover exact.
+
+    The stop price itself is never moved: the copy stays faithful and the
+    mirror's price is untouched.
+    """
+    return min(wanted, round(room - cushion, 2))
+
+
 def daily_floor(account: sqlite3.Row, policy: sqlite3.Row, base: float,
                 risk_amount: float) -> float:
     """How much of the day's allowance must be left for one more trade.
@@ -521,6 +612,10 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
         verdict = {"account_id": row["account_id"], "node_id": row["node_id"],
                    "phase": phase, "seat_index": seat_index,
                    "rotation_offset": offset, "decision": "skip",
+                   # Which line shrank this trade, or None. Present on EVERY
+                   # verdict so a consumer never has to ask whether the key
+                   # exists -- a skip simply was not capped.
+                   "capped_by": None,
                    "computed_volume": None, "computed_risk_pct": None,
                    "tp_override": None}
 
@@ -600,25 +695,83 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
 
         room = fleet.headroom(row, row)
         base = float(row["starting_balance"] or 0.0)
-        risk_pct = risk_pct_for(row, policy)
-        risk_amount = round((row["balance"] or base) * risk_pct / 100.0, 2)
+        balance = float(row["balance"] or 0.0) or base
+        risk_amount = risk_amount_for(row, policy)
+
+        # **TWO QUESTIONS PER LINE, AND THEY USED TO BE ONE.**
+        #
+        #   "are we too close to this line to be trading at all?"  -> refuse
+        #   "does THIS trade fit in what is left?"                 -> cap
+        #
+        # The second used to be a refusal too, which is what left an account
+        # able to be sent a trade whose stop lies past its own fail line. See
+        # `cap_to_room` for why that is the case that breaks the hedge.
+        capped_by = None
         if room["daily"] is not None and row["daily_start_balance"]:
-            if room["daily"] <= daily_floor(row, policy, base, risk_amount):
+            allowance = fleet.daily_allowance(base, row["daily_loss_pct"]) or 0.0
+            if room["daily"] <= proximity_floor(
+                    allowance, _policy_get(policy, "daily_proximity_pct", 0.0)):
+                verdict["detail"] = (
+                    f"{room['daily']:,.2f} of the day's allowance left, and "
+                    f"routing stops at {proximity_floor(allowance, _policy_get(policy, 'daily_proximity_pct', 0.0)):,.2f} "
+                    f"(daily_proximity_pct "
+                    f"{_policy_get(policy, 'daily_proximity_pct', 0.0):g}% of "
+                    f"{allowance:,.2f})")
                 verdicts.append(skip(SKIP_DAILY_LOCK))
                 continue
+            fit = cap_to_room(risk_amount, room["daily"], base * (
+                float(_policy_get(policy, "daily_buffer_pct", 0.2)) / 100.0))
+            if fit < risk_amount:
+                risk_amount, capped_by = fit, SKIP_DAILY_LOCK
         if room["fail"] is not None and base:
             # The PHASE's own line -- `fleet.fail_pct` is the one
             # definition, and phase 2 may carry its own.
             fail_pct = fleet.fail_pct(row, str(phase))
             allowance = base * (float(fail_pct) / 100.0)
-            if allowance > 0 and room["fail"] < allowance * (
-                    float(policy["fail_proximity_pct"]) / 100.0):
+            if allowance > 0 and room["fail"] < proximity_floor(
+                    allowance, policy["fail_proximity_pct"]):
+                verdict["detail"] = (
+                    f"{room['fail']:,.2f} to the fail line, and routing stops "
+                    f"at {proximity_floor(allowance, policy['fail_proximity_pct']):,.2f} "
+                    f"(fail_proximity_pct {float(policy['fail_proximity_pct'] or 0):g}% "
+                    f"of {allowance:,.2f}). Lower it to keep trading this close.")
                 verdicts.append(skip(SKIP_NEAR_FAIL))
                 continue
+            if allowance > 0:
+                fit = cap_to_room(risk_amount, room["fail"], base * (
+                    float(_policy_get(policy, "fail_buffer_pct", 0.2)) / 100.0))
+                if fit < risk_amount:
+                    risk_amount, capped_by = fit, SKIP_NEAR_FAIL
+
+        # **A CAP SO SMALL THE TERMINAL CANNOT HONOUR IT IS NOT A CAP.**
+        # `RiskLots` clamps UP to the broker's minimum lot and says in its own
+        # comment that doing so "silently overshoots the risk, and on a prop
+        # account that is the failure this whole system exists to avoid". A
+        # server that hands down a figure the terminal can only breach has
+        # refused nothing. There is no room left worth trading: say so.
+        if risk_amount <= 0:
+            verdict["detail"] = ("there is no room left to size a trade into "
+                                 "at all - the cushion alone is wider than "
+                                 "what remains")
+            verdicts.append(skip(capped_by or SKIP_NEAR_FAIL))
+            continue
 
         verdict["decision"] = "copy"
         verdict["reason"] = COPY_ON_DUTY
-        verdict["computed_risk_pct"] = risk_pct
+        verdict["capped_by"] = capped_by
+        if capped_by:
+            wanted = risk_amount_for(row, policy)
+            verdict["detail"] = (
+                f"sized down from {wanted:,.2f} to {risk_amount:,.2f} so the "
+                f"stop lands on "
+                + ("the daily line" if capped_by == SKIP_DAILY_LOCK
+                   else "the fail line")
+                + " rather than past it")
+        # **WHAT GOES ON THE WIRE IS A UNIT CONVERSION, NOT A DECISION.**
+        # The operator's percent is of the starting balance and a cap is in
+        # currency; the terminal multiplies by its own balance. See
+        # `wire_risk_pct`.
+        verdict["computed_risk_pct"] = wire_risk_pct(risk_amount, balance)
         # Risk in account currency. Turning it into lots needs the symbol's
         # contract specs, which only the terminal has -- so the slave still sizes
         # the order, from a risk figure the server decided. `computed_risk_pct`
@@ -698,11 +851,83 @@ def route(conn: sqlite3.Connection, signal_id: int, seq: int) -> dict:
               v["phase"], v["seat_index"], v["rotation_offset"], v["computed_volume"],
               v["computed_risk_pct"], v.get("tp_override"),
               policy["policy_id"], stamp))
+    _announce(conn, signal, verdicts)
     conn.commit()
 
     copies = [v for v in verdicts if v["decision"] == "copy"]
     return {"seq": seq, "evaluated": len(verdicts), "copy": len(copies),
             "skip": len(verdicts) - len(copies), "reasons": _tally(verdicts)}
+
+
+#: Skips that are the strategy working rather than something to go and fix.
+#: An alert per rotation step is how an operator learns to ignore alerts.
+QUIET_SKIPS = frozenset({SKIP_RESTING, SKIP_PENDING_LADDER, SKIP_NOT_SEATED})
+
+
+def _announce(conn: sqlite3.Connection, signal, verdicts: list[dict]) -> None:
+    """Say out loud what was refused, and what was sized down.
+
+    **A REFUSAL USED TO BE WRITTEN AND NEVER SPOKEN.** `routing_decision.reason`
+    was the only record, rendered in one calendar the operator may not have
+    open, while a hedge refusal on the other side of the same trade raises a
+    `critical` and reaches the channel. Both halves say "this trade did not
+    happen the way you expected"; only one of them said it where anyone was
+    listening.
+
+    12 Nov 2026: three master orders in a row were refused with
+    `daily_loss_lock`, correctly -- the account was 3,347.04 down on the day
+    with 1,652.96 of room and the risk setting asked for 3,218.54. Nothing
+    anywhere said so, and the operator's reasonable conclusion was that the
+    copier was broken.
+
+    Alerts carry the dedupe key `routing_skipped:<ticket>:<account>`, so a
+    standing condition is ONE line per signal per account rather than one per
+    poll, and `safety.raise_alert` pushes only the first sighting.
+    """
+    ticket = None if signal is None else signal["master_ticket"]
+    if ticket is None:
+        return
+
+    for v in verdicts:
+        detail = (v.get("detail") or "").strip()
+        account, node = v["account_id"], v["node_id"]
+
+        if v["decision"] == "skip" and v["reason"] not in QUIET_SKIPS:
+            label = REASON_LABEL.get(v["reason"], v["reason"])
+            safety.raise_alert(
+                conn, "routing_skipped", "warn",
+                f"#{ticket} not copied to account {account}: {label}"
+                + (f" - {detail}" if detail else ""),
+                f"routing_skipped:{ticket}:{account}",
+                account_id=account, node_id=node,
+                detail={"master_ticket": ticket, "reason": v["reason"],
+                        "why": detail})
+
+        # **A TRADE THAT WAS SHRUNK IS NOT A TRADE THAT WAS REFUSED**, and
+        # the operator has to be told the difference: the order went out, at
+        # a size they did not choose, for a reason they would want to know.
+        elif v["decision"] == "copy" and v.get("capped_by"):
+            safety.raise_alert(
+                conn, "routing_capped", "warn",
+                f"#{ticket} copied to account {account} at a reduced size"
+                + (f" - {detail}" if detail else ""),
+                f"routing_capped:{ticket}:{account}",
+                account_id=account, node_id=node,
+                detail={"master_ticket": ticket, "capped_by": v["capped_by"],
+                        "risk_amount": v["computed_volume"], "why": detail})
+
+    # **AND THE ONE THAT MATTERS MOST WHEN THERE IS ONE ACCOUNT.** A fleet
+    # absorbs a skip -- somebody else takes the trade. A factory running a
+    # single lineage does not: if nothing copied, the master traded and the
+    # system did nothing, which is the whole thing idle.
+    if not [v for v in verdicts if v["decision"] == "copy"]:
+        why = ", ".join(sorted({REASON_LABEL.get(v["reason"], v["reason"])
+                                for v in verdicts})) or "no account evaluated"
+        safety.raise_alert(
+            conn, "signal_uncopied", "critical",
+            f"#{ticket} was copied by NOBODY - {why}",
+            f"signal_uncopied:{ticket}",
+            detail={"master_ticket": ticket, "reasons": _tally(verdicts)})
 
 
 def _tally(verdicts) -> dict:
