@@ -14,6 +14,10 @@ than they add:
 3. **One risk is accepted on purpose:** the hedge closing at a loss on a move
    that never carried the prop leg to its own target. That is the price of
    two brokers and one spread, and it is not a fault to be engineered away.
+4. **A trade that does not fit the room is CAPPED, never skipped**, and the
+   risk is measured from the **starting balance**, not from the balance today.
+   Both are corrections to an earlier draft of this plan and both are the
+   operator's call; the reasoning for each is in its own task below.
 
 ---
 
@@ -233,22 +237,101 @@ the Hedge tab rather than from the channel.
 sent a trade risking 3.33% and be blown by it, because the fail gate compares
 room against a fixed share of the allowance and never against the order.
 
-**Change:** mirror `daily_floor`. The fail gate takes the **stricter** of
+**Change: CAP THE SIZE, DO NOT SKIP THE TRADE.** An earlier draft of this
+plan proposed skipping, to match the daily gate. That was wrong, and the
+operator's reasoning is better than the one it replaced.
 
-* `allowance × fail_proximity_pct` — the existing floor, which stops the last
-  of the allowance being nibbled away, and
-* `risk_amount + fail_buffer_pct × base` — one full loss plus a cushion.
+Skipping leaves the account parked at -8% taking nothing, which is not
+protection, it is paralysis. Worse, it does nothing about the case that
+actually breaks the model, which is a trade whose stop sits **beyond** the
+fail line:
 
-**Skip, do not shrink.** Consistent with the daily gate, and a trade sized to
-exactly the room left is one that blows the account precisely when it loses.
-If capping is wanted instead it is a different decision and should be made on
-purpose; this plan assumes skip.
+    account    92,000.00        fail line 90,000.00     room 2,000.00
+    trade      risks 3,063.60   its stop is 1,063.60 PAST the line
 
-**After algo-off** this gate stops *sending* nothing, because nothing is sent.
-It keeps earning its place through Task 8: the same arithmetic, shown to the
-trader before they size the position by hand.
+Price walks down. The account breaches -10% and the firm fails it — while the
+position is still open, because its stop has not been reached. The hedge's
+take profit is a mirror of that stop, so **the hedge does not pay out at the
+moment the account dies.** It is left running against a dead account, and the
+one thing the hedge exists to do — return the sunk cost at the moment of
+failure — does not happen.
+
+Capping fixes exactly that. Size the order so the loss **at the master's own
+stop price** equals the room:
+
+    capped risk = min(wanted risk, room to the fail line, room to the daily line)
+                  each less its buffer
+
+The stop price does not move, so the copy stays faithful and the mirror's
+price is untouched. What changes is that the account now arrives at the fail
+line **exactly when price arrives at the stop** — and the hedge's take profit
+is at that same price. The account's death and the hedge's payout become the
+same event, which is what makes the cover exact.
+
+**Skip only when there is genuinely nothing left:** a capped risk at or below
+zero, or one so small the broker's minimum lot would overshoot it. That second
+case is real — `RiskLots` clamps UP to the minimum and says so in its own
+comment: *"Clamping UP to the broker's minimum silently overshoots the risk,
+and on a prop account that is the failure this whole system exists to
+avoid."* The server must not hand down a cap the terminal can only breach.
+
+**After algo-off** nothing is sent, so nothing can be capped. The arithmetic
+keeps earning its place through Task 8: the trader is shown the lot size that
+puts the stop on the line, before they place it by hand.
 
 `wwa/live/router.py`
+
+### 6b. Risk means a percent of the STARTING balance
+
+**Today, verified in both halves:**
+
+```python
+# wwa/live/router.py
+risk_amount = round((row["balance"] or base) * risk_pct / 100.0, 2)
+```
+```c
+// wwa/live/ea/Trade_S.mq5 — RawRiskLots
+double risk_money = AccountInfoDouble(ACCOUNT_BALANCE) * risk_pct / 100.0;
+```
+
+Both size from the **balance today**. The EA's comment defends balance over
+equity, which is right and is a different question; the base is still a
+moving one.
+
+So "3.33%" means a different number on every trade, while **every line it is
+measured against — the fail line, the daily line, the profit target, and K
+itself, which is denominated per percentage point of the starting balance —
+is fixed to the opening figure.** The arithmetic the whole model is explained
+with never closes:
+
+    risk off the balance today        risk off the starting balance
+      1:  3,330.00 -> 96,670.00         1:  3,330.00 -> 96,670.00
+      2:  3,219.11 -> 93,450.89         2:  3,330.00 -> 93,340.00
+      3:  3,111.91 -> 90,338.97         3:  3,330.00 -> 90,010.00
+      total 9.66% — not blown           total 9.99% — blown, as intended
+
+Three losses at "3.33%" are supposed to be the whole 10% and the whole sunk
+cost back. On the left they are 9.66% and the account is still alive, so the
+hedge has returned nine tenths of what the stage was priced to return.
+
+**Change:** the operator's number means percent of `starting_balance`.
+
+**Delivered without touching the EA**, which matters because algo trading is
+going away and an EA change cannot be relied on. The terminal multiplies by
+its own balance, so the server sends a figure pre-scaled to land on the right
+money:
+
+    sent_pct = wanted_pct x starting_balance / current_balance
+    3.33 x 100,000 / 96,652.96 = 3.4453%  ->  EA: 3,330.00  ✓
+
+The same conversion delivers Task 6's cap: the cap is computed in dollars,
+then expressed as the percent that makes this terminal place it.
+
+**The dashboard keeps showing the operator's number**, 3.33%, because that is
+what was asked for. The scaled figure is a wire detail and belongs in the
+routing decision, not on the card.
+
+`wwa/live/router.py`, `wwa/live/web/dashboard.html`
 
 ### 7. No silent refusals
 
@@ -308,13 +391,22 @@ and its reason.
 * **The slave EA's forced market entry** without a distance check
   (`Trade_S.mq5`, ~line 1099). Left as it is, by decision — and it leaves the
   chain entirely once algo trading is off.
-* **Capping risk to fit the room.** Task 6 skips instead. Flagged here because
-  it is a real alternative and the choice should be deliberate.
+* **Moving the master's stop price onto the fail line.** Task 6 reaches the
+  same place by capping the size, which leaves the stop where the trader put
+  it, keeps the trade's reward-to-risk intact, and leaves the mirror's price
+  untouched. Both land the account on the line at the same price; only one of
+  them rewrites the trade.
+* **Sizing from equity.** Task 6b changes the base from today's balance to the
+  starting balance. Equity is a third answer and the wrong one — every open
+  position would change the next trade's size, which the EA's own comment
+  already argues against.
 
 ## Order of work
 
-Tasks 6, 5, 2 first — they are the ones where the gap can cost an account.
-Then 1, 3, 4. Then 7, 8, 9, which are about knowing rather than about
+**6b first**, then **6** — 6's cap is expressed in the units 6b fixes, so
+doing them the other way round means writing the conversion twice. Then **5**
+and **2**: the invariant and the honest coverage test. Then 1, 3, 4, which
+detect and report. Then 7, 8, 9, which are about knowing rather than about
 exposure.
 
 Each task ships with a check in `checks/` or `tests/`, and the whole suite —
