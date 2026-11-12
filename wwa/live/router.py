@@ -698,31 +698,30 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
         balance = float(row["balance"] or 0.0) or base
         risk_amount = risk_amount_for(row, policy)
 
-        # **TWO QUESTIONS PER LINE, AND THEY USED TO BE ONE.**
+        # **THE TWO LINES ARE NOT THE SAME KIND OF LINE, and treating them
+        # alike was dangerous.**
         #
-        #   "are we too close to this line to be trading at all?"  -> refuse
-        #   "does THIS trade fit in what is left?"                 -> cap
+        # THE FAIL LINE is where the hedge is sized to pay out: K returns the
+        # sunk cost over the whole max-loss fall, so an account that dies
+        # exactly there dies with the stake recovered. Capping a trade so its
+        # stop lands on that line is therefore the GOOD death -- the account
+        # ends and the hedge pays out at the same price. Letting the stop sit
+        # BEYOND it is the bad one: the firm fails the account while the
+        # position is still open, the mirror's take profit is never reached,
+        # and the hedge goes on running against a dead account.
         #
-        # The second used to be a refusal too, which is what left an account
-        # able to be sent a trade whose stop lies past its own fail line. See
-        # `cap_to_room` for why that is the case that breaks the hedge.
+        # THE DAILY LINE kills the account too, and the hedge has returned
+        # only K x the fall so far -- a fraction of the stake. There is no
+        # version of hitting it that is worth engineering towards, so a trade
+        # that does not fit inside the day's remaining room is REFUSED, not
+        # shrunk to fit it. Sizing one to land exactly on the daily line would
+        # be aiming at the worst outcome available, and the first slip past it
+        # loses the account for a fraction of the sunk cost.
+        #
+        # Order matters: the fail cap runs FIRST, so the daily gate judges the
+        # size that would actually be sent rather than the one that was asked
+        # for.
         capped_by = None
-        if room["daily"] is not None and row["daily_start_balance"]:
-            allowance = fleet.daily_allowance(base, row["daily_loss_pct"]) or 0.0
-            if room["daily"] <= proximity_floor(
-                    allowance, _policy_get(policy, "daily_proximity_pct", 0.0)):
-                verdict["detail"] = (
-                    f"{room['daily']:,.2f} of the day's allowance left, and "
-                    f"routing stops at {proximity_floor(allowance, _policy_get(policy, 'daily_proximity_pct', 0.0)):,.2f} "
-                    f"(daily_proximity_pct "
-                    f"{_policy_get(policy, 'daily_proximity_pct', 0.0):g}% of "
-                    f"{allowance:,.2f})")
-                verdicts.append(skip(SKIP_DAILY_LOCK))
-                continue
-            fit = cap_to_room(risk_amount, room["daily"], base * (
-                float(_policy_get(policy, "daily_buffer_pct", 0.2)) / 100.0))
-            if fit < risk_amount:
-                risk_amount, capped_by = fit, SKIP_DAILY_LOCK
         if room["fail"] is not None and base:
             # The PHASE's own line -- `fleet.fail_pct` is the one
             # definition, and phase 2 may carry its own.
@@ -742,6 +741,23 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
                     float(_policy_get(policy, "fail_buffer_pct", 0.2)) / 100.0))
                 if fit < risk_amount:
                     risk_amount, capped_by = fit, SKIP_NEAR_FAIL
+
+        if room["daily"] is not None and row["daily_start_balance"]:
+            # `daily_floor` takes the stricter of the proximity floor and one
+            # full loss plus a cushion -- so this refuses both an account
+            # trading too near the line and a trade too big for what is left.
+            need = daily_floor(row, policy, base, risk_amount)
+            if room["daily"] <= need:
+                verdict["detail"] = (
+                    f"{room['daily']:,.2f} of the day's allowance left and "
+                    f"this trade needs {need:,.2f} "
+                    f"({risk_amount:,.2f} of risk plus the cushion). NOT "
+                    f"sized down to fit: the daily line is a bad place to "
+                    f"die -- the hedge has only returned part of the stake by "
+                    f"then, and a slip past it loses the account for that "
+                    f"fraction. It waits for the day to roll.")
+                verdicts.append(skip(SKIP_DAILY_LOCK))
+                continue
 
         # **A CAP SO SMALL THE TERMINAL CANNOT HONOUR IT IS NOT A CAP.**
         # `RiskLots` clamps UP to the broker's minimum lot and says in its own
