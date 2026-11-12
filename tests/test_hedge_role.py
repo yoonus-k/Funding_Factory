@@ -809,17 +809,22 @@ class TestPairGuard:
                                               comment="Market closed")
         stale = NOW() - timedelta(seconds=120)
 
-        attempts = 0
+        acts = []
         for _ in range(60 * 60 * 20):          # an hour at a 50ms poll
             t[0] += 0.05
-            attempts += len(guard.sweep(prop_open_tickets={5001},
-                                        prop_seen_at=stale))
+            acts += guard.sweep(prop_open_tickets={5001}, prop_seen_at=stale)
+        stranded = [a for a in acts if "STRANDED HEDGE" in (a.detail or "")]
+        attempts = len(acts) - len(stranded)
         # 72,000 polls. Unbounded this was 72,000 orders and 72,000
         # criticals. A SHUT MARKET gets the wider ceiling, because it reopens
         # on a timetable and not in the next minute: asking a closed venue
         # sixty times an hour all weekend is 1,440 rejected orders to learn
         # something a calendar already knows.
         assert attempts == 11
+        # And ONE report that it is stranded, on the fifth refusal -- not one
+        # per attempt. "The close will not land" is a thing to say once; the
+        # whole point of the back-off is that repeating it is the failure.
+        assert len(stranded) == 1, [a.detail for a in stranded]
         assert guard.retry_shut_max_seconds == 900.0
         assert guard.retry_max_seconds == 60.0
 

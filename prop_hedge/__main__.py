@@ -276,7 +276,13 @@ def run_hedge(cfg) -> int:
         does every mapped symbol resolve at the hedge broker, is the mandate
         fresh, and how big a hedge can this account actually carry."""
         m = mandates.current
+        # **WHICH PROP TICKETS ARE NOT ACTUALLY COVERED YET.** The host reads
+        # a non-null hedge ticket as cover while its own `_check_naked`
+        # docstring says cover means "a position at the hedge broker". Only
+        # this process can see the difference, so it travels.
+        _resting = guard.mirrors_resting()
         out: dict = {
+            "mirrors_resting": _resting,
             "mandate_version": m.version,
             # WHICH lineage this K belongs to, not which one the config asks
             # for. They disagreed for two hours on 2026-10-09 and nothing on

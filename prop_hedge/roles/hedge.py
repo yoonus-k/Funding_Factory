@@ -164,6 +164,24 @@ class HedgeRole:
         """
         existing = self.store.get_pair(ev.prop_ticket)
         if existing:
+            # **THE PAIR IS OVER AND THE PROP LEG IS NOT.** The mirror was
+            # closed -- at its own stop, by the dead-man, by a margin
+            # stop-out -- and this ticket has now filled against nothing. The
+            # branch below only handles a pair still waiting for its mirror,
+            # so this used to fall through to `return []` and the position ran
+            # uncovered for the rest of its life, in silence.
+            #
+            # Reported, not re-hedged: hedging a position the market has
+            # already left is a fresh cost against a mandate that was priced
+            # for the first one, and re-hedging is off by decision.
+            if existing.state in ("closed", "closing", "refused", "unhedged"):
+                return [Action("naked", ev.prop_ticket, existing.hedge_ticket,
+                               severity="critical",
+                               detail=(f"this prop order filled after its "
+                                       f"hedge was already {existing.state} - "
+                                       f"the position is UNHEDGED and will "
+                                       f"not be hedged automatically. Close "
+                                       f"it by hand or accept the exposure"))]
             if existing.state == "pending":
                 # **A PRICE THAT MOVED BETWEEN TWO POLLS AND FILLED IN THE
                 # SAME ONE.** Normally this is the quiet case: our mirror is
@@ -1204,6 +1222,14 @@ class PairGuard:
     #: still open. In memory only, on purpose: a restart has not observed the
     #: condition yet and starting the clock again is the honest reading.
     _naked_since: dict[int, float] = field(default_factory=dict)
+    #: How many refused closes before a hedge is called STRANDED. With
+    #: re-hedging off, "when the prop leg ends the hedge leg ends" is the one
+    #: invariant left, and a close that will not land used to back off in
+    #: silence for ever. The back-off doubles, so five attempts is already
+    #: minutes of a broker saying no.
+    stranded_after_tries: int = 5
+    _close_tries: dict[int, int] = field(default_factory=dict)
+    _close_last: dict[int, str] = field(default_factory=dict)
     _points: dict[str, float] = field(default_factory=dict)
     # WHEN THIS GUARD STARTED WATCHING. The dead-man is "nothing has reported
     # from the prop side for half an hour", and until this existed a process
@@ -1211,6 +1237,69 @@ class PairGuard:
     # because it had never seen a snapshot, and `seen_at is None` was read as
     # infinitely stale. See `_prop_is_stale`.
     _watching_since: float = field(default_factory=monotonic)
+
+    def _how_the_hedge_went(self, pair: Pair) -> tuple[str, str]:
+        """Did the mirror exit at its own stop, or for some other reason?
+
+        Returns `(how, why)` where `how` is `"stop"`, `"other"` or
+        `"unknown"`. The broker's own realised figure is the witness: a leg
+        that exited at its stop realises close to what that stop was worth,
+        and one closed anywhere else does not.
+
+        `unknown` is treated as `other` by the caller on purpose. "I could not
+        tell" and "it was not the designed exit" deserve the same attention;
+        the cheerful reading is the one that gets an operator hurt.
+        """
+        ticket = pair.hedge_ticket
+        if ticket is None or pair.hedge_sl is None or pair.hedge_entry is None:
+            return "unknown", "no stop on record to compare against"
+        try:
+            pnl = self.role.session.closed_pnl(int(ticket))
+        except Exception as exc:
+            log.debug("cannot read the hedge's realised pnl: %s", exc)
+            return "unknown", f"could not read the realised result: {exc}"
+        if pnl is None:
+            return "unknown", "the broker reported no realised result"
+
+        # What the stop was worth, in money, from the pair's own numbers.
+        at_stop = abs(float(pair.hedge_sl) - float(pair.hedge_entry))
+        try:
+            spec = self.role.session.symbol_spec(pair.symbol)
+            per_point = float(spec.point_value or 0.0) / float(spec.point or 1.0)
+        except Exception:
+            per_point = 0.0
+        if at_stop <= 0 or per_point <= 0:
+            return "unknown", f"realised {pnl:,.2f}, stop not priceable"
+        expected = -abs(at_stop * per_point * float(pair.lots))
+        # A fifth of the stop's worth is wide enough for slippage and the
+        # swap, and narrow enough that a close at the other bracket, or a
+        # hand close part-way, falls outside it.
+        if abs(pnl - expected) <= abs(expected) * 0.2:
+            return "stop", f"realised {pnl:,.2f} against a stop worth {expected:,.2f}"
+        return "other", f"realised {pnl:,.2f}, its stop was worth {expected:,.2f}"
+
+    def mirrors_resting(self) -> list[int]:
+        """Prop tickets whose mirror has NOT triggered yet.
+
+        **THE HOST CANNOT WORK THIS OUT AND HAS BEEN GUESSING.**
+        `factory._check_naked` reads a non-null `hedge_ticket` as cover, while
+        its own docstring says "the thing that makes a prop position safe is a
+        position at the hedge broker". A resting order is not one. The two
+        legs fill off opposite sides of the book -- a buy limit on the ask, its
+        mirrored sell stop on the bid -- so one can trigger without the other,
+        and the gap is not theoretical.
+
+        Reported in the heartbeat so the host can tell the difference without
+        a schema change and without trusting a state column that means
+        something else on its side of the wire.
+        """
+        try:
+            resting = {o.ticket for o in self.role.session.pending_orders()}
+        except Exception as exc:
+            log.debug("cannot read the hedge terminal's resting orders: %s", exc)
+            return []
+        return sorted(p.prop_ticket for p in self.role.store.live_pairs()
+                      if p.hedge_ticket in resting)
 
     def sweep(self, *, prop_open_tickets: set[int] | None,
               prop_seen_at: datetime | None,
@@ -1300,6 +1389,27 @@ class PairGuard:
                 if self.clock() < self._retry_at.get(pair.prop_ticket, 0.0):
                     continue
                 actions += self._attempt_close(pair, pair.note or "retry close")
+                # **A CLOSE THAT WILL NOT LAND IS THE ONE INVARIANT LEFT.**
+                # With re-hedging off by decision, "when the prop leg ends the
+                # hedge leg ends" is the whole guarantee -- and a refused
+                # close used to back off quietly for ever. The operator found
+                # out from the Hedge tab, if they looked.
+                #
+                # A STRANDED HEDGE is the mirror image of a naked prop trade:
+                # a live position at the hedge broker with nothing left to
+                # cover, taking directional risk on the float in whichever
+                # direction the prop leg was not.
+                tries = self._close_tries.get(pair.prop_ticket, 0) + 1
+                self._close_tries[pair.prop_ticket] = tries
+                if tries == self.stranded_after_tries:
+                    actions.append(Action(
+                        "orphan", pair.prop_ticket, pair.hedge_ticket,
+                        severity="critical",
+                        detail=(f"STRANDED HEDGE: {tries} attempts to close "
+                                f"this hedge have been refused and the prop "
+                                f"leg is gone. It is holding {pair.lots} lots "
+                                f"of naked exposure on the float. Last reason: "
+                                f"{self._close_last.get(pair.prop_ticket) or 'unknown'}")))
                 continue
 
             # 2. The hedge leg vanished on its own -- its SL/TP, margin, or a
@@ -1347,13 +1457,26 @@ class PairGuard:
                 self._naked_since.pop(pair.prop_ticket, None)
                 store.set_state(pair.prop_ticket, "closed",
                                 "hedge leg closed first")
+                # **AT ITS OWN STOP, OR SOMETHING ELSE?** The same sentence
+                # used to describe both, and they are not the same event. A
+                # mirror that exited at its stop did exactly what it was
+                # bought to do: the prop leg is winning, the premium is spent,
+                # and there is nothing to go and look at. A mirror that went
+                # for any other reason -- margin stop-out, the broker, a hand
+                # close -- leaves a live prop position uncovered mid-flight,
+                # which is a thing to act on now.
+                how, why = self._how_the_hedge_went(pair)
                 actions.append(Action(
                     "naked", pair.prop_ticket, pair.hedge_ticket,
-                    severity="critical",
-                    detail=(f"hedge closed while the prop position is still "
+                    severity=("warning" if how == "stop" else "critical"),
+                    detail=(f"the hedge exited at its own stop as designed "
+                            f"({why}); the prop position is still open and is "
+                            f"now uncovered for the rest of its life"
+                            if how == "stop" else
+                            f"hedge closed while the prop position is still "
                             f"open, and still open {waited:.0f}s later - PROP "
-                            f"TRADE IS UNHEDGED. The factory cannot close it; "
-                            f"close it by hand.")))
+                            f"TRADE IS UNHEDGED ({why}). The factory cannot "
+                            f"close it; close it by hand.")))
                 continue
 
             # 3. The prop leg vanished and no event told us. This is the case the
@@ -1439,6 +1562,39 @@ class PairGuard:
             #    Comparing against the broker rather than against our own
             #    record also catches the case no event can: somebody editing
             #    the hedge order by hand in the terminal.
+            # 4b. **A RESTING ORDER IS NOT COVER.** The prop leg is a live
+            #     POSITION and our mirror is still an ORDER waiting to be
+            #     touched. Everything above this line asks whether the hedge
+            #     leg EXISTS, and a resting order exists -- so every branch
+            #     skipped, and `factory._check_naked` on the host counted a
+            #     non-null hedge ticket as covered too. Nothing anywhere said
+            #     the position was uncovered.
+            #
+            #     It is not a freak case, it is the ORDINARY one. The two legs
+            #     fill off opposite sides of the book: a prop buy limit fills
+            #     on the ask, its mirrored sell stop on the bid, and the bid
+            #     reaches any level first. Normally the prop follows a spread
+            #     later. A wick that reaches the level and reverses leaves
+            #     exactly this shape.
+            #
+            #     REPORTED, NOT HEDGED. Converting the mirror to a market
+            #     order would hedge a position the market has already left, at
+            #     a price nobody chose, against a mandate priced for the
+            #     original. The spread risk is accepted by decision; being
+            #     told about it is not optional. The text is stable while the
+            #     condition is, so `_report`'s throttle says it once.
+            if (prop_open_tickets is not None
+                    and pair.prop_ticket in prop_open_tickets
+                    and pair.hedge_ticket in live_pending):
+                actions.append(Action(
+                    "naked", pair.prop_ticket, pair.hedge_ticket,
+                    severity="critical",
+                    detail=(f"the prop leg is OPEN and its mirror is still a "
+                            f"resting order at {pair.prop_entry} - this "
+                            f"position is UNHEDGED until the market comes "
+                            f"back to that price, and will not be hedged "
+                            f"automatically")))
+
             if pair.state in ("pending", "open") and hedge_alive:
                 actions += self._reconcile_mirror(pair, held, resting)
 
@@ -1657,7 +1813,15 @@ class PairGuard:
         if stuck is None:
             self._retry_at.pop(ticket, None)
             self._retry_in.pop(ticket, None)
+            # It landed. The attempt count is about CONSECUTIVE refusals, so
+            # a success is the thing that resets it -- otherwise a pair that
+            # failed four times months apart reads as stranded.
+            self._close_tries.pop(ticket, None)
+            self._close_last.pop(ticket, None)
             return acts
+        # The broker's own words, kept for the stranded report. Branch 1 says
+        # "five attempts refused"; without this it cannot say what by.
+        self._close_last[ticket] = (stuck.detail or stuck.kind)[:160]
         shut = stuck.kind == "waiting"
         base = self.retry_shut_seconds if shut else self.retry_soon_seconds
         ceiling = self.retry_shut_max_seconds if shut else self.retry_max_seconds
