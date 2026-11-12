@@ -8329,7 +8329,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             // Failure wins a tie: an account can be past both lines at once,
             // and the firm settles that question in its own favour.
             const lineTone = hitFail ? 'dead' : (hitTarget ? 'hit' : null);
-            const SZ = state.sizing;
+            const SZ = d.sizing;
             document.getElementById('factory-sizing').innerHTML = !SZ ? '' : (
                 [SZ.room_daily == null ? null
                     : 'room today <b>' + fNum(SZ.room_daily, 2) + '</b>',

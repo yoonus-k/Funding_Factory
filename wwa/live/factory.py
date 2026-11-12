@@ -4741,7 +4741,14 @@ def _sizing_guidance(conn: sqlite3.Connection, account) -> dict | None:
         pol = router.current_policy(conn)
     except Exception:
         return None
-    room = fleet.headroom(account, account)
+    # **THE FIRM'S OWN COLUMNS, FETCHED.** `router.evaluate` passes its row
+    # twice because its query joins the firm in; a bare `prop_account` row has
+    # none of those keys and `headroom` raises on the first one it reads.
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (account["firm_id"],)).fetchone()
+    if firm is None:
+        return None
+    room = fleet.headroom(account, firm)
     wanted = router.risk_amount_for(account, pol)
     verdict = conn.execute(
         "SELECT d.decision, d.reason, d.computed_volume, d.decided_at, "
