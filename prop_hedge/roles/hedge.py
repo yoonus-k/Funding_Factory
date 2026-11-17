@@ -111,6 +111,24 @@ class HedgeRole:
     # disables the check, which is what the test fakes and shadow runs use.
     expect_login: int | None = None
 
+    # **THE LOT REMAINDER, CARRIED BETWEEN TRADES.** See `sizing.size_hedge`:
+    # the hedge is a small multiple of the prop lot (0.0622 at the current K),
+    # so the broker's 0.01 step is 16% of it and rounding each trade on its own
+    # gave up ~8% of the cover every time. Held here because sizing is a pure
+    # function and this is state that belongs to the STAGE.
+    #
+    # Deliberately not persisted. It is at most half a step -- 0.005 lots --
+    # so an agent restart costs a few dollars of coverage once, and a figure
+    # written to disk every trade is a figure that can be restored stale into
+    # a lineage it does not belong to.
+    _lot_carry: float = 0.0
+    #: What `lots_per_prop_lot` was when the carry was accumulated. The carry
+    #: is denominated in hedge lots, and hedge lots scale with K -- so when K
+    #: is re-frozen (a new stage, a corrected fee, a new lineage) the dust left
+    #: over is dust from a different arithmetic and is dropped rather than
+    #: spent on the new stage.
+    _carry_basis: float | None = None
+
     # ------------------------------------------------------------------ #
     # Event handling
     # ------------------------------------------------------------------ #
@@ -285,6 +303,12 @@ class HedgeRole:
         # total rather than on one trade at a time. See `size_hedge`.
         open_lots = self.open_hedge_lots()
 
+        # A NEW K MEANS THE OLD DUST IS NOT SPENDABLE. See `_carry_basis`.
+        lpp = float(self.mandate.lots_per_prop_lot or 0.0)
+        if self._carry_basis is not None and abs(self._carry_basis - lpp) > 1e-12:
+            self._lot_carry = 0.0
+        self._carry_basis = lpp
+
         sizing = size_hedge(
             k_per_percent=self.mandate.k_per_percent,
             stop_distance_points=stop_points,
@@ -292,10 +316,15 @@ class HedgeRole:
                          spec.point_value, spec.contract_size),
             max_hedge_lots=min(self.max_hedge_lots, self.mandate.max_hedge_lots),
             prop_lots=float(ev.volume or 0.0),
-            lots_per_prop_lot=self.mandate.lots_per_prop_lot,
+            lots_per_prop_lot=lpp,
             prop_contract_size=ev.contract_size,
             already_open_lots=open_lots,
+            carry=self._lot_carry,
         )
+        # Updated on EVERY outcome, including the refusals: each path decides
+        # what it leaves behind, and a refusal that silently kept the old carry
+        # would spend the same dust twice.
+        self._lot_carry = float(sizing.carry_out)
         if not sizing.ok:
             return [Action("refused", ev.prop_ticket, detail=sizing.refusal,
                            severity="critical",

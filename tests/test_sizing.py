@@ -132,8 +132,11 @@ class TestSizeHedge:
                            stop_distance_points=3000.0, spec=GOLD,
                            max_hedge_lots=6.0, prop_lots=3.33,
                            lots_per_prop_lot=0.06)
-        assert big.lots == pytest.approx(0.66)
-        assert small.lots == pytest.approx(0.19)
+        # 0.6666 and 0.1998, each to the NEAREST step rather than floored --
+        # see `size_hedge` on the carry. Flooring made the first 0.66 and the
+        # second 0.19, both short, every time.
+        assert big.lots == pytest.approx(0.67)
+        assert small.lots == pytest.approx(0.20)
         assert big.lots > small.lots * 3
 
     def test_a_different_contract_size_is_scaled_not_assumed(self):
@@ -319,3 +322,85 @@ def test_zero_open_is_the_old_behaviour_exactly():
     """The default must not change how a single trade is sized -- every other
     sizing test in this file relies on it."""
     assert _size().lots == _size(already_open_lots=0.0).lots
+
+
+class TestTheLotCarry:
+    """The remainder a trade could not place belongs to the NEXT trade.
+
+    The invariant the model rests on is about the STAGE: summed over its
+    trades, the hedge returns K x (total prop loss %). Rounding each trade on
+    its own broke that by ~8% every time, because `lots_per_prop_lot` is ~0.06
+    and the broker's step is 0.01 -- one step is a sixth of the whole hedge.
+    """
+
+    SPEC = LotSpec(min_lot=0.01, max_lot=50.0, lot_step=0.01,
+                   point_value=1.0, contract_size=100.0)
+
+    def _size(self, prop_lots, carry):
+        return size_hedge(k_per_percent=62.2278, stop_distance_points=300.0,
+                          spec=self.SPEC, max_hedge_lots=6.0,
+                          prop_lots=prop_lots, lots_per_prop_lot=0.0622278,
+                          carry=carry)
+
+    def test_account_1_would_have_settled_positive(self):
+        """The five real trades of the lineage that lost 37.82.
+
+        Prop lots read off MT5-1's own log, 11-17 Nov 2026. Flooring placed
+        0.07/0.09/0.06/0.12/0.04 and gave up 41.27 of a 55.61 shortfall.
+        """
+        prop = [1.24, 1.51, 1.00, 1.96, 0.78]
+        carry, placed, exact = 0.0, 0.0, 0.0
+        for lots in prop:
+            s = self._size(lots, carry)
+            assert s.ok, s.refusal
+            carry = s.carry_out
+            placed += s.lots
+            exact += lots * 0.0622278
+        # Flooring placed 0.38 lots against 0.4046 wanted -- 6.1% short, and
+        # worse where it mattered because the biggest miss was on a losing
+        # trade. With the carry the stage is within half a step, full stop.
+        assert placed == pytest.approx(0.40, abs=1e-9)
+        assert abs(placed - exact) <= self.SPEC.lot_step / 2 + 1e-9
+        assert abs(carry) <= self.SPEC.lot_step / 2 + 1e-9
+
+    def test_the_running_total_never_drifts(self):
+        """Twenty identical trades: flooring loses a step every time."""
+        carry, placed = 0.0, 0.0
+        for _ in range(20):
+            s = self._size(1.0, carry)
+            carry, placed = s.carry_out, placed + s.lots
+        exact = 20 * 0.0622278
+        assert abs(placed - exact) <= self.SPEC.lot_step / 2 + 1e-9
+        # What the old behaviour would have done, for the contrast.
+        assert 20 * 0.06 == pytest.approx(1.20)
+        assert placed == pytest.approx(1.24, abs=1e-9)
+
+    def test_over_hedging_is_bounded_at_half_a_step(self):
+        """The reason flooring was there at all: a blow-up must never return
+        MORE than the sunk cost. It cannot, by more than half a step."""
+        carry, placed, exact = 0.0, 0.0, 0.0
+        for lots in (0.9, 1.7, 0.3, 2.4, 1.1, 0.05, 3.3, 0.8):
+            s = self._size(lots, carry)
+            carry = s.carry_out
+            placed += s.lots
+            exact += lots * 0.0622278
+            assert placed - exact <= self.SPEC.lot_step / 2 + 1e-9
+
+    def test_a_trade_too_small_to_hedge_still_refuses_but_keeps_its_place(self):
+        """A naked prop trade is still reported as one -- the carry is not a
+        quiet IOU -- but its size is not thrown away either."""
+        s = self._size(0.05, 0.0)          # 0.0031 lots, under the 0.01 minimum
+        assert not s.ok and "below broker minimum" in s.refusal
+        assert s.carry_out == pytest.approx(0.05 * 0.0622278)
+        # And the next ordinary trade picks it up.
+        nxt = self._size(1.0, s.carry_out)
+        assert nxt.ok and nxt.lots == pytest.approx(0.07)
+
+    def test_a_ceiling_refusal_does_not_poison_the_carry(self):
+        """A whole unhedged trade is not rounding dust. Feeding it forward
+        would hand the next trade a lot of extra size."""
+        s = size_hedge(k_per_percent=62.2278, stop_distance_points=300.0,
+                       spec=self.SPEC, max_hedge_lots=1.0, prop_lots=100.0,
+                       lots_per_prop_lot=0.0622278, carry=0.004)
+        assert not s.ok and "over ceiling" in s.refusal
+        assert s.carry_out == pytest.approx(0.004)

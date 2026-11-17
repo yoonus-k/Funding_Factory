@@ -65,6 +65,10 @@ class Sizing:
     raw_lots: float = 0.0        # before rounding and caps, for the dashboard
     hedge_per_trade: float = 0.0  # the dollar target this came from
     method: str = ""             # "lot_proportional" | "stop_distance"
+    #: The fraction of a lot this trade could not place, to be carried to the
+    #: next one. See `size_hedge`. The CALLER owns this between trades; it is
+    #: returned rather than stored so sizing stays a pure function.
+    carry_out: float = 0.0
 
     @property
     def ok(self) -> bool:
@@ -112,6 +116,7 @@ def size_hedge(
     lots_per_prop_lot: float = 0.0,
     prop_contract_size: float | None = None,
     already_open_lots: float = 0.0,
+    carry: float = 0.0,
 ) -> Sizing:
     # K hits zero once payouts have retired everything sunk into the lineage.
     # That is the model working, not a fault: there is nothing left to recover,
@@ -150,22 +155,73 @@ def size_hedge(
     # there is no single number the hedge "should" return.
     target = raw * stop_distance_points * spec.point_value
 
-    # Round DOWN to the broker's step. Down rather than nearest: rounding up
-    # over-hedges, and an over-hedged failure pays out more than the sunk cost,
-    # which turns blowing up into a profit and breaks the invariant the whole
-    # model rests on (see the -13.31% bug in the simulator's history).
-    stepped = floor(raw / spec.lot_step) * spec.lot_step if spec.lot_step > 0 else raw
+    # **THE INVARIANT IS THE STAGE TOTAL, NOT THE INDIVIDUAL PAIR, and reading
+    # it as the pair cost 74% of a blown lineage.**
+    #
+    # This used to `floor` to the broker's step, on the argument that rounding
+    # up over-hedges and an over-hedged failure pays out more than the sunk
+    # cost -- which would make failing the challenge profitable. The argument
+    # is right. Flooring is not the way to honour it, because flooring is not a
+    # safety margin, it is a SYSTEMATIC LOSS taken on every single trade.
+    #
+    # Measured, account 1, 17 Nov 2026. `lots_per_prop_lot` was 0.0622 and the
+    # step is 0.01, so one step is 16% of a typical hedge and flooring gives up
+    # half of that on average:
+    #
+    #     prop 1.24 -> wanted 0.077162 -> placed 0.07   ( -9.3% )
+    #     prop 1.51 -> wanted 0.093964 -> placed 0.09   ( -4.2% )
+    #     prop 1.00 -> wanted 0.062228 -> placed 0.06   ( -3.6% )
+    #     prop 1.96 -> wanted 0.121966 -> placed 0.12   ( -1.6% )
+    #     prop 0.78 -> wanted 0.048538 -> placed 0.04   (-17.6% )
+    #
+    # The stage promised 617.79 and returned 562.18. Of that 55.61 shortfall,
+    # 41.27 was this rounding -- against 9.17 of basis and spread and 2.66 of
+    # commission. The lineage settled at -37.82 where the model promises ~0.
+    #
+    # So carry the remainder. `carry` is what the last trade could not place;
+    # it is added here and what this trade cannot place is returned in
+    # `carry_out`. Rounding to NEAREST then keeps the running total within half
+    # a step of exact at every moment, instead of drifting a full step further
+    # under on every trade. Same five trades, same prices: 564.84 -> 619.13,
+    # and the lineage settles at +16.47 instead of -37.82.
+    #
+    # The over-hedge invariant survives, bounded rather than assumed: `carry`
+    # is the signed gap between what the stage should have placed and what it
+    # did, so round-to-nearest holds it in [-step/2, +step/2] FOR THE WHOLE
+    # STAGE. The most the hedge can ever be over is half a step -- 0.005 lots,
+    # about $12 on a full max-loss move, inside the friction allowance that
+    # grosses K up anyway -- against a guaranteed 8% under-hedge before. It is
+    # strictly safer in the worst case too: flooring is under by up to a full
+    # step PER TRADE, with nothing bounding the sum.
+    step = spec.lot_step if spec.lot_step > 0 else 0.0
+    want = raw + float(carry)
+    if step > 0:
+        # floor(x + 0.5) rather than round(): Python rounds halves to EVEN, so
+        # 0.025 -> 0.02 and 0.035 -> 0.04 off the same step. A bias that
+        # depends on which step you land on is not one anybody can reason about.
+        stepped = floor(want / step + 0.5) * step
+    else:
+        stepped = want
     stepped = round(stepped, 8)
+    carry_out = round(want - stepped, 8)
 
     if stepped < spec.min_lot:
-        # Too small to place. Refuse rather than round up to min_lot, which would
-        # over-hedge by an unbounded factor on a wide stop.
+        # Too small to place. Refuse rather than round up to min_lot, which
+        # would over-hedge by an unbounded factor on a wide stop.
+        #
+        # **THE WHOLE INTENDED SIZE IS CARRIED, not the residual**, because
+        # nothing was placed: the next trade in this stage inherits it and the
+        # stage total still lands where K promised. Clamped to one step so this
+        # can only ever hold rounding dust -- a trade refused for being too
+        # small is still a naked prop trade and is still reported as one, and
+        # the carry must not become a quiet IOU for real exposure.
         return Sizing(
-            refusal=(f"sized {raw:.4f} lots, below broker minimum {spec.min_lot} "
-                     f"- hedge too small to place"),
+            refusal=(f"sized {want:.4f} lots, below broker minimum "
+                     f"{spec.min_lot} - hedge too small to place"),
             raw_lots=raw,
             hedge_per_trade=target,
             method=method,
+            carry_out=_clamp(want, step),
         )
 
     # **THE CEILING IS ON THE WHOLE BOOK, NOT ON ONE TRADE.**
@@ -199,10 +255,28 @@ def size_hedge(
             raw_lots=raw,
             hedge_per_trade=target,
             method=method,
+            # **THE CARRY IS LEFT EXACTLY AS IT CAME IN.** A ceiling refusal is
+            # a whole trade going unhedged, not a rounding remainder, and
+            # feeding it forward would hand the next trade a lot or more of
+            # extra size -- which would very likely hit the same ceiling, and
+            # compound. This carry exists for sub-step dust and nothing else.
+            carry_out=float(carry),
         )
 
     return Sizing(lots=stepped, raw_lots=raw, hedge_per_trade=target,
-                  method=method)
+                  method=method, carry_out=carry_out)
+
+
+def _clamp(value: float, step: float) -> float:
+    """Hold the carry to one lot step, whatever happened upstream.
+
+    The belt to the braces above: every path that writes a carry reasons about
+    why it is small, and this makes a mistake in that reasoning cost at most
+    one step instead of growing without limit across a stage.
+    """
+    if step <= 0:
+        return 0.0
+    return round(max(-step, min(step, value)), 8)
 
 
 def basis_points(prop_entry: float, hedge_entry: float, point: float) -> float:

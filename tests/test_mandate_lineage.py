@@ -142,8 +142,13 @@ def _lots(lots_per_prop_lot: float, k: float, prop_lots: float = 5.0) -> float:
 
 
 def test_the_stale_mandate_reproduces_the_oversized_hedge():
-    """5 prop lots became 0.97 hedge lots. It should have been 0.33."""
-    assert _lots(0.195, 195.0) == pytest.approx(0.97)
+    """5 prop lots became ~0.98 hedge lots. It should have been 0.33.
+
+    0.975 exactly. It read 0.97 while sizing floored every trade and reads
+    0.98 now that it rounds to nearest and carries the remainder -- see
+    `sizing.size_hedge`. The point of this test is the 3x, not the cent.
+    """
+    assert _lots(0.195, 195.0) == pytest.approx(0.98)
     assert _lots(0.06666666666666667, 66.66666666666667) == pytest.approx(0.33)
 
 
