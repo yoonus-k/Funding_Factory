@@ -414,8 +414,9 @@ def _print_policy(policy) -> None:
               f"| offsets {offsets}")
     print(f"    risk P1 {policy['eval_p1_risk_pct']}% P2 {policy['eval_p2_risk_pct']}% "
           f"funded {policy['funded_risk_pct']}% (cap {policy['max_risk_pct']}%)")
-    print(f"    stop routing at {policy['fail_proximity_pct']}% of the fail allowance, "
-          f"{policy['daily_proximity_pct']}% of the daily")
+    print(f"    stop routing at {policy['daily_proximity_pct']}% of the daily "
+          f"allowance; the last {policy['fail_proximity_pct']}% of the fail "
+          f"allowance is WARNED about and traded, sized onto the line")
     print(f"    daily gate also needs one full loss + {_live(policy, 'daily_buffer_pct')}% "
           "of the base left, whichever is stricter")
 

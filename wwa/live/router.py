@@ -353,13 +353,30 @@ def wire_risk_pct(amount: float, balance: float) -> float:
 
 
 def proximity_floor(allowance: float, pct) -> float:
-    """Room below which routing stops altogether, whatever the trade's size.
+    """The last slice of an allowance, as a distance in account currency.
 
-    Separated from `daily_floor` because the two halves answer different
-    questions and only one of them survived the move to capping: "is there
-    enough room for THIS trade" is now a cap, and "are we too close to the
-    line to be trading at all" is still a refusal. The operator sets how close
-    is too close.
+    **THE SAME NUMBER MEANS DIFFERENT THINGS ON THE TWO LINES, because the two
+    lines are different kinds of death.**
+
+      * On the DAILY line it is a REFUSAL. Nothing good happens at that line,
+        so the last of the day's allowance is simply not traded -- see
+        `daily_floor`, which takes the stricter of this and one full loss.
+
+      * On the FAIL line it is a WARNING, and it used to be a refusal. That
+        was wrong, and it was wrong in the one band the capping machinery was
+        built for. `cap_to_room` sizes a trade so its stop lands exactly ON
+        the fail line, which is the designed death: the account ends and the
+        hedge pays out at the same price, returning the sunk cost in full.
+        Refusing the trade for being near the line stopped that from ever
+        happening -- 17 Nov 2026, account on 91,324.21 with 1,324.21 to a
+        90,000 line and `fail_proximity_pct` at 20% of 10,000, so routing shut
+        down over the last 2% of the account and the master's order was copied
+        by nobody. The last 1.3% is exactly what the cap exists to trade.
+
+    What refuses on the fail side instead is the cushion: `cap_to_room`
+    subtracts `fail_buffer_pct` and routing refuses once that leaves nothing,
+    which is the honest test -- "is there a trade in here at all" rather than
+    "are we close to the line".
     """
     return allowance * (float(pct or 0.0) / 100.0)
 
@@ -616,6 +633,10 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
                    # verdict so a consumer never has to ask whether the key
                    # exists -- a skip simply was not capped.
                    "capped_by": None,
+                   # Inside the last `fail_proximity_pct` of the max loss, or
+                   # None. A fact to report, not a decision -- see
+                   # `proximity_floor`.
+                   "near_fail": None,
                    "computed_volume": None, "computed_risk_pct": None,
                    "tp_override": None}
 
@@ -727,16 +748,19 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
             # definition, and phase 2 may carry its own.
             fail_pct = fleet.fail_pct(row, str(phase))
             allowance = base * (float(fail_pct) / 100.0)
-            if allowance > 0 and room["fail"] < proximity_floor(
-                    allowance, policy["fail_proximity_pct"]):
-                verdict["detail"] = (
-                    f"{room['fail']:,.2f} to the fail line, and routing stops "
-                    f"at {proximity_floor(allowance, policy['fail_proximity_pct']):,.2f} "
-                    f"(fail_proximity_pct {float(policy['fail_proximity_pct'] or 0):g}% "
-                    f"of {allowance:,.2f}). Lower it to keep trading this close.")
-                verdicts.append(skip(SKIP_NEAR_FAIL))
-                continue
             if allowance > 0:
+                # **BEING NEAR THE FAIL LINE IS NOT A REASON TO REFUSE**, it
+                # is the reason the cap exists. Noted and announced, never
+                # acted on. See `proximity_floor`.
+                floor = proximity_floor(
+                    allowance, policy["fail_proximity_pct"])
+                if room["fail"] < floor:
+                    verdict["near_fail"] = (
+                        f"{room['fail']:,.2f} to the fail line, inside the "
+                        f"last {float(policy['fail_proximity_pct'] or 0):g}% "
+                        f"of the {allowance:,.2f} max loss ({floor:,.2f}). The "
+                        f"stop is sized onto the line, so the hedge pays out "
+                        f"at the moment the account would fail")
                 fit = cap_to_room(risk_amount, room["fail"], base * (
                     float(_policy_get(policy, "fail_buffer_pct", 0.2)) / 100.0))
                 if fit < risk_amount:
@@ -766,9 +790,12 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
         # server that hands down a figure the terminal can only breach has
         # refused nothing. There is no room left worth trading: say so.
         if risk_amount <= 0:
-            verdict["detail"] = ("there is no room left to size a trade into "
-                                 "at all - the cushion alone is wider than "
-                                 "what remains")
+            _left = room["fail"] if room["fail"] is not None else 0.0
+            verdict["detail"] = (
+                f"{_left:,.2f} to the fail line and the cushion alone is "
+                f"wider than that - there is no trade left to size into. "
+                f"This, not nearness to the line, is what stops routing on "
+                f"the fail side")
             verdicts.append(skip(capped_by or SKIP_NEAR_FAIL))
             continue
 
@@ -923,14 +950,31 @@ def _announce(conn: sqlite3.Connection, signal, verdicts: list[dict]) -> None:
         # the operator has to be told the difference: the order went out, at
         # a size they did not choose, for a reason they would want to know.
         elif v["decision"] == "copy" and v.get("capped_by"):
+            near = (v.get("near_fail") or "").strip()
             safety.raise_alert(
                 conn, "routing_capped", "warn",
                 f"#{ticket} copied to account {account} at a reduced size"
-                + (f" - {detail}" if detail else ""),
+                + (f" - {detail}" if detail else "")
+                + (f". {near}" if near else ""),
                 f"routing_capped:{ticket}:{account}",
                 account_id=account, node_id=node,
                 detail={"master_ticket": ticket, "capped_by": v["capped_by"],
-                        "risk_amount": v["computed_volume"], "why": detail})
+                        "risk_amount": v["computed_volume"], "why": detail,
+                        "near_fail": near or None})
+
+        # **IN THE LAST SLICE OF THE MAX LOSS AND STILL FULL SIZE.** The cap
+        # did not bite because the trade already fitted, so the operator gets
+        # no other signal -- and this is the band where the next loss can be
+        # the last one. Said once per signal per account, like the rest.
+        elif v["decision"] == "copy" and v.get("near_fail"):
+            safety.raise_alert(
+                conn, "routing_near_fail", "warn",
+                f"#{ticket} copied to account {account} close to the fail "
+                f"line - {v['near_fail']}",
+                f"routing_near_fail:{ticket}:{account}",
+                account_id=account, node_id=node,
+                detail={"master_ticket": ticket, "why": v["near_fail"],
+                        "risk_amount": v["computed_volume"]})
 
     # **AND THE ONE THAT MATTERS MOST WHEN THERE IS ONE ACCOUNT.** A fleet
     # absorbs a skip -- somebody else takes the trade. A factory running a

@@ -4757,6 +4757,31 @@ def _sizing_guidance(conn: sqlite3.Connection, account) -> dict | None:
         " WHERE d.account_id=? ORDER BY d.decision_id DESC LIMIT 1",
         (account["account_id"],)).fetchone()
     fits = [r for r in (room.get("daily"), room.get("fail")) if r is not None]
+
+    # **WHAT WOULD ACTUALLY BE SENT, NOT THE BARE ROOM.** The card printed the
+    # room itself while `router.cap_to_room` sizes into it MINUS a cushion for
+    # the commission, swap and slippage that make a 1R loss cost slightly more
+    # than 1R -- so on 17 Nov the dashboard offered 1,324.21 and the router
+    # sent 1,124.21. The router's own function is called here so the two
+    # cannot drift apart again.
+    base = float(account["starting_balance"] or 0.0)
+    sized = wanted
+    if room.get("fail") is not None and base:
+        sized = max(0.0, router.cap_to_room(
+            wanted, room["fail"], base * (float(
+                router._policy_get(pol, "fail_buffer_pct", 0.2)) / 100.0)))
+
+    # **AND WHETHER THE DAY WOULD REFUSE IT ANYWAY.** The two lines behave
+    # differently -- the fail line caps, the daily line refuses outright, see
+    # `router.proximity_floor` -- so a trade can fit the fail line perfectly
+    # and still not be copied today. The trader reading this card is the one
+    # about to place it by hand. `firm` carries `daily_loss_pct`; a bare
+    # `prop_account` row does not.
+    daily_refuses = False
+    if room.get("daily") is not None and account["daily_start_balance"]:
+        daily_refuses = room["daily"] <= router.daily_floor(
+            firm, pol, base, sized)
+
     return {
         "room_daily": room.get("daily"),
         "room_fail": room.get("fail"),
@@ -4766,7 +4791,9 @@ def _sizing_guidance(conn: sqlite3.Connection, account) -> dict | None:
         # under the nearest line. The copier would cap it; a hand-placed
         # trade will not be capped by anything, so this is the warning.
         "over_room": bool(fits) and wanted > min(fits),
-        "fits_in": min(fits) if fits else None,
+        "fits_in": sized if room.get("fail") is not None else (
+            min(fits) if fits else None),
+        "daily_refuses": daily_refuses,
         "last": None if verdict is None else {
             "master_ticket": verdict["master_ticket"],
             "decision": verdict["decision"], "reason": verdict["reason"],

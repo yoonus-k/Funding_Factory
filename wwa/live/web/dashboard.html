@@ -8339,9 +8339,19 @@ reset ${reset.accounts} account(s) to eval1 and `
                     + fNum(SZ.risk_amount, 2) + '</b>']
                     .filter(Boolean).join(' &middot; ')
                 + (SZ.over_room
-                    ? ' &nbsp;<span class="bad">— that is more than the '
-                      + fNum(SZ.fits_in, 2) + ' left. A copied trade is sized '
-                      + 'down to fit; a hand-placed one is not.</span>' : '')
+                    ? ' &nbsp;<span class="bad">— more than the room left. A '
+                      + 'copied trade is sized down to <b>'
+                      + fNum(SZ.fits_in, 2) + '</b> so its stop lands on the '
+                      + 'fail line; a hand-placed one is not.</span>' : '')
+                /* THE DAILY LINE REFUSES RATHER THAN CAPS, so a trade can fit
+                   the fail line exactly and still not be copied today. Said
+                   here because the trader reading this is the one about to
+                   place it themselves. */
+                + (SZ.daily_refuses
+                    ? ' &nbsp;<span class="bad">The day\'s allowance will not '
+                      + 'cover it either — the copier refuses rather than '
+                      + 'shrinking into the daily line. It waits for the day '
+                      + 'to roll.</span>' : '')
                 + (!SZ.last ? '' :
                     '<br>last signal #' + SZ.last.master_ticket + ': <b>'
                     + (SZ.last.decision === 'copy'

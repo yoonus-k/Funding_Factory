@@ -119,6 +119,12 @@ try {
         "--exclude=tradesync.db",
         "--exclude=tradesync.db-wal",
         "--exclude=tradesync.db-shm",
+        # ANY dated copy of it too. The three names above are the live file and
+        # its journals; a `.bak` or `.local-<stamp>` beside them is an operator's
+        # archive of a real fleet, and it tripped the guard below on 17 Nov
+        # instead of being excluded here. Blocking a deploy over a file nobody
+        # meant to ship is the guard working and the packer not keeping up.
+        "--exclude=tradesync.db.*",
         "--exclude=bootstrap_admin_key.txt",
         "--exclude=*.env",
         "--exclude=.stage"
