@@ -53,6 +53,30 @@ def _apply(result: dict, conn, *, redraw: bool = False):
 
 
 # ---------------------------------------------------------------------------
+# alerts
+# ---------------------------------------------------------------------------
+
+@router.post("/control/alerts/clear")
+def alert_clear(body: dict, actor: str = ACTOR):
+    """Dismiss one open alert by its dedupe key.
+
+    Not a mute: a condition that is still true raises itself again on the next
+    check. See `control.alert_clear`.
+    """
+    with get_db() as conn:
+        return _apply(control.alert_clear(
+            conn, str(body.get("dedupe_key") or ""), actor=actor), conn)
+
+
+@router.post("/control/alerts/clear-all")
+def alert_clear_all(body: dict | None = None, actor: str = ACTOR):
+    """Dismiss every open alert, or every one of one severity."""
+    with get_db() as conn:
+        return _apply(control.alert_clear_all(
+            conn, actor=actor, severity=(body or {}).get("severity")), conn)
+
+
+# ---------------------------------------------------------------------------
 # firms
 # ---------------------------------------------------------------------------
 

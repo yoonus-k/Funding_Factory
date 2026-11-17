@@ -2631,7 +2631,11 @@
 
         <!-- ============== ALERTS: what has already gone wrong ============= -->
         <div class="sub-panel active" id="gsub-alerts">
-        <div class="section-title">🛡 Open alerts</div>
+        <div class="section-title">🛡 Open alerts
+            <button class="act" id="alerts-clear-all"
+                    style="float:right; display:none;"
+                    title="Dismiss every open alert. Anything still true raises itself again on the next check, so this clears the list rather than the problems">✕ clear all</button>
+        </div>
         <div id="alerts-list"></div>
         <div class="section-title" style="margin-top:2rem;">🔍 Reconciliation — broker versus our record</div>
         <div class="table-scroll">
@@ -3517,6 +3521,7 @@
                     <thead><tr>
                         <th>raised</th><th>what</th><th>about</th>
                         <th class="num">seen</th><th>state</th><th>detail</th>
+                        <th></th>
                     </tr></thead>
                     <tbody id="factory-alerts"></tbody>
                 </table>
@@ -4182,6 +4187,28 @@
                             ON TOP of what the next trade can lose, so a trade is never sent
                             that would breach the limit if it lost. This is what makes the
                             guard aware of the trade rather than only of the line.</span>
+                    </label>
+                </div>
+
+                <!-- The max-loss gate, and it is NOT the daily one with a
+                     different number. The daily line REFUSES: nothing good
+                     happens there, so the last of the allowance is left
+                     untraded. The fail line CAPS: the trade is sized so its
+                     stop lands on the line, because that is where the hedge is
+                     built to pay out -- the account dies and the mirror takes
+                     profit at one price. This is the only gap left above it. -->
+                <p class="form-section" style="margin-top:1.2rem;">Max loss guard</p>
+                <div class="form-grid">
+                    <label>Stop short of the fail line by %<input name="fail_buffer_pct"
+                           id="policy-fail-buffer" type="number" step="0.05" min="0" max="5"
+                           style="width:7rem">
+                        <span class="hint">percent of the account's starting balance left ABOVE
+                            the max-loss line when a trade is sized down to fit under it. 0.2
+                            is $200 on $100k: the stop lands at 90,200 rather than 90,000, so
+                            commission, swap and slippage cannot carry the account through the
+                            firm's line before the stop fills. <b>0 aims at the line
+                            itself</b> — the exact hedge, and no margin for the cost of
+                            getting there.</span>
                     </label>
                 </div>
             </div>
@@ -7437,6 +7464,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                     };
                     seed('policy-buffer', policy.target_buffer_pct ?? 0.2);
                     seed('policy-daily-buffer', policy.daily_buffer_pct ?? 0.2);
+                    seed('policy-fail-buffer', policy.fail_buffer_pct ?? 0.2);
                     seed('policy-daily-proximity', (policy.risk || {}).daily_proximity_pct ?? 20);
                 }
                 document.getElementById('policy-note').textContent =
@@ -7511,6 +7539,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             // real setting here that turns the trim off.
             [['policy-buffer', 'target_buffer_pct'],
              ['policy-daily-buffer', 'daily_buffer_pct'],
+             ['policy-fail-buffer', 'fail_buffer_pct'],
              ['policy-daily-proximity', 'daily_proximity_pct']].forEach(([id, key]) => {
                 const value = document.getElementById(id).value;
                 if (value !== '') settings[key] = Number(value);
@@ -9040,8 +9069,27 @@ reset ${reset.accounts} account(s) to eval1 and `
                              : '<span class="' + (sev[a.severity] || '') + '">live</span>')
                          + '</td>'
                          + '<td class="hint">' + escapeHtml(a.summary || detail || '') + '</td>'
+                         /* Only what is live: a cleared row has nothing left
+                            to dismiss, and a button that does nothing is worse
+                            than no button. */
+                         + '<td>' + (a.cleared_at ? '' :
+                             '<button class="act" data-act="clear-alert" data-key="'
+                             + escapeHtml(a.dedupe_key || '')
+                             + '" title="Dismiss this one. If the condition is still '
+                             + 'true it raises again on the next check">✕</button>') + '</td>'
                          + '</tr>';
                 }).join('');
+            /* The same door as the Safety tab, because it is the same table.
+               Re-assigned per render; `onclick` replaces rather than stacks. */
+            document.getElementById('factory-alerts').onclick = async (event) => {
+                const dismiss = event.target.closest('button[data-act="clear-alert"]');
+                if (!dismiss) return;
+                const result = await post('/control/alerts/clear',
+                                          { dedupe_key: dismiss.dataset.key });
+                if (!result) return;
+                toast('dismissed ' + result.kind, 'good');
+                maybeRenderLog(true);
+            };
             document.getElementById('factory-alerts-empty').textContent =
                 mine.length ? '' : 'nothing raised — this is the quiet state, '
                 + 'not a missing feed';
@@ -10550,10 +10598,42 @@ reset ${reset.accounts} account(s) to eval1 and `
                             ? `<button class="act" data-act="rebaseline" data-id="${a.account_id}"
                                        title="Accept this gap as known and measure drift from here. Does NOT move the profit target or the fail line">✔ known</button>`
                             : ''}
+                        <button class="act" data-act="clear-alert"
+                                data-key="${escapeHtml(a.dedupe_key || '')}"
+                                title="Dismiss this one. If the condition is still true it raises again on the next check; one-shot alerts, like a signal that was not copied, describe a moment and will not come back">✕</button>
                     </div>`).join('')
                 : '<p class="hint">No open alerts.</p>';
 
+            /* Assigned on every render rather than bound once: `onclick`
+               replaces, so this cannot stack up duplicate handlers the way
+               addEventListener would. */
+            const clearAll = document.getElementById('alerts-clear-all');
+            clearAll.style.display = rows.length ? '' : 'none';
+            clearAll.onclick = async () => {
+                const worst = rows.filter(a => a.severity === 'critical').length;
+                if (!confirm('Dismiss all ' + rows.length + ' open alert(s)'
+                    + (worst ? ', ' + worst + ' of them CRITICAL' : '') + '?\n\n'
+                    + 'This clears the list, not the problems. Any condition that '
+                    + 'is still true raises itself again on its next check — '
+                    + 'usually within seconds. One-shot alerts (a signal that was '
+                    + 'not copied, a trade that was sized down) describe a moment '
+                    + 'and will not come back.')) return;
+                const result = await post('/control/alerts/clear-all', {});
+                if (!result) return;
+                toast(result.cleared + ' alert(s) dismissed', 'good');
+                renderSafety();
+            };
+
             document.getElementById('alerts-list').onclick = async (event) => {
+                const dismiss = event.target.closest('button[data-act="clear-alert"]');
+                if (dismiss) {
+                    const result = await post('/control/alerts/clear',
+                                              { dedupe_key: dismiss.dataset.key });
+                    if (!result) return;
+                    toast('dismissed ' + result.kind, 'good');
+                    renderSafety();
+                    return;
+                }
                 const button = event.target.closest('button[data-act="rebaseline"]');
                 if (!button) return;
                 const id = button.dataset.id;

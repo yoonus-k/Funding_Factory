@@ -111,6 +111,13 @@ LIVE_POLICY_COLUMNS: dict[str, float] = {
     # loss cost slightly more than 1R. `router.daily_floor` takes the stricter
     # of this and `daily_proximity_pct`.
     "daily_buffer_pct": 0.2,
+    # The cushion on the FAIL line, in the same unit. The other two lines are
+    # guarded by a refusal; this one CAPS -- the trade is sized so its stop
+    # lands here, short of the max-loss line. 0 aims at the line itself, which
+    # is the exact hedge: the account dies at the same price the mirror takes
+    # profit. Anything above 0 trades a little of that exactness for the
+    # certainty that the stop fills before the firm's line is crossed.
+    "fail_buffer_pct": 0.2,
     # The news guard. `wwa/live/news.py` owns what they mean and holds the same
     # eight defaults, because a policy row written before v18 has to answer for
     # them there too -- this dict is the way IN, that one is the way out.
@@ -1543,6 +1550,10 @@ def policy_show(conn: sqlite3.Connection) -> dict:
                      "daily_proximity_pct": policy["daily_proximity_pct"]},
                target_buffer_pct=policy["target_buffer_pct"],
                daily_buffer_pct=_carry_live_columns(dict(policy))["daily_buffer_pct"],
+               # Editable since v41. Before that `router` applied its own
+               # fallback, so the dashboard could not show the number it was
+               # already using -- see the v41 migration.
+               fail_buffer_pct=_carry_live_columns(dict(policy))["fail_buffer_pct"],
                news=news.settings(policy),
                seated=[dict(r) for r in seated])
 
@@ -2561,6 +2572,79 @@ def alerts(conn: sqlite3.Connection, severity: str | None = None) -> list[dict]:
     return safety.open_alerts(conn, severity)
 
 
+def alert_clear(conn: sqlite3.Connection, dedupe_key: str,
+                actor: str = "operator") -> dict:
+    """Dismiss one open alert.
+
+    **DISMISSING IS NOT SUPPRESSING, and that is what makes it safe to put a
+    button on.** `safety.raise_alert` dedupes only against rows with no
+    `cleared_at`, so a condition that is STILL TRUE raises a fresh row on its
+    next check -- seconds, for anything the agents watch. Clearing a live
+    breach buys silence until the next poll and nothing else; there is no way
+    for this door to hide a running problem.
+
+    What it does fix is the other half of the table. `routing_skipped`,
+    `routing_capped`, `signal_uncopied` and their kind describe a MOMENT -- a
+    signal that was not copied at 08:17 on the 17th -- rather than a condition,
+    so nothing will ever clear them on their own. Five of those from the 12th
+    and 13th were still sitting on top of the one raised today, which is how a
+    real alert gets missed.
+
+    Refuses an unknown or already-cleared key rather than reporting a silent
+    success, because "it is gone" and "it was never there" are different
+    answers and the caller is a person clicking a button.
+    """
+    key = (dedupe_key or "").strip()
+    if not key:
+        return _fail("no alert key given")
+    row = conn.execute(
+        "SELECT alert_id, kind, severity, raised_at, seen_count FROM alert "
+        "WHERE dedupe_key=? AND cleared_at IS NULL", (key,)).fetchone()
+    if row is None:
+        return _fail(f"no open alert with key {key!r} -- it may have cleared "
+                     "itself already; reload the page")
+    safety.clear_alert(conn, key)
+    safety.audit(conn, actor, "alert_clear", "alert", str(row["alert_id"]),
+                 before={"kind": row["kind"], "severity": row["severity"],
+                         "dedupe_key": key, "raised_at": row["raised_at"],
+                         "seen_count": row["seen_count"]})
+    return _ok(cleared=1, kind=row["kind"], severity=row["severity"],
+               dedupe_key=key)
+
+
+def alert_clear_all(conn: sqlite3.Connection, actor: str = "operator",
+                    severity: str | None = None) -> dict:
+    """Dismiss every open alert, or every one of a given severity.
+
+    **CLEARED ONE KEY AT A TIME, never with a single UPDATE.** Clearing is
+    also a message: `safety.clear_alert` posts the resolution line under the
+    original and calls `notify.stop_escalating`, so a bulk UPDATE would leave
+    the channel escalating conditions the table says are finished. This is the
+    same reason `account_close` does it the slow way.
+
+    The whole list is written into the audit entry, not just the count -- the
+    one question afterwards is "what did I just dismiss", and a number cannot
+    answer it.
+    """
+    query = ("SELECT alert_id, kind, severity, dedupe_key, raised_at "
+             "FROM alert WHERE cleared_at IS NULL")
+    params: list = []
+    if severity:
+        query += " AND severity=?"
+        params.append(severity)
+    rows = conn.execute(query + " ORDER BY alert_id", params).fetchall()
+    for row in rows:
+        safety.clear_alert(conn, row["dedupe_key"])
+    if rows:
+        safety.audit(
+            conn, actor, "alert_clear_all", "alert", None,
+            before={"cleared": [dict(r) for r in rows]},
+            after={"count": len(rows), "severity": severity or "all"})
+    return _ok(cleared=len(rows),
+               kinds=sorted({str(r["kind"]) for r in rows}),
+               critical=len([r for r in rows if r["severity"] == "critical"]))
+
+
 def reconciliations(conn: sqlite3.Connection, account_id: int | None = None,
                     limit: int = 20) -> list[dict]:
     query, params = "SELECT * FROM reconciliation", []
@@ -2976,6 +3060,7 @@ __all__ = [
     "news_refresh", "news_list", "news_ignore",
     "news_blackout", "news_blackout_clear",
     "overlap",
-    "alerts", "reconciliations", "lock", "unlock", "audit_log",
+    "alerts", "alert_clear", "alert_clear_all",
+    "reconciliations", "lock", "unlock", "audit_log",
     "payout_request", "payout_receive", "payout_deny", "payout_list",
 ]

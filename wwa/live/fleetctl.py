@@ -419,6 +419,8 @@ def _print_policy(policy) -> None:
           f"allowance is WARNED about and traded, sized onto the line")
     print(f"    daily gate also needs one full loss + {_live(policy, 'daily_buffer_pct')}% "
           "of the base left, whichever is stricter")
+    print(f"    fail cap sizes the stop {_live(policy, 'fail_buffer_pct')}% of the base "
+          "SHORT of the max-loss line (0 = on the line, the exact hedge)")
 
 
 def _live(policy, name: str, default: float = 0.2) -> float:

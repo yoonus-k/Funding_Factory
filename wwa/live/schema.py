@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
 
 
 class SchemaVersionError(RuntimeError):
@@ -423,6 +423,13 @@ CREATE TABLE IF NOT EXISTS fleet_policy (
     -- above it, `daily_proximity_pct`, is a floor that knows nothing about the
     -- size of the trade being sent; this is the half that does.
     daily_buffer_pct    REAL NOT NULL DEFAULT 0.2,
+    -- The same cushion on the FAIL line, where a trade is CAPPED rather than
+    -- refused: the stop is sized to land this far short of the max-loss line
+    -- instead of exactly on it, so commission, swap and slippage cannot carry
+    -- the account through the line before the stop fills. 0 aims at the line
+    -- itself -- the hedge pays out at the very price the account dies, which
+    -- is the exact cover, with no margin for the costs of getting there.
+    fail_buffer_pct     REAL NOT NULL DEFAULT 0.2,
     signal_ttl_seconds  INTEGER NOT NULL DEFAULT 120,
     node_stale_seconds  INTEGER NOT NULL DEFAULT 30,
     created_by TEXT NOT NULL, note TEXT, imported_from TEXT
@@ -2134,6 +2141,23 @@ V40 = [
     "        AND c.kind='eval_fee'))",
 ]
 
+# **THE ROUTER WAS APPLYING A NUMBER THE DASHBOARD COULD NOT SHOW.** When the
+# fail line stopped refusing trades and started capping them, the cap took a
+# cushion -- `router.cap_to_room` sizes the stop to land `fail_buffer_pct` of
+# the base SHORT of the max-loss line, so the costs of the trade cannot carry
+# the account through before the stop fills. That setting was read through
+# `_policy_get`, which answers with its default when the column is missing, so
+# it worked perfectly and was invisible: 0.2 was applied to every capped trade
+# with nowhere to see it and no way to change it.
+#
+# `target_buffer_pct` and `daily_buffer_pct` are the same idea on the other two
+# lines and both are columns. This is the third, and it is the one that decides
+# how exact the hedge is: at 0 the stop sits ON the fail line, so the account
+# dies at the same price the mirror takes profit.
+V41 = [
+    "ALTER TABLE fleet_policy ADD COLUMN fail_buffer_pct REAL NOT NULL DEFAULT 0.2",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2174,6 +2198,7 @@ MIGRATIONS: dict[int, list[str]] = {
     38: V38,
     39: V39,
     40: V40,
+    41: V41,
 }
 
 
