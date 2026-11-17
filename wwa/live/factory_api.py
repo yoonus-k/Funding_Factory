@@ -25,7 +25,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from . import factory, hedger
+from . import factory, hedger, safety, wiring
 from .auth import ACTOR, DASHBOARD, MASTER
 from .db import get_db
 
@@ -38,6 +38,76 @@ def _apply(result: dict, conn):
         return JSONResponse(status_code=400, content=result)
     conn.commit()
     return result
+
+
+# ---------------------------------------------------------------------------
+# Wiring the box to match the purchase
+# ---------------------------------------------------------------------------
+#
+# **THE PASSWORD IS TAKEN OUT OF THE BODY BEFORE THE BODY GOES ANYWHERE.**
+#
+# It arrives in the request because the operator typed it into the purchase
+# dialog, and that is the whole point of that dialog: the moment you know the
+# login is the moment you know the password, and making it a second trip to a
+# window on the VPS is what the earlier design got wrong.
+#
+# But a body travels further than a parameter. `factory.open_lineage` writes
+# selected fields of it into an audit row; a refusal from any layer below can
+# echo back what it was given; and an unhandled exception rendered in a
+# traceback prints the arguments its frame was called with. So the secret is
+# POPPED here, at the edge, and what continues inward is a dict that no longer
+# contains it. It lives in one local, writes one root-only file, and is never
+# returned, stored or logged.
+_SECRET_KEYS = ("password", "broker_password", "terminal_password")
+
+
+def _take_password(body: dict) -> str | None:
+    """Remove and return the password, under any of its spellings."""
+    found = None
+    for key in _SECRET_KEYS:
+        value = body.pop(key, None)
+        if value and not found:
+            found = str(value)
+    return found
+
+
+def _wire(account_id: int, terminal: str, password: str | None, actor: str,
+          force: bool = False) -> dict:
+    """Point a terminal at an account, after the purchase has committed.
+
+    Never raises into the handler. A purchase that succeeded must not come back
+    as a failure because a terminal would not restart -- the fee really left
+    the card. The caller merges this under `wiring` and the dialog reads the
+    step list.
+    """
+    try:
+        out = wiring.wire_from_account(
+            get_db, int(account_id), terminal=terminal, password=password,
+            force=force)
+    except (wiring.FleetHostError, wiring.WiringRefused) as error:
+        return {"ok": False, "error": str(error), "steps": [],
+                "terminal": terminal}
+    except Exception as error:                              # noqa: BLE001
+        # Deliberately broad. Everything below this point is box-shaped --
+        # file writes, `systemctl`, a shell script -- so the failures are
+        # permissions, a full disk, a unit that would not come up. None of them
+        # is a reason to lose the lineage that was just bought, and the
+        # operator needs the message rather than a 500.
+        return {"ok": False, "error": f"{type(error).__name__}: {error}",
+                "steps": [], "terminal": terminal}
+    # The login and the server are already on the account row with their own
+    # audit trail. What is new here is WHICH TERMINAL now holds it, which
+    # nothing else records. No password: it is not in `out` to begin with.
+    try:
+        with get_db() as conn:
+            safety.audit(conn, actor, "factory.wire", "prop_account",
+                         str(account_id),
+                         after={k: out.get(k) for k in
+                                ("terminal", "login", "server", "verified")})
+            conn.commit()
+    except Exception:                                       # noqa: BLE001
+        pass
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -136,9 +206,35 @@ def lineage_open(body: dict, actor: str = ACTOR):
     anywhere on this account. The stake is `fee + carried_in`, and K is sized
     on that. `sunk_cost` is still accepted as the whole stake INCLUDING the
     fee; see `factory._resolve_stake` for why the dialog stopped sending it.
+
+    **AND IT WIRES THE BOX.** Given `terminal` (plus `broker_login`,
+    `broker_server` and `password`) the purchase also points that terminal's
+    own auto-login at the new account, moves the prop agent's attach
+    assertion, restarts both, and waits to see the agent report the new login.
+    One submit, instead of a purchase here, a file edit over SSH, a password
+    typed into a window on the VPS and a developer in the loop -- which is
+    what swapping an account used to cost.
+
+    The purchase COMMITS FIRST and the wiring is reported separately under
+    `wiring`. The two cannot be atomic -- one is a transaction, the other is
+    two files and two service restarts -- and of the two it is the purchase
+    that must never roll back: the fee really left the card. A wiring step that
+    fails names itself, and the Factory tab offers to run the phase again.
     """
+    password = _take_password(body)
+    terminal = str(body.pop("terminal", "") or "").strip()
     with get_db() as conn:
-        return _apply(factory.open_lineage(conn, body, actor=actor), conn)
+        result = factory.open_lineage(conn, body, actor=actor)
+        if not result.get("ok", True):
+            conn.rollback()
+            return JSONResponse(status_code=400, content=result)
+        conn.commit()
+        account_id = int(result["account_id"])
+    # Outside the `with`, so the purchase's connection is closed before the
+    # wiring starts waiting on heartbeats written to the same database file.
+    if terminal:
+        result["wiring"] = _wire(account_id, terminal, password, actor)
+    return result
 
 
 @router.get("/factory/preflight")
@@ -196,9 +292,80 @@ def lineage_delete(body: dict, actor: str = ACTOR):
 
 @router.post("/factory/advance")
 def advance(body: dict, actor: str = ACTOR):
-    """A stage ended. `outcome` is 'passed' or 'blown'."""
+    """A stage ended. `outcome` is 'passed' or 'blown'.
+
+    **A PASS USUALLY MEANS NEW CREDENTIALS.** The firm does not hand you the
+    same account at a higher level, it issues a new login -- which is why
+    `factory.advance` already takes `login` and `server`. So this takes
+    `terminal` and `password` as well and runs the same wiring phase as a
+    purchase: a stage change and a new challenge behave identically, and
+    neither one sends anybody to the VPS with a text editor.
+
+    Nothing is wired on `blown`: the account is closed and the mandate
+    revoked, and there is no next account to point a terminal at yet.
+    """
+    password = _take_password(body)
+    terminal = str(body.pop("terminal", "") or "").strip()
     with get_db() as conn:
-        return _apply(factory.advance(conn, body, actor=actor), conn)
+        result = factory.advance(conn, body, actor=actor)
+        if not result.get("ok", True):
+            conn.rollback()
+            return JSONResponse(status_code=400, content=result)
+        conn.commit()
+        account_id = int(result.get("account_id") or 0)
+        outcome = str(result.get("outcome") or "")
+    if terminal and account_id and outcome == "passed":
+        result["wiring"] = _wire(account_id, terminal, password, actor)
+    return result
+
+
+@router.get("/factory/terminals", dependencies=[DASHBOARD])
+def terminals():
+    """Every MT5 terminal on this box and what it is currently logged into.
+
+    Feeds the terminal picker in the purchase dialog. Read-only, and it reads
+    `Login=` and `Server=` out of each `startup.ini` while deliberately not
+    reading the line between them -- `has_password` is a yes/no.
+
+    `on_fleet_host` false is the normal answer on the operator's PC, where the
+    dashboard runs against a copy of the database. The picker hides itself
+    rather than offering terminals that are not there.
+    """
+    return {"ok": True, "fleet_host": wiring.on_fleet_host(),
+            "terminals": wiring.terminals()}
+
+
+@router.post("/factory/wire")
+def wire(body: dict, actor: str = ACTOR):
+    """Run the wiring phase again, on its own.
+
+    The retry behind a purchase whose files went down but whose fee went
+    through, and the way to move a live lineage onto a different terminal.
+    Takes `{account_id?, terminal, password?, force?}` and reads the login and
+    the server off the account row, because the database is the one place
+    those are allowed to be decided.
+
+    `password` is optional: a re-wire of credentials that have not changed
+    keeps the one already stored in that terminal's ini.
+    """
+    password = _take_password(body)
+    terminal = str(body.get("terminal") or "").strip()
+    if not terminal:
+        return JSONResponse(status_code=400, content={
+            "ok": False, "error": "which terminal? none was given"})
+    account_id = body.get("account_id")
+    if not account_id:
+        with get_db() as conn:
+            live = factory.active_lineage(conn)
+        if live is None:
+            return JSONResponse(status_code=400, content={
+                "ok": False, "error": "no active factory lineage to wire"})
+        account_id = int(live["account_id"])
+    out = _wire(int(account_id), terminal, password, actor,
+                force=bool(body.get("force")))
+    if not out.get("ok", True):
+        return JSONResponse(status_code=400, content=out)
+    return out
 
 
 @router.post("/factory/graduate")

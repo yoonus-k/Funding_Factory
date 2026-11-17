@@ -3109,6 +3109,11 @@
                     title="BLOWN — settle the lineage. The model says it should land at about $0">▼</button>
             <button class="act" id="btn-factory-graduate"
                     title="PAYOUT — bank the first withdrawal; the account leaves the factory for the ladder">💰</button>
+            <!-- The retry for a purchase whose fee went through but whose
+                 restart did not, and the way to move a live lineage onto a
+                 different terminal. Both are the same operation. -->
+            <button class="act" id="btn-factory-wire"
+                    title="TERMINAL — point an MT5 terminal at this account's login and restart into it. Run again if a purchase wired itself only halfway">🔌</button>
             <button class="icon-btn plus" id="btn-factory-open"
                     title="Buy a challenge and freeze K for Phase 1">＋</button>
         </div>
@@ -4507,6 +4512,64 @@
                     <input type="number" step="any" id="buy-carried"
                            name="carried_in" placeholder="0.00">
                 </label>
+
+                <!-- **THE ACCOUNT ITSELF, WIRED BY THE SAME SUBMIT.**
+                     This is the moment the operator has the credentials in
+                     front of them, and it used to be followed by: set the
+                     login on a second dialog, SSH in, change `Login=` in the
+                     terminal's startup.ini, change `terminal.login` in
+                     agents/prop.yaml, restart two services, then come back and
+                     bind a node. Four files and a developer, every swap, in a
+                     system whose entire purpose is to run account after
+                     account.
+
+                     The block hides itself off the fleet VPS -- see
+                     `/factory/terminals` -- because a picker offering
+                     terminals that are not there is worse than no picker. -->
+                <div id="buy-wiring" style="display:none;">
+                    <p class="form-section" style="margin-top:1.2rem;">
+                        The broker account</p>
+                    <label>Which terminal
+                        <span class="hint">the MT5 install this account will
+                            run in. What each one currently holds is shown, so
+                            choosing one that is busy is a visible mistake
+                            rather than a silent one.</span>
+                        <select id="buy-terminal" name="terminal"></select>
+                    </label>
+                    <label>Broker login
+                        <span class="hint">the account number the firm
+                            issued</span>
+                        <input type="text" id="buy-login" name="broker_login"
+                               inputmode="numeric" autocomplete="off">
+                    </label>
+                    <label>Password
+                        <span class="hint">the <b>MASTER</b> password, not the
+                            investor one — the slave EA has to be able to place
+                            the copied trade. It is written into that
+                            terminal's own root-only startup.ini and held
+                            nowhere else: not in the database, not in the audit
+                            log. Blank keeps the password already stored
+                            there.</span>
+                        <input type="password" id="buy-password" name="password"
+                               autocomplete="new-password">
+                    </label>
+                    <label>Server
+                        <span class="hint">exactly as the terminal spells it,
+                            <b>spaces and all</b> — “FundedNext-Server 2”, not
+                            “FundedNext-Server2”. A name out by one space is how
+                            a live account got logged out of its broker on 11
+                            November.</span>
+                        <input type="text" id="buy-server" name="broker_server"
+                               autocomplete="off">
+                    </label>
+                    <p class="hint" style="margin-top:.6rem;">
+                        On submit: the account is created and the fee booked,
+                        then this terminal is pointed at it, the prop agent's
+                        attach assertion is moved, both are restarted, and the
+                        agent is watched until it reports the new login. That
+                        last part can take up to a minute.
+                    </p>
+                </div>
                 <div id="buy-preview" class="buy-preview"></div>
             </div>
             <div class="modal-foot">
@@ -10096,9 +10159,38 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (!confirm(`Account ${L.account_id} PASSED ${L.stage}.\n\n`
                 + `Books what the hedge actually paid on that stage into the sunk `
                 + `cost and freezes a new K for the next one.\n\nIrreversible.`)) return;
-            const result = await post('/factory/advance', { outcome: 'passed' });
+
+            /* **A PASS USUALLY COMES WITH A NEW LOGIN.** The firm does not
+               hand you the same account at a higher level — it issues a new
+               one — so the same four fields as a purchase are offered here,
+               and the same wiring phase runs. All optional: a firm that keeps
+               the login, or a stage change being recorded after the fact, just
+               leaves them blank. */
+            const body = { outcome: 'passed' };
+            const list = (await loadTerminals()).filter(t => !t.is_master);
+            if (list.length) {
+                const got = await ask(`Account ${L.account_id} passed ${L.stage}`, [
+                    { name: 'login', label: 'New broker login',
+                      hint: 'blank if the firm kept the same one' },
+                    { name: 'server', label: 'New server',
+                      value: L.broker_server || '',
+                      hint: 'exactly as the terminal spells it, spaces and all' },
+                    { name: 'password', label: 'Password', type: 'password',
+                      hint: 'blank keeps the one stored in the terminal' },
+                    { name: 'terminal', label: 'Which terminal', type: 'select',
+                      hint: 'leave on “do not wire” to only book the pass',
+                      options: [['', '— do not wire a terminal now —']].concat(
+                          list.map(t => [t.terminal, terminalLabel(t)])) },
+                ], 'Book the pass');
+                if (!got) return;                  // cancelled: nothing booked
+                ['login', 'server', 'password', 'terminal'].forEach(k => {
+                    if (got[k]) body[k] = got[k];
+                });
+            }
+            const result = await post('/factory/advance', body);
             if (result) {
                 toast(`${result.from} → ${result.to}, K ${result.k_per_percent.toFixed(2)}`, 'good');
+                wiringToast(result.wiring);
                 renderFactory();
                 journeyAt = 0; maybeRenderJourney(true);
             }
@@ -10308,9 +10400,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                        + escapeHtml(bits.join('  ·  ')) + '</option>';
             }).join('');
             document.getElementById('buy-phase').value = 'eval1';
-            ['buy-fee', 'buy-open', 'buy-carried']
+            ['buy-fee', 'buy-open', 'buy-carried',
+             'buy-login', 'buy-password', 'buy-server']
                 .forEach(id => { document.getElementById(id).value = ''; });
             syncBuyFeePlaceholder();
+            // Awaited: the dialog must not open with an empty picker and fill
+            // itself in under the cursor a moment later.
+            await fillTerminalPicker();
             openModal('dlg-buy');
             refreshBuyPreview();
         });
@@ -10339,6 +10435,122 @@ reset ${reset.accounts} account(s) to eval1 and `
         ['buy-fee', 'buy-open', 'buy-carried'].forEach(id =>
             document.getElementById(id).addEventListener('input', buyPreviewSoon));
 
+        /* ---- the terminals, and the fields that point one at an account ----
+
+           `null` means not asked yet; `[]` means this is not the fleet host,
+           which is the normal answer on the PC where this dashboard also runs
+           against a copy of the database. */
+        let buyTerminals = null;
+
+        async function loadTerminals() {
+            try {
+                const r = await getJSON('/factory/terminals');
+                buyTerminals = (r && r.fleet_host) ? (r.terminals || []) : [];
+            } catch (e) { buyTerminals = []; }
+            return buyTerminals;
+        }
+
+        /* What each terminal is HOLDING, not just its name. "MT5-3" means
+           nothing to anybody; "MT5-3 — 14175376 · FundedNext-Server 2" is the
+           difference between picking a spare terminal and taking over the one
+           running an FTMO slave. */
+        function terminalLabel(t) {
+            const held = t.login
+                ? t.login + (t.server ? '  ·  ' + t.server : '')
+                : 'nothing stored';
+            return `${t.terminal}  —  ${held}`
+                   + (t.is_master ? '  ·  THE MASTER — not a destination' : '')
+                   + (t.expert ? '  ·  ' + t.expert : '')
+                   + (t.has_password ? '' : '  ·  no password stored');
+        }
+
+        /* The master is listed and DISABLED rather than hidden. Hiding it
+           invites "where is MT5-M, is the box broken?"; showing it greyed out
+           with the reason on it answers the question before it is asked. The
+           server refuses it too — see `wiring.wire_from_account`. */
+        const terminalOptions = (list, blankLabel) =>
+            `<option value="">${escapeHtml(blankLabel)}</option>`
+            + list.map(t => `<option value="${escapeHtml(t.terminal)}"`
+                            + `${t.is_master ? ' disabled' : ''}>`
+                            + `${escapeHtml(terminalLabel(t))}</option>`).join('');
+
+        async function fillTerminalPicker() {
+            const list = await loadTerminals();
+            const wrap = document.getElementById('buy-wiring');
+            const sel = document.getElementById('buy-terminal');
+            wrap.style.display = list.length ? '' : 'none';
+            if (!list.length) return;
+            sel.innerHTML = terminalOptions(
+                list, '— do not wire a terminal now —');
+        }
+
+        /* **ONLY AT SUBMIT TIME, NEVER IN `buyBody()`.** That function also
+           feeds the live preview, which posts on every keystroke — and a
+           password must not ride along on a request whose only job is to
+           render a number back onto the screen. */
+        function buyWiringFields() {
+            const val = id => (document.getElementById(id).value || '').trim();
+            const out = {};
+            const terminal = val('buy-terminal');
+            if (!terminal) return out;              // bought, not wired
+            out.terminal = terminal;
+            if (val('buy-login')) out.broker_login = val('buy-login');
+            if (val('buy-server')) out.broker_server = val('buy-server');
+            const pw = document.getElementById('buy-password').value;
+            if (pw) out.password = pw;
+            return out;
+        }
+
+        /* The wiring phase reports a list of steps, and the only question worth
+           answering out loud is "is the terminal on the new account". When it
+           is not, the step that failed is named: the purchase is already
+           committed and safe, and what is left is a retryable box problem. */
+        function wiringToast(w) {
+            if (!w) return;
+            if (w.ok && w.verified) {
+                toast(`${w.terminal} is logged into ${w.login} and the agent `
+                      + `sees it`, 'good');
+                return;
+            }
+            const failed = (w.steps || []).filter(s => !s.ok).map(s => s.step);
+            const why = w.error || w.why || '';
+            toast('the lineage is saved, but the terminal is NOT confirmed'
+                  + (failed.length ? ` — ${failed.join(', ')} failed` : '')
+                  + (why ? `: ${why}` : '')
+                  + '. Use 🔌 to run it again.', 'bad');
+        }
+
+        /* Move a live lineage onto a terminal: the retry for a purchase whose
+           fee went through but whose restart did not, and the way to change
+           terminals later. Reads the login and server off the account row —
+           they are not asked for again, because the database is where they
+           are allowed to be decided. */
+        document.getElementById('btn-factory-wire').addEventListener('click', async () => {
+            const L = factoryLineage();
+            if (!L) { toast('nothing on the line', 'bad'); return; }
+            /* `ask()` renders a plain <select> with no per-option disabling,
+               so the master is filtered out here rather than shown greyed the
+               way the purchase dialog shows it. */
+            const list = (await loadTerminals()).filter(t => !t.is_master);
+            if (!list.length) {
+                toast('no slave MT5 terminals on this host', 'bad'); return;
+            }
+            const got = await ask(`Terminal for account ${L.account_id}`, [
+                { name: 'terminal', label: 'Which terminal', type: 'select',
+                  required: true,
+                  hint: `it will be pointed at ${L.broker_login || 'this '
+                        + 'account’s login'}, then restarted`,
+                  options: list.map(t => [t.terminal, terminalLabel(t)]) },
+                { name: 'password', label: 'Password', type: 'password',
+                  hint: 'blank keeps the one already stored in that terminal' },
+            ], 'Wire it');
+            if (!got) return;
+            const result = await post('/factory/wire', got);
+            if (!result) return;
+            wiringToast(result);
+            renderFactory();
+        });
+
         document.getElementById('form-buy').addEventListener('submit', async (event) => {
             event.preventDefault();
             /* THE PREVIEW IS THE GATE. It is the same body and the same
@@ -10348,11 +10560,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                 toast(buyPreview.blocked, 'bad');
                 return;
             }
-            const result = await post('/factory/lineage', buyBody());
+            const result = await post('/factory/lineage',
+                Object.assign(buyBody(), buyWiringFields()));
             if (!result) return;
             closeModal('dlg-buy');
             toast(`lineage #${result.account_id} open at ${result.stage}, `
                   + `K ${fNum(result.k_per_percent, 2)}`, 'good');
+            wiringToast(result.wiring);
             renderFactory();
             journeyAt = 0; maybeRenderJourney(true);
             hedgeAt = 0; maybeRenderHedge(true);
