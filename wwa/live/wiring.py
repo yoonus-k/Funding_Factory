@@ -53,6 +53,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from .db import now
+
 __all__ = ["on_fleet_host", "terminals", "wire_from_account",
            "FleetHostError", "WiringRefused"]
 
@@ -112,6 +114,63 @@ def on_fleet_host() -> bool:
 
 def _ini(name: str) -> Path:
     return WINE_C / name / "startup.ini"
+
+
+def _squash(name: str) -> str:
+    """A server name with its spacing and case thrown away."""
+    return re.sub(r"\s+", "", (name or "")).casefold()
+
+
+def known_servers() -> list[str]:
+    """Every broker server name a terminal on this box is actually using.
+
+    **THE SPELLING OF THIS STRING HAS NOW COST TWO INCIDENTS.** MT5 looks a
+    server up by exact name; `FundedNext-Server2` is not `FundedNext-Server 2`,
+    and a name it cannot find produces no error it can report -- it cannot
+    resolve an access point, so it never attempts a login and simply sits on
+    the dialog. The terminal log shows a clean startup and no login line at
+    all, which reads like a hung terminal rather than a typo.
+
+    11 Nov: the setup window wrote the unspaced form into prop.yaml and every
+    agent start logged a live prop account out of its broker. 17 Nov: the same
+    string was typed into the purchase dialog for account 2, so the terminal
+    restarted, came up, loaded its EA and never logged in.
+
+    The box already knows the right spellings -- they are in the inis of the
+    terminals that are working. So this is the correction table, and
+    `wire_from_account` uses it rather than warning in a hint and hoping.
+    """
+    seen: dict[str, str] = {}
+    for t in terminals():
+        if t["server"]:
+            seen.setdefault(_squash(t["server"]), t["server"])
+    return sorted(seen.values())
+
+
+def resolve_server(name: str) -> tuple[str, str]:
+    """`(spelling_to_use, note)`.
+
+    An exact match passes through. A match once spaces and case are ignored is
+    CORRECTED to the spelling the terminal knows, because there is no other
+    thing the operator could have meant. A name nothing on the box uses is left
+    alone -- a genuinely new broker has to be possible -- but it is said out
+    loud in the step list, because "no terminal here has ever used this name"
+    is the one sentence that would have explained both incidents in seconds.
+    """
+    want = (name or "").strip()
+    table = {_squash(s): s for s in known_servers()}
+    exact = {s for s in table.values()}
+    if want in exact:
+        return want, ""
+    fixed = table.get(_squash(want))
+    if fixed:
+        return fixed, (f"server name corrected to {fixed!r} -- the spelling "
+                       f"{want!r} is not the one MT5 resolves, and a name it "
+                       f"cannot find means it never attempts a login")
+    return want, (f"no terminal on this box uses the server name {want!r} "
+                  f"(they use: {', '.join(sorted(exact)) or 'none'}). If that "
+                  f"is a new broker it is fine; if it is a typo the terminal "
+                  f"will come up and never log in")
 
 
 def _one(pattern: re.Pattern[str], text: str) -> str:
@@ -326,17 +385,63 @@ def _run(argv: list[str], timeout: int) -> tuple[bool, str]:
     return done.returncode == 0, tail[0][:300]
 
 
-def restart_terminal(name: str) -> tuple[bool, str]:
-    """`mt5 restart N`. DISPLAY is left unset on purpose.
+def _terminal_running(name: str) -> bool:
+    """Is this terminal's process actually up right now?
 
-    That script discovers the live X session itself -- `current_display()`,
-    with an explicit branch for being called from a session that has none --
-    and a DISPLAY we guessed would override the one it found. A terminal draws
-    into whichever session started it and cannot be moved afterwards, so
-    getting this wrong strands the window somewhere nobody can see it.
+    The success signal for a restart, instead of the launcher's exit code.
+    `systemd-run --wait` reports the exit of the wrapper, the script backgrounds
+    the terminal and waits for its window, and a terminal can be running while
+    some later step of that script grumbles. What the caller asked was "is it
+    up", so that is what gets measured.
+    """
+    ok, _ = _run(["pgrep", "-f", rf"{name}\\terminal64\.exe"], 15)
+    return ok
+
+
+def restart_terminal(name: str) -> tuple[bool, str]:
+    r"""`mt5 restart N`, in a transient unit of its own.
+
+    **A TERMINAL STARTED FROM THIS PROCESS INHERITS THIS PROCESS'S CGROUP, AND
+    DIES WITH IT.** This runs inside `tradesync.service`, so the first version
+    of this function put MT5-1 in `/system.slice/tradesync.service` -- and
+    `systemctl restart tradesync`, which every single deploy does, kills that
+    cgroup entire. Measured on 17 Nov 2026: the terminal was wired to account
+    2, authorised on FundedNext-Server 2 at 16:54:49, trading enabled, hedging
+    mode, 97 symbols. The deploy eight minutes later stopped tradesync at
+    16:57:09 and took the terminal with it, leaving no shutdown line in the
+    terminal's own log and an agent retrying against a terminal that was simply
+    gone. `setsid` does not help: it detaches a session, not a cgroup.
+
+    So systemd starts it instead, in `mt5-wire-N-<stamp>.service`, with
+    `KillMode=process` -- when that transient unit finishes, only the wrapper
+    is signalled and the terminal it left behind is not. Verified by restarting
+    tradesync afterwards: same pid, agent still attached.
+
+    The unit name carries a timestamp because an inactive unit of the same name
+    that has not been garbage-collected yet makes `systemd-run` refuse outright.
+
+    DISPLAY is left unset on purpose. That script discovers the live X session
+    itself -- `current_display()`, with an explicit branch for being called from
+    a session that has none -- and a DISPLAY we guessed would override the one
+    it found. A terminal draws into whichever session started it and cannot be
+    moved afterwards, so getting this wrong strands the window where nobody can
+    see it.
     """
     number = name.split("-", 1)[-1]
-    return _run([str(MT5_CLI), "restart", number], MT5_TIMEOUT_SECONDS)
+    argv = [str(MT5_CLI), "restart", number]
+    if Path("/usr/bin/systemd-run").exists():
+        argv = [
+            "systemd-run", "--collect", "--wait", "--quiet",
+            f"--unit=mt5-wire-{number}-{int(time.time())}",
+            "--property=Type=oneshot",
+            "--property=KillMode=process",
+            f"--property=TimeoutStartSec={MT5_TIMEOUT_SECONDS}",
+        ] + argv
+    _, said = _run(argv, MT5_TIMEOUT_SECONDS + 30)
+    # The process, not the exit code. See `_terminal_running`.
+    if _terminal_running(name):
+        return True, said or f"{name} is running"
+    return False, said or f"{name} did not come up"
 
 
 def restart_agent(role: str = "prop") -> tuple[bool, str]:
@@ -497,6 +602,24 @@ def wire_from_account(open_conn, account_id: int, *,
     def step(what: str, ok: bool, detail: str) -> bool:
         steps.append({"step": what, "ok": bool(ok), "detail": detail})
         return bool(ok)
+
+    # 0. **THE SERVER NAME, AGAINST THE ONES THAT ACTUALLY WORK HERE.** See
+    #    `resolve_server`. The correction is written BACK TO THE ACCOUNT ROW as
+    #    well, because this module exists to keep the four places saying one
+    #    thing -- fixing only the ini would leave the database holding a name
+    #    that cannot log a terminal in, ready for the next re-wire to put it
+    #    back, and nothing compares servers the way `prop_is_watching`
+    #    compares logins, so it would stay invisible.
+    server, note = resolve_server(server)
+    if note:
+        step("server name", True, note)
+        if server != str(row["broker_server"] or "").strip():
+            with open_conn() as conn:
+                conn.execute(
+                    "UPDATE prop_account SET broker_server=?, updated_at=? "
+                    "WHERE account_id=?",
+                    (server, now(), int(account_id)))
+                conn.commit()
 
     # 1. The terminal's own auto-login. First, because it is the one that
     #    decides what the account IS after every future restart.

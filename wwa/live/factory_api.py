@@ -332,7 +332,12 @@ def terminals():
     rather than offering terminals that are not there.
     """
     return {"ok": True, "fleet_host": wiring.on_fleet_host(),
-            "terminals": wiring.terminals()}
+            "terminals": wiring.terminals(),
+            # The server names that actually resolve on this box, so the form
+            # can offer them instead of asking the operator to spell
+            # "FundedNext-Server 2" from memory. That one string, spelt without
+            # its space, has cost two incidents.
+            "servers": wiring.known_servers()}
 
 
 @router.post("/factory/wire")

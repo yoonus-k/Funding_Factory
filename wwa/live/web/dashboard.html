@@ -4560,7 +4560,11 @@
                             a live account got logged out of its broker on 11
                             November.</span>
                         <input type="text" id="buy-server" name="broker_server"
-                               autocomplete="off">
+                               list="buy-server-names" autocomplete="off">
+                        <!-- The names that actually resolve on this box, read
+                             off the terminals that are working. Typing one
+                             from memory is what broke account 2. -->
+                        <datalist id="buy-server-names"></datalist>
                     </label>
                     <p class="hint" style="margin-top:.6rem;">
                         On submit: the account is created and the fee booked,
@@ -10441,12 +10445,14 @@ reset ${reset.accounts} account(s) to eval1 and `
            which is the normal answer on the PC where this dashboard also runs
            against a copy of the database. */
         let buyTerminals = null;
+        let buyServers = [];
 
         async function loadTerminals() {
             try {
                 const r = await getJSON('/factory/terminals');
                 buyTerminals = (r && r.fleet_host) ? (r.terminals || []) : [];
-            } catch (e) { buyTerminals = []; }
+                buyServers = (r && r.servers) || [];
+            } catch (e) { buyTerminals = []; buyServers = []; }
             return buyTerminals;
         }
 
@@ -10482,6 +10488,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (!list.length) return;
             sel.innerHTML = terminalOptions(
                 list, '— do not wire a terminal now —');
+            document.getElementById('buy-server-names').innerHTML =
+                buyServers.map(s => `<option value="${escapeHtml(s)}">`).join('');
         }
 
         /* **ONLY AT SUBMIT TIME, NEVER IN `buyBody()`.** That function also
