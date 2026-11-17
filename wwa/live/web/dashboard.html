@@ -2242,6 +2242,15 @@
            overflowed its own pill -- which is the shape telling you the class
            is for a glyph. */
         .news-card .section-title .btn { white-space:nowrap; flex:0 0 auto; }
+        /* The alerts heading made the identical mistake: `.act` is 30x30 with
+           `padding:0`, so "clear all" wrapped inside its own pill. And
+           `.section-title` is `display:flex`, where `float:right` does nothing
+           at all -- a flex item is pushed right with `margin-left:auto`.
+           BY ID, not `.section-title > .btn`: the News and Channel cards put
+           several buttons in a title and group them with a `.spacer`, so a
+           rule that gave every one of them `margin-left:auto` would push them
+           apart instead of right. */
+        #alerts-clear-all { white-space:nowrap; flex:0 0 auto; margin-left:auto; }
         /* `.spacer` only pushed things right inside `.panel-head`, so every
            card title here drew its button tight against the heading and the
            right half of the bar stayed empty. Both the News and Channel cards
@@ -2632,8 +2641,7 @@
         <!-- ============== ALERTS: what has already gone wrong ============= -->
         <div class="sub-panel active" id="gsub-alerts">
         <div class="section-title">🛡 Open alerts
-            <button class="act" id="alerts-clear-all"
-                    style="float:right; display:none;"
+            <button class="btn small" id="alerts-clear-all" style="display:none;"
                     title="Dismiss every open alert. Anything still true raises itself again on the next check, so this clears the list rather than the problems">✕ clear all</button>
         </div>
         <div id="alerts-list"></div>
