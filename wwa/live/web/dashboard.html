@@ -4127,12 +4127,18 @@
                            name="mirror_bracket_buffer_pct" id="fp-bracketbuf"
                            type="number" step="0.005" min="0" max="1"
                            style="width:7rem">
-                        <span class="hint">percent of price. The hedge's stop goes this far
-                            BEYOND the prop's target and its target this far beyond the prop's
-                            stop, so the broker can never close the mirror before the agent
-                            sees the prop leg close. 0.02 is $0.76 on gold at 3790, against a
-                            measured basis of 0.564. <b>0 restores the old behaviour</b>, where
-                            the hedge always stopped out first.</span>
+                        <span class="hint">percent of price. <b>Both</b> of the mirror's
+                            brackets shift the same way — up when the prop is long, down when
+                            it is short — so the hedge is <b>first to take profit and last to
+                            take a loss</b>. On a prop long with SL 3749.48 / TP 3789.41, the
+                            mirror gets SL 3790.17 and TP 3750.23: a falling market banks the
+                            hedge's gain before the prop stops out, and a rising one takes the
+                            prop's profit before the hedge can be stopped. No sequence of
+                            prices closes both legs at a loss. 0.02 is $0.76 on gold at 3790,
+                            against a measured basis of 0.564. It is paid on every trade,
+                            both directions — that is the premium for never meeting the race.
+                            <b>0 restores the old behaviour</b>, both brackets on the prop's
+                            own numbers, where the hedge always stopped out first.</span>
                     </label>
                     <label>Day-count trade, up to lots<input
                            name="token_trade_max_lots" id="fp-tokenlots"
