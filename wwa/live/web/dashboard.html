@@ -1210,7 +1210,18 @@
         }
         .form-grid label { display:flex; flex-direction:column; gap:.35rem;
                            font-size:.8rem; color:var(--text-dim,var(--text-dim)); }
-        .form-grid label.check { flex-direction:row; align-items:center; gap:.5rem; }
+        /* **A CHECKBOX ROW READS DOWNWARD: box, name, then the explanation
+           UNDER the name.** This was `flex-direction:row`, which put the box,
+           the label and a hundred-word hint all on ONE LINE -- so every
+           checkbox became a tall narrow ribbon of prose, and a row of four
+           made the settings dialog unreadable. Two columns: the box, and
+           everything that describes it. */
+        .form-grid label.check {
+            display:grid; grid-template-columns:auto 1fr;
+            gap:.2rem .55rem; align-items:start; line-height:1.45;
+        }
+        .form-grid label.check > input[type=checkbox] { margin-top:.2rem; }
+        .form-grid label.check > .hint { grid-column:2; margin:0; }
         .form-grid label.wide { grid-column:1 / -1; }
         .form-grid input, .form-grid select {
             background:var(--field-bg); border:1px solid var(--ov-12);
@@ -2256,6 +2267,56 @@
         .check-grid { display:grid; gap:.25rem .9rem; margin-top:.4rem;
                       grid-template-columns:repeat(auto-fill, minmax(15rem, 1fr)); }
         .check-grid .check { margin:0; }
+
+        /* **A SETTINGS DIALOG IS READ BEFORE IT IS FILLED IN.** Every control
+           in the factory dialog carries a paragraph saying what it does, and
+           the shared `auto-fit, minmax(210px, 1fr)` turned a 1200px modal into
+           five narrow columns of that prose. Two columns, fixed, and the
+           checkbox groups get one -- a checkbox whose explanation is a
+           paragraph has no business sharing a row with three others. */
+        #dlg-factory-policy .form-grid {
+            grid-template-columns:repeat(2, minmax(0, 1fr));
+            padding:0 1.25rem 1rem; align-items:start; gap:1.1rem 1.5rem;
+        }
+        #dlg-factory-policy .form-grid.checks { grid-template-columns:1fr; gap:.85rem; }
+        #dlg-factory-policy .form-grid.checks label.check {
+            padding:.6rem .75rem; border:1px solid var(--ov-12); border-radius:10px;
+            background:rgba(255,255,255,.015);
+        }
+        /* Section headings earn a rule and real space above them: on a dialog
+           this long they are the only way to find anything. */
+        #dlg-factory-policy .form-section {
+            margin:1.6rem 1.25rem .55rem; padding-top:.9rem;
+            border-top:1px solid var(--ov-12);
+            font-size:.95rem; font-weight:600; color:var(--text-main);
+            letter-spacing:.01em;
+        }
+        #dlg-factory-policy .form-section:first-of-type { border-top:0; padding-top:0; }
+        /* The prose that belongs to a whole section rather than one field. */
+        #dlg-factory-policy .section-note {
+            margin:-.2rem 1.25rem .7rem; font-size:.78rem; line-height:1.5;
+            color:var(--text-dim); max-width:72ch;
+        }
+        #dlg-factory-policy .form-grid > label > .hint { max-width:52ch; }
+        /* The justification for a number is worth keeping and is not worth
+           reading every time. A one-line summary stays, the measurements fold
+           away behind it. */
+        #dlg-factory-policy .hint details { margin-top:.35rem; }
+        #dlg-factory-policy .hint summary {
+            cursor:pointer; color:var(--accent,#5e81f4); font-size:.74rem;
+            list-style:none; width:fit-content;
+        }
+        #dlg-factory-policy .hint summary::-webkit-details-marker { display:none; }
+        #dlg-factory-policy .hint summary::before { content:"▸ "; }
+        #dlg-factory-policy .hint details[open] summary::before { content:"▾ "; }
+        #dlg-factory-policy .hint details > :not(summary),
+        #dlg-factory-policy .hint details { line-height:1.5; }
+        #dlg-factory-policy input[type=number], #dlg-factory-policy select {
+            max-width:11rem;
+        }
+        @media (max-width: 900px) {
+            #dlg-factory-policy .form-grid { grid-template-columns:1fr; }
+        }
         /* `.spacer` only pushed things right inside `.panel-head`, so every
            card title here drew its button tight against the heading and the
            right half of the bar stayed empty. Both the News and Channel cards
@@ -3945,7 +4006,7 @@
                     </label>
                 </div>
 
-                <p class="form-section" style="margin-top:1.2rem;">What the float can carry</p>
+                <p class="form-section">What the float can carry</p>
                 <p class="hint">
                     <strong>The ceiling above is a number you typed; this one is derived from
                     the hedge account&rsquo;s own equity.</strong> On 27 Oct the float held
@@ -4018,8 +4079,10 @@
                     firm's, on the Firms table.
                 </p>
 
-                <p class="form-section" style="margin-top:1.2rem;">Execution</p>
-                <div class="form-grid">
+                <p class="form-section">Execution</p>
+                <p class="section-note">What actually reaches a broker, and what
+                    the mirror does when the prop leg ends.</p>
+                <div class="form-grid checks">
                     <label class="check"><input type="checkbox" id="fp-execute">
                         Execute — place real orders
                         <span class="hint">off = shadow: everything is computed, logged and
@@ -4054,7 +4117,11 @@
                      later. The version that had not happened yet is the one
                      that matters: hedge stopped out, prop misses its target,
                      price reverses, prop stops out too — both legs lose. -->
-                <p class="form-section" style="margin-top:1.2rem;">Mirror brackets</p>
+                <p class="form-section">Mirror brackets &amp; day-count trades</p>
+                <p class="section-note">Mirrored at the prop's own prices the two
+                    legs fire on <b>opposite sides of the spread</b> — a prop long
+                    takes profit at the bid, its mirror short stops out at the ask —
+                    so the hedge is always closed first. These push it clear.</p>
                 <div class="form-grid">
                     <label>Push the mirror's brackets out by %<input
                            name="mirror_bracket_buffer_pct" id="fp-bracketbuf"
@@ -4084,7 +4151,7 @@
                      hard-coded to every high and medium event on every
                      instrument: eight windows on 18 Nov, one of them about
                      gold. -->
-                <p class="form-section" style="margin-top:1.2rem;">News window — the hedge broker</p>
+                <p class="form-section">News window — the hedge broker</p>
                 <div class="form-grid" style="grid-template-columns:1fr;">
                     <label style="display:block;">Impact levels that count
                         <span class="hint">which calendar rows can restrict leverage at the
@@ -4100,7 +4167,7 @@
                     </label>
                 </div>
 
-                <p class="form-section" style="margin-top:1.2rem;">Symbols</p>
+                <p class="form-section">Symbols</p>
                 <div class="form-grid">
                     <label>Symbol map<input name="symbol_map" id="fp-symbols"
                            placeholder="XAUUSD:XAUUSDm">
@@ -4110,8 +4177,8 @@
                     </label>
                 </div>
 
-                <p class="form-section" style="margin-top:1.2rem;">Friction and sizing</p>
-                <div class="form-grid">
+                <p class="form-section">Friction and sizing</p>
+                <div class="form-grid checks">
                     <label class="check"><input type="checkbox" id="fp-costaware">
                         Cost-aware sizing
                         <span class="hint">K = sunk ÷ (max-loss% − friction) instead of
@@ -4138,29 +4205,31 @@
                     actually happening.
                 </p>
 
-                <p class="form-section" style="margin-top:1.2rem;">Alerts and safety</p>
+                <p class="form-section">Alerts and safety</p>
                 <div class="form-grid">
                     <label>Basis alarm, points<input name="basis_alert_points" id="fp-basis"
                            type="number" step="25" min="0" style="width:7rem">
-                        <span class="hint">EACH FILL, against the shape of the distribution.
-                            Measured over 88 pairs: median 160, p90 325, max 693 — so
-                            <strong>500 pts ($0.50, a sixth of a median stop) fires on the top
-                            3%</strong>, where 300 would fire on one fill in seven. Background
-                            noise is how the one alert that matters gets muted. This hint once
-                            read &ldquo;30 pts ≈ $0.30&rdquo;, which is the units error
-                            itself: <code>XAUUSDr</code> quotes to three decimals, so a point
-                            is $0.001 and thirty of them are three cents.</span>
+                        <span class="hint">raised on <b>each fill</b> whose entry basis is
+                            wider than this. 500 pts = $0.50, about a sixth of a median stop.
+                            <details><summary>how 500 was chosen</summary>Measured over 88
+                            pairs: median 160, p90 325, max 693 — so 500 fires on the top 3%,
+                            where 300 would fire on one fill in seven, and background noise is
+                            how the one alert that matters gets muted. This hint once read
+                            &ldquo;30 pts ≈ $0.30&rdquo;, which is the units error itself:
+                            <code>XAUUSDr</code> quotes to three decimals, so a point is
+                            $0.001 and thirty of them are three cents.</details></span>
                     </label>
                     <label>Phase 0 gate, points<input name="basis_ready_points" id="fp-ready"
                            type="number" step="5" min="0" style="width:7rem">
-                        <span class="hint">THE MEDIAN, against an economic bound — a different
-                            statistic and a different question from the alarm beside it, and
-                            the two shared one number until now, so the exit gate was
-                            satisfied by anything at all. The plan&rsquo;s requirement is
-                            <strong>10% of a median $3.15 stop = $0.315 = 315 pts</strong>;
-                            its literal &ldquo;30 pts&rdquo; is $0.03, the same unit error as
-                            the rest. Measured median: 160 pts = $0.16 = <strong>5.1% of the
-                            stop</strong>, half the bound.</span>
+                        <span class="hint">the <b>median</b> basis Phase 0 must beat before
+                            the fleet may go live. A different statistic, and a different
+                            question, from the alarm beside it.
+                            <details><summary>how 300 was chosen</summary>The plan's
+                            requirement is 10% of a median $3.15 stop = $0.315 = 315 pts; its
+                            literal &ldquo;30 pts&rdquo; is $0.03, the same unit error as the
+                            rest. Measured median: 160 pts = $0.16 = 5.1% of the stop, half
+                            the bound. The two settings shared one number until now, so the
+                            exit gate was satisfied by anything at all.</details></span>
                     </label>
                     <label>On basis blowout<select id="fp-blowout" style="width:11rem">
                             <option value="alert">alert only</option>
@@ -4178,7 +4247,7 @@
                     </label>
                 </div>
 
-                <p class="form-section" style="margin-top:1.2rem;">Mandate</p>
+                <p class="form-section">Mandate</p>
                 <div class="form-grid">
                     <label>Refresh, seconds<input name="mandate_refresh_seconds" id="fp-refresh"
                            type="number" step="10" min="5" style="width:7rem"></label>
@@ -4190,7 +4259,7 @@
                     </label>
                 </div>
 
-                <p class="form-section" style="margin-top:1.2rem;">Why</p>
+                <p class="form-section">Why</p>
                 <div class="form-grid">
                     <label>Note<input name="note" id="fp-note"
                            placeholder="phase 2: automatic at half cover">
