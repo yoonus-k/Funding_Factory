@@ -96,7 +96,8 @@ RESIGHT_EVERY_SECONDS = 30
 
 def raise_alert(conn: sqlite3.Connection, kind: str, severity: str, summary: str,
                 dedupe_key: str, account_id: int | None = None,
-                node_id: str | None = None, detail: dict | None = None) -> int:
+                node_id: str | None = None, detail: dict | None = None,
+                once: bool = False) -> int:
     """Raise or refresh an alert. Returns its id.
 
     Deduplicated on `dedupe_key` while it is live, so a condition that persists
@@ -117,6 +118,27 @@ def raise_alert(conn: sqlite3.Connection, kind: str, severity: str, summary: str
     """
     stamp = now()
     payload = json.dumps(detail or {}, default=str)
+
+    # **SOME STATES ARE TRUE FOR EVER AND DISMISSING THEM HAS TO MEAN
+    # SOMETHING.** The ordinary dedupe is on `cleared_at IS NULL`, so a
+    # condition that is still true comes back on the next check -- which is
+    # exactly right for a breach, and useless for a state the operator has
+    # already acted on. An evaluation that reached its target STAYS at its
+    # target until the firm passes it, so the alert returned seconds after
+    # every dismissal and the ✕ on the page did nothing anyone could see.
+    #
+    # `once` latches it: the key is matched whether or not it was cleared, so
+    # the alert is raised a single time and dismissing it is final. Put the
+    # thing that makes it a NEW occurrence in the key -- the stage, the
+    # attempt -- and the next one still announces itself.
+    if once and conn.execute(
+            "SELECT 1 FROM alert WHERE dedupe_key=? LIMIT 1",
+            (dedupe_key,)).fetchone():
+        row = conn.execute(
+            "SELECT alert_id FROM alert WHERE dedupe_key=? "
+            "ORDER BY alert_id DESC LIMIT 1", (dedupe_key,)).fetchone()
+        return int(row["alert_id"])
+
     existing = conn.execute(
         "SELECT alert_id, seen_count, notified_at, severity, last_seen "
         "FROM alert WHERE dedupe_key=? AND cleared_at IS NULL",
@@ -707,7 +729,15 @@ def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
             f"Ask the firm for it, then record it with `fleetctl.py account promote` "
             f"(or the promote button in its row) -- including the NEW login, because "
             f"the firm issues fresh books.",
-            dedupe_key=f"{TARGET_REACHED}:{account_id}", account_id=account_id,
+            # ONCE, and keyed by the STAGE. The account stays at its target
+            # until the firm passes it, so without this the alert came back on
+            # the next snapshot -- every five seconds, for days -- and could
+            # not be dismissed. The standing record is the routing lock and the
+            # `awaiting_pass` badge on its row, not a line in the alert table.
+            # A new stage is a new key, so the next target still announces
+            # itself.
+            dedupe_key=f"{TARGET_REACHED}:{account_id}:{account['phase']}",
+            account_id=account_id, once=True,
             detail={"balance": account["balance"], "headroom": headroom,
                     "phase": account["phase"]})
     elif account["routing_lock_reason"] != TARGET_LOCK_REASON:
@@ -716,6 +746,7 @@ def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
         # has stopped, and withdrawing the alert there would leave an account
         # that is not trading with nothing on the page saying why.
         clear_alert(conn, f"{TARGET_REACHED}:{account_id}")
+        clear_alert(conn, f"{TARGET_REACHED}:{account_id}:{account['phase']}")
 
     return breached
 

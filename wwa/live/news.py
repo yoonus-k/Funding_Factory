@@ -783,15 +783,21 @@ def _staleness_alert(conn: sqlite3.Connection, guard_: Guard) -> None:
                 detail={"stale": guard_.stale, "refresh_ok": guard_.refresh_ok,
                         "last_refresh": guard_.last_refresh})
         else:
-            safety.raise_alert(
-                conn, key, "warn",
-                "no restricted release is scheduled ahead. The feed is healthy "
-                f"(refreshed {guard_.last_refresh}) -- it publishes the big "
-                "ones about five days out, so this is a quiet stretch rather "
-                "than a fault. Nothing will black out until one appears.",
-                dedupe_key=key,
-                detail={"stale": False, "refresh_ok": True,
-                        "last_refresh": guard_.last_refresh})
+            # **AN ALERT WHOSE OWN TEXT SAYS IT IS NOT A FAULT SHOULD NOT BE AN
+            # ALERT.** This raised a warn reading "this is a quiet stretch
+            # rather than a fault" -- and then, because the quiet stretch is
+            # most of the month, sat on the Safety page permanently and came
+            # straight back from every dismissal. The detail said it plainly:
+            # `stale: false, refresh_ok: true`.
+            #
+            # That is the same mistake the critical version made, which this
+            # branch was written to fix: it held `/health` at degraded for 32
+            # hours with the feed reporting `ok` throughout. Downgrading the
+            # severity treated the symptom. A healthy feed with nothing
+            # scheduled is STATUS -- the News tab shows the next release and
+            # the last refresh -- and status does not belong in the alert
+            # table.
+            safety.clear_alert(conn, key)
     elif guard_.stale:
         safety.raise_alert(
             conn, key, "warn",
