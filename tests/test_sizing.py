@@ -416,29 +416,54 @@ class TestTheMirrorsBracketsSitBeyondThePropsOwn:
     stopped out first and the prop reached it two minutes later.
     """
 
-    def test_a_long_prop_pushes_the_mirror_out_both_ways(self):
+    def test_a_long_props_mirror_shifts_UP_at_both_ends(self):
+        """First to take profit, last to take a loss."""
         sl, tp = mirrored_brackets(prop_sl=3749.48, prop_tp=3789.41,
                                    prop_is_long=True, buffer_pct=0.02)
-        # The hedge is SHORT: its stop is above and must go higher, its target
-        # is below and must go lower. Both fire LATER than the prop's.
         assert sl == pytest.approx(3789.41 * 1.0002)
-        assert tp == pytest.approx(3749.48 * 0.9998)
-        assert sl > 3789.41 and tp < 3749.48
+        assert tp == pytest.approx(3749.48 * 1.0002)
+        # ABOVE the prop's target: a rising market takes the prop's profit
+        # before it can stop the mirror out.
+        assert sl > 3789.41
+        # ABOVE the prop's stop: a falling market banks the mirror's gain
+        # before the prop stops out -- so the mirror is never left open and
+        # in profit with nothing to mirror.
+        assert tp > 3749.48
 
-    def test_a_short_prop_pushes_them_the_other_way(self):
-        sl, tp = mirrored_brackets(prop_sl=3789.41, prop_tp=3749.48,
+    def test_a_short_props_mirror_shifts_DOWN_at_both_ends(self):
+        sl, tp = mirrored_brackets(prop_sl=3781.00, prop_tp=3740.00,
                                    prop_is_long=False, buffer_pct=0.02)
-        # The hedge is LONG: stop below, target above.
-        assert sl == pytest.approx(3749.48 * 0.9998)
-        assert tp == pytest.approx(3789.41 * 1.0002)
-        assert sl < 3749.48 and tp > 3789.41
+        assert sl == pytest.approx(3740.00 * 0.9998)
+        assert tp == pytest.approx(3781.00 * 0.9998)
+        assert sl < 3740.00 and tp < 3781.00
+
+    def test_no_sequence_of_prices_stops_out_both_legs(self):
+        """**THE WHOLE POINT, AND THE FIRST VERSION FAILED IT.**
+
+        It pushed each bracket away from the mirror's own entry, so on a
+        falling market the prop's stop came FIRST and the mirror was left
+        open, deep in profit, with its stop forty points away. Price reverses,
+        the mirror runs into it, and both legs lose -- the race the buffer
+        exists to prevent, rebuilt on the other side.
+        """
+        prop_sl, prop_tp = 3749.48, 3789.41
+        sl, tp = mirrored_brackets(prop_sl=prop_sl, prop_tp=prop_tp,
+                                   prop_is_long=True, buffer_pct=0.02)
+        # Falling: the mirror's target is reached before the prop's stop.
+        assert tp > prop_sl
+        # Rising: the prop's target is reached before the mirror's stop.
+        assert prop_tp < sl
+        # So whichever way price goes, the leg that WINS closes first and the
+        # mirror can never be stopped out while the prop is still open.
+        assert sorted((prop_sl, tp, prop_tp, sl)) == [prop_sl, tp, prop_tp, sl]
 
     def test_the_buffer_beats_the_basis_that_caused_it(self):
         """0.02% on gold at 3789 is $0.76, against the 0.564 measured on the
         pair that demonstrated the race."""
-        sl, _ = mirrored_brackets(prop_sl=3749.48, prop_tp=3789.41,
-                                  prop_is_long=True, buffer_pct=0.02)
+        sl, tp = mirrored_brackets(prop_sl=3749.48, prop_tp=3789.41,
+                                   prop_is_long=True, buffer_pct=0.02)
         assert sl - 3789.41 > 0.564
+        assert tp - 3749.48 > 0.564
 
     def test_zero_is_the_old_behaviour_exactly(self):
         assert mirrored_brackets(prop_sl=1.0, prop_tp=2.0, prop_is_long=True,

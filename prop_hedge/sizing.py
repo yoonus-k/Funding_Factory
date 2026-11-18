@@ -329,7 +329,10 @@ def mirrored_brackets(
     r"""The hedge's SL and TP: the prop trade's brackets, swapped and widened.
 
         prop:   LONG  entry 2650.00   SL 2646.85   TP 2657.56
-        hedge:  SHORT entry 2650.00   SL 2657.56+b TP 2646.85-b
+        hedge:  SHORT entry 2650.00   SL 2657.56+b TP 2646.85+b
+
+    Both of the mirror's brackets move the SAME way -- see the note on the
+    arithmetic below. First to take profit, last to take a loss.
 
     **THEY DO NOT CLOSE AT THE SAME MOMENT, AND THIS DOCSTRING USED TO SAY
     THEY DID.** The two brackets sit at the same number but they trigger on
@@ -365,13 +368,43 @@ def mirrored_brackets(
     means the hedge has no cap on the losing side -- the caller must treat that
     as the risk it is.
     """
-    # The hedge is the opposite side, so its stop is where the prop's target
-    # is and its target is where the prop's stop is. For a SHORT hedge (prop
-    # long) the stop is ABOVE and the target BELOW, so "further out" means up
-    # and down respectively; for a LONG hedge it is the other way round.
+    # **BOTH BRACKETS SHIFT THE SAME WAY, and the first version of this moved
+    # them in opposite directions.**
+    #
+    # The intuition "push each bracket further out" is wrong on the
+    # take-profit side, and dangerously so. Pushing the hedge's TP further
+    # from its entry keeps the mirror OPEN LONGER after the prop leg has
+    # stopped out -- and with `hedge_closes_with_prop` off, a mirror still
+    # open is a mirror that can give its whole gain back:
+    #
+    #     prop LONG, price falls           prop SL   3749.48   fires FIRST
+    #                                      hedge TP  3748.73   below it
+    #
+    #     -> prop stops out, the hedge is left open and deep in profit with
+    #        its stop 40 points away. Price reverses, the hedge runs all the
+    #        way up to it, and BOTH LEGS LOSE -- which is the exact race this
+    #        buffer was added to prevent, re-created on the other side.
+    #
+    # What the hedge actually needs is to be FIRST TO TAKE PROFIT and LAST TO
+    # TAKE A LOSS. Both of those are the same direction of travel, so both
+    # brackets move together: up when the prop is long, down when it is short.
+    #
+    #     prop LONG                        hedge SHORT
+    #       TP 3789.41                       SL 3790.17   (+b) fires LATER
+    #       SL 3749.48                       TP 3750.23   (+b) fires SOONER
+    #
+    # Now a falling market hits the hedge's target before the prop's stop, so
+    # the gain is banked by the BROKER -- no agent required, which is the
+    # whole point of a bracket -- and a rising one hits the prop's target
+    # before the hedge's stop, so the mirror survives to reverse if it can.
+    # There is no sequence of prices that stops out both legs.
+    #
+    # It is not free: the hedge gives up `b` of its gain on a prop loss and
+    # takes `b` more on a prop win, every trade, rather than only in the race.
+    # That is the premium for never meeting the race at all, and the friction
+    # model measures it like any other cost.
     out = max(0.0, float(buffer_pct)) / 100.0
-    sl_away, tp_away = (1.0 + out, 1.0 - out) if prop_is_long else (
-        1.0 - out, 1.0 + out)
-    hedge_sl = None if prop_tp is None else prop_tp * sl_away
-    hedge_tp = None if prop_sl is None else prop_sl * tp_away
+    shift = 1.0 + (out if prop_is_long else -out)
+    hedge_sl = None if prop_tp is None else prop_tp * shift
+    hedge_tp = None if prop_sl is None else prop_sl * shift
     return hedge_sl, hedge_tp
