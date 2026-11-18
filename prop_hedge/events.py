@@ -52,6 +52,20 @@ class Kind(str, Enum):
     HEDGE_PLACED = "HEDGE_PLACED"
     HEDGE_CLOSED = "HEDGE_CLOSED"
     HEDGE_REFUSED = "HEDGE_REFUSED"
+    #: A prop trade deliberately left unhedged because it is too small to be
+    #: worth hedging -- a day-count trade placed to satisfy a firm's minimum
+    #: trading days. Distinct from HEDGE_REFUSED, which is a critical: this is
+    #: an expected, recorded, harmless state and must not alert.
+    HEDGE_TOKEN = "HEDGE_TOKEN"
+    #: The prop leg closed and the mirror was LEFT RUNNING on its own
+    #: brackets. Carries the hedge's price at that moment, which is where the
+    #: mirror ends and a position nobody is hedging begins.
+    #:
+    #: **ITS OWN KIND, NOT A SECOND PROP_CLOSED.** `factory.ingest` dedupes on
+    #: (kind, prop_ticket), so a PROP_CLOSED from this side would be swallowed
+    #: by the prop role's own -- or, arriving first, would overwrite
+    #: `prop_exit` with the null this side does not know.
+    HEDGE_RAN_ON = "HEDGE_RAN_ON"
 
 
 class Side(str, Enum):

@@ -128,6 +128,17 @@ class Mandate:
     basis_alert_points: float = 30.0
     deadman_seconds: float = 1800.0
     on_basis_blowout: str = "alert"
+    #: How far BEYOND the prop's brackets the mirror's own sit, in percent of
+    #: price. Mirrored at the same prices they fire on opposite sides of the
+    #: spread -- a prop long takes profit at the bid, its mirror short stops
+    #: out at the ask -- so the hedge is always closed first, by the broker,
+    #: before the agent has seen anything. See `sizing.mirrored_brackets`.
+    mirror_bracket_buffer_pct: float = 0.02
+    #: Whether the mirror is unwound when the prop leg closes. Off by default.
+    hedge_closes_with_prop: bool = False
+    #: At or below this many PROP lots a trade is a day-count trade: tagged,
+    #: never hedged, never alerted.
+    token_trade_max_lots: float = 0.02
 
     # ------------------------------------------------------------------ #
     @property
@@ -196,6 +207,10 @@ class Mandate:
             basis_alert_points=float(d.get("basis_alert_points", 30.0)),
             deadman_seconds=float(d.get("deadman_seconds", 1800.0)),
             on_basis_blowout=str(d.get("on_basis_blowout", "alert")),
+            mirror_bracket_buffer_pct=float(
+                d.get("mirror_bracket_buffer_pct", 0.02)),
+            hedge_closes_with_prop=bool(d.get("hedge_closes_with_prop", False)),
+            token_trade_max_lots=float(d.get("token_trade_max_lots", 0.02)),
         )
 
     def to_json(self) -> str:
@@ -218,6 +233,9 @@ class Mandate:
             "basis_alert_points": self.basis_alert_points,
             "deadman_seconds": self.deadman_seconds,
             "on_basis_blowout": self.on_basis_blowout,
+            "mirror_bracket_buffer_pct": self.mirror_bracket_buffer_pct,
+            "hedge_closes_with_prop": self.hedge_closes_with_prop,
+            "token_trade_max_lots": self.token_trade_max_lots,
         })
 
 
@@ -376,6 +394,9 @@ class MandateCache:
                     ", ".join(f"{a}->{b}" for a, b in sorted(m.symbol_map.items())))
             role.symbol_map = dict(m.symbol_map)
         guard.deadman_seconds = float(m.deadman_seconds)
+        # The sweep must want the same brackets the opening path asked for.
+        guard.bracket_buffer_pct = float(
+            getattr(m, "mirror_bracket_buffer_pct", 0.0) or 0.0)
 
     def revoke(self, why: str = "") -> None:
         self.current.revoked = True

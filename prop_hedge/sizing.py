@@ -323,21 +323,55 @@ def mirrored_order_type(order_type: "OrderType") -> "OrderType":
 
 
 def mirrored_brackets(
-    *, prop_sl: float | None, prop_tp: float | None
+    *, prop_sl: float | None, prop_tp: float | None,
+    prop_is_long: bool = True, buffer_pct: float = 0.0,
 ) -> tuple[float | None, float | None]:
-    """The hedge's SL and TP: the prop trade's brackets, swapped.
+    r"""The hedge's SL and TP: the prop trade's brackets, swapped and widened.
 
         prop:   LONG  entry 2650.00   SL 2646.85   TP 2657.56
-        hedge:  SHORT entry 2650.00   SL 2657.56   TP 2646.85
+        hedge:  SHORT entry 2650.00   SL 2657.56+b TP 2646.85-b
 
-    Both close at the same price at the same moment, with no live link needed.
-    This is plan 6.5, and it is what makes an external Python process and
-    arbitrary hosting safe rather than merely possible: if the prop role dies
-    mid-trade the hedge is not an orphan waiting on a dead-man timer, it
-    self-terminates exactly where the prop trade would have.
+    **THEY DO NOT CLOSE AT THE SAME MOMENT, AND THIS DOCSTRING USED TO SAY
+    THEY DID.** The two brackets sit at the same number but they trigger on
+    OPPOSITE SIDES OF THE SPREAD:
+
+        prop TP   closes a LONG  -> sells at the BID -> fires when bid >= T
+        hedge SL  closes a SHORT -> buys  at the ASK -> fires when ask >= T
+
+    and `ask = bid + spread`, so the hedge's stop is reached a whole spread
+    earlier. Every time. Add the gap between two brokers' quotes and it is
+    worse: on 18 Nov 2026 pair 294839030/396893456 had both brackets at
+    3789.41, the hedge stopped out first, and the prop reached its target two
+    minutes later. The hedge paid 313.87 for a win the prop had not booked yet.
+
+    The version of that race which had not happened yet is the one that
+    matters: the hedge stops out, the prop never quite reaches its target,
+    price reverses and the prop stops out too. **Both legs lose.** On that
+    same pair it would have been -313.87 on the hedge and -3,393 on the prop,
+    with the cover already spent.
+
+    So the mirror's brackets are pushed `buffer_pct` percent of price BEYOND
+    the prop's, in the direction that makes each one fire LATER. The hedge can
+    then no longer be closed by the broker before the agent has seen the prop
+    leg close.
+
+    **This does not weaken the dead-man argument, it re-states it.** The
+    brackets were never meant to be the exit -- `_on_prop_closed` is -- they
+    are what unwinds the position if this process dies mid-trade. They still
+    do, `buffer_pct` of price further out: on 0.13 lots of gold at 0.02% that
+    is about $10, against the $3,700 the race above costs.
 
     Returns `(hedge_sl, hedge_tp)`. A missing prop TP yields no hedge SL, which
     means the hedge has no cap on the losing side -- the caller must treat that
     as the risk it is.
     """
-    return prop_tp, prop_sl
+    # The hedge is the opposite side, so its stop is where the prop's target
+    # is and its target is where the prop's stop is. For a SHORT hedge (prop
+    # long) the stop is ABOVE and the target BELOW, so "further out" means up
+    # and down respectively; for a LONG hedge it is the other way round.
+    out = max(0.0, float(buffer_pct)) / 100.0
+    sl_away, tp_away = (1.0 + out, 1.0 - out) if prop_is_long else (
+        1.0 - out, 1.0 + out)
+    hedge_sl = None if prop_tp is None else prop_tp * sl_away
+    hedge_tp = None if prop_sl is None else prop_sl * tp_away
+    return hedge_sl, hedge_tp

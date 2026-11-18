@@ -72,6 +72,22 @@ def _apart(have: float | None, want: float | None, tol: float) -> bool:
     return abs(float(have) - float(want)) > tol
 
 
+def mirror_for(prop_sl, prop_tp, prop_side: Side, buffer_pct: float):
+    """The mirror's brackets, pushed clear of the prop's own.
+
+    **ONE FUNCTION, BECAUSE THERE ARE THREE CALL SITES** -- the open, the
+    modification, and `PairGuard`'s reconciliation sweep -- and a buffer
+    applied at two of the three would have the guard endlessly "correcting"
+    the broker back to the unbuffered numbers. That is the same shape as the
+    bug being fixed, so the three share an implementation rather than a
+    convention.
+    """
+    return mirrored_brackets(
+        prop_sl=prop_sl, prop_tp=prop_tp,
+        prop_is_long=(prop_side is Side.BUY),
+        buffer_pct=float(buffer_pct or 0.0))
+
+
 @dataclass(slots=True)
 class Action:
     """Something the role did or refused to do, for the ledger and the alert feed."""
@@ -128,6 +144,13 @@ class HedgeRole:
     #: over is dust from a different arithmetic and is dropped rather than
     #: spent on the new stage.
     _carry_basis: float | None = None
+
+    # ------------------------------------------------------------------ #
+    # Brackets
+
+    def _brackets(self, prop_sl, prop_tp, prop_side: Side):
+        return mirror_for(prop_sl, prop_tp, prop_side, getattr(
+            self.mandate, "mirror_bracket_buffer_pct", 0.0))
 
     # ------------------------------------------------------------------ #
     # Event handling
@@ -301,6 +324,39 @@ class HedgeRole:
 
         # WHAT IS ALREADY ON THE BOOK, so the ceiling below is a limit on the
         # total rather than on one trade at a time. See `size_hedge`.
+        # **A DAY-COUNT TRADE IS NOT A HEDGING PROBLEM.**
+        #
+        # Firms require a minimum number of trading days, so an account that
+        # has already made its target still has to show up and trade. Those
+        # trades are token-sized: at the current factor a 0.01-lot prop trade
+        # asks for 0.0006 hedge lots against a 0.01 broker minimum, so nothing
+        # can be placed -- and nothing should be, because one ounce of gold
+        # cannot move a 10% max loss on a six-figure account.
+        #
+        # Left to `size_hedge` it came back "below broker minimum", which is a
+        # REFUSAL: a critical alert, and a stage that `observe_stage_result`
+        # then throws away as a friction sample. Four trading days would have
+        # cost four criticals and the measurement.
+        #
+        # The threshold is on the PROP lots, not on the hedge that falls out
+        # of them. "The hedge came out below the minimum" would also be true
+        # of a large prop trade if K ever fell far enough, and that is real
+        # exposure wearing the same shape.
+        token_max = float(getattr(self.mandate, "token_trade_max_lots", 0.0) or 0.0)
+        prop_lots = float(ev.volume or 0.0)
+        if token_max > 0 and 0 < prop_lots <= token_max:
+            why = (f"{prop_lots:g} prop lots is at or under the "
+                   f"{token_max:g}-lot day-count threshold - recorded, not "
+                   f"hedged")
+            return [Action("token", ev.prop_ticket, detail=why,
+                           severity="info",
+                           event=Event(kind=Kind.HEDGE_TOKEN,
+                                       source_role="hedge",
+                                       prop_ticket=ev.prop_ticket,
+                                       lineage_id=self.mandate.lineage_id,
+                                       symbol=ev.symbol, volume=prop_lots,
+                                       reason=why))]
+
         open_lots = self.open_hedge_lots()
 
         # A NEW K MEANS THE OLD DUST IS NOT SPENDABLE. See `_carry_basis`.
@@ -351,7 +407,7 @@ class HedgeRole:
                         f"this a hard no"))]
 
         hedge_side = ev.side.opposite
-        h_sl, h_tp = mirrored_brackets(prop_sl=ev.sl, prop_tp=ev.tp)
+        h_sl, h_tp = self._brackets(ev.sl, ev.tp, ev.side)
 
         # **A PROP TRADE WITH NO STOP IS A HEDGE WITH NO BRACKETS, AND THAT
         # WAS NEVER ONCE SAID OUT LOUD.** The comment above `stop_points`
@@ -761,7 +817,7 @@ class HedgeRole:
         if not pair or pair.hedge_ticket is None or pair.state not in ("open", "pending"):
             return []
 
-        h_sl, h_tp = mirrored_brackets(prop_sl=ev.sl, prop_tp=ev.tp)
+        h_sl, h_tp = self._brackets(ev.sl, ev.tp, pair.prop_side)
         resting = self._leg_is_resting(pair)
         # Only a resting order has a price to move. `ev.price` is set on every
         # modification of a PENDING order and never on a position's, so this is
@@ -886,7 +942,43 @@ class HedgeRole:
             return self._reduce_hedge(
                 pair, lots, f"partial: {lots} lots to match prop")
 
-        return self._close_hedge(pair, "prop position closed")
+        # **THE MIRROR IS NOT UNWOUND WITH THE PROP LEG, BY DEFAULT.**
+        #
+        # Closing it at market was the old behaviour and it is still available
+        # -- `hedge_closes_with_prop` on the policy -- but the operator's
+        # decision is to leave it on its own brackets. Its downside is already
+        # bounded by the stop that is sitting at the broker, and if price turns
+        # back it can still reach its take-profit.
+        #
+        # What this costs is the ARITHMETIC, not the money: K describes a
+        # mirror, and a position with nothing left to mirror is not part of
+        # that. So the hedge's price at this moment is reported with the close
+        # and the control host books everything after it separately -- see
+        # `mirror_exit` and `runon_pnl`.
+        if getattr(self.mandate, "hedge_closes_with_prop", False):
+            return self._close_hedge(pair, "prop position closed")
+
+        px = None
+        try:
+            bid, ask = self.session.tick(pair.symbol)
+            # The price this leg would CLOSE at: a short buys back at the ask,
+            # a long sells at the bid. Using the wrong one would put the whole
+            # spread into `runon_pnl` on every pair.
+            px = ask if pair.hedge_side is Side.SELL else bid
+        except Exception as exc:
+            # A price we could not read is not a reason to do anything else.
+            # The host treats a missing `mirror_price` as "no run-on", which
+            # is the old accounting and the right answer when nothing runs on.
+            log.debug("no mirror price for %s: %s", pair.prop_ticket, exc)
+        return [Action(
+            "ran_on", pair.prop_ticket, severity="info",
+            detail=(f"prop leg closed; the mirror is left on its brackets "
+                    f"(sl {pair.hedge_sl}, tp {pair.hedge_tp})"),
+            event=Event(kind=Kind.HEDGE_RAN_ON, source_role="hedge",
+                        prop_ticket=pair.prop_ticket,
+                        lineage_id=pair.lineage_id or self.mandate.lineage_id,
+                        symbol=pair.symbol,
+                        extra={"mirror_price": px}))]
 
     def _to_step(self, symbol: str, lots: float) -> float:
         """A volume the broker will accept, rounded DOWN to its own step.
@@ -1266,6 +1358,10 @@ class PairGuard:
     # because it had never seen a snapshot, and `seen_at is None` was read as
     # infinitely stale. See `_prop_is_stale`.
     _watching_since: float = field(default_factory=monotonic)
+    #: Pushed in from the mandate on every refresh, exactly like
+    #: `deadman_seconds`. The sweep has to want the SAME brackets the opening
+    #: path asked for, or it would spend its life undoing them.
+    bracket_buffer_pct: float = 0.0
 
     def _how_the_hedge_went(self, pair: Pair) -> tuple[str, str]:
         """Did the mirror exit at its own stop, or for some other reason?
@@ -1665,8 +1761,9 @@ class PairGuard:
         if leg is None:
             return []
 
-        want_sl, want_tp = mirrored_brackets(prop_sl=pair.prop_sl,
-                                             prop_tp=pair.prop_tp)
+        want_sl, want_tp = mirror_for(pair.prop_sl, pair.prop_tp,
+                                      pair.prop_side,
+                                      self.bracket_buffer_pct)
         want_price = pair.prop_entry if is_order else None
 
         # **COMPARE AGAINST THE PRICE WE ASKED FOR, NOT THE PROP BROKER'S.**

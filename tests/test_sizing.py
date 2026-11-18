@@ -404,3 +404,51 @@ class TestTheLotCarry:
                        lots_per_prop_lot=0.0622278, carry=0.004)
         assert not s.ok and "over ceiling" in s.refusal
         assert s.carry_out == pytest.approx(0.004)
+
+
+class TestTheMirrorsBracketsSitBeyondThePropsOwn:
+    """Mirrored at the SAME prices the two legs do not close together.
+
+    A prop LONG takes profit by selling at the BID; its mirror SHORT stops out
+    by buying at the ASK, so the hedge's stop is reached a whole spread
+    earlier -- every time, plus whatever two brokers' quotes differ by.
+    18 Nov 2026, pair 294839030/396893456: both brackets at 3789.41, the hedge
+    stopped out first and the prop reached it two minutes later.
+    """
+
+    def test_a_long_prop_pushes_the_mirror_out_both_ways(self):
+        sl, tp = mirrored_brackets(prop_sl=3749.48, prop_tp=3789.41,
+                                   prop_is_long=True, buffer_pct=0.02)
+        # The hedge is SHORT: its stop is above and must go higher, its target
+        # is below and must go lower. Both fire LATER than the prop's.
+        assert sl == pytest.approx(3789.41 * 1.0002)
+        assert tp == pytest.approx(3749.48 * 0.9998)
+        assert sl > 3789.41 and tp < 3749.48
+
+    def test_a_short_prop_pushes_them_the_other_way(self):
+        sl, tp = mirrored_brackets(prop_sl=3789.41, prop_tp=3749.48,
+                                   prop_is_long=False, buffer_pct=0.02)
+        # The hedge is LONG: stop below, target above.
+        assert sl == pytest.approx(3749.48 * 0.9998)
+        assert tp == pytest.approx(3789.41 * 1.0002)
+        assert sl < 3749.48 and tp > 3789.41
+
+    def test_the_buffer_beats_the_basis_that_caused_it(self):
+        """0.02% on gold at 3789 is $0.76, against the 0.564 measured on the
+        pair that demonstrated the race."""
+        sl, _ = mirrored_brackets(prop_sl=3749.48, prop_tp=3789.41,
+                                  prop_is_long=True, buffer_pct=0.02)
+        assert sl - 3789.41 > 0.564
+
+    def test_zero_is_the_old_behaviour_exactly(self):
+        assert mirrored_brackets(prop_sl=1.0, prop_tp=2.0, prop_is_long=True,
+                                 buffer_pct=0.0) == (2.0, 1.0)
+
+    def test_a_missing_bracket_stays_missing(self):
+        """A prop trade with no stop is a hedge with no target, buffered or
+        not -- there is no number to push out."""
+        assert mirrored_brackets(prop_sl=None, prop_tp=None,
+                                 prop_is_long=True, buffer_pct=0.02) == (None, None)
+        sl, tp = mirrored_brackets(prop_sl=None, prop_tp=3789.41,
+                                   prop_is_long=True, buffer_pct=0.02)
+        assert tp is None and sl > 3789.41

@@ -418,6 +418,9 @@ class TestTheGuardComparesWhatItAskedFor:
             "prop_ticket": 1, "hedge_ticket": 1, "symbol": "XAUUSDr",
             "lots": 0.35, "prop_sl": 2646.855, "prop_tp": 2657.561,
             "prop_entry": None, "state": "open", "note": None,
+            # The real `Pair` carries this; the mirror's brackets are pushed
+            # clear of the prop's and the direction decides which way.
+            "prop_side": Side.BUY,
         })()
 
         guard = PairGuard(role=Role())

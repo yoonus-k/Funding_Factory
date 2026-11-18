@@ -43,9 +43,16 @@ def mandate():
     # account -- 60 x 100 / 100,000 -- and it is the only way a hedge can be
     # sized: the stop-distance fallback assumed a nominal risk per trade, and
     # there is no nominal risk, so `size_hedge` refuses without the factor.
+    # **BRACKET BUFFER ZERO IN THIS FIXTURE, DELIBERATELY.** Every test below
+    # is about something else -- precision, drift, the dead man, confirmation
+    # -- and they assert exact bracket numbers to say so. Leaving the live
+    # 0.02% default on would make all of them restate the buffer's arithmetic
+    # instead of the thing they are checking. The buffer has its own tests in
+    # `TestTheMirrorsBracketsSitBeyondThePropsOwn`.
     return Mandate(lineage_id="L1", stage="eval1", k_per_percent=60.0,
                    lots_per_prop_lot=0.06, starting_balance=100_000.0,
                    max_loss_points=9.0, max_hedge_lots=6.0,
+                   mirror_bracket_buffer_pct=0.0,
                    version=1, issued_at=NOW())
 
 
@@ -246,7 +253,8 @@ class TestOpening:
 # ====================================================================== #
 
 class TestPairingInvariant:
-    def test_prop_close_closes_the_hedge(self, role, store):
+    def test_prop_close_closes_the_hedge_when_asked_to(self, role, store):
+        role.mandate.hedge_closes_with_prop = True
         role.handle(prop_market_fill())
         hedge_ticket = store.get_pair(5001).hedge_ticket
 
@@ -256,6 +264,29 @@ class TestPairingInvariant:
         assert [a.kind for a in acts] == ["closed"]
         assert hedge_ticket not in {p.ticket for p in role.session.positions()}
         assert store.get_pair(5001).state == "closed"
+
+    def test_by_default_the_mirror_is_left_on_its_brackets(self, role, store):
+        """The operator's decision: a mirror whose prop leg has gone still has
+        a stop at the broker, and price can still turn back to its target.
+
+        It reports the hedge's price at that moment so the control host can
+        tell what mirrored something from what ran on afterwards -- K's
+        arithmetic only describes the first.
+        """
+        assert role.mandate.hedge_closes_with_prop is False
+        role.handle(prop_market_fill())
+        hedge_ticket = store.get_pair(5001).hedge_ticket
+
+        acts = role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=5001,
+                                 close_price=2657.56, volume=1.0,
+                                 volume_closed=1.0))
+        assert [a.kind for a in acts] == ["ran_on"]
+        assert acts[0].severity == "info"
+        assert acts[0].event.extra["mirror_price"] is not None
+        # Still open, and still counted against the ceiling -- it is using
+        # margin whether or not anything is being mirrored.
+        assert hedge_ticket in {p.ticket for p in role.session.positions()}
+        assert role.open_hedge_lots() > 0
 
     def test_partial_prop_close_reduces_the_hedge_proportionally(self, role, store):
         role.handle(prop_market_fill(volume=1.0))
@@ -731,6 +762,7 @@ class TestPairGuard:
         reopen. A snapshot that still lists it is then stale or wrong, and
         acting on it would hold a naked hedge open.
         """
+        role.mandate.hedge_closes_with_prop = True
         role.handle(prop_market_fill())
         t = [1000.0]
         guard = PairGuard(role=role, deadman_seconds=1800.0, clock=lambda: t[0])
@@ -1321,12 +1353,23 @@ class TestTheCeilingIsOnTheWholeBook:
         assert "0.10" in acts[0].detail and "0.06" in acts[0].detail
 
     def test_open_lots_are_read_off_the_pair_map(self, role, store):
+        role.mandate.hedge_closes_with_prop = True
         assert role.open_hedge_lots() == 0.0
         role.handle(prop_market_fill(ticket=8005))
         assert role.open_hedge_lots() == pytest.approx(0.06, abs=0.001)
         role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=8005,
                           volume=1.0, volume_closed=1.0))
         assert role.open_hedge_lots() == 0.0
+
+    def test_a_mirror_left_running_still_occupies_the_ceiling(self, role, store):
+        """**IT IS STILL USING MARGIN.** The prop leg going away does not free
+        a lot at the hedge broker, so a run-on mirror has to go on counting
+        against `max_hedge_lots` until its own brackets fire. Counting it out
+        early is how three of them end up open against a ceiling of one."""
+        role.handle(prop_market_fill(ticket=8006))
+        role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=8006,
+                          volume=1.0, volume_closed=1.0))
+        assert role.open_hedge_lots() == pytest.approx(0.06, abs=0.001)
 
 
 class TestTheFloatIsNotBottomless:
@@ -1488,6 +1531,7 @@ class TestTheHedgeBrokerQuotesToItsOwnPrecision:
                              lineage_id="L1", stage="eval1", k_per_percent=60.0,
                              lots_per_prop_lot=0.06, starting_balance=100_000.0,
                              max_loss_points=9.0, max_hedge_lots=6.0,
+                             mirror_bracket_buffer_pct=0.0,
                              version=1, issued_at=NOW()),
                          execute=True, require_confirm=False,
                          symbol_map={"XAUUSD": "XAUUSD"})
@@ -1579,3 +1623,39 @@ class TestTheHedgeBrokerQuotesToItsOwnPrecision:
         role.handle(prop_market_fill(sl=None, tp=None))
         held = role.session.positions()[0]
         assert held.sl is None and held.tp is None
+
+
+class TestDayCountTrades:
+    """A trade placed only to make a firm's minimum trading days is not a
+    hedging problem, and must not be reported as one."""
+
+    def test_a_token_trade_is_tagged_not_refused(self, role, store):
+        role.mandate.token_trade_max_lots = 0.02
+        acts = role.handle(prop_market_fill(ticket=9001, volume=0.01))
+        assert [a.kind for a in acts] == ["token"]
+        assert acts[0].severity == "info"
+        assert acts[0].event.kind is Kind.HEDGE_TOKEN
+        # Nothing was sent to the broker.
+        assert role.session.positions() == []
+
+    def test_an_ordinary_trade_is_untouched(self, role, store):
+        role.mandate.token_trade_max_lots = 0.02
+        acts = role.handle(prop_market_fill(ticket=9002, volume=1.0))
+        assert [a.kind for a in acts] == ["placed"]
+
+    def test_the_threshold_is_on_prop_lots_not_on_the_hedge(self, role, store):
+        """**THE DISTINCTION THAT KEEPS THIS SAFE.** "the hedge came out below
+        the broker minimum" would also be true of a LARGE prop trade if K ever
+        fell far enough, and that is real exposure. So a big trade with a tiny
+        factor still refuses loudly rather than being called a token."""
+        role.mandate.token_trade_max_lots = 0.02
+        role.mandate.lots_per_prop_lot = 0.0001      # 5 prop lots -> 0.0005
+        acts = role.handle(prop_market_fill(ticket=9003, volume=5.0))
+        assert [a.kind for a in acts] == ["refused"]
+        assert acts[0].severity == "critical"
+        assert "below broker minimum" in acts[0].detail
+
+    def test_turning_it_off_restores_the_refusal(self, role, store):
+        role.mandate.token_trade_max_lots = 0.0
+        acts = role.handle(prop_market_fill(ticket=9004, volume=0.01))
+        assert [a.kind for a in acts] == ["refused"]

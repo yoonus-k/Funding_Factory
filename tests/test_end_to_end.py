@@ -46,7 +46,12 @@ class Rig:
                                k_per_percent=ratio_k,
                                lots_per_prop_lot=ratio_k * 100.0 / 100_000.0,
                                starting_balance=100_000.0, max_loss_points=9.0,
-                               max_hedge_lots=6.0, version=1, issued_at=NOW())
+                               max_hedge_lots=6.0,
+                               # See the fixture note in test_hedge_role: the
+                               # buffer has its own tests and would otherwise
+                               # be restated in every bracket assertion here.
+                               mirror_bracket_buffer_pct=0.0,
+                               version=1, issued_at=NOW())
         self.hedge = HedgeRole(session=self.hedge_term, store=self.store,
                                mandate=self.mandate, execute=execute,
                                require_confirm=confirm,
