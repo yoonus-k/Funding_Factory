@@ -89,6 +89,25 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "max_hedge_lots": 6.0,
     "deadman_seconds": 1800.0,
     "mirror_brackets": True,
+    # **HOW FAR BEYOND THE PROP'S BRACKETS THE MIRROR'S SIT**, in percent of
+    # price. Mirrored at the SAME prices they fire on opposite sides of the
+    # spread -- a prop long takes profit at the bid, its mirror short stops out
+    # at the ask -- so the hedge's stop is always reached first. See the v42
+    # migration for the pair that demonstrated it.
+    "mirror_bracket_buffer_pct": 0.02,
+    # Whether the mirror is unwound with the prop leg or left on its own
+    # brackets. Off: a mirror that is not unwound can still reach its
+    # take-profit if price turns back, and the loss if it does not is already
+    # bounded by the stop. The operator's decision.
+    "hedge_closes_with_prop": False,
+    # At or below this many PROP lots a trade is a DAY-COUNT trade: placed to
+    # satisfy a minimum-trading-days rule, too small to hedge and too small to
+    # matter. Tagged and recorded, never hedged, never alerted.
+    "token_trade_max_lots": 0.02,
+    # Which calendar rows the HEDGE news window treats as a leverage risk.
+    # JSON lists, so the dashboard can offer them as checkboxes.
+    "hedge_news_impacts": '["high"]',
+    "hedge_news_instruments": '["USD + US Indices + XAUUSD + DXY"]',
     "require_confirm": True,
     "execute": False,
     "on_basis_blowout": "alert",      # alert | close_both
@@ -684,15 +703,24 @@ def _record_stage_start(conn: sqlite3.Connection, account_id: int, stage: str,
 
 def bump_stage(conn: sqlite3.Connection, account_id: int, *,
                pairs: int = 0, refusals: int = 0, hedge_pnl: float = 0.0,
-               exec_cost: float = 0.0) -> None:
-    """Fold one observation into the open stage row. Silent if none is open."""
+               exec_cost: float = 0.0, token_trades: int = 0) -> None:
+    """Fold one observation into the open stage row. Silent if none is open.
+
+    `token_trades` is counted APART FROM `refusals`, and the distinction is
+    the whole point. A refusal means real exposure went uncovered, which makes
+    the stage useless as a friction sample -- see `observe_stage_result`. A
+    day-count trade covers one ounce of gold against a 10% max loss and must
+    not be allowed to throw the measurement away.
+    """
     row = open_stage(conn, account_id)
     if row is None:
         return
     conn.execute("""UPDATE hedge_stage SET pairs = pairs + ?,
                         refusals = refusals + ?, hedge_pnl = hedge_pnl + ?,
-                        exec_cost = exec_cost + ? WHERE stage_id=?""",
-                 (pairs, refusals, hedge_pnl, exec_cost, row["stage_id"]))
+                        exec_cost = exec_cost + ?,
+                        token_trades = token_trades + ? WHERE stage_id=?""",
+                 (pairs, refusals, hedge_pnl, exec_cost, token_trades,
+                  row["stage_id"]))
 
 
 def _spans_for(p: StageParams, start_balance: float,
@@ -1209,6 +1237,16 @@ def mandate(conn: sqlite3.Connection,
         "basis_alert_points": float(pol["basis_alert_points"]),
         "deadman_seconds": float(pol["deadman_seconds"]),
         "on_basis_blowout": str(pol["on_basis_blowout"]),
+        # **HOW FAR BEYOND THE PROP'S BRACKETS THE MIRROR'S SIT.** Mirrored at
+        # the same prices they fire on opposite sides of the spread and the
+        # hedge always stops out first; see the v42 migration. Percent of price.
+        "mirror_bracket_buffer_pct": float(pol["mirror_bracket_buffer_pct"]),
+        # Whether the mirror is unwound with the prop leg or left on its own
+        # brackets. Off by default: the operator chose to let it run.
+        "hedge_closes_with_prop": bool(pol["hedge_closes_with_prop"]),
+        # At or below this many PROP lots the trade is a day-count trade:
+        # tagged, never hedged, never alerted.
+        "token_trade_max_lots": float(pol["token_trade_max_lots"]),
     }
 
 

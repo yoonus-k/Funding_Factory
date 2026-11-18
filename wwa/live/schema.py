@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 
 
 class SchemaVersionError(RuntimeError):
@@ -1213,6 +1213,38 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     -- **THE PHASE 0 EXIT GATE'S OWN THRESHOLD.** See V33: it used to read
     -- `basis_alert_points`, and one number cannot answer both questions.
     basis_ready_points           REAL DEFAULT 300.0,
+    -- V42. **THE HEDGE'S BRACKETS ARE A BACKSTOP, NOT THE EXIT.** Mirrored at
+    -- the prop's own prices they fire on the OPPOSITE SIDE OF THE SPREAD: a
+    -- prop long closes at the bid, its mirror short closes at the ask, so the
+    -- hedge's stop is reached one whole spread earlier -- every time, by
+    -- construction. Measured 18 Nov 2026: the hedge stopped out at 3789.41
+    -- and the prop reached the same number two minutes later. Push each
+    -- bracket this far BEYOND the prop's and the broker can no longer close
+    -- the hedge before the agent does. Percent of price.
+    mirror_bracket_buffer_pct    REAL DEFAULT 0.02,
+    -- V42. 0 means the hedge is left on its own brackets when the prop leg
+    -- closes, rather than being closed at market with it. The operator's
+    -- call: a mirror that is not unwound can still reach its take-profit if
+    -- price turns back. See `hedge_position.runon_pnl` -- what it earns or
+    -- loses after the mirror is over is booked apart from the stage, because
+    -- the stage's arithmetic only describes the part that mirrored something.
+    hedge_closes_with_prop       INTEGER DEFAULT 0,
+    -- V42. A prop trade at or below this is a DAY-COUNT trade: placed to
+    -- satisfy a firm's minimum-trading-days rule, far too small to hedge
+    -- (0.01 prop lots asks for 0.0006 hedge lots against a 0.01 minimum) and
+    -- far too small to matter -- one ounce of gold against a 10% max loss.
+    -- Recorded and tagged, never hedged, and never alerted. The threshold is
+    -- on the PROP side on purpose: "the hedge came out below the broker
+    -- minimum" would also be true of a large trade if K ever fell far enough,
+    -- and that is real exposure, not a token.
+    token_trade_max_lots         REAL DEFAULT 0.02,
+    -- V42. Which calendar rows the HEDGE window treats as a leverage risk.
+    -- Both were hard-coded: every high and medium event, on every instrument,
+    -- which on 18 Nov 2026 meant eight windows in a day where one was about
+    -- gold. JSON lists so the dashboard can offer them as checkboxes -- AUD
+    -- belongs on the list the day an AUD release starts moving gold.
+    hedge_news_impacts           TEXT DEFAULT '["high"]',
+    hedge_news_instruments       TEXT DEFAULT '["USD + US Indices + XAUUSD + DXY"]',
     created_at              TEXT NOT NULL
 )
 """
@@ -2158,6 +2190,55 @@ V41 = [
     "ALTER TABLE fleet_policy ADD COLUMN fail_buffer_pct REAL NOT NULL DEFAULT 0.2",
 ]
 
+# **THREE FAULTS FOUND BY RUNNING IT, AND ONE SETTING THAT SHOULD NEVER HAVE
+# BEEN A CONSTANT.**
+#
+# 1. `mirror_bracket_buffer_pct`. `mirrored_brackets` returned the prop's own
+#    SL and TP and its docstring claimed both legs "close at the same price at
+#    the same moment". They cannot. A prop LONG takes profit by selling at the
+#    BID; its mirror SHORT stops out by buying at the ASK, so the hedge's stop
+#    is reached a full spread earlier -- plus whatever the two brokers' quotes
+#    differ by. 18 Nov 2026, pair 294839030/396893456: both brackets at
+#    3789.41, the hedge stopped out first and the prop took profit two minutes
+#    later. The dangerous version of the same race is the one that did not
+#    happen yet: the hedge stops out, the prop never reaches its target, price
+#    reverses and the prop stops out too. On that pair it would have been
+#    -313.87 on the hedge AND -3,393 on the prop, with the cover already gone.
+#
+# 2. `hedge_closes_with_prop`. See the column.
+#
+# 3. `token_trade_max_lots`. See the column.
+#
+# 4. `hedge_news_impacts` / `hedge_news_instruments`. See the columns.
+#
+# `hedge_position.mirror_exit` and `runon_pnl` are what keep (2) from
+# corrupting the model: K's arithmetic describes the mirror, so the mirror's
+# P&L is measured at the moment the prop leg closed and whatever the position
+# does afterwards is booked beside it, not inside it.
+V42 = [
+    "ALTER TABLE factory_policy ADD COLUMN mirror_bracket_buffer_pct REAL",
+    "ALTER TABLE factory_policy ADD COLUMN hedge_closes_with_prop INTEGER",
+    "ALTER TABLE factory_policy ADD COLUMN token_trade_max_lots REAL",
+    "ALTER TABLE factory_policy ADD COLUMN hedge_news_impacts TEXT",
+    "ALTER TABLE factory_policy ADD COLUMN hedge_news_instruments TEXT",
+    """UPDATE factory_policy
+          SET mirror_bracket_buffer_pct = COALESCE(mirror_bracket_buffer_pct, 0.02),
+              hedge_closes_with_prop    = COALESCE(hedge_closes_with_prop, 0),
+              token_trade_max_lots      = COALESCE(token_trade_max_lots, 0.02),
+              hedge_news_impacts        = COALESCE(hedge_news_impacts, '["high"]'),
+              hedge_news_instruments    = COALESCE(hedge_news_instruments,
+                                  '["USD + US Indices + XAUUSD + DXY"]')""",
+    # The hedge price at the moment the prop leg closed, and everything the
+    # position made or lost after that. NULL mirror_exit means the pair never
+    # ran on -- the overwhelming majority, and the old rows besides.
+    "ALTER TABLE hedge_position ADD COLUMN mirror_exit REAL",
+    "ALTER TABLE hedge_position ADD COLUMN runon_pnl REAL NOT NULL DEFAULT 0",
+    # Counted apart from `refusals`, which is the point: a refusal makes a
+    # stage inadmissible as a friction sample because real exposure went
+    # uncovered. A day-count trade covers one ounce and must not.
+    "ALTER TABLE hedge_stage ADD COLUMN token_trades INTEGER NOT NULL DEFAULT 0",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2199,6 +2280,7 @@ MIGRATIONS: dict[int, list[str]] = {
     39: V39,
     40: V40,
     41: V41,
+    42: V42,
 }
 
 

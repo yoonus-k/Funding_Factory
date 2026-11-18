@@ -438,10 +438,29 @@ def hedge_settings(policy) -> dict:
         raw = policy[column] if column in keys else None
         return fallback if raw is None else raw
 
+    def listed(column, fallback):
+        """A JSON list column, with a malformed value falling back rather than
+        reading as 'no filter' -- which would black out on everything."""
+        raw = get(column, None)
+        try:
+            parsed = json.loads(raw or "[]")
+        except (TypeError, ValueError):
+            parsed = []
+        out = [str(x) for x in parsed] if isinstance(parsed, list) else []
+        return out or list(fallback)
+
     return {
         "lead": int(get("hedge_news_lead_minutes", HEDGE_NEWS_LEAD_DEFAULT)),
         "tail": int(get("hedge_news_tail_minutes", HEDGE_NEWS_TAIL_DEFAULT)),
         "enabled": bool(int(get("hedge_news_guard_enabled", 1))),
+        # **BOTH OF THESE USED TO BE HARD-CODED**, which is how an ECB speech
+        # tagged EUR, medium, restriction 0 shut this window on 18 Nov 2026:
+        # every high and medium row on every instrument counted, so the day
+        # held eight windows and one of them was about gold. An empty
+        # instrument list means no instrument filter, which is the old
+        # behaviour and still available on purpose.
+        "impacts": listed("hedge_news_impacts", HEDGE_IMPACTS),
+        "instruments": listed("hedge_news_instruments", ()),
     }
 
 
@@ -471,15 +490,23 @@ def hedge_window(conn: sqlite3.Connection, policy,
         return {"enabled": False, "blocked": False, "window": None,
                 "next": None, "minutes_to_next": None, "stale": False}
 
+    # The two filters, built from the configured lists. `?` placeholders are
+    # generated rather than fixed at two, because the operator decides how many
+    # impact levels and how many instruments count.
+    impacts = cfg["impacts"] or list(HEDGE_IMPACTS)
+    imp_sql = " AND impact IN (%s)" % ",".join("?" * len(impacts))
+    inst = cfg["instruments"]
+    inst_sql = (" AND instrument IN (%s)" % ",".join("?" * len(inst))) if inst else ""
+
     band = timedelta(hours=_GATE_BAND_HOURS)
-    rows = conn.execute("""
+    rows = conn.execute(f"""
         SELECT * FROM news_event
          WHERE at_utc >= ? AND at_utc <= ?
            AND withdrawn_at IS NULL AND ignored = 0
            AND event_type <> 'all-day'
-           AND impact IN (?, ?)
+           {imp_sql}{inst_sql}
          ORDER BY at_utc
-    """, (_iso(at - band), _iso(at + band), *HEDGE_IMPACTS)).fetchall()
+    """, (_iso(at - band), _iso(at + band), *impacts, *inst)).fetchall()
 
     window = None
     for span in merge(rows, cfg["lead"], cfg["tail"]):
@@ -487,12 +514,12 @@ def hedge_window(conn: sqlite3.Connection, policy,
             window = span
             break
 
-    nxt = conn.execute("""
+    nxt = conn.execute(f"""
         SELECT * FROM news_event
          WHERE at_utc > ? AND withdrawn_at IS NULL AND ignored = 0
-           AND event_type <> 'all-day' AND impact IN (?, ?)
+           AND event_type <> 'all-day'{imp_sql}{inst_sql}
          ORDER BY at_utc LIMIT 1
-    """, (_iso(at), *HEDGE_IMPACTS)).fetchone()
+    """, (_iso(at), *impacts, *inst)).fetchone()
 
     minutes = None
     if nxt is not None:
@@ -524,7 +551,40 @@ def hedge_window(conn: sqlite3.Connection, policy,
         "next": _event_brief(nxt) if nxt is not None else None,
         "minutes_to_next": None if minutes is None else round(minutes, 1),
         "lead": cfg["lead"], "tail": cfg["tail"],
+        "impacts": impacts, "instruments": inst,
         "stale": stale, "last_refresh": last["value"] if last else None,
+    }
+
+
+def calendar_options(conn: sqlite3.Connection) -> dict:
+    """Every impact level and instrument tag the calendar actually carries.
+
+    So the settings can be CHECKBOXES rather than a text field somebody has to
+    spell "USD + US Indices + XAUUSD + DXY" into. Counts included because
+    "EUR, 272 rows, 4 of them restricted" is what tells an operator whether
+    adding it would matter.
+    """
+    rows = conn.execute("""
+        SELECT instrument, impact, COUNT(*) n, SUM(restriction) restricted
+          FROM news_event
+         WHERE withdrawn_at IS NULL AND event_type <> 'all-day'
+         GROUP BY instrument, impact
+    """).fetchall()
+    instruments: dict[str, dict] = {}
+    impacts: dict[str, int] = {}
+    for r in rows:
+        name = str(r["instrument"] or "")
+        slot = instruments.setdefault(name, {"instrument": name, "events": 0,
+                                             "restricted": 0})
+        slot["events"] += int(r["n"] or 0)
+        slot["restricted"] += int(r["restricted"] or 0)
+        impacts[str(r["impact"] or "")] = impacts.get(
+            str(r["impact"] or ""), 0) + int(r["n"] or 0)
+    return {
+        "instruments": sorted(instruments.values(),
+                              key=lambda x: -x["events"]),
+        "impacts": [{"impact": k, "events": v} for k, v in
+                    sorted(impacts.items(), key=lambda x: -x[1])],
     }
 
 

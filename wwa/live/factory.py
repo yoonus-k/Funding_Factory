@@ -1281,6 +1281,21 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         safety.clear_alert(conn, f"hedge_refused:{ticket}")
         safety.clear_alert(conn, f"hedge_naked:{ticket}")
 
+    elif kind == "HEDGE_RAN_ON" and ticket:
+        # **WHERE THE MIRROR ENDED.** The prop leg has closed and the hedge was
+        # left on its own brackets, so from here on it is a position with
+        # nothing to mirror. This price is the dividing line: everything
+        # before it is the mirror and belongs to the stage, everything after
+        # it is `runon_pnl` and does not. See HEDGE_CLOSED for the split.
+        #
+        # A missing price leaves `mirror_exit` NULL, and NULL means "the whole
+        # result was the mirror" -- the old behaviour, and the right answer
+        # whenever nothing ran on. COALESCE so a replay cannot move the line.
+        conn.execute("""UPDATE hedge_position
+                           SET mirror_exit=COALESCE(mirror_exit, ?)
+                         WHERE prop_ticket=?""",
+                     ((ev.get("extra") or {}).get("mirror_price"), ticket))
+
     elif kind == "PROP_CLOSED" and ticket:
         conn.execute("UPDATE hedge_position SET prop_exit=? WHERE prop_ticket=?",
                      (ev.get("close_price"), ticket))
@@ -1471,10 +1486,38 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         mine = (owner_id == account_id if owner_id is not None
                 else bool(account_id) and claim_held)
 
+        # **WHAT MIRRORED SOMETHING, AND WHAT RAN ON AFTER IT.**
+        #
+        # With `hedge_closes_with_prop` off the mirror is left on its own
+        # brackets when the prop leg closes, so the position can go on winning
+        # or losing with nothing to mirror. K's arithmetic describes the mirror
+        # ONLY -- `promised = -moved% x K` compares the hedge against the prop
+        # account's movement -- so booking the whole result into the stage
+        # would feed `Friction.observe_stage_result` a number with no
+        # counterpart in its denominator and teach it nonsense.
+        #
+        # `mirror_exit` is the hedge's price at the moment the prop leg closed,
+        # reported by the agent. Everything before it is the mirror and goes to
+        # the ledger; everything after it is a position nobody was hedging, and
+        # is booked beside it where it can be read on its own.
+        mirror_pnl, runon = pnl, 0.0
+        split_row = conn.execute(
+            "SELECT hedge_entry, mirror_exit, lots, hedge_side "
+            "  FROM hedge_position WHERE prop_ticket=?", (ticket,)).fetchone()
+        if (split_row is not None and split_row["mirror_exit"] is not None
+                and split_row["hedge_entry"] and split_row["lots"]):
+            contract = float((ev.get("extra") or {}).get("contract_size")
+                             or 100.0)
+            way = -1.0 if str(split_row["hedge_side"] or "").lower() == "sell"                 else 1.0
+            mirror_pnl = (float(split_row["mirror_exit"])
+                          - float(split_row["hedge_entry"])) * way                 * float(split_row["lots"]) * contract
+            runon = pnl - mirror_pnl
         conn.execute("""UPDATE hedge_position SET state='closed', closed_at=?,
-                            hedge_exit=?, realised_pnl=?, exec_cost=?, note=?
+                            hedge_exit=?, realised_pnl=?, exec_cost=?, note=?,
+                            runon_pnl=?
                         WHERE prop_ticket=?""",
-                     (now(), ev.get("close_price"), pnl, cost, note, ticket))
+                     (now(), ev.get("close_price"), pnl, cost, note, runon,
+                      ticket))
         if guessed and not unmeasured:
             safety.raise_alert(
                 conn, "hedge_unmeasured", "warn",
@@ -1536,9 +1579,26 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                     basis_price = abs(row["prop_entry"] - row["hedge_entry"])
                 if row["prop_sl"]:
                     stop_price = abs(row["prop_entry"] - row["prop_sl"])
+            # The MIRROR's P&L, not the position's. They are the same number
+            # unless the pair ran on past the prop leg; see the split above.
             hedger.observe_trade(
-                conn, account_id, hedge_pnl=pnl, exec_cost=cost,
+                conn, account_id, hedge_pnl=mirror_pnl, exec_cost=cost,
                 basis_points=basis_price, stop_distance_points=stop_price)
+            if abs(runon) > 0.005:
+                # Real money, in the float, with no counterpart in the prop
+                # account. Said once per pair rather than folded silently into
+                # a stage total that is supposed to describe a mirror.
+                safety.raise_alert(
+                    conn, "hedge_ran_on", "info",
+                    f"hedge for prop {ticket} ran on past the prop leg and "
+                    f"booked {runon:+,.2f} on its own",
+                    f"hedge_ran_on:{ticket}", account_id=account_id,
+                    detail={"mirror_pnl": round(mirror_pnl, 2),
+                            "runon_pnl": round(runon, 2),
+                            "total": round(pnl, 2),
+                            "note": "hedge_closes_with_prop is off, so the "
+                                    "mirror was left on its own brackets. "
+                                    "Only the mirror part is in the stage."})
             # The ledger has moved. The BALANCE has not yet -- it arrives on the
             # hedge agent's next heartbeat, seconds behind -- so the comparison
             # is made there instead. Asking here raised a drift of exactly this
@@ -1563,6 +1623,29 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
 
     elif kind == "HEDGE_CONFIRMED" and ticket:
         pass            # the hedge role acts on it; nothing more to record here
+
+    elif kind == "HEDGE_TOKEN" and ticket:
+        # **A DAY-COUNT TRADE: RECORDED, TAGGED, NEVER ALERTED.**
+        #
+        # Firms require a minimum number of trading days, so a stage that has
+        # already made its target still has to show up and trade. A 0.01-lot
+        # prop trade asks for 0.0006 hedge lots against a 0.01 broker minimum,
+        # so nothing can be placed -- and nothing should be: one ounce of gold
+        # against a 10% max loss cannot move the drawdown the hedge is sized
+        # against.
+        #
+        # It used to arrive as HEDGE_REFUSED, which is a critical and which
+        # makes the whole stage inadmissible as a friction sample. Four
+        # trading days would have cost four criticals and the measurement.
+        conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
+                            symbol, prop_side, lots, state, note, opened_at)
+                        VALUES (?,?,?,?,?,'token',?,?)
+                        ON CONFLICT(prop_ticket) DO UPDATE SET
+                            state='token', note=excluded.note""",
+                     (ticket, account_id, ev.get("symbol"), ev.get("side"),
+                      ev.get("volume"), ev.get("reason")
+                      or "day-count trade, too small to hedge", now()))
+        hedger.bump_stage(conn, account_id, token_trades=1)
 
     elif kind == "HEDGE_REFUSED" and ticket:
         conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
@@ -2884,6 +2967,12 @@ def _check_naked(conn: sqlite3.Connection, account_id: int,
                 and str(pair["state"]) not in ("closed", "refused")
                 and ticket not in resting):
             continue
+        # **A DAY-COUNT TRADE IS UNCOVERED ON PURPOSE AND IS NOT NAKED.** It
+        # has no hedge ticket and never will -- that is what makes it a token
+        # -- so without this it would ring the pairing alarm for as long as it
+        # stayed open, which is the whole day it exists to fill.
+        if pair is not None and str(pair["state"]) == "token":
+            continue
         # HOW LONG IT HAS BEEN UNCOVERED. For a pair that was closed, that is
         # from the close; for one that never existed, from the fill event, so
         # the grace is counted from the moment the prop trade appeared rather
@@ -4072,14 +4161,28 @@ def preflight(conn: sqlite3.Connection) -> dict:
             # out. See `db.local_hhmm`: the page converts timestamps, but a
             # clock time baked into a sentence has already lost the chance.
             until = db.local_hhmm(nw["window"]["to"])
-            check("news", "news window", False,
-                  f"inside a high-impact window ({titles}) until "
+            # **A WARNING, NOT A BLOCKER, BECAUSE IT BLOCKS NOTHING.** The
+            # router gates on `news.guard` -- the firm's rule -- and the agent
+            # gates on what the broker says it will take, asked through
+            # `order_check`. This row is the calendar's opinion about leverage,
+            # and the one time it was measured, on 28 Oct, the cap it predicts
+            # was not applied at all: a hedge filled 2.5 minutes before the
+            # FOMC statement at 1:2000.
+            #
+            # Drawn red it turned the gate light to BLOCKED eight times on
+            # 18 Nov -- seven of them for speeches in currencies this fleet
+            # does not trade -- and `_check_gate` escalated each one to a
+            # critical whenever a prop position happened to be open. A red
+            # light that stops nothing, seven times a day, is how an operator
+            # learns to ignore red.
+            check("news", "news window", True,
+                  f"inside a news window ({titles}) until "
                   f"{until} {db.DISPLAY_TZ_LABEL}",
                   f"spreads widen, and Exness publishes a 1:{news_cap} cap "
                   "on new gold around these. The margin rows ask the broker "
                   "directly, so if the cap is applied it shows up there as a "
                   "fact - it was not applied on 28 Oct",
-                  value=f"shut until {until}")
+                  warn=True, value=f"window until {until}")
         elif nw.get("minutes_to_next") is not None and nw["minutes_to_next"] <= 60:
             nxt = nw.get("next") or {}
             check("news", "news window", True,

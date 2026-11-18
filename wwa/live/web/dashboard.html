@@ -2251,6 +2251,11 @@
            rule that gave every one of them `margin-left:auto` would push them
            apart instead of right. */
         #alerts-clear-all { white-space:nowrap; flex:0 0 auto; margin-left:auto; }
+        /* The news checklists. Two columns on a desktop, one on a phone, and
+           the whole row is a click target. */
+        .check-grid { display:grid; gap:.25rem .9rem; margin-top:.4rem;
+                      grid-template-columns:repeat(auto-fill, minmax(15rem, 1fr)); }
+        .check-grid .check { margin:0; }
         /* `.spacer` only pushed things right inside `.panel-head`, so every
            card title here drew its button tight against the heading and the
            right half of the bar stayed empty. Both the News and Channel cards
@@ -4027,7 +4032,71 @@
                     <label class="check"><input type="checkbox" id="fp-brackets">
                         Mirror brackets
                         <span class="hint">the hedge carries the prop trade's SL/TP inverted,
-                            so both legs close at the same price with no live link. Leave on.</span>
+                            so it self-terminates if this process dies. Leave on.</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="fp-closewith">
+                        Close the hedge with the prop leg
+                        <span class="hint">OFF means the mirror is left on its own brackets
+                            when the prop trade closes — its loss is already capped by its
+                            stop, and price turning back can still reach its target. What it
+                            makes or loses after that is booked apart from the stage, because
+                            K's arithmetic only describes the part that mirrored something.
+                            <b>A mirror left running still uses margin and still counts
+                            against the max hedge lots.</b></span>
+                    </label>
+                </div>
+
+                <!-- **THE BRACKETS CANNOT SIT ON THE PROP'S OWN NUMBERS.** A
+                     prop long takes profit at the BID; its mirror short stops
+                     out at the ASK, so the hedge is closed a whole spread
+                     early — every time. 18 Nov 2026: both brackets at 3789.41,
+                     the hedge stopped out, the prop reached it two minutes
+                     later. The version that had not happened yet is the one
+                     that matters: hedge stopped out, prop misses its target,
+                     price reverses, prop stops out too — both legs lose. -->
+                <p class="form-section" style="margin-top:1.2rem;">Mirror brackets</p>
+                <div class="form-grid">
+                    <label>Push the mirror's brackets out by %<input
+                           name="mirror_bracket_buffer_pct" id="fp-bracketbuf"
+                           type="number" step="0.005" min="0" max="1"
+                           style="width:7rem">
+                        <span class="hint">percent of price. The hedge's stop goes this far
+                            BEYOND the prop's target and its target this far beyond the prop's
+                            stop, so the broker can never close the mirror before the agent
+                            sees the prop leg close. 0.02 is $0.76 on gold at 3790, against a
+                            measured basis of 0.564. <b>0 restores the old behaviour</b>, where
+                            the hedge always stopped out first.</span>
+                    </label>
+                    <label>Day-count trade, up to lots<input
+                           name="token_trade_max_lots" id="fp-tokenlots"
+                           type="number" step="0.01" min="0" style="width:7rem">
+                        <span class="hint">a prop trade this size or smaller is a
+                            <b>day-count trade</b> — placed to satisfy a minimum-trading-days
+                            rule, too small to hedge and too small to matter. Tagged and
+                            recorded, never hedged, never alerted, and it does not disqualify
+                            the stage as a friction sample. 0 turns it off and they go back to
+                            being critical refusals.</span>
+                    </label>
+                </div>
+
+                <!-- The HEDGE broker's leverage window, which is a different
+                     question from the prop firm's news rule and used to be
+                     hard-coded to every high and medium event on every
+                     instrument: eight windows on 18 Nov, one of them about
+                     gold. -->
+                <p class="form-section" style="margin-top:1.2rem;">News window — the hedge broker</p>
+                <div class="form-grid" style="grid-template-columns:1fr;">
+                    <label style="display:block;">Impact levels that count
+                        <span class="hint">which calendar rows can restrict leverage at the
+                            hedge broker. This is NOT the prop firm's news rule — that one
+                            filters on the firm's own restricted flag and is unchanged.</span>
+                        <div id="fp-newsimpacts" class="check-grid"></div>
+                    </label>
+                    <label style="display:block;">Instruments that count
+                        <span class="hint">tick the ones whose releases actually move the
+                            instrument being hedged. None ticked means no instrument filter at
+                            all, which is the old behaviour.</span>
+                        <div id="fp-newsinstruments" class="check-grid"></div>
                     </label>
                 </div>
 
@@ -10732,6 +10801,44 @@ reset ${reset.accounts} account(s) to eval1 and `
 
            Blank means "leave it alone", never "set it to zero" -- several of
            these have a meaningful zero. */
+        /* The ticked values of a checklist, in the order they were drawn. */
+        const ticked = (id) => Array.from(
+            document.getElementById(id).querySelectorAll('input:checked'))
+            .map(el => el.value);
+
+        /* **CHECKBOXES BUILT FROM THE CALENDAR ITSELF.** The alternative is a
+           text field somebody has to spell "USD + US Indices + XAUUSD + DXY"
+           into exactly -- which is how the instrument filter went untouched
+           long enough for an ECB speech to shut the window eight times a day.
+           Counts are shown because "EUR, 272 events, 4 restricted" is what
+           tells you whether ticking it would matter. */
+        async function drawNewsChecklists(pol) {
+            let opts = { impacts: [], instruments: [] };
+            try { opts = await getJSON('/factory/news/options'); } catch (e) {}
+            const chosen = (raw, fallback) => {
+                try {
+                    const v = JSON.parse(raw || 'null');
+                    return Array.isArray(v) ? v : fallback;
+                } catch (e) { return fallback; }
+            };
+            const impacts = chosen(pol.hedge_news_impacts, ['high']);
+            const insts = chosen(pol.hedge_news_instruments, []);
+            const box = (id, rows, on, pick) => {
+                document.getElementById(id).innerHTML = rows.map(r => {
+                    const v = pick(r);
+                    return `<label class="check"><input type="checkbox"`
+                        + ` value="${escapeHtml(v)}"`
+                        + `${on.includes(v) ? ' checked' : ''}> `
+                        + `${escapeHtml(v)} <span class="hint">${r.events} event(s)`
+                        + `${r.restricted ? ', ' + r.restricted + ' restricted' : ''}`
+                        + `</span></label>`;
+                }).join('') || '<span class="hint">the calendar is empty</span>';
+            };
+            box('fp-newsimpacts', opts.impacts || [], impacts, r => r.impact);
+            box('fp-newsinstruments', opts.instruments || [], insts,
+                r => r.instrument);
+        }
+
         document.getElementById('btn-factory-settings').addEventListener('click', async () => {
             const pol = (factoryCache && factoryCache.policy)
                         || (await getJSON('/factory/state')).policy;
@@ -10754,6 +10861,13 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('fp-costaware').checked = !!pol.cost_aware_sizing;
             document.getElementById('fp-basislambda').checked = !!pol.include_basis_in_lambda;
             document.getElementById('fp-brackets').checked = !!pol.mirror_brackets;
+            document.getElementById('fp-closewith').checked =
+                !!pol.hedge_closes_with_prop;
+            document.getElementById('fp-bracketbuf').value =
+                pol.mirror_bracket_buffer_pct ?? 0.02;
+            document.getElementById('fp-tokenlots').value =
+                pol.token_trade_max_lots ?? 0.02;
+            await drawNewsChecklists(pol);
             document.getElementById('fp-blowout').value = pol.on_basis_blowout || 'alert';
             document.getElementById('fp-capaction').value =
                 pol.hedge_capacity_action || 'warn';
@@ -10785,6 +10899,15 @@ reset ${reset.accounts} account(s) to eval1 and `
             body.cost_aware_sizing = document.getElementById('fp-costaware').checked;
             body.include_basis_in_lambda = document.getElementById('fp-basislambda').checked;
             body.mirror_brackets = document.getElementById('fp-brackets').checked;
+            body.hedge_closes_with_prop =
+                document.getElementById('fp-closewith').checked;
+            body.mirror_bracket_buffer_pct =
+                Number(document.getElementById('fp-bracketbuf').value || 0);
+            body.token_trade_max_lots =
+                Number(document.getElementById('fp-tokenlots').value || 0);
+            body.hedge_news_impacts = JSON.stringify(ticked('fp-newsimpacts'));
+            body.hedge_news_instruments =
+                JSON.stringify(ticked('fp-newsinstruments'));
             body.on_basis_blowout = document.getElementById('fp-blowout').value;
             body.hedge_capacity_action =
                 document.getElementById('fp-capaction').value;

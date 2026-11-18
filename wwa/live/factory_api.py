@@ -25,7 +25,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from . import factory, hedger, safety, wiring
+from . import factory, hedger, news, safety, wiring
 from .auth import ACTOR, DASHBOARD, MASTER
 from .db import get_db
 
@@ -317,6 +317,18 @@ def advance(body: dict, actor: str = ACTOR):
     if terminal and account_id and outcome == "passed":
         result["wiring"] = _wire(account_id, terminal, password, actor)
     return result
+
+
+@router.get("/factory/news/options", dependencies=[DASHBOARD])
+def news_options():
+    """Every impact level and instrument tag the calendar actually carries.
+
+    So the hedge news window's two filters can be CHECKBOXES. They were
+    hard-coded -- every high and medium event on every instrument -- which on
+    18 Nov 2026 meant eight windows in a day where one of them was about gold.
+    """
+    with get_db() as conn:
+        return news.calendar_options(conn)
 
 
 @router.get("/factory/terminals", dependencies=[DASHBOARD])
