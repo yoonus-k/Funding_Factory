@@ -94,7 +94,13 @@ REASON_LABEL = {
     SKIP_NEAR_FAIL: "too near the fail line",
     SKIP_DAILY_LOCK: "too near the daily loss limit",
     SKIP_ACCOUNT_CLOSED: "account closed",
-    SKIP_ACCOUNT_LOCKED: "routing locked by hand",
+    # **NOT "BY HAND".** Most of these locks are not. `safety` locks an
+    # account when it breaches the fail line, when it breaches the daily
+    # limit, and -- the one that is not a fault -- when it REACHES ITS
+    # TARGET. Calling every one of them "by hand" sent an operator looking
+    # for a switch they had never flipped, on the one lock that exists to
+    # protect them. The real reason travels on the verdict's `detail`.
+    SKIP_ACCOUNT_LOCKED: "routing locked",
     SKIP_AWAITING_RECON: "not reconciled since restart",
     SKIP_FLEET_RISK_CAP: "fleet risk cap reached",
     SKIP_FACTORY_UNWATCHED: "hedged, but the prop agent is not on it",
@@ -673,8 +679,30 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
             # reaching here is a bug, and saying so costs one comparison.
             verdicts.append(skip(SKIP_ACCOUNT_CLOSED))
             continue
-        if row["routing_locked"]:
+        # **THE TARGET LOCK IS THE ONE LOCK THAT PROTECTS A WIN**, and it is
+        # the only one that can be reasoned past. The others lock a corpse: a
+        # breached fail line, a breached day, an operator stopping an account.
+        # This one fires the moment an evaluation makes its target, because
+        # from then on every further trade is pure downside -- the firm pays
+        # on the target being reached, not on how far past it you got.
+        #
+        # But "pure downside" is a statement about SIZE, and a trade that
+        # cannot give the target back is not what it is protecting against.
+        # Firms also require a minimum number of trading days, so a passed
+        # account still has to show up and trade -- and with this lock
+        # absolute, the only way to do that was to unlock a winning account
+        # by hand and remember to lock it again. An account left unlocked at
+        # 3.33% is exactly the loss the guard was written to prevent.
+        #
+        # So the decision is DEFERRED until the trade has been sized, and
+        # taken below against what it actually risks.
+        target_lock = bool(row["routing_locked"]) and str(
+            row["routing_lock_reason"] or "") == safety.TARGET_LOCK_REASON
+        if row["routing_locked"] and not target_lock:
             # One account stopped, not the fleet. Binning a loser is normal here.
+            # The reason travels: "locked" is a state, "fail line breached" is
+            # the thing to go and read.
+            verdict["detail"] = str(row["routing_lock_reason"] or "")
             verdicts.append(skip(SKIP_ACCOUNT_LOCKED))
             continue
         if row["account_id"] not in reconciled:
@@ -718,6 +746,35 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
         base = float(row["starting_balance"] or 0.0)
         balance = float(row["balance"] or 0.0) or base
         risk_amount = risk_amount_for(row, policy)
+
+        # **A TRADE THAT CANNOT GIVE THE TARGET BACK MAY PASS THE TARGET
+        # LOCK.** `room["target"]` is the distance still to go and is NEGATIVE
+        # once the target is made, so its negation is how far past the line
+        # this account already is. If a full loss on this trade still leaves
+        # it at or above the target, the pass is not at stake and the lock has
+        # nothing to say about it.
+        #
+        # Measured in money rather than lots on purpose: this function has no
+        # contract specs -- see `evaluate` on why it is all in R -- and the
+        # thing the lock protects is a balance, not a volume. Everything else
+        # still applies; the daily gate below is what stops a passed account
+        # a long way above its target taking a large trade on this exemption.
+        if target_lock:
+            above_target = -float(room["target"] or 0.0)
+            if risk_amount > above_target:
+                verdict["detail"] = (
+                    f"the target is made and this trade risks "
+                    f"{risk_amount:,.2f}, which is more than the "
+                    f"{above_target:,.2f} it is clear by - it could give the "
+                    f"pass back. A trade small enough to be a trading-day "
+                    f"entry would be copied")
+                verdicts.append(skip(SKIP_ACCOUNT_LOCKED))
+                continue
+            verdict["detail"] = (
+                f"target made and routing locked, but this risks "
+                f"{risk_amount:,.2f} against {above_target:,.2f} of clearance "
+                f"- it cannot give the pass back, so it is copied as a "
+                f"trading-day entry")
 
         # **THE TWO LINES ARE NOT THE SAME KIND OF LINE, and treating them
         # alike was dangerous.**
