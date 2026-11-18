@@ -4761,6 +4761,21 @@
            fetch deferred the continuation past the declaration. That is not a
            thing anybody should have to reason about to add a column, so the
            shared formatters sit above everything that uses them. */
+        /* **A RISK PERCENT IS NOT A TWO-DECIMAL NUMBER.** A day-count trade
+           runs at 0.001%, which `toFixed(2)` renders as "0.00%" -- a column
+           saying this account risks NOTHING, on an account that is about to
+           trade. Two decimals for the ordinary case, and as many as it takes
+           (up to five) for a figure that would otherwise round away to zero. */
+        const fRisk = (v) => {
+            if (v === null || v === undefined || v === '') return 'not set';
+            const n = Number(v);
+            if (!Number.isFinite(n)) return 'not set';
+            if (n !== 0 && Math.abs(n) < 0.005) {
+                return n.toFixed(5).replace(/0+$/, '').replace(/\.$/, '') + '%';
+            }
+            return n.toFixed(2) + '%';
+        };
+
         const fNum = (v, dp = 2) => (v === null || v === undefined)
             ? '—'
             : Number(v).toLocaleString(undefined,
@@ -6554,7 +6569,7 @@
                     <td class="num" title="What one trade here may lose. The slave sizes from it.">${
                         a.risk_pct === null || a.risk_pct === undefined
                             ? '<span class="unset">—</span>'
-                            : Number(a.risk_pct).toFixed(2) + '%'}</td>
+                            : fRisk(a.risk_pct)}</td>
                     <!-- Where the account IS, against the base it started this
                          phase on. Not a distance to a line, which is why it is
                          the only share here that carries a sign. -->
@@ -6746,7 +6761,7 @@
                       value: a.firm_label || a.firm_id },
                     { act: 'risk', icon: '◎', label: 'Risk per trade',
                       value: (a.risk_pct === null || a.risk_pct === undefined)
-                          ? 'not set' : Number(a.risk_pct).toFixed(2) + '%' },
+                          ? 'not set' : fRisk(a.risk_pct) },
                     { act: 'login', icon: '🔑', label: 'Broker credentials',
                       value: a.broker_login || 'none on file' },
                     { rule: true },
@@ -6763,7 +6778,7 @@
                   value: a.firm_label || a.firm_id },
                 { act: 'risk', icon: '\u25ce', label: 'Risk per trade',
                   value: (a.risk_pct === null || a.risk_pct === undefined)
-                      ? 'not set' : Number(a.risk_pct).toFixed(2) + '%' },
+                      ? 'not set' : fRisk(a.risk_pct) },
                 { act: 'login', icon: '\ud83d\udd11', label: 'Broker credentials',
                   value: a.broker_login || 'none on file' },
                 { rule: true },
@@ -8577,7 +8592,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                     : 'room today <b>' + fNum(SZ.room_daily, 2) + '</b>',
                  SZ.room_fail == null ? null
                     : 'to the fail line <b>' + fNum(SZ.room_fail, 2) + '</b>',
-                 'a ' + fNum(SZ.risk_pct, 2) + '% trade risks <b>'
+                 'a ' + fRisk(SZ.risk_pct) + ' trade risks <b>'
                     + fNum(SZ.risk_amount, 2) + '</b>']
                     .filter(Boolean).join(' &middot; ')
                 + (SZ.over_room
