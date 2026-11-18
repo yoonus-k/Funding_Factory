@@ -8716,7 +8716,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td>${state}</td>
                     <td>${(q.state === 'held' || q.state === 'pending') && pol.require_confirm
                         ? `<button class="act" data-act="factory-confirm" data-id="${q.prop_ticket}"
-                                   title="Release this hedge to the agent">✔ send</button>` : ''}</td>
+                                   title="Release this hedge to the agent">✔ send</button>` : ''
+                      }${q.hedge_ticket && !['closed','refused','token'].includes(q.state)
+                        ? `<button class="act warn" data-act="factory-close" data-id="${q.prop_ticket}"
+                                   title="Close this mirror NOW. The only alternative was a VNC session to the hedge terminal. There is no button for the prop leg: the prop side is read-only — close that trade on the MASTER and the copier closes the prop copy.">✕ close hedge</button>` : ''}</td>
                 </tr>`;
             }).join('');
             document.getElementById('factory-pairs-empty').textContent =
@@ -10857,10 +10860,32 @@ reset ${reset.accounts} account(s) to eval1 and `
         });
 
         document.getElementById('panel-factory').addEventListener('click', async (event) => {
-            if (event.target.dataset.act !== 'factory-confirm') return;
-            const result = await post('/factory/confirm',
-                                      { prop_ticket: Number(event.target.dataset.id) });
-            if (result) { toast('hedge released to the agent', 'good'); renderFactory(); }
+            const act = event.target.dataset.act;
+            const ticket = Number(event.target.dataset.id);
+            if (act === 'factory-confirm') {
+                const result = await post('/factory/confirm', { prop_ticket: ticket });
+                if (result) { toast('hedge released to the agent', 'good'); renderFactory(); }
+                return;
+            }
+            /* **CLOSING A MIRROR FROM THE PAGE.** The control host holds no
+               terminal, so this puts an instruction on the same bus the
+               confirmation uses and the agent acts on its next poll. The toast
+               says "asked", not "closed", because the state on this table is
+               the only thing that can say the broker took it. */
+            if (act === 'factory-close') {
+                if (!confirm(`Close the hedge on prop ticket ${ticket}?
+
+`
+                    + `This asks the hedge agent to close its leg at market now. `
+                    + `It does NOT touch the prop trade — the prop side is `
+                    + `read-only. To close that one, close it on the MASTER and `
+                    + `the copier closes the prop copy with it.`)) return;
+                const result = await post('/factory/hedge/close', { prop_ticket: ticket });
+                if (result) {
+                    toast(`asked the agent to close hedge ${result.hedge_ticket}`, 'good');
+                    renderFactory();
+                }
+            }
         });
 
         // ---- factory settings ----------------------------------------------

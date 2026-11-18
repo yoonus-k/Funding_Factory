@@ -319,6 +319,19 @@ def advance(body: dict, actor: str = ACTOR):
     return result
 
 
+@router.post("/factory/hedge/close")
+def close_hedge(body: dict, actor: str = ACTOR):
+    """Ask the hedge agent to close one mirror now.
+
+    The control host holds no terminal, so this puts an instruction on the bus
+    and the agent acts on its next poll. There is no equivalent for the prop
+    leg on purpose: the prop side is read-only. Close the trade on the master
+    and the copier closes the prop copy.
+    """
+    with get_db() as conn:
+        return _apply(factory.close_hedge(conn, body, actor=actor), conn)
+
+
 @router.get("/factory/news/options", dependencies=[DASHBOARD])
 def news_options():
     """Every impact level and instrument tag the calendar actually carries.

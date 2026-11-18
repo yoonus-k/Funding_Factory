@@ -976,6 +976,64 @@ def confirm(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     return {"ok": True, "prop_ticket": ticket}
 
 
+def close_hedge(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
+    """Ask the hedge agent to close one mirror now.
+
+    **THE ONE CONTROL THE OPERATOR DID NOT HAVE.** Until now a hedge could be
+    closed by its brackets, by the dead man, or by somebody opening a VNC
+    session to MT5-2 and clicking on the terminal -- and that last one is the
+    procedure this whole control plane exists to replace.
+
+    It became urgent with `hedge_closes_with_prop` off: a mirror now OUTLIVES
+    its prop leg by design, so there is routinely a position open that nothing
+    on the page could act on.
+
+    THE PROP LEG IS NOT THE SAME QUESTION and has no button here. The prop side
+    is read-only -- the factory never sends an order to a prop account, which
+    is the compliance argument and is structural rather than a promise. Close
+    the trade on the MASTER and the copier closes the prop copy with it.
+
+    Same bus as `confirm`, for the same reason: a second channel would be a
+    second place for "is this pair live?" to be answered, and the two would
+    eventually disagree.
+    """
+    ticket = body.get("prop_ticket")
+    if not ticket:
+        return _refuse("prop_ticket is required")
+    row = conn.execute(
+        "SELECT state, hedge_ticket, symbol, lots FROM hedge_position "
+        " WHERE prop_ticket=?", (ticket,)).fetchone()
+    if row is None:
+        return _refuse(f"no hedge_position for prop ticket {ticket}")
+    if row["hedge_ticket"] is None:
+        return _refuse(f"prop ticket {ticket} has no hedge leg to close "
+                       f"(state {row['state']})")
+    if str(row["state"]) in ("closed", "refused", "token"):
+        return _refuse(f"prop ticket {ticket} is {row['state']}, "
+                       f"there is nothing open to close")
+
+    conn.execute("""INSERT OR IGNORE INTO factory_event (key, kind, prop_ticket,
+                        payload, source_node, at_ts, received_at)
+                    VALUES (?,?,?,?,?,?,?)""",
+                 (f"HEDGE_CLOSE_REQUESTED:{ticket}", "HEDGE_CLOSE_REQUESTED",
+                  ticket,
+                  json.dumps({"kind": "HEDGE_CLOSE_REQUESTED",
+                              "at": now(), "source_role": "server",
+                              "prop_ticket": int(ticket),
+                              "reason": f"closed by {actor}"}),
+                  "server", now(), now()))
+    safety.audit(conn, actor, "factory.close_hedge", "hedge_position",
+                 str(ticket), before={"state": row["state"],
+                                      "hedge_ticket": row["hedge_ticket"]})
+    # Deliberately not reported as done. The control host holds no terminal:
+    # all it can say is that the instruction is on the wire, and the pair's
+    # state on the page is what says whether the broker took it.
+    return {"ok": True, "prop_ticket": ticket,
+            "hedge_ticket": row["hedge_ticket"],
+            "note": "asked the hedge agent to close it; the pair's state "
+                    "updates when the broker confirms"}
+
+
 def set_policy(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     """Append a policy version. Never an in-place update: the superseded row is
     the record of what the fleet was actually running at the time."""
