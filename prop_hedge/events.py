@@ -66,6 +66,10 @@ class Kind(str, Enum):
     #: by the prop role's own -- or, arriving first, would overwrite
     #: `prop_exit` with the null this side does not know.
     HEDGE_RAN_ON = "HEDGE_RAN_ON"
+    #: The operator asked, from the dashboard, for one mirror to be closed
+    #: now. Server-originated, like HEDGE_CONFIRMED -- the control host holds
+    #: no terminal, so it puts the instruction on the bus and this agent acts.
+    HEDGE_CLOSE_REQUESTED = "HEDGE_CLOSE_REQUESTED"
 
 
 class Side(str, Enum):

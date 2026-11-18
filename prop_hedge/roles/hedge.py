@@ -175,6 +175,8 @@ class HedgeRole:
                 return []
             case Kind.HEDGE_CONFIRMED:
                 return self._on_confirmed(ev)
+            case Kind.HEDGE_CLOSE_REQUESTED:
+                return self._on_close_requested(ev)
             case _:
                 return []
 
@@ -925,6 +927,28 @@ class HedgeRole:
         except Exception as exc:
             log.debug("cannot tell what leg %s is: %s", pair.hedge_ticket, exc)
         return pair.state == "pending"
+
+    def _on_close_requested(self, ev: Event) -> list[Action]:
+        """The operator asked for this mirror to be closed, from the page.
+
+        **THE DOOR THAT DID NOT EXIST.** A hedge could be closed by its
+        brackets, by the dead man, or by somebody opening a VNC session to the
+        terminal -- and the last one is what this control plane exists to
+        replace. It matters more now that a mirror outlives its prop leg by
+        default: there is routinely a position open that nothing on the page
+        could act on.
+
+        Idempotent by state, not by the event: `factory_event` dedupes
+        delivery on its key, but a replay after a restart would still arrive,
+        and asking a broker to close a position that is already gone is an
+        error that reads like a fault.
+        """
+        pair = self.store.get_pair(ev.prop_ticket)
+        if not pair or pair.hedge_ticket is None:
+            return []
+        if pair.state in ("closed", "closing"):
+            return []
+        return self._close_hedge(pair, ev.reason or "closed from the dashboard")
 
     def _on_prop_closed(self, ev: Event) -> list[Action]:
         """The prop leg is gone, or partly gone. Match it."""

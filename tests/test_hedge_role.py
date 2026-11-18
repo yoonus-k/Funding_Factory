@@ -1659,3 +1659,42 @@ class TestDayCountTrades:
         role.mandate.token_trade_max_lots = 0.0
         acts = role.handle(prop_market_fill(ticket=9004, volume=0.01))
         assert [a.kind for a in acts] == ["refused"]
+
+
+class TestClosingAMirrorFromTheDashboard:
+    """The door that did not exist: a hedge could be closed by its brackets,
+    by the dead man, or by somebody on a VNC session clicking the terminal."""
+
+    def test_the_request_closes_the_leg(self, role, store):
+        role.handle(prop_market_fill())
+        hedge_ticket = store.get_pair(5001).hedge_ticket
+        acts = role.handle(Event(kind=Kind.HEDGE_CLOSE_REQUESTED,
+                                 source_role="server", prop_ticket=5001,
+                                 reason="closed by operator"))
+        assert [a.kind for a in acts] == ["closed"]
+        assert hedge_ticket not in {p.ticket for p in role.session.positions()}
+
+    def test_a_replay_after_the_close_does_nothing(self, role, store):
+        """`factory_event` dedupes delivery, but a restart can still replay it,
+        and asking a broker to close a position that is gone reads as a fault."""
+        role.handle(prop_market_fill())
+        role.handle(Event(kind=Kind.HEDGE_CLOSE_REQUESTED, prop_ticket=5001))
+        again = role.handle(Event(kind=Kind.HEDGE_CLOSE_REQUESTED, prop_ticket=5001))
+        assert again == []
+
+    def test_an_unknown_pair_is_ignored(self, role, store):
+        assert role.handle(Event(kind=Kind.HEDGE_CLOSE_REQUESTED,
+                                 prop_ticket=999999)) == []
+
+    def test_it_closes_a_mirror_that_outlived_its_prop_leg(self, role, store):
+        """The case it exists for: run-on is the default, so the position is
+        open with nothing left to mirror."""
+        role.handle(prop_market_fill())
+        ran = role.handle(Event(kind=Kind.PROP_CLOSED, prop_ticket=5001,
+                                close_price=2657.56, volume=1.0,
+                                volume_closed=1.0))
+        assert [a.kind for a in ran] == ["ran_on"]
+        assert role.open_hedge_lots() > 0
+        acts = role.handle(Event(kind=Kind.HEDGE_CLOSE_REQUESTED, prop_ticket=5001))
+        assert [a.kind for a in acts] == ["closed"]
+        assert role.open_hedge_lots() == 0.0
