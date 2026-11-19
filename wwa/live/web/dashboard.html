@@ -2281,7 +2281,51 @@
                       letter-spacing:.05em; padding:.1rem .4rem; border-radius:999px;
                       border:1px solid rgba(94,129,244,.45);
                       background:rgba(94,129,244,.14); color:var(--text-main); }
-        .payout-foot { display:block; margin-top:.35rem; opacity:.8; }
+        /* **THE `!` BADGE AND ITS HOVER.** Every card used to carry its
+           explanation under the number, which is how four figures became a
+           wall of text. The sentences still matter -- they say what a number
+           means and what to do about it -- so they live here and appear on
+           demand. `attr(data-tip)` renders no markup, which is why `info()`
+           strips it. */
+        .card-info {
+            position:relative; margin-left:auto; flex:0 0 auto;
+            width:17px; height:17px; border-radius:50%;
+            display:inline-flex; align-items:center; justify-content:center;
+            font-size:11px; font-weight:700; line-height:1; cursor:help;
+            color:var(--warn,#e0a800); border:1.5px solid var(--warn,#e0a800);
+            background:rgba(224,168,0,.10); user-select:none;
+        }
+        .card-info::after {
+            content:attr(data-tip);
+            position:absolute; top:calc(100% + .45rem); right:-.2rem;
+            width:min(23rem, 70vw); padding:.6rem .7rem; border-radius:10px;
+            background:var(--field-bg,#141821); border:1px solid var(--ov-12);
+            box-shadow:0 10px 30px rgba(0,0,0,.55);
+            font-size:.75rem; font-weight:400; line-height:1.55;
+            color:var(--text-dim); text-align:left; white-space:normal;
+            opacity:0; visibility:hidden; transform:translateY(-3px);
+            transition:opacity .14s ease, transform .14s ease; z-index:60;
+            pointer-events:none;
+        }
+        .card-info:hover::after, .card-info:focus-visible::after {
+            opacity:1; visibility:visible; transform:translateY(0);
+        }
+        /* A card has to stop clipping once something inside it overflows. */
+        .metric-card { overflow:visible; }
+        .metric-title { display:flex; align-items:center; gap:.4rem; }
+
+        /* Two words that used to cost a card each. */
+        .pill { font-size:.6rem; text-transform:uppercase; letter-spacing:.05em;
+                padding:.1rem .4rem; border-radius:999px; font-weight:600;
+                border:1px solid var(--ov-12); color:var(--text-main); }
+        .pill-good { border-color:rgba(95,214,164,.5); background:rgba(95,214,164,.14); }
+        .pill-bad  { border-color:rgba(239,83,80,.5);  background:rgba(239,83,80,.14); }
+
+        /* The bar takes its colour from the reading, not only the card tone. */
+        .daily-bar.bar-danger span { background:var(--bad-soft); }
+        .daily-bar.bar-warn span   { background:var(--warn); }
+        .daily-bar.bar-hit span    { background:var(--good); }
+
         /* A second reading that belongs WITH the headline rather than under
            it: same line, smaller, dimmer. */
         .metric-aside { font-size:.55em; font-weight:500; margin-left:.5rem;
@@ -3214,9 +3258,15 @@
                     title="Buy a challenge and freeze K for Phase 1">＋</button>
         </div>
 
+        <!-- **ONE GRID, FOUR CARDS.** It was eight across two rows, and
+             five of the eight spent a whole card saying one word: Live,
+             Account, Equity, Sunk cost, Recovered. Those titles are captions
+             now. `display:contents` on each child keeps three renderers
+             feeding one grid. -->
         <div class="portfolio-grid" id="factory-line" style="margin-bottom:1.5rem;">
             <div id="factory-now" style="display:contents"></div>
             <div id="factory-daily" style="display:contents"></div>
+            <div id="factory-header" style="display:contents"></div>
         </div>
 
 
@@ -3227,7 +3277,7 @@
              looking at it: K is frozen for the stage and the rest is a
              cumulative measurement. It reads on Economics now, where the
              question is "is this worth it" rather than "what is happening". -->
-        <div class="portfolio-grid" id="factory-header" style="margin-bottom:1.5rem;"></div>
+
 
 
 
@@ -8514,6 +8564,18 @@ reset ${reset.accounts} account(s) to eval1 and `
         // The house tile, identical to the one `renderOverlap` and the history
         // stats use. An earlier version invented `.stat` classes that this
         // stylesheet has never had, so every tile rendered unstyled.
+        /* **THE EXPLANATION LIVES BEHIND A BADGE, NOT UNDER THE NUMBER.**
+           Every card carried two or three lines of prose, which is how a row
+           of four figures became a wall of text and why the figures stopped
+           standing out. The sentences are still worth having -- they say what
+           a number means and what to do about it -- so they move to a hover.
+
+           Plain text only: the tooltip is `attr(data-tip)`, which renders no
+           markup, so anything passed here is stripped to its words. */
+        const info = (tip) => !tip ? '' :
+            `<span class="card-info" data-tip="${escapeHtml(
+                String(tip).replace(/<[^>]*>/g, ''))}">!</span>`;
+
         const fCard = (title, value, note, tone) => `<div class="glass-panel metric-card${tone ? ' tone-' + tone : ''}">
             <div class="metric-title">${title}</div>
             <div class="metric-value">${value}</div>
@@ -8625,35 +8687,63 @@ reset ${reset.accounts} account(s) to eval1 and `
             // Failure wins a tie: an account can be past both lines at once,
             // and the firm settles that question in its own favour.
             const lineTone = hitFail ? 'dead' : (hitTarget ? 'hit' : null);
-            document.getElementById('factory-now').innerHTML =
-                fCard('Live', pol.execute
-                        ? '<span class="bad">LIVE</span>'
-                        : '<span class="good">shadow</span>',
-                      pol.require_confirm ? 'every hedge waits for a click'
-                                          : 'sends automatically')
-                /* THE PHASE'S OWN TWO LINES. It used to read "risk 3.00% ·
-                    RR 2.67" -- both of them max-loss ÷ a trades-to-fail
-                    number the trader does not trade to. What this stage is
-                    actually measured against is the target and the fail
-                    line, and the fail line is the one K is sized from. */
-                + (L ? fCard(`Account #${L.account_id}`, L.stage,
-                        `${L.firm_id} · target +${fNum(L.target_pct, 1)}%`
-                        + ` · fails at -${fNum(L.max_loss_pct, 2)}%`,
-                        lineTone)
-                     + fCard('Equity', fNum(L.equity, 0),
-                        (hitFail
-                            ? `<b>FAILED</b> — ${fNum(L.to_max_loss_pct, 2)}% from the `
-                              + `${fNum(L.starting_balance * (1 - L.max_loss_pct / 100), 0)} line`
-                              + ' · press ▼ to settle it'
+            /* **ONE CARD FOR THE ACCOUNT.** Live, Account and Equity were
+               three, and two of them spent a card on a single word. Equity
+               leads because it is the only one of the three that moves; the
+               stage and the run mode are badges, and the firm's three lines
+               are behind the badge.
+
+               The bar is the climb from the starting balance to the target.
+               Below the start it turns and measures the fall toward the fail
+               line instead -- a losing account showing an empty progress bar
+               reads as "nothing is happening", which is the one moment that
+               is untrue. */
+            const start = L ? Number(L.starting_balance || 0) : 0;
+            const targetPx = L ? start * (1 + (L.target_pct || 0) / 100) : 0;
+            const failPx = L ? start * (1 - (L.max_loss_pct || 0) / 100) : 0;
+            const eq = L ? Number(L.equity || 0) : 0;
+            const up = eq - start;
+            const climbed = (targetPx > start) ? (eq - start) / (targetPx - start) : 0;
+            const fallen = (start > failPx) ? (start - eq) / (start - failPx) : 0;
+            const barPct = up >= 0 ? climbed : fallen;
+            const barTone = up >= 0 ? (hitTarget ? 'hit' : null) : 'danger';
+
+            document.getElementById('factory-now').innerHTML = !L
+                ? fCard('Nothing on the line', '\u2014',
+                        'press \uff0b to buy a challenge and freeze K for Phase 1')
+                : `<div class="glass-panel metric-card${lineTone ? ' tone-' + lineTone : ''}">
+                    <div class="metric-title">Account #${L.account_id}
+                        <span class="pill">${escapeHtml(L.stage)}</span>
+                        <span class="pill ${pol.execute ? 'pill-bad' : 'pill-good'}">${
+                            pol.execute ? 'LIVE' : 'shadow'}</span>
+                        ${info(`${L.firm_id} \u2014 target +${fNum(L.target_pct, 1)}% `
+                            + `(${fNum(targetPx, 0)}), fails at -${fNum(L.max_loss_pct, 2)}% `
+                            + `(${fNum(failPx, 0)}), opened at ${fNum(start, 0)}. `
+                            + (pol.execute
+                                ? (pol.require_confirm
+                                    ? 'Every hedge waits for a click before it is sent.'
+                                    : 'Hedges are sent automatically.')
+                                : 'Shadow mode: everything is computed and nothing reaches a broker.')
+                            + ' The bar is the climb from the starting balance to the '
+                            + 'target, or the fall toward the fail line once the account '
+                            + 'is below where it opened.')}
+                    </div>
+                    <div class="metric-value duo">
+                        <span>${fNum(eq, 0)}</span>
+                        <span class="duo-sep">|</span>
+                        <span class="${up >= 0 ? 'good' : 'bad'}">${
+                            up >= 0 ? '+' : ''}${fNum(up, 0)}</span>
+                    </div>
+                    <div class="duo-legend"><span>equity</span><span>since the start</span></div>
+                    <div class="daily-bar${barTone ? ' bar-' + barTone : ''}"><span
+                        style="width:${(Math.min(1, Math.max(0, barPct)) * 100).toFixed(1)}%"></span></div>
+                    <div class="hint">${hitFail
+                        ? `<b>FAILED</b> \u2014 press \u25bc to settle it`
                         : hitTarget
-                            ? `<b>TARGET REACHED</b> — ${fNum(L.starting_balance * (1 + L.target_pct / 100), 0)}`
-                              + ' is made · press ▲ to book the stage'
-                        : `of ${fNum(L.starting_balance, 0)} · ${fNum(L.to_target_pct, 2)}%`
-                          + ` to target · ${fNum(L.to_max_loss_pct, 2)}% to max loss`)
-                        + dayNote,
-                        lineTone)
-                     : fCard('Nothing on the line', '—',
-                             'press ＋ to buy a challenge and freeze K for Phase 1'));
+                            ? `<b>TARGET REACHED</b> \u2014 press \u25b2 to book the stage`
+                            : `${fNum(L.to_target_pct, 2)}% to target \u00b7 `
+                              + `${fNum(L.to_max_loss_pct, 2)}% to max loss`}${dayNote}</div>
+                  </div>`;
 
             // **THE BUTTON GLOW IS NOT DECIDED HERE.** It was, for one
             // commit, from `hitTarget`/`hitFail` computed in this function --
@@ -8674,28 +8764,45 @@ reset ${reset.accounts} account(s) to eval1 and `
             // money is at risk right now. `K` left for Economics with the rest
             // of the instrument: it is frozen for the stage and cannot move
             // while you are looking at it.
-            document.getElementById('factory-header').innerHTML = L ? (
-                  fCard('Sunk cost', fNum(L.sunk_cost),
-                        'fee + what each passed stage actually cost the hedge')
-                /* THREE LEGS, NAMED. This read `K × room left` alone, which
-                   prices only the fall that has not happened yet -- so on a
-                   lineage 8.99% down with 1,146.76 already banked it showed
-                   32.44 and the NET card showed -1,135.44 under a hint
-                   reading "should read ~0". The money the hedge has already
-                   made is the larger half of the answer by the time anyone
-                   looks at this card. See `factory.state`. */
-                + fCard('Recovered if it fails now', fNum(L.recovered_if_it_fails_now),
-                        `${fNum(L.recovered_banked)} banked`
-                        + (L.recovered_unrealised
-                            ? ` + ${fNum(L.recovered_unrealised)} open` : '')
-                        + ` + K ${fNum(L.k_per_percent)} × `
-                        + `${fNum(L.to_max_loss_pct, 2)}% still to fall`
-                        + (L.shortfall ? `, less the ${fNum(L.shortfall * 100, 2)}% `
-                                         + 'friction K is grossed up for' : ''))
-                + fCard('NET if it fails now', fSigned(L.net_if_it_fails_now),
-                        'the number the whole design is about — should read ~0')
-                + payoutCard(L)
-            ) : '';
+            /* **ONE CARD FOR THE MONEY.** Sunk cost, Recovered and NET were
+               three cards for three numbers that only mean anything together:
+               what went in, what comes back, and the difference. The bar is
+               the relationship -- recovered over sunk -- which is the whole
+               claim of the design in one reading. */
+            const sunk = L ? Number(L.sunk_cost || 0) : 0;
+            const back = L ? Number(L.recovered_if_it_fails_now || 0) : 0;
+            const covered = sunk > 0 ? back / sunk : 0;
+            const coverTone = covered >= 0.97 ? null
+                            : (covered >= 0.85 ? 'warn' : 'danger');
+
+            document.getElementById('factory-header').innerHTML = !L ? '' : (
+                `<div class="glass-panel metric-card${coverTone ? ' tone-' + coverTone : ''}">
+                    <div class="metric-title">Sunk &amp; cover
+                        ${info('Sunk cost is the fee plus what each passed stage actually '
+                            + 'cost the hedge. Recovered is what the hedge returns if the '
+                            + 'account dies right now: ' + fNum(L.recovered_banked) + ' banked'
+                            + (L.recovered_unrealised
+                                ? ' + ' + fNum(L.recovered_unrealised) + ' open' : '')
+                            + ' + K ' + fNum(L.k_per_percent) + ' x '
+                            + fNum(L.to_max_loss_pct, 2) + '% still to fall'
+                            + (L.shortfall ? ', less the ' + fNum(L.shortfall * 100, 2)
+                                             + '% friction K is grossed up for' : '')
+                            + '. NET is the number the whole design is about and should '
+                            + 'read about zero. The bar is recovered over sunk.')}
+                    </div>
+                    <div class="metric-value duo">
+                        <span>${fNum(sunk)}</span>
+                        <span class="duo-sep">|</span>
+                        <span>${fNum(back)}</span>
+                        <span class="duo-sep">|</span>
+                        ${fSigned(L.net_if_it_fails_now)}
+                    </div>
+                    <div class="duo-legend"><span>sunk</span><span>recovered</span><span>net</span></div>
+                    <div class="daily-bar${coverTone ? ' bar-' + coverTone : ''}"><span
+                        style="width:${(Math.min(1, Math.max(0, covered)) * 100).toFixed(1)}%"></span></div>
+                    <div class="hint">${(covered * 100).toFixed(0)}% of the sunk cost covered</div>
+                  </div>`
+                + payoutCard(L));
 
             // -- the instrument, on ECONOMICS ----------------------------------
             document.getElementById('factory-ready').innerHTML =
@@ -10935,6 +11042,18 @@ reset ${reset.accounts} account(s) to eval1 and `
                             >auto</button>
                     <button class="btn small ghost" data-act="payout-manual"
                             title="Set it by hand. Leaving the field blank does the same as the auto button.">edit</button>
+                    ${info(`Break-even is ${fNum(P.break_even.pct, 2)}% — below it you are `
+                        + `paying to play. The firm's own figure is ${fNum(P.firm_lock_pct, 1)}%. `
+                        + `Each point climbed banks ${fNum(P.per_point.to_bank, 2)} at the `
+                        + `${fNum(P.split_pct, 0)}% split and costs ${fNum(P.per_point.hedge_cost, 2)} `
+                        + `out of the float in full, so the edge is ${fNum(P.per_point.edge, 2)} a point. `
+                        + `RR is the target divided by what the next trade risks (${fRisk(P.risk_pct)}). `
+                        + (P.projected
+                            ? `Projected from ${P.stage}; it becomes exact once funded. `
+                            : '')
+                        + (P.target_is_set
+                            ? 'Fixed by hand — press auto to track the ledger again.'
+                            : 'Tracking: recomputed from the ledger every tick.'))}
                 </div>
                 <!-- **AND WHAT IT ASKS OF ONE TRADE.** A percent of the
                      starting balance says nothing about whether that is a
@@ -10951,10 +11070,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <div class="hint">
                     <b>${fNum(shown.to_bank, 2)}</b> to your bank &middot;
                     <b class="${shown.net >= 0 ? 'good' : 'bad'}">${fNum(shown.net, 2)}</b> net
-                    <span class="payout-foot">break-even ${fNum(P.break_even.pct, 2)}%
-                        &middot; the firm&rsquo;s ${fNum(P.firm_lock_pct, 1)}%
-                        &middot; ${fNum(P.split_pct, 0)}% split${P.projected
-                            ? ' &middot; projected from ' + escapeHtml(P.stage) : ''}</span>
                 </div></div>`;
         }
 
