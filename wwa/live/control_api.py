@@ -165,6 +165,20 @@ def account_delete(account_id: int, body: dict, actor: str = ACTOR):
                       conn, redraw=True)
 
 
+@router.post("/control/accounts/{account_id}/payout-target")
+def account_payout_target(account_id: int, body: dict, actor: str = ACTOR):
+    """Set the profit this account accumulates before a payout is taken.
+
+    `{"target_pct": 2.31}`, or `{"target_pct": null}` to go back to the firm's
+    own figure. Funded accounts only -- an evaluation's target is the firm's
+    rule and not a choice. The suggestion usually comes from the `payout`
+    block on `/factory/state`, which is derived live and never stored.
+    """
+    with get_db() as conn:
+        return _apply(control.account_payout_target(
+            conn, account_id, body.get("target_pct"), actor), conn)
+
+
 @router.post("/control/accounts/{account_id}/risk")
 def account_risk(account_id: int, body: dict, actor: str = ACTOR):
     """Set what one trade on this account may lose, in percent of its balance."""

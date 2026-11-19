@@ -643,6 +643,52 @@ def account_set(conn: sqlite3.Connection, account_id: int, changes: dict,
     return _ok(account_id=account_id, changed=updates, previous=before)
 
 
+def account_payout_target(conn: sqlite3.Connection, account_id: int,
+                          target_pct: float | None,
+                          actor: str = "operator") -> dict:
+    """Set, or clear, the profit this account accumulates before a payout.
+
+    **FUNDED ONLY, and the refusal is the point.** An evaluation's target is
+    the firm's rule: you do not get to decide when you pass, so a number here
+    would have no authority behind it and would quietly disagree with the one
+    the firm is actually holding the account to.
+
+    `None` clears it and the firm's `funded_lock_pct` applies again. The
+    suggestion it is usually set from is `hedger.payout_plan`, which is
+    derived live and never stored -- one target, one place.
+    """
+    row = conn.execute("SELECT phase, firm_id FROM prop_account "
+                       " WHERE account_id=? AND closed_at IS NULL",
+                       (account_id,)).fetchone()
+    if row is None:
+        return _fail(f"no open account {account_id}")
+    if str(row["phase"]) != "funded":
+        return _fail(
+            f"account {account_id} is at {row['phase']}, where the target is "
+            f"the firm's rule rather than a choice -- you do not decide when "
+            f"an evaluation passes. A payout target applies once it is funded.")
+    if target_pct is not None:
+        try:
+            target_pct = float(target_pct)
+        except (TypeError, ValueError):
+            return _fail(f"{target_pct!r} is not a number")
+        if target_pct <= 0:
+            return _fail("a payout target must be above 0")
+        if target_pct > 100:
+            return _fail(f"{target_pct}% of the starting balance is not a "
+                         f"payout target anybody is waiting for")
+    before = conn.execute("SELECT payout_target_pct FROM prop_account "
+                          " WHERE account_id=?", (account_id,)).fetchone()
+    conn.execute("UPDATE prop_account SET payout_target_pct=?, updated_at=? "
+                 " WHERE account_id=?", (target_pct, now(), account_id))
+    safety.audit(conn, actor, "account_payout_target", "account",
+                 str(account_id),
+                 before={"payout_target_pct": before["payout_target_pct"]},
+                 after={"payout_target_pct": target_pct})
+    return _ok(account_id=account_id, payout_target_pct=target_pct,
+               cleared=target_pct is None)
+
+
 def account_risk(conn: sqlite3.Connection, account_id: int, risk_pct: float,
                  actor: str = "operator") -> dict:
     """Set what one trade on this account may lose, in percent of its balance.
@@ -3053,7 +3099,7 @@ __all__ = [
     "node_forget", "node_forget_preview",
     "firm_import", "firm_set", "firm_list",
     "account_add", "account_list", "account_close",
-    "account_credentials", "account_risk",
+    "account_credentials", "account_risk", "account_payout_target",
     "node_list", "node_bind",
     "cash_add", "bankroll",
     "policy_import", "policy_show", "seat", "unseat", "promote",

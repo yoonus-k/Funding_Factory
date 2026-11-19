@@ -602,7 +602,18 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     elif phase == "eval2":
         target_pct = firm["eval_p2_target_pct"]
     else:
-        target_pct = firm["funded_lock_pct"]
+        # **ONLY THE FUNDED TARGET IS THE OPERATOR'S TO CHOOSE.** An
+        # evaluation's target is the firm's rule -- you do not decide when you
+        # pass -- so an override there would be a number with no authority
+        # behind it. A payout is the opposite: `funded_lock_pct` is the
+        # operator's own answer to "how much before I withdraw", and what it
+        # has to cover is THIS lineage's sunk cost. See `hedger.payout_plan`.
+        #
+        # NULL means the firm's figure, which is every account that has not
+        # been given one, so this resolves to the old behaviour untouched.
+        chosen = (account["payout_target_pct"]
+                  if "payout_target_pct" in account.keys() else None)
+        target_pct = firm["funded_lock_pct"] if chosen is None else chosen
     # Each phase's OWN line -- see `fail_pct`. The local name shadows the
     # function deliberately nowhere else in this file.
     phase_fail_pct = fail_pct(firm, phase)

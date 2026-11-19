@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 42
+SCHEMA_VERSION = 43
 
 
 class SchemaVersionError(RuntimeError):
@@ -1222,6 +1222,10 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     -- bracket this far BEYOND the prop's and the broker can no longer close
     -- the hedge before the agent does. Percent of price.
     mirror_bracket_buffer_pct    REAL DEFAULT 0.02,
+    -- V43. How far above break-even a payout is aimed, in points of the
+    -- starting balance. See the v43 note: one point is worth the lineage's
+    -- own edge per point, not a fixed sum.
+    payout_buffer_pct            REAL DEFAULT 1.0,
     -- V42. 0 means the hedge is left on its own brackets when the prop leg
     -- closes, rather than being closed at market with it. The operator's
     -- call: a mirror that is not unwound can still reach its take-profit if
@@ -2239,6 +2243,39 @@ V42 = [
     "ALTER TABLE hedge_stage ADD COLUMN token_trades INTEGER NOT NULL DEFAULT 0",
 ]
 
+# **THE FUNDED TARGET IS A DECISION, NOT A RULE, AND IT WAS A CONSTANT.**
+#
+# `firm.funded_lock_pct` is the operator's own answer to "how much profit do I
+# accumulate before taking a payout" -- the schema says so and the dialog's
+# hint says so -- but it lived on the FIRM, so every lineage got the same
+# number regardless of what it had cost to get there. A lineage that entered
+# at Phase 2 carries far less sunk cost into funded than one bought at Phase 1
+# and climbed the whole way, so the payout that merely breaks even is nearly
+# half as large:
+#
+#     entered at P2      sunk 913.87 into funded   break-even 1.305%
+#     bought at P1       sunk 1,589.01             break-even 2.534%
+#
+# `payout_target_pct` is that decision, per account. NULL means "use the
+# firm's figure", which is every account that has not been given one.
+#
+# **AND THE SPLIT HURTS TWICE.** Per 1% the account climbs you receive 800 of
+# the 1,000 it gained, and the hedge takes 99.58 out of YOUR float in full --
+# so the 80% split pushes break-even up 29% against a 100% one. Nothing in the
+# system said this anywhere; `funded_profit_split_pct` was read in exactly one
+# place, at graduation, to convert a gross payout into a net one.
+#
+# `payout_buffer_pct` is how far above break-even to aim, in points of the
+# starting balance. It buys net profit at the edge rate -- one point is about
+# 700 in the bank on a P2 lineage and 627 on a P1 one, which is the same
+# buffer being worth less on the costlier lineage, correctly.
+V43 = [
+    "ALTER TABLE factory_policy ADD COLUMN payout_buffer_pct REAL",
+    "UPDATE factory_policy SET payout_buffer_pct = "
+    "  COALESCE(payout_buffer_pct, 1.0)",
+    "ALTER TABLE prop_account ADD COLUMN payout_target_pct REAL",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2281,6 +2318,7 @@ MIGRATIONS: dict[int, list[str]] = {
     40: V40,
     41: V41,
     42: V42,
+    43: V43,
 }
 
 

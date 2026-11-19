@@ -104,6 +104,11 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # satisfy a minimum-trading-days rule, too small to hedge and too small to
     # matter. Tagged and recorded, never hedged, never alerted.
     "token_trade_max_lots": 0.02,
+    # How far above BREAK-EVEN to aim a funded payout, in points of the
+    # starting balance. The number it buys is the lineage's own edge per
+    # point -- see `payout_plan` -- so the same buffer is worth less on a
+    # lineage that cost more to get here, which is the honest behaviour.
+    "payout_buffer_pct": 1.0,
     # Which calendar rows the HEDGE news window treats as a leverage risk.
     # JSON lists, so the dashboard can offer them as checkboxes.
     "hedge_news_impacts": '["high"]',
@@ -1306,6 +1311,132 @@ def set_carried_in(conn: sqlite3.Connection, account_id: int,
     conn.execute("UPDATE hedge_ledger SET carried_in=? WHERE account_id=?",
                  (amount, int(account_id)))
     return amount
+
+
+def payout_plan(conn: sqlite3.Connection, account_id: int,
+                pol: dict | None = None) -> dict | None:
+    """What this lineage must climb in FUNDED for a payout to be worth taking.
+
+    **THE TARGET IS A DECISION AND IT WAS A CONSTANT.** `funded_lock_pct` is
+    the operator's own answer to "how much do I accumulate before withdrawing"
+    -- the schema says so -- but it lives on the FIRM, so every lineage got the
+    same number whatever it had cost to arrive. What it must cover is this
+    lineage's own sunk cost, and that differs enormously by where it entered.
+
+    **THE SPLIT HURTS TWICE, and this is the only place that says so.** Per 1%
+    the account climbs:
+
+        the account gains       base/100
+        YOU receive             base/100 x split     <- 80% of it
+        the hedge costs you     K x (1 + friction)   <- 100%, it is your float
+
+    so the edge is the difference, and the 80% split pushes break-even up 29%
+    against a 100% one. `funded_profit_split_pct` was read in exactly one place
+    before this -- at graduation, to turn a gross payout into a net one.
+
+        break-even = sunk / edge          net at X = edge x X - sunk
+        suggested  = break-even + buffer  so the buffer BUYS edge x buffer
+
+    **AND IT CAN BE IMPOSSIBLE.** Once K is large enough that the hedge eats
+    the whole 800, no climb breaks even and `break_even` is None: the answer
+    is to retire the hedge, not to climb. At an 80% split that is a sunk cost
+    of about 7,349 -- and the threshold MOVES WITH THE SPLIT, which is one
+    more reason it has to be visible.
+
+    Before the funded stage this is a PROJECTION: it books the open stage the
+    way `close_stage` would if it settled now -- `max(theoretical, actual)` --
+    because that is what will actually be carried in. Exact once funded.
+    """
+    led = read_ledger(conn, account_id)
+    if led is None:
+        return None
+    account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                           (account_id,)).fetchone()
+    if account is None:
+        return None
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (account["firm_id"],)).fetchone()
+    if firm is None:
+        return None
+    pol = policy(conn) if pol is None else pol
+    base = float(account["starting_balance"] or 0.0)
+    if base <= 0:
+        return None
+
+    stage = str(led["stage"] or account["phase"] or "")
+    sunk = float(led["sunk_cost"] or 0.0)
+    projected = stage != "funded"
+    if projected:
+        # Exactly what `close_stage` will book for the stage now open.
+        climb = led["climb_points"] if "climb_points" in led.keys() else None
+        p_now = stage_params(conn, firm, stage)
+        climb = p_now.target_points if climb is None else float(climb)
+        theoretical = float(led["k_per_percent"] or 0.0) * climb
+        actual = -float(led["stage_hedge_pnl"] or 0.0)
+        booked = max(theoretical, actual)
+        if theoretical > 0:
+            booked = min(booked, theoretical * 3.0)
+        sunk += booked
+
+    p_funded = stage_params(conn, firm, "funded")
+    fr = Friction.load(conn)
+    phi = max(0.0, fr.shortfall)
+    mll = float(p_funded.mll_points or 0.0)
+    if mll <= 0:
+        return None
+    k_funded = sunk / (mll * (1.0 - phi)) if sunk > 0 else 0.0
+
+    split = float(_col(firm, "funded_profit_split_pct", 80.0)) / 100.0
+    to_bank = base / 100.0 * split          # cash to YOU per point climbed
+    hedge_cost = k_funded * (1.0 + phi)     # cash from YOUR float per point
+    edge = to_bank - hedge_cost
+
+    buffer_pct = float(pol.get("payout_buffer_pct", 1.0) or 0.0)
+    break_even = (sunk / edge) if edge > 0 and sunk > 0 else None
+    suggested = None if break_even is None else break_even + buffer_pct
+
+    def at(pct):
+        """Every figure in BOTH currencies -- a bare percent is what let the
+        split go unnoticed."""
+        if pct is None:
+            return None
+        pct = float(pct)
+        return {"pct": round(pct, 4),
+                "account_gain": round(base * pct / 100.0, 2),
+                "to_bank": round(to_bank * pct, 2),
+                "hedge_cost": round(hedge_cost * pct, 2),
+                "net": round(edge * pct - sunk, 2)}
+
+    firm_lock = float(_col(firm, "funded_lock_pct", 0.0) or 0.0)
+    chosen = account["payout_target_pct"] \
+        if "payout_target_pct" in account.keys() else None
+    return {
+        "account_id": account_id, "stage": stage, "projected": projected,
+        "sunk_at_funded": round(sunk, 2),
+        "k_at_funded": round(k_funded, 2),
+        "split_pct": round(split * 100.0, 2),
+        "friction": round(phi, 5),
+        "per_point": {"account_gain": round(base / 100.0, 2),
+                      "to_bank": round(to_bank, 2),
+                      "hedge_cost": round(hedge_cost, 2),
+                      "edge": round(edge, 2)},
+        "buffer_pct": buffer_pct,
+        "break_even": at(break_even),
+        "suggested": at(suggested),
+        "firm_lock": at(firm_lock) if firm_lock > 0 else None,
+        "firm_lock_pct": firm_lock,
+        # What the account is actually held to right now.
+        "target_pct": float(chosen) if chosen is not None else firm_lock,
+        "target_is_set": chosen is not None,
+        "target": at(float(chosen) if chosen is not None else firm_lock),
+        # The futility case, named rather than left as a null.
+        "impossible": edge <= 0,
+        "why": ("" if edge > 0 else
+                f"every point climbed pays {to_bank:,.2f} and costs "
+                f"{hedge_cost:,.2f} in hedge losses, so no payout breaks even. "
+                f"The sunk cost has outgrown what this split can repay - "
+                f"retire the hedge rather than climb."),
+    }
 
 
 def effectiveness(conn: sqlite3.Connection) -> dict:

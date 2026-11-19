@@ -2268,6 +2268,30 @@
                       grid-template-columns:repeat(auto-fill, minmax(15rem, 1fr)); }
         .check-grid .check { margin:0; }
 
+        /* The payout plan. A table rather than cards, because the whole point
+           is comparing four rows down the same columns. */
+        .payout-plan { border:1px solid var(--ov-12); border-radius:12px;
+                       padding:1rem 1.1rem; margin-bottom:1.5rem;
+                       background:rgba(255,255,255,.015); }
+        .payout-head { font-weight:600; margin-bottom:.5rem; }
+        .payout-head .hint { font-weight:400; margin-left:.5rem; }
+        .payout-per-pt { font-size:.85rem; line-height:1.6; margin-bottom:.8rem;
+                         max-width:78ch; }
+        .payout-per-pt .hint { display:block; margin-top:.3rem; }
+        .payout-table { width:100%; border-collapse:collapse; font-size:.85rem; }
+        .payout-table th { text-align:left; font-weight:500; color:var(--text-dim);
+                           padding:.3rem .6rem;
+                           border-bottom:1px solid var(--ov-12); }
+        .payout-table td { padding:.35rem .6rem;
+                           border-bottom:1px solid rgba(255,255,255,.05); }
+        .payout-table tr.be td { color:var(--text-dim); }
+        .payout-table tr.chosen td { background:rgba(94,129,244,.10); }
+        .payout-actions { display:flex; flex-wrap:wrap; gap:.5rem;
+                          align-items:center; margin-top:.8rem; }
+        .payout-actions .hint { flex:1 1 20rem; }
+        .payout-bad { color:#ef5350; font-size:.85rem; line-height:1.55;
+                      max-width:78ch; }
+
         /* **A SETTINGS DIALOG IS READ BEFORE IT IS FILLED IN.** Every control
            in the factory dialog carries a paragraph saying what it does, and
            the shared `auto-fit, minmax(210px, 1fr)` turned a 1200px modal into
@@ -3538,6 +3562,13 @@
             <span class="hint">what the cover actually costs to run</span>
         </div>
         <div class="portfolio-grid" id="factory-ledger" style="margin-bottom:1.5rem;"></div>
+
+        <!-- **WHAT THE PAYOUT HAS TO COVER.** `funded_lock_pct` is the
+             operator's own answer to "how much before I withdraw" and it lived
+             on the FIRM, so every lineage got the same number whatever it had
+             cost to arrive. Derived live from the ledger here, never stored --
+             the only stored figure is the target the operator picks. -->
+        <div id="factory-payout" class="payout-plan" style="display:none;"></div>
 
         <!-- Was the insurance worth it? Measured against the counterfactual of
              not hedging at all, on this fleet's own rows. -->
@@ -8747,6 +8778,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 pairs.length ? '' : 'no live pairs';
 
             // -- ledger & friction ---------------------------------------------
+            renderPayoutPlan(L);
             document.getElementById('factory-ledger').innerHTML = L ? (
                   fCard('Friction allowance Λ', fNum(L.friction_allowance, 3),
                         'subtracted from MLL% to size K, so a FAIL returns the sunk cost NET')
@@ -10880,9 +10912,117 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
         });
 
+        /* **EVERY FIGURE IN BOTH CURRENCIES.** A bare percentage is exactly
+           what let the profit split go unnoticed: 5% sounds like 5,000 and
+           arrives as 4,000, while the hedge takes its cut of the float in
+           full. So each row reads climb -> account gain -> TO YOUR BANK ->
+           hedge cost -> net. */
+        function renderPayoutPlan(L) {
+            const box = document.getElementById('factory-payout');
+            const P = L && L.payout;
+            if (!P) { box.style.display = 'none'; return; }
+            box.style.display = '';
+
+            if (P.impossible) {
+                box.innerHTML = '<div class="payout-head">Payout plan</div>'
+                    + '<div class="payout-bad">No payout breaks even. '
+                    + escapeHtml(P.why) + '</div>';
+                return;
+            }
+            const pp = P.per_point;
+            const row = (label, v, cls) => !v ? '' : '<tr class="' + (cls || '') + '">'
+                + '<td>' + label + '</td>'
+                + '<td class="num">' + fNum(v.pct, 3) + '%</td>'
+                + '<td class="num">' + fNum(v.account_gain, 0) + '</td>'
+                + '<td class="num lead">' + fNum(v.to_bank, 2) + '</td>'
+                + '<td class="num">\u2212' + fNum(v.hedge_cost, 2) + '</td>'
+                + '<td class="num ' + (v.net >= 0 ? 'good' : 'bad') + '">'
+                + fNum(v.net, 2) + '</td></tr>';
+
+            box.innerHTML =
+                '<div class="payout-head">Payout plan <span class="hint">'
+                + (P.projected
+                    ? 'projected \u2014 books the open ' + escapeHtml(P.stage)
+                      + ' stage as it stands, which is what will be carried in'
+                    : 'exact: this lineage is funded')
+                + '</span></div>'
+              + '<div class="payout-per-pt">Each <b>1%</b> the account climbs: '
+                + 'it gains <b>' + fNum(pp.account_gain, 0) + '</b>, you bank <b>'
+                + fNum(pp.to_bank, 2) + '</b> at the ' + fNum(P.split_pct, 0)
+                + '% split, and the hedge takes <b>' + fNum(pp.hedge_cost, 2)
+                + '</b> out of your float <b>in full</b> \u2014 so your edge is '
+                + '<b class="good">' + fNum(pp.edge, 2) + '</b> a point.'
+                + '<span class="hint">The split costs you twice: ' + fNum(P.split_pct, 0)
+                + '% of the upside, 100% of the hedge. Carried into funded: '
+                + fNum(P.sunk_at_funded, 2) + ' sunk, K ' + fNum(P.k_at_funded, 2)
+                + '.</span></div>'
+              + '<table class="payout-table"><thead><tr><th></th>'
+                + '<th class="num">climb</th><th class="num">account gains</th>'
+                + '<th class="num">to your bank</th><th class="num">hedge cost</th>'
+                + '<th class="num">net</th></tr></thead><tbody>'
+                + row('break-even', P.break_even, 'be')
+                + row('suggested <span class="hint">+' + fNum(P.buffer_pct, 2)
+                      + ' pt</span>', P.suggested)
+                + row('the firm\u2019s lock <span class="hint">'
+                      + fNum(P.firm_lock_pct, 1) + '%</span>', P.firm_lock)
+                + (P.target_is_set ? row('<b>your target</b>', P.target, 'chosen') : '')
+                + '</tbody></table>'
+              + '<div class="payout-actions">'
+                + (P.suggested
+                    ? '<button class="btn small" data-act="payout-suggested" data-pct="'
+                      + P.suggested.pct + '" title="Hold this account to the suggested '
+                      + 'target. Funded accounts only \u2014 an evaluation\u2019s target '
+                      + 'is the firm\u2019s rule.">use ' + fNum(P.suggested.pct, 3)
+                      + '%</button>' : '')
+                + '<button class="btn small ghost" data-act="payout-manual">'
+                + 'set manually\u2026</button>'
+                + (P.target_is_set
+                    ? '<button class="btn small ghost" data-act="payout-clear" '
+                      + 'title="Go back to the firm\u2019s own figure">use the '
+                      + 'firm\u2019s ' + fNum(P.firm_lock_pct, 1) + '%</button>' : '')
+                + '<span class="hint">'
+                + (P.target_is_set
+                    ? 'held to ' + fNum(P.target_pct, 3) + '%'
+                    : 'no target set \u2014 holding to the firm\u2019s '
+                      + fNum(P.firm_lock_pct, 1) + '%')
+                + '. Break-even moves up as the hedge bleeds on the way, so it is '
+                + 'recomputed here every poll rather than fixed when you set it.'
+                + '</span></div>';
+        }
+
         document.getElementById('panel-factory').addEventListener('click', async (event) => {
             const act = event.target.dataset.act;
             const ticket = Number(event.target.dataset.id);
+
+            if (act === 'payout-suggested' || act === 'payout-manual'
+                    || act === 'payout-clear') {
+                const L = factoryLineage();
+                if (!L) { toast('nothing on the line', 'bad'); return; }
+                let pct = null;
+                if (act === 'payout-suggested') {
+                    pct = Number(event.target.dataset.pct);
+                } else if (act === 'payout-manual') {
+                    const got = await ask('Payout target', [
+                        { name: 'target_pct', label: 'Take the payout at %',
+                          type: 'number', required: true,
+                          value: (L.payout && L.payout.target_pct) || '',
+                          hint: 'percent of the STARTING balance the account must '
+                                + 'gain. Below break-even you are paying to play.' },
+                    ], 'Set it');
+                    if (!got) return;
+                    pct = Number(got.target_pct);
+                }
+                const result = await post(
+                    '/control/accounts/' + L.account_id + '/payout-target',
+                    { target_pct: pct });
+                if (!result) return;
+                toast(pct === null ? 'back to the firm\u2019s own target'
+                                   : 'payout target set to ' + fNum(pct, 3) + '%',
+                      'good');
+                renderFactory();
+                return;
+            }
+
             if (act === 'factory-confirm') {
                 const result = await post('/factory/confirm', { prop_ticket: ticket });
                 if (result) { toast('hedge released to the agent', 'good'); renderFactory(); }

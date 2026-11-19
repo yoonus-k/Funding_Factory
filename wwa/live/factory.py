@@ -5108,6 +5108,12 @@ def state(conn: sqlite3.Connection) -> dict:
             # answer -- it is dollars per percentage point of prop drawdown,
             # so a trade's cover is K times that trade's own size.
             "target_pct": p.target_points, "max_loss_pct": p.mll_points,
+            # **WHAT THE PAYOUT HAS TO COVER, AND WHAT IT LEAVES.** Derived
+            # live and never stored, so the suggestion cannot drift from the
+            # ledger it is computed off. A projection before the funded stage
+            # -- it books the open stage the way `close_stage` would -- and
+            # exact once funded. See `hedger.payout_plan`.
+            "payout": hedger.payout_plan(conn, int(account["account_id"]), pol),
             "recovered_if_it_fails_now": recovered_now,
             # THE THREE LEGS, because a figure nobody can take apart is a
             # figure nobody argues with -- and this one was wrong for months
