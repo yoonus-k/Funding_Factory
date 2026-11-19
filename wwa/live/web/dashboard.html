@@ -591,10 +591,24 @@
         /* Today's loss. One card, because "how much is gone" and "how much is
            left" are one question and splitting them across four cards means
            only one of them can turn red. */
-        .daily-bar { height:5px; border-radius:3px; overflow:hidden;
-                     background:var(--ov-08); margin:.15rem 0 .1rem; }
+        /* **THE BAR SAYS WHAT IT IS SHOWING.** A 5px rule carried a
+           percentage that was only written out in a caption underneath, or
+           not at all. Tall enough to hold the figure, which sits INSIDE it --
+           right of the fill where there is room, and parked at the left edge
+           when the fill is too short to hold it. */
+        .daily-bar { position:relative; height:20px; border-radius:6px;
+                     overflow:hidden; background:var(--ov-08);
+                     margin:.35rem 0 .2rem; }
         .daily-bar span { display:block; height:100%; background:var(--good);
                           transition:width .4s ease; }
+        .daily-bar b {
+            position:absolute; inset:0; display:flex; align-items:center;
+            justify-content:flex-end; padding:0 .55rem;
+            font-size:.7rem; font-weight:700; letter-spacing:.04em;
+            color:var(--text-main); mix-blend-mode:difference;
+            filter:invert(1) grayscale(1) contrast(9);
+            pointer-events:none;
+        }
         .tone-warn   .daily-bar span { background:var(--warn); }
         .tone-danger .daily-bar span { background:var(--bad-soft); }
         .daily-flag { font-weight:700; color:var(--bad-soft); letter-spacing:.5px; }
@@ -958,7 +972,43 @@
            Five views instead of one long scroll. The tab is a plain button and
            the panel a plain section, because a page that manages real money
            should not depend on a framework to render its own state. */
-        .tabbar { display:flex; gap:.5rem; flex-wrap:wrap; margin:1.25rem 0; }
+        /* The rail is FIXED and the body is inset by its width, rather than
+           the page being wrapped in a flex shell -- wrapping would mean moving
+           every panel inside a new element, and the rail does not scroll with
+           the content anyway. */
+        .sidenav {
+            position:fixed; top:0; left:0; bottom:0; width:216px; z-index:40;
+            padding:1.1rem .7rem; overflow-y:auto; overscroll-behavior:contain;
+            background:var(--raise-1); border-right:1px solid var(--sheet-edge);
+            display:flex; flex-direction:column; gap:.2rem;
+        }
+        body { padding-left:calc(216px + 2rem); }
+        .tabbar { display:flex; flex-direction:column; gap:.2rem; margin:0; }
+        .tabbar .tab { width:100%; text-align:left; }
+
+        /* A tab's children, nested under it and drawn only while it is the
+           open tab. They are MIRRORS: the real buttons stay in the panel and
+           stay authoritative, and these forward a click to them. Cloning the
+           behaviour instead would be two sources of truth for which sub-tab
+           is open, and they would drift. */
+        .side-sub { display:flex; flex-direction:column; gap:.1rem;
+                    margin:.1rem 0 .3rem .5rem; padding-left:.55rem;
+                    border-left:1px solid var(--ov-12); }
+        .side-sub button {
+            background:transparent; border:0; cursor:pointer; text-align:left;
+            color:var(--text-dim); font:inherit; font-size:.82rem;
+            padding:.33rem .5rem; border-radius:7px; line-height:1.3;
+            transition:background .15s ease, color .15s ease;
+        }
+        .side-sub button:hover { background:var(--ov-06); color:var(--text-main); }
+        .side-sub button.active { background:var(--ov-08); color:var(--text-main);
+                                  font-weight:600; }
+
+        /* The sub-tab buttons the rail mirrors are hidden from the strip they
+           live in; what is left of that strip is its label and its gear, which
+           is a panel header and reads as one. */
+        .sidenav-on .subtabbar .subtab { display:none; }
+        .sidenav-on .subtabbar:not(:has(.subtab-brand)) { display:none; }
         .tab {
             background:var(--ov-04); border:1px solid var(--ov-10);
             color:var(--text-dim,var(--ink-soft)); padding:.55rem 1rem; border-radius:10px;
@@ -1673,7 +1723,17 @@
                there to prevent. */
             .portfolio-grid { grid-template-columns:1fr; gap:.9rem; margin-bottom:1.5rem; }
             .metric-value { font-size:1.9rem; }
-            .tabbar { gap:.4rem; margin:1rem 0; }
+            /* **A RAIL IS A DESKTOP IDEA.** On a phone a fixed 216px column
+               is more than half the screen, so below this width it unpins and
+               becomes the horizontal wrapping strip it has always been --
+               which is also what the rest of this block was written for. */
+            .sidenav { position:static; width:auto; padding:0; overflow:visible;
+                       background:none; border-right:0; }
+            body { padding-left:1rem; }
+            .tabbar { flex-direction:row; flex-wrap:wrap; gap:.4rem; margin:1rem 0; }
+            .tabbar .tab { width:auto; }
+            .side-sub { display:none; }
+            .sidenav-on .subtabbar .subtab { display:inline-flex; }
             .tab { padding:.45rem .7rem; font-size:.82rem; }
             .section-title { font-size:1.05rem; }
             .panel-head, .panel-foot { padding:.7rem .75rem; }
@@ -1763,10 +1823,7 @@
             .card-btn { padding:.45rem .8rem; font-size:.72rem; }
             /* Right-anchored would hang off the left edge of a narrow card;
                centred under the badge cannot. */
-            .card-tip { right:auto; left:50%; transform:translate(-50%, -3px);
-                        max-width:min(22rem, 86vw); }
-            .card-info.open .card-tip,
-            .card-info:focus-visible .card-tip { transform:translate(-50%, 0); }
+            .card-tip { max-width:calc(100vw - 1.5rem); }
         }
 
         /* A table is allowed to be wider than the phone; the PAGE is not. This
@@ -2300,22 +2357,22 @@
            START" lined up with whichever number happened to be the same width
            -- which is none of them. */
         .stat-row { display:flex; align-items:flex-start; flex-wrap:wrap;
-                    gap:.3rem .8rem; margin:.1rem 0 .15rem; }
+                    gap:.3rem 1rem; margin:.25rem 0 .35rem; }
         .stat { display:flex; flex-direction:column; gap:.1rem; min-width:0; }
         /* **NOTHING IN THE CARD SCALED.** Four cards, up to four figures
            each, every one at a fixed 1.55rem -- so the only way the row could
            fit was to wrap, and a figure that wraps away from its neighbours
            stops being comparable with them. It shrinks now, between a
            readable floor and the size it had. */
-        .stat-v { font-size:clamp(1.05rem, 1.15vw, 1.5rem); font-weight:600;
-                  line-height:1.15; color:var(--text-main);
-                  letter-spacing:-.01em; white-space:nowrap; }
+        .stat-v { font-size:clamp(1.25rem, 1.75vw, 2.15rem); font-weight:600;
+                  line-height:1.1; color:var(--text-main);
+                  letter-spacing:-.015em; white-space:nowrap; }
         .stat-v.dim { color:var(--text-dim); font-weight:500; }
-        .stat-k { font-size:.62rem; text-transform:uppercase;
+        .stat-k { font-size:.68rem; text-transform:uppercase;
                   letter-spacing:.05em; color:var(--text-dim);
                   white-space:nowrap; }
-        .stat-sep { align-self:center; color:var(--text-dim); opacity:.3;
-                    font-size:1.2rem; font-weight:200; margin-top:-.45rem; }
+        .stat-sep { align-self:center; color:var(--text-dim); opacity:.28;
+                    font-size:1.7rem; font-weight:200; margin-top:-.5rem; }
 
         /* The one line a card keeps: what CHANGED, not what is true. */
         .card-call { font-size:.74rem; font-weight:600; text-transform:uppercase;
@@ -2379,10 +2436,17 @@
            whatever the punctuation. As an element it can be a two-column
            grid -- label dim, figure bright -- which is the shape every other
            table on this page already uses. */
+        /* **`position:fixed`, PLACED BY SCRIPT.** Anchored to the badge it
+           hung off the left of the screen on the leftmost card -- the badge
+           sits one tooltip-width from the edge, so right-aligning it put its
+           left edge at a negative coordinate and the text was simply cut off.
+           CSS cannot clamp against the viewport here, so `placeTip` measures
+           and clamps; fixed also escapes any clipping ancestor. */
         .card-tip {
-            position:absolute; top:calc(100% + .5rem); right:-.3rem;
+            position:fixed; top:0; left:0;
             display:grid; grid-template-columns:auto 1fr; gap:.3rem .9rem;
-            width:max-content; max-width:min(26rem, 72vw);
+            width:max-content; max-width:min(26rem, calc(100vw - 1.5rem));
+            box-sizing:border-box;
             padding:.7rem .85rem; border-radius:10px;
             background:var(--raise-1); border:1px solid var(--sheet-edge);
             box-shadow:var(--shadow-pop);
@@ -2397,10 +2461,14 @@
         .card-tip .v.good { color:var(--good); }
         .card-tip .v.bad  { color:var(--bad-soft); }
         .card-tip .note {
-            grid-column:1 / -1; color:var(--text-dim); font-size:.72rem;
+            grid-column:1 / -1; color:var(--text-dim); font-size:.74rem;
             line-height:1.55; border-top:1px solid var(--ov-12);
-            padding-top:.45rem; margin-top:.15rem; max-width:24rem;
+            padding-top:.45rem; margin-top:.15rem;
+            /* `max-width` in a grid cell does not stop the cell; it just makes
+               the text narrower than the box it overflowed out of. */
+            min-width:0; overflow-wrap:anywhere;
         }
+        .card-tip .k, .card-tip .v { min-width:0; overflow-wrap:anywhere; }
         .card-info:hover .card-tip,
         .card-info:focus-visible .card-tip,
         .card-info.open .card-tip {
@@ -2649,6 +2717,16 @@
     <!-- The tab bar. Five views, ordered the way the day runs: what the fleet
          IS, what it is DOING, whether it is in trouble, what it earned, and the
          raw terminal view that predates all of it. -->
+    <!-- **A RAIL, NOT A STRIP.** Seven tabs across the top cost a full row
+         of vertical space on every screen and still could not show where the
+         sub-tabs belonged -- the Factory's five sat in a second strip further
+         down the page, visually attached to the panel rather than to the tab
+         that owns them. On a rail each tab's children nest under it, and the
+         whole of where-you-are is one column you read top to bottom.
+
+         The nav keeps its id and its click handler: the listener is bound to
+         `#tabbar` itself, so moving the element moves the behaviour with it. -->
+    <aside class="sidenav" id="sidenav">
     <nav class="tabbar" id="tabbar">
         <button class="tab active" data-tab="fleet">🏦 Fleet</button>
         <button class="tab" data-tab="pipeline">🪜 Pipeline &amp; Ladder</button>
@@ -2663,6 +2741,7 @@
         <button class="tab" data-tab="terminals">🖥 Terminals &amp; Trades</button>
         <button class="tab" data-tab="factory">🏭 Factory</button>
     </nav>
+    </aside>
 
     <!-- ==================== FLEET ==================== -->
     <section class="tab-panel active" id="panel-fleet">
@@ -6659,7 +6738,67 @@
             if (name === 'guardrails') showGuardSub(guardSub);
             refreshFleet(true);
         }
+        /* **ONE SOURCE OF TRUTH FOR WHICH SUB-TAB IS OPEN**, and it is the
+           real button in the panel. The rail shows a mirror of it: a click
+           forwards to the real button, and the active class is read back from
+           it rather than set here, so the two cannot disagree however the
+           sub-tab was changed -- by the rail, by code, or by a badge.
+
+           A MutationObserver rather than a hook in `showFactorySub`: the
+           sub-tab is switched from several places and a mirror that is only
+           refreshed from one of them is a mirror that goes stale. */
+        const SUB_OF = { guardrails: 'guardrails-subtabs', factory: 'factory-subtabs' };
+
+        function syncRailSubs() {
+            const active = document.querySelector('.tabbar .tab.active');
+            const open = active && active.dataset.tab;
+            Object.keys(SUB_OF).forEach(tab => {
+                const strip = document.getElementById(SUB_OF[tab]);
+                const host = document.querySelector(`.tabbar .tab[data-tab="${tab}"]`);
+                if (!strip || !host) return;
+                let rail = document.getElementById('side-sub-' + tab);
+                if (tab !== open) { if (rail) rail.remove(); return; }
+                if (!rail) {
+                    rail = document.createElement('div');
+                    rail.className = 'side-sub';
+                    rail.id = 'side-sub-' + tab;
+                    host.after(rail);
+                }
+                const real = Array.from(strip.querySelectorAll('.subtab'));
+                if (rail.children.length !== real.length) {
+                    rail.innerHTML = '';
+                    real.forEach((btn, i) => {
+                        const b = document.createElement('button');
+                        b.dataset.i = String(i);
+                        b.addEventListener('click', () => {
+                            const target = document.getElementById(SUB_OF[tab])
+                                .querySelectorAll('.subtab')[i];
+                            if (target) target.click();
+                        });
+                        rail.appendChild(b);
+                    });
+                }
+                real.forEach((btn, i) => {
+                    const b = rail.children[i];
+                    if (!b) return;
+                    const label = (btn.textContent || '').trim();
+                    if (b.textContent !== label) b.textContent = label;
+                    b.classList.toggle('active', btn.classList.contains('active'));
+                });
+            });
+        }
+
+        document.documentElement.classList.add('sidenav-on');
+        document.body.classList.add('sidenav-on');
+        Object.values(SUB_OF).forEach(id => {
+            const strip = document.getElementById(id);
+            if (strip) new MutationObserver(syncRailSubs).observe(strip,
+                { attributes:true, childList:true, subtree:true });
+        });
+        // The page opens on a tab; its children have to be under it already.
+        syncRailSubs();
         document.getElementById('tabbar').addEventListener('click', (event) => {
+            setTimeout(syncRailSubs, 0);
             if (!event.target.dataset.tab) return;
             showTab(event.target.dataset.tab);
             // Draw it NOW rather than waiting up to 4s for the next poll. The
@@ -8870,7 +9009,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                         stat((up >= 0 ? '+' : '') + fNum(up, 0), 'since the start',
                              up >= 0 ? 'good' : 'bad'))}
                     <div class="daily-bar${barTone ? ' bar-' + barTone : ''}"><span
-                        style="width:${(Math.min(1, Math.max(0, barPct)) * 100).toFixed(1)}%"></span></div>
+                        style="width:${(Math.min(1, Math.max(0, barPct)) * 100).toFixed(1)}%"></span><b>${
+                        (Math.min(1, Math.max(0, barPct)) * 100).toFixed(0)}%</b></div>
                     ${hitFail || hitTarget
                         ? `<div class="card-call ${hitFail ? 'bad' : 'good'}">${
                             hitFail ? 'FAILED \u2014 press \u25bc to settle'
@@ -8930,8 +9070,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                         stat(fNum(L.net_if_it_fails_now), 'net if it fails',
                              (L.net_if_it_fails_now || 0) >= -0.005 ? 'good' : 'bad'))}
                     <div class="daily-bar bar-${coverTone || 'good'}"><span
-                        style="width:${(Math.min(1, Math.max(0, covered)) * 100).toFixed(1)}%"></span></div>
-                    <div class="bar-caption">${(covered * 100).toFixed(0)}% covered</div>
+                        style="width:${(Math.min(1, Math.max(0, covered)) * 100).toFixed(1)}%"></span><b>${
+                        (covered * 100).toFixed(0)}% covered</b></div>
                   </div>`
                 + payoutCard(L));
 
@@ -9382,6 +9522,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <div class="daily-bar ${roomTone}"
                      title="${(roomLeft * 100).toFixed(0)}% of today's allowance still there; worst point spent ${(worstUsed * 100).toFixed(0)}%">
                     <span style="width:${(roomLeft * 100).toFixed(1)}%"></span>
+                    <b>${(roomLeft * 100).toFixed(0)}% left</b>
                 </div>
                 <!-- The allowance, the floor and the worst point moved to the
                      info tooltip: they are reference, not news. What stays on
@@ -9411,8 +9552,37 @@ reset ${reset.accounts} account(s) to eval1 and `
            listener rather than one per card: the cards are re-rendered on
            every poll, so anything bound to an element would be bound to an
            element that is about to be replaced. */
+        /* Measured and clamped rather than positioned by CSS, because the
+           thing it has to stay inside is the VIEWPORT, which no ancestor of
+           the badge knows the size of. Prefers right-aligned to the badge
+           (reads as belonging to it), slides left only as far as it must, and
+           flips above the badge if there is no room below. */
+        function placeTip(badge) {
+            const tip = badge.querySelector('.card-tip');
+            if (!tip) return;
+            const r = badge.getBoundingClientRect();
+            const pad = 8;
+            const w = tip.offsetWidth, h = tip.offsetHeight;
+            let left = Math.min(r.right - w, window.innerWidth - w - pad);
+            let top = r.bottom + 8;
+            if (top + h > window.innerHeight - pad && r.top - h - 8 > pad) {
+                top = r.top - h - 8;
+            }
+            tip.style.left = Math.max(pad, left) + 'px';
+            tip.style.top = Math.max(pad, top) + 'px';
+        }
+        document.addEventListener('mouseover', (event) => {
+            const badge = event.target.closest && event.target.closest('.card-info');
+            if (badge) placeTip(badge);
+        });
+        document.addEventListener('focusin', (event) => {
+            const badge = event.target.closest && event.target.closest('.card-info');
+            if (badge) placeTip(badge);
+        });
+
         document.addEventListener('click', (event) => {
             const badge = event.target.closest('.card-info');
+            if (badge) placeTip(badge);
             document.querySelectorAll('.card-info.open').forEach(el => {
                 if (el !== badge) el.classList.remove('open');
             });
