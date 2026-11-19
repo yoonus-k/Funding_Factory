@@ -1746,6 +1746,18 @@
            cue that would otherwise suggest something that cannot happen. */
         @media (hover: none) {
             .gate { cursor:pointer; }
+            /* **A 17px CIRCLE IS NOT A TAP TARGET**, and on a phone it is the
+               only route to what a card means -- everything explanatory moved
+               behind it. 28px with a wider hit area, and `.open` is toggled by
+               tap since there is no hover to trigger it. */
+            .card-info { width:26px; height:26px; font-size:14px; opacity:.75; }
+            .card-btn { padding:.45rem .8rem; font-size:.72rem; }
+            /* Right-anchored would hang off the left edge of a narrow card;
+               centred under the badge cannot. */
+            .card-tip { right:auto; left:50%; transform:translate(-50%, -3px);
+                        max-width:min(22rem, 86vw); }
+            .card-info.open .card-tip,
+            .card-info:focus-visible .card-tip { transform:translate(-50%, 0); }
         }
 
         /* A table is allowed to be wider than the phone; the PAGE is not. This
@@ -2380,16 +2392,25 @@
             line-height:1.55; border-top:1px solid var(--ov-12);
             padding-top:.45rem; margin-top:.15rem; max-width:24rem;
         }
-        .card-info:hover .card-tip, .card-info:focus-visible .card-tip {
+        .card-info:hover .card-tip,
+        .card-info:focus-visible .card-tip,
+        .card-info.open .card-tip {
             opacity:1; visibility:visible; transform:translateY(0);
         }
         /* The card has to stop clipping, and has to come forward while its
            tooltip is open or the card to its right paints over it. */
         .metric-card { overflow:visible; }
-        .metric-card:has(.card-info:hover) { z-index:70; }
+        .metric-card:has(.card-info:hover),
+        .metric-card:has(.card-info.open) { z-index:70; }
+        /* **IT HAS TO WRAP ON A PHONE.** `white-space:nowrap` fixed one
+           two-word title on a desktop and broke the daily card everywhere
+           else, because that title carries "resets 01:00 Riyadh in 4h 4m"
+           inside it -- which on a 390px screen is wider than the screen, and
+           a card that cannot wrap pushes the BODY wide. The long title that
+           caused the original problem is three letters now. */
         .metric-title { display:flex; align-items:center; gap:.4rem;
-                       font-size:.78rem; letter-spacing:.07em;
-                       white-space:nowrap; }
+                       flex-wrap:wrap; font-size:.78rem; letter-spacing:.07em; }
+        .metric-title .metric-note { white-space:normal; }
 
         /* Two words that used to cost a card each. */
         .pill { font-size:.6rem; text-transform:uppercase; letter-spacing:.05em;
@@ -9375,6 +9396,23 @@ reset ${reset.accounts} account(s) to eval1 and `
               </div>`;
         }
 
+        /* **TAP TO OPEN, TAP ANYWHERE TO CLOSE.** `:hover` is the whole
+           affordance on a desktop and does not exist on a phone, where every
+           card's explanation now lives behind this badge. One delegated
+           listener rather than one per card: the cards are re-rendered on
+           every poll, so anything bound to an element would be bound to an
+           element that is about to be replaced. */
+        document.addEventListener('click', (event) => {
+            const badge = event.target.closest('.card-info');
+            document.querySelectorAll('.card-info.open').forEach(el => {
+                if (el !== badge) el.classList.remove('open');
+            });
+            if (badge) {
+                badge.classList.toggle('open');
+                event.stopPropagation();
+            }
+        });
+
         // ---- factory sub-tabs ---------------------------------------------
         /* The tab answered four questions in one scroll and the urgent one was
            at the bottom. Same mechanics as the top-level tabs -- a button and a
@@ -11148,6 +11186,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                         >edit</button>
                     </span>
                     ${info([
+                        ['to your bank', fNum(shown.to_bank, 2)],
+                        ['net after the hedge', fNum(shown.net, 2),
+                            shown.net >= 0 ? 'good' : 'bad'],
                         ['break-even', `${fNum(P.break_even.pct, 2)}%`, 'bad'],
                         ["the firm's figure", `${fNum(P.firm_lock_pct, 1)}%`],
                         ['each point banks', `${fNum(P.per_point.to_bank, 2)} at the ${fNum(P.split_pct, 0)}% split`],
@@ -11166,12 +11207,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                      morning or a month; against what the next trade risks it
                      is an R multiple, which is the unit a trade is planned
                      in. -->
+                <!-- TWO FIGURES, NOT FOUR. The target and what it asks of
+                     one trade are the decision; what it banks and what it
+                     nets are the consequence, and they were wrapping the row
+                     onto a second line to say so. They are in the tooltip. -->
                 ${statRow(
                     stat(fNum(shown.pct, 2) + '%', 'target'),
-                    shown.rr == null ? '' : stat('1:' + rrText(shown.rr), 'RR needed', 'dim'),
-                    stat(fNum(shown.to_bank, 2), 'to your bank'),
-                    stat(fNum(shown.net, 2), 'net',
-                         shown.net >= 0 ? 'good' : 'bad'))}
+                    shown.rr == null ? '' : stat('1:' + rrText(shown.rr), 'RR needed', 'dim'))}
               </div>`;
         }
 
