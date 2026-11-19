@@ -73,6 +73,12 @@
             --ink-fainter:#5c6572;      /* the quietest thing still readable */
 
             --good:       #5fd6a4;
+            /* The ink for a label sitting ON a filled bar. It has to flip with
+               the theme because the FILL does: `--good` is pale here and deep
+               in light mode, so a single colour is unreadable in one of them.
+               This is the one declared per theme rather than guessed at with
+               shadows. */
+            --bar-ink:    #06231a;
             --bad:        #ef5350;
             --bad-soft:   #e08484;
             --bad-bright: #ff8a80;
@@ -184,6 +190,7 @@
             /* Darkened to carry on white. The hue is the same signal it always
                was; only the lightness moves. */
             --good:       #0a7f52;
+            --bar-ink:    #ffffff;
             --bad:        #c62828;
             --bad-soft:   #b3261e;
             --bad-bright: #d32f2f;
@@ -629,9 +636,7 @@
                behind them is dark, so no single flat colour reads on both. A
                dark label with a light halo does: dark-on-pale where the bar is
                filled, and the halo carries it where it is not. */
-            color:#0a1f18;
-            text-shadow:0 0 2px rgba(255,255,255,.95),
-                        0 0 5px rgba(255,255,255,.65);
+            color:var(--bar-ink);
             pointer-events:none;
         }
         .tone-warn   .daily-bar span { background:var(--warn); }
@@ -1007,14 +1012,30 @@
         :root.rail-collapsed { --rail-w:62px; }
         .sidenav {
             position:fixed; top:var(--hdr-h); left:0; bottom:0; width:var(--rail-w);
-            z-index:40; padding:1rem .6rem; overflow-y:auto; overflow-x:hidden;
-            overscroll-behavior:contain;
+            /* **`overflow:auto` CLIPS A FLYOUT**, and the flyouts are the
+               point of the collapsed rail -- and of any non-open tab while it
+               is expanded. Seven items never needed to scroll. */
+            z-index:40; padding:1rem .6rem; overflow:visible;
             background:var(--raise-1); border-right:1px solid var(--sheet-edge);
             display:flex; flex-direction:column; gap:.15rem;
             transition:width .18s ease;
         }
         body { padding-left:calc(var(--rail-w) + 2rem);
                transition:padding-left .18s ease; }
+
+        .rail-open-btn {
+            display:none; background:transparent; border:0; cursor:pointer;
+            color:var(--text-dim); font-size:1.2rem; line-height:1;
+            padding:.4rem .45rem; margin-right:.1rem; border-radius:8px;
+        }
+        .rail-open-btn:hover { background:var(--ov-06); color:var(--text-main); }
+        header .title-wrapper { display:flex; align-items:center; gap:.5rem; }
+        .rail-scrim {
+            display:none; position:fixed; inset:0; z-index:79;
+            background:rgba(4,6,12,.6); backdrop-filter:blur(2px);
+            opacity:0; pointer-events:none; transition:opacity .22s ease;
+        }
+        :root.rail-open .rail-scrim { opacity:1; pointer-events:auto; }
 
         .rail-toggle {
             background:transparent; border:0; cursor:pointer; color:var(--text-dim);
@@ -1059,7 +1080,6 @@
            the rail first. They become a flyout beside the icon, which is what
            the collapsed state of a rail is for. `left:100%` with no `top`
            keeps the static position, so it opens beside its own icon. */
-        :root.rail-collapsed .sidenav { overflow:visible; }
         /* **A FLYOUT IS THE DEFAULT AND NESTING IS THE EXCEPTION.** The
            list used to be built only for the open tab, so hovering any other
            one had nothing to show -- the sub-views of a tab you have not
@@ -1086,6 +1106,21 @@
             min-width:168px; padding:.35rem; border-radius:10px;
             background:var(--raise-1); border:1px solid var(--sheet-edge);
             box-shadow:var(--shadow-pop); z-index:60;
+        }
+        /* **THE GAP WAS A DEAD ZONE.** `margin-left` put half a rem between
+           the icon and the menu where NEITHER is hovered, so the menu closed
+           the moment the pointer set off towards it -- it could only ever be
+           looked at, never used. The standard answer is to make the hover
+           region continuous: an invisible bridge spanning the gap, so the
+           pointer is always over one or the other. */
+        .side-sub::before {
+            content:""; position:absolute; top:0; bottom:0;
+            right:100%; width:.75rem;
+        }
+        /* A little forgiveness on the way out, too: leaving the menu by a few
+           pixels and coming back should not shut it. */
+        .side-sub::after {
+            content:""; position:absolute; inset:-.4rem -.5rem; z-index:-1;
         }
         .side-sub button {
             background:transparent; border:0; cursor:pointer; text-align:left;
@@ -1827,15 +1862,45 @@
                is more than half the screen, so below this width it unpins and
                becomes the horizontal wrapping strip it has always been --
                which is also what the rest of this block was written for. */
+            /* **A PHONE GETS A DRAWER, NOT NO RAIL.** Unpinning it turned it
+               back into the wrapping strip the rail was built to replace, so
+               the phone kept the layout and lost the navigation. It is an
+               off-canvas drawer now -- the pattern every mobile site uses --
+               opened by the burger in the header and closed by the scrim, by
+               picking something, or by Escape.
+
+               `rail-collapsed` is a DESKTOP preference and is overridden here
+               rather than respected: a drawer is already hidden, and a
+               collapsed drawer would be a 62px strip of icons over the page. */
             .sidenav, :root.rail-collapsed .sidenav {
-                position:static; width:auto; padding:0; overflow:visible;
-                background:none; border-right:0;
+                position:fixed; top:0; left:0; bottom:0;
+                width:264px; max-width:82vw; padding:1rem .7rem;
+                overflow-y:auto; overflow-x:hidden;
+                background:var(--raise-1);
+                border-right:1px solid var(--sheet-edge);
+                transform:translateX(-101%); transition:transform .22s ease;
+                z-index:80;
             }
+            :root.rail-open .sidenav, :root.rail-open.rail-collapsed .sidenav {
+                transform:none;
+            }
+            .rail-scrim { display:block; }
             body { padding-left:1rem; }
             .rail-toggle { display:none; }
+            .rail-open-btn { display:inline-flex; }
+            .tabbar, :root.rail-collapsed .tabbar { flex-direction:column; }
             :root.rail-collapsed .tabbar .tab .tl { display:inline; }
             :root.rail-collapsed .tabbar .tab { justify-content:flex-start;
-                                                padding:.45rem .7rem; gap:.5rem; }
+                                                padding:.55rem .6rem; gap:.65rem; }
+            /* In a drawer the open tab's list nests, whatever the desktop
+               collapse preference happens to be, and nothing floats. */
+            .side-sub.is-open-tab, :root.rail-collapsed .side-sub.is-open-tab {
+                display:flex; position:static; min-width:0;
+                margin:.1rem 0 .3rem .5rem; padding:0 0 0 .55rem;
+                background:none; border:0; border-left:1px solid var(--ov-12);
+                border-radius:0; box-shadow:none;
+            }
+            .tabbar .tab:hover + .side-sub:not(.is-open-tab) { display:none; }
             .tabbar { flex-direction:row; flex-wrap:wrap; gap:.4rem; margin:1rem 0; }
             .tabbar .tab { width:auto; }
             .side-sub { display:none; }
@@ -2781,6 +2846,11 @@
 
     <header class="glass-panel">
         <div class="title-wrapper">
+            <!-- The phone's only way into the rail, so it sits in the one bar
+                 that is always on screen rather than inside the drawer it
+                 opens. Hidden on a desktop, where the rail is always there. -->
+            <button class="rail-open-btn" id="rail-open-btn" aria-expanded="false"
+                    aria-controls="sidenav" aria-label="Open the menu">☰</button>
             <h1>Trade Sync Command Center</h1>
         </div>
         <div class="status-wrapper">
@@ -2874,6 +2944,8 @@
         <button class="tab" data-tab="factory" title="Factory"><span class="ti">🏭</span><span class="tl">Factory</span></button>
     </nav>
     </aside>
+    <!-- Closes the drawer and keeps a tap from reaching the page under it. -->
+    <div class="rail-scrim" id="rail-scrim" hidden></div>
 
     <!-- ==================== FLEET ==================== -->
     <section class="tab-panel active" id="panel-fleet">
@@ -6946,6 +7018,29 @@
         try { setRail(localStorage.getItem(RAIL_KEY) === '1'); } catch (e) {}
         document.getElementById('rail-toggle').addEventListener('click', () =>
             setRail(!document.documentElement.classList.contains('rail-collapsed')));
+
+        /* The drawer is a separate state from the desktop collapse: one is a
+           preference that persists, the other is "it is open right now" and
+           must not. */
+        function setDrawer(open) {
+            document.documentElement.classList.toggle('rail-open', open);
+            const b = document.getElementById('rail-open-btn');
+            if (b) b.setAttribute('aria-expanded', open ? 'true' : 'false');
+            const scrim = document.getElementById('rail-scrim');
+            if (scrim) scrim.hidden = !open;
+        }
+        document.getElementById('rail-open-btn').addEventListener('click', () =>
+            setDrawer(!document.documentElement.classList.contains('rail-open')));
+        document.getElementById('rail-scrim').addEventListener('click', () => setDrawer(false));
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') setDrawer(false);
+        });
+        // Picking something is the end of using the menu.
+        document.getElementById('sidenav').addEventListener('click', (e) => {
+            if (e.target.closest('.tab') || e.target.closest('.side-sub button')) {
+                setDrawer(false);
+            }
+        });
 
         document.documentElement.classList.add('sidenav-on');
         document.body.classList.add('sidenav-on');
