@@ -2281,37 +2281,56 @@
                       letter-spacing:.05em; padding:.1rem .4rem; border-radius:999px;
                       border:1px solid rgba(94,129,244,.45);
                       background:rgba(94,129,244,.14); color:var(--text-main); }
-        /* **THE `!` BADGE AND ITS HOVER.** Every card used to carry its
-           explanation under the number, which is how four figures became a
-           wall of text. The sentences still matter -- they say what a number
-           means and what to do about it -- so they live here and appear on
-           demand. `attr(data-tip)` renders no markup, which is why `info()`
-           strips it. */
+        /* **THE `!` BADGE AND ITS HOVER.**
+           Two faults in the first cut, both inherited rather than written:
+
+           `--field-bg` IS TRANSLUCENT -- rgba(0,0,0,.28) -- so the card's own
+           figures read straight through the tooltip. `--raise-1` is the
+           variable for exactly this ("surfaces that sit ABOVE a panel: a
+           dropdown, a popover") and is opaque in both themes.
+
+           AND `.metric-title` SETS `text-transform:uppercase` with a 1px
+           letter-spacing, which the tooltip inherited -- so the explanation
+           arrived as a wall of tracked-out capitals. A tooltip is prose and
+           has to say so.
+
+           `white-space:pre-line` is what makes it readable: the tip is built
+           as SHORT LINES joined by \n, so it reads as a list of facts rather
+           than one paragraph. */
         .card-info {
             position:relative; margin-left:auto; flex:0 0 auto;
             width:17px; height:17px; border-radius:50%;
             display:inline-flex; align-items:center; justify-content:center;
             font-size:11px; font-weight:700; line-height:1; cursor:help;
-            color:var(--warn,#e0a800); border:1.5px solid var(--warn,#e0a800);
-            background:rgba(224,168,0,.10); user-select:none;
+            /* Visible against the card rather than blending into it: the
+               page's own foreground, which inverts with the theme by
+               construction. */
+            color:var(--text-main); border:1.5px solid var(--text-main);
+            background:transparent; opacity:.55; transition:opacity .15s ease;
+            text-transform:none; letter-spacing:normal;
         }
+        .card-info:hover, .card-info:focus-visible { opacity:1; }
         .card-info::after {
             content:attr(data-tip);
-            position:absolute; top:calc(100% + .45rem); right:-.2rem;
-            width:min(23rem, 70vw); padding:.6rem .7rem; border-radius:10px;
-            background:var(--field-bg,#141821); border:1px solid var(--ov-12);
-            box-shadow:0 10px 30px rgba(0,0,0,.55);
-            font-size:.75rem; font-weight:400; line-height:1.55;
-            color:var(--text-dim); text-align:left; white-space:normal;
+            position:absolute; top:calc(100% + .5rem); right:-.3rem;
+            width:max-content; max-width:min(26rem, 72vw);
+            padding:.65rem .8rem; border-radius:10px;
+            background:var(--raise-1); border:1px solid var(--sheet-edge);
+            box-shadow:var(--shadow-pop);
+            font-size:.78rem; font-weight:400; line-height:1.65;
+            letter-spacing:normal; text-transform:none;
+            color:var(--text-main); text-align:left; white-space:pre-line;
             opacity:0; visibility:hidden; transform:translateY(-3px);
-            transition:opacity .14s ease, transform .14s ease; z-index:60;
+            transition:opacity .14s ease, transform .14s ease; z-index:80;
             pointer-events:none;
         }
         .card-info:hover::after, .card-info:focus-visible::after {
             opacity:1; visibility:visible; transform:translateY(0);
         }
-        /* A card has to stop clipping once something inside it overflows. */
+        /* The card has to stop clipping, and has to come forward while its
+           tooltip is open or the card to its right paints over it. */
         .metric-card { overflow:visible; }
+        .metric-card:has(.card-info:hover) { z-index:70; }
         .metric-title { display:flex; align-items:center; gap:.4rem; }
 
         /* Two words that used to cost a card each. */
@@ -2325,6 +2344,12 @@
         .daily-bar.bar-danger span { background:var(--bad-soft); }
         .daily-bar.bar-warn span   { background:var(--warn); }
         .daily-bar.bar-hit span    { background:var(--good); }
+        .daily-bar.bar-good span   { background:var(--good); }
+        /* The number a bar is showing, said once under it rather than in a
+           sentence beside it. */
+        .bar-caption { font-size:.68rem; text-transform:uppercase;
+                       letter-spacing:.05em; color:var(--text-dim);
+                       margin-top:-.15rem; }
 
         /* A second reading that belongs WITH the headline rather than under
            it: same line, smaller, dimmer. */
@@ -8716,17 +8741,19 @@ reset ${reset.accounts} account(s) to eval1 and `
                         <span class="pill">${escapeHtml(L.stage)}</span>
                         <span class="pill ${pol.execute ? 'pill-bad' : 'pill-good'}">${
                             pol.execute ? 'LIVE' : 'shadow'}</span>
-                        ${info(`${L.firm_id} \u2014 target +${fNum(L.target_pct, 1)}% `
-                            + `(${fNum(targetPx, 0)}), fails at -${fNum(L.max_loss_pct, 2)}% `
-                            + `(${fNum(failPx, 0)}), opened at ${fNum(start, 0)}. `
-                            + (pol.execute
+                        ${info([
+                            `firm: ${L.firm_id}`,
+                            `opened at ${fNum(start, 0)}`,
+                            `target +${fNum(L.target_pct, 1)}% \u2014 ${fNum(targetPx, 0)}`,
+                            `fails at -${fNum(L.max_loss_pct, 2)}% \u2014 ${fNum(failPx, 0)}`,
+                            `${fNum(L.to_target_pct, 2)}% to target \u00b7 ${fNum(L.to_max_loss_pct, 2)}% to max loss`,
+                            pol.execute
                                 ? (pol.require_confirm
-                                    ? 'Every hedge waits for a click before it is sent.'
-                                    : 'Hedges are sent automatically.')
-                                : 'Shadow mode: everything is computed and nothing reaches a broker.')
-                            + ' The bar is the climb from the starting balance to the '
-                            + 'target, or the fall toward the fail line once the account '
-                            + 'is below where it opened.')}
+                                    ? 'LIVE \u2014 every hedge waits for a click'
+                                    : 'LIVE \u2014 hedges are sent automatically')
+                                : 'shadow \u2014 nothing reaches a broker',
+                            'the bar: climb to the target, or fall toward the fail line',
+                        ].join('\n'))}
                     </div>
                     <div class="metric-value duo">
                         <span>${fNum(eq, 0)}</span>
@@ -8778,17 +8805,18 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-header').innerHTML = !L ? '' : (
                 `<div class="glass-panel metric-card${coverTone ? ' tone-' + coverTone : ''}">
                     <div class="metric-title">Sunk &amp; cover
-                        ${info('Sunk cost is the fee plus what each passed stage actually '
-                            + 'cost the hedge. Recovered is what the hedge returns if the '
-                            + 'account dies right now: ' + fNum(L.recovered_banked) + ' banked'
-                            + (L.recovered_unrealised
-                                ? ' + ' + fNum(L.recovered_unrealised) + ' open' : '')
-                            + ' + K ' + fNum(L.k_per_percent) + ' x '
-                            + fNum(L.to_max_loss_pct, 2) + '% still to fall'
-                            + (L.shortfall ? ', less the ' + fNum(L.shortfall * 100, 2)
-                                             + '% friction K is grossed up for' : '')
-                            + '. NET is the number the whole design is about and should '
-                            + 'read about zero. The bar is recovered over sunk.')}
+                        ${info([
+                            'sunk: the fee + what each passed stage cost the hedge',
+                            'recovered: ' + fNum(L.recovered_banked) + ' banked'
+                                + (L.recovered_unrealised
+                                    ? ' + ' + fNum(L.recovered_unrealised) + ' open' : '')
+                                + ' + K ' + fNum(L.k_per_percent) + ' \u00d7 '
+                                + fNum(L.to_max_loss_pct, 2) + '% still to fall',
+                            (L.shortfall ? 'less the ' + fNum(L.shortfall * 100, 2)
+                                           + '% friction K is grossed up for' : ''),
+                            'net: what the design is about \u2014 should read ~0',
+                            'the bar: recovered \u00f7 sunk',
+                        ].filter(Boolean).join('\n'))}
                     </div>
                     <div class="metric-value duo">
                         <span>${fNum(sunk)}</span>
@@ -8798,9 +8826,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                         ${fSigned(L.net_if_it_fails_now)}
                     </div>
                     <div class="duo-legend"><span>sunk</span><span>recovered</span><span>net</span></div>
-                    <div class="daily-bar${coverTone ? ' bar-' + coverTone : ''}"><span
+                    <div class="daily-bar bar-${coverTone || 'good'}"><span
                         style="width:${(Math.min(1, Math.max(0, covered)) * 100).toFixed(1)}%"></span></div>
-                    <div class="hint">${(covered * 100).toFixed(0)}% of the sunk cost covered</div>
+                    <div class="bar-caption">${(covered * 100).toFixed(0)}% covered</div>
                   </div>`
                 + payoutCard(L));
 
@@ -9179,6 +9207,12 @@ reset ${reset.accounts} account(s) to eval1 and `
             const used = Math.max(0, Math.min(1, q.used_share || 0));
             const worstUsed = q.allowance
                 ? Math.max(0, Math.min(1, (q.worst_lost || 0) / q.allowance)) : 0;
+            /* What is LEFT, off the worst point rather than the current one:
+               a day that dipped and recovered has already spent that room as
+               far as the firm is concerned. */
+            const roomLeft = Math.max(0, 1 - Math.max(used, worstUsed));
+            const roomTone = roomLeft <= 0.15 ? 'bar-danger'
+                           : roomLeft <= 0.40 ? 'bar-warn' : 'bar-good';
             /* TODAY'S LINE IS NOT ALWAYS THE FIRM'S PERCENTAGE. The floor sits
                `allowance` below where the day OPENED and does not move, so a
                day that has banked a closed gain has that much further to fall:
@@ -9209,6 +9243,16 @@ reset ${reset.accounts} account(s) to eval1 and `
                             ? 'LIMIT BREACHED EARLIER' : 'LIMIT BREACHED'
                           }</span> · `
                         : ''}resets ${q.reset_label} in ${hhmm(q.seconds_to_reset)}</span>
+                    ${info([
+                        `allowance: the firm's ${q.rule_pct}% of ${fNum(q.anchor, 0)}`
+                            + (banked ? `, plus the ${fNum(q.banked_pct, 2)}% the day is up` : ''),
+                        `fails below ${fNum(q.floor, 2)} — fixed when the day opened`,
+                        `worst today ${neg(q.worst_lost)} (${fNum(q.worst_pct, 2)}%)`
+                            + (q.net_if_daily_kills_now === null
+                               || q.net_if_daily_kills_now === undefined ? ''
+                               : ` · ${fNum(q.net_if_daily_kills_now, 2)} if it dies here`),
+                        `the bar is the room still there, off the worst point of the day`,
+                    ].join('\n'))}
                 </div>
                 <!-- **TWO FIGURES, BOTH FULL SIZE.** What is gone and what
                      is left are the two numbers this card is for, and the
@@ -9228,8 +9272,16 @@ reset ${reset.accounts} account(s) to eval1 and `
                 </div>
                 <!-- Two marks on one bar: where the day stands, and how far it
                      went. The worst point is the figure the firm judges. -->
-                <div class="daily-bar" title="${(used * 100).toFixed(0)}% of today's allowance spent; worst ${(worstUsed * 100).toFixed(0)}%">
-                    <span style="width:${(Math.max(used, worstUsed) * 100).toFixed(1)}%"></span>
+                <!-- **IT SHOWS WHAT IS LEFT, NOT WHAT IS SPENT.** It filled
+                     as the day was lost, which reads as progress toward
+                     something -- and the thing it was approaching was the
+                     breach. A room gauge empties: full at the open, shorter
+                     with every loss, and it changes colour on the way down
+                     rather than on the way up. Measured on the WORST point of
+                     the day, because that is the figure the firm judges. -->
+                <div class="daily-bar ${roomTone}"
+                     title="${(roomLeft * 100).toFixed(0)}% of today's allowance still there; worst point spent ${(worstUsed * 100).toFixed(0)}%">
+                    <span style="width:${(roomLeft * 100).toFixed(1)}%"></span>
                 </div>
                 <div class="hint" title="The day fails below
                     ${fNum(q.floor, 2)} — ${fNum(q.anchor, 2)} at the open,
@@ -11042,18 +11094,18 @@ reset ${reset.accounts} account(s) to eval1 and `
                             >auto</button>
                     <button class="btn small ghost" data-act="payout-manual"
                             title="Set it by hand. Leaving the field blank does the same as the auto button.">edit</button>
-                    ${info(`Break-even is ${fNum(P.break_even.pct, 2)}% — below it you are `
-                        + `paying to play. The firm's own figure is ${fNum(P.firm_lock_pct, 1)}%. `
-                        + `Each point climbed banks ${fNum(P.per_point.to_bank, 2)} at the `
-                        + `${fNum(P.split_pct, 0)}% split and costs ${fNum(P.per_point.hedge_cost, 2)} `
-                        + `out of the float in full, so the edge is ${fNum(P.per_point.edge, 2)} a point. `
-                        + `RR is the target divided by what the next trade risks (${fRisk(P.risk_pct)}). `
-                        + (P.projected
-                            ? `Projected from ${P.stage}; it becomes exact once funded. `
-                            : '')
-                        + (P.target_is_set
-                            ? 'Fixed by hand — press auto to track the ledger again.'
-                            : 'Tracking: recomputed from the ledger every tick.'))}
+                    ${info([
+                        `break-even ${fNum(P.break_even.pct, 2)}% — below it you pay to play`,
+                        `the firm's own figure: ${fNum(P.firm_lock_pct, 1)}%`,
+                        `each point banks ${fNum(P.per_point.to_bank, 2)} at the ${fNum(P.split_pct, 0)}% split`,
+                        `each point costs ${fNum(P.per_point.hedge_cost, 2)} of float, in full`,
+                        `edge ${fNum(P.per_point.edge, 2)} a point`,
+                        `RR = target ÷ the next trade's risk (${fRisk(P.risk_pct)})`,
+                        P.projected ? `projected from ${P.stage} — exact once funded` : '',
+                        P.target_is_set
+                            ? 'fixed by hand — press auto to track again'
+                            : 'tracking: recomputed from the ledger every tick',
+                    ].filter(Boolean).join('\n'))}
                 </div>
                 <!-- **AND WHAT IT ASKS OF ONE TRADE.** A percent of the
                      starting balance says nothing about whether that is a
