@@ -281,13 +281,25 @@
         }
 
         /* Header */
+        /* **A HEADER IS NOT A CARD.** It carried `.glass-panel`, so the
+           page opened with a bordered, blurred box whose entire content was
+           the product's own name -- a panel competing with the panels that
+           have something to say. It is a bar now: no border, no fill, no
+           radius, and one hairline underneath it to separate the chrome from
+           the content. */
         header {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 2rem;
-            padding: 1rem 2rem;
+            margin: 0 0 1.75rem;
+            padding: .35rem 0 1.1rem;
         }
+        header.glass-panel {
+            background:none; border:0; border-radius:0; box-shadow:none;
+            backdrop-filter:none; -webkit-backdrop-filter:none;
+            border-bottom:1px solid var(--sheet-edge);
+        }
+        header .title-wrapper h1 { letter-spacing:-.02em; }
 
         .title-wrapper h1 {
             font-size: 1.5rem;
@@ -1001,7 +1013,8 @@
         }
         .rail-toggle:hover { background:var(--ov-06); color:var(--text-main); }
 
-        .tabbar { display:flex; flex-direction:column; gap:.15rem; margin:0; }
+        .tabbar { display:flex; flex-direction:column; gap:.15rem; margin:0;
+                  position:relative; }
         /* **NO BOX.** A rail item is a row of text, not a chip: the border and
            the filled background that made sense for seven buttons sitting on
            the page read as seven stacked boxes once they were a column. What
@@ -1029,7 +1042,21 @@
         :root.rail-collapsed .sidenav { padding:1rem .5rem; }
         :root.rail-collapsed .tabbar .tab { justify-content:center; padding:.6rem 0; gap:0; }
         :root.rail-collapsed .tabbar .tab .tl { display:none; }
-        :root.rail-collapsed .side-sub { display:none; }
+        /* **COLLAPSED MOVED THEM, IT DID NOT DELETE THEM.** Hiding the
+           nested list was right; leaving nothing in its place meant the
+           Factory's five views could not be reached at all without expanding
+           the rail first. They become a flyout beside the icon, which is what
+           the collapsed state of a rail is for. `left:100%` with no `top`
+           keeps the static position, so it opens beside its own icon. */
+        :root.rail-collapsed .sidenav { overflow:visible; }
+        :root.rail-collapsed .side-sub {
+            display:none; position:absolute; left:100%; margin:0 0 0 .5rem;
+            min-width:168px; padding:.35rem; border-left:0; border-radius:10px;
+            background:var(--raise-1); border:1px solid var(--sheet-edge);
+            box-shadow:var(--shadow-pop); z-index:60;
+        }
+        :root.rail-collapsed .tabbar .tab:hover + .side-sub,
+        :root.rail-collapsed .side-sub:hover { display:flex; }
         :root.rail-collapsed .rail-toggle { align-self:center; }
 
         /* A tab's children, nested under it and drawn only while it is the
@@ -2410,7 +2437,23 @@
            START" lined up with whichever number happened to be the same width
            -- which is none of them. */
         .stat-row { display:flex; align-items:flex-start; flex-wrap:wrap;
-                    gap:.3rem 1rem; margin:.25rem 0 .35rem; }
+                    gap:.3rem 1rem; margin:.25rem 0 .55rem; }
+        /* Three across, on one line, by being smaller -- not by wrapping,
+           which is what put "net if it fails" on a row of its own and broke
+           the comparison the row exists to make. */
+        .stat-row-tight { flex-wrap:nowrap; gap:.2rem .6rem; }
+        .stat-row-tight .stat-v { font-size:clamp(1rem, 1.3vw, 1.65rem); }
+        .stat-row-tight .stat-k { font-size:.6rem; letter-spacing:.04em; }
+        .stat-row-tight .stat-sep { font-size:1.3rem; }
+
+        /* The payout card carries two figures in a card sized for four, so
+           they sat in the left corner of it. Centred, and bigger, because
+           there is the room for it. */
+        .payout-card .stat-row { justify-content:center; gap:.3rem 1.9rem;
+                                 margin-top:.5rem; }
+        .payout-card .stat { align-items:center; text-align:center; }
+        .payout-card .stat-v { font-size:clamp(1.5rem, 2.15vw, 2.6rem); }
+        .payout-card .stat-k { font-size:.7rem; }
         .stat { display:flex; flex-direction:column; gap:.1rem; min-width:0; }
         /* **NOTHING IN THE CARD SCALED.** Four cards, up to four figures
            each, every one at a fixed 1.55rem -- so the only way the row could
@@ -2531,9 +2574,14 @@
         }
         .card-tip-host .k, .card-tip-host .v { min-width:0; overflow-wrap:anywhere; }
         .card-tip-host.on { opacity:1; visibility:visible; transform:translateY(0); }
-        /* The card has to stop clipping, and has to come forward while its
-           tooltip is open or the card to its right paints over it. */
-        .metric-card { overflow:visible; }
+        /* **THE BAR IS THE FLOOR OF THE CARD.** It used to sit wherever the
+           text above it happened to end, so four cards with four different
+           amounts of text put their bars at four different heights and the
+           row read as ragged. A column with the bar pushed to the bottom puts
+           them all on one line, because the grid already makes the cards the
+           same height. */
+        .metric-card { overflow:visible; display:flex; flex-direction:column; }
+        .metric-card > .daily-bar { margin-top:auto; margin-bottom:0; }
         /* **IT HAS TO WRAP ON A PHONE.** `white-space:nowrap` fixed one
            two-word title on a desktop and broke the daily card everywhere
            else, because that title carries "resets 01:00 Riyadh in 4h 4m"
@@ -8927,9 +8975,14 @@ reset ${reset.accounts} account(s) to eval1 and `
         const stat = (value, caption, cls) =>
             `<span class="stat"><span class="stat-v${cls ? ' ' + cls : ''}">${value}</span>`
             + `<span class="stat-k">${caption}</span></span>`;
-        const statRow = (...parts) =>
-            `<div class="stat-row">${parts.filter(Boolean).join(
-                '<span class="stat-sep">|</span>')}</div>`;
+        /* Three figures need less room each than two do. The row says how
+           many it carries so the CSS can size them, rather than every card
+           being sized for the worst case one of them. */
+        const statRow = (...parts) => {
+            const kept = parts.filter(Boolean);
+            return `<div class="stat-row${kept.length >= 3 ? ' stat-row-tight' : ''}">${
+                kept.join('<span class="stat-sep">|</span>')}</div>`;
+        };
 
         const fCard = (title, value, note, tone) => `<div class="glass-panel metric-card${tone ? ' tone-' + tone : ''}">
             <div class="metric-title">${title}</div>
@@ -9072,6 +9125,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                         <span class="pill ${pol.execute ? 'pill-bad' : 'pill-good'}">${
                             pol.execute ? 'LIVE' : 'shadow'}</span>
                         ${info([
+                            (hitFail ? ['status', 'FAILED \u2014 press \u25bc to settle', 'bad']
+                             : hitTarget ? ['status', 'TARGET REACHED \u2014 press \u25b2 to book', 'good']
+                             : null),
                             ['firm', L.firm_id],
                             ['opened at', fNum(start, 0)],
                             ['target', `+${fNum(L.target_pct, 1)}%  \u00b7  ${fNum(targetPx, 0)}`, 'good'],
@@ -9092,11 +9148,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <div class="daily-bar${barTone ? ' bar-' + barTone : ''}"><span
                         style="width:${(Math.min(1, Math.max(0, barPct)) * 100).toFixed(1)}%"></span><b>${
                         (Math.min(1, Math.max(0, barPct)) * 100).toFixed(0)}%</b></div>
-                    ${hitFail || hitTarget
-                        ? `<div class="card-call ${hitFail ? 'bad' : 'good'}">${
-                            hitFail ? 'FAILED \u2014 press \u25bc to settle'
-                                    : 'TARGET REACHED \u2014 press \u25b2 to book'}</div>`
-                        : ''}
+                    <!-- The call to action is in the tooltip with the rest of
+                         the card's words; the card's tone and the glowing
+                         button in the panel header are what carry it here. -->
                   </div>`;
 
             // **THE BUTTON GLOW IS NOT DECIDED HERE.** It was, for one
