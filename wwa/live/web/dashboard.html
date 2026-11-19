@@ -1123,6 +1123,8 @@
             content:""; position:absolute; inset:-.4rem -.5rem; z-index:-1;
         }
         .side-sub button {
+            display:flex; align-items:center; justify-content:space-between;
+            gap:.5rem;
             background:transparent; border:0; cursor:pointer; text-align:left;
             color:var(--text-dim); font:inherit; font-size:.82rem;
             padding:.33rem .5rem; border-radius:7px; line-height:1.3;
@@ -1130,6 +1132,16 @@
             transition:background .15s ease, color .15s ease;
         }
         .side-sub button:hover { background:var(--ov-06); color:var(--text-main); }
+        .side-sub .sl { overflow:hidden; text-overflow:ellipsis; }
+        /* A count, drawn the way a count is drawn: a pill, and absent rather
+           than reading "0" when there is nothing in it. */
+        .side-sub .sb {
+            flex:0 0 auto; min-width:1.15rem; padding:0 .33rem;
+            border-radius:999px; font-size:.68rem; font-weight:700;
+            line-height:1.35; text-align:center;
+            background:var(--bad-soft); color:#fff;
+        }
+        .side-sub .sb[hidden] { display:none; }
         .side-sub button.active { background:var(--ov-08); color:var(--text-main);
                                   font-weight:600; }
 
@@ -1901,9 +1913,12 @@
                 border-radius:0; box-shadow:none;
             }
             .tabbar .tab:hover + .side-sub:not(.is-open-tab) { display:none; }
-            .tabbar { flex-direction:row; flex-wrap:wrap; gap:.4rem; margin:1rem 0; }
-            .tabbar .tab { width:auto; }
-            .side-sub { display:none; }
+            /* **THESE THREE ARE WHY THE DRAWER LOOKED LIKE NOTHING HAD
+               CHANGED.** They are what is left of unpinning the rail into a
+               horizontal strip, they sit BELOW the drawer rules, and at equal
+               specificity the last one wins -- so the nav was laid back out
+               as a wrapping row inside the drawer. The drawer is a column. */
+            .tabbar { gap:.15rem; margin:0; }
             .sidenav-on .subtabbar .subtab { display:inline-flex; }
             .tab { padding:.45rem .7rem; font-size:.82rem; }
             .section-title { font-size:1.05rem; }
@@ -6974,6 +6989,17 @@
                         const b = document.createElement('button');
                         b.dataset.i = String(i);
                         b.addEventListener('click', () => {
+                            /* **THE TAB HAS TO COME WITH IT.** Clicking the
+                               real sub-button switches the sub-panel INSIDE a
+                               panel that is not on screen, so picking
+                               Guardrails > News from the Factory did nothing
+                               visible. Open the owning tab first -- by
+                               clicking its button, so the tab bar's own
+                               handler runs and the factory still gets its
+                               render -- and then pick the sub-view. */
+                            const owner = document.querySelector(
+                                `.tabbar .tab[data-tab="${tab}"]`);
+                            if (owner && !owner.classList.contains('active')) owner.click();
                             const target = document.getElementById(SUB_OF[tab])
                                 .querySelectorAll('.subtab')[i];
                             if (target) target.click();
@@ -6993,8 +7019,33 @@
                 real.forEach((btn, i) => {
                     const b = rail.children[i];
                     if (!b) return;
-                    const label = (btn.textContent || '').trim();
-                    if (b.textContent !== label) b.textContent = label;
+                    /* **`textContent` IGNORES CSS.** The real button carries a
+                       count badge that is `display:none` until there is
+                       something to count, and reading the whole button's text
+                       pulled that hidden "0" into the label -- hence "Hedge 0"
+                       and "Log 0". The label is the TEXT NODES only, and the
+                       count is mirrored as its own badge that is shown when
+                       the real one is shown and never when it reads zero. */
+                    const label = Array.from(btn.childNodes)
+                        .filter(n => n.nodeType === 3)
+                        .map(n => n.textContent).join(' ')
+                        .replace(/\s+/g, ' ').trim();
+                    const src = btn.querySelector('.badge');
+                    const shown = src && src.style.display !== 'none';
+                    const count = shown ? (src.textContent || '').trim() : '';
+                    let ls = b.querySelector('.sl');
+                    if (!ls) {
+                        b.textContent = '';
+                        ls = document.createElement('span');
+                        ls.className = 'sl';
+                        const sb = document.createElement('span');
+                        sb.className = 'sb';
+                        b.append(ls, sb);
+                    }
+                    const sb = b.querySelector('.sb');
+                    if (ls.textContent !== label) ls.textContent = label;
+                    if (sb.textContent !== count) sb.textContent = count;
+                    sb.hidden = !count || count === '0';
                     b.classList.toggle('active', btn.classList.contains('active'));
                 });
             });
