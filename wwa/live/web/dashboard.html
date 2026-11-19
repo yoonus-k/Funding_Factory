@@ -1118,11 +1118,15 @@
             content:""; position:absolute; top:0; bottom:0;
             right:100%; width:.75rem;
         }
-        /* A little forgiveness on the way out, too: leaving the menu by a few
-           pixels and coming back should not shut it. */
-        .side-sub::after {
-            content:""; position:absolute; inset:-.4rem -.5rem; z-index:-1;
-        }
+        /* A nested menu sits in the flow with no gap in front of it, and is
+           static -- so this would be measured against `.tabbar` too. */
+        :root:not(.rail-collapsed) .side-sub.is-open-tab::before { content:none; }
+        /* **AND NOTHING ELSE**, which is the lesson. The first version of
+           this also had an `::after` "forgiveness" box at `inset:-.4rem
+           -.5rem`. On a NESTED menu -- which is `position:static` -- that
+           resolves against `.tabbar` instead of the menu, so it became an
+           invisible sheet over all seven tabs and swallowed every click on
+           them. `z-index:-1` does not take a box out of hit-testing. */
         .side-sub button {
             display:flex; align-items:center; justify-content:space-between;
             gap:.5rem;
@@ -1914,6 +1918,7 @@
                 border-radius:0; box-shadow:none;
             }
             .tabbar .tab:hover + .side-sub:not(.is-open-tab) { display:none; }
+            .side-sub.is-open-tab::before { content:none; }
             /* **THESE THREE ARE WHY THE DRAWER LOOKED LIKE NOTHING HAD
                CHANGED.** They are what is left of unpinning the rail into a
                horizontal strip, they sit BELOW the drawer rules, and at equal
@@ -6955,6 +6960,10 @@
             document.querySelectorAll('.tab-panel').forEach(p =>
                 p.classList.toggle('active', p.id === 'panel-' + name));
             if (name === 'guardrails') showGuardSub(guardSub);
+            /* The rail's nested list follows the ACTIVE tab, and the tab can
+               change without the rail being touched -- restored from
+               localStorage on load, or switched by code. */
+            if (typeof syncRailSubs === 'function') syncRailSubs();
             refreshFleet(true);
         }
         /* **ONE SOURCE OF TRUTH FOR WHICH SUB-TAB IS OPEN**, and it is the
