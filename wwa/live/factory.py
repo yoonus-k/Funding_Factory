@@ -854,13 +854,35 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                   float(account["balance"] or start), actor))
 
     started = hedger.start_stage(conn, int(account_id), nxt)
+
+    # **THE PAYOUT TARGET ADOPTS THE SUGGESTION THE MOMENT IT MATTERS.**
+    #
+    # It is only meaningful from here: before funded there is no payout to
+    # take, and the suggestion is a projection of a sunk cost still moving.
+    # The stage that just settled fixed it, so this is the first instant the
+    # number is real -- and leaving it unset would hold a lineage that needs
+    # 1.3% to the firm's blanket 5%, which is a different trade entirely.
+    #
+    # Written once, not resolved live: a target that moved under the operator
+    # as friction drifted would be a target nobody could steer to. The card
+    # keeps showing the current suggestion beside it, with a button to adopt
+    # it again, so drift is visible rather than automatic.
+    payout_target = None
+    if nxt == "funded":
+        plan = hedger.payout_plan(conn, int(account_id))
+        if plan and plan.get("suggested"):
+            payout_target = float(plan["suggested"]["pct"])
+            conn.execute("UPDATE prop_account SET payout_target_pct=? "
+                         " WHERE account_id=?", (payout_target, account_id))
+
     safety.audit(conn, actor, "factory.advance", "prop_account", account_id,
                  after={"from": stage, "to": nxt,
                         "sunk_cost": settled["sunk_cost"],
                         "booked_pass_cost": settled["booked_pass_cost"],
                         "k_per_percent": started["k_per_percent"]})
     return {"ok": True, "account_id": account_id, "outcome": "passed",
-            "from": stage, "to": nxt, **settled, **started}
+            "from": stage, "to": nxt, "payout_target_pct": payout_target,
+            **settled, **started}
 
 
 def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
