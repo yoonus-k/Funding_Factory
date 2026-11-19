@@ -1093,7 +1093,13 @@
             background:none; border:0; border-left:1px solid var(--ov-12);
             border-radius:0; box-shadow:none;
         }
-        .tabbar .tab:hover + .side-sub, .side-sub:hover { display:flex; }
+        /* **A TOUCHSCREEN HAS NO HOVER**, and a hover rule that still
+           matches there is worse than none: it fires on the tap and the menu
+           opens under your finger just as the page navigates away. The
+           flyout is a pointer affordance; the drawer below has its own. */
+        @media (hover: hover) {
+            .tabbar .tab:hover + .side-sub, .side-sub:hover { display:flex; }
+        }
         :root.rail-collapsed .rail-toggle { align-self:center; }
 
         /* A tab's children, nested under it and drawn only while it is the
@@ -1917,8 +1923,28 @@
                 background:none; border:0; border-left:1px solid var(--ov-12);
                 border-radius:0; box-shadow:none;
             }
-            .tabbar .tab:hover + .side-sub:not(.is-open-tab) { display:none; }
             .side-sub.is-open-tab::before { content:none; }
+            /* **FIRST TAP OPENS THE LIST, SECOND TAP GOES THERE.** With no
+               hover, a parent that navigates on the first tap takes its own
+               children off screen with it -- the drawer closes and the five
+               Factory views are unreachable except by opening it again. So in
+               the drawer the list is keyed on `is-expanded`, which the first
+               tap sets, rather than on which tab happens to be active. */
+            .side-sub.is-open-tab, :root.rail-collapsed .side-sub.is-open-tab {
+                display:none;
+            }
+            .side-sub.is-expanded, :root.rail-collapsed .side-sub.is-expanded {
+                display:flex; position:static; min-width:0;
+                margin:.1rem 0 .3rem .5rem; padding:0 0 0 .55rem;
+                background:none; border:0; border-left:1px solid var(--ov-12);
+                border-radius:0; box-shadow:none;
+            }
+            /* A parent says it has children, and whether they are showing. */
+            .tabbar .tab[data-has-sub]::after {
+                content:"b8"; margin-left:auto; font-size:.72rem;
+                opacity:.55; padding-left:.4rem;
+            }
+            .tabbar .tab[data-has-sub][aria-expanded="true"]::after { content:"be"; }
             /* **THESE THREE ARE WHY THE DRAWER LOOKED LIKE NOTHING HAD
                CHANGED.** They are what is left of unpinning the rail into a
                horizontal strip, they sit BELOW the drawer rules, and at equal
@@ -7024,6 +7050,11 @@
                    and it is read from the button itself so it stays right when
                    the rail collapses and the rows change height. */
                 rail.classList.toggle('is-open-tab', tab === open);
+                host.dataset.hasSub = '1';
+                if (!host.hasAttribute('aria-expanded')) {
+                    host.setAttribute('aria-expanded',
+                        rail.classList.contains('is-expanded') ? 'true' : 'false');
+                }
                 rail.style.top = host.offsetTop + 'px';
                 real.forEach((btn, i) => {
                     const b = rail.children[i];
@@ -7084,6 +7115,11 @@
            must not. */
         function setDrawer(open) {
             document.documentElement.classList.toggle('rail-open', open);
+            // Opening the menu where you already are: its list is already out.
+            if (open) {
+                const cur = document.querySelector('.tabbar .tab.active');
+                if (cur) expandInDrawer(cur.dataset.tab);
+            }
             const b = document.getElementById('rail-open-btn');
             if (b) b.setAttribute('aria-expanded', open ? 'true' : 'false');
             const scrim = document.getElementById('rail-scrim');
@@ -7114,6 +7150,32 @@
         });
         // The page opens on a tab; its children have to be under it already.
         syncRailSubs();
+        const drawerMode = () => window.matchMedia('(max-width:720px)').matches;
+
+        function expandInDrawer(name) {
+            document.querySelectorAll('.side-sub').forEach(el =>
+                el.classList.toggle('is-expanded', el.id === 'side-sub-' + name));
+            document.querySelectorAll('.tabbar .tab[data-has-sub]').forEach(b =>
+                b.setAttribute('aria-expanded',
+                    b.dataset.tab === name ? 'true' : 'false'));
+        }
+
+        /* **CAPTURE, NOT BUBBLE.** The navigation handler is bound to this
+           same element, so stopping the event from a listener on an ANCESTOR
+           would be too late -- it has already run. Taken in the capture phase
+           the event never reaches it, and the first tap does nothing but open
+           the list. */
+        document.getElementById('tabbar').addEventListener('click', (event) => {
+            if (!drawerMode()) return;
+            const btn = event.target.closest('.tab');
+            if (!btn) return;
+            const list = document.getElementById('side-sub-' + btn.dataset.tab);
+            if (!list || list.classList.contains('is-expanded')) return;
+            event.preventDefault();
+            event.stopPropagation();
+            expandInDrawer(btn.dataset.tab);
+        }, true);
+
         document.getElementById('tabbar').addEventListener('click', (event) => {
             setTimeout(syncRailSubs, 0);
             /* **THE BUTTON HAS CHILDREN NOW.** A rail item is an icon span
