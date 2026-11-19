@@ -2291,6 +2291,7 @@
         .metric-value.duo { display:flex; align-items:baseline; gap:.55rem; }
         .metric-value.duo .duo-sep { color:var(--text-dim); font-weight:300;
                                      opacity:.5; }
+        .metric-value.duo .dim { color:var(--text-dim); }
         .duo-legend { display:flex; gap:.55rem; font-size:.68rem;
                       text-transform:uppercase; letter-spacing:.05em;
                       color:var(--text-dim); margin-top:-.15rem; }
@@ -4795,6 +4796,15 @@
            saying this account risks NOTHING, on an account that is about to
            trade. Two decimals for the ordinary case, and as many as it takes
            (up to five) for a figure that would otherwise round away to zero. */
+        /* **AN R MULTIPLE IS NOT A CURRENCY.** `fNum(rr, 2)` rendered 2310 as
+           "2,310.00" -- thousands separators and cents on a ratio. Two
+           decimals where they carry information, whole numbers once the
+           figure is large enough that they cannot. */
+        const rrText = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)))
+            ? '—'
+            : (Math.abs(Number(v)) >= 100 ? Math.round(Number(v)).toLocaleString()
+                                          : Number(v).toFixed(2));
+
         const fRisk = (v) => {
             if (v === null || v === undefined || v === '') return 'not set';
             const n = Number(v);
@@ -10912,9 +10922,17 @@ reset ${reset.accounts} account(s) to eval1 and `
             return `<div class="glass-panel metric-card payout-card">
                 <div class="metric-title">Take the payout at
                     ${tag ? `<span class="payout-tag">${tag}</span>` : ''}
-                    ${P.target_is_set ? `<button class="btn small ghost"
-                            data-act="payout-auto"
-                            title="Go back to the tracked figure, recomputed from the ledger every tick.">auto</button>` : ''}
+                    <!-- ALWAYS RENDERED, not only while the target is
+                         fixed. Hiding it whenever it was not applicable meant
+                         the one state you look at most -- tracking -- never
+                         showed that the control exists, so there was nothing
+                         to find when you later wanted it. Idempotent: pressing
+                         it while it already tracks re-asserts the same thing. -->
+                    <button class="btn small ghost" data-act="payout-auto"
+                            title="${P.target_is_set
+                                ? 'Drop your figure and go back to the tracked one, recomputed from the ledger every tick.'
+                                : 'Already tracking the ledger. This re-asserts it.'}"
+                            >auto</button>
                     <button class="btn small ghost" data-act="payout-manual"
                             title="Set it by hand. Leaving the field blank does the same as the auto button.">edit</button>
                 </div>
@@ -10923,8 +10941,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                      morning or a month; against what the next trade risks it
                      is an R multiple, which is the unit a trade is planned
                      in. -->
-                <div class="metric-value">${fNum(shown.pct, 2)}%${shown.rr == null ? ''
-                    : `<span class="metric-aside">1:${fNum(shown.rr, 2)} RR</span>`}</div>
+                <div class="metric-value duo">
+                    <span>${fNum(shown.pct, 2)}%</span>
+                    ${shown.rr == null ? '' : `<span class="duo-sep">|</span>
+                    <span class="dim">1:${rrText(shown.rr)}</span>`}
+                </div>
+                ${shown.rr == null ? '' : `<div class="duo-legend">
+                    <span>target</span><span>RR needed</span></div>`}
                 <div class="hint">
                     <b>${fNum(shown.to_bank, 2)}</b> to your bank &middot;
                     <b class="${shown.net >= 0 ? 'good' : 'bad'}">${fNum(shown.net, 2)}</b> net
