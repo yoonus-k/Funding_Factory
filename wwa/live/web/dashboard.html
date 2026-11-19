@@ -334,8 +334,8 @@
         /* Global Portfolio */
         .portfolio-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-            gap: 1.5rem;
+            grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+            gap: 1.1rem;
             margin-bottom: 2.5rem;
         }
 
@@ -2279,15 +2279,22 @@
            START" lined up with whichever number happened to be the same width
            -- which is none of them. */
         .stat-row { display:flex; align-items:flex-start; flex-wrap:wrap;
-                    gap:.35rem .9rem; margin:.1rem 0 .15rem; }
+                    gap:.3rem .8rem; margin:.1rem 0 .15rem; }
         .stat { display:flex; flex-direction:column; gap:.1rem; min-width:0; }
-        .stat-v { font-size:1.55rem; font-weight:600; line-height:1.15;
-                  color:var(--text-main); letter-spacing:-.01em; }
+        /* **NOTHING IN THE CARD SCALED.** Four cards, up to four figures
+           each, every one at a fixed 1.55rem -- so the only way the row could
+           fit was to wrap, and a figure that wraps away from its neighbours
+           stops being comparable with them. It shrinks now, between a
+           readable floor and the size it had. */
+        .stat-v { font-size:clamp(1.05rem, 1.15vw, 1.5rem); font-weight:600;
+                  line-height:1.15; color:var(--text-main);
+                  letter-spacing:-.01em; white-space:nowrap; }
         .stat-v.dim { color:var(--text-dim); font-weight:500; }
-        .stat-k { font-size:.66rem; text-transform:uppercase;
-                  letter-spacing:.06em; color:var(--text-dim); white-space:nowrap; }
-        .stat-sep { align-self:center; color:var(--text-dim); opacity:.35;
-                    font-size:1.4rem; font-weight:200; margin-top:-.5rem; }
+        .stat-k { font-size:.62rem; text-transform:uppercase;
+                  letter-spacing:.05em; color:var(--text-dim);
+                  white-space:nowrap; }
+        .stat-sep { align-self:center; color:var(--text-dim); opacity:.3;
+                    font-size:1.2rem; font-weight:200; margin-top:-.45rem; }
 
         /* The one line a card keeps: what CHANGED, not what is true. */
         .card-call { font-size:.74rem; font-weight:600; text-transform:uppercase;
@@ -2380,7 +2387,9 @@
            tooltip is open or the card to its right paints over it. */
         .metric-card { overflow:visible; }
         .metric-card:has(.card-info:hover) { z-index:70; }
-        .metric-title { display:flex; align-items:center; gap:.4rem; }
+        .metric-title { display:flex; align-items:center; gap:.4rem;
+                       font-size:.78rem; letter-spacing:.07em;
+                       white-space:nowrap; }
 
         /* Two words that used to cost a card each. */
         .pill { font-size:.6rem; text-transform:uppercase; letter-spacing:.05em;
@@ -11120,7 +11129,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const shown = P.target_is_set ? P.target : (P.suggested || P.target);
             const tag = P.target_is_set ? 'fixed' : (P.tracking ? 'tracking' : '');
             return `<div class="glass-panel metric-card payout-card">
-                <div class="metric-title">Take the payout at
+                <div class="metric-title">Payout
                     ${tag ? `<span class="payout-tag">${tag}</span>` : ''}
                     <!-- ALWAYS RENDERED, not only while the target is
                          fixed. Hiding it whenever it was not applicable meant
@@ -11139,17 +11148,18 @@ reset ${reset.accounts} account(s) to eval1 and `
                         >edit</button>
                     </span>
                     ${info([
-                        `break-even ${fNum(P.break_even.pct, 2)}% — below it you pay to play`,
-                        `the firm's own figure: ${fNum(P.firm_lock_pct, 1)}%`,
-                        `each point banks ${fNum(P.per_point.to_bank, 2)} at the ${fNum(P.split_pct, 0)}% split`,
-                        `each point costs ${fNum(P.per_point.hedge_cost, 2)} of float, in full`,
-                        `edge ${fNum(P.per_point.edge, 2)} a point`,
-                        `RR = target ÷ the next trade's risk (${fRisk(P.risk_pct)})`,
-                        P.projected ? `projected from ${P.stage} — exact once funded` : '',
-                        P.target_is_set
+                        ['break-even', `${fNum(P.break_even.pct, 2)}%`, 'bad'],
+                        ["the firm's figure", `${fNum(P.firm_lock_pct, 1)}%`],
+                        ['each point banks', `${fNum(P.per_point.to_bank, 2)} at the ${fNum(P.split_pct, 0)}% split`],
+                        ['each point costs', `${fNum(P.per_point.hedge_cost, 2)} of float, in full`],
+                        ['edge', `${fNum(P.per_point.edge, 2)} a point`, 'good'],
+                        ['RR', `target ÷ the next trade's risk (${fRisk(P.risk_pct)})`],
+                        (P.projected ? ['projected from', `${P.stage} — exact once funded`] : null),
+                        ['mode', P.target_is_set
                             ? 'fixed by hand — press auto to track again'
-                            : 'tracking: recomputed from the ledger every tick',
-                    ].filter(Boolean).join('\n'))}
+                            : 'tracking — recomputed from the ledger every tick'],
+                        'Below break-even you are paying to play.',
+                    ])}
                 </div>
                 <!-- **AND WHAT IT ASKS OF ONE TRADE.** A percent of the
                      starting balance says nothing about whether that is a
