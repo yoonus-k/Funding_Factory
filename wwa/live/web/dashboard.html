@@ -1265,6 +1265,15 @@
         .form-grid.grouped label { gap:.3rem; }
         .form-grid.grouped label .hint { line-height:1.3; }
         @media (max-width:620px) { .form-grid.grouped { grid-template-columns:1fr; } }
+        /* **AN ID BEATS A MEDIA QUERY.** The phone block sets
+           `.form-grid { 1fr }`, but `#dlg-factory-policy .form-grid` is
+           (1,1,0) against its (0,1,0) -- a media query adds no specificity of
+           its own -- so the Factory settings dialog, which is where every
+           policy on this system is set, kept two columns on a phone while
+           every other form collapsed. Stated with the same ID so it wins. */
+        @media (max-width:620px) {
+            #dlg-factory-policy .form-grid { grid-template-columns:1fr; }
+        }
 
         /* THERE IS NO TARGET FIELD BECAUSE A TARGET IS NOT A PROPERTY OF THE
            ACCOUNT -- it is the firm's rule, and every account at that firm
