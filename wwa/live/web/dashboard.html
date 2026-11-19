@@ -1686,15 +1686,26 @@
         /* The preflight rows. Deliberately a list and not cards: the question
            is "is anything wrong", and nine metric-cards make that harder to
            see, not easier. */
+        /* **`flex-basis:100%` ON A `nowrap` LINE DOES NOT WRAP -- IT SHOVES.**
+           `.pf-fix` asks for the full width and `.pf-row` never said
+           `flex-wrap`, so instead of dropping to its own line the fix text
+           stayed on this one and demanded everything. `.pf-detail` is
+           `flex:1` with the default `min-width:auto`, so the only width it
+           could give back took it down to MIN-CONTENT -- the longest single
+           word -- and a sentence came out one word per line. The `13rem`
+           indent on `.pf-fix` is the proof it was always meant to sit on a
+           line of its own. */
         .pf-row {
-            display:flex; align-items:baseline; gap:.75rem;
+            display:flex; flex-wrap:wrap; align-items:baseline; gap:.75rem;
             padding:.45rem .2rem; border-bottom:1px solid var(--ov-05);
             font-size:.88rem;
         }
         .pf-row:last-child { border-bottom:0; }
         .pf-mark { width:1.2rem; flex:none; text-align:center; }
         .pf-label { width:11rem; flex:none; color:var(--text-dim); }
-        .pf-detail { flex:1; color:var(--text-main); }
+        /* `min-width:0` so it shrinks by WRAPPING rather than by collapsing
+           to its longest word if anything ever crowds it again. */
+        .pf-detail { flex:1; min-width:0; color:var(--text-main); }
         .pf-fix {
             flex-basis:100%; margin:.15rem 0 .1rem 13rem;
             font-size:.8rem; color:var(--warn-deep);

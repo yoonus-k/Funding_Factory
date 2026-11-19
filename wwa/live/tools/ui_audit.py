@@ -16,7 +16,7 @@ for _ in range(3):
 time.sleep(2.5)
 
 CHK = r"""
-const out={body:0,off:[],blocked:[]};
+const out={body:0,off:[],blocked:[],squeezed:[]};
 const vw=document.documentElement.clientWidth;
 out.body=document.documentElement.scrollWidth-vw;
 const scrolls=el=>{let p=el.parentElement;while(p&&p!==document.body){const c=getComputedStyle(p);
@@ -52,6 +52,24 @@ root.querySelectorAll('button:not([disabled]),input,select,.subtab').forEach(el=
     if(!out.blocked.some(b=>b.c===m&&b.b===w))out.blocked.push({c:m,b:w});
   }
 });
+// **TEXT SQUEEZED INTO A COLUMN OF WORDS.** A flex or grid child with no
+// min-width that loses its width fight does not clip and does not overflow --
+// it wraps at its MIN-CONTENT width, one word per line. Nothing else on this
+// page reports it, so it is only ever found by eye.
+root.querySelectorAll('*').forEach(el=>{
+  if(el.children.length) return;
+  const t=(el.textContent||'').trim(); if(t.length<24) return;
+  // NOT `if(!r.width)`: the squeezed cell's width is literally 0 and the text
+  // overflows it, so requiring a width skips the very thing being looked for.
+  const r=el.getBoundingClientRect(); if(!r.height) return;
+  const cs=getComputedStyle(el);
+  if(cs.display==='none'||cs.visibility==='hidden') return;
+  let lh=parseFloat(cs.lineHeight); if(!lh||isNaN(lh)) lh=parseFloat(cs.fontSize)*1.2;
+  const lines=Math.round(r.height/lh); if(lines<3) return;
+  const cpl=t.length/lines; if(cpl>=12) return;
+  out.squeezed.push({el:(el.className&&typeof el.className==='string'?'.'+el.className.trim().split(/\s+/)[0]:el.tagName),
+    w:Math.round(r.width), lines, cpl:Math.round(cpl), text:t.slice(0,40)});
+});
 return out;
 """
 def check(label, root=None):
@@ -61,6 +79,9 @@ def check(label, root=None):
     if r["body"]>2: m.append(f"BODY SCROLLS SIDEWAYS {r['body']}px")
     for x in r["off"][:2]: m.append("overflows: " + x["el"] + " | left=" + str(x["left"]) + " w=" + str(x["w"]) + " right=" + str(x["right"]) + " vw=" + str(x["vw"]))
     for b in r["blocked"][:3]: m.append(f"UNCLICKABLE {b['c']} <- {b['b']}")
+    for q in r.get("squeezed", [])[:3]:
+        m.append("SQUEEZED " + q["el"] + " w=" + str(q["w"]) + " " + str(q["lines"])
+                 + " lines x ~" + str(q["cpl"]) + " chars: " + q["text"])
     print(f"  {label:<34} {'OK' if not m else 'ISSUES'}")
     for x in m[:5]: print(f"      ! {x}")
 
