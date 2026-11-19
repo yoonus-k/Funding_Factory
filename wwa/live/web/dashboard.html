@@ -2488,7 +2488,13 @@
            the stretch read as deliberate instead of as a gap. */
         .news-layout > .news-card { display:flex; flex-direction:column; }
         #news-summary { margin-top:auto; }
-        @media (max-width:1100px) { .news-layout { grid-template-columns:1fr; } }
+        /* **`1fr` IS `minmax(auto, 1fr)`**, and `auto` will not shrink a
+           column below its content's min-content width. The news card holds a
+           wide table, so on a phone the single column grew to 917px and took
+           the BODY sideways with it -- the one failure the phone rules exist
+           to prevent. `minmax(0,1fr)` lets the column be as narrow as the
+           screen and leaves the table to scroll inside its own box. */
+        @media (max-width:1100px) { .news-layout { grid-template-columns:minmax(0,1fr); } }
 
         /* ONE CARD SHAPE, THREE CARDS. The first cut put the left column's title
            INSIDE its panel and the right column's ABOVE one, so the two headings
