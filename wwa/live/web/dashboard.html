@@ -2271,47 +2271,17 @@
         /* The payout plan. A table rather than cards, because the whole point
            is comparing four rows down the same columns. */
 
-        /* The payout plan: one figure, what it means in money, and the
-           arithmetic folded away behind it. */
-        .payout-plan { border:1px solid var(--ov-12); border-radius:12px;
-                       padding:.9rem 1.1rem; margin-bottom:1.5rem;
-                       background:rgba(255,255,255,.015); }
-        .payout-top { display:flex; flex-wrap:wrap; align-items:center;
-                      gap:.6rem; }
-        .payout-label { font-size:.78rem; text-transform:uppercase;
-                        letter-spacing:.06em; color:var(--text-dim); }
-        .payout-tag { font-size:.7rem; text-transform:uppercase;
-                      letter-spacing:.05em; padding:.15rem .5rem;
-                      border-radius:999px; border:1px solid rgba(94,129,244,.45);
+        /* The payout card sits in the metric grid, so it inherits the card
+           shell and only needs its own two extras: the mode tag and the
+           second line of context. */
+        .payout-card .metric-title { display:flex; align-items:center; gap:.45rem; }
+        .payout-card .metric-title .btn { margin-left:auto; padding:.15rem .5rem;
+                                          font-size:.68rem; }
+        .payout-tag { font-size:.6rem; text-transform:uppercase;
+                      letter-spacing:.05em; padding:.1rem .4rem; border-radius:999px;
+                      border:1px solid rgba(94,129,244,.45);
                       background:rgba(94,129,244,.14); color:var(--text-main); }
-        .payout-top .btn { margin-left:auto; }
-        /* Three figures read down a column far faster than across a clause. */
-        .payout-figures { display:flex; flex-wrap:wrap; gap:.6rem 2.4rem;
-                          margin:.8rem 0 .2rem; }
-        .payout-cell { display:flex; flex-direction:column; gap:.15rem; }
-        .payout-cell .k { font-size:.72rem; text-transform:uppercase;
-                          letter-spacing:.05em; color:var(--text-dim); }
-        .payout-cell .v { font-size:1.15rem; font-weight:600;
-                          color:var(--text-main); line-height:1.15; }
-        .payout-cell .v.big { font-size:1.9rem; }
-        .payout-sub { font-size:.8rem; color:var(--text-dim); margin-top:.7rem; }
-        .payout-sub b { color:var(--text-main); }
-        .payout-sub details { margin-top:.5rem; }
-        .payout-sub summary { cursor:pointer; color:#5e81f4; list-style:none;
-                              width:fit-content; }
-        .payout-sub summary::-webkit-details-marker { display:none; }
-        .payout-sub summary::before { content:"\25b8  "; }
-        .payout-sub details[open] summary::before { content:"\25be  "; }
-        .payout-sub p { max-width:80ch; line-height:1.6; margin:.5rem 0; }
-        .payout-table { width:100%; border-collapse:collapse; font-size:.8rem;
-                        margin-top:.4rem; }
-        .payout-table th { text-align:left; font-weight:500; color:var(--text-dim);
-                           padding:.3rem .6rem;
-                           border-bottom:1px solid var(--ov-12); }
-        .payout-table td { padding:.3rem .6rem;
-                           border-bottom:1px solid rgba(255,255,255,.05); }
-        .payout-bad { color:#ef5350; font-size:.85rem; line-height:1.55;
-                      max-width:78ch; margin-top:.5rem; }
+        .payout-foot { display:block; margin-top:.35rem; opacity:.8; }
 
         /* **A SETTINGS DIALOG IS READ BEFORE IT IS FILLED IN.** Every control
            in the factory dialog carries a paragraph saying what it does, and
@@ -3244,12 +3214,6 @@
              question is "is this worth it" rather than "what is happening". -->
         <div class="portfolio-grid" id="factory-header" style="margin-bottom:1.5rem;"></div>
 
-        <!-- **THE WIN SIDE, BESIDE THE FAIL SIDE.** The grid above answers
-             "what do I recover if this dies"; this answers "what do I need to
-             reach for it to have been worth it". Same question, two
-             directions, so they are adjacent. It spent one release at the
-             foot of Friction and latency, which is a different subject. -->
-        <div id="factory-payout" class="payout-plan" style="display:none;"></div>
 
 
         <!-- ABOVE THE PAIRS, because "can the next prop trade be hedged" is
@@ -8706,10 +8670,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                                          + 'friction K is grossed up for' : ''))
                 + fCard('NET if it fails now', fSigned(L.net_if_it_fails_now),
                         'the number the whole design is about — should read ~0')
-                + fCard('Open pairs', live.open,
-                        live.waiting ? `<span class="bad">${live.waiting} not yet mirrored</span>`
-                                     : 'every live prop position has its mirror',
-                        live.waiting ? 'danger' : null)
+                + payoutCard(L)
             ) : '';
 
             // -- the instrument, on ECONOMICS ----------------------------------
@@ -8762,7 +8723,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                 pairs.length ? '' : 'no live pairs';
 
             // -- ledger & friction ---------------------------------------------
-            renderPayoutPlan(L);
             document.getElementById('factory-ledger').innerHTML = L ? (
                   fCard('Friction allowance Λ', fNum(L.friction_allowance, 3),
                         'subtracted from MLL% to size K, so a FAIL returns the sunk cost NET')
@@ -10896,93 +10856,46 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
         });
 
-        /* **THE HEADLINE IS THE NUMBER TO AIM AT, NOT THE ONE ON FILE.**
-           It read the stored target first and fell back to the firm's figure,
-           so an account still at eval2 -- where nothing is stored yet, because
-           the target is only written when the lineage becomes funded --
-           announced "TAKE THE PAYOUT AT 5.000%" while the system had already
-           worked out 2.305%. Presenting the firm's blanket number as the plan
-           is the exact thing this card exists to stop.
+        /* **THE WIN SIDE, IN THE SAME GRID AS THE FAIL SIDE.** Sunk cost,
+           recovered if it fails and net if it fails all answer "what does this
+           cost and what does it return"; so does this, from the other
+           direction. It spent two releases as a full-width band of its own,
+           which made a four-line card out of one number.
 
-           So: a stored target wins, otherwise the SUGGESTION leads and the
-           firm's figure becomes context. The tag says which one is on screen,
-           because "2.305%" and "5.000%" mean different things and the
-           difference must not be something you infer.
+           `Open pairs` gave up the slot: it is a liveness reading and belongs
+           with the pairs table it describes, not among the economics.
 
-           Laid out as labelled values rather than a sentence: three figures
-           read down a column far faster than they read across a clause. */
-        function renderPayoutPlan(L) {
-            const box = document.getElementById('factory-payout');
+           THE HEADLINE IS THE NUMBER TO AIM AT, NOT THE ONE ON FILE. It used
+           to read the stored target first and fall back to the firm's figure,
+           so an account at eval2 announced "5.000%" while the system had
+           already worked out 2.30%. A target fixed by hand wins; otherwise
+           the tracked suggestion leads and the firm's number is context. */
+        function payoutCard(L) {
             const P = L && L.payout;
-            if (!P) { box.style.display = 'none'; return; }
-            box.style.display = '';
-
+            if (!P) return '';
             if (P.impossible) {
-                box.innerHTML = '<div class="payout-top">'
-                    + '<span class="payout-label">Payout plan</span></div>'
-                    + '<div class="payout-bad">No payout breaks even. '
-                    + escapeHtml(P.why) + '</div>';
-                return;
+                return `<div class="glass-panel metric-card tone-danger">
+                    <div class="metric-title">Payout plan</div>
+                    <div class="metric-value bad">none</div>
+                    <div class="hint">${escapeHtml(P.why)}</div></div>`;
             }
-            const pp = P.per_point;
             const shown = P.target_is_set ? P.target : (P.suggested || P.target);
-            const tag = P.target_is_set ? 'fixed by you'
-                : (P.tracking ? 'tracking' : 'suggested');
-
-            const cell = (k, v, cls) => '<div class="payout-cell">'
-                + '<span class="k">' + k + '</span>'
-                + '<span class="v ' + (cls || '') + '">' + v + '</span></div>';
-
-            const row = (label, v) => !v ? '' : '<tr><td>' + label + '</td>'
-                + '<td class="num">' + fNum(v.pct, 3) + '%</td>'
-                + '<td class="num">' + fNum(v.account_gain, 0) + '</td>'
-                + '<td class="num lead">' + fNum(v.to_bank, 2) + '</td>'
-                + '<td class="num">\u2212' + fNum(v.hedge_cost, 2) + '</td>'
-                + '<td class="num ' + (v.net >= 0 ? 'good' : 'bad') + '">'
-                + fNum(v.net, 2) + '</td></tr>';
-
-            box.innerHTML =
-                '<div class="payout-top">'
-                + '<span class="payout-label">Payout plan</span>'
-                + '<span class="payout-tag">' + tag + '</span>'
-                + '<button class="btn small ghost" data-act="payout-manual">'
-                + 'edit</button></div>'
-              + '<div class="payout-figures">'
-                + cell('take the payout at',
-                       fNum(shown.pct, 3) + '%', 'big')
-                + cell('you bank', fNum(shown.to_bank, 2))
-                + cell('net after the hedge', fNum(shown.net, 2),
-                       shown.net >= 0 ? 'good' : 'bad')
-                + '</div>'
-              + '<div class="payout-sub">'
-                + 'break-even <b>' + fNum(P.break_even.pct, 3) + '%</b>'
-                + ' \u00b7 edge <b>' + fNum(pp.edge, 2) + '</b> a point'
-                + ' \u00b7 ' + fNum(P.split_pct, 0) + '% split'
-                + ' \u00b7 the firm\u2019s ' + fNum(P.firm_lock_pct, 1) + '%'
-                + (P.projected
-                    ? ' \u00b7 projected from ' + escapeHtml(P.stage) : '')
-                + (P.target_is_set
-                    ? ' \u00b7 fixed by hand \u2014 edit and leave it blank to '
-                      + 'track again'
-                    : ' \u00b7 recomputed from the ledger every tick')
-                + '<details><summary>the arithmetic</summary>'
-                + '<p>Each <b>1%</b> the account climbs: it gains <b>'
-                + fNum(pp.account_gain, 0) + '</b>, you bank <b>'
-                + fNum(pp.to_bank, 2) + '</b> at the ' + fNum(P.split_pct, 0)
-                + '% split, and the hedge takes <b>' + fNum(pp.hedge_cost, 2)
-                + '</b> out of your float <b>in full</b>. The split costs you '
-                + 'twice. Carried into funded: ' + fNum(P.sunk_at_funded, 2)
-                + ' sunk, K ' + fNum(P.k_at_funded, 2) + '. Break-even rises as '
-                + 'the hedge bleeds on the way, so it is recomputed every poll.</p>'
-                + '<table class="payout-table"><thead><tr><th></th>'
-                + '<th class="num">climb</th><th class="num">account gains</th>'
-                + '<th class="num">to your bank</th><th class="num">hedge cost</th>'
-                + '<th class="num">net</th></tr></thead><tbody>'
-                + row('break-even', P.break_even)
-                + row('suggested <span class="hint">+' + fNum(P.buffer_pct, 2)
-                      + ' pt</span>', P.suggested)
-                + row('the firm\u2019s lock', P.firm_lock)
-                + '</tbody></table></details></div>';
+            const tag = P.target_is_set ? 'fixed' : (P.tracking ? 'tracking' : '');
+            return `<div class="glass-panel metric-card payout-card">
+                <div class="metric-title">Take the payout at
+                    ${tag ? `<span class="payout-tag">${tag}</span>` : ''}
+                    <button class="btn small ghost" data-act="payout-manual"
+                            title="Set it by hand. Leave the field blank to let it track the suggestion again.">edit</button>
+                </div>
+                <div class="metric-value">${fNum(shown.pct, 2)}%</div>
+                <div class="hint">
+                    <b>${fNum(shown.to_bank, 2)}</b> to your bank &middot;
+                    <b class="${shown.net >= 0 ? 'good' : 'bad'}">${fNum(shown.net, 2)}</b> net
+                    <span class="payout-foot">break-even ${fNum(P.break_even.pct, 2)}%
+                        &middot; the firm&rsquo;s ${fNum(P.firm_lock_pct, 1)}%
+                        &middot; ${fNum(P.split_pct, 0)}% split${P.projected
+                            ? ' &middot; projected from ' + escapeHtml(P.stage) : ''}</span>
+                </div></div>`;
         }
 
         document.getElementById('panel-factory').addEventListener('click', async (event) => {

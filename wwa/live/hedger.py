@@ -43,6 +43,7 @@ sunk/MLL% exactly.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -1393,7 +1394,14 @@ def payout_plan(conn: sqlite3.Connection, account_id: int,
 
     buffer_pct = float(pol.get("payout_buffer_pct", 1.0) or 0.0)
     break_even = (sunk / edge) if edge > 0 and sunk > 0 else None
-    suggested = None if break_even is None else break_even + buffer_pct
+    # **ROUNDED UP, TO THE PRECISION THE PAGE SHOWS.** The card reads two
+    # decimals, and a suggestion stored as 2.3046 while the screen says 2.30
+    # is two numbers for one thing -- which is how somebody types 2.30 by hand
+    # and silently lowers the target. UP rather than nearest because this is a
+    # floor plus a buffer: rounding down is the only direction that can put it
+    # under the figure it was derived from.
+    suggested = None if break_even is None else (
+        math.ceil((break_even + buffer_pct) * 100.0) / 100.0)
 
     def at(pct):
         """Every figure in BOTH currencies -- a bare percent is what let the
