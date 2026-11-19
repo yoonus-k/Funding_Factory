@@ -2270,33 +2270,31 @@
 
         /* The payout plan. A table rather than cards, because the whole point
            is comparing four rows down the same columns. */
-        /* **THE SIZING LINE HAD NO CONTAINER**, so it sat between two card
-           grids on a negative margin and read as debris that had escaped from
-           something. It is a real reading -- what the next trade may risk --
-           and now looks like one. */
-        .sizing-strip {
-            border:1px solid var(--ov-12); border-left:3px solid rgba(94,129,244,.55);
-            border-radius:10px; padding:.6rem .85rem; margin:0 0 1.5rem;
-            font-size:.82rem; line-height:1.6; color:var(--text-dim);
-            background:rgba(255,255,255,.015);
-        }
-        .sizing-strip b { color:var(--text-main); }
-        .sizing-strip:empty { display:none; }
 
         /* The payout plan: one figure, what it means in money, and the
            arithmetic folded away behind it. */
         .payout-plan { border:1px solid var(--ov-12); border-radius:12px;
                        padding:.9rem 1.1rem; margin-bottom:1.5rem;
                        background:rgba(255,255,255,.015); }
-        .payout-top { display:flex; flex-wrap:wrap; align-items:baseline;
-                      gap:.5rem .9rem; }
+        .payout-top { display:flex; flex-wrap:wrap; align-items:center;
+                      gap:.6rem; }
         .payout-label { font-size:.78rem; text-transform:uppercase;
                         letter-spacing:.06em; color:var(--text-dim); }
-        .payout-figure { font-size:1.9rem; font-weight:600; line-height:1.1;
-                         color:var(--text-main); }
-        .payout-money { font-size:.85rem; color:var(--text-dim); }
-        .payout-actions { display:flex; gap:.4rem; margin-left:auto; }
-        .payout-sub { font-size:.8rem; color:var(--text-dim); margin-top:.5rem; }
+        .payout-tag { font-size:.7rem; text-transform:uppercase;
+                      letter-spacing:.05em; padding:.15rem .5rem;
+                      border-radius:999px; border:1px solid rgba(94,129,244,.45);
+                      background:rgba(94,129,244,.14); color:var(--text-main); }
+        .payout-top .btn { margin-left:auto; }
+        /* Three figures read down a column far faster than across a clause. */
+        .payout-figures { display:flex; flex-wrap:wrap; gap:.6rem 2.4rem;
+                          margin:.8rem 0 .2rem; }
+        .payout-cell { display:flex; flex-direction:column; gap:.15rem; }
+        .payout-cell .k { font-size:.72rem; text-transform:uppercase;
+                          letter-spacing:.05em; color:var(--text-dim); }
+        .payout-cell .v { font-size:1.15rem; font-weight:600;
+                          color:var(--text-main); line-height:1.15; }
+        .payout-cell .v.big { font-size:1.9rem; }
+        .payout-sub { font-size:.8rem; color:var(--text-dim); margin-top:.7rem; }
         .payout-sub b { color:var(--text-main); }
         .payout-sub details { margin-top:.5rem; }
         .payout-sub summary { cursor:pointer; color:#5e81f4; list-style:none;
@@ -3236,14 +3234,6 @@
             <div id="factory-daily" style="display:contents"></div>
         </div>
 
-        <!-- WHAT THE NEXT TRADE MAY RISK, AND WHAT THE LAST ONE WAS TOLD.
-             The room was only ever used to let the router refuse an order and
-             the verdict only ever rendered in the Pipeline calendar -- so an
-             operator watching THIS tab saw a master trade not arrive and had
-             nothing to read. Once prop accounts stop allowing algo trading
-             nothing refuses anything either, and these two numbers are all
-             there is between the trader and the fail line. -->
-        <div id="factory-sizing" class="sizing-strip"></div>
 
         <!-- What this attempt costs, what it returns, and the one thing on
              the page that means money is exposed RIGHT NOW. The instrument --
@@ -8647,36 +8637,6 @@ reset ${reset.accounts} account(s) to eval1 and `
             // Failure wins a tie: an account can be past both lines at once,
             // and the firm settles that question in its own favour.
             const lineTone = hitFail ? 'dead' : (hitTarget ? 'hit' : null);
-            const SZ = d.sizing;
-            document.getElementById('factory-sizing').innerHTML = !SZ ? '' : (
-                [SZ.room_daily == null ? null
-                    : 'room today <b>' + fNum(SZ.room_daily, 2) + '</b>',
-                 SZ.room_fail == null ? null
-                    : 'to the fail line <b>' + fNum(SZ.room_fail, 2) + '</b>',
-                 'a ' + fRisk(SZ.risk_pct) + ' trade risks <b>'
-                    + fNum(SZ.risk_amount, 2) + '</b>']
-                    .filter(Boolean).join(' &middot; ')
-                + (SZ.over_room
-                    ? ' &nbsp;<span class="bad">— more than the room left. A '
-                      + 'copied trade is sized down to <b>'
-                      + fNum(SZ.fits_in, 2) + '</b> so its stop lands on the '
-                      + 'fail line; a hand-placed one is not.</span>' : '')
-                /* THE DAILY LINE REFUSES RATHER THAN CAPS, so a trade can fit
-                   the fail line exactly and still not be copied today. Said
-                   here because the trader reading this is the one about to
-                   place it themselves. */
-                + (SZ.daily_refuses
-                    ? ' &nbsp;<span class="bad">The day\'s allowance will not '
-                      + 'cover it either — the copier refuses rather than '
-                      + 'shrinking into the daily line. It waits for the day '
-                      + 'to roll.</span>' : '')
-                + (!SZ.last ? '' :
-                    '<br>last signal #' + SZ.last.master_ticket + ': <b>'
-                    + (SZ.last.decision === 'copy'
-                        ? 'copied at ' + fNum(SZ.last.risk_amount, 2)
-                        : 'not copied — ' + String(SZ.last.reason || '')
-                            .replace(/_/g, ' '))
-                    + '</b>'));
             document.getElementById('factory-now').innerHTML =
                 fCard('Live', pol.execute
                         ? '<span class="bad">LIVE</span>'
@@ -10936,15 +10896,21 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
         });
 
-        /* **ONE NUMBER, THEN WHAT IT MEANS IN MONEY.** The first cut put a
-           six-column table and three paragraphs on the page, which buried the
-           only figure anybody acts on. The target leads; the arithmetic that
-           justifies it folds away behind a disclosure, the same treatment the
-           settings hints get.
+        /* **THE HEADLINE IS THE NUMBER TO AIM AT, NOT THE ONE ON FILE.**
+           It read the stored target first and fell back to the firm's figure,
+           so an account still at eval2 -- where nothing is stored yet, because
+           the target is only written when the lineage becomes funded --
+           announced "TAKE THE PAYOUT AT 5.000%" while the system had already
+           worked out 2.305%. Presenting the firm's blanket number as the plan
+           is the exact thing this card exists to stop.
 
-           Both currencies stay, because a bare percentage is exactly what let
-           the profit split go unnoticed: 5% sounds like 5,000 and arrives as
-           4,000. */
+           So: a stored target wins, otherwise the SUGGESTION leads and the
+           firm's figure becomes context. The tag says which one is on screen,
+           because "2.305%" and "5.000%" mean different things and the
+           difference must not be something you infer.
+
+           Laid out as labelled values rather than a sentence: three figures
+           read down a column far faster than they read across a clause. */
         function renderPayoutPlan(L) {
             const box = document.getElementById('factory-payout');
             const P = L && L.payout;
@@ -10952,14 +10918,20 @@ reset ${reset.accounts} account(s) to eval1 and `
             box.style.display = '';
 
             if (P.impossible) {
-                box.innerHTML = '<div class="payout-top"><span class="payout-label">'
-                    + 'Payout plan</span></div><div class="payout-bad">'
-                    + 'No payout breaks even. ' + escapeHtml(P.why) + '</div>';
+                box.innerHTML = '<div class="payout-top">'
+                    + '<span class="payout-label">Payout plan</span></div>'
+                    + '<div class="payout-bad">No payout breaks even. '
+                    + escapeHtml(P.why) + '</div>';
                 return;
             }
             const pp = P.per_point;
-            const T = P.target, S = P.suggested;
-            const drift = S && T && Math.abs(S.pct - T.pct) > 0.0005;
+            const shown = P.target_is_set ? P.target : (P.suggested || P.target);
+            const tag = P.target_is_set ? 'fixed by you'
+                : (P.tracking ? 'tracking' : 'suggested');
+
+            const cell = (k, v, cls) => '<div class="payout-cell">'
+                + '<span class="k">' + k + '</span>'
+                + '<span class="v ' + (cls || '') + '">' + v + '</span></div>';
 
             const row = (label, v) => !v ? '' : '<tr><td>' + label + '</td>'
                 + '<td class="num">' + fNum(v.pct, 3) + '%</td>'
@@ -10971,28 +10943,28 @@ reset ${reset.accounts} account(s) to eval1 and `
 
             box.innerHTML =
                 '<div class="payout-top">'
-                + '<span class="payout-label">Take the payout at</span>'
-                + '<span class="payout-figure">' + fNum(T.pct, 3) + '%</span>'
-                + '<span class="payout-money">\u2192 <b>' + fNum(T.to_bank, 2)
-                + '</b> to your bank, <b class="' + (T.net >= 0 ? 'good' : 'bad')
-                + '">' + fNum(T.net, 2) + '</b> net after the hedge</span>'
-                + '<span class="payout-actions">'
-                + (drift ? '<button class="btn small" data-act="payout-suggested"'
-                    + ' data-pct="' + S.pct + '" title="Adopt the suggestion: '
-                    + 'break-even plus the ' + fNum(P.buffer_pct, 2)
-                    + '-point buffer.">use ' + fNum(S.pct, 3) + '%</button>' : '')
-                + '<button class="btn small ghost" data-act="payout-manual">edit</button>'
-                + (P.target_is_set ? '<button class="btn small ghost"'
-                    + ' data-act="payout-clear" title="Back to the firm\u2019s own'
-                    + ' figure">firm\u2019s ' + fNum(P.firm_lock_pct, 1)
-                    + '%</button>' : '')
-                + '</span></div>'
+                + '<span class="payout-label">Payout plan</span>'
+                + '<span class="payout-tag">' + tag + '</span>'
+                + '<button class="btn small ghost" data-act="payout-manual">'
+                + 'edit</button></div>'
+              + '<div class="payout-figures">'
+                + cell('take the payout at',
+                       fNum(shown.pct, 3) + '%', 'big')
+                + cell('you bank', fNum(shown.to_bank, 2))
+                + cell('net after the hedge', fNum(shown.net, 2),
+                       shown.net >= 0 ? 'good' : 'bad')
+                + '</div>'
               + '<div class="payout-sub">'
                 + 'break-even <b>' + fNum(P.break_even.pct, 3) + '%</b>'
                 + ' \u00b7 edge <b>' + fNum(pp.edge, 2) + '</b> a point'
                 + ' \u00b7 ' + fNum(P.split_pct, 0) + '% split'
-                + (P.projected ? ' \u00b7 projected from ' + escapeHtml(P.stage) : '')
-                + (P.target_is_set ? '' : ' \u00b7 using the firm\u2019s figure')
+                + ' \u00b7 the firm\u2019s ' + fNum(P.firm_lock_pct, 1) + '%'
+                + (P.projected
+                    ? ' \u00b7 projected from ' + escapeHtml(P.stage) : '')
+                + (P.target_is_set
+                    ? ' \u00b7 fixed by hand \u2014 edit and leave it blank to '
+                      + 'track again'
+                    : ' \u00b7 recomputed from the ledger every tick')
                 + '<details><summary>the arithmetic</summary>'
                 + '<p>Each <b>1%</b> the account climbs: it gains <b>'
                 + fNum(pp.account_gain, 0) + '</b>, you bank <b>'
@@ -11008,7 +10980,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 + '<th class="num">net</th></tr></thead><tbody>'
                 + row('break-even', P.break_even)
                 + row('suggested <span class="hint">+' + fNum(P.buffer_pct, 2)
-                      + ' pt</span>', S)
+                      + ' pt</span>', P.suggested)
                 + row('the firm\u2019s lock', P.firm_lock)
                 + '</tbody></table></details></div>';
         }
@@ -11017,31 +10989,35 @@ reset ${reset.accounts} account(s) to eval1 and `
             const act = event.target.dataset.act;
             const ticket = Number(event.target.dataset.id);
 
-            if (act === 'payout-suggested' || act === 'payout-manual'
-                    || act === 'payout-clear') {
+            /* ONE CONTROL, BOTH WAYS. A figure fixes the target and stops it
+               tracking; a BLANK field hands it back to the tracker. A separate
+               "go back to automatic" button would be a second thing to find
+               for an action nobody performs twice. */
+            if (act === 'payout-manual') {
                 const L = factoryLineage();
                 if (!L) { toast('nothing on the line', 'bad'); return; }
-                let pct = null;
-                if (act === 'payout-suggested') {
-                    pct = Number(event.target.dataset.pct);
-                } else if (act === 'payout-manual') {
-                    const got = await ask('Payout target', [
-                        { name: 'target_pct', label: 'Take the payout at %',
-                          type: 'number', required: true,
-                          value: (L.payout && L.payout.target_pct) || '',
-                          hint: 'percent of the STARTING balance the account must '
-                                + 'gain. Below break-even you are paying to play.' },
-                    ], 'Set it');
-                    if (!got) return;
-                    pct = Number(got.target_pct);
-                }
+                const P = L.payout || {};
+                const got = await ask('Payout target', [
+                    { name: 'target_pct', label: 'Take the payout at %',
+                      type: 'number',
+                      value: P.target_is_set ? P.target_pct : '',
+                      hint: 'percent of the STARTING balance the account must '
+                            + 'gain. Break-even is '
+                            + (P.break_even ? fNum(P.break_even.pct, 3) : '?')
+                            + '% \u2014 below it you are paying to play. '
+                            + 'LEAVE IT BLANK to let it track the suggestion '
+                            + 'again, which is what it does by default.' },
+                ], 'Set it');
+                if (!got) return;
+                const raw = got.target_pct;
+                const pct = (raw === null || raw === '') ? null : Number(raw);
                 const result = await post(
                     '/control/accounts/' + L.account_id + '/payout-target',
                     { target_pct: pct });
                 if (!result) return;
-                toast(pct === null ? 'back to the firm\u2019s own target'
-                                   : 'payout target set to ' + fNum(pct, 3) + '%',
-                      'good');
+                toast(pct === null
+                        ? 'tracking the suggestion again'
+                        : 'payout target fixed at ' + fNum(pct, 3) + '%', 'good');
                 renderFactory();
                 return;
             }

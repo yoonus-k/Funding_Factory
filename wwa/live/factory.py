@@ -855,25 +855,11 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
 
     started = hedger.start_stage(conn, int(account_id), nxt)
 
-    # **THE PAYOUT TARGET ADOPTS THE SUGGESTION THE MOMENT IT MATTERS.**
-    #
-    # It is only meaningful from here: before funded there is no payout to
-    # take, and the suggestion is a projection of a sunk cost still moving.
-    # The stage that just settled fixed it, so this is the first instant the
-    # number is real -- and leaving it unset would hold a lineage that needs
-    # 1.3% to the firm's blanket 5%, which is a different trade entirely.
-    #
-    # Written once, not resolved live: a target that moved under the operator
-    # as friction drifted would be a target nobody could steer to. The card
-    # keeps showing the current suggestion beside it, with a button to adopt
-    # it again, so drift is visible rather than automatic.
-    payout_target = None
-    if nxt == "funded":
-        plan = hedger.payout_plan(conn, int(account_id))
-        if plan and plan.get("suggested"):
-            payout_target = float(plan["suggested"]["pct"])
-            conn.execute("UPDATE prop_account SET payout_target_pct=? "
-                         " WHERE account_id=?", (payout_target, account_id))
+    # The payout target follows from the new stage's ledger, so it is brought
+    # up to date here as well as on every snapshot -- the transition is the
+    # single largest move it ever makes, and waiting five seconds to show it
+    # would be five seconds of the old stage's answer on screen.
+    payout_target = refresh_payout_target(conn, int(account_id))
 
     safety.audit(conn, actor, "factory.advance", "prop_account", account_id,
                  after={"from": stage, "to": nxt,
@@ -883,6 +869,43 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     return {"ok": True, "account_id": account_id, "outcome": "passed",
             "from": stage, "to": nxt, "payout_target_pct": payout_target,
             **settled, **started}
+
+
+def refresh_payout_target(conn: sqlite3.Connection,
+                          account_id: int) -> float | None:
+    """Keep the payout target level with what the lineage now costs.
+
+    **EVERYTHING IT IS DERIVED FROM KEEPS MOVING.** The sunk cost grows every
+    time the hedge bleeds on the way up, friction is re-measured on every
+    settled stage, and K is re-frozen with it -- so a target computed once is
+    answering an old question. It tracks.
+
+    Only while `payout_target_auto` is set. An operator who typed a number
+    meant that number, and a background job quietly overwriting it would be
+    the worst kind of surprise. `control.account_payout_target` clears the
+    flag when a figure is given and restores it when the figure is cleared.
+
+    Written only when it actually moves, because this runs on the five-second
+    snapshot path and an UPDATE per tick is churn nobody asked for. Returns
+    the target in force, or None when there is nothing to track.
+    """
+    row = conn.execute(
+        "SELECT payout_target_pct, payout_target_auto FROM prop_account "
+        " WHERE account_id=? AND closed_at IS NULL", (account_id,)).fetchone()
+    if row is None:
+        return None
+    auto = row["payout_target_auto"] if "payout_target_auto" in row.keys() else 1
+    if not (auto is None or int(auto)):
+        return row["payout_target_pct"]          # fixed by hand; leave it
+    plan = hedger.payout_plan(conn, account_id)
+    if not plan or not plan.get("suggested"):
+        return row["payout_target_pct"]
+    want = float(plan["suggested"]["pct"])
+    have = row["payout_target_pct"]
+    if have is None or abs(float(have) - want) >= 0.0005:
+        conn.execute("UPDATE prop_account SET payout_target_pct=? "
+                     " WHERE account_id=?", (want, account_id))
+    return want
 
 
 def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
@@ -1759,6 +1782,11 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # Asked on the same five-second write, for the same reason: a read
         # path would only answer while somebody had the page open.
         _check_unbracketed(conn, account_id)
+        # The target is derived from the ledger, and the ledger moves. Asked
+        # on the same five-second write as everything else here, for the same
+        # reason: a read path would only answer while somebody had the page
+        # open. A no-op unless it has actually drifted.
+        refresh_payout_target(conn, account_id)
         _check_float(conn, account_id)
         _check_the_firms_clock(conn)
 

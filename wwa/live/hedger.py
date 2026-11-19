@@ -1408,6 +1408,9 @@ def payout_plan(conn: sqlite3.Connection, account_id: int,
                 "net": round(edge * pct - sunk, 2)}
 
     firm_lock = float(_col(firm, "funded_lock_pct", 0.0) or 0.0)
+    auto = account["payout_target_auto"] \
+        if "payout_target_auto" in account.keys() else 1
+    auto = True if auto is None else bool(int(auto))
     chosen = account["payout_target_pct"] \
         if "payout_target_pct" in account.keys() else None
     return {
@@ -1427,7 +1430,10 @@ def payout_plan(conn: sqlite3.Connection, account_id: int,
         "firm_lock_pct": firm_lock,
         # What the account is actually held to right now.
         "target_pct": float(chosen) if chosen is not None else firm_lock,
-        "target_is_set": chosen is not None,
+        # Set BY HAND, which is a different statement from "has a value": the
+        # tracker writes a value too, and the card has to say which it is.
+        "target_is_set": chosen is not None and not auto,
+        "tracking": auto,
         "target": at(float(chosen) if chosen is not None else firm_lock),
         # The futility case, named rather than left as a null.
         "impossible": edge <= 0,

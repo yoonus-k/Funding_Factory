@@ -679,8 +679,15 @@ def account_payout_target(conn: sqlite3.Connection, account_id: int,
                          f"payout target anybody is waiting for")
     before = conn.execute("SELECT payout_target_pct FROM prop_account "
                           " WHERE account_id=?", (account_id,)).fetchone()
-    conn.execute("UPDATE prop_account SET payout_target_pct=?, updated_at=? "
-                 " WHERE account_id=?", (target_pct, now(), account_id))
+    # **TYPING A NUMBER MEANS IT STOPS TRACKING.** The target follows the
+    # suggestion by itself -- see `factory.refresh_payout_target` -- and an
+    # operator who set one by hand did not mean "until something settles".
+    # Clearing it hands the lineage back to the tracker.
+    conn.execute("UPDATE prop_account SET payout_target_pct=?, "
+                 "       payout_target_auto=?, updated_at=? "
+                 " WHERE account_id=?",
+                 (target_pct, 0 if target_pct is not None else 1,
+                  now(), account_id))
     safety.audit(conn, actor, "account_payout_target", "account",
                  str(account_id),
                  before={"payout_target_pct": before["payout_target_pct"]},

@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 
 
 class SchemaVersionError(RuntimeError):
@@ -2276,6 +2276,29 @@ V43 = [
     "ALTER TABLE prop_account ADD COLUMN payout_target_pct REAL",
 ]
 
+# **A TARGET THAT IS WRITTEN ONCE STOPS BEING TRUE.** v43 computed the
+# payout target at the moment a lineage became funded and froze it there. The
+# reasoning was that a figure moving under the operator cannot be steered to --
+# but everything it is derived from keeps moving: the sunk cost grows every
+# time the hedge bleeds on the way up, friction is re-measured on every settled
+# stage, and K is re-frozen with it. A target fixed on Monday is answering
+# Monday's question on Friday.
+#
+# So it TRACKS by default and is fixed only when somebody says so.
+# `payout_target_auto` is which of those two it is: 1 and the snapshot path
+# rewrites `payout_target_pct` from the live suggestion, 0 and the operator's
+# number stands untouched. Editing it sets 0; clearing it sets 1.
+#
+# It is still a stored column rather than resolved on read, because
+# `fleet.headroom` is pure arithmetic over two rows -- it holds no connection
+# and cannot derive a suggestion -- and the alternative is the "to target"
+# column disagreeing with the card beside it.
+V44 = [
+    "ALTER TABLE prop_account ADD COLUMN payout_target_auto INTEGER",
+    "UPDATE prop_account SET payout_target_auto = "
+    "  COALESCE(payout_target_auto, 1)",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2319,6 +2342,7 @@ MIGRATIONS: dict[int, list[str]] = {
     41: V41,
     42: V42,
     43: V43,
+    44: V44,
 }
 
 
