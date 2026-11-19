@@ -1413,7 +1413,21 @@ def payout_plan(conn: sqlite3.Connection, account_id: int,
                 "account_gain": round(base * pct / 100.0, 2),
                 "to_bank": round(to_bank * pct, 2),
                 "hedge_cost": round(hedge_cost * pct, 2),
-                "net": round(edge * pct - sunk, 2)}
+                "net": round(edge * pct - sunk, 2),
+                # None when nothing is risked -- an account that risks zero
+                # needs an infinite R, and printing one is worse than saying
+                # the question does not apply.
+                "rr": (round(pct / risk_pct, 2) if risk_pct > 0 else None)}
+
+    # **WHAT THE TARGET ASKS OF ONE TRADE.** A percentage of the starting
+    # balance says nothing about whether it is a morning's work or a month's;
+    # divided by what the next trade actually risks it becomes an R multiple,
+    # which is the unit the trade is planned in. 2.31% at 3.33% risk is 0.69R
+    # -- one winner short of its stop distance -- and the same 2.31% at 0.001%
+    # is 2,310R, which is the day-count setting telling you it is not a
+    # trading configuration. Read off `risk_pct`, the figure the copier sizes
+    # to, so it answers for the trade that would be sent now.
+    risk_pct = float(account["risk_pct"] or 0.0)
 
     firm_lock = float(_col(firm, "funded_lock_pct", 0.0) or 0.0)
     auto = account["payout_target_auto"] \
@@ -1432,6 +1446,7 @@ def payout_plan(conn: sqlite3.Connection, account_id: int,
                       "hedge_cost": round(hedge_cost, 2),
                       "edge": round(edge, 2)},
         "buffer_pct": buffer_pct,
+        "risk_pct": risk_pct,
         "break_even": at(break_even),
         "suggested": at(suggested),
         "firm_lock": at(firm_lock) if firm_lock > 0 else None,

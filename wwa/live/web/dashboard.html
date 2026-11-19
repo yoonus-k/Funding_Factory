@@ -2282,6 +2282,20 @@
                       border:1px solid rgba(94,129,244,.45);
                       background:rgba(94,129,244,.14); color:var(--text-main); }
         .payout-foot { display:block; margin-top:.35rem; opacity:.8; }
+        /* A second reading that belongs WITH the headline rather than under
+           it: same line, smaller, dimmer. */
+        .metric-aside { font-size:.55em; font-weight:500; margin-left:.5rem;
+                        color:var(--text-dim); letter-spacing:0; }
+        /* Two headline figures on one line, with their captions beneath so
+           neither needs a sentence to explain it. */
+        .metric-value.duo { display:flex; align-items:baseline; gap:.55rem; }
+        .metric-value.duo .duo-sep { color:var(--text-dim); font-weight:300;
+                                     opacity:.5; }
+        .duo-legend { display:flex; gap:.55rem; font-size:.68rem;
+                      text-transform:uppercase; letter-spacing:.05em;
+                      color:var(--text-dim); margin-top:-.15rem; }
+        .duo-legend span:first-child { min-width:0; }
+        .duo-legend span:nth-child(2)::before { content:""; }
 
         /* **A SETTINGS DIALOG IS READ BEFORE IT IS FILLED IN.** Every control
            in the factory dialog carries a paragraph saying what it does, and
@@ -9079,8 +9093,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                           }</span> · `
                         : ''}resets ${q.reset_label} in ${hhmm(q.seconds_to_reset)}</span>
                 </div>
-                <div class="metric-value">${banked
-                    ? '+' + fNum(q.banked, 2) : neg(q.lost)}</div>
+                <!-- **TWO FIGURES, BOTH FULL SIZE.** What is gone and what
+                     is left are the two numbers this card is for, and the
+                     second was a bold run inside a hint, which is to say it
+                     was the small print. They read as a pair now: spent on
+                     the left in the tone of the day, room on the right in
+                     green, because the eye should not have to find it. -->
+                <div class="metric-value duo">
+                    <span class="${banked ? 'good' : 'bad'}">${banked
+                        ? '+' + fNum(q.banked, 2) : neg(q.lost)}</span>
+                    <span class="duo-sep">|</span>
+                    <span class="good">${fNum(q.left, 2)}</span>
+                </div>
+                <div class="duo-legend">
+                    <span>${banked ? 'up today' : 'lost today'}</span>
+                    <span>room left</span>
+                </div>
                 <!-- Two marks on one bar: where the day stands, and how far it
                      went. The worst point is the figure the firm judges. -->
                 <div class="daily-bar" title="${(used * 100).toFixed(0)}% of today's allowance spent; worst ${(worstUsed * 100).toFixed(0)}%">
@@ -9092,7 +9120,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                     the day opens and does not move, so the room left is the
                     distance from where the account stands now down to it —
                     measured on equity, the same figure the firm fails the
-                    day on."><b>${fNum(q.left, 2)}</b> of room — ${banked
+                    day on.">${banked
                     ? `today's limit is <b>${fNum(q.limit_pct, 2)}%</b>, the
                        firm's ${q.rule_pct}% plus ${fNum(q.banked_pct, 2)}%
                        the day is up`
@@ -10884,10 +10912,19 @@ reset ${reset.accounts} account(s) to eval1 and `
             return `<div class="glass-panel metric-card payout-card">
                 <div class="metric-title">Take the payout at
                     ${tag ? `<span class="payout-tag">${tag}</span>` : ''}
+                    ${P.target_is_set ? `<button class="btn small ghost"
+                            data-act="payout-auto"
+                            title="Go back to the tracked figure, recomputed from the ledger every tick.">auto</button>` : ''}
                     <button class="btn small ghost" data-act="payout-manual"
-                            title="Set it by hand. Leave the field blank to let it track the suggestion again.">edit</button>
+                            title="Set it by hand. Leaving the field blank does the same as the auto button.">edit</button>
                 </div>
-                <div class="metric-value">${fNum(shown.pct, 2)}%</div>
+                <!-- **AND WHAT IT ASKS OF ONE TRADE.** A percent of the
+                     starting balance says nothing about whether that is a
+                     morning or a month; against what the next trade risks it
+                     is an R multiple, which is the unit a trade is planned
+                     in. -->
+                <div class="metric-value">${fNum(shown.pct, 2)}%${shown.rr == null ? ''
+                    : `<span class="metric-aside">1:${fNum(shown.rr, 2)} RR</span>`}</div>
                 <div class="hint">
                     <b>${fNum(shown.to_bank, 2)}</b> to your bank &middot;
                     <b class="${shown.net >= 0 ? 'good' : 'bad'}">${fNum(shown.net, 2)}</b> net
@@ -10906,6 +10943,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                tracking; a BLANK field hands it back to the tracker. A separate
                "go back to automatic" button would be a second thing to find
                for an action nobody performs twice. */
+            /* The same door as a blank field in `edit`, which is what it
+               does -- but an operator who fixed a number and wants the tracked
+               one back should not have to discover that an empty box means
+               "resume". */
+            if (act === 'payout-auto') {
+                const L = factoryLineage();
+                if (!L) { toast('nothing on the line', 'bad'); return; }
+                const result = await post(
+                    '/control/accounts/' + L.account_id + '/payout-target',
+                    { target_pct: null });
+                if (!result) return;
+                toast('tracking the suggestion again', 'good');
+                renderFactory();
+                return;
+            }
+
             if (act === 'payout-manual') {
                 const L = factoryLineage();
                 if (!L) { toast('nothing on the line', 'bad'); return; }
