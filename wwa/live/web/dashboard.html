@@ -1036,6 +1036,7 @@
             opacity:0; pointer-events:none; transition:opacity .22s ease;
         }
         :root.rail-open .rail-scrim { opacity:1; pointer-events:auto; }
+        .rail-scrim[hidden] { display:none; }
 
         .rail-toggle {
             background:transparent; border:0; cursor:pointer; color:var(--text-dim);
@@ -1919,7 +1920,6 @@
                specificity the last one wins -- so the nav was laid back out
                as a wrapping row inside the drawer. The drawer is a column. */
             .tabbar { gap:.15rem; margin:0; }
-            .sidenav-on .subtabbar .subtab { display:inline-flex; }
             .tab { padding:.45rem .7rem; font-size:.82rem; }
             .section-title { font-size:1.05rem; }
             .panel-head, .panel-foot { padding:.7rem .75rem; }
@@ -2686,7 +2686,7 @@
            row read as ragged. A column with the bar pushed to the bottom puts
            them all on one line, because the grid already makes the cards the
            same height. */
-        .metric-card { overflow:visible; display:flex; flex-direction:column; }
+        .metric-card { overflow:visible; }   /* the column is declared at :368 */
         .metric-card > .daily-bar { margin-top:auto; margin-bottom:0; }
         /* **IT HAS TO WRAP ON A PHONE.** `white-space:nowrap` fixed one
            two-word title on a desktop and broke the daily card everywhere
@@ -7083,6 +7083,9 @@
         document.getElementById('rail-open-btn').addEventListener('click', () =>
             setDrawer(!document.documentElement.classList.contains('rail-open')));
         document.getElementById('rail-scrim').addEventListener('click', () => setDrawer(false));
+        window.addEventListener('resize', () => {
+            if (window.innerWidth > 720) setDrawer(false);
+        });
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') setDrawer(false);
         });
