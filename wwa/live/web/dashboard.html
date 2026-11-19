@@ -604,9 +604,11 @@
         .daily-bar b {
             position:absolute; inset:0; display:flex; align-items:center;
             justify-content:flex-end; padding:0 .55rem;
-            font-size:.7rem; font-weight:700; letter-spacing:.04em;
-            color:var(--text-main); mix-blend-mode:difference;
-            filter:invert(1) grayscale(1) contrast(9);
+            font-size:.72rem; font-weight:700; letter-spacing:.04em;
+            /* White with a dark shadow reads on all four backgrounds this sits
+               on -- the green, amber and red fills and the empty track --
+               which no blend mode did reliably on any of them. */
+            color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.75);
             pointer-events:none;
         }
         .tone-warn   .daily-bar span { background:var(--warn); }
@@ -976,15 +978,59 @@
            the page being wrapped in a flex shell -- wrapping would mean moving
            every panel inside a new element, and the rail does not scroll with
            the content anyway. */
+        /* One width, declared once, so the rail and the inset the body
+           takes for it cannot disagree. */
+        :root { --rail-w:216px; }
+        :root.rail-collapsed { --rail-w:62px; }
         .sidenav {
-            position:fixed; top:0; left:0; bottom:0; width:216px; z-index:40;
-            padding:1.1rem .7rem; overflow-y:auto; overscroll-behavior:contain;
+            position:fixed; top:0; left:0; bottom:0; width:var(--rail-w);
+            z-index:40; padding:1rem .6rem; overflow-y:auto; overflow-x:hidden;
+            overscroll-behavior:contain;
             background:var(--raise-1); border-right:1px solid var(--sheet-edge);
-            display:flex; flex-direction:column; gap:.2rem;
+            display:flex; flex-direction:column; gap:.15rem;
+            transition:width .18s ease;
         }
-        body { padding-left:calc(216px + 2rem); }
-        .tabbar { display:flex; flex-direction:column; gap:.2rem; margin:0; }
-        .tabbar .tab { width:100%; text-align:left; }
+        body { padding-left:calc(var(--rail-w) + 2rem);
+               transition:padding-left .18s ease; }
+
+        .rail-toggle {
+            background:transparent; border:0; cursor:pointer; color:var(--text-dim);
+            font-size:1.1rem; line-height:1; padding:.5rem .6rem; border-radius:9px;
+            align-self:flex-start; margin-bottom:.7rem;
+            transition:background .15s ease, color .15s ease;
+        }
+        .rail-toggle:hover { background:var(--ov-06); color:var(--text-main); }
+
+        .tabbar { display:flex; flex-direction:column; gap:.15rem; margin:0; }
+        /* **NO BOX.** A rail item is a row of text, not a chip: the border and
+           the filled background that made sense for seven buttons sitting on
+           the page read as seven stacked boxes once they were a column. What
+           marks the open one is a tint and a weight, not an outline. */
+        .tabbar .tab {
+            width:100%; text-align:left; display:flex; align-items:center;
+            gap:.65rem; background:transparent; border:0; border-radius:9px;
+            padding:.55rem .6rem; font-size:.9rem; color:var(--text-dim);
+            white-space:nowrap; position:relative;
+        }
+        .tabbar .tab .ti { font-size:1.05rem; line-height:1; flex:0 0 auto;
+                           width:1.3rem; text-align:center; }
+        .tabbar .tab .tl { overflow:hidden; text-overflow:ellipsis; }
+        .tabbar .tab:hover { background:var(--ov-06); color:var(--text-main); }
+        .tabbar .tab.active {
+            background:var(--ov-08); color:var(--text-main); font-weight:600;
+        }
+        .tabbar .tab.active::before {
+            content:""; position:absolute; left:0; top:22%; bottom:22%;
+            width:3px; border-radius:0 3px 3px 0; background:var(--accent-blue, #5e81f4);
+        }
+
+        /* Collapsed: the icons stay, everything that needs width goes. The
+           `title` on each button is the label, so hovering still names it. */
+        :root.rail-collapsed .sidenav { padding:1rem .5rem; }
+        :root.rail-collapsed .tabbar .tab { justify-content:center; padding:.6rem 0; gap:0; }
+        :root.rail-collapsed .tabbar .tab .tl { display:none; }
+        :root.rail-collapsed .side-sub { display:none; }
+        :root.rail-collapsed .rail-toggle { align-self:center; }
 
         /* A tab's children, nested under it and drawn only while it is the
            open tab. They are MIRRORS: the real buttons stay in the panel and
@@ -998,6 +1044,7 @@
             background:transparent; border:0; cursor:pointer; text-align:left;
             color:var(--text-dim); font:inherit; font-size:.82rem;
             padding:.33rem .5rem; border-radius:7px; line-height:1.3;
+            white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
             transition:background .15s ease, color .15s ease;
         }
         .side-sub button:hover { background:var(--ov-06); color:var(--text-main); }
@@ -1727,9 +1774,15 @@
                is more than half the screen, so below this width it unpins and
                becomes the horizontal wrapping strip it has always been --
                which is also what the rest of this block was written for. */
-            .sidenav { position:static; width:auto; padding:0; overflow:visible;
-                       background:none; border-right:0; }
+            .sidenav, :root.rail-collapsed .sidenav {
+                position:static; width:auto; padding:0; overflow:visible;
+                background:none; border-right:0;
+            }
             body { padding-left:1rem; }
+            .rail-toggle { display:none; }
+            :root.rail-collapsed .tabbar .tab .tl { display:inline; }
+            :root.rail-collapsed .tabbar .tab { justify-content:flex-start;
+                                                padding:.45rem .7rem; gap:.5rem; }
             .tabbar { flex-direction:row; flex-wrap:wrap; gap:.4rem; margin:1rem 0; }
             .tabbar .tab { width:auto; }
             .side-sub { display:none; }
@@ -1823,7 +1876,7 @@
             .card-btn { padding:.45rem .8rem; font-size:.72rem; }
             /* Right-anchored would hang off the left edge of a narrow card;
                centred under the badge cannot. */
-            .card-tip { max-width:calc(100vw - 1.5rem); }
+            .card-tip-host { max-width:calc(100vw - 1.5rem); }
         }
 
         /* A table is allowed to be wider than the phone; the PAGE is not. This
@@ -2436,13 +2489,21 @@
            whatever the punctuation. As an element it can be a two-column
            grid -- label dim, figure bright -- which is the shape every other
            table on this page already uses. */
-        /* **`position:fixed`, PLACED BY SCRIPT.** Anchored to the badge it
-           hung off the left of the screen on the leftmost card -- the badge
-           sits one tooltip-width from the edge, so right-aligning it put its
-           left edge at a negative coordinate and the text was simply cut off.
-           CSS cannot clamp against the viewport here, so `placeTip` measures
-           and clamps; fixed also escapes any clipping ancestor. */
-        .card-tip {
+        /* **A `backdrop-filter` ANCESTOR IS A CONTAINING BLOCK FOR
+           `position:fixed`.** `.glass-panel` has `blur(16px)`, so "fixed" on a
+           descendant of a card is fixed TO THE CARD, not to the window --
+           which is why viewport coordinates from `getBoundingClientRect`
+           landed the tooltip a card's offset away from where they said. This
+           page already learned it once: `gateCardSetup` moves the gate's
+           detail card to <body> for exactly this reason.
+
+           So the tip in the badge is now only the CONTENT. One host element
+           sits on <body>, outside every panel, and is filled from whichever
+           badge is open. One host rather than moving each tip out and back:
+           the cards are rebuilt on every poll, and an element moved out of
+           one would be an orphan the next time its card was redrawn. */
+        .card-tip { display:none; }
+        .card-tip-host {
             position:fixed; top:0; left:0;
             display:grid; grid-template-columns:auto 1fr; gap:.3rem .9rem;
             width:max-content; max-width:min(26rem, calc(100vw - 1.5rem));
@@ -2456,11 +2517,11 @@
             transition:opacity .14s ease, transform .14s ease; z-index:80;
             pointer-events:none;
         }
-        .card-tip .k { color:var(--text-dim); white-space:nowrap; }
-        .card-tip .v { color:var(--text-main); font-weight:600; }
-        .card-tip .v.good { color:var(--good); }
-        .card-tip .v.bad  { color:var(--bad-soft); }
-        .card-tip .note {
+        .card-tip-host .k { color:var(--text-dim); white-space:nowrap; }
+        .card-tip-host .v { color:var(--text-main); font-weight:600; }
+        .card-tip-host .v.good { color:var(--good); }
+        .card-tip-host .v.bad  { color:var(--bad-soft); }
+        .card-tip-host .note {
             grid-column:1 / -1; color:var(--text-dim); font-size:.74rem;
             line-height:1.55; border-top:1px solid var(--ov-12);
             padding-top:.45rem; margin-top:.15rem;
@@ -2468,17 +2529,11 @@
                the text narrower than the box it overflowed out of. */
             min-width:0; overflow-wrap:anywhere;
         }
-        .card-tip .k, .card-tip .v { min-width:0; overflow-wrap:anywhere; }
-        .card-info:hover .card-tip,
-        .card-info:focus-visible .card-tip,
-        .card-info.open .card-tip {
-            opacity:1; visibility:visible; transform:translateY(0);
-        }
+        .card-tip-host .k, .card-tip-host .v { min-width:0; overflow-wrap:anywhere; }
+        .card-tip-host.on { opacity:1; visibility:visible; transform:translateY(0); }
         /* The card has to stop clipping, and has to come forward while its
            tooltip is open or the card to its right paints over it. */
         .metric-card { overflow:visible; }
-        .metric-card:has(.card-info:hover),
-        .metric-card:has(.card-info.open) { z-index:70; }
         /* **IT HAS TO WRAP ON A PHONE.** `white-space:nowrap` fixed one
            two-word title on a desktop and broke the daily card everywhere
            else, because that title carries "resets 01:00 Riyadh in 4h 4m"
@@ -2727,19 +2782,22 @@
          The nav keeps its id and its click handler: the listener is bound to
          `#tabbar` itself, so moving the element moves the behaviour with it. -->
     <aside class="sidenav" id="sidenav">
+    <button class="rail-toggle" id="rail-toggle" aria-label="Collapse the menu"
+            title="Collapse the menu">☰</button>
     <nav class="tabbar" id="tabbar">
-        <button class="tab active" data-tab="fleet">🏦 Fleet</button>
-        <button class="tab" data-tab="pipeline">🪜 Pipeline &amp; Ladder</button>
-        <button class="tab" data-tab="history">📜 Trades History</button>
+        <button class="tab active" data-tab="fleet" title="Fleet"><span class="ti">🏦</span><span class="tl">Fleet</span></button>
+        <button class="tab" data-tab="pipeline" title="Pipeline & Ladder"><span class="ti">🪜</span><span class="tl">Pipeline &amp; Ladder</span></button>
+        <button class="tab" data-tab="history" title="Trades History"><span class="ti">📜</span><span class="tl">Trades History</span></button>
         <!-- THREE TABS THAT WERE THREE HALVES OF ONE QUESTION: what has
              already gone wrong, what is about to stop us trading, and who gets
              told. The badge is what makes burying Safety one click deeper safe
              -- an open critical has to pull you here from wherever you are. -->
-        <button class="tab" data-tab="guardrails">🛡 Guardrails
-            <span class="badge" id="badge-guardrails" style="display:none"></span></button>
-        <button class="tab" data-tab="money">💵 Money</button>
-        <button class="tab" data-tab="terminals">🖥 Terminals &amp; Trades</button>
-        <button class="tab" data-tab="factory">🏭 Factory</button>
+        <button class="tab" data-tab="guardrails" title="Guardrails"><span
+                class="ti">🛡</span><span class="tl">Guardrails</span><span
+                class="badge" id="badge-guardrails" style="display:none"></span></button>
+        <button class="tab" data-tab="money" title="Money"><span class="ti">💵</span><span class="tl">Money</span></button>
+        <button class="tab" data-tab="terminals" title="Terminals & Trades"><span class="ti">🖥</span><span class="tl">Terminals &amp; Trades</span></button>
+        <button class="tab" data-tab="factory" title="Factory"><span class="ti">🏭</span><span class="tl">Factory</span></button>
     </nav>
     </aside>
 
@@ -6788,6 +6846,23 @@
             });
         }
 
+        /* Collapsed state is a preference, so it outlives the tab: the one
+           thing more annoying than a rail that will not collapse is one that
+           forgets you collapsed it on every poll-driven redraw. */
+        const RAIL_KEY = 'wwa.rail.collapsed';
+        function setRail(collapsed) {
+            document.documentElement.classList.toggle('rail-collapsed', collapsed);
+            const b = document.getElementById('rail-toggle');
+            if (b) {
+                b.title = collapsed ? 'Expand the menu' : 'Collapse the menu';
+                b.setAttribute('aria-label', b.title);
+            }
+            try { localStorage.setItem(RAIL_KEY, collapsed ? '1' : '0'); } catch (e) {}
+        }
+        try { setRail(localStorage.getItem(RAIL_KEY) === '1'); } catch (e) {}
+        document.getElementById('rail-toggle').addEventListener('click', () =>
+            setRail(!document.documentElement.classList.contains('rail-collapsed')));
+
         document.documentElement.classList.add('sidenav-on');
         document.body.classList.add('sidenav-on');
         Object.values(SUB_OF).forEach(id => {
@@ -6799,12 +6874,18 @@
         syncRailSubs();
         document.getElementById('tabbar').addEventListener('click', (event) => {
             setTimeout(syncRailSubs, 0);
-            if (!event.target.dataset.tab) return;
-            showTab(event.target.dataset.tab);
+            /* **THE BUTTON HAS CHILDREN NOW.** A rail item is an icon span
+               and a label span, so a click lands on one of THOSE and
+               `event.target.dataset.tab` is empty -- which would have made
+               every tab on the page dead except on its few pixels of padding.
+               Resolve to the button the click is inside. */
+            const hit = event.target.closest('.tab');
+            if (!hit || !hit.dataset.tab) return;
+            showTab(hit.dataset.tab);
             // Draw it NOW rather than waiting up to 4s for the next poll. The
             // factory panel is built entirely from one fetch, so an unrendered
             // tab is an empty screen rather than a stale one.
-            if (event.target.dataset.tab === 'factory') {
+            if (hit.dataset.tab === 'factory') {
                 showFactorySub(factorySub);
                 renderFactory().catch(e => console.error('factory render failed:', e));
             }
@@ -9557,39 +9638,53 @@ reset ${reset.accounts} account(s) to eval1 and `
            the badge knows the size of. Prefers right-aligned to the badge
            (reads as belonging to it), slides left only as far as it must, and
            flips above the badge if there is no room below. */
+        const tipHost = document.createElement('div');
+        tipHost.className = 'card-tip-host';
+        document.body.appendChild(tipHost);
+        let tipStuck = null;
+
         function placeTip(badge) {
-            const tip = badge.querySelector('.card-tip');
-            if (!tip) return;
+            const src = badge.querySelector('.card-tip');
+            if (!src) return;
+            tipHost.innerHTML = src.innerHTML;
+            tipHost.classList.add('on');
+            /* Measured AFTER the content is in, because the width is
+               `max-content` -- measuring the previous card's text would place
+               this one by the wrong width. */
             const r = badge.getBoundingClientRect();
             const pad = 8;
-            const w = tip.offsetWidth, h = tip.offsetHeight;
+            const w = tipHost.offsetWidth, h = tipHost.offsetHeight;
             let left = Math.min(r.right - w, window.innerWidth - w - pad);
             let top = r.bottom + 8;
             if (top + h > window.innerHeight - pad && r.top - h - 8 > pad) {
                 top = r.top - h - 8;
             }
-            tip.style.left = Math.max(pad, left) + 'px';
-            tip.style.top = Math.max(pad, top) + 'px';
+            tipHost.style.left = Math.max(pad, left) + 'px';
+            tipHost.style.top = Math.max(pad, top) + 'px';
         }
+        function hideTip() { tipHost.classList.remove('on'); tipStuck = null; }
+
         document.addEventListener('mouseover', (event) => {
             const badge = event.target.closest && event.target.closest('.card-info');
             if (badge) placeTip(badge);
+            else if (!tipStuck && !(event.target.closest
+                     && event.target.closest('.card-tip-host'))) hideTip();
         });
         document.addEventListener('focusin', (event) => {
             const badge = event.target.closest && event.target.closest('.card-info');
             if (badge) placeTip(badge);
         });
+        window.addEventListener('scroll', () => {
+            /* It is positioned against the window, so it does not travel with
+               the card it belongs to. */
+            if (tipStuck) placeTip(tipStuck); else hideTip();
+        }, true);
 
         document.addEventListener('click', (event) => {
             const badge = event.target.closest('.card-info');
-            if (badge) placeTip(badge);
-            document.querySelectorAll('.card-info.open').forEach(el => {
-                if (el !== badge) el.classList.remove('open');
-            });
-            if (badge) {
-                badge.classList.toggle('open');
-                event.stopPropagation();
-            }
+            if (badge) { tipStuck = badge; placeTip(badge); }
+            else hideTip();
+            if (badge) event.stopPropagation();
         });
 
         // ---- factory sub-tabs ---------------------------------------------
