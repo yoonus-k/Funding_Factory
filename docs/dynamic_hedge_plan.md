@@ -209,7 +209,7 @@ definition above; the mandate carries `deficit`, `lambda_net` and `n_left`;
 | `prop_hedge/mandate.py` | carry the new fields |
 | `web/dashboard.html` | D, λ̂, live gross-up, fill-latency percentiles — **unauditable if invisible** |
 | `checks/factorycheck.py` | invariants below |
-| `Include/*.mqh` | mirror in the simulator so the backtest can price the change |
+| `mql5/tester/Include/*.mqh` | mirror in the simulator so the backtest can price the change |
 
 ### 7.1 Invariants to assert
 

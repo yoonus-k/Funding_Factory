@@ -1,6 +1,6 @@
 """Benchmark the code against `docs/edge_case_audit_2026-10-27.md`.
 
-    python Tools/audit_benchmark.py          # one repo: both roots default to it
+    python ops/audit_benchmark.py            # one repo: both roots default to it
 
 Each claim below restates the BROKEN behaviour one of the audit's fourteen
 findings described, and asserts the code no longer does it. Where the finding

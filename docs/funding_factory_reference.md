@@ -34,7 +34,7 @@ see [`tradesync/live/README.md`](../tradesync/live/README.md).
 │                                            │   │                            │
 │  Funding Factory.bat → the setup window    │   │  Caddy → TLS               │
 └────────────────────────────────────────────┘   └────────────────────────────┘
-   prop_hedge/ + Include/ + Tools/                 tradesync/ + checks/ + ops/
+   src/prop_hedge/ + mql5/                         src/tradesync/ + checks/ + ops/
             ONE REPOSITORY, TWO RUNTIMES: Wine+MetaTrader5 | Linux venv
 ```
 
@@ -447,10 +447,10 @@ SELECT COUNT(*), SUM(ABS(basis_points - ABS(prop_entry-hedge_entry)*1000.0) < 0.
 ### Checking it
 
 ```bash
-python -m checks.run_all            # TEN suites, in the order a failure is cheapest to diagnose
+python tasks.py check              # lint + all ten suites + the audit
 python -m checks.factorycheck       # the factory alone: ledger, K, the daily line, alerts
 python -m pytest -q                 # the agents: 385 tests, no MT5 needed
-python Tools/audit_benchmark.py .   # 83 claims; one repo, so one path now
+python ops/audit_benchmark.py .     # 83 claims; one repo, so one path now
 ```
 
 `audit_benchmark.py` is a different kind of net and worth knowing about: each of

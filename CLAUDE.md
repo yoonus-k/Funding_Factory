@@ -13,7 +13,7 @@ Read this first, because the commonest mistake here is assuming one runtime:
 | the agents | `prop_hedge/`, `agents/`, `tests/` | **Windows** Python + `MetaTrader5`, under Wine on the VPS |
 | the control plane | `tradesync/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
 | the simulator + checks | `tradesync/engine`, `tradesync/models`, `tradesync/store`, `tradesync/viz`, `tradesync/app`, `checks/`, `ops/` | the same Linux venv |
-| the Strategy Tester EA | `*.mq5`, `Include/`, `Tools/` | MetaTrader 5, built by `build.sh` |
+| the MQL5 code | `mql5/tester/` (Strategy Tester EA), `mql5/copier/` (the live EAs) | MetaTrader 5; the tester is built by `build.sh` |
 
 Things that follow from that, and are easy to get wrong:
 
@@ -28,9 +28,22 @@ Things that follow from that, and are easy to get wrong:
 * **Deployment is per-part.** `tradesync/live/push.ps1` tars the `tradesync` directory by
   name and `deploy/install_vps.sh` ships the agent; neither deploys the
   repository.
-* `Tools/` (MQL5 validators) and `ops/` (python ops scripts) are different
-  things. `ops/` used to be `tools/` and was renamed because Windows cannot
-  tell `Tools` from `tools`.
+* **All MQL5 is under `mql5/`, and `mql5/tester/` is one self-contained
+  unit.** `PropHedgeSimulator.mq5` includes `"Include/..."` relative to
+  itself and `Scripts/Validate_PortfolioMath.mq5` includes
+  `"../Include/..."`, so the EA, `Include/` and `Scripts/` are siblings
+  there exactly as they are in `Experts\Prop_Hedge\` on the terminal.
+  That is the compiler's requirement, and it is why this is NOT the
+  `{experts,include,scripts}` split MT5's own data folder uses: that shape
+  needs every include path rewritten, and no MQL5 compiler is reachable
+  from this repo to prove such a change. `mql5/copier/` holds `Trade_M.mq5`
+  and `Trade_S.mq5`, which include nothing and so moved freely.
+* **`Tools/` is gone.** It held the MQL5 validator and `audit_benchmark.py`,
+  which are not the same kind of thing at all. The validator is now
+  `mql5/tester/Scripts/` and the benchmark is `ops/audit_benchmark.py`.
+  `ops/` itself used to be `tools/`, renamed because Windows cannot tell
+  `Tools` from `tools` -- with the capitalised one deleted that collision
+  is gone rather than merely avoided.
 
 The rest of this file is about the simulator and the control plane. For the
 agents, start at `README.md` and `docs/factory_operating_guide.md`.
@@ -64,7 +77,10 @@ tradesync/
   app/        controls.py (the settings page → config) + dashboard.py (header + three views)
   cli/        main.py — argparse and batch orchestration
   config/     defaults.yaml, regimes.yaml, profiles/*.yaml, firms/*.yaml
-checks/       parity, grid, doctrine, store, app, livecheck + run_all
+checks/       parity, grid, doctrine, store, app, css, livecheck,
+              controlcheck, factorycheck, hedgeparity -- all reached by
+              pytest through tests/test_check_suites.py and the two
+              adopter modules beside it; `run_all.py` is gone
 tools/        calibrate_profiles.py — solves the archetypes, rewrites their YAML
 dashboard.py  streamlit entry point (3 lines)
 simulate.py   CLI entry point (3 lines)
@@ -84,7 +100,8 @@ cd .. && streamlit run dashboard.py   # from Trading/
 
 python simulate.py --profile bleeder --cycles 12 --no-sweep --monte-carlo-runs 50
 
-python -m checks.run_all     # all TEN suites (~3m30s)
+python tasks.py check        # lint + EVERY suite + the audit (~6m)
+python -m pytest tests -q    # the same suites, as 190 pytest items
 python checks/parity.py      # CLI and dashboard must be one model, one set of defaults
 python checks/grid.py        # the fleet revolves, one trader/one trade, the ladder, cells
 python checks/doctrine.py    # the field guide's own numbers: thresholds, rotation, archetypes

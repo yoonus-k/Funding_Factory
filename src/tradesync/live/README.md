@@ -125,7 +125,8 @@ tradesync/live/
 ├── push.ps1             # Windows side: pack, upload, run deploy.sh, verify
 ├── requirements.txt     # fastapi, uvicorn, pydantic, pyyaml + numpy/pandas/altair
 ├── web/dashboard.html   # The control centre
-└── ea/Trade_M.mq5, Trade_S.mq5    # Master and Slave EA source
+(the EA source moved to mql5/copier/Trade_M.mq5 and Trade_S.mq5 -- all MQL5
+lives under mql5/ now, and the control plane needs no MetaTrader source)
 ```
 
 From the repo root: `python serve.py` runs the service, `python fleetctl.py …` the CLI.

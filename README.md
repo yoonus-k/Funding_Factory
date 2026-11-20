@@ -12,7 +12,7 @@ the other — they talk over HTTP and always did.
 | the agents — watch the prop terminal, mirror onto the hedge terminal | `prop_hedge/`, `agents/` | **Windows** Python + `MetaTrader5` (under Wine on the VPS) |
 | the control plane — dashboard, router, hedger, SQLite | `tradesync/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
 | the simulator the model is derived from, and its checks | `tradesync/engine`, `tradesync/models`, `tradesync/store`, `tradesync/viz`, `checks/`, `ops/` | the same Linux venv |
-| the Strategy Tester EA | `*.mq5`, `Include/`, `Tools/` | MetaTrader 5, built by `build.sh` |
+| the MQL5 code | `mql5/tester/` (Strategy Tester EA), `mql5/copier/` (the live EAs) | MetaTrader 5; the tester is built by `build.sh` |
 
 **The two runtimes are not an accident and must stay separate.** `MetaTrader5`
 is Windows-only, so the agent host cannot be the control host. `pyproject.toml`
@@ -187,7 +187,7 @@ Two rows are worth understanding because they are how this system fails quietly:
 pip install -r requirements-dev.txt
 python -m pytest -q        # 331 passed
 
-python Tools/audit_benchmark.py                      # 83 claims
+python ops/audit_benchmark.py                        # 83 claims
 ```
 
 No terminal and no MT5 install needed — everything runs against

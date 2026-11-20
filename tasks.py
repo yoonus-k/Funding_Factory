@@ -30,12 +30,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 PY = sys.executable
 
-#: Suites that are not pytest yet. Phase 3 converts them; until then this list
-#: is what keeps `check` complete rather than "the ones somebody remembered".
-CHECKS = ("parity", "grid", "doctrine", "store", "app", "css",
-          "livecheck", "controlcheck", "factorycheck")
-
-
+# **THERE IS ONE RUNNER NOW, AND IT IS PYTEST.** This held a hand-written list
+# of the ten check suites, with a comment admitting what the list was for:
+# "what keeps `check` complete rather than the ones somebody remembered". It
+# is gone, and so is `checks/run_all.py`, which kept the same list a second
+# time and drifted from it -- two of the ten were missing from that file for
+# long enough to earn a paragraph of apology in its own source.
+#
+# `tests/test_check_suites.py` reaches all eight flow suites by parametrize,
+# and `tests/test_factory_invariants.py` / `tests/test_hedge_parity.py` adopt
+# the 72 scenarios of the two that were already pytest-shaped. So pytest
+# collects every assertion this repository has, and the list that could go
+# stale does not exist any more.
 def run(*cmd: str, allow_fail: bool = False) -> int:
     print(f"\n$ {' '.join(cmd)}", flush=True)
     code = subprocess.run(cmd, cwd=ROOT).returncode
@@ -74,21 +80,16 @@ def test_all() -> None:
 
 def audit() -> None:
     """The 83 wiring claims from the edge-case audit."""
-    run(PY, "Tools/audit_benchmark.py")
+    run(PY, "ops/audit_benchmark.py")
 
 
 def check() -> None:
-    """Lint, the fast tests, then every check suite. Several minutes."""
+    """Lint, then EVERY test and check suite, then the audit. Minutes."""
     lint()
-    test()
-    failed = [name for name in CHECKS
-              if run(PY, "-m", f"checks.{name}", allow_fail=True)]
+    # No marker filter: this is the gate, so the slow and live ones run too.
+    run(PY, "-m", "pytest", "tests", "-q")
     audit()
-    if failed:
-        print(f"\nFAILED: {', '.join(failed)}")
-        sys.exit(1)
     print("\nEverything passed.")
-
 
 def deploy() -> None:
     """Ship tradesync/ to the control host."""

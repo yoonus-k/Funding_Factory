@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compile PropHedgeSimulator and deploy it to the MT5 terminal.
 #
-# DEPLOY TARGET: MQL5\Experts\Prop_Hedge\  -- this is the folder the Strategy
+# DEPLOY TARGET: MQL5\Experts\Prop_Hedge\  -- the folder the Strategy
 # Tester actually loads (Navigator: Experts\Prop_Hedge\PropHedgeSimulator).
 # A stray second copy at Experts\PropHedgeSimulator.ex5 once caused a run to
 # silently execute a stale binary, so this script keeps exactly ONE copy and
@@ -11,12 +11,23 @@
 #   ./build.sh test     also build the validation script into MQL5\Scripts
 set -u
 
-SRC="D:\\Users\\yoonus\\Documents\\GitHub\\Trading\\Prop_Hedge"
-SRC_UNIX="D:/Users/yoonus/Documents/GitHub/Trading/Prop_Hedge"
+# **THE ROOT IS THIS SCRIPT'S OWN DIRECTORY, NOT A TYPED PATH.** Both names
+# below were literals ending in Prop_Hedge, so renaming the checkout to
+# Funding_Factory broke every compile and every copy in here -- and MetaEditor
+# reports a missing file exactly as it reports a clean build, because its exit
+# code is a FILE COUNT and a log with no "Result:" line is all you get.
+SRC_UNIX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$(cygpath -w "$SRC_UNIX" 2>/dev/null || printf %s "$SRC_UNIX")"
+
+# All MQL5 lives under mql5/ now, and `tester/` is ONE SELF-CONTAINED UNIT
+# that has to stay that way: PropHedgeSimulator includes "Include/..."
+# relative to itself and Scripts/ includes "../Include/...", so the EA,
+# Include/ and Scripts/ are siblings here exactly as they are in the terminal
+# folder below. That arrangement is the compiler's requirement, not a taste.
+TESTER="mql5/tester"
 TERMINAL="C:/Users/yoonus/AppData/Roaming/MetaQuotes/Terminal/D0E8209F77C8CF37AD8BF550E51FF075"
 DEST="$TERMINAL/MQL5/Experts/Prop_Hedge"
 METAEDITOR="C:/Program Files/MetaTrader 5/MetaEditor64.exe"
-
 compile() { # $1 = path relative to project root
   local rel="$1" name result
   name=$(basename "$rel")
@@ -30,17 +41,17 @@ compile() { # $1 = path relative to project root
 }
 
 echo "Compiling..."
-compile "PropHedgeSimulator.mq5" || { echo "BUILD FAILED - nothing deployed"; exit 1; }
-[ "${1:-}" = "test" ] && { compile "Tools/Validate_PortfolioMath.mq5" || exit 1; }
+compile "$TESTER/PropHedgeSimulator.mq5" || { echo "BUILD FAILED - nothing deployed"; exit 1; }
+[ "${1:-}" = "test" ] && { compile "$TESTER/Scripts/Validate_PortfolioMath.mq5" || exit 1; }
 
 echo "Deploying to Experts\\Prop_Hedge\\ ..."
-mkdir -p "$DEST/Include/Vendor" "$DEST/Tools"
-cp "$SRC_UNIX/PropHedgeSimulator.ex5" "$DEST/"
-cp "$SRC_UNIX/PropHedgeSimulator.mq5" "$DEST/"
-cp "$SRC_UNIX"/Include/*.mqh          "$DEST/Include/"
-cp "$SRC_UNIX"/Include/Vendor/*.mqh   "$DEST/Include/Vendor/"
-cp "$SRC_UNIX"/Tools/*.mq5            "$DEST/Tools/" 2>/dev/null
-echo "  PropHedgeSimulator.ex5 + .mq5 + Include/ + Tools/  -> Experts\\Prop_Hedge\\"
+mkdir -p "$DEST/Include/Vendor" "$DEST/Scripts"
+cp "$SRC_UNIX/$TESTER/PropHedgeSimulator.ex5" "$DEST/"
+cp "$SRC_UNIX/$TESTER/PropHedgeSimulator.mq5" "$DEST/"
+cp "$SRC_UNIX/$TESTER"/Include/*.mqh        "$DEST/Include/"
+cp "$SRC_UNIX/$TESTER"/Include/Vendor/*.mqh "$DEST/Include/Vendor/"
+cp "$SRC_UNIX/$TESTER"/Scripts/*.mq5        "$DEST/Scripts/" 2>/dev/null
+echo "  PropHedgeSimulator.ex5 + .mq5 + Include/ + Scripts/  -> Experts\\Prop_Hedge\\"
 
 # kill the duplicate that shadows this one in the Navigator
 if [ -f "$TERMINAL/MQL5/Experts/PropHedgeSimulator.ex5" ]; then
@@ -49,7 +60,7 @@ if [ -f "$TERMINAL/MQL5/Experts/PropHedgeSimulator.ex5" ]; then
 fi
 
 if [ "${1:-}" = "test" ]; then
-  cp "$SRC_UNIX/Tools/Validate_PortfolioMath.ex5" "$TERMINAL/MQL5/Scripts/" 2>/dev/null \
+  cp "$SRC_UNIX/$TESTER/Scripts/Validate_PortfolioMath.ex5" "$TERMINAL/MQL5/Scripts/" 2>/dev/null \
     && echo "  Validate_PortfolioMath.ex5 -> MQL5\\Scripts\\"
 fi
 

@@ -21,7 +21,7 @@ the doctrine when given the doctrine.
 ```bash
 streamlit run dashboard.py                                  # the cockpit
 python simulate.py --profile bleeder --cycles 12 --no-sweep # batch + artifacts
-python checks/run_all.py                                    # every invariant
+python tasks.py check                                       # every invariant
 ```
 
 Needs `numpy`, `pandas`, `matplotlib`, `plotly`, `streamlit`, `pyyaml`, and
