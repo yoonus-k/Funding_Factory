@@ -22,7 +22,7 @@
 //  authenticated -- unlike the slaves, which reach the API over loopback. Put
 //  the same URL in Tools > Options > Expert Advisors > Allow WebRequest.
 //
-//  MASTER_KEY is WWA_MASTER_KEY from the server's tradesync.env. It is NOT the
+//  MASTER_KEY is TRADESYNC_MASTER_KEY from the server's tradesync.env. It is NOT the
 //  control-centre key: this one opens and closes trades, that one can halt the
 //  fleet and reset the database, and only one of them belongs in an EA input
 //  on a laptop.
@@ -33,7 +33,7 @@
 //  committed. A default pasted here was committed once already.
 input string   API_URL        = "https://sync.trading2030.online";  // API Base URL (public)
 input string   MASTER_ID      = "Master_01";                  // Dashboard ID
-input string   MASTER_KEY     = "";                           // WWA_MASTER_KEY (required off-VPS)
+input string   MASTER_KEY     = "";                           // TRADESYNC_MASTER_KEY (required off-VPS)
 input int      RETRY_ATTEMPTS = 3;                            // Max retry attempts on failure
 input int      RETRY_DELAY_MS = 1000;                         // Delay between retries (ms)
 
@@ -67,7 +67,7 @@ int OnInit()
    if(StringLen(MASTER_KEY) == 0 && StringFind(API_URL, "127.0.0.1") < 0
       && StringFind(API_URL, "localhost") < 0)
       Print("[M] *** MASTER_KEY is empty and API_URL is not loopback. Every post ",
-            "will be refused with 401. Set it to WWA_MASTER_KEY from the server's ",
+            "will be refused with 401. Set it to TRADESYNC_MASTER_KEY from the server's ",
             "tradesync.env.");
    
    // Sync existing open positions and pending orders on startup
@@ -628,7 +628,7 @@ bool SendHTTPPost(string url, string json_body)
          // delays the next trade.
          Print("[M] REFUSED (HTTP ", res, ") ", url, ". ",
                (res == 401
-                  ? "MASTER_KEY must be WWA_MASTER_KEY from the server's tradesync.env."
+                  ? "MASTER_KEY must be TRADESYNC_MASTER_KEY from the server's tradesync.env."
                   : "That path is loopback-only. The master posts to /trades/*, /orders/* and /master/sync."));
          return false;
       }

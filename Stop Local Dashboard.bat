@@ -1,7 +1,7 @@
 @echo off
 rem Stops the local dashboard when the window it was started in is gone.
 rem Normally you just close that window; this is for when it has been lost.
-title Stop WWA local dashboard
+title Stop Trade Sync local dashboard
 set "FOUND="
 for /f "tokens=5" %%p in ('netstat -ano ^| findstr /r /c:"TCP.*:8081 .*LISTENING"') do (
     taskkill /PID %%p /F >nul 2>&1
