@@ -50,6 +50,27 @@ def _app_root(start: Path) -> Path:
     return start
 
 
+def _can_see(path: Path) -> bool:
+    """`path.exists()`, but False when we are not allowed to look.
+
+    **`Path.exists()` SWALLOWS ENOENT AND NOT EACCES.** It ignores a missing
+    file, a missing parent and a few others, and lets PermissionError through
+    -- so asking about something under `/root` from an ordinary account does
+    not answer False, it RAISES. Both callers below run at import time, which
+    turns that into an un-importable module.
+
+    Found by CI: `/root` is 0700 on a GitHub runner and the job is not root,
+    so merely importing this file raised
+    `PermissionError: /root/.wine/drive_c/PyFactory/python.exe` and took the
+    whole test session down at COLLECTION. On the VPS the agents run as root,
+    which is why it had never been seen. "Is the fleet host's python there"
+    is a question whose honest answer is no when the answer is unreachable.
+    """
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
 REPO = _app_root(Path(__file__).resolve().parents[2])
 AGENTS = REPO / "agents"
 SETTINGS = AGENTS / ".setup.json"
@@ -61,7 +82,7 @@ HEDGE_PORT, PROP_PORT = 8771, 8772
 LOCAL_POLL_MS, ONLINE_POLL_MS = 50, 250
 
 VENV_PY = REPO / ".venv" / "Scripts" / "python.exe"
-PY = str(VENV_PY) if VENV_PY.exists() else sys.executable
+PY = str(VENV_PY) if _can_see(VENV_PY) else sys.executable
 
 DEFAULT_CONTROL = "https://sync.trading2030.online"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -93,7 +114,7 @@ WINE_PY = WINE_PREFIX / "drive_c" / "PyFactory" / "python.exe"
 ENV_FILE = Path("/opt/prop_hedge/prop_hedge.env")
 UNITS = {"prop": "prop-hedge-prop.service", "hedge": "prop-hedge-hedge.service"}
 
-ON_FLEET_HOST = os.name != "nt" and WINE_PY.exists()
+ON_FLEET_HOST = os.name != "nt" and _can_see(WINE_PY)
 
 
 def py_cmd() -> list[str]:
