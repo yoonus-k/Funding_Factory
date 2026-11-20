@@ -1545,7 +1545,7 @@ void UpdateLivePatterns(const datetime now)
      {
       double lvl; datetime t;
       if(g_entry.WatchLevel(bias,lvl,t))
-         g_visuals.DrawWatch(bias==BIAS_BUY,lvl,(t>0?t:now),now);
+         g_visuals.MarkWatch(bias==BIAS_BUY,lvl,(t>0?t:now),now);
      }
   }
 

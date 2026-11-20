@@ -248,7 +248,7 @@ public:
      }
 
    //--- The level a CHoCH would break next (live watch line)
-   void DrawWatch(const bool isBuy,const double level,const datetime fromT,const datetime toT)
+   void MarkWatch(const bool isBuy,const double level,const datetime fromT,const datetime toT)
      {
       if(!m_showSig || level<=0) return;
       string k=VIS_PREFIX+"WATCH";
