@@ -430,7 +430,7 @@ def _running_terminal_cmdlines() -> list[list[str]] | None:
 
 
 def _terminal_is_running(path: str) -> bool | None:
-    """True / False / None for "cannot tell on this host".
+    r"""True / False / None for "cannot tell on this host".
 
     **THE TERMINAL IS WHAT argv[0] SAYS IT IS.** A running terminal looks like
     `C:\MT5-1\terminal64.exe /portable /config:C:\MT5-1\startup.ini`, so the

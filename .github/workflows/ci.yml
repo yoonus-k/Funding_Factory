@@ -3,13 +3,26 @@
 # IT RUNS ONLY WHAT CAN HONESTLY RUN HERE. The agents need a Windows MT5
 # terminal, the control checks need a live VPS, and the GUI test needs a
 # desktop session -- a CI that pretends otherwise is a CI that is permanently
-# red and therefore ignored. Those are marked and excluded; `make check` is
-# the command that runs them, on a machine that has what they need.
+# red and therefore ignored. Those are marked and excluded; `python tasks.py
+# check` is the command that runs them, on a machine that has what they need.
 #
 # Python 3.11 is deliberate and is NOT the version the control host runs
 # (3.12). pyproject claims >=3.11, so 3.11 is what that claim has to be true
 # on -- and the first run of this workflow is exactly what would have caught
 # the 3.12-only f-string that was sitting in fleetctl.py.
+#
+# **THE TWO INSTALLS ARE THE POINT, AND MERGING THEM WOULD THROW AWAY THE ONE
+# THING THIS FILE PROVES THAT NOTHING ELSE DOES.** numpy, pandas and altair
+# live behind the `control` extra so that `pip install .` on a trading host
+# gets the agent and nothing else -- putting numpy on a box that places real
+# orders is the failure that separation exists to prevent. So the agent install
+# comes first and is checked for numpy's ABSENCE, and only then is the control
+# plane added and its own import checked.
+#
+# Written the other way round, this workflow failed every run from the day it
+# was added: it installed `.[dev]` alone and then asked `tradesync` to import,
+# which reaches `tradesync.engine.market` and numpy. Eight red runs against a
+# repository whose own design said numpy should not be there.
 
 name: CI
 
@@ -33,24 +46,40 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
 
-      - name: Install
+      # ---- the agent host, which is every box that places an order ---------
+      - name: Install the agent only
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
+      - name: The agent imports, and numpy is NOT here
+        # The second half is the real assertion. `pip install .` on an edge
+        # host must not drag the simulator's stack along with it, and this is
+        # the only place that claim is tested on every commit.
+        run: |
+          python -c "import prop_hedge, prop_hedge.roles.hedge, prop_hedge.sizing"
+          python - <<'PY'
+          import importlib.util as u
+          for mod in ("numpy", "pandas", "altair"):
+              assert u.find_spec(mod) is None, f"{mod} reached an agent-only install"
+          print("agent install is clean: no numpy, pandas or altair")
+          PY
+
+      # ---- the control host, which runs the simulator and the page ---------
+      - name: Add the control plane
+        run: python -m pip install -e ".[dev,control]"
+
+      - name: The control plane imports
+        run: python -c "import tradesync.live.fleetctl, tradesync.engine.seating"
+
       - name: Lint
         run: python tasks.py lint
 
-      - name: Import both packages
-        # Cheap, and it is the check that would have failed on 3.11 while
-        # every test still passed on 3.12.
-        run: |
-          python -c "import prop_hedge, prop_hedge.roles.hedge, prop_hedge.sizing"
-          python -c "import tradesync.live.fleetctl, tradesync.engine.seating"
-
       - name: Test
-        # The agent suite. No MetaTrader5: every test runs against
-        # prop_hedge/mt5/fakes.py, which is why it can run here at all.
+        # The agent suite plus everything else pytest can reach without a
+        # terminal, a VPS or a desktop. It needs the control extra installed
+        # above: tests/ adopts the check suites, and pytest imports a module
+        # to read its markers, so a deselected test still has to IMPORT.
         run: python tasks.py test
 
       - name: Typecheck (report only)
