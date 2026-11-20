@@ -1,4 +1,4 @@
-# WWA Simulator
+# the reference architecture Simulator
 
 A Monte Carlo simulator for a staged-evaluation prop-firm account architecture:
 evaluations → funded fleet → profit locking → fee recycling.

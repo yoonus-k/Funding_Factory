@@ -5674,15 +5674,15 @@
         // The terminals carry no key at all -- they reach the API over
         // loopback. See tradesync/live/auth.py.
         /* **CARRY THE OLD KEYS OVER ONCE.** These are values in somebody's
-           browser, not names in this file: renaming `wwa_*` to `tradesync_*`
+           browser, not names in this file: renaming the legacy keys to `tradesync_*`
            without this makes every open dashboard forget its key and prompt
            for it again, and lose the tab, sub-tab, rail state and language
            it had remembered. Runs before anything reads them, and only fills
            a key that is not already set, so it cannot clobber a new value. */
         (function carryLegacyKeys() {
             const moved = {
-                'wwa_dashboard_key': 'tradesync_dashboard_key',
-                'wwa_lang': 'tradesync_lang',
+                'tradesync_dashboard_key': 'tradesync_dashboard_key',
+                'tradesync_lang': 'tradesync_lang',
                 'tradesync_tab': 'tradesync_tab',
                 'tradesync_factory_sub': 'tradesync_factory_sub',
                 'tradesync_hedge_pick': 'tradesync_hedge_pick',
@@ -10104,7 +10104,7 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         /* ONE SUB-TAB IMPLEMENTATION, TWO PANELS USING IT.
            The factory's was hard-wired to `#factory-subtabs`, `fsub-` and the
-           `wwa_factory_sub` key, so Guardrails could not have sub-tabs without
+           `tradesync_factory_sub` key, so Guardrails could not have sub-tabs without
            a second copy of it -- and a second copy is how the two would come
            to disagree about what happens to an unknown name.
 

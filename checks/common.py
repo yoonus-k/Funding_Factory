@@ -82,7 +82,7 @@ DOCTRINE_BASELINE = dict(
 )
 
 
-def cfg(seed: int, profile: str = "bleeder", firm: str = "wwa",
+def cfg(seed: int, profile: str = "bleeder", firm: str = "reference",
         **overrides) -> SimulationConfig:
     """The shipped defaults at a given seed -- the field guide's architecture.
 

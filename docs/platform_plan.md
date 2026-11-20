@@ -1,4 +1,4 @@
-# WWA — From Simulator to Control Room
+# the reference architecture — From Simulator to Control Room
 
 > **Status:** §2 (Tier Grid), §3 (data plumbing), §4 (SQLite ledger) and the two model
 > decisions in §8 are **implemented**. §5's duplicate model is gone — the restructure into
@@ -86,12 +86,12 @@ FUNDED  ┃        [A0 ▲▲ ]        ┃══════┃═════�
 - **y** — three stacked bands in pipeline order: `Phase 1`, `Phase 2`, `Funded`.
 - **Band height is proportional to its lane count**, not fixed. Phase 1 and Phase 2 are
   strictly sequential in the current engine (`_manage_pipeline` permits one active account
-  each, [wwa_engine.py:329-345](../wwa_engine.py#L329-L345)), so they will pack into a single
+  each, [the guide's engine script:329-345](../the guide's engine script#L329-L345)), so they will pack into a single
   lane; Funded will need `max_concurrent_funded` lanes. The chart will therefore *show you
   the bottleneck* — see §8, decision 2.
 - **A box** = one contiguous stint of active trading by one account within one tier. This is
   exactly what `get_activity_blocks()` already produces
-  ([wwa_engine.py:637](../wwa_engine.py#L637)); it breaks on phase change and on any pause
+  ([the guide's engine script:637](../the guide's engine script#L637)); it breaks on phase change and on any pause
   longer than `gap_threshold`, so buffer waits and rotation rests stay as real gaps.
 - **No fourth band for blown/completed.** Failure is a *box terminator*, not a tier — a red
   border and a ✕ cap. Adding a "retired" band would double-draw accounts and break the
@@ -232,7 +232,7 @@ What it buys, in order of value:
 
 ### 4.1 Schema
 
-One file, `wwa.db`, `PRAGMA journal_mode=WAL`.
+One file, `simulator.db`, `PRAGMA journal_mode=WAL`.
 
 ```sql
 CREATE TABLE run (
@@ -314,8 +314,8 @@ drawing a live simulator, a saved run, or a real fleet — which is the whole po
 
 ## 5. Architecture — what "not just a simulator" requires
 
-The model is currently written **twice** ([simulate_wwa_strategy.py](../simulate_wwa_strategy.py)
-and [wwa_engine.py](../wwa_engine.py)) with drifted rules. Adding a third consumer (live)
+The model is currently written **twice** ([the guide's strategy script](../the guide's strategy script)
+and [the guide's engine script](../the guide's engine script)) with drifted rules. Adding a third consumer (live)
 against that is not viable. Proposed layout:
 
 ```
@@ -332,7 +332,7 @@ tradesync/
   cli/      batch.py     sweep + Monte Carlo
 ```
 
-The load-bearing idea: **`core/rules.py` is the only place a WWA rule exists.** Simulation
+The load-bearing idea: **`core/rules.py` is the only place a the reference architecture rule exists.** Simulation
 and live trading differ only in where the fill comes from — a random draw or a broker. Every
 rule CLAUDE.md currently warns you to edit in two files becomes a single function.
 
@@ -370,7 +370,7 @@ Phase 1 alone answers the screenshot. Phases 3–4 are what make it a system rat
 **Phase 4 is now the binding constraint.** With the ledger in place, `RunView` proved the
 pattern works — it subclasses `Simulator`, so a stored run and a live one share one
 implementation of every derivation. The model *rules* have no such single home:
-[simulate_wwa_strategy.py](../simulate_wwa_strategy.py) still carries its own copy, and it did
+[the guide's strategy script](../the guide's strategy script) still carries its own copy, and it did
 not get `max_concurrent_p1/p2` or the `rr_max` change. Until `core/rules.py` exists, a live
 adapter would be the third divergent copy rather than the second consumer.
 
@@ -387,8 +387,8 @@ adapter would be the third divergent copy rather than the second consumer.
 ### 8.1 Parallel evaluations (`max_concurrent_p1` / `max_concurrent_p2`)
 
 `_manage_pipeline` currently gates on *"is any P1 active?"*
-([wwa_engine.py:339-345](../wwa_engine.py#L339-L345)) and the same for P2
-([329-336](../wwa_engine.py#L329-L336)). The change is to gate on a count instead, and to
+([the guide's engine script:339-345](../the guide's engine script#L339-L345)) and the same for P2
+([329-336](../the guide's engine script#L329-L336)). The change is to gate on a count instead, and to
 buy/promote up to the cap each step:
 
 ```python
@@ -418,7 +418,7 @@ Consequences that must be re-checked, not assumed:
   serious than originally written: accounts bought on the same step are exact clones, so a
   wide pipeline does not just risk correlation — it guarantees it.
 - **Funnel conservation must be re-verified.** `get_funnel()`'s `conserved` flag is the check
-  ([wwa_engine.py](../wwa_engine.py)); run it across ≥20 seeds after the change.
+  ([the guide's engine script](../the guide's engine script)); run it across ≥20 seeds after the change.
 - **The hardcoded buffer depth of 5** (`len(self.p2_waiting) < 5`, `len(self.funded_waiting)
   < 5`) becomes config: `p2_buffer_cap`, `funded_buffer_cap`. Leaving it hardcoded while the
   pipeline widens turns it into a silent bottleneck.
@@ -426,14 +426,14 @@ Consequences that must be re-checked, not assumed:
   sequential pipeline. Defaulting `max_concurrent_p1 = max_concurrent_p2 = 1` preserves
   today's behaviour exactly, so the change is opt-in and the old baselines stay reproducible.
   Recommended: ship with default 1, then re-measure at 3 and document both.
-- **`simulate_wwa_strategy.py` does not share this code.** Its `pipeline_depth` is a different
+- **`the guide's strategy script` does not share this code.** Its `pipeline_depth` is a different
   mechanism. Either port the change or accept that the CLI and dashboard diverge further —
   which is the argument for doing Phase 4 (`core/rules.py`) before, not after, this.
 
 ### 8.2 `rr_max` 15.0 → 5.0
 
 Set in [dashboard.py:96](../dashboard.py#L96); the CLI default is 2.0
-([simulate_wwa_strategy.py](../simulate_wwa_strategy.py)) — a third divergence.
+([the guide's strategy script](../the guide's strategy script)) — a third divergence.
 
 At 5.0 the best single trade at 2 % risk is +10 %, so it can still *just* clear a P1 target
 but no longer overshoots it; P2 (+5 %) remains clearable in one trade at 2 % risk, which is

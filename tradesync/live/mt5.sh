@@ -4,7 +4,7 @@
 # Two things this exists to get right.
 #
 # PORTABLE. Each terminal is its own install at C:\MT5-N with its own Config,
-# Profiles, logs and MQL5\Experts\WWA. Started WITHOUT /portable, MT5 keeps its
+# Profiles, logs and MQL5\Experts. Started WITHOUT /portable, MT5 keeps its
 # data in an AppData folder instead -- a different MQL5 tree, where the EA
 # distributed to MT5-N is not.
 #
@@ -260,10 +260,10 @@ pid_of()     { pgrep -f "MT5-$1.terminal64.exe" | head -1; }
 node_of() {
     local f
     if [ "$1" = "M" ]; then
-        f="/root/.wine/drive_c/MT5-M/MQL5/Presets/wwa_master.set"
+        f="/root/.wine/drive_c/MT5-M/MQL5/Presets/trade_master.set"
         grep -aiE '^MASTER_ID=' "$f" 2>/dev/null | tr -d '\r' | head -1 | cut -d= -f2
     else
-        f="/root/.wine/drive_c/MT5-$1/MQL5/Presets/wwa_slave.set"
+        f="/root/.wine/drive_c/MT5-$1/MQL5/Presets/trade_slave.set"
         grep -aiE '^SLAVE_ID=' "$f" 2>/dev/null | tr -d '\r' | head -1 | cut -d= -f2
     fi
 }

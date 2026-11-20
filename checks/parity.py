@@ -70,7 +70,7 @@ print(f"  {'ok  ' if shared else 'FAIL'} SimulationConfig is the models' class")
 
 section("2. DEFAULTS COME FROM YAML, NOT FROM EITHER DRIVER")
 bare = cli.build_config(cli.build_parser().parse_args([]))
-preset = SimulationConfig.from_preset(profile="bleeder", firm="wwa")
+preset = SimulationConfig.from_preset(profile="bleeder", firm="reference")
 drift = {field.name: (getattr(bare, field.name), getattr(preset, field.name))
          for field in fields(SimulationConfig)
          if getattr(bare, field.name) != getattr(preset, field.name)}
@@ -81,7 +81,7 @@ check("CLI defaults == preset defaults", drift, {})
 # really a readability assertion about where each field comes from.
 covered = (set(presets.load_defaults())
            | set(presets.profile("bleeder").as_config_fields())
-           | set(presets.firm("wwa").as_config_fields())
+           | set(presets.firm("reference").as_config_fields())
            | {"profile"})
 check("every config field has a declared source", sorted(SimulationConfig.field_names() - covered), [])
 
@@ -175,7 +175,7 @@ print(f"  {'FAIL' if disagreements else 'ok  '} one trader, one trade holds in t
 section("5. FLAGS REACH THE CONFIG")
 flagged = cli.build_config(cli.build_parser().parse_args([
     "--initial-accounts", "3", "--p1-stagger-trades", "40", "--rr-max", "9.5",
-    "--base-risk-pct", "1.5", "--no-rotation", "--firm", "wwa",
+    "--base-risk-pct", "1.5", "--no-rotation", "--firm", "reference",
 ]))
 check("initial_accounts", flagged.initial_accounts, 3)
 check("eval1_stagger_trades", flagged.stagger_for(Phase.EVAL1), 40)

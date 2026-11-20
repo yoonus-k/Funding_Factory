@@ -143,7 +143,7 @@ def main() -> int:
               f"reset {r['daily_reset_hour_utc']}:00")
 
     # Only firms with a daily rule: one without has no daily boundary to be
-    # wrong about, and `wwa` is the simulator's own default.
+    # wrong about, and `reference` is the simulator's own default.
     todo = [r["firm_id"] for r in rows
             if r["daily_loss_pct"]
             and int(r["daily_reset_hour_utc"] or 0) != hour

@@ -1,7 +1,7 @@
-# WWA Strategy Simulator Guide
+# the reference architecture Strategy Simulator Guide
 
 > **STATUS 2026-10-18: the concepts are current, the entry point is not what it
-> was.** `scripts/simulate_wwa_strategy.py` became
+> was.** `scripts/the guide's strategy script` became
 > [`simulate.py`](../simulate.py) at the repository root, and the profile names
 > it documents were superseded — `declining`, `breakeven`, `profitable` are now
 > the field guide's archetypes (`bleeder`, `flatline`, `grinder`, `climber`,
@@ -13,11 +13,11 @@
 
 This document explains the purpose, mechanics, assumptions, parameters, outputs, and practical interpretation of the simulator implemented in [`simulate.py`](../simulate.py).
 
-The simulator is intended to validate the WWA prop-firm architecture as a research model, not to guarantee live performance. It is a scenario engine for studying how the structure behaves under different trader profiles, payout rules, and parameter combinations.
+The simulator is intended to validate the the reference architecture prop-firm architecture as a research model, not to guarantee live performance. It is a scenario engine for studying how the structure behaves under different trader profiles, payout rules, and parameter combinations.
 
 ## 1. What The Simulator Is Trying To Answer
 
-The WWA strategy thesis is not just "can the trader make money?" It is:
+The the reference architecture strategy thesis is not just "can the trader make money?" It is:
 
 1. Can a trader with modest or even negative personal expectancy still extract payouts through a staged prop-firm deployment structure?
 2. How sensitive is that outcome to win rate, reward:risk, trade frequency, account rotation, and payout rules?
@@ -28,7 +28,7 @@ The simulator is built to explore exactly those questions.
 
 ## 2. High-Level Model
 
-The simulator represents the WWA concept as a multi-layer system:
+The simulator represents the the reference architecture concept as a multi-layer system:
 
 1. A trader profile defines baseline win probability, reward:risk, and how often candidate trades are actually taken.
 2. A hidden market regime stream introduces changing conditions such as clean trend, chop, volatile conditions, and trend-friendly periods.
@@ -41,7 +41,7 @@ The output is a research report rather than a single yes/no verdict.
 
 ## 3. The Underlying Strategy Logic
 
-The simulator is aligned with the WWA presentation you analyzed earlier:
+The simulator is aligned with the the reference architecture presentation you analyzed earlier:
 
 1. **Golden Bullet** maps to the evaluation phase.
    - It models aggressive progress toward passing evaluations.
@@ -96,7 +96,7 @@ The regime changes are stochastic, meaning the same profile can produce material
 
 Not every candidate setup becomes a trade. The simulator applies a trade acceptance probability so that a profile does not trade every single opportunity.
 
-This is important because the WWA thesis is not about hyperactive overtrading. It is about selective participation and structure-aware deployment.
+This is important because the the reference architecture thesis is not about hyperactive overtrading. It is about selective participation and structure-aware deployment.
 
 ### 4.4 Risk Scaling
 
@@ -185,7 +185,7 @@ python simulate.py
 Run the declining profile for more than 10 cycles:
 
 ```bash
-python simulate.py --profile bleeder --cycles 12 --no-sweep --monte-carlo-runs 50 --output-dir artifacts/wwa_bleeder_12cyc
+python simulate.py --profile bleeder --cycles 12 --no-sweep --monte-carlo-runs 50 --output-dir artifacts/bleeder_12cyc
 ```
 
 ### 7.3 Heavier Validation Run
@@ -193,7 +193,7 @@ python simulate.py --profile bleeder --cycles 12 --no-sweep --monte-carlo-runs 5
 Increase the horizon and keep the sweep enabled:
 
 ```bash
-python simulate.py --profile flatline --cycles 24 --monte-carlo-runs 500 --output-dir artifacts/wwa_full_run
+python simulate.py --profile flatline --cycles 24 --monte-carlo-runs 500 --output-dir artifacts/full_run
 ```
 
 ## 8. CLI Parameter Reference
@@ -416,7 +416,7 @@ This gives the equity curve you see in the final chart.
 
 The simulator writes several artifacts into the output directory.
 
-### 10.1 `wwa_trade_log.csv`
+### 10.1 `trade_log.csv`
 
 This file records every trade event and skip event.
 
@@ -443,7 +443,7 @@ Important columns include:
 
 Use this file when you want to audit the decision path of the simulation.
 
-### 10.2 `wwa_account_states.csv`
+### 10.2 `account_states.csv`
 
 This file summarizes the final state of every account.
 
@@ -470,7 +470,7 @@ Important columns include:
 
 Use this file to understand which accounts survived, failed, or extracted payouts.
 
-### 10.3 `wwa_equity_curve.csv`
+### 10.3 `equity_curve.csv`
 
 This file contains the step-by-step equity curve.
 
@@ -485,25 +485,25 @@ It includes:
 
 Use this file to inspect compounding and drawdown behavior over time.
 
-### 10.4 `wwa_monte_carlo.csv`
+### 10.4 `monte_carlo.csv`
 
 This file stores the outcomes of the Monte Carlo replication batch.
 
 Use it to inspect dispersion in final outcomes.
 
-### 10.5 `wwa_sweep.csv`
+### 10.5 `sweep.csv`
 
 This file is written when the parameter sweep is enabled.
 
 It records final net equity under combinations of win probability and reward:risk mean.
 
-### 10.6 `wwa_summary.json`
+### 10.6 `summary.json`
 
 This file contains the full configuration and top-level metrics.
 
 It is the quickest artifact for programmatic reporting.
 
-### 10.7 `wwa_simulation_report.png`
+### 10.7 `simulation_report.png`
 
 This chart combines:
 
@@ -655,7 +655,7 @@ If you want to extend the simulator, the next valuable upgrades are:
 
 This simulator is a structural validation tool.
 
-It is designed to answer whether the WWA deployment logic can monetize variance and payout rules across multiple accounts, not whether the trader has a durable market edge.
+It is designed to answer whether the the reference architecture deployment logic can monetize variance and payout rules across multiple accounts, not whether the trader has a durable market edge.
 
 The core idea is:
 

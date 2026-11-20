@@ -192,7 +192,7 @@ is about to stop us trading*, *who gets told*.
 
 **The machinery does not exist in reusable form.** `showFactorySub()` (6231)
 hard-codes `#factory-subtabs`, `#panel-factory .sub-panel`, `fsub-` and the
-`wwa_factory_sub` key. So:
+`tradesync_factory_sub` key. So:
 
 1. Generalise to `showSub(panelId, name, names)`, keeping the
    *unknown-name-falls-back* rule its comment was written for — a stored
@@ -204,7 +204,7 @@ hard-codes `#factory-subtabs`, `#panel-factory .sub-panel`, `fsub-` and the
    elements by id and every id survives the move.
 4. The poll dispatcher (7941) switches on `activeTab === 'guardrails'` plus the
    active sub, preserving News's deliberate *not-version-gated* exemption.
-5. **`localStorage['wwa_tab']` may hold `'safety'`, `'news'` or `'channel'`
+5. **`localStorage['tradesync_tab']` may hold `'safety'`, `'news'` or `'channel'`
    right now** — `showTab` maps those three to `guardrails` + the matching sub,
    or you come back to a blank page. Same class of bug the factory comment warns
    about.
@@ -699,7 +699,7 @@ do — noting it so tonight's change on the page is expected rather than alarmin
 | **1** | **Item 2** — the router clause, the four control refusals, the Fleet pill + reduced menu, the cleanup script, tests | `router.py`, `control.py`, `factory.py`, `dashboard.html`, `checks/factorycheck.py`, `tools/` | **own commit, own deploy** |
 | **2** | Items 7, 8, 9 — the alert write throttle, severity refresh, news severity split | `safety.py`, `news.py`, `checks/` | own commit |
 | 3 | Item 14 — extend `pagerender.js` *first*, so phases 4–7 are checked as they land | `checks/pagerender.js`, `checks/controlcheck.py` | — |
-| 4 | Items 3, 1 — `showSub`, Guardrails merge, `wwa_tab` migration, badge, pipeline chips | `dashboard.html` | |
+| 4 | Items 3, 1 — `showSub`, Guardrails merge, `tradesync_tab` migration, badge, pipeline chips | `dashboard.html` | |
 | 5 | Items 4, 13, 11 — Terminals table, conditional master banner, null guards, poll gating | `dashboard.html` | |
 | 6 | Items 5, 6a, 6b, 6c — factory toolbar split, card moves, Agents up, Economics sections | `dashboard.html` | |
 | 7 | Items 6d, 12 — hedge modal, the six `prompt()` replacements | `dashboard.html` | |

@@ -23,12 +23,12 @@ A production line that turns **challenge fees into risk-free funded accounts**.
 One challenge account is traded at a time. A hedge on a personal Exness account is
 sized so that **failing the challenge costs ~$0** — the hedge's gain on a max-loss
 breach equals everything sunk into that account. When an account reaches its first
-payout it has paid for itself, **leaves the factory**, and is handed to the WWA ladder
+payout it has paid for itself, **leaves the factory**, and is handed to the the reference architecture ladder
 to be farmed with a different strategy. A fresh challenge starts immediately.
 
 ```
    fee  ──►  ┌──────────────────┐  risk-free funded account  ┌─────────────┐
-             │  FUNDING FACTORY │ ─────────────────────────► │ WWA  LADDER │ ──► payouts
+             │  FUNDING FACTORY │ ─────────────────────────► │ the reference architecture  LADDER │ ──► payouts
    hedge ──► │  sequential, 1:1 │      (manual seating)      │ concurrent  │
              └──────────────────┘                            └─────────────┘
                      ▲   │
@@ -49,7 +49,7 @@ ruining a $3,000 bankroll** into near-zero, over 47 sequential attempts at the o
 - Automated hedging of that account's trades on a personal account.
 - The sunk-cost ledger: fee, hedge premiums, friction, payouts, `K` per stage.
 - A **Factory** tab in the Trade Sync Command Center.
-- Handoff of graduated accounts to the WWA ladder, seated manually.
+- Handoff of graduated accounts to the the reference architecture ladder, seated manually.
 
 **Not in scope**
 - **No ladder, no seating, no duty cycle inside the factory.** Strictly sequential.
@@ -697,7 +697,7 @@ account-scoped knob in §9 rather than a constant.
 
 ---
 
-## 13. Handoff to the WWA ladder
+## 13. Handoff to the the reference architecture ladder
 
 On first payout the factory:
 1. records the payout in `cash_flow`,

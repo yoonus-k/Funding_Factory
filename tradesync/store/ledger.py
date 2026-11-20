@@ -1,4 +1,4 @@
-"""Durable run ledger for the WWA system.
+"""Durable run ledger for the the reference architecture system.
 
 This is a store at the *boundary*, not the simulation's working set. The engine
 computes in memory (pandas over ~10k events beats a round trip through SQL);

@@ -526,5 +526,5 @@ and a doctrine suite that had failed every run since August.
   alert, not a louder log. **Still open as of 1 Nov 2026**, and `_check_naked`
   does not cover it: that check treats `closing` as live, so a hedge stuck
   there with its prop leg already gone is invisible on this side.
-- **The `wwa` firm's shipped numbers are not the field guide's**, deliberately
+- **The `reference` firm's shipped numbers are not the field guide's**, deliberately
   (145424c). `DOCTRINE_BASELINE` holds the guide's, so both stay checked.

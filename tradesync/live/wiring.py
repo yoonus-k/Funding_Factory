@@ -205,7 +205,7 @@ def terminals() -> list[dict]:
         out.append({
             "terminal": folder.name,
             # **THE MASTER IS A SIGNAL SOURCE, NOT A DESTINATION**, and it is
-            # on this box: `MT5-M` carries `WWA\Trade_M` and registers as
+            # on this box: `MT5-M` carries `the reference architecture\Trade_M` and registers as
             # `Master_VPS`. Pointing the factory at it would log the thing that
             # produces every signal out of its own broker, unattended, and the
             # fleet would sit perfectly healthy with nothing to copy. Reported

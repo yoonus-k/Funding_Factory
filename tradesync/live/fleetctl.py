@@ -5,10 +5,10 @@ the operations that define what the system is allowed to trade, and SSH is
 already authenticated and already audited.
 
     python fleetctl.py firm import --dir ../tradesync/config/firms
-    python fleetctl.py firm set --firm wwa --daily-loss-pct 5 --min-trading-days 3
+    python fleetctl.py firm set --firm reference --daily-loss-pct 5 --min-trading-days 3
     python fleetctl.py firm list
 
-    python fleetctl.py account add --firm wwa --login 5100234 --server FTMO-Server \\
+    python fleetctl.py account add --firm reference --login 5100234 --server FTMO-Server \\
                                    --label "FTMO 100k #1" --phase eval1 --charge-fee
     python fleetctl.py account list
     python fleetctl.py account risk --account 1 --risk 0.5
@@ -746,7 +746,7 @@ def cmd_notify(args) -> int:
         if args.action == "test":
             row = notify.enqueue(
                 conn, "test", f"test:{now()}", notify.TOPIC_ALERTS, "info",
-                notify.block("WWA channel test", [
+                notify.block("the reference architecture channel test", [
                     notify.RULE,
                     "If you can read this, the bot token, the chat id",
                     "and the topic are all correct.",

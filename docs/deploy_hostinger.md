@@ -313,7 +313,7 @@ tradesync fleetctl node bind --node Slv_1 --account 1
 
 # 5. The two keys. deploy.sh minted both on the first install and never touches
 #    them again.
-grep -E 'WWA_(DASHBOARD|MASTER)_KEY' /opt/tradesync/tradesync.env
+grep -E 'TRADESYNC_(DASHBOARD|MASTER)_KEY' /opt/tradesync/tradesync.env
 ```
 
 Paste the dashboard key into the control centre once; the browser remembers it in
@@ -428,7 +428,7 @@ Two things the script gets right that a hand-typed `wine terminal64.exe` does
 not:
 
 - **`/portable`.** Each terminal is a self-contained install at `C:\MT5-N` with
-  its own `Config`, `Profiles`, `logs` and `MQL5\Experts\WWA`. Without the flag
+  its own `Config`, `Profiles`, `logs` and `MQL5\Experts\the reference architecture`. Without the flag
   MT5 keeps its data in an AppData folder instead — a *different* MQL5 tree,
   where the EA you distributed to `MT5-N` is not, and the terminal comes up with
   no Expert to attach.
@@ -441,7 +441,7 @@ not:
   is lost the moment the process is killed — and the terminal comes back
   logged in, trading enabled, pinging nothing, looking entirely healthy. The
   startup file names the Expert, the symbol and a per-terminal preset
-  (`MQL5/Presets/wwa_slave.set`, carrying `SLAVE_ID=Slave_0N` and the loopback
+  (`MQL5/Presets/trade_slave.set`, carrying `SLAVE_ID=Slave_0N` and the loopback
   `API_URL`), so the attachment is a file rather than a gesture. The terminals
   are `MT5-N ↔ Slave_0N`, which is also how their logins are arranged.
 

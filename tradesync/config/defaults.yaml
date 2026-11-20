@@ -123,7 +123,7 @@ regime_switch_prob: 0.02
 profit_reset_after_lock: true   # lock the excess and keep trading, don't retire
 
 # --- Artifacts ------------------------------------------------------------
-output_dir: artifacts/wwa_simulation
+output_dir: artifacts/simulation
 
 # --- Batch analysis (CLI only) -------------------------------------------
 generate_sweep: false

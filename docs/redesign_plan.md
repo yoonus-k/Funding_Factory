@@ -6,7 +6,7 @@ each is a one-line config change to revisit.
 
 | §6 | assumption taken | how to change it |
 |---|---|---|
-| Q1 profit split | `funded_profit_split_pct: 100` — the guide's figures are gross | `firms/wwa.yaml`, or the sidebar slider |
+| Q1 profit split | `funded_profit_split_pct: 100` — the guide's figures are gross | `firms/reference.yaml`, or the sidebar slider |
 | Q2 trades/day | 5, so a week is 25 steps | `defaults.yaml: trades_per_day` |
 | Q3 "max 3–4 active" | 5 owned seats; the duty cycle yields 4 active | `max_concurrent_funded` |
 | Q4 one firm or many | one firm at a time | still open — see §3.6 |
@@ -17,7 +17,7 @@ Q1 remains the one that matters: the guide's own numbers (30 locks *and*
 +$14,760) do not reconcile at $3,000 a lock under any split, so §5's payout
 comparison is reported and not asserted.
 
-**Source of truth:** [Revolving Door Strategy WWA Trading 2026.pdf](Revolving%20Door%20Strategy%20WWA%20Trading%202026.pdf) (8 pages), the rotation-calendar image, and the hand sketch of the three-band grid.
+**Source of truth:** [revolving_door_strategy_2026.pdf](revolving_door_strategy_2026.pdf) (8 pages), the rotation-calendar image, and the hand sketch of the three-band grid.
 
 This supersedes [visualization_plan.md](visualization_plan.md) and the tier-grid section of [platform_plan.md](platform_plan.md).
 
@@ -134,7 +134,7 @@ accounts the better it passes. There is no invariant on the *duty phase*.
 
 | Field | Now | Doctrine | File |
 |---|---|---|---|
-| `funded_fail_pct` | 5.0 | **6.0** | `config/firms/wwa.yaml` |
+| `funded_fail_pct` | 5.0 | **6.0** | `config/firms/reference.yaml` |
 | `funded_lock_pct` | 3.0 | 3.0 ✓ | |
 | `eval_p1_risk_pct` | 2.0 | **4.0–4.5** | `config/defaults.yaml` |
 | `max_risk_pct` | 3.5 | **≥ 4.5** | (currently clips the Golden Bullet below its own floor) |

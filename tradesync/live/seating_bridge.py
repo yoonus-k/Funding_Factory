@@ -12,7 +12,7 @@ the same bytes the simulator and `checks/grid.py` run, reached by an ordinary
 import because the live system is now part of the same package.
 
 > **This file used to load those rules by PATH, with `importlib`, out of a
-> `wwa_src/` directory `deploy.sh` populated with three hand-picked files.** That
+> `a hand-picked source/` directory `deploy.sh` populated with three hand-picked files.** That
 > bought one thing: a VPS with no numpy, pandas or altair on it. It cost a
 > deployment step that could silently ship a stale rule, a fingerprint endpoint
 > to detect that, and a second way for `tradesync.models.enums` to exist in

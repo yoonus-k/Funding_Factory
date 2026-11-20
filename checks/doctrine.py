@@ -275,7 +275,7 @@ section("6. THE FIRM RULES THE LIVE SYSTEM FOUND")
 # halves of that: off by default, and biting when switched on.
 #
 # Every number is pinned, including the FIRM's, and neither the default profile
-# nor `firms/wwa.yaml` is consulted. These assertions compare "with the rule"
+# nor `firms/reference.yaml` is consulted. These assertions compare "with the rule"
 # against "without it", which says nothing if neither run gets far enough to
 # pass a phase or reach a payout -- and both the default trader and the firm's
 # thresholds are things an operator is expected to tune. The RULE is under test

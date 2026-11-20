@@ -8,7 +8,7 @@ is exactly what happened the last time derivations lived in the UI.
 **Layout: one header, three views, no sidebar.**
 
     ┌──────────────────────────────────────────────────────────────┐
-    │ FUNDING FACTORY   bleeder · wwa · seed 41 · trade 37/250        │
+    │ FUNDING FACTORY   bleeder · reference · seed 41 · trade 37/250        │
     │                            ⚙ Settings   💾 Runs   ↻ New run   │
     │ Net Equity   Locked   Bankroll   Paid/Bought   Overlap        │
     ├──────────────────────────────────────────────────────────────┤
@@ -916,7 +916,7 @@ def trade_log_tab(trade_df) -> None:
 # Page
 # ===========================================================================
 def main() -> None:
-    st.set_page_config(page_title="WWA Simulator", layout="wide",
+    st.set_page_config(page_title="the reference architecture Simulator", layout="wide",
                        initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
     for key, default in SESSION_DEFAULTS.items():

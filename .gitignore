@@ -27,7 +27,7 @@ simulator.db-shm
 # ---- LIVE DATA AND CREDENTIALS, which must never reach a commit -----------
 # The bootstrap key is a working admin credential and the .env carries
 # deployment config. Pathless patterns, because the database follows
-# WWA_TRADESYNC_DB and does not always sit next to the code.
+# TRADESYNC_DB and does not always sit next to the code.
 tradesync.db
 tradesync.db-wal
 tradesync.db-shm

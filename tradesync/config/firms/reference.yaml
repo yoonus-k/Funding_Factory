@@ -4,8 +4,8 @@
 # trader. Swapping firms means dropping another file in this directory and
 # passing `--firm <name>`; nothing in the engine needs to change.
 
-name: wwa
-label: WWA (default)
+name: reference
+label: Reference (default)
 description: >
   The staged-evaluation architecture the simulator was built around: two
   evaluation phases at a fixed fee, then a funded account that locks profit

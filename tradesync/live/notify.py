@@ -1,4 +1,4 @@
-"""The WWA Channel -- an outbox, one worker thread, and one message per trade.
+"""The the reference architecture Channel -- an outbox, one worker thread, and one message per trade.
 
 **A channel that fires on every normal event is a channel you mute**, and that
 is not a hypothetical: on 26 August `orphan_unmapped` was raised at 00:20:05,
@@ -868,7 +868,7 @@ def start() -> bool:
         if _thread is not None and _thread.is_alive():
             return True
         _stop.clear()
-        _thread = threading.Thread(target=_loop, name="wwa-worker", daemon=True)
+        _thread = threading.Thread(target=_loop, name="tradesync-worker", daemon=True)
         _thread.start()
         print("[notify] worker started"
               + ("" if configured() else " -- channel unconfigured, watchdog only"),

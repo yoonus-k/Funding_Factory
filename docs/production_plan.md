@@ -1,4 +1,4 @@
-# WWA — From Simulator to Trading System
+# the reference architecture — From Simulator to Trading System
 
 > **Status: all six phases of §11 are implemented.** Phases 0–4 in `tradesync/live/`
 > (schema v8); Phase 5 in `tradesync/store/live.py` + `checks/livecheck.py`; Phase 6 in
@@ -192,7 +192,7 @@ an hour stale. Signals need a TTL and a per-node acknowledgement.
 ## 4. The data model
 
 Everything below is one schema serving both planes. Simulated runs keep writing
-`wwa.db` unchanged; the live plane is a new database.
+`simulator.db` unchanged; the live plane is a new database.
 
 **Engine: PostgreSQL.** SQLite with WAL would carry the load, but the control plane, the
 API and the reconciler are three processes writing the same rows, and SQLite's single-writer
@@ -245,7 +245,7 @@ paid for once with the CLI's duplicate model.
 
 ```sql
 CREATE TABLE firm (
-  firm_id                 TEXT PRIMARY KEY,          -- 'ftmo', 'wwa', ...
+  firm_id                 TEXT PRIMARY KEY,          -- 'ftmo', 'reference', ...
   label                   TEXT NOT NULL,
   eval_fee                NUMERIC NOT NULL,
   eval_fee_refundable     BOOLEAN NOT NULL DEFAULT FALSE,  -- changes the recycling maths
@@ -710,7 +710,7 @@ Ordered by how much damage the gap allows today.
                               off-box backups
 ```
 
-- **Three systemd units**, not one: `wwa-api`, `wwa-manager`, `wwa-dashboard`. They fail
+- **Three systemd units**, not one: `tradesync-api`, `tradesync-manager`, `tradesync-dashboard`. They fail
   independently and the manager is the one that must never be restarted casually.
   `Restart=on-failure` with a `StartLimitBurst` — **not** today's bare `Restart=always`,
   which turns a crash loop into a silent state reset.

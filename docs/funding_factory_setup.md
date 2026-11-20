@@ -124,7 +124,7 @@ artefact. The Git Bash equivalent, which does not have the problem:
 ```bash
 cd /d/Users/yoonus/documents/GitHub/Trading/Prop_Hedge
 tar -czf /tmp/tradesync-deploy.tgz --exclude='__pycache__' --exclude='*.pyc' \
-    --exclude='tradesync.db*' --exclude='*.env' --exclude='.stage' wwa
+    --exclude='tradesync.db*' --exclude='*.env' --exclude='.stage' reference
 tar -tzf /tmp/tradesync-deploy.tgz | grep -E 'tradesync.db|[.]env$|__pycache__' \
     && echo 'LEAK - do not upload'
 scp /tmp/tradesync-deploy.tgz 31.97.125.105:/tmp/

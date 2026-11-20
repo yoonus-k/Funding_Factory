@@ -1,4 +1,4 @@
-# WWA Simulator — Visualization & Traceability Plan
+# the reference architecture Simulator — Visualization & Traceability Plan
 
 > **STATUS: implemented.** The charts, the rotation calendar and the
 > account-level drill-down all ship in `tradesync/viz/` and the Streamlit app. Kept

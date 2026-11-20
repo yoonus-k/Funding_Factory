@@ -3005,7 +3005,7 @@ def notify_test(conn: sqlite3.Connection, actor: str = "operator") -> dict:
     key = f"test:{now()}"
     row = notify.enqueue(
         conn, "test", key, notify.TOPIC_ALERTS, "info",
-        notify.block("WWA channel test", [
+        notify.block("the reference architecture channel test", [
             notify.RULE,
             "If you can read this, the bot token, the chat",
             "id and the topic are all correct.",

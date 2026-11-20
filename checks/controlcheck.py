@@ -468,7 +468,7 @@ try:
     # is the arm doctrine.py measures as paying a losing trader nothing.
     status, _ = call("/control/accounts", DASH)
     ok("the dashboard key reads the fleet", status == 200)
-    status, _ = call("/control/accounts", ADMIN, {"firm_id": "wwa", "login": "1"})
+    status, _ = call("/control/accounts", ADMIN, {"firm_id": "reference", "login": "1"})
     ok("the dashboard key also writes", status in (200, 400), f"got {status}")
     status, _ = call("/control/accounts", DASH, key="not-the-key")
     ok("a wrong key is refused", status == 401, f"got {status}")
@@ -509,7 +509,7 @@ try:
                           {"dir": str(ROOT / "tradesync" / "config" / "firms")})
     ok("firms import", status == 200 and result["imported"],
        f"{len(result.get('imported', []))} firm(s)")
-    status, result = call("/control/firms/wwa", ADMIN,
+    status, result = call("/control/firms/reference", ADMIN,
                           {"daily_loss_pct": 5, "min_trading_days": 3})
     ok("live-only firm rules set", status == 200 and result["changed"]["daily_loss_pct"] == 5.0)
 
@@ -530,7 +530,7 @@ try:
        added and added["eval_p1_target_pct"] == 8.0 and added["daily_loss_pct"] == 5.0,
        f"P1 +{added['eval_p1_target_pct']}%" if added else "not listed")
     ok("while the firm beside it keeps its own",
-       next(f for f in listed["firms"] if f["firm_id"] == "wwa")["eval_p1_target_pct"] == 10.0)
+       next(f for f in listed["firms"] if f["firm_id"] == "reference")["eval_p1_target_pct"] == 10.0)
 
     status, result = call("/control/firms", ADMIN, {
         "firm_id": "half-a-firm", "label": "no fail line", "eval_fee": 100,
@@ -553,7 +553,7 @@ try:
     account_ids = []
     for index in range(3):
         status, result = call("/control/accounts", ADMIN, {
-            "firm_id": "wwa", "login": f"51000{index}", "server": "FTMO-Server",
+            "firm_id": "reference", "login": f"51000{index}", "server": "FTMO-Server",
             "label": f"FTMO 100k #{index + 1}", "phase": "eval1", "charge_fee": True})
         if status == 200:
             account_ids.append(result["account_id"])
@@ -1358,7 +1358,7 @@ try:
     # Not `close`, which keeps everything. This erases, so it shows the damage
     # first and will not act without the id typed back.
     status, added = call("/control/accounts", ADMIN,
-                         {"firm_id": "wwa", "login": "7000001", "server": "T",
+                         {"firm_id": "reference", "login": "7000001", "server": "T",
                           "label": "delete me", "fee": 137.5})
     doomed = added["account_id"]
     ok("an account books the fee it was GIVEN, not the firm's list price",
@@ -1437,7 +1437,7 @@ try:
     # `min_trading_days` gate can never clear one -- and this database was set
     # to 3 above. Lift it, or the promotions this section is here to inspect
     # never happen and the assertions pass by having nothing to look at.
-    call("/control/firms/wwa", ADMIN, {"min_trading_days": 0})
+    call("/control/firms/reference", ADMIN, {"min_trading_days": 0})
     RUN = {"win_rate": 60, "win_pct": 2.0, "loss_pct": 1.0, "force": True}
     call("/control/rehearse", ADMIN, {**RUN, "run": 20, "seed": 3})
     status, cleared = call("/control/rehearse", ADMIN, {"clear": True})
@@ -1745,7 +1745,7 @@ try:
     ok("the renumber says what the next account will be",
        result.get("next_id") == len(ids) + 1, str(result.get("next_id")))
     status, added = call("/control/accounts", ADMIN, {
-        "firm_id": "wwa", "login": "579000", "server": "FTMO-Server",
+        "firm_id": "reference", "login": "579000", "server": "FTMO-Server",
         "label": "FTMO 100k #9", "phase": "eval1"})
     ok("...and the next account bought actually gets it",
        status == 200 and added.get("account_id") == len(ids) + 1,

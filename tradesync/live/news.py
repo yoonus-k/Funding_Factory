@@ -830,7 +830,7 @@ def fetch(days: int = FEED_MAX_DAYS, timeout: int = 20,
         "timezone": "UTC"})
     request = urllib.request.Request(
         f"{url}?{query}", headers={"Accept": "application/json",
-                                   "User-Agent": "wwa-tradesync/1.0"})
+                                   "User-Agent": "tradesync/1.0"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         payload = json.loads(response.read().decode("utf-8"))
     items = payload.get("items")

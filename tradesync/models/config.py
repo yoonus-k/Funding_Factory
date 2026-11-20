@@ -135,7 +135,7 @@ class SimulationConfig:
         return {field.name for field in fields(cls)}
 
     @classmethod
-    def from_preset(cls, profile: str = "bleeder", firm: str = "wwa",
+    def from_preset(cls, profile: str = "bleeder", firm: str = "reference",
                     **overrides: Any) -> "SimulationConfig":
         """Compose defaults + trader profile + firm rules, then apply overrides.
 

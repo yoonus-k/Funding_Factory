@@ -45,7 +45,7 @@ Six sub-tabs, in this order, since the redesign:
 | **Economics** | the ledger, friction, and the is-it-worth-it verdict | keep |
 | **Agents** | process health vs terminal health | keep |
 
-`showFactorySub` persists the choice in `localStorage` (`wwa_factory_sub`).
+`showFactorySub` persists the choice in `localStorage` (`tradesync_factory_sub`).
 Preflight and Refusals carry badges so a one-click-away panel is still
 visible; `/factory/state` is polled every 4s, `/factory/journey` on sub-tab
 open and every 20s while open.

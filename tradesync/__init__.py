@@ -1,4 +1,4 @@
-"""WWA prop-firm architecture simulator.
+"""the reference architecture prop-firm architecture simulator.
 
 A Monte Carlo simulator for a staged-evaluation prop-firm structure. It does NOT
 replay market data -- trade outcomes are drawn from a regime-conditioned

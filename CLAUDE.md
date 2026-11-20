@@ -37,9 +37,9 @@ agents, start at `README.md` and `docs/factory_operating_guide.md`.
 
 ---
 
-A Monte Carlo simulator for the "WWA" prop-firm account architecture. It does **not** replay market data — trade outcomes are drawn from a regime-conditioned probability model. The research question is whether the *structure* (staged evaluations → funded fleet → profit locking → fee recycling) can extract payouts even from a trader with weak or negative personal expectancy.
+A Monte Carlo simulator for the "the reference architecture" prop-firm account architecture. It does **not** replay market data — trade outcomes are drawn from a regime-conditioned probability model. The research question is whether the *structure* (staged evaluations → funded fleet → profit locking → fee recycling) can extract payouts even from a trader with weak or negative personal expectancy.
 
-**The specification is [docs/Revolving Door Strategy WWA Trading 2026.pdf](docs/) — the field guide.** Everything in `tradesync/config/` traces to a page of it, and `checks/doctrine.py` measures the model against its published numbers. When the guide and this codebase disagree, the guide wins and the code is wrong. [docs/redesign_plan.md](docs/redesign_plan.md) records the audit that produced the current design; [docs/wwa_simulator_guide.md](docs/wwa_simulator_guide.md) has the model rationale (its §4/§5/§9 predate the buffered pipeline and are stale).
+**The specification is [docs/revolving_door_strategy_2026.pdf](docs/) — the field guide.** Everything in `tradesync/config/` traces to a page of it, and `checks/doctrine.py` measures the model against its published numbers. When the guide and this codebase disagree, the guide wins and the code is wrong. [docs/redesign_plan.md](docs/redesign_plan.md) records the audit that produced the current design; [docs/simulator_guide.md](docs/simulator_guide.md) has the model rationale (its §4/§5/§9 predate the buffered pipeline and are stale).
 
 ## Layout
 
@@ -743,7 +743,7 @@ from zero.
 **The `firm` column shows itself only when a second firm exists**, and `renderFleet`
 decides that per render off `new Set(accounts.map(a => a.firm_id)).size > 1`. The firm
 supplies the target, the fail line, the daily limit and the list fee for every row — but
-with one firm on file every cell read `wwa`, and a column that cannot vary carries no
+with one firm on file every cell read `reference`, and a column that cannot vary carries no
 information. It was removed outright for that reason, and that was half an answer: the
 moment a second firm exists, an account filed under the wrong one is measured against
 rules it is not held to, its `to target` and `to fail` are quietly wrong, and **with no
@@ -1967,4 +1967,4 @@ the two disagree and never agree.
   print(at.exception)
   ```
   Note `st.caption` output lands in `at.caption`, not `at.markdown`, and `at.selectbox` is ordered main-area-first — look widgets up by `label`, never by index.
-- The guide's code links (`scripts/simulate_wwa_strategy.py`) and CLI examples point at a location that has now moved twice. Its parameter reference predates the engine, so sections 4, 5 and 9 do not describe the buffered pipeline.
+- The guide's code links (`scripts/the guide's strategy script`) and CLI examples point at a location that has now moved twice. Its parameter reference predates the engine, so sections 4, 5 and 9 do not describe the buffered pipeline.

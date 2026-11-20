@@ -43,7 +43,7 @@ from tradesync.models.config import SimulationConfig
 from tradesync.models.enums import Phase
 
 DEFAULT_PROFILE = "bleeder"
-DEFAULT_FIRM = "wwa"
+DEFAULT_FIRM = "reference"
 
 CFG = "cfg."   # cleared when the profile or firm changes
 UI = "ui."     # never cleared

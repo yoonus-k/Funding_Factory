@@ -124,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
     defaults = presets.load_defaults()
     parser = argparse.ArgumentParser(
         prog="simulate.py",
-        description="WWA prop-firm architecture simulator: staged evaluations, a funded "
+        description="the reference architecture prop-firm architecture simulator: staged evaluations, a funded "
                     "fleet, profit locking and fee recycling, with Monte Carlo and a "
                     "sensitivity sweep.",
     )
@@ -133,12 +133,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--profile", default="bleeder",
                         choices=presets.profile_names(include_legacy=True),
                         help="Trader profile (tradesync/config/profiles/*.yaml)")
-    parser.add_argument("--firm", default="wwa", choices=presets.firm_names(),
+    parser.add_argument("--firm", default="reference", choices=presets.firm_names(),
                         help="Prop-firm rule set (tradesync/config/firms/*.yaml)")
     parser.add_argument("--output-dir", default=None,
                         help=f"Directory for charts and CSV outputs (default: {defaults['output_dir']})")
 
-    firm_fields = set(presets.firm("wwa").as_config_fields())
+    firm_fields = set(presets.firm("reference").as_config_fields())
     trader_fields = set(presets.profile("bleeder").as_config_fields())
     # Resolved once so --help prints the value a bare run actually uses.
     composed = SimulationConfig.from_preset()
@@ -417,7 +417,7 @@ def _plot_report(result: RunResult, config: SimulationConfig, mc_df: pd.DataFram
         ax_sweep.axis("off")
 
     fig.suptitle(
-        f"WWA Analysis | Profile: {config.profile} | Eval Fee: ${config.eval_fee:,.0f} | "
+        f"the reference architecture Analysis | Profile: {config.profile} | Eval Fee: ${config.eval_fee:,.0f} | "
         f"Lock: {config.funded_lock_pct}% | Funded Risk: {config.funded_risk_pct}%\n"
         f"System ROI: {result.metrics.get('roi_vs_fees_pct', 0.0)}% | "
         f"Max Drawdown: {result.metrics.get('max_system_drawdown_pct', 0.0)}% | "
@@ -463,7 +463,7 @@ def _print_summary(result: RunResult, config: SimulationConfig, artifacts: dict[
     rule = "-" * 80
 
     print("\n" + "=" * 80)
-    print("          WWA STRATEGY SIMULATION SUMMARY")
+    print("          the reference architecture STRATEGY SIMULATION SUMMARY")
     print("=" * 80)
     print(f"Profile:                      {str(metrics['profile']).upper()} "
           f"(nominal {trader.nominal_r_per_trade:+.3f} R/trade)")

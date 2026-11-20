@@ -187,7 +187,7 @@ record, the interim-to-TLS flip — follow [docs/deploy_hostinger.md](../../docs
 > been deleted still imports. `push.ps1` lists the archive and aborts if any of those
 > four patterns are in it.
 
-> **An earlier version copied twelve named files plus three more into a `wwa_src/`
+> **An earlier version copied twelve named files plus three more into a `a hand-picked source/`
 > directory that `seating_bridge.py` loaded by path**, to keep numpy and pandas off the
 > box. That bought a deployment step which could silently ship a *stale* copy of the duty
 > rule — and it is moot now the control centre draws the real rotation calendar, which
@@ -366,7 +366,7 @@ cd /opt/tradesync   # commands below: A=./venv/bin/python; or use the web UI at 
 tradesync fleetctl firm import --dir ./tradesync/config/firms      # scp tradesync/config/firms/*.yaml here
 
 # 2. The rules that actually fail evaluations, none of which are in that YAML.
-tradesync fleetctl firm set --firm wwa \
+tradesync fleetctl firm set --firm reference \
         --daily-loss-pct 5 --min-trading-days 3 --drawdown-is-trailing 0 \
         --eval-fee-refundable 1 --copy-trading-allowed 0 --terms-reviewed-at 2026-08-07
 tradesync fleetctl firm list      # prints what is still unset
@@ -390,7 +390,7 @@ tradesync fleetctl firm delete --firm ftmo-100k   # refused once anything reads 
 #    free in a promotion -- so it is used only if you ask for it
 #    (--charge-fee). A bankroll that quietly disagrees with the card
 #    statement is worse than one with a gap in it.
-tradesync fleetctl account add --firm wwa --login 5100234 \
+tradesync fleetctl account add --firm reference --login 5100234 \
         --server FTMO-Server --label "FTMO 100k #1" --phase eval1 --fee 89
 
 # 4. Bind terminal to account. Backfills that node's existing executions and
@@ -422,7 +422,7 @@ id  label            phase   seat     balance   to target    to fail  node    st
 A `-` in those columns means the firm has not declared that rule — which is not the same
 as no room left, and is why it is not rendered as zero. There is no `to daily` column
 unless `firm.daily_loss_pct` is set, and no `firm` column: with one firm on file every
-cell read `wwa`, and a column that cannot vary carries no information.
+cell read `reference`, and a column that cannot vary carries no information.
 
 > **Binding refuses a second terminal on one account** unless you pass `--force`. Two
 > terminals on one account double every trade.
@@ -608,7 +608,7 @@ told to copy.
 | you start with a new firm, or a different challenge | `fleetctl.py firm add --firm ftmo-100k …` | A target is the FIRM's rule. Different numbers = a different row, not an override |
 | an account hits its target | *nothing to run* — it LOCKS itself and alerts | Routing stops so the pass cannot be traded away. Ask the firm, then `account promote` |
 | the firm sends the new login | `fleetctl.py account promote --account 3 --to eval2 --login 9900001` | Lifts the target lock, re-seats one level up, resets the balance curve |
-| you buy an evaluation | `fleetctl.py account add --firm wwa --login … --fee 89` | `--fee` is what you PAID. It is the ROI denominator and comes straight off your budget |
+| you buy an evaluation | `fleetctl.py account add --firm reference --login … --fee 89` | `--fee` is what you PAID. It is the ROI denominator and comes straight off your budget |
 | you fund the operation | `fleetctl.py cash add --kind deposit --amount 5000` | Your own capital. Without it `available` has nothing to spend from |
 | a row should never have existed | `fleetctl.py account delete --account 7` | Prints what it would destroy, then needs `--confirm 7`. Use `close` for one that really traded |
 | `recon_drift` that will never clear | `fleetctl.py account rebaseline --account 3` | Only after a **reset or an import** — our record is short by trades that really happened. Measures drift from here so the NEXT divergence is visible. Does **not** move the target or the fail line |
@@ -892,7 +892,7 @@ with the number sitting right there would be a choice rather than an omission.
 its balance. The default is 1%.**
 
 ```bash
-python fleetctl.py account add --firm wwa --login 5100234 --server FTMO-Server --risk 0.5
+python fleetctl.py account add --firm reference --login 5100234 --server FTMO-Server --risk 0.5
 python fleetctl.py account risk --account 3 --risk 2.0
 python fleetctl.py account list          # the `risk` column
 ```
