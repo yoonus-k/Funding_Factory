@@ -1,8 +1,8 @@
 # Deploying to a Hostinger KVM VPS
 
-The runbook for putting `wwa.live.api:app` on a Hostinger KVM box. It is the
-Hostinger-specific wrapper around [`wwa/live/deploy.sh`](../wwa/live/deploy.sh);
-the API's own reference is [`wwa/live/README.md`](../wwa/live/README.md) and the
+The runbook for putting `tradesync.live.api:app` on a Hostinger KVM box. It is the
+Hostinger-specific wrapper around [`tradesync/live/deploy.sh`](../tradesync/live/deploy.sh);
+the API's own reference is [`tradesync/live/README.md`](../tradesync/live/README.md) and the
 staging plan is [`docs/production_plan.md`](production_plan.md).
 
 Target: **Ubuntu 24.04, SSH already working, root access.**
@@ -42,7 +42,7 @@ certificate, for no gain.
 
 **The MASTER is the exception, and it is a different machine.** It is where the
 trader places trades — most likely a demo, in their own terminal, wherever they
-are — so it posts to `https://sync…` and carries `WWA_MASTER_KEY`. Its paths
+are — so it posts to `https://sync…` and carries `TRADESYNC_MASTER_KEY`. Its paths
 (`/trades/open`, `/trades/modify`, `/trades/close`, `/orders/*`, `/master/sync`)
 are therefore *not* refused at Caddy; they are published and guarded, because an
 unauthenticated `/trades/open` on the internet is a signal-injection endpoint for
@@ -60,7 +60,7 @@ all. That is what `DOMAIN=` already does — no special mode.
 **What stays off the box: the Streamlit research dashboard.** `dashboard.py` is
 the simulator — it runs a model, not the fleet, and has no authentication of its
 own. The live fleet is drawn by the control centre, which serves the *same*
-Vega-Lite calendar spec through `wwa/store/live.py`, so nothing is lost.
+Vega-Lite calendar spec through `tradesync/store/live.py`, so nothing is lost.
 
 ### Sizing is a real constraint here, unlike on a bare API box
 
@@ -79,7 +79,7 @@ rather than a full CPU. The fix is a bigger plan or fewer terminals per box.
 the deploy takes your GUI down with it:
 
 ```powershell
-.\wwa\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.yourdomain.com `
+.\tradesync\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.yourdomain.com `
                     -AllowPorts "3389/tcp,5900/tcp"
 ```
 
@@ -203,7 +203,7 @@ From the **repo root** on Windows:
 **Wait for the A record**, then deploy once, with TLS from the start:
 
 ```powershell
-.\wwa\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.yourdomain.com `
+.\tradesync\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.yourdomain.com `
                     -AllowPorts "3389/tcp,5900/tcp"
 ```
 
@@ -218,11 +218,11 @@ puts Caddy in front:
 
 ```bash
 # on the box, from the unpacked package
-LOCAL_ONLY=1 WWA_SKIP_FIREWALL=1 WWA_ALLOW_PORTS=3389/tcp,5900/tcp \
-  bash wwa/live/deploy.sh
+LOCAL_ONLY=1 TRADESYNC_SKIP_FIREWALL=1 TRADESYNC_ALLOW_PORTS=3389/tcp,5900/tcp \
+  bash tradesync/live/deploy.sh
 ```
 
-`LOCAL_ONLY=1` binds `127.0.0.1` and opens no port. `WWA_SKIP_FIREWALL=1` leaves
+`LOCAL_ONLY=1` binds `127.0.0.1` and opens no port. `TRADESYNC_SKIP_FIREWALL=1` leaves
 ufw exactly as it is, so a first deploy cannot disturb a live RDP session; drop
 it once you have confirmed the port list. Reach the dashboard meanwhile with:
 
@@ -230,7 +230,7 @@ it once you have confirmed the port list. Reach the dashboard meanwhile with:
 ssh -L 8080:127.0.0.1:8080 root@31.97.125.105    # then browse http://localhost:8080
 ```
 
-`push.ps1` packs `wwa/` into a tarball, **refuses to upload if the archive
+`push.ps1` packs `tradesync/` into a tarball, **refuses to upload if the archive
 contains `tradesync.db`, `bootstrap_admin_key.txt` or any `.env`**, ships it,
 runs `deploy.sh`, and then checks the health endpoint from your machine as well
 as from the box. Those are two different questions — a service that is up but
@@ -261,7 +261,7 @@ No key input: these endpoints never leave the box.
 |---|---|
 | `API_URL` | `https://sync.yourdomain.com` — **the public name.** It is off this box. |
 | `MASTER_ID` | any name, e.g. `Master_01`. Identity for the audit trail; do **not** bind it to an account — `node bind` refuses. |
-| `MASTER_KEY` | `WWA_MASTER_KEY` from `tradesync.env`. Required, or every post 401s. |
+| `MASTER_KEY` | `TRADESYNC_MASTER_KEY` from `tradesync.env`. Required, or every post 401s. |
 
 Whatever lot size the master trades is irrelevant: each slave sizes from its own
 account's `risk_pct` against the master's entry and stop.
@@ -282,10 +282,10 @@ ship as source: compile them in MetaEditor on the box (F7) rather than copying a
 
 Everything below is on the box: `ssh root@31.97.125.105`.
 
-> **Always use the `tradesync` wrapper, never `./venv/bin/python -m wwa.live.…`
+> **Always use the `tradesync` wrapper, never `./venv/bin/python -m tradesync.live.…`
 > directly.** The raw command inherits no environment, so `db.py` falls back to
 > `<package>/tradesync.db` and **silently creates a second database**. systemd
-> gives the service `WWA_TRADESYNC_DB` out of `tradesync.env`, so it opens
+> gives the service `TRADESYNC_DB` out of `tradesync.env`, so it opens
 > `/opt/tradesync/tradesync.db` — your commands would be writing somewhere else
 > entirely. This happened on the first run of this very deployment: a fleet
 > policy went into the fallback file while the running service
@@ -298,7 +298,7 @@ Everything below is on the box: `ssh root@31.97.125.105`.
 #    deliberate -- serving everything instead would silently be copy-all,
 #    which checks/doctrine.py measures as paying the bleeder $0 in 19 runs
 #    out of 25.
-tradesync fleetctl policy import --file ./wwa/config/defaults.yaml
+tradesync fleetctl policy import --file ./tradesync/config/defaults.yaml
 
 # 2. Register the accounts, then seat them.
 tradesync fleetctl account add --firm 1 --login <login> --server <broker-server>
@@ -320,7 +320,7 @@ Paste the dashboard key into the control centre once; the browser remembers it i
 localStorage. Paste the master key into the master EA. **The slaves need no key**
 — see §1. There used to be six per-node keys here, minted with a `keys.py` CLI
 and pasted into five terminals; they authenticated a loopback call to itself and
-cost a re-issue on every rebuild. `wwa/live/auth.py` records the reasoning, and
+cost a re-issue on every rebuild. `tradesync/live/auth.py` records the reasoning, and
 the master key is the exact condition it named for a key coming back: a terminal
 that is no longer on this box.
 
@@ -357,7 +357,7 @@ curl -o /dev/null -w '%{http_code}
 If #3 comes back 403 the master will never post a trade: the Caddy matcher has
 the master's paths on the wrong side.
 
-**Then rehearse.** `wwa/live/rehearse.py` drives a synthetic fleet through the
+**Then rehearse.** `tradesync/live/rehearse.py` drives a synthetic fleet through the
 real router and the real seating rules. Run it, reset it, and run it again — the
 two bugs that only ever appeared in this area appeared on the *second* run.
 
@@ -503,7 +503,7 @@ Stated rather than hidden, because each is a real exposure and none is a bug:
   is the trade for loopback: no network between them, but no independence
   either. The EAs' behaviour when the API is unreachable is the thing to
   understand before you rely on this — see the EA sections of
-  `wwa/live/README.md`.
+  `tradesync/live/README.md`.
 - **Two vCPU is shared with five MT5 terminals.** See §1: the API is not what
   will exhaust it, but something might, and a starved terminal looks like a
   copier bug rather than a full CPU.

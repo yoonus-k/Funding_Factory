@@ -179,7 +179,7 @@ A pair still waiting for its mirror to trigger reads as uncovered.
 the agent, and with no copier in the chain it is the only thing comparing the
 two sets from outside.
 
-`wwa/live/factory.py`
+`tradesync/live/factory.py`
 
 ### 3. A prop fill on a pair whose hedge already died
 
@@ -279,18 +279,18 @@ avoid."* The server must not hand down a cap the terminal can only breach.
 keeps earning its place through Task 8: the trader is shown the lot size that
 puts the stop on the line, before they place it by hand.
 
-`wwa/live/router.py`
+`tradesync/live/router.py`
 
 ### 6b. Risk means a percent of the STARTING balance
 
 **Today, verified in both halves:**
 
 ```python
-# wwa/live/router.py
+# tradesync/live/router.py
 risk_amount = round((row["balance"] or base) * risk_pct / 100.0, 2)
 ```
 ```c
-// wwa/live/ea/Trade_S.mq5 — RawRiskLots
+// tradesync/live/ea/Trade_S.mq5 — RawRiskLots
 double risk_money = AccountInfoDouble(ACCOUNT_BALANCE) * risk_pct / 100.0;
 ```
 
@@ -331,7 +331,7 @@ then expressed as the percent that makes this terminal place it.
 what was asked for. The scaled figure is a wire detail and belongs in the
 routing decision, not on the card.
 
-`wwa/live/router.py`, `wwa/live/web/dashboard.html`
+`tradesync/live/router.py`, `tradesync/live/web/dashboard.html`
 
 ### 7. No silent refusals
 
@@ -354,7 +354,7 @@ operator learns to ignore alerts.
 One alert per refused signal — the dedupe key carries the signal id — so a
 repeated condition is one line, not one per poll.
 
-`wwa/live/router.py`, `wwa/live/safety.py`
+`tradesync/live/router.py`, `tradesync/live/safety.py`
 
 ### 8. The same numbers, before the trade, for a hand-traded account
 
@@ -368,7 +368,7 @@ whether to send an order.
 raise a warning when a position is opened whose stop distance implies more
 risk than the room allows. After the fact is still before the next one.
 
-`wwa/live/web/dashboard.html`, `wwa/live/factory.py`
+`tradesync/live/web/dashboard.html`, `tradesync/live/factory.py`
 
 ### 9. The last refusal, where the operator actually looks
 
@@ -378,7 +378,7 @@ which is where this account is watched, does not show it.
 **Change:** the Factory "Now" card carries the last verdict for this account
 and its reason.
 
-`wwa/live/web/dashboard.html`
+`tradesync/live/web/dashboard.html`
 
 ---
 

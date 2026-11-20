@@ -328,7 +328,7 @@ Rules for the strip:
 
 ### Phase 2 — the server decides (one day)
 
-`wwa/live/`
+`tradesync/live/`
 
 4. **`news.py`** — add a second filter alongside the firm rule:
 

@@ -11,21 +11,21 @@ Read this first, because the commonest mistake here is assuming one runtime:
 | part | directories | runtime |
 |------|-------------|---------|
 | the agents | `prop_hedge/`, `agents/`, `tests/` | **Windows** Python + `MetaTrader5`, under Wine on the VPS |
-| the control plane | `wwa/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
-| the simulator + checks | `wwa/engine`, `wwa/models`, `wwa/store`, `wwa/viz`, `wwa/app`, `checks/`, `ops/` | the same Linux venv |
+| the control plane | `tradesync/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
+| the simulator + checks | `tradesync/engine`, `tradesync/models`, `tradesync/store`, `tradesync/viz`, `tradesync/app`, `checks/`, `ops/` | the same Linux venv |
 | the Strategy Tester EA | `*.mq5`, `Include/`, `Tools/` | MetaTrader 5, built by `build.sh` |
 
 Things that follow from that, and are easy to get wrong:
 
-* **Do not add `wwa` to `pyproject.toml`'s `packages`.** It lists them
+* **Do not add `tradesync` to `pyproject.toml`'s `packages`.** It lists them
   explicitly so `pip install .` on an edge host installs the agent and nothing
   else. Putting numpy on a trading host is the failure that list prevents.
-* **`prop_hedge` must not import `wwa`, and `wwa` must not import
+* **`prop_hedge` must not import `tradesync`, and `tradesync` must not import
   `prop_hedge`.** They talk over HTTP (`prop_hedge/bus/http.py`). The only
-  cross-boundary import in the tree is `wwa/live/seating_bridge.py` reaching
+  cross-boundary import in the tree is `tradesync/live/seating_bridge.py` reaching
   into the simulator core, which exists so the live router cannot reimplement
   the seating rules -- see the file's own docstring.
-* **Deployment is per-part.** `wwa/live/push.ps1` tars the `wwa` directory by
+* **Deployment is per-part.** `tradesync/live/push.ps1` tars the `tradesync` directory by
   name and `deploy/install_vps.sh` ships the agent; neither deploys the
   repository.
 * `Tools/` (MQL5 validators) and `ops/` (python ops scripts) are different
@@ -39,12 +39,12 @@ agents, start at `README.md` and `docs/factory_operating_guide.md`.
 
 A Monte Carlo simulator for the "WWA" prop-firm account architecture. It does **not** replay market data — trade outcomes are drawn from a regime-conditioned probability model. The research question is whether the *structure* (staged evaluations → funded fleet → profit locking → fee recycling) can extract payouts even from a trader with weak or negative personal expectancy.
 
-**The specification is [docs/Revolving Door Strategy WWA Trading 2026.pdf](docs/) — the field guide.** Everything in `wwa/config/` traces to a page of it, and `checks/doctrine.py` measures the model against its published numbers. When the guide and this codebase disagree, the guide wins and the code is wrong. [docs/redesign_plan.md](docs/redesign_plan.md) records the audit that produced the current design; [docs/wwa_simulator_guide.md](docs/wwa_simulator_guide.md) has the model rationale (its §4/§5/§9 predate the buffered pipeline and are stale).
+**The specification is [docs/Revolving Door Strategy WWA Trading 2026.pdf](docs/) — the field guide.** Everything in `tradesync/config/` traces to a page of it, and `checks/doctrine.py` measures the model against its published numbers. When the guide and this codebase disagree, the guide wins and the code is wrong. [docs/redesign_plan.md](docs/redesign_plan.md) records the audit that produced the current design; [docs/wwa_simulator_guide.md](docs/wwa_simulator_guide.md) has the model rationale (its §4/§5/§9 predate the buffered pipeline and are stale).
 
 ## Layout
 
 ```
-wwa/
+tradesync/
   models/     data only — no behaviour that simulates anything
     enums.py      Phase, Status, Reason, Action, Marker, CashFlow, Source
     config.py     SimulationConfig + from_preset() + the per-level accessors
@@ -97,17 +97,17 @@ python checks/factorycheck.py  # the hedge factory: ledger, K, the daily line, a
 python checks/hedgeparity.py   # the live ledger and the agent agree with the workbook
 
 python ops/calibrate_profiles.py           # report the archetype solve
-python ops/calibrate_profiles.py --write   # and rewrite wwa/config/profiles/*.yaml
+python ops/calibrate_profiles.py --write   # and rewrite tradesync/config/profiles/*.yaml
 
 python ops/calibrate_live.py               # solve a profile from YOUR OWN record
-python ops/calibrate_live.py --write       # and write wwa/config/profiles/live.yaml
+python ops/calibrate_live.py --write       # and write tradesync/config/profiles/live.yaml
 ```
 
 Start small — the sweep is `sweep_win_steps × sweep_rr_steps` (default 100) *full simulations*, and Monte Carlo is another 100 on top.
 
 ## Parameters are data, not code
 
-**Anything a person might want to change lives in [wwa/config/](wwa/config/), not in a Python literal.**
+**Anything a person might want to change lives in [tradesync/config/](tradesync/config/), not in a Python literal.**
 
 | file | owns |
 |---|---|
@@ -128,7 +128,7 @@ Three consequences worth knowing:
 - **The dashboard's profile selector now actually changes the trader.** It used to pass a label into `config.profile` while win rate and R:R came from sliders that ignored it. Those sliders now sit behind an explicit "Override the profile's trader parameters" checkbox.
 - **`regimes.yaml: order` is load-bearing.** Regime selection is an RNG draw over that sequence; reordering it changes every seeded result. Append, never reorder.
 
-`wwa/models/enums.py` holds the string vocabulary (`Phase.EVAL1`, `Status.FAILED`, `Reason.BLOWN`, `Action.PENDING`, …). They are plain constant classes rather than `enum.Enum` because the values travel through pandas frames, JSON blobs and SQLite columns, and a bare `str` is the one type all three handle without an adapter.
+`tradesync/models/enums.py` holds the string vocabulary (`Phase.EVAL1`, `Status.FAILED`, `Reason.BLOWN`, `Action.PENDING`, …). They are plain constant classes rather than `enum.Enum` because the values travel through pandas frames, JSON blobs and SQLite columns, and a bare `str` is the one type all three handle without an adapter.
 
 ## The model: one trader, one trade
 
@@ -172,7 +172,7 @@ Three things to hold on to:
 
 ## The pipeline
 
-`wwa/engine/pipeline.py` describes the three levels as `Stage` objects rather than three near-identical `while` blocks. Order is fixed and load-bearing: **funded, then P2, then P1.** Draining downstream before filling upstream is what lets an account promoted this step free a seat for the account behind it in the same step.
+`tradesync/engine/pipeline.py` describes the three levels as `Stage` objects rather than three near-identical `while` blocks. Order is fixed and load-bearing: **funded, then P2, then P1.** Draining downstream before filling upstream is what lets an account promoted this step free a seat for the account behind it in the same step.
 
 **A `Stage` names only what genuinely differs** — where its entrants queue, and which buffer it must not overfill. Seat count, ladder rung and duty cycle are all per-level config read by phase, so no line in the pipeline behaves differently for funded than for P1.
 
@@ -190,29 +190,29 @@ Three rules in `engine/seating.py`, each of which was a bug before it was a rule
 
 ## Visualization layer
 
-`wwa/app/dashboard.py` is a thin renderer; charts live in `wwa/viz/` and all data comes from engine methods (`get_calendar`, `get_seating`, `get_duty`, `get_step_slice`, `get_funnel`, `get_account_trace`, `get_correlation_matrix`, `get_diagnostics`, `get_state`, `get_ladder`, `get_trades`). Put new derivations in `wwa/engine/views.py`, not the dashboard — that split is what keeps the two config paths from drifting. **That list is the whole public surface**; it used to name `get_lifecycle`, `get_activity_blocks` and `get_equity_by_account` too, none of which had a caller anywhere in the repo — 82 lines of derivation that `RunView` inherited, `checks/store.py` never compared, and any change to the event log would have silently broken. They are gone; git has them.
+`tradesync/app/dashboard.py` is a thin renderer; charts live in `tradesync/viz/` and all data comes from engine methods (`get_calendar`, `get_seating`, `get_duty`, `get_step_slice`, `get_funnel`, `get_account_trace`, `get_correlation_matrix`, `get_diagnostics`, `get_state`, `get_ladder`, `get_trades`). Put new derivations in `tradesync/engine/views.py`, not the dashboard — that split is what keeps the two config paths from drifting. **That list is the whole public surface**; it used to name `get_lifecycle`, `get_activity_blocks` and `get_equity_by_account` too, none of which had a caller anywhere in the repo — 82 lines of derivation that `RunView` inherited, `checks/store.py` never compared, and any change to the event log would have silently broken. They are gone; git has them.
 
 **Every derivation goes through `_trade_frame()`**, which rebuilds only when `len(trade_events)` grows. `get_diagnostics` used to build its own `pd.DataFrame([e.__dict__ ...])` instead — the most-called view on the page (a header KPI, all of Fleet health, and every CLI run) re-materialising ~10k rows that the ten methods around it were already sharing.
 
 ### The page: one header, three views, no sidebar
 
-**There is no sidebar.** It held thirty controls permanently beside a chart whose whole grain is one trade per column, so the chart got whatever pixels were left. `st.session_state.view` is one of `run` / `settings` / `library`, reached from the header's ⚙ and 💾 buttons; `wwa/app/controls.py` is now a settings *page*, not a sidebar.
+**There is no sidebar.** It held thirty controls permanently beside a chart whose whole grain is one trade per column, so the chart got whatever pixels were left. `st.session_state.view` is one of `run` / `settings` / `library`, reached from the header's ⚙ and 💾 buttons; `tradesync/app/controls.py` is now a settings *page*, not a sidebar.
 
 - **A page, not a modal.** Six groups of settings do not fit in an `st.dialog` without becoming a scroll-box, and a page's widgets genuinely exist in the element tree while it is open — which is what lets `checks/app.py` sweep them. Modal nesting would also have blocked the Run Library.
 - **Every settings widget is keyed**, because a widget that is not rendered loses an unkeyed value, and the settings page is not rendered most of the time. Two prefixes, and the split is the state contract: `cfg.*` is seeded from the chosen profile/firm and is **cleared** when either changes (`controls.forget_derived`, wired to both selectboxes' `on_change`); `ui.*` is the user's own navigation choice and is never cleared. Without the clear, picking a new trader silently kept the previous firm's risk numbers while the caption claimed otherwise. `checks/app.py` asserts the re-seed.
 - **Model settings take effect on Apply; chart settings take effect at once.** There is no way to re-deal 250 trades under new rules half way through, so anything that changes the model is behind `✔ Apply & restart run`. Anything that only moves pixels ("P1 at the top") sits next to what it draws and applies immediately. `Controls` therefore carries *only* the model settings — display state lives in plain session keys.
 - **The header renders last, into a container reserved first.** `main()` opens `st.container()`, runs the body, then fills the container. That is what lets the "⚙ N setting(s) changed" badge reflect the widgets on *this* rerun instead of the previous one. A header that lags the widgets under it by one interaction is worse than no header.
 - **View transitions are `on_click` callbacks, never `st.rerun()` at the bottom of the page.** Tearing the settings view down mid-script leaves the widgets that built the config half-registered: Streamlit garbage-collects the state of anything the aborted run did not finish drawing, and the next interaction raises `KeyError: st.session_state has no key "ui.profile"`. Callbacks run *before* the script, so the page is built once, in the view it ends up in.
-- **The settings page carries a provenance readout.** `controls.overrides_against_yaml()` re-composes `from_preset(profile, firm)` at the same seed and diffs it, so the expander says exactly which numbers are yours and which came out of `wwa/config/`. A run you cannot account for is a run you cannot quote.
+- **The settings page carries a provenance readout.** `controls.overrides_against_yaml()` re-composes `from_preset(profile, firm)` at the same seed and diffs it, so the expander says exactly which numbers are yours and which came out of `tradesync/config/`. A run you cannot account for is a run you cannot quote.
 - **The step transport lives on the calendar page**, in the same row as the cursor slider — advancing the run and scrubbing the reading head are the same motion in two tenses. `_advance()` is a callback that also parks the cursor on the new live edge; stepping inline left every frame on the page one trade behind the caption above it.
 - **Six tabs, always all six**, ordered one run → many runs: `🗓 Rotation Calendar · 💵 Money · 🔀 Market & Diversification · 🔬 Account Inspector · 📋 Trade Log · 🎲 Multi-Sim`. There was an Executive/Analyst radio in the header that hid the last three. A mode switch whose only effect is whether a tab exists buys nothing and costs a second page state to reason about and to sweep — tabs already hide their own contents until clicked. Multi-Sim was called "Distribution", which named what it drew rather than what it does and named nothing at all until a batch had been run; it now sits last, because it is the only tab that is not about *this* run.
 - **One job, one place — a thing drawn twice reads as two things.** `checks/app.py` asserts both of these:
   - **An account is traced in the Account Inspector and nowhere else.** The calendar page's step table used to open its own `🔬 A0 — full trace` expander with a second "Trace an account" selectbox beside it, drawing the same `charts.account_balance` figure off the same `get_account_trace` and the same `inspect_account` session key — two controls writing one value, one of them showing strictly less, and a duplicate Plotly figure that only rendered because the two calls had been given different `key=`s. Selecting a row in `🔍 Live at trade N` now sets the Inspector's account and says so.
   - **Lifetime Overlap is a header KPI and appears nowhere below it.** It used to open Fleet health's second metric row as well. That panel is now two labelled groups — "Seats in use" (four) and "Is the fleet actually revolving?" (three) — because eight unlabelled metrics in two rows of four read as eight equal numbers, and they are not: the first four say how much of the structure is in use, the rest say whether it is doing the one thing it exists for.
 - **Expand is ours; Streamlit's fullscreen is hidden.** The native expand renders one *element* into an overlay — chart only, no transport, no cursor, and no API to put them there. `⛶ Expand chart` instead hides the page around the chart (header, tabs, the panels below) via a plain `chart_expanded` session flag, so the step buttons and the slider come with it and `checks/app.py` can sweep both states. The native button is hidden by CSS rather than left there to disappoint; Plotly charts keep their modebar. Streamlit's fixed top bar goes the same way: `header[data-testid="stHeader"] {display: none}`, because it floated over the page and cropped the expanded transport row. **Hide the element, not its children** — that one selector is reliable, `stToolbarActions` / `stMainMenu` are not, and flattening the header to `height: 0` is the worst of the three: the bar keeps painting over content that has moved up underneath it. The cost is the running-status widget, which lives inside it.
-- **The lifecycle funnel tab is gone.** `get_funnel()` still runs — its counts are two of the header KPIs and its `conserved` flag still raises a red banner — but the Sankey and its table are no longer drawn, and `charts.funnel_sankey` / `charts.funnel_table` have been deleted rather than left sitting in `wwa/viz/` as an unrendered 72 lines.
+- **The lifecycle funnel tab is gone.** `get_funnel()` still runs — its counts are two of the header KPIs and its `conserved` flag still raises a red banner — but the Sankey and its table are no longer drawn, and `charts.funnel_sankey` / `charts.funnel_table` have been deleted rather than left sitting in `tradesync/viz/` as an unrendered 72 lines.
 
-**The lead chart is `wwa.viz.calendar.rotation_calendar`, and it is the one chart that is NOT Plotly.** It is Altair/Vega-Lite; everything else is Plotly in `wwa/viz/charts.py`, importing the same palette from `wwa/viz/palette.py` so the two stacks cannot drift. Bokeh is not an option — `st.bokeh_chart` on Streamlit 1.44 requires Bokeh 2.4 and the installed version is 3.7.
+**The lead chart is `tradesync.viz.calendar.rotation_calendar`, and it is the one chart that is NOT Plotly.** It is Altair/Vega-Lite; everything else is Plotly in `tradesync/viz/charts.py`, importing the same palette from `tradesync/viz/palette.py` so the two stacks cannot drift. Bokeh is not an option — `st.bokeh_chart` on Streamlit 1.44 requires Bokeh 2.4 and the installed version is 3.7.
 
 **Three level bands, one row per seat, one cell per trade.** Four things it is, each of which was wrong in a version before it:
 
@@ -226,7 +226,7 @@ Consequences worth knowing:
 
 - **A reserved seat is drawn to its scheduled start even past the current step.** That is a schedule, not a forecast — the fee is paid and the rung is fixed — and it is what makes the ladder a visible staircase at step 1 rather than something you notice after it has happened.
 - **The window follows the RUN, not the horizon.** `readable_window(total, cursor, drawn_to=...)` gives the widest range that still draws ≥ 4px cells (~275 trades at 1100px), clipped to the last trade that has anything on it — including a seat reserved for a rung that has not come up yet, which is a schedule and does count. Without `drawn_to` a freshly-started run drew 250 columns of which two were occupied, and the honest answer to "where is the ladder?" was "a few pixels wide at the far left of a mostly empty chart". The horizon is not data until it happens. **Both ends are capped, and only one of them used to be.** `MIN_CELL_PX = 4` stops a long run squashing; `MAX_CELL_PX = 64` stops a short one bloating. `MIN_SPAN = 40` was supposed to do the second job and never did — the line above it clamps to `total_steps - 1` first, so on a run shorter than 40 the floor was undone, and a run that short is the only case that has the defect. A live fleet one signal old drew that signal as a single 550px slab across half the canvas. `MIN_SPAN` still does its other job: when a *long* run has barely started, it stops the window collapsing onto the two columns that have content.
-- **The ghost column is the NEXT trade, drawn before it happens — live only.** One grey cell per seat at `seq + 1`: light (`#b3bdcb`) for a seat the router would send the trade to, dark (`#39404d`) for one that would sit it out, and an **amber stroke** where sitting out is a *fault* rather than the duty cycle. That third case is the whole point — "3 of 5 will copy" is healthy when one is resting and one is below its rung, and an emergency when two terminals are dead, and both read identically as a count. `palette.GHOST_BY_DESIGN` is the one list that splits them; a verdict missing from it is treated as a fault, so a new router word draws attention rather than being swallowed. The data is `router.forecast()`, which is `route()` **without the INSERT** — same policy, same `evaluate`, same fleet cap, so the ghost cannot drift from the real decision. It is a forecast in one respect only: seats and duty offsets are arithmetic on `seq` and are exact, while node staleness and headroom move on their own, which is why `views._forecast_key` folds the verdicts into the chart's cache key. The version counters cannot see a terminal going quiet — they move on signals, executions and alerts — so cached against those alone the page would keep promising "all five will copy" for as long as nothing traded, which is exactly when you are staring at this column asking why. **Its key is HTML, not a second Vega legend** (`checks/grid.py` allows exactly one), and its wording comes from `router.REASON_LABEL` via a `why` column on the frame, because `wwa/viz/` must not import `wwa/live/` and the tooltip and the caption above it have to say the same words. Off by default, so the simulator's calendar is unchanged: there the next step is one `run_all()` away and the question does not arise.
+- **The ghost column is the NEXT trade, drawn before it happens — live only.** One grey cell per seat at `seq + 1`: light (`#b3bdcb`) for a seat the router would send the trade to, dark (`#39404d`) for one that would sit it out, and an **amber stroke** where sitting out is a *fault* rather than the duty cycle. That third case is the whole point — "3 of 5 will copy" is healthy when one is resting and one is below its rung, and an emergency when two terminals are dead, and both read identically as a count. `palette.GHOST_BY_DESIGN` is the one list that splits them; a verdict missing from it is treated as a fault, so a new router word draws attention rather than being swallowed. The data is `router.forecast()`, which is `route()` **without the INSERT** — same policy, same `evaluate`, same fleet cap, so the ghost cannot drift from the real decision. It is a forecast in one respect only: seats and duty offsets are arithmetic on `seq` and are exact, while node staleness and headroom move on their own, which is why `views._forecast_key` folds the verdicts into the chart's cache key. The version counters cannot see a terminal going quiet — they move on signals, executions and alerts — so cached against those alone the page would keep promising "all five will copy" for as long as nothing traded, which is exactly when you are staring at this column asking why. **Its key is HTML, not a second Vega legend** (`checks/grid.py` allows exactly one), and its wording comes from `router.REASON_LABEL` via a `why` column on the frame, because `tradesync/viz/` must not import `tradesync/live/` and the tooltip and the caption above it have to say the same words. Off by default, so the simulator's calendar is unchanged: there the next step is one `run_all()` away and the question does not arise.
 - **Markers overlay a cell, they never replace it — but a lock and a bin deepen the shade under the glyph.** A lock lands on a winning trade and a bin on a losing one, so changing the *hue* would destroy the win/loss reading. Changing the *shade* does not: a locked cell is dark green (`#076b07`) and a blown one dark red (`#8f2323`), both with their own legend entry, because those two are what you scan the calendar for and a 5px glyph is not enough to find them by. The two colours sit dE 29.8 / dE 21.9 from the base win and loss fills and dE 85 / dE 36 from the off-duty orange, so a dead account never reads as a resting one; their contrast against the surface (2.80:1, 2.19:1) is under the palette's usual 3:1, which is the deliberate trade — these cells are read against the cells beside them, never against the background. **A promotion does not get a shade**: it is a move, not an outcome, and the account is alive and better off. ◆ lock, ✕ bin, ▲ promotion — and **the glyphs are drawn in ink**. Lock was `STATUS["good"]` on a win cell and bin was `STATUS["critical"]` on a loss cell, i.e. each drawn in exactly the fill colour beneath it, so the two markers that matter most were invisible and only ▲ ever showed.
 - **One cell, one tooltip.** The marker layer used to carry a shorter tooltip of its own, so hovering a locked win gave `Event: payout locked` with no R or P&L while hovering two pixels away gave the R and P&L with no event — one cell answering two questions depending on where the pointer landed. Both layers now share the identical field list and `Event` is one of the fields. `cell_kind` is computed in `viz/calendar.py` only; `action` stays the engine's word for what the account did, because the step slice, the trade log and `checks/grid.py` all read it.
 - **`ACTION_EMPHASIS` decides what recedes.** Wins and losses are the data and stay at full strength; `READY` and `SKIP` are context and drop to 0.3–0.45. Without this a saturated pipeline drew as a wall of "backup ready" with the trades lost inside it — true, and useless. `PENDING` is the exception at 0.60: it is the ladder.
@@ -253,7 +253,7 @@ Invariants worth re-checking after any engine change (all verified over 20+ seed
 - `raw_balance_after` — the balance actually reached, *before* any pass/payout-lock reset. `balance_after` on those rows holds the post-reset value, so a curve plotted from it appears to pass below its own target. Always plot `raw_balance_after`.
 - `phase_at_trade` — the phase the trade was taken in. Plain `phase` has already been advanced on a passing trade.
 
-**Colours are validated, not chosen.** `wwa/viz/palette.py` uses an ordinal blue ramp for pipeline stages (ordered progression → ramp, never a rainbow), the fixed status palette for outcomes, and categorical slots for identity. All three were run through the palette validator against the Streamlit dark surface `#0E1117`. Re-run it before changing any hex.
+**Colours are validated, not chosen.** `tradesync/viz/palette.py` uses an ordinal blue ramp for pipeline stages (ordered progression → ramp, never a rainbow), the fixed status palette for outcomes, and categorical slots for identity. All three were run through the palette validator against the Streamlit dark surface `#0E1117`. Re-run it before changing any hex.
 
 ## Firm rules the live system found (`daily_loss_pct`, `min_trading_days`, `eval_fee_refundable`)
 
@@ -284,7 +284,7 @@ the same reason peak and trough do: every limit is measured per phase. Without i
 account that cleared at 110k and reset to 100k read as a 10% intraday loss and was killed
 by its own pass — which is exactly what happened the first time this was wired up.
 
-## The live fleet (`wwa/store/live.py`)
+## The live fleet (`tradesync/store/live.py`)
 
 **`LiveView` subclasses `RunView` subclasses `WWASimulator`, so the rotation calendar
 draws a real fleet with no second implementation.** That was the stated point of
@@ -330,7 +330,7 @@ first and attaches the stop after.
 
 ## Two credentials, one per thing reachable from off the box
 
-**`WWA_DASHBOARD_KEY` guards the control centre; `WWA_MASTER_KEY` guards the master's
+**`TRADESYNC_DASHBOARD_KEY` guards the control centre; `TRADESYNC_MASTER_KEY` guards the master's
 posts.** The per-node key table (`api_key`, four roles, SHA-256 hashes, a lookup cache, a
 bootstrap key on disk, a `keys.py` CLI, an `API_KEY` input on every EA) is gone — live
 schema **v9** drops the table. The reason was topology: the five slave terminals run on
@@ -374,7 +374,7 @@ a fleet "secured" into refusing its own slaves raises nothing and simply stops c
 is unset.
 
 **Routing is unconditional, and there is no switch — that is a deliberate removal, not an
-omission.** `wwa/live/router.py` shipped behind a `dispatch_mode` meta key defaulting to
+omission.** `tradesync/live/router.py` shipped behind a `dispatch_mode` meta key defaulting to
 `shadow`: decisions computed and recorded while every slave still received every trade,
 with `fleetctl.py dispatch --mode enforce`, `POST /control/dispatch` and a button on the
 Safety tab to flip it. **A default is a decision.** A fleet that never threw the switch was
@@ -531,10 +531,10 @@ answer from three fleets on, because the master EA then never changes again. Its
 one hard rule is that **the slaves never touch it**: a relay that decided who
 copies would be `router.evaluate` reimplemented. All planned, none built.
 
-The data comes from `wwa/live/tradesync.db` — the trade copier, whose build-out
+The data comes from `tradesync/live/tradesync.db` — the trade copier, whose build-out
 is [docs/production_plan.md](docs/production_plan.md). **Deploying it is
-`wwa/live/push.ps1` (Windows side: pack, upload, verify) driving
-`wwa/live/deploy.sh` (server side: venv, systemd, Caddy, ufw, backups), with the
+`tradesync/live/push.ps1` (Windows side: pack, upload, verify) driving
+`tradesync/live/deploy.sh` (server side: venv, systemd, Caddy, ufw, backups), with the
 VPS runbook in [docs/deploy_hostinger.md](docs/deploy_hostinger.md).** Both halves
 are written for the *re*-deploy: the code is staged and swapped rather than copied
 over the top, `tradesync.env` survives, and the push refuses to ship an archive
@@ -877,7 +877,7 @@ is computed from. **A challenge with different numbers is a different firm row**
 10% and an 8% firm are two rows, not one row with an override. Firms are a full CRUD surface
 now (`control.firm_add` / `firm_set` / `firm_delete`, `POST /control/firms[/{id}[/delete]]`,
 `fleetctl.py firm add|set|delete|list`, and the **🏛 Firms** panel under the fleet table);
-`firm_import` remains the way to seed one from `wwa/config/firms/*.yaml` when the YAML is
+`firm_import` remains the way to seed one from `tradesync/config/firms/*.yaml` when the YAML is
 the source of truth. Two rules on the way in and out: the eight numbers in
 `REQUIRED_FIRM_FIELDS` have **no defaults**, because a fail line guessed on your behalf
 reads healthy right up until the firm closes the account; and a firm is **not deletable
@@ -1113,7 +1113,7 @@ old ticket. The fleet comes back on the master's **next** signal.
 `kill_switch`, so the News tab's "what the guard withdrew" list stays about news
 and the record says which of the two pulled a ticket.
 
-## The news guard (`wwa/live/news.py`)
+## The news guard (`tradesync/live/news.py`)
 
 **THE FLEET COPIED INTO RESTRICTED NEWS RELEASES BECAUSE NOTHING ON THE BOX KNEW
 WHEN ONE WAS — live schema v18 adds `news_event`,
@@ -1232,7 +1232,7 @@ blackout it belonged to.
 which puts it in the same tier as the kill switch. `palette.GHOST_BY_DESIGN`
 carries it, so the ghost column draws a news rest dark grey rather than wearing
 the amber stroke that means a terminal is dead. `checks/parity.py` asserts **no
-news field reaches `wwa/models/config.py`**: the simulator has no clock and no
+news field reaches `tradesync/models/config.py`**: the simulator has no clock and no
 calendar, and a config field the engine never reads is the inert-parameter debt
 this repo has already paid off once. The settings live in `LIVE_POLICY_COLUMNS`,
 whose cast now reads **the type off the documented default** rather than off a
@@ -1452,7 +1452,7 @@ Note the section has to lift `min_trading_days` first: a rehearsal stamps every 
 the same timestamp, so under that gate nothing is ever promoted and the assertions pass by
 having nothing to look at.
 
-## The channel (`wwa/live/notify.py`)
+## The channel (`tradesync/live/notify.py`)
 
 **THE ALERT WAS RAISED AND THERE WAS NOWHERE FOR IT TO GO — live schema v19 adds
 `notification` and six `fleet_policy` columns.** On 26 August `orphan_unmapped`
@@ -1590,7 +1590,7 @@ row, the `execution` and the `audit_log` entry are the record, and this is the
 announcement. A notification bug must not be able to fail a trade.
 
 **No dashboard key ever reaches a message.** Every "open in dashboard" is
-`WWA_DASHBOARD_URL` plus a fragment and the browser authenticates as it always
+`TRADESYNC_DASHBOARD_URL` plus a fragment and the browser authenticates as it always
 has. A Telegram group is a place messages get forwarded out of, and the dashboard
 key halts the fleet and resets the database — the whole reason it is separate
 from the master key is that it has no business anywhere casual. The page reports
@@ -1639,7 +1639,7 @@ Three more rules the messages keep:
 the news ones do: the simulator has no Telegram, no clock and no group to post
 to, and a config field the engine never reads is the inert-parameter debt this
 repo has already paid off once. `checks/parity.py` asserts no `notify_*` field
-reaches `wwa/models/config.py`, and `LIVE_POLICY_COLUMNS` carries them across
+reaches `tradesync/models/config.py`, and `LIVE_POLICY_COLUMNS` carries them across
 every policy supersede — which is the bug that list was created for.
 `notify_digest_hour_utc` is **-1 for "follow the firm"** where the sketch said
 NULL, because `_carry_live_columns` reads "what was asked, else what is in force,
@@ -1679,15 +1679,15 @@ fleet is a fourth control surface with the weakest auth model in the system —
 group membership — sitting beside three that took real thought, and the kill
 switch already has three doors.
 
-Secrets in `tradesync.env`, all yours to mint: `WWA_TELEGRAM_BOT_TOKEN`,
-`WWA_TELEGRAM_CHAT_ID`, and **a thread id per topic** —
-`WWA_TELEGRAM_ALERT_THREAD` and `WWA_TELEGRAM_ACTIVITY_THREAD`. The first cut
+Secrets in `tradesync.env`, all yours to mint: `TRADESYNC_TELEGRAM_BOT_TOKEN`,
+`TRADESYNC_TELEGRAM_CHAT_ID`, and **a thread id per topic** —
+`TRADESYNC_TELEGRAM_ALERT_THREAD` and `TRADESYNC_TELEGRAM_ACTIVITY_THREAD`. The first cut
 named only the Alerts one and let Activity fall to the group's general thread,
 which is right for a group with ONE topic and wrong the moment someone builds
 the two this design describes: every trade message would land in *General* with
 an empty *Activity* topic sitting above it. Unset is still
-degraded-but-working — that topic's messages go to the general thread. `WWA_DASHBOARD_URL` is the plain domain for the links.
-`WWA_NOTIFY_MIN_SEVERITY` is gone: it could not be changed without restarting the
+degraded-but-working — that topic's messages go to the general thread. `TRADESYNC_DASHBOARD_URL` is the plain domain for the links.
+`TRADESYNC_NOTIFY_MIN_SEVERITY` is gone: it could not be changed without restarting the
 API, which is the half-shipping the **🔔 Channel** tab exists to end — the six
 settings, a test send, a retry, and the last fifty messages with their state.
 `fleetctl.py notify list|settings|test|drain|digest` is the same surface from a
@@ -1738,7 +1738,7 @@ since the day a hand-attached EA was lost to a kill; without it the master
 terminal comes back **idle**, with every slave below it reading perfectly
 healthy. It has one now.
 
-## The terminals (`wwa/live/mt5.sh`)
+## The terminals (`tradesync/live/mt5.sh`)
 
 **THE FLEET DIED TWICE IN TWO DAYS AT WHAT LOOKED LIKE A SPECIFIC TIME AND WAS
 NOT.** `apt-daily-upgrade.timer` is Ubuntu stock: `OnCalendar=*-*-* 6:00` with
@@ -1762,7 +1762,7 @@ that one trigger, and each is now fixed in a different place:
   back sitting on a password dialog. `[Common] Login/Password/Server` in
   `startup.ini` removes the dependency on a graceful shutdown entirely.
 - **`needrestart` may no longer restart anything here.**
-  `/etc/needrestart/conf.d/90-wwa-fleet.conf` sets `restart = "l"` and pins
+  `/etc/needrestart/conf.d/90-tradesync-fleet.conf` sets `restart = "l"` and pins
   `mt5-*`, `tradesync` and `xrdp` to 0. Upgrades still install; nothing bounces
   itself.
 
@@ -1846,7 +1846,7 @@ because `mt5.sh` shipped in the package and was copied to `/usr/local/bin` by
 hand -- so a rebuilt box came up with whatever was there before, including,
 twice, an `ALL` line with no master in it.
 
-## The run ledger (`wwa/store/ledger.py`)
+## The run ledger (`tradesync/store/ledger.py`)
 
 SQLite sits **at the boundary, not in the hot loop**. The engine computes in memory (pandas over ~10k events beats a round trip through SQL); a finished run is persisted in one transaction on demand from the header's 💾 Runs view, or per iteration if "Save each run to the ledger" is ticked before a Multi-Sim.
 
@@ -1858,11 +1858,11 @@ SQLite sits **at the boundary, not in the hot loop**. The engine computes in mem
 - **`_config_from_json` fills fields the model has gained since the run was stored** rather than raising, and reports them as `<name> (defaulted)` in `meta["unknown_config_fields"]`. Refusing to open an older run teaches nobody anything; silently pretending it was run at today's defaults would be worse.
 - **`RunView` subclasses `WWASimulator` deliberately.** Every `get_*` derivation then works on a stored run *exactly* as on a live one — verified byte-identical for the trade frame, calendar (seating and cells), ladder, funnel, step slice, per-level duty and diagnostics. It has no market stream and no pipeline, so `step()` / `run_all()` raise, and it carries `read_only = True`.
 - **Guard on `getattr(sim, "read_only", False)`, never `isinstance`.** Under some entry points the engine module can load twice and an isinstance check silently returns False for a genuine `RunView`.
-- The DB path is `wwa.db`, overridable with `WWA_DB` (which is how the check harness keeps it out of the repo). It is gitignored.
+- The DB path is `simulator.db`, overridable with `TRADESYNC_SIM_DB` (which is how the check harness keeps it out of the repo). It is gitignored.
 
 ## The profiles are the field guide's five archetypes
 
-`wwa/config/profiles/` holds the guide's p4 traders, **calibrated by search rather than by hand**. `checks/doctrine.py` §3 asserts the measurement on every run:
+`tradesync/config/profiles/` holds the guide's p4 traders, **calibrated by search rather than by hand**. `checks/doctrine.py` §3 asserts the measurement on every run:
 
 | profile | guide WR | measured WR | guide net | measured R/trade | nominal `win_prob` |
 |---|---|---|---|---|---|
@@ -1876,7 +1876,7 @@ SQLite sits **at the boundary, not in the hot loop**. The engine computes in mem
 
 **Nominal is not realized, and that is the whole reason `ops/calibrate_profiles.py` exists.** `win_prob` passes through a regime shift, a shared shock and a sigmoid before it becomes an outcome (bleeder: nominal 0.407 → realized 0.430), and `rr_mean` is the centre of a clipped lognormal, not the mean of the winners it produces. Feeding the guide's numbers in *directly* gives something else entirely — which is exactly how the previous five profiles ended up positive-EV while calling themselves losers. Re-run the tool rather than editing the YAML by hand; `calibrated: true` is meant to mean a measurement.
 
-The superseded profiles live in `wwa/config/profiles/legacy/` as `v1_*`. They still load — a stored run naming one must still open — but `presets.profile_names()` hides them unless asked. `checks/common.run_legacy()` reproduces the old settings wholesale.
+The superseded profiles live in `tradesync/config/profiles/legacy/` as `v1_*`. They still load — a stored run naming one must still open — but `presets.profile_names()` hides them unless asked. `checks/common.run_legacy()` reproduces the old settings wholesale.
 
 **`ops/calibrate_live.py` solves a profile from the operator's own record**, which is
 the point of Phase 6: the trader the model runs stops being one of the guide's five
@@ -1908,9 +1908,9 @@ worse than an archetype that admits what it is:
 - **`net_equity = bankroll + locked_payout_total` double-counts each payout**, since the payout was already added to `bankroll`. Both drivers do this consistently so cross-run comparisons stay valid, but the headline number is not a real cash figure. Don't "fix" this without checking downstream metrics (`roi_pct`, the MC distributions, the equity plots).
 - **Reproducibility.** The CLI seeds off `--seed`; Monte Carlo uses `seed_offset=10_000 + run_idx` and the sweep derives offsets from the grid point. The dashboard's reset deliberately uses `random.randint(1, 999999)`, so interactive runs are *not* reproducible — only its "Run Multi-Sim" path uses the deterministic `seed_base + i`.
 
-## The Funding Factory (`wwa/live/hedger.py`, `factory.py`)
+## The Funding Factory (`tradesync/live/hedger.py`, `factory.py`)
 
-The other half of `wwa/live/`, sharing this database and nothing else. Its full
+The other half of `tradesync/live/`, sharing this database and nothing else. Its full
 reference, verified against the live box, is
 [`docs/funding_factory_reference.md`](docs/funding_factory_reference.md). The
 parts that bite:

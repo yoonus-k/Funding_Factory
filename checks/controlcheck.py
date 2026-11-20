@@ -6,7 +6,7 @@ terminals, bind, seat, signal, promote, request a payout. Then it
 checks the two things the page is FOR:
 
   * the rotation calendar comes back as a Vega-Lite spec built by
-    `wwa.viz.calendar` -- not a bespoke JSON shape a second chart would need
+    `tradesync.viz.calendar` -- not a bespoke JSON shape a second chart would need
   * `/live/version` moves when something happens and does not when nothing does,
     because that is what stops the browser rebuilding a 20,000-cell chart on a
     price tick
@@ -40,13 +40,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 DB = Path(tempfile.mkdtemp()) / "tradesync.db"
-os.environ["WWA_TRADESYNC_DB"] = str(DB)
+os.environ["TRADESYNC_DB"] = str(DB)
 # The two credentials, one per thing reachable from off the box. The server is
 # a subprocess and inherits both.
 KEY = "controlcheck-dashboard-key-not-a-real-one"
 MASTER_KEY = "controlcheck-master-key-not-a-real-one"
-os.environ["WWA_DASHBOARD_KEY"] = KEY
-os.environ["WWA_MASTER_KEY"] = MASTER_KEY
+os.environ["TRADESYNC_DASHBOARD_KEY"] = KEY
+os.environ["TRADESYNC_MASTER_KEY"] = MASTER_KEY
 
 checks: list[bool] = []
 
@@ -141,7 +141,7 @@ print(f"port : {PORT}\n")
 # one that is not there.
 # ---------------------------------------------------------------------------
 def check_dashboard_syntax() -> None:
-    page = ROOT / "wwa" / "live" / "web" / "dashboard.html"
+    page = ROOT / "tradesync" / "live" / "web" / "dashboard.html"
     blocks = re.findall(r"<script[^>]*>(.*?)</script>",
                         page.read_text(encoding="utf-8"), re.S)
     ok("the dashboard has script to check", bool(blocks), f"{len(blocks)} block(s)")
@@ -191,7 +191,7 @@ BUILT_BY_SCRIPT = {
 
 
 def check_script_built_markup_is_styled() -> None:
-    page = (ROOT / "wwa" / "live" / "web" / "dashboard.html").read_text(
+    page = (ROOT / "tradesync" / "live" / "web" / "dashboard.html").read_text(
         encoding="utf-8")
     styles = chr(10).join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     # Every individual selector in the sheet. A rule's selector LIST is split
@@ -229,7 +229,7 @@ check_script_built_markup_is_styled()
 # ---------------------------------------------------------------------------
 def check_dashboard_renders() -> None:
     probe = ROOT / "checks" / "pagerender.js"
-    page = ROOT / "wwa" / "live" / "web" / "dashboard.html"
+    page = ROOT / "tradesync" / "live" / "web" / "dashboard.html"
     if not probe.exists():
         print("  skip checks/pagerender.js is missing")
         return
@@ -292,7 +292,7 @@ def check_dashboard_renders() -> None:
     # formality -- booting in Arabic is the only path that reaches `applyLang`
     # and the DOM walk behind it, and a renderer that throws there would blank
     # the page for anybody who left the switch on.
-    runs = [("", {}), (" (Arabic)", {"WWA_LANG": "ar"})]
+    runs = [("", {}), (" (Arabic)", {"TRADESYNC_LANG": "ar"})]
     saw = False
     try:
         for suffix, extra in runs:
@@ -330,7 +330,7 @@ def check_dashboard_renders() -> None:
 # Pure arithmetic, so it runs before the server does.
 # ---------------------------------------------------------------------------
 def check_headroom_shares() -> None:
-    from wwa.live import fleet
+    from tradesync.live import fleet
 
     def firm(**over):
         row = {"eval_p1_target_pct": 10.0, "eval_p2_target_pct": 5.0,
@@ -422,7 +422,7 @@ LOG = DB.parent / "server.log"
 log_handle = open(LOG, "w", encoding="utf-8")
 
 server = subprocess.Popen(
-    [sys.executable, "-m", "uvicorn", "wwa.live.api:app", "--port", str(PORT),
+    [sys.executable, "-m", "uvicorn", "tradesync.live.api:app", "--port", str(PORT),
      "--host", "127.0.0.1"],
     cwd=ROOT, env={**os.environ}, stdout=log_handle, stderr=subprocess.STDOUT,
     text=True)
@@ -506,7 +506,7 @@ try:
 
     print("\n== setup, the way an operator walks it ==")
     status, result = call("/control/firms/import", ADMIN,
-                          {"dir": str(ROOT / "wwa" / "config" / "firms")})
+                          {"dir": str(ROOT / "tradesync" / "config" / "firms")})
     ok("firms import", status == 200 and result["imported"],
        f"{len(result.get('imported', []))} firm(s)")
     status, result = call("/control/firms/wwa", ADMIN,
@@ -547,7 +547,7 @@ try:
     ok("and deleted while nothing has been bought against it", status == 200)
 
     status, result = call("/control/policy/import", ADMIN,
-                          {"file": str(ROOT / "wwa" / "config" / "defaults.yaml")})
+                          {"file": str(ROOT / "tradesync" / "config" / "defaults.yaml")})
     ok("policy import", status == 200, f"policy {result.get('policy_id')}")
 
     account_ids = []
@@ -565,7 +565,7 @@ try:
     # Now that something has been bought against it, the firm cannot go. Those
     # accounts read their target, their fail line and their fee off this row,
     # and a blown evaluation is evidence long after it stops trading.
-    status, result = call("/control/firms/wwa/delete", ADMIN, {})
+    status, result = call("/control/firms/tradesync/delete", ADMIN, {})
     ok("a firm whose accounts read their target off it cannot be deleted",
        status == 400 and result.get("accounts") == 3, result.get("error", ""))
 
@@ -756,7 +756,7 @@ try:
 
     # ...and the calendar must not draw a cell for it either, or the duty cycle
     # reads as having moved whatever the sequence says.
-    from wwa.store.live import LiveView                          # noqa: E402
+    from tradesync.store.live import LiveView                          # noqa: E402
     drawn = LiveView.open(DB).get_calendar()["cells"]
     ok("a cancelled order draws no cell",
        drawn.empty or int(drawn["step"].max()) <= before,
@@ -1005,7 +1005,7 @@ try:
     # account trimmed at its lock threshold would have its only paying trades
     # capped, and building that state over HTTP costs a promotion and a seat
     # for one boolean.
-    from wwa.live import router as _router                       # noqa: E402
+    from tradesync.live import router as _router                       # noqa: E402
 
     def _signal(price=1.10, sl=1.09, tp=1.13, stoplimit=0.0):
         return {"price": price, "sl": sl, "tp": tp, "stoplimit": stoplimit}
@@ -1072,7 +1072,7 @@ try:
     # Driven against the function that owns the rule rather than through a sync,
     # because the point is the DIRECTION each line is watched in, and a sync
     # would need a bound node, a balance and a reconciliation to say it.
-    from wwa.live import fleet as _fleet, safety as _safety
+    from tradesync.live import fleet as _fleet, safety as _safety
 
     def limits_for(balance: float, phase: str = "eval1"):
         """Run check_limits at a balance, and report which alerts are live."""
@@ -1176,7 +1176,7 @@ try:
     #
     # The false alarm is the damage: a real double entry had already happened on
     # this fleet, and on the page the two were indistinguishable.
-    from wwa.live import executions as _executions
+    from tradesync.live import executions as _executions
 
     dupe_acct = account_ids[0]
     pulled_ticket, filled_ticket, dupe_master = 77000001, 77000002, 152486532185
@@ -1507,7 +1507,7 @@ try:
     # account carried its Phase 1 balance and read as 248% of a target it had
     # not been set yet. The cell that EARNED the reset must still show the
     # number that earned it, which is why the calendar plots `raw_balance_after`.
-    from wwa.store.live import LiveView                          # noqa: E402
+    from tradesync.store.live import LiveView                          # noqa: E402
     cells = LiveView.open(DB).get_calendar()["cells"]
     view = LiveView.open(DB)
     # Scoped to the rehearsal's own passes and locks. A promotion an OPERATOR
@@ -1784,7 +1784,7 @@ try:
     #                                  3% down has already spent 3% of the day.
     # -----------------------------------------------------------------------
     print("\n== the daily loss guard ==")
-    from wwa.live import fleet as fleet_mod, router as router_mod
+    from tradesync.live import fleet as fleet_mod, router as router_mod
 
     # The day rolls at the FIRM's hour, and `daily_reset_hour_utc` was a column
     # nothing read. At hour 0 this is the identity, which is why switching it on
@@ -1928,7 +1928,7 @@ try:
     # -----------------------------------------------------------------------
     print("\n== the news guard ==")
     from datetime import datetime, timedelta, timezone
-    from wwa.live import news as news_mod, schema as schema_mod
+    from tradesync.live import news as news_mod, schema as schema_mod
 
     def utc(offset_minutes: float = 0) -> str:
         return (datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
@@ -2415,7 +2415,7 @@ try:
     # `notification` is the third, and naming it the day it was created is the
     # whole lesson of the second: `reconciliation` reached 69,785 rows by being
     # a table of exactly this shape that nobody had listed.
-    from wwa.live import executions as _executions
+    from tradesync.live import executions as _executions
     pruned = {t for t, *_ in _executions.PRUNABLE}
     ok("every series table is pruned",
        pruned == {"account_snapshot", "reconciliation", "notification"},
@@ -2768,7 +2768,7 @@ try:
     # not. A check that reached Telegram would be a check that fails when the
     # internet does, on a suite that is meant to answer whether the code works.
     print("\n== the channel ==")
-    from wwa.live import notify as _notify, safety as _safety2
+    from tradesync.live import notify as _notify, safety as _safety2
 
     WIRE: list = []
     _mid = [9000]
@@ -3374,7 +3374,7 @@ try:
     # first trade of the new record would have found a row already `sent` and
     # EDITED a message about a trade that no longer existed into a description
     # of one that does.
-    from wwa.live import control as _control
+    from tradesync.live import control as _control
     _db = sqlite3.connect(DB, timeout=10)
     try:
         live_tables = {r[0] for r in _db.execute(

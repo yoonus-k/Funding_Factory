@@ -1,4 +1,4 @@
-"""HTTP transport to the control host (`wwa/live`).
+"""HTTP transport to the control host (`tradesync/live`).
 
 Uses `urllib` rather than `requests` on purpose: the edge hosts are Windows boxes
 running a terminal, and the fewer things that must be pip-installed and kept
@@ -77,7 +77,7 @@ class HttpBus:
             # Only for a self-signed control host on a private network. The
             # dashboard key crosses the wire on every request, so plain HTTP or
             # unverified TLS over the open internet is close to decorative --
-            # same warning as wwa/live's own README.
+            # same warning as tradesync/live's own README.
             import ssl
             self._ctx = ssl._create_unverified_context()
             log.warning("TLS verification DISABLED - acceptable on a private "

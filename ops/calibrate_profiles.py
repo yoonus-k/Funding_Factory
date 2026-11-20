@@ -31,10 +31,10 @@ sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
 
-from wwa.engine.market import MarketModel  # noqa: E402
-from wwa.models.config import SimulationConfig  # noqa: E402
+from tradesync.engine.market import MarketModel  # noqa: E402
+from tradesync.models.config import SimulationConfig  # noqa: E402
 
-PROFILE_DIR = ROOT / "wwa" / "config" / "profiles"
+PROFILE_DIR = ROOT / "tradesync" / "config" / "profiles"
 
 # Ticks per seed and number of seeds. The measurement has to be tighter than the
 # tolerance the acceptance tests use, or calibration just chases sampling noise.
@@ -155,7 +155,7 @@ notes: >
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true",
-                        help="Rewrite wwa/config/profiles/*.yaml with the solved values")
+                        help="Rewrite tradesync/config/profiles/*.yaml with the solved values")
     args = parser.parse_args()
 
     print(f"{'profile':<10} {'target WR':>10} {'got WR':>8} {'target R':>9} {'got R':>8} "

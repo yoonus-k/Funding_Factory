@@ -31,7 +31,7 @@ enum ENUM_PH_STATUS
   };
 
 //--- Reason.PAID/BLOWN/PHASE_PASSED/DAILY_LOSS/RETRY_PURCHASED — vocabulary
-//    borrowed from wwa_simulator's wwa/models/enums.py Reason class, so the
+//    borrowed from tradesync/models/enums.py Reason class, so the
 //    two sibling projects' event logs read the same way.
 enum ENUM_PH_REASON
   {

@@ -44,7 +44,7 @@ from pathlib import Path
 # root; the two names are kept because every claim below says which half it is
 # asserting about, and that is worth reading.
 PH = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
-WWA = Path(sys.argv[2] if len(sys.argv) > 2 else sys.argv[1] if len(sys.argv) > 1 else ".")
+CTRL = Path(sys.argv[2] if len(sys.argv) > 2 else sys.argv[1] if len(sys.argv) > 1 else ".")
 
 RESULTS: list[tuple[str, str, bool, str]] = []
 
@@ -70,11 +70,11 @@ direct = read(PH / "prop_hedge" / "bus" / "direct.py")
 main = read(PH / "prop_hedge" / "__main__.py")
 fakes = read(PH / "prop_hedge" / "mt5" / "fakes.py")
 
-factory = read(WWA / "wwa" / "live" / "factory.py")
-hedger = read(WWA / "wwa" / "live" / "hedger.py")
-notify = read(WWA / "wwa" / "live" / "notify.py")
-schema = read(WWA / "wwa" / "live" / "schema.py")
-api = read(WWA / "wwa" / "live" / "api.py")
+factory = read(CTRL / "tradesync" / "live" / "factory.py")
+hedger = read(CTRL / "tradesync" / "live" / "hedger.py")
+notify = read(CTRL / "tradesync" / "live" / "notify.py")
+schema = read(CTRL / "tradesync" / "live" / "schema.py")
+api = read(CTRL / "tradesync" / "live" / "api.py")
 
 # ==========================================================================
 # F1 -- the float could not carry the hedges, and the row was hardcoded to pass

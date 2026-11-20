@@ -26,7 +26,7 @@ import sqlite3
 import sys
 
 sys.path.insert(0, "/opt/tradesync")
-os.environ.setdefault("WWA_TRADESYNC_DB", "/opt/tradesync/tradesync.db")
+os.environ.setdefault("TRADESYNC_DB", "/opt/tradesync/tradesync.db")
 
 DB = sys.argv[1]
 APPLY = "--apply" in sys.argv
@@ -51,7 +51,7 @@ if not APPLY:
     shutil.copy(DB, target)
     DB = target
 
-from wwa.live import control, factory, fleet                  # noqa: E402
+from tradesync.live import control, factory, fleet                  # noqa: E402
 
 conn = sqlite3.connect(DB, timeout=30.0)
 conn.row_factory = sqlite3.Row
@@ -135,7 +135,7 @@ with conn:
 
     control._refresh_hedge_funded(conn, KEEP)
 
-    from wwa.live import safety
+    from tradesync.live import safety
     safety.audit(conn, "migration", "money.rewrite", "cash_flow", "all",
                  before={"bankroll": before["bankroll"],
                          "rows": len(before["cash"]),

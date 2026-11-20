@@ -97,10 +97,10 @@ global.location = { origin: 'https://check.invalid', search: '', href: '' };
 global.prompt = () => null;
 global.confirm = () => false;
 global.alert = () => {};
-/* `WWA_LANG=ar` boots the page in Arabic, which is the only way to reach
+/* `TRADESYNC_LANG=ar` boots the page in Arabic, which is the only way to reach
  * `applyLang` and the DOM walk behind it from here. Everything else reads a
  * null store, which is a first visit. */
-const stored = { wwa_lang: process.env.WWA_LANG || null };
+const stored = { tradesync_lang: process.env.TRADESYNC_LANG || null };
 global.localStorage = {
   getItem: (k) => (k in stored ? stored[k] : null),
   setItem(k, v) { stored[k] = String(v); }, removeItem(k) { delete stored[k]; },
@@ -249,7 +249,7 @@ api.__setJSON(async (url) => {
       console.log(`note ${latin.length} entries carry no Arabic letters: `
         + latin.slice(0, 5).map(([k]) => k).join(', '));
     }
-    if (process.env.WWA_LANG === 'ar') {
+    if (process.env.TRADESYNC_LANG === 'ar') {
       const sample = api.t('🏭 Factory');
       console.log(sample !== '🏭 Factory'
         ? 'PASS the page boots in Arabic'

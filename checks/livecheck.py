@@ -22,10 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pandas as pd  # noqa: E402
 
-from wwa.engine import WWASimulator  # noqa: E402
-from wwa.models.config import SimulationConfig  # noqa: E402
-from wwa.models.enums import Action, Phase  # noqa: E402
-from wwa.store.live import LiveDataMissing, LiveView  # noqa: E402
+from tradesync.engine import WWASimulator  # noqa: E402
+from tradesync.models.config import SimulationConfig  # noqa: E402
+from tradesync.models.enums import Action, Phase  # noqa: E402
+from tradesync.store.live import LiveDataMissing, LiveView  # noqa: E402
 
 failures: list[str] = []
 

@@ -22,10 +22,10 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from checks.common import ARTIFACTS, cfg, run, section  # noqa: E402
-from wwa.engine import WWASimulator  # noqa: E402
-from wwa.engine.seating import rotation_offset  # noqa: E402
-from wwa.models.enums import Action, CashFlow, Phase, Reason  # noqa: E402
-from wwa.viz.calendar import readable_window, rotation_calendar  # noqa: E402
+from tradesync.engine import WWASimulator  # noqa: E402
+from tradesync.engine.seating import rotation_offset  # noqa: E402
+from tradesync.models.enums import Action, CashFlow, Phase, Reason  # noqa: E402
+from tradesync.viz.calendar import readable_window, rotation_calendar  # noqa: E402
 
 section("1. EVERY LEVEL REVOLVES  (the bug this rebuild exists to fix)")
 # Duty phase comes from the SEAT. Taking it from account_id put offsets 0..4
@@ -266,8 +266,8 @@ for phase in Phase.ORDER:
 # down at signal 0 left five tenancies claiming starts 0-4, four of them dead
 # before their rung; the demo terminal seated in their place was pushed to signal
 # 5 and copied nothing, on a page that showed it seated, bound and online.
-from wwa.engine.seating import SeatingChart          # noqa: E402
-from wwa.models.slot import Occupancy                # noqa: E402
+from tradesync.engine.seating import SeatingChart          # noqa: E402
+from tradesync.models.slot import Occupancy                # noqa: E402
 
 chart = SeatingChart(sim.config)
 chart.restore([

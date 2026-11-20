@@ -82,7 +82,7 @@ have been asked.
 
 ### 2b. Why
 
-`router.evaluate` (`wwa/live/router.py:418`) opens with `FROM prop_account a
+`router.evaluate` (`tradesync/live/router.py:418`) opens with `FROM prop_account a
 JOIN firm f USING (firm_id)` and **no ownership filter**. `prop_account` is
 shared between the ladder and the factory — `factory.open_lineage` creates its
 account through `control.account_add`, the same call the ladder uses — so every

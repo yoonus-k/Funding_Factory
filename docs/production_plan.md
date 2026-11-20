@@ -1,8 +1,8 @@
 # WWA — From Simulator to Trading System
 
-> **Status: all six phases of §11 are implemented.** Phases 0–4 in `wwa/live/`
-> (schema v8); Phase 5 in `wwa/store/live.py` + `checks/livecheck.py`; Phase 6 in
-> `ops/calibrate_live.py` and the three firm rules now modelled in `wwa/`
+> **Status: all six phases of §11 are implemented.** Phases 0–4 in `tradesync/live/`
+> (schema v8); Phase 5 in `tradesync/store/live.py` + `checks/livecheck.py`; Phase 6 in
+> `ops/calibrate_live.py` and the three firm rules now modelled in `tradesync/`
 > (`checks/doctrine.py` §6).
 >
 > **What remains before real money is operational, not architectural**: get a domain so
@@ -31,14 +31,14 @@
 > the same routing with **no EA change at all**. `/nodes/{id}/instructions` exists as a
 > read-only view of the reasoning.
 > **Supersedes** [platform_plan.md](platform_plan.md) §5–§7, which sketched a `live/`
-> adapter before the copier existed and before the `wwa/` package was restructured.
+> adapter before the copier existed and before the `tradesync/` package was restructured.
 > Its §1–§4 and §8 are history and remain accurate.
 
 Two working systems now exist in this repo and they share nothing:
 
 | | what it knows | what it cannot do |
 |---|---|---|
-| **`wwa/`** — the simulator | which accounts *should* be live at which moment, and why | place a trade |
+| **`tradesync/`** — the simulator | which accounts *should* be live at which moment, and why | place a trade |
 | **`Master_Slave_Copy/`** — the copier | how to get one trade onto N terminals | decide which terminals |
 
 This document is about the join between them.
@@ -116,7 +116,7 @@ overall drawdown limit does:**
 | **news / weekend / overnight restrictions** | position-level, not account-level; the copier must be able to refuse | tracked, not modelled |
 | **max total contracts / lots across accounts** | a real constraint on fleet width | tracked, not modelled |
 
-The first three are in `wwa/config/firms/*.yaml` and the engine applies them, **off by
+The first three are in `tradesync/config/firms/*.yaml` and the engine applies them, **off by
 default** so every figure measured before they existed still reproduces. The rest stay in
 the `firm` table (§4.3) only: a simulator config field the engine never reads is inert
 debt, and this repository has already paid that off once.
@@ -555,13 +555,13 @@ CREATE TABLE audit_log (
 
 ### 4.7 Views the dashboard reads
 
-> **Implemented in Python, not SQL.** `wwa/store/live.py` builds the model's own
+> **Implemented in Python, not SQL.** `tradesync/store/live.py` builds the model's own
 > dataclasses straight from the copier's tables, because the dashboard already had the
 > mapping layer it needed — `RunView` — and a SQL view would have been a *second* place
 > the schema is interpreted. The shapes below are still what the code produces; only the
 > mechanism differs. See `CLAUDE.md` § "The live fleet".
 
-Three views make `wwa/engine/views.py` work against live data with no second
+Three views make `tradesync/engine/views.py` work against live data with no second
 implementation — which is the same trick `RunView` already plays on stored runs:
 
 ```sql
@@ -585,7 +585,7 @@ CREATE VIEW v_equity    AS ...;   -- -> the equity curve, from account_snapshot
 
 ## 5. The control plane — the Fleet Manager
 
-A new service, `wwa/live/`, that is the simulator's `Pipeline` + `SeatingChart` pointed at
+A new service, `tradesync/live/`, that is the simulator's `Pipeline` + `SeatingChart` pointed at
 reality. It is the only writer of `seat`, `occupancy` and `routing_decision`.
 
 **Loop A — on each signal** (the hot path; budget < 200 ms end to end):
@@ -615,7 +615,7 @@ trading day at the firm's rollover hour, refresh `daily_start_balance`.
 `phase_transition`, `sit()` the next entrant with `start_step_for` — the collision push
 included, so two accounts promoted together still do not enter together.
 
-**Reuse, don't reimplement.** `wwa/engine/seating.py` is already pure: it takes a config and
+**Reuse, don't reimplement.** `tradesync/engine/seating.py` is already pure: it takes a config and
 integers and returns integers. The fleet manager imports it. The moment a duty rule exists
 in two places, this system has the bug `checks/parity.py` was written to prevent.
 
@@ -757,7 +757,7 @@ Each phase ships and is useful on its own.
 | ~~**2**~~ | ~~**Identity**~~ **DONE** | ~~`firm`, `prop_account`, `node`; bind `slave_id` → account → firm; `cash_flow`~~ — plus self-registering nodes, firm import from the simulator's YAML, and derived headroom | you cannot route to accounts you cannot name | 3–4 d |
 | ~~**3**~~ | ~~**The Fleet Manager**~~ **DONE** | ~~`seat`, `occupancy`, `routing_decision`, `fleet_policy`~~ — `/trades/active` became per-node instead of a new endpoint, so no EA change was needed; routing is unconditional, the shadow switch is deleted | **the phase that makes it the strategy instead of the control arm** | 2–3 w |
 | ~~**4**~~ | ~~**Safety**~~ **DONE** | ~~reconciliation, halts, daily-loss locks, proximity alerts, orphan detection, Telegram alerting~~ — plus per-account locks, a boot guard, an audit log and payout tracking | required before scaling past a handful of accounts | 1–2 w |
-| ~~**5**~~ | ~~**One dashboard**~~ **DONE** | `wwa/store/live.py` — `LiveView(RunView)` maps the copier's schema onto the model in Python rather than in SQL views; the Run Library gains a **📡 Live fleet** loader | the calendar becomes an operations screen, not a report | 1 w |
+| ~~**5**~~ | ~~**One dashboard**~~ **DONE** | `tradesync/store/live.py` — `LiveView(RunView)` maps the copier's schema onto the model in Python rather than in SQL views; the Run Library gains a **📡 Live fleet** loader | the calendar becomes an operations screen, not a report | 1 w |
 | ~~**6**~~ | ~~**Close the loop**~~ **DONE** | `ops/calibrate_live.py` solves a profile from the master's own record; `daily_loss_pct`, `min_trading_days` and `eval_fee_refundable` are now modelled, off by default | the simulator stops being illustrative and starts being predictive | 1 w |
 
 Phase 3 is the one that matters and phases 0–2 exist to make it safe. Phase 6 is the payoff:

@@ -34,7 +34,7 @@ import re
 import sys
 from pathlib import Path
 
-PAGE = Path(__file__).resolve().parents[1] / "wwa" / "live" / "web" / "dashboard.html"
+PAGE = Path(__file__).resolve().parents[1] / "tradesync" / "live" / "web" / "dashboard.html"
 
 #: Tokens that are deliberately theme-independent. A font stack does not have a
 #: light variant, and pretending it might would make rule 3 noise.
@@ -108,7 +108,7 @@ def main() -> int:
     check("the theme is set before the first paint",
           "dataset.theme" in head, True)
     check("a stored choice outranks the OS",
-          "localStorage.getItem('wwa-theme')" in head, True)
+          "localStorage.getItem('tradesync-theme')" in head, True)
     check("the button exists", full.count('id="theme-switch"'), 1)
     check("...and is wired", 'getElementById("theme-switch").addEventListener'
           in full, True)

@@ -104,7 +104,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, "/opt/tradesync")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from wwa.live import control, factory, fleet            # noqa: E402
+from tradesync.live import control, factory, fleet            # noqa: E402
 
 FIRM = "fundednext-100k"
 OLD_HOUR = 21

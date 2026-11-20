@@ -192,7 +192,7 @@ early warning that execution is degrading, and it cannot be seen any other way.
 
 ## 4. The sync — because typing it twice is how it dies
 
-`wwa/live/notion.py`, driven by `fleetctl notion push`, on the VPS.
+`tradesync/live/notion.py`, driven by `fleetctl notion push`, on the VPS.
 
 * **Reads** `/factory/state` and `fleet.cash_ledger()`. No new server code: the
   endpoint already returns `header`, `pairs`, `history` and `roles`.

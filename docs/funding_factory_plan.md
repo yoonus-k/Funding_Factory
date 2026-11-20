@@ -126,7 +126,7 @@ commission combined. Measured friction is already λ = 8.09% per round turn, and
                                        │ HTTPS
                                        ▼
                     ┌──── CONTROL HOST (VPS, Caddy + TLS) ────┐
-                    │  wwa/live API                            │
+                    │  tradesync/live API                            │
                     │    hedger.py   ← K, sunk ledger, mandate │
                     │    safety.py   ← staleness, orphans      │
                     │    SQLite      ← single source of truth  │
@@ -149,7 +149,7 @@ must not be done: it drops connection state, misses fills between switches, and 
 latency to the one path that cannot afford it.
 
 So: **one package, two entry points, two supervised processes.** This is not a
-compromise — it is also exactly how `wwa/live` already models nodes, so each role
+compromise — it is also exactly how `tradesync/live` already models nodes, so each role
 registers, pings and is judged alive by the existing machinery (§8).
 
 ### 4.3 The prop side is read-only. Always. No configuration.
@@ -355,7 +355,7 @@ tests/
 ### Server-side, unchanged in location
 
 `hedger.py` (ledger, `K`, friction estimator, mandate issuance), `factory_policy`, the
-new tables, and the Factory tab all stay in `wwa/live` — the control host is still the
+new tables, and the Factory tab all stay in `tradesync/live` — the control host is still the
 single source of truth.
 
 ### Deployment
@@ -479,7 +479,7 @@ a trade is entered.
 
 ## 7. Command Center integration
 
-The Command Center (`wwa/live/web/dashboard.html`, served at `/`, fed by
+The Command Center (`tradesync/live/web/dashboard.html`, served at `/`, fed by
 `/dashboard/data`) is an eight-tab glassmorphism SPA. The factory becomes a **ninth
 tab**, built from the existing `.glass-panel`, `.data-table`, `.portfolio-grid` and
 `.num.good/.bad` primitives so it looks native rather than bolted on.
@@ -602,7 +602,7 @@ Challenge parameters — target %, MLL %, trades-to-fail, profit split, fee — 
 
 ## 10. Data model
 
-Reusing what `wwa/live` already has:
+Reusing what `tradesync/live` already has:
 
 | Factory concept | Existing table |
 |---|---|

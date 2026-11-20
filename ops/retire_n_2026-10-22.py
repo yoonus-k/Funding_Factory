@@ -59,7 +59,7 @@ import sys
 
 sys.path.insert(0, "/opt/tradesync")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-os.environ.setdefault("WWA_TRADESYNC_DB", "/opt/tradesync/tradesync.db")
+os.environ.setdefault("TRADESYNC_DB", "/opt/tradesync/tradesync.db")
 
 if len(sys.argv) < 2:
     raise SystemExit(__doc__)
@@ -87,7 +87,7 @@ if not APPLY:
     src.close()
     DB = target
 
-from wwa.live import control, factory, fleet, hedger       # noqa: E402
+from tradesync.live import control, factory, fleet, hedger       # noqa: E402
 
 conn = sqlite3.connect(DB, timeout=30.0)
 conn.row_factory = sqlite3.Row

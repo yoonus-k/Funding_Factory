@@ -20,14 +20,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-DB = Path(tempfile.mkdtemp()) / "wwa.db"
-os.environ["WWA_DB"] = str(DB)
+DB = Path(tempfile.mkdtemp()) / "simulator.db"
+os.environ["TRADESYNC_SIM_DB"] = str(DB)
 
 import numpy as np  # noqa: E402
 
 from checks.common import run  # noqa: E402  (one config definition for every check)
-from wwa.models.enums import Phase  # noqa: E402
-from wwa.store.ledger import SCHEMA_VERSION, RunStore, SchemaVersionError  # noqa: E402
+from tradesync.models.enums import Phase  # noqa: E402
+from tradesync.store.ledger import SCHEMA_VERSION, RunStore, SchemaVersionError  # noqa: E402
 
 checks: list[bool] = []
 

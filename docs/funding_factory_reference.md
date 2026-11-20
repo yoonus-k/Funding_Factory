@@ -15,7 +15,7 @@ are, and which invariants must not be broken. For the day-to-day button-by-
 button guide see
 [`Prop_Hedge/docs/factory_operating_guide.md`](../../Prop_Hedge/docs/factory_operating_guide.md);
 for the trade copier and the ladder — a separate system sharing this database —
-see [`wwa/live/README.md`](../wwa/live/README.md).
+see [`tradesync/live/README.md`](../tradesync/live/README.md).
 
 ---
 
@@ -34,7 +34,7 @@ see [`wwa/live/README.md`](../wwa/live/README.md).
 │                                            │   │                            │
 │  Funding Factory.bat → the setup window    │   │  Caddy → TLS               │
 └────────────────────────────────────────────┘   └────────────────────────────┘
-   prop_hedge/ + Include/ + Tools/                 wwa/ + checks/ + ops/
+   prop_hedge/ + Include/ + Tools/                 tradesync/ + checks/ + ops/
             ONE REPOSITORY, TWO RUNTIMES: Wine+MetaTrader5 | Linux venv
 ```
 
@@ -394,7 +394,7 @@ general rule: **a line that repeats is a condition, not news.**
 
 ```powershell
 Set-Location "D:\...\Prop_Hedge"          # the one repository
-$out = .\wwa\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.trading2030.online 2>&1
+$out = .\tradesync\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.trading2030.online 2>&1
 $out | Select-String -Pattern "\[4/4\]|health ->|Done\." | Select-Object -Last 4
 ```
 

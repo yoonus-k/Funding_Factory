@@ -1,0 +1,15 @@
+fastapi==0.115.0
+uvicorn==0.30.6
+pydantic==2.9.2
+pyyaml==6.0.2
+
+# The control centre draws the REAL rotation calendar -- the same Vega-Lite spec
+# `tradesync/viz/calendar.py` builds for the Streamlit dashboard, served as JSON and
+# rendered by vega-embed in the browser. That needs the chart code on the box,
+# and the chart code needs frames. The alternative was a second implementation
+# of the calendar in JavaScript, which is the one thing this repository has
+# repeatedly paid for. Neither streamlit nor plotly is needed -- only the
+# Altair spec builder and what it stands on.
+numpy==2.1.1
+pandas==2.2.3
+altair==5.4.1

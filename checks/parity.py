@@ -9,10 +9,10 @@ diversification the simulator exists to measure.
 The second half is newer and just as important. The two drivers used to carry
 their own defaults, and those drifted too (a 3-trade day vs a 5-trade day, a
 0.55 common shock vs 0.03). Both now compose their config from
-`wwa/config/*.yaml` via `SimulationConfig.from_preset`, and this asserts that a
+`tradesync/config/*.yaml` via `SimulationConfig.from_preset`, and this asserts that a
 bare CLI invocation lands on exactly the same config a bare preset does.
 
-Run after any change to `wwa/cli`, `wwa/app` or `wwa/engine`.
+Run after any change to `tradesync/cli`, `tradesync/app` or `tradesync/engine`.
 
     python checks/parity.py
 """
@@ -28,11 +28,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from wwa.cli import main as cli  # noqa: E402
-from wwa.engine import WWASimulator  # noqa: E402
-from wwa.models import presets  # noqa: E402
-from wwa.models.config import PHASE_FIELDS, SimulationConfig  # noqa: E402
-from wwa.models.enums import Phase  # noqa: E402
+from tradesync.cli import main as cli  # noqa: E402
+from tradesync.engine import WWASimulator  # noqa: E402
+from tradesync.models import presets  # noqa: E402
+from tradesync.models.config import PHASE_FIELDS, SimulationConfig  # noqa: E402
+from tradesync.models.enums import Phase  # noqa: E402
 
 failures: list[str] = []
 
@@ -100,7 +100,7 @@ check("no week-denominated config field", week_named,
 # simulator has no clock and no economic calendar -- its horizon is a count of
 # trades, not a span of time, so there is no minute for a release to land on. A
 # config field the engine never reads is the inert-parameter debt this repo has
-# already paid off once, and `wwa/live/news.py` holds its own defaults precisely
+# already paid off once, and `tradesync/live/news.py` holds its own defaults precisely
 # so `defaults.yaml` does not have to carry eight settings nothing in `engine/`
 # would ever consult.
 check("no news setting leaks into the simulator's config",

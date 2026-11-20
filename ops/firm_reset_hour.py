@@ -78,8 +78,8 @@ import pathlib
 import sqlite3
 import sys
 
-# **BEFORE IMPORTING `wwa.live`.** `db` picks a default database at import and
-# prints "WWA_TRADESYNC_DB is unset -- falling back to ... If a service is
+# **BEFORE IMPORTING `tradesync.live`.** `db` picks a default database at import and
+# prints "TRADESYNC_DB is unset -- falling back to ... If a service is
 # running against a different file, this process is writing to the wrong
 # database." This tool connects to the path given on the command line and
 # never uses that default, so the warning is false here -- and a false warning
@@ -87,12 +87,12 @@ import sys
 # fails accounts, is exactly the sort of thing that makes a correct run look
 # wrong. Pointing the variable at the same file silences it honestly.
 if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
-    os.environ.setdefault("WWA_TRADESYNC_DB", os.path.abspath(sys.argv[1]))
+    os.environ.setdefault("TRADESYNC_DB", os.path.abspath(sys.argv[1]))
 
 sys.path.insert(0, "/opt/tradesync")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from wwa.live import control, factory, fleet            # noqa: E402
+from tradesync.live import control, factory, fleet            # noqa: E402
 
 
 def main() -> int:

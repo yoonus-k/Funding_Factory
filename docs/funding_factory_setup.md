@@ -16,7 +16,7 @@
 >
 > Design rationale: [funding_factory_plan.md](funding_factory_plan.md).
 > The ladder's own runbooks — which still apply and are *not* repeated here —
-> are `wwa/live/README.md` steps 0–7 and
+> are `tradesync/live/README.md` steps 0–7 and
 > `docs/deploy_hostinger.md`.
 
 **Do the whole thing on DEMO accounts first.** Every step below works identically
@@ -29,7 +29,7 @@ fills land close enough to each other for the model's numbers to be achievable.
 
 ```
 ┌─ YOUR PC ─────────────────────────┐   ┌─ VPS ──────────────────────────┐
-│ FundedNext terminal  (you trade)  │   │ wwa.live.api  + dashboard      │
+│ FundedNext terminal  (you trade)  │   │ tradesync.live.api  + dashboard      │
 │ FundedNext terminal  (investor)   │   │   hedger.py  — K, sunk ledger  │
 │   └─ prop_hedge --role prop ──────┼──►│   SQLite     — the record      │
 └───────────────────────────────────┘   │                                 │
@@ -112,7 +112,7 @@ swaps, and preserves `tradesync.env`:
 
 ```powershell
 cd D:\Users\yoonus\documents\GitHub\Trading\Prop_Hedge
-.\wwa\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.trading2030.online
+.\tradesync\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.trading2030.online
 ```
 
 **Do not append `2>&1` to that command.** Windows PowerShell wraps a native exe's
@@ -131,7 +131,7 @@ scp /tmp/wwa-deploy.tgz 31.97.125.105:/tmp/
 ssh 31.97.125.105 'set -e
   rm -rf /root/wwa-deploy && mkdir -p /root/wwa-deploy
   tar -xzf /tmp/wwa-deploy.tgz -C /root/wwa-deploy && rm -f /tmp/wwa-deploy.tgz
-  cd /root/wwa-deploy && DOMAIN=sync.trading2030.online bash wwa/live/deploy.sh'
+  cd /root/wwa-deploy && DOMAIN=sync.trading2030.online bash tradesync/live/deploy.sh'
 ```
 
 **3.3 Confirm the migration landed.**
@@ -170,7 +170,7 @@ closed. Take these from FundedNext's own page, not from this file.
 ssh 31.97.125.105
 cd /opt/tradesync && set -a && . ./tradesync.env && set +a
 
-./venv/bin/python -m wwa.live.fleetctl firm add \
+./venv/bin/python -m tradesync.live.fleetctl firm add \
     --firm fundednext-100k --label "FundedNext Stellar 2-Step 100k" \
     --eval-fee 600 --eval-start-balance 100000 \
     --eval-p1-target-pct 8 --eval-p2-target-pct 5 --eval-fail-pct 10 \
@@ -198,7 +198,7 @@ does not:
 ```bash
 ssh 31.97.125.105
 cd /opt/tradesync && set -a && . ./tradesync.env && set +a
-./venv/bin/./venv/bin/python -m wwa.live.fleetctl factory policy --symbol-map "XAUUSD:XAUUSDm"
+./venv/bin/./venv/bin/python -m tradesync.live.fleetctl factory policy --symbol-map "XAUUSD:XAUUSDm"
 ```
 
 <details><summary>how v1 was written</summary>
@@ -206,7 +206,7 @@ cd /opt/tradesync && set -a && . ./tradesync.env && set +a
 This is where every moving part lives. One row, versioned, audited.
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl factory policy \
+./venv/bin/python -m tradesync.live.fleetctl factory policy \
     --symbol-map "XAUUSD:XAUUSDm" \
     --n-eval1 3 --n-eval2 3 --n-funded 5 \
     --ratio 0.5 \
@@ -227,7 +227,7 @@ There are deliberately **no spread/slippage/commission flags**. Live friction is
 denominator. Those three numbers are inputs to the MQL5 **backtest**, where there
 are no real fills to measure.
 
-`./venv/bin/python -m wwa.live.fleetctl factory policy` with no flags prints the current one.
+`./venv/bin/python -m tradesync.live.fleetctl factory policy` with no flags prints the current one.
 
 ---
 
@@ -290,7 +290,7 @@ terminal:
 file ends up in a git history eventually:
 
 ```powershell
-[Environment]::SetEnvironmentVariable('PH_MASTER_KEY',     '<WWA_MASTER_KEY from the VPS>', 'Machine')
+[Environment]::SetEnvironmentVariable('PH_MASTER_KEY',     '<TRADESYNC_MASTER_KEY from the VPS>', 'Machine')
 [Environment]::SetEnvironmentVariable('PH_PROP_PASSWORD',  '<investor password>',           'Machine')
 [Environment]::SetEnvironmentVariable('PH_HEDGE_PASSWORD', '<exness password>',             'Machine')
 ```
@@ -330,7 +330,7 @@ external process over IPC and nothing reloads it for you.
 ## Step 7 — open the first lineage
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl factory open --firm fundednext-100k --fee 600
+./venv/bin/python -m tradesync.live.fleetctl factory open --firm fundednext-100k --fee 600
 ```
 
 ```
@@ -349,7 +349,7 @@ Credentials can arrive later — `fleetctl.py account credentials` fills them in
 Seed the bankroll if you have not:
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl cash add --kind deposit --amount 3000 --note "factory capital"
+./venv/bin/python -m tradesync.live.fleetctl cash add --kind deposit --amount 3000 --note "factory capital"
 ```
 
 ---
@@ -360,7 +360,7 @@ Trade the prop account normally. The agents compute every hedge, log it, mark it
 to market, and **send nothing**.
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl factory status
+./venv/bin/python -m tradesync.live.fleetctl factory status
 ```
 
 What you are actually measuring:
@@ -376,9 +376,9 @@ What you are actually measuring:
 Tell the agents the stage outcomes as they happen:
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl factory advance passed --login <new> --server <new>
-./venv/bin/python -m wwa.live.fleetctl factory advance blown
-./venv/bin/python -m wwa.live.fleetctl factory graduate --net 4000
+./venv/bin/python -m tradesync.live.fleetctl factory advance passed --login <new> --server <new>
+./venv/bin/python -m tradesync.live.fleetctl factory advance blown
+./venv/bin/python -m tradesync.live.fleetctl factory graduate --net 4000
 ```
 
 **Phase 0 is over when the readiness badge goes green**, which needs three things
@@ -407,7 +407,7 @@ python checks/factorycheck.py    # the invariants
 **Phase 1 — confirm each hedge by hand.**
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl factory policy --execute 1 --confirm 1 \
+./venv/bin/python -m tradesync.live.fleetctl factory policy --execute 1 --confirm 1 \
     --note "phase 1: manual confirm"
 ```
 
@@ -421,7 +421,7 @@ Factory tab with a **✔ send** button.
 **Phase 2 — automatic.**
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl factory policy --execute 1 --confirm 0 --ratio 0.5 \
+./venv/bin/python -m tradesync.live.fleetctl factory policy --execute 1 --confirm 0 --ratio 0.5 \
     --note "phase 2: automatic"
 ```
 
@@ -434,7 +434,7 @@ Raise `--ratio` only against your own measured numbers, not the backtest's.
 **Each trading session**
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl factory status
+./venv/bin/python -m tradesync.live.fleetctl factory status
 ```
 
 Three things to actually look at:
@@ -449,8 +449,8 @@ Three things to actually look at:
 it on the ladder when you want:
 
 ```bash
-./venv/bin/python -m wwa.live.fleetctl seat --account <id> --phase funded
-./venv/bin/python -m wwa.live.fleetctl factory open --firm fundednext-100k   # next challenge
+./venv/bin/python -m tradesync.live.fleetctl seat --account <id> --phase funded
+./venv/bin/python -m tradesync.live.fleetctl factory open --firm fundednext-100k   # next challenge
 ```
 
 **Weekly** — check `factory status`'s effectiveness block. If the verdict says the
@@ -472,7 +472,7 @@ the lever is `--ratio`.
 | basis consistently > 300 pts | place prop entries as **pendings** — the mirror then rests at the prop order's own price and both fill at the same number by construction, so the basis is zero rather than small. (300, not 30: see the median-basis row above.) |
 | `PROP TRADE IS UNHEDGED` (critical) | the hedge leg closed first (its SL, or margin). The factory cannot close a prop trade by design — **close it by hand.** |
 | `this process is already bound to terminal '...'` | you ran both roles in one process. They must be two. |
-| agent runs, dashboard shows nothing | wrong `control_url`, or `PH_MASTER_KEY` ≠ the VPS's `WWA_MASTER_KEY`. 401s do not stop the heartbeat, so it can look healthy. |
+| agent runs, dashboard shows nothing | wrong `control_url`, or `PH_MASTER_KEY` ≠ the VPS's `TRADESYNC_MASTER_KEY`. 401s do not stop the heartbeat, so it can look healthy. |
 | `outbox_unsent` climbing | control host unreachable. The agent keeps hedging off its cached mandate and catches up — by design. |
 
 ### Rollback

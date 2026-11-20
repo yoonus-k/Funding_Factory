@@ -10,15 +10,15 @@ the other — they talk over HTTP and always did.
 | what | where | runs on |
 |------|-------|---------|
 | the agents — watch the prop terminal, mirror onto the hedge terminal | `prop_hedge/`, `agents/` | **Windows** Python + `MetaTrader5` (under Wine on the VPS) |
-| the control plane — dashboard, router, hedger, SQLite | `wwa/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
-| the simulator the model is derived from, and its checks | `wwa/engine`, `wwa/models`, `wwa/store`, `wwa/viz`, `checks/`, `ops/` | the same Linux venv |
+| the control plane — dashboard, router, hedger, SQLite | `tradesync/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
+| the simulator the model is derived from, and its checks | `tradesync/engine`, `tradesync/models`, `tradesync/store`, `tradesync/viz`, `checks/`, `ops/` | the same Linux venv |
 | the Strategy Tester EA | `*.mq5`, `Include/`, `Tools/` | MetaTrader 5, built by `build.sh` |
 
 **The two runtimes are not an accident and must stay separate.** `MetaTrader5`
 is Windows-only, so the agent host cannot be the control host. `pyproject.toml`
 lists its packages explicitly, so `pip install .` on an edge host installs
-`prop_hedge` and nothing else — no numpy, no fastapi. `wwa/live/push.ps1` ships
-the `wwa` directory by name for the same reason: deployment is per-part, not
+`prop_hedge` and nothing else — no numpy, no fastapi. `tradesync/live/push.ps1` ships
+the `tradesync` directory by name for the same reason: deployment is per-part, not
 per-repository.
 
 Two processes, always. The `MetaTrader5` package binds a process to exactly one

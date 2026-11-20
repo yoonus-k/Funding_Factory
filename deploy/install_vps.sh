@@ -75,10 +75,10 @@ mkdir -p "$SECRET_DIR"
 ln -sfn "$APP" "$SECRET_DIR/app"
 if [ ! -f "$ENV_FILE" ]; then
     # The agents authenticate with the MASTER key, which this box already has
-    # under its wwa name. Seeding it here means the install needs no secret
+    # under its control-plane name. Seeding it here means the install needs no secret
     # typed in, and the dashboard key is deliberately NOT copied: it opens
     # different doors and the two get confused constantly.
-    MK=$(sed -n 's/^WWA_MASTER_KEY=//p' /opt/tradesync/tradesync.env | head -1)
+    MK=$(sed -n 's/^TRADESYNC_MASTER_KEY=//p' /opt/tradesync/tradesync.env | head -1)
     {
         echo "# Secrets for the Funding Factory agents. Root-only."
         echo "# Read by systemd (EnvironmentFile=) and by the setup window."
@@ -338,7 +338,7 @@ heal)
     #           hedged -- this is exactly what happened to the terminals on 1
     #           and 2 September, and it is the reason this check exists rather
     #           than just a liveness one.
-    DB=${WWA_TRADESYNC_DB:-/opt/tradesync/tradesync.db}
+    DB=${TRADESYNC_DB:-/opt/tradesync/tradesync.db}
     STALE=${FACTORY_STALE_S:-180}
     for u in "${UNITS[@]}"; do
         systemctl is-enabled "$u" >/dev/null 2>&1 || continue

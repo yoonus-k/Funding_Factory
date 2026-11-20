@@ -50,7 +50,7 @@ from datetime import datetime, timedelta
 # same script rehearses against a downloaded snapshot on a laptop.
 sys.path.insert(0, "/opt/tradesync")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-os.environ.setdefault("WWA_TRADESYNC_DB", "/opt/tradesync/tradesync.db")
+os.environ.setdefault("TRADESYNC_DB", "/opt/tradesync/tradesync.db")
 
 DB = sys.argv[1]
 APPLY = "--apply" in sys.argv
@@ -67,8 +67,8 @@ if not APPLY:
     shutil.copy(DB, target)
     DB = target
 
-from wwa.live import factory, fleet                           # noqa: E402
-from wwa.live.db import now as db_now                         # noqa: E402
+from tradesync.live import factory, fleet                           # noqa: E402
+from tradesync.live.db import now as db_now                         # noqa: E402
 
 conn = sqlite3.connect(DB, timeout=30.0)
 conn.row_factory = sqlite3.Row

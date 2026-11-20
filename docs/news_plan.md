@@ -77,7 +77,7 @@ tab. **No EA change and no recompile** — see §5, which is the single biggest
 reason to build it this way.
 
 ```
-wwa/live/news.py        the rule, once
+tradesync/live/news.py        the rule, once
   refresh()             fetch + ingest + stamp        <- systemd timer / button
   ingest(conn, items)   parse + upsert                <- what the checks drive
   selected()            which events black out
@@ -179,7 +179,7 @@ ticket has left `/orders/pending` (`CheckForDeletedOrders`). Withdrawing the
 decision makes the ticket vanish from that node's lists and the terminal does the
 rest, within about one second, using its own market close at its own price.
 
-**3. `wwa/viz/palette.py: GHOST_BY_DESIGN` gains `news_blackout`.** A rest for
+**3. `tradesync/viz/palette.py: GHOST_BY_DESIGN` gains `news_blackout`.** A rest for
 news is by design, not a fault, so the ghost cell draws dark grey rather than
 wearing the amber stroke that means a terminal is dead.
 
@@ -247,7 +247,7 @@ entirely. Shipped at 10/10 because that is what was asked; the argument goes in
 the tab's help text so the setting explains itself.
 
 **5. THE NEWS GUARD IS NOT THE KILL SWITCH.** It must never call `db.set_halt`.
-`wwa/live/db.py` says in as many words that a halt which clears itself is worse
+`tradesync/live/db.py` says in as many words that a halt which clears itself is worse
 than no halt, because you believe you have one. A news blackout clears itself by
 design. Separate gate, separate word, reported separately on `/admin/status` and
 `/health`.
@@ -323,7 +323,7 @@ the calendar draws the grey column that says why.
 
 Per the standing rule that CLI-only is not shipped.
 
-- **`wwa/live/news.py`** — the rule, once.
+- **`tradesync/live/news.py`** — the rule, once.
 - **`control.py`** — `news_refresh`, `news_ignore(news_id, ignored, note)`,
   `news_blackout_add(from, to, note)`, `news_blackout_clear`. All audited.
 - **`control_api.py`** — `POST /control/news/refresh`,
@@ -370,13 +370,13 @@ so the parser is testable offline; one separate, opt-in check does a real fetch.
 - the page still parses (`node --check`, already in place)
 
 And one line in `checks/parity.py`: **no news field may reach
-`wwa/models/config.py`.** The simulator has no clock and no calendar; a config
+`tradesync/models/config.py`.** The simulator has no clock and no calendar; a config
 field the engine never reads is the inert-parameter debt this repo has already
 paid off once.
 
 ## 9. What does not change
 
-- `wwa/engine/`, `wwa/models/`, `wwa/config/` — untouched. Live-only, exactly as
+- `tradesync/engine/`, `tradesync/models/`, `tradesync/config/` — untouched. Live-only, exactly as
   `signal_ttl_seconds` and `node_stale_seconds` are.
 - **`Trade_S.mq5` and `Trade_M.mq5` — no change and no recompile.** The whole
   guard rides on withdrawal from the two lists the EA already polls and already

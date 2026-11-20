@@ -11,7 +11,7 @@ Two jobs, both about surviving a restart:
    process that created it. A hedge role that restarted with an empty map would
    see its own live hedges as strangers.
 
-SQLite in WAL mode, same choice as `wwa/live/db.py`, for the same reason: a
+SQLite in WAL mode, same choice as `tradesync/live/db.py`, for the same reason: a
 reader (the dashboard poller) must not block the writer.
 """
 

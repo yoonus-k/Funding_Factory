@@ -16,13 +16,13 @@ dist/
 # Machine-local setup state written by the setup window.
 agents/.setup.json
 
-# ---- the simulator (wwa/, checks/, ops/) ----------------------------------
+# ---- the simulator (tradesync/, checks/, ops/) ----------------------------------
 /artifacts
-# Run ledger (wwa/store/ledger.py). Local data, not source.
-# Override the location with the WWA_DB environment variable.
-wwa.db
-wwa.db-wal
-wwa.db-shm
+# Run ledger (tradesync/store/ledger.py). Local data, not source.
+# Override the location with the TRADESYNC_SIM_DB environment variable.
+simulator.db
+simulator.db-wal
+simulator.db-shm
 
 # ---- LIVE DATA AND CREDENTIALS, which must never reach a commit -----------
 # The bootstrap key is a working admin credential and the .env carries
@@ -33,14 +33,14 @@ tradesync.db-wal
 tradesync.db-shm
 bootstrap_admin_key.txt
 *.env
-wwa/live/*.bak
+tradesync/live/*.bak
 # Snapshots pulled off the VPS for inspection in a SQL client. Same live data
 # as the file above, under a different name -- the pattern above is matched on
 # the NAME, so a copy called anything else is not covered by it.
 /snapshots/
 
 # ---- compiled EAs ---------------------------------------------------------
-# `wwa/live/ea/build/` is generated. PropHedgeSimulator.ex5 at the root is NOT
+# `tradesync/live/ea/build/` is generated. PropHedgeSimulator.ex5 at the root is NOT
 # ignored on purpose: the Strategy Tester loads the binary, and the repo is
 # where it is published from.
-wwa/live/ea/build/
+tradesync/live/ea/build/

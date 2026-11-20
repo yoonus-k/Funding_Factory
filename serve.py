@@ -5,11 +5,11 @@ centre you manage the fleet from.
     python serve.py --host 0.0.0.0 --port 8080 --reload
 
 On the VPS this is not what runs: systemd runs uvicorn against
-`wwa.live.api:app` directly, behind Caddy. This exists so the same service can
+`tradesync.live.api:app` directly, behind Caddy. This exists so the same service can
 be brought up on a laptop against a copy of `tradesync.db` -- which is how you
 try a settings change before it touches real accounts.
 
-Point it at a database with `WWA_TRADESYNC_DB=/path/to/tradesync.db`.
+Point it at a database with `TRADESYNC_DB=/path/to/tradesync.db`.
 """
 
 import argparse
@@ -26,7 +26,7 @@ def load_env(path: Path) -> list[str]:
     A hand-rolled five-line parser rather than python-dotenv, because this is
     the only place that needs it and the live service has no business gaining a
     dependency for a laptop convenience. Anything already exported wins, so
-    `WWA_TRADESYNC_DB=... python serve.py` still points where you said.
+    `TRADESYNC_DB=... python serve.py` still points where you said.
     """
     if not path.exists():
         return []
@@ -59,7 +59,7 @@ def main() -> int:
         print(f"[env] {args.env}: {', '.join(loaded)}")
 
     import uvicorn
-    uvicorn.run("wwa.live.api:app", host=args.host, port=args.port, reload=args.reload)
+    uvicorn.run("tradesync.live.api:app", host=args.host, port=args.port, reload=args.reload)
     return 0
 
 

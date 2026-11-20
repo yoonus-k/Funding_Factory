@@ -23,9 +23,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from wwa.engine import WWASimulator  # noqa: E402
-from wwa.models import presets  # noqa: E402
-from wwa.models.config import SimulationConfig  # noqa: E402
+from tradesync.engine import WWASimulator  # noqa: E402
+from tradesync.models import presets  # noqa: E402
+from tradesync.models.config import SimulationConfig  # noqa: E402
 
 ARTIFACTS = ROOT / "artifacts"
 

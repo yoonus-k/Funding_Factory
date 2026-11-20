@@ -37,12 +37,12 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from checks.common import doctrine_cfg as cfg, section  # noqa: E402
-from wwa.engine.market import MarketModel  # noqa: E402
-from wwa.engine.seating import rotation_offset  # noqa: E402
-from wwa.engine.simulator import WWASimulator  # noqa: E402
-from wwa.models import presets  # noqa: E402
-from wwa.models.config import SimulationConfig  # noqa: E402
-from wwa.models.enums import CashFlow, Phase, Reason  # noqa: E402
+from tradesync.engine.market import MarketModel  # noqa: E402
+from tradesync.engine.seating import rotation_offset  # noqa: E402
+from tradesync.engine.simulator import WWASimulator  # noqa: E402
+from tradesync.models import presets  # noqa: E402
+from tradesync.models.config import SimulationConfig  # noqa: E402
+from tradesync.models.enums import CashFlow, Phase, Reason  # noqa: E402
 
 failures: list[str] = []
 SEEDS = range(1, 26)

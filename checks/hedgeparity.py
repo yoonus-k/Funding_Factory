@@ -6,7 +6,7 @@ There are three implementations of the same arithmetic and only this file stops
 them drifting:
 
     MQL5 Prop_Hedge simulator   the invariants.  THE ORACLE.
-    wwa/live/hedger.py          the live ledger: sunk cost, K, friction
+    tradesync/live/hedger.py          the live ledger: sunk cost, K, friction
     prop_hedge/sizing.py        one formula on the agent: lots from K
 
 Same convention as `checks/parity.py` and `checks/doctrine.py`: **when the two
@@ -33,7 +33,7 @@ AGENT = ROOT.parent / "Prop_Hedge"
 if AGENT.exists():
     sys.path.insert(0, str(AGENT))
 
-from wwa.live import factory, hedger, schema
+from tradesync.live import factory, hedger, schema
 
 FAILURES: list[str] = []
 

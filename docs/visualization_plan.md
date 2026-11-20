@@ -1,7 +1,7 @@
 # WWA Simulator — Visualization & Traceability Plan
 
 > **STATUS: implemented.** The charts, the rotation calendar and the
-> account-level drill-down all ship in `wwa/viz/` and the Streamlit app. Kept
+> account-level drill-down all ship in `tradesync/viz/` and the Streamlit app. Kept
 > as the record of what each view is for.
 
 **Goal:** see the whole machine at a glance, then trace any single account down to the individual trade that killed it — without switching tools or reading raw CSVs.

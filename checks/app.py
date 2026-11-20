@@ -25,11 +25,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-os.environ["WWA_DB"] = str(Path(tempfile.mkdtemp()) / "apptest.db")
+os.environ["TRADESYNC_SIM_DB"] = str(Path(tempfile.mkdtemp()) / "apptest.db")
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-from wwa.models import presets  # noqa: E402
+from tradesync.models import presets  # noqa: E402
 
 APP = str(ROOT / "dashboard.py")
 failures: list[tuple[str, str]] = []

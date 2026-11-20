@@ -107,7 +107,7 @@ simulator exists to test has a published answer key that has never been checked.
 trading week is 25 steps, so the configured period is **1 week**, not 5. It is
 4 days ON / 1 day OFF — five times too fast.
 
-Worse is the phase. [`simulator.py:81-89`](../wwa/engine/simulator.py#L81-L89) sets
+Worse is the phase. [`simulator.py:81-89`](../tradesync/engine/simulator.py#L81-L89) sets
 `rotation_offset = account_id % (on + off)` → offsets 0,1,2,3,4 inside a 25-step
 period. Measured duty table for the five opening accounts:
 
@@ -176,7 +176,7 @@ Three separate defects, all mine:
 
 ### 3.1 `Slot` — the object that fixes both problems
 
-New model in `wwa/models/slot.py`; seating logic in `wwa/engine/seating.py`.
+New model in `tradesync/models/slot.py`; seating logic in `tradesync/engine/seating.py`.
 
 ```python
 @dataclass(frozen=True)

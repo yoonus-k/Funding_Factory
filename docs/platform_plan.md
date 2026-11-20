@@ -2,7 +2,7 @@
 
 > **Status:** §2 (Tier Grid), §3 (data plumbing), §4 (SQLite ledger) and the two model
 > decisions in §8 are **implemented**. §5's duplicate model is gone — the restructure into
-> `wwa/` did it, and `checks/parity.py` keeps it gone.
+> `tradesync/` did it, and `checks/parity.py` keeps it gone.
 >
 > **§5–§7 are superseded by [production_plan.md](production_plan.md).** They sketched a
 > `live/` adapter before the trade copier existed and before the package layout settled;
@@ -319,7 +319,7 @@ and [wwa_engine.py](../wwa_engine.py)) with drifted rules. Adding a third consum
 against that is not viable. Proposed layout:
 
 ```
-wwa/
+tradesync/
   core/     rules.py     phase transitions, risk sizing, payout locking, fail thresholds
             model.py     Account, TradeEvent, CashEvent, EquityEvent
             config.py    one SimulationConfig + presets

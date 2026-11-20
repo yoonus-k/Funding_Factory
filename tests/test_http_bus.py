@@ -5,7 +5,7 @@ This file exists because of a live failure. The agent ran for hours logging
 instantly. Two independent defects, both on this path, neither visible to any
 other test:
 
-  1. the bus sent `X-Dashboard-Key`; `wwa/live/auth.py` reads `X-API-Key`, so
+  1. the bus sent `X-Dashboard-Key`; `tradesync/live/auth.py` reads `X-API-Key`, so
      every request 401'd -- mandate, publish, poll and heartbeat alike;
   2. `/factory/mandate` answers `{"mandate": {...}}`, and the envelope was fed
      straight to `Mandate.from_dict`, which read none of its own fields and
@@ -14,7 +14,7 @@ other test:
 The suite was 84 tests green throughout, because every one of them runs on
 `LocalBus` and `FakeSession`. Nothing asserted what actually goes on the wire.
 These do: the headers are checked by NAME against the server's constant, and the
-payload shapes are copied from the endpoints in `wwa/live/factory_api.py`.
+payload shapes are copied from the endpoints in `tradesync/live/factory_api.py`.
 """
 
 import json
@@ -32,7 +32,7 @@ from prop_hedge.events import Event, Kind, Side
 from prop_hedge.mandate import MandateCache
 from prop_hedge.store import Store
 
-# wwa/live/auth.py: KEY_HEADER / NODE_HEADER. If these are ever renamed server
+# tradesync/live/auth.py: KEY_HEADER / NODE_HEADER. If these are ever renamed server
 # side, this is the test that should go red.
 KEY_HEADER = "X-API-Key"
 NODE_HEADER = "X-Node-Id"

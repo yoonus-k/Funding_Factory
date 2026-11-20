@@ -65,19 +65,19 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
-# **BEFORE IMPORTING `wwa.live`.** `db` picks a default database at import and
+# **BEFORE IMPORTING `tradesync.live`.** `db` picks a default database at import and
 # warns that a service running against a different file means this process is
 # writing to the wrong database. This tool connects to the path given on the
 # command line and never uses that default, so the warning is false here --
 # and a false warning about the wrong database, on a tool that edits money, is
 # exactly what makes a correct run look wrong.
 if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
-    os.environ.setdefault("WWA_TRADESYNC_DB", os.path.abspath(sys.argv[1]))
+    os.environ.setdefault("TRADESYNC_DB", os.path.abspath(sys.argv[1]))
 
 sys.path.insert(0, "/opt/tradesync")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from wwa.live import control, factory, fleet            # noqa: E402
+from tradesync.live import control, factory, fleet            # noqa: E402
 
 #: A cent. Money is stored as REAL, so "sums to zero" has to mean "sums to
 #: less than the smallest unit anybody can transfer".

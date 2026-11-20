@@ -201,9 +201,9 @@ definition above; the mandate carries `deficit`, `lambda_net` and `n_left`;
 
 | file | change |
 |---|---|
-| `wwa/live/hedger.py` | `stage_deficit` column; signed accumulation in `observe_trade`; mandate fields |
-| `wwa/live/factory.py` | policy exclusivity (cost-aware K **xor** deficit carry) |
-| `wwa/live/schema.py` | v21 — one column |
+| `tradesync/live/hedger.py` | `stage_deficit` column; signed accumulation in `observe_trade`; mandate fields |
+| `tradesync/live/factory.py` | policy exclusivity (cost-aware K **xor** deficit carry) |
+| `tradesync/live/schema.py` | v21 — one column |
 | `prop_hedge/sizing.py` | gross-up + carry, both fenced |
 | `prop_hedge/roles/hedge.py` | exit grace window |
 | `prop_hedge/mandate.py` | carry the new fields |

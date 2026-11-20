@@ -78,7 +78,7 @@ already parameterised:
 
 - `push.ps1 -VpsHost <ip> -Domain <host>` — no hardcoded host
 - `deploy.sh` mints its own dashboard and master key on a virgin box
-- `WWA_TRADESYNC_DB` already selects the database file
+- `TRADESYNC_DB` already selects the database file
 - the master EA carries one `API_URL` input
 
 The only hardcoded address in the codebase is `pull_db.ps1`'s default `-VpsHost`,
@@ -276,7 +276,7 @@ CREATE TABLE event (
 - prune past 7 days, reusing the `last_prune_at` meta pattern in `executions.py`
 
 Two keys, mirroring the existing doctrine of one credential per reachable thing:
-`WWA_MASTER_KEY` publishes, `WWA_SUBSCRIBER_KEY` consumes.
+`TRADESYNC_MASTER_KEY` publishes, `TRADESYNC_SUBSCRIBER_KEY` consumes.
 
 ### 2. The ingest poller — one per box
 

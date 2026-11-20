@@ -37,9 +37,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wwa.live import (control, factory, fleet, hedger, news, router, safety,
+from tradesync.live import (control, factory, fleet, hedger, news, router, safety,
                       schema)
-from wwa.live.db import init_risk, now as now_iso
+from tradesync.live.db import init_risk, now as now_iso
 
 FAILURES: list[str] = []
 
@@ -4938,7 +4938,7 @@ def test_a_dropped_critical_is_not_silent():
     that HAS delivered and is now dropping has lost its environment.
     """
     print("\n23g. a dropped critical is not silent")
-    from wwa.live import notify
+    from tradesync.live import notify
 
     conn = fresh()
     token, chat = notify.BOT_TOKEN, notify.CHAT_ID
@@ -5215,7 +5215,7 @@ def test_a_pass_is_a_new_set_of_books():
     # `fresh()` imports the FACTORY policy; seating and promotion need the
     # FLEET one, which is a different table and a different question.
     imported = control.policy_import(
-        conn, Path(__file__).resolve().parents[1] / "wwa" / "config"
+        conn, Path(__file__).resolve().parents[1] / "tradesync" / "config"
         / "defaults.yaml", actor="check")
     check("the fleet policy is loaded", imported.get("ok", True), True)
     r = control.account_add(conn, firm_id="wb", login="L1", server="S",

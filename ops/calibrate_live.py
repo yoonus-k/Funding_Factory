@@ -41,9 +41,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from tools.calibrate_profiles import RR_STD, TRADE_ACCEPTANCE, measure, solve  # noqa: E402
-from wwa.store.live import DEFAULT_LIVE_DB  # noqa: E402
+from tradesync.store.live import DEFAULT_LIVE_DB  # noqa: E402
 
-PROFILE_DIR = ROOT / "wwa" / "config" / "profiles"
+PROFILE_DIR = ROOT / "tradesync" / "config" / "profiles"
 
 # Below this the interval is wider than the spread between the guide's own
 # archetypes, so "measured" would be a claim the data cannot support.
