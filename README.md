@@ -1,7 +1,25 @@
-# Funding Factory — hedge agent
+# Funding Factory
 
 Mirrors prop-firm trades onto a personal account, so a failed challenge is paid
 for by the hedge instead of out of pocket.
+
+**One repository, three parts, two runtimes.** They were two repositories until
+they were merged; nothing had to be rewired, because neither half ever imported
+the other — they talk over HTTP and always did.
+
+| what | where | runs on |
+|------|-------|---------|
+| the agents — watch the prop terminal, mirror onto the hedge terminal | `prop_hedge/`, `agents/` | **Windows** Python + `MetaTrader5` (under Wine on the VPS) |
+| the control plane — dashboard, router, hedger, SQLite | `wwa/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
+| the simulator the model is derived from, and its checks | `wwa/engine`, `wwa/models`, `wwa/store`, `wwa/viz`, `checks/`, `ops/` | the same Linux venv |
+| the Strategy Tester EA | `*.mq5`, `Include/`, `Tools/` | MetaTrader 5, built by `build.sh` |
+
+**The two runtimes are not an accident and must stay separate.** `MetaTrader5`
+is Windows-only, so the agent host cannot be the control host. `pyproject.toml`
+lists its packages explicitly, so `pip install .` on an edge host installs
+`prop_hedge` and nothing else — no numpy, no fastapi. `wwa/live/push.ps1` ships
+the `wwa` directory by name for the same reason: deployment is per-part, not
+per-repository.
 
 Two processes, always. The `MetaTrader5` package binds a process to exactly one
 terminal for its lifetime, so one account cannot be watched while another is
@@ -169,7 +187,7 @@ Two rows are worth understanding because they are how this system fails quietly:
 pip install -r requirements-dev.txt
 python -m pytest -q        # 331 passed
 
-python Tools/audit_benchmark.py . ../wwa_simulator    # 83 claims
+python Tools/audit_benchmark.py                      # 83 claims
 ```
 
 No terminal and no MT5 install needed — everything runs against

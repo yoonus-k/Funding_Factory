@@ -34,7 +34,8 @@ see [`wwa/live/README.md`](../wwa/live/README.md).
 │                                            │   │                            │
 │  Funding Factory.bat → the setup window    │   │  Caddy → TLS               │
 └────────────────────────────────────────────┘   └────────────────────────────┘
-        repo: Prop_Hedge                                repo: wwa_simulator
+   prop_hedge/ + Include/ + Tools/                 wwa/ + checks/ + ops/
+            ONE REPOSITORY, TWO RUNTIMES: Wine+MetaTrader5 | Linux venv
 ```
 
 **Two agent processes, always.** The `MetaTrader5` package binds a process to
@@ -392,7 +393,7 @@ general rule: **a line that repeats is a condition, not news.**
 ### Deploying the control host
 
 ```powershell
-Set-Location "D:\...\wwa_simulator"
+Set-Location "D:\...\Prop_Hedge"          # the one repository
 $out = .\wwa\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.trading2030.online 2>&1
 $out | Select-String -Pattern "\[4/4\]|health ->|Done\." | Select-Object -Last 4
 ```
@@ -448,8 +449,8 @@ SELECT COUNT(*), SUM(ABS(basis_points - ABS(prop_entry-hedge_entry)*1000.0) < 0.
 ```bash
 python -m checks.run_all            # TEN suites, in the order a failure is cheapest to diagnose
 python -m checks.factorycheck       # the factory alone: ledger, K, the daily line, alerts
-python -m pytest -q                 # in Prop_Hedge: 331 tests, no MT5 needed
-python Tools/audit_benchmark.py . ../wwa_simulator   # in Prop_Hedge: 83 claims
+python -m pytest -q                 # the agents: 385 tests, no MT5 needed
+python Tools/audit_benchmark.py .   # 83 claims; one repo, so one path now
 ```
 
 `audit_benchmark.py` is a different kind of net and worth knowing about: each of

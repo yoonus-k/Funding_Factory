@@ -11,7 +11,7 @@
 
 
 **27 October 2026.** A full read of `Prop_Hedge/prop_hedge/` (7,750 lines), the
-hedging half of `wwa_simulator/wwa/live/`, and the live state of the control
+hedging half of `wwa/live/`, and the live state of the control
 host, looking for every way this system can behave in a way nobody intended.
 
 The brief was: *the challenge costs $600, but an execution or management error

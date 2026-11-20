@@ -4,6 +4,39 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
+**One repository, three parts, two Python runtimes.** This file was written
+when the simulator lived in a repository of its own; the agents have joined it.
+Read this first, because the commonest mistake here is assuming one runtime:
+
+| part | directories | runtime |
+|------|-------------|---------|
+| the agents | `prop_hedge/`, `agents/`, `tests/` | **Windows** Python + `MetaTrader5`, under Wine on the VPS |
+| the control plane | `wwa/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
+| the simulator + checks | `wwa/engine`, `wwa/models`, `wwa/store`, `wwa/viz`, `wwa/app`, `checks/`, `ops/` | the same Linux venv |
+| the Strategy Tester EA | `*.mq5`, `Include/`, `Tools/` | MetaTrader 5, built by `build.sh` |
+
+Things that follow from that, and are easy to get wrong:
+
+* **Do not add `wwa` to `pyproject.toml`'s `packages`.** It lists them
+  explicitly so `pip install .` on an edge host installs the agent and nothing
+  else. Putting numpy on a trading host is the failure that list prevents.
+* **`prop_hedge` must not import `wwa`, and `wwa` must not import
+  `prop_hedge`.** They talk over HTTP (`prop_hedge/bus/http.py`). The only
+  cross-boundary import in the tree is `wwa/live/seating_bridge.py` reaching
+  into the simulator core, which exists so the live router cannot reimplement
+  the seating rules -- see the file's own docstring.
+* **Deployment is per-part.** `wwa/live/push.ps1` tars the `wwa` directory by
+  name and `deploy/install_vps.sh` ships the agent; neither deploys the
+  repository.
+* `Tools/` (MQL5 validators) and `ops/` (python ops scripts) are different
+  things. `ops/` used to be `tools/` and was renamed because Windows cannot
+  tell `Tools` from `tools`.
+
+The rest of this file is about the simulator and the control plane. For the
+agents, start at `README.md` and `docs/factory_operating_guide.md`.
+
+---
+
 A Monte Carlo simulator for the "WWA" prop-firm account architecture. It does **not** replay market data — trade outcomes are drawn from a regime-conditioned probability model. The research question is whether the *structure* (staged evaluations → funded fleet → profit locking → fee recycling) can extract payouts even from a trader with weak or negative personal expectancy.
 
 **The specification is [docs/Revolving Door Strategy WWA Trading 2026.pdf](docs/) — the field guide.** Everything in `wwa/config/` traces to a page of it, and `checks/doctrine.py` measures the model against its published numbers. When the guide and this codebase disagree, the guide wins and the code is wrong. [docs/redesign_plan.md](docs/redesign_plan.md) records the audit that produced the current design; [docs/wwa_simulator_guide.md](docs/wwa_simulator_guide.md) has the model rationale (its §4/§5/§9 predate the buffered pipeline and are stale).
@@ -46,8 +79,8 @@ There is no package manifest and no test runner. Dependencies come from whatever
 **Interpreter caveat:** the sibling `../.venv` is missing `plotly` and `streamlit`. The system Python 3.12 (`C:\Users\yoonus\AppData\Local\Programs\Python\Python312\python.exe`) has all six deps (`numpy`, `pandas`, `matplotlib`, `plotly`, `streamlit`, `pyyaml`). Use plain `python`, not the venv.
 
 ```bash
-streamlit run dashboard.py                          # from wwa_simulator/
-cd .. && streamlit run wwa_simulator/dashboard.py   # from Trading/
+streamlit run dashboard.py                          # from the repo root
+cd .. && streamlit run dashboard.py   # from Trading/
 
 python simulate.py --profile bleeder --cycles 12 --no-sweep --monte-carlo-runs 50
 
@@ -1825,7 +1858,7 @@ SQLite sits **at the boundary, not in the hot loop**. The engine computes in mem
 - **`_config_from_json` fills fields the model has gained since the run was stored** rather than raising, and reports them as `<name> (defaulted)` in `meta["unknown_config_fields"]`. Refusing to open an older run teaches nobody anything; silently pretending it was run at today's defaults would be worse.
 - **`RunView` subclasses `WWASimulator` deliberately.** Every `get_*` derivation then works on a stored run *exactly* as on a live one — verified byte-identical for the trade frame, calendar (seating and cells), ladder, funnel, step slice, per-level duty and diagnostics. It has no market stream and no pipeline, so `step()` / `run_all()` raise, and it carries `read_only = True`.
 - **Guard on `getattr(sim, "read_only", False)`, never `isinstance`.** Under some entry points the engine module can load twice and an isinstance check silently returns False for a genuine `RunView`.
-- The DB path is `wwa_simulator/wwa.db`, overridable with `WWA_DB` (which is how the check harness keeps it out of the repo). It is gitignored.
+- The DB path is `wwa.db`, overridable with `WWA_DB` (which is how the check harness keeps it out of the repo). It is gitignored.
 
 ## The profiles are the field guide's five archetypes
 

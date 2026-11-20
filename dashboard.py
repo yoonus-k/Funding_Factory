@@ -4,7 +4,7 @@
 
 Everything lives in `wwa.app`; this only puts the repo root on the path so the
 package resolves without an install step, and it keeps working from the parent
-directory too (`streamlit run wwa_simulator/dashboard.py`).
+directory too (`streamlit run dashboard.py`).
 """
 
 import sys

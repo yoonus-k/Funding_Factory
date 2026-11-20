@@ -405,4 +405,4 @@ journey, the equity curve — happens without anyone typing anything.
 | `/health` degraded | an open critical alert. The Safety tab names it | — |
 
 The deeper reference, including every invariant and the full audit:
-[`wwa_simulator/docs/funding_factory_reference.md`](../../wwa_simulator/docs/funding_factory_reference.md).
+[`docs/funding_factory_reference.md`](./funding_factory_reference.md).

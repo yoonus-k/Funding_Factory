@@ -1,6 +1,6 @@
 """Benchmark the code against `docs/edge_case_audit_2026-10-27.md`.
 
-    python Tools/audit_benchmark.py . ../wwa_simulator
+    python Tools/audit_benchmark.py          # one repo: both roots default to it
 
 Each claim below restates the BROKEN behaviour one of the audit's fourteen
 findings described, and asserts the code no longer does it. Where the finding
@@ -39,8 +39,12 @@ import re
 import sys
 from pathlib import Path
 
-PH = Path(sys.argv[1])
-WWA = Path(sys.argv[2])
+# **ONE REPOSITORY NOW, SO ONE ROOT.** These were two checkouts side by side
+# and the second argument pointed at the other one. Both default to the repo
+# root; the two names are kept because every claim below says which half it is
+# asserting about, and that is worth reading.
+PH = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+WWA = Path(sys.argv[2] if len(sys.argv) > 2 else sys.argv[1] if len(sys.argv) > 1 else ".")
 
 RESULTS: list[tuple[str, str, bool, str]] = []
 

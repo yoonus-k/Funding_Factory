@@ -16,8 +16,8 @@
 >
 > Design rationale: [funding_factory_plan.md](funding_factory_plan.md).
 > The ladder's own runbooks — which still apply and are *not* repeated here —
-> are `wwa_simulator/wwa/live/README.md` steps 0–7 and
-> `wwa_simulator/docs/deploy_hostinger.md`.
+> are `wwa/live/README.md` steps 0–7 and
+> `docs/deploy_hostinger.md`.
 
 **Do the whole thing on DEMO accounts first.** Every step below works identically
 on demo, and the one thing you cannot test any other way is whether your real
@@ -111,7 +111,7 @@ ssh 31.97.125.105 "systemctl stop tradesync && cp /opt/tradesync/tradesync.db \
 swaps, and preserves `tradesync.env`:
 
 ```powershell
-cd D:\Users\yoonus\documents\GitHub\Trading\wwa_simulator
+cd D:\Users\yoonus\documents\GitHub\Trading\Prop_Hedge
 .\wwa\live\push.ps1 -VpsHost 31.97.125.105 -Domain sync.trading2030.online
 ```
 
@@ -122,7 +122,7 @@ script at step 3 of 4 — the upload lands and `deploy.sh` never runs. It fails 
 artefact. The Git Bash equivalent, which does not have the problem:
 
 ```bash
-cd /d/Users/yoonus/documents/GitHub/Trading/wwa_simulator
+cd /d/Users/yoonus/documents/GitHub/Trading/Prop_Hedge
 tar -czf /tmp/wwa-deploy.tgz --exclude='__pycache__' --exclude='*.pyc' \
     --exclude='tradesync.db*' --exclude='*.env' --exclude='.stage' wwa
 tar -tzf /tmp/wwa-deploy.tgz | grep -E 'tradesync.db|[.]env$|__pycache__' \
