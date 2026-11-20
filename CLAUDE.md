@@ -63,11 +63,11 @@ python checks/controlcheck.py  # the control centre end to end, every button, ov
 python checks/factorycheck.py  # the hedge factory: ledger, K, the daily line, alerts
 python checks/hedgeparity.py   # the live ledger and the agent agree with the workbook
 
-python tools/calibrate_profiles.py           # report the archetype solve
-python tools/calibrate_profiles.py --write   # and rewrite wwa/config/profiles/*.yaml
+python ops/calibrate_profiles.py           # report the archetype solve
+python ops/calibrate_profiles.py --write   # and rewrite wwa/config/profiles/*.yaml
 
-python tools/calibrate_live.py               # solve a profile from YOUR OWN record
-python tools/calibrate_live.py --write       # and write wwa/config/profiles/live.yaml
+python ops/calibrate_live.py               # solve a profile from YOUR OWN record
+python ops/calibrate_live.py --write       # and write wwa/config/profiles/live.yaml
 ```
 
 Start small — the sweep is `sweep_win_steps × sweep_rr_steps` (default 100) *full simulations*, and Monte Carlo is another 100 on top.
@@ -1841,11 +1841,11 @@ SQLite sits **at the boundary, not in the hot loop**. The engine computes in mem
 
 **Three of the five are genuinely negative-expectancy**, which is what makes the central claim testable at all. The default profile is `bleeder` — the guide's losing trader.
 
-**Nominal is not realized, and that is the whole reason `tools/calibrate_profiles.py` exists.** `win_prob` passes through a regime shift, a shared shock and a sigmoid before it becomes an outcome (bleeder: nominal 0.407 → realized 0.430), and `rr_mean` is the centre of a clipped lognormal, not the mean of the winners it produces. Feeding the guide's numbers in *directly* gives something else entirely — which is exactly how the previous five profiles ended up positive-EV while calling themselves losers. Re-run the tool rather than editing the YAML by hand; `calibrated: true` is meant to mean a measurement.
+**Nominal is not realized, and that is the whole reason `ops/calibrate_profiles.py` exists.** `win_prob` passes through a regime shift, a shared shock and a sigmoid before it becomes an outcome (bleeder: nominal 0.407 → realized 0.430), and `rr_mean` is the centre of a clipped lognormal, not the mean of the winners it produces. Feeding the guide's numbers in *directly* gives something else entirely — which is exactly how the previous five profiles ended up positive-EV while calling themselves losers. Re-run the tool rather than editing the YAML by hand; `calibrated: true` is meant to mean a measurement.
 
 The superseded profiles live in `wwa/config/profiles/legacy/` as `v1_*`. They still load — a stored run naming one must still open — but `presets.profile_names()` hides them unless asked. `checks/common.run_legacy()` reproduces the old settings wholesale.
 
-**`tools/calibrate_live.py` solves a profile from the operator's own record**, which is
+**`ops/calibrate_live.py` solves a profile from the operator's own record**, which is
 the point of Phase 6: the trader the model runs stops being one of the guide's five
 illustrations and becomes a measurement of you. It reads the trade copier's database,
 takes the **master's signals deduplicated across the fleet** (one signal is one trade the

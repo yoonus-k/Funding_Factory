@@ -2,7 +2,7 @@
 
 > **Status: all six phases of §11 are implemented.** Phases 0–4 in `wwa/live/`
 > (schema v8); Phase 5 in `wwa/store/live.py` + `checks/livecheck.py`; Phase 6 in
-> `tools/calibrate_live.py` and the three firm rules now modelled in `wwa/`
+> `ops/calibrate_live.py` and the three firm rules now modelled in `wwa/`
 > (`checks/doctrine.py` §6).
 >
 > **What remains before real money is operational, not architectural**: get a domain so
@@ -758,7 +758,7 @@ Each phase ships and is useful on its own.
 | ~~**3**~~ | ~~**The Fleet Manager**~~ **DONE** | ~~`seat`, `occupancy`, `routing_decision`, `fleet_policy`~~ — `/trades/active` became per-node instead of a new endpoint, so no EA change was needed; routing is unconditional, the shadow switch is deleted | **the phase that makes it the strategy instead of the control arm** | 2–3 w |
 | ~~**4**~~ | ~~**Safety**~~ **DONE** | ~~reconciliation, halts, daily-loss locks, proximity alerts, orphan detection, Telegram alerting~~ — plus per-account locks, a boot guard, an audit log and payout tracking | required before scaling past a handful of accounts | 1–2 w |
 | ~~**5**~~ | ~~**One dashboard**~~ **DONE** | `wwa/store/live.py` — `LiveView(RunView)` maps the copier's schema onto the model in Python rather than in SQL views; the Run Library gains a **📡 Live fleet** loader | the calendar becomes an operations screen, not a report | 1 w |
-| ~~**6**~~ | ~~**Close the loop**~~ **DONE** | `tools/calibrate_live.py` solves a profile from the master's own record; `daily_loss_pct`, `min_trading_days` and `eval_fee_refundable` are now modelled, off by default | the simulator stops being illustrative and starts being predictive | 1 w |
+| ~~**6**~~ | ~~**Close the loop**~~ **DONE** | `ops/calibrate_live.py` solves a profile from the master's own record; `daily_loss_pct`, `min_trading_days` and `eval_fee_refundable` are now modelled, off by default | the simulator stops being illustrative and starts being predictive | 1 w |
 
 Phase 3 is the one that matters and phases 0–2 exist to make it safe. Phase 6 is the payoff:
 once live outcomes are in the same schema, the profile the simulator runs is a *measurement

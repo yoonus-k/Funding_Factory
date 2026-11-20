@@ -49,7 +49,7 @@ decorrelation; the factory manufactures funded accounts to put on it.
 | press its buttons | `Prop_Hedge/docs/factory_operating_guide.md`, in the agent's repo |
 | know why it is built this way | [docs/production_plan.md](docs/production_plan.md) — the design record, 6 phases, 18 tables |
 | draw the real fleet | the dashboard's **💾 Runs → 📡 Live fleet** — same charts, via `wwa/store/live.py` |
-| simulate *yourself* instead of an archetype | `python tools/calibrate_live.py --write` |
+| simulate *yourself* instead of an archetype | `python ops/calibrate_live.py --write` |
 
 **Routing is unconditional** — a slave receives the signals routed to it and
 nothing else. There is no shadow mode and no switch: a fleet running this code

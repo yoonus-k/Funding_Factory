@@ -145,7 +145,7 @@ the firm still counts −3%. So the same script, in one transaction:
    first snapshot of the new login — so today survives the change intact).
 
 Rehearsed on a copy first, applied only if the before/after of all open accounts
-is printed and agreed. Same shape as `tools/migrate_money_2026-10-14.py`, and a
+is printed and agreed. Same shape as `ops/migrate_money_2026-10-14.py`, and a
 gzip backup on the VPS before it runs.
 
 ### Phase 1 — the day's worst point, exactly (schema v26)

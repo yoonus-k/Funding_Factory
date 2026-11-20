@@ -25,7 +25,7 @@
 > with real closed-trade P&L; accounts, firms and terminals have names; the **fleet
 > manager** decides per signal per account who copies and who sits it out; every
 > telemetry post is **reconciled against the broker**, with alerts, per-account locks and
-> an audit trail; the simulator's dashboard draws this fleet; and `tools/calibrate_live.py`
+> an audit trail; the simulator's dashboard draws this fleet; and `ops/calibrate_live.py`
 > turns your own record back into the trader profile the model runs.
 >
 > **Routing is UNCONDITIONAL.** A slave receives the signals routed to it and nothing
@@ -634,8 +634,8 @@ the field guide's five illustrations:
 
 ```bash
 # on your machine, with tradesync.db copied down from /var/backups/tradesync
-python tools/calibrate_live.py                # report + Wilson 95% interval
-python tools/calibrate_live.py --write        # writes wwa/config/profiles/live.yaml
+python ops/calibrate_live.py                # report + Wilson 95% interval
+python ops/calibrate_live.py --write        # writes wwa/config/profiles/live.yaml
 python simulate.py --profile live --cycles 12 --no-sweep
 ```
 

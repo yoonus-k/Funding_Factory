@@ -47,7 +47,7 @@ single session, which is why `daily_room` exists at all.
 THE COINCIDENCE THAT HID IT
 ---------------------------
 
-`tools/retire_n_2026-10-22.py` justified 21 as *"21:00 UTC is midnight in
+`ops/retire_n_2026-10-22.py` justified 21 as *"21:00 UTC is midnight in
 Riyadh, which is where this fleet trades"*, and `factory.daily_room`'s
 docstring repeats the parenthetical. Riyadh is UTC+3 all year -- Saudi Arabia
 has no daylight saving -- so Riyadh midnight is 21:00 UTC always, and

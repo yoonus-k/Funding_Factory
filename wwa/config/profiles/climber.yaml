@@ -3,7 +3,7 @@
 # The guide states a REALIZED win rate and net return; the simulator takes
 # NOMINAL inputs that pass through a regime shift, a shared shock, a sigmoid and
 # a clipped lognormal before becoming outcomes. The two numbers below were found
-# by search, not chosen -- rerun tools/calibrate_profiles.py to reproduce them.
+# by search, not chosen -- rerun ops/calibrate_profiles.py to reproduce them.
 name: climber
 label: The Climber
 description: Consistent positive trajectory. Most accounts locked multiple times.

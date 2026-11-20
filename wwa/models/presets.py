@@ -93,7 +93,7 @@ class TraderProfile:
     # could tell when it drifted.
     #
     # A claim nobody can check is not a claim. These hold the pair
-    # `tools/calibrate_profiles.py` found, so `checks/doctrine.py` can ask
+    # `ops/calibrate_profiles.py` found, so `checks/doctrine.py` can ask
     # whether the MODEL still reproduces the archetype even when the fleet is
     # deliberately running something else. Null means the two are the same.
     calibrated_win_prob: float | None = None

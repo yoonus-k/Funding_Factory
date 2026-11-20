@@ -26,3 +26,4 @@ bootstrap_admin_key.txt
 # Compiled EAs. The source is the artefact; a binary in git goes stale in
 # silence the moment the .mq5 beside it changes.
 wwa/live/ea/build/
+wwa/live/*.bak

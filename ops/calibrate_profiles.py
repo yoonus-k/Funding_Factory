@@ -12,8 +12,8 @@ So: search for the nominal inputs whose realized behaviour matches the target,
 and record both in the YAML. `calibrated: true` then means a measurement, not an
 intention.
 
-    python tools/calibrate_profiles.py            # report only
-    python tools/calibrate_profiles.py --write    # rewrite the profile YAMLs
+    python ops/calibrate_profiles.py            # report only
+    python ops/calibrate_profiles.py --write    # rewrite the profile YAMLs
 
 Calibration runs against the raw trade stream rather than a whole simulation:
 realized win rate and R per trade are properties of `MarketModel` alone, and
@@ -126,7 +126,7 @@ TEMPLATE = """\
 # The guide states a REALIZED win rate and net return; the simulator takes
 # NOMINAL inputs that pass through a regime shift, a shared shock, a sigmoid and
 # a clipped lognormal before becoming outcomes. The two numbers below were found
-# by search, not chosen -- rerun tools/calibrate_profiles.py to reproduce them.
+# by search, not chosen -- rerun ops/calibrate_profiles.py to reproduce them.
 name: {name}
 label: {label}
 description: {description}

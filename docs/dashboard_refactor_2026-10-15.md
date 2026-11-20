@@ -171,7 +171,7 @@ def is_factory_account(conn, account_id) -> bool: ...
    `⋯` menu is reduced to *Edit details · Broker credentials · **Open in
    Factory***, and its `seat` cell reads `— factory` rather than an unbound 🔗.
 
-**Plus the cleanup you approved:** `tools/clean_factory_decisions.py` deletes
+**Plus the cleanup you approved:** `ops/clean_factory_decisions.py` deletes
 `routing_decision` rows for factory-owned accounts. Backs the DB up, prints what
 it will delete, rehearses on a copy, applies only with `--apply`, rolls back
 unless every check holds — same shape as `migrate_daily_2026-10-15.py`. One row

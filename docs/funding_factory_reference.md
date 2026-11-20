@@ -476,7 +476,7 @@ Everything in §2 was produced by reading the live database. To do it again:
 ssh <vps> "cd /opt/tradesync && sqlite3 tradesync.db '.backup /tmp/audit.db'"
 scp <vps>:/tmp/audit.db ./audit.db
 python checks/livecheck.py ./audit.db      # the fleet renders through the simulator's derivations
-python tools/seed_friction_shortfall_2026-10-18.py ./audit.db   # replays every settled stage
+python ops/seed_friction_shortfall_2026-10-18.py ./audit.db   # replays every settled stage
 ```
 
 What the 18 Oct audit checked and found holding:

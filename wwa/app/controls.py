@@ -252,7 +252,7 @@ def render(current: Controls) -> Controls:
             "The profile above already carries these, **calibrated by measurement** — "
             "`win_prob` passes through a regime shift, a shared shock and a sigmoid before "
             "it becomes an outcome, so the nominal number is not the realized one. Override "
-            "only to explore; re-run `tools/calibrate_profiles.py` to change a profile.")
+            "only to explore; re-run `ops/calibrate_profiles.py` to change a profile.")
         tune = st.checkbox(
             "Override the profile's trader parameters", value=False, key=CFG + "tune",
             help="Off means the numbers come straight from "

@@ -3,14 +3,14 @@
 # The guide states a REALIZED win rate and net return; the simulator takes
 # NOMINAL inputs that pass through a regime shift, a shared shock, a sigmoid and
 # a clipped lognormal before becoming outcomes. The two numbers below were found
-# by search, not chosen -- rerun tools/calibrate_profiles.py to reproduce them.
+# by search, not chosen -- rerun ops/calibrate_profiles.py to reproduce them.
 name: bleeder
 label: The Bleeder
 description: Overall downtrend with profitable windows. The Revolving Door captured those windows.
 source: "Revolving Door Strategy field guide, p4 (five equity archetypes)"
 
 # THESE ARE NOT THE CALIBRATED VALUES. `calibrated_win_prob` and
-# `calibrated_rr_mean` below are what `tools/calibrate_profiles.py` found
+# `calibrated_rr_mean` below are what `ops/calibrate_profiles.py` found
 # reproduces the guide's archetype -- 43% wins at -0.12 R per trade -- and the
 # pair in force is a working set from 145424c. They are a different trader:
 # 0.3 x 4R is +0.5 R per trade, which WINS, and the bleeder is the losing

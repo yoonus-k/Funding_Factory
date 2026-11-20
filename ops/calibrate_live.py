@@ -5,9 +5,9 @@ this simulator was one of five archetypes from the field guide's p4. Those are
 illustrations of somebody else. Once the trade copier has a few hundred closed
 trades in it, the trader the model runs can be a **measurement of you**.
 
-    python tools/calibrate_live.py                       # report
-    python tools/calibrate_live.py --write               # write profiles/live.yaml
-    python tools/calibrate_live.py --db path/to/tradesync.db --name live_q3
+    python ops/calibrate_live.py                       # report
+    python ops/calibrate_live.py --write               # write profiles/live.yaml
+    python ops/calibrate_live.py --db path/to/tradesync.db --name live_q3
 
 **Which "realized R" this measures, and why it is the master's.** `CLAUDE.md`
 is explicit that calibration measures the *trade stream* — one account, every
@@ -123,7 +123,7 @@ TEMPLATE = """\
 #
 # Not an archetype. The two numbers below were solved so that the model's
 # realized win rate and R per trade match what the trade copier actually
-# recorded; rerun tools/calibrate_live.py to reproduce them.
+# recorded; rerun ops/calibrate_live.py to reproduce them.
 #
 # Nominal is not realized: `win_prob` passes through a regime shift, a shared
 # shock and a sigmoid before it becomes an outcome, and `rr_mean` is the centre
