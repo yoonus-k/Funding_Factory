@@ -25,7 +25,11 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_root = Path(__file__).resolve().parents[1]
+
+sys.path.insert(0, str(_root))          # checks/, ops/
+
+sys.path.insert(0, str(_root / "src"))  # the packages
 
 import pytest
 

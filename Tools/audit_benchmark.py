@@ -42,8 +42,15 @@ from pathlib import Path
 # and the second argument pointed at the other one. Both default to the repo
 # root; the two names are kept because every claim below says which half it is
 # asserting about, and that is worth reading.
-PH = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
-CTRL = Path(sys.argv[2] if len(sys.argv) > 2 else sys.argv[1] if len(sys.argv) > 1 else ".")
+# **THE ROOT IS src/, NOT THE REPOSITORY.** Both names below are joined with
+# a package name (`PH / "prop_hedge" / ...`), and the packages moved under
+# src/ -- so defaulting to "." made every one of the 83 reads miss its file.
+# Changing the root fixes all of them; changing twenty path expressions would
+# have been twenty chances to miss one.
+_ROOT = Path(__file__).resolve().parents[1]
+_SRC = _ROOT / "src"
+PH = Path(sys.argv[1]) if len(sys.argv) > 1 else _SRC
+CTRL = Path(sys.argv[2]) if len(sys.argv) > 2 else PH
 
 RESULTS: list[tuple[str, str, bool, str]] = []
 
@@ -122,7 +129,7 @@ claim("F3", "DirectBus forwards last_mandate_answered",
       "def last_mandate_answered" in direct)
 claim("F3", "...and it reads the mirror rather than defaulting False",
       'getattr(self.mirror, "last_mandate_answered", False)' in direct)
-tdb = read(PH / "tests" / "test_direct_bus.py")
+tdb = read(_ROOT / "tests" / "test_direct_bus.py")   # tests did not move
 claim("F3", "the stand-down is DRIVEN over DirectBus in a test",
       "stands_the_agent_down_over_the_direct_bus" in tdb
       and "acquire(hedge, cfg).stand_down is True" in tdb)

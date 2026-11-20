@@ -52,6 +52,7 @@ import sys
 # same script rehearses against a downloaded snapshot on a laptop.
 sys.path.insert(0, "/opt/tradesync")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 os.environ.setdefault("TRADESYNC_DB", "/opt/tradesync/tradesync.db")
 
 if len(sys.argv) < 2:

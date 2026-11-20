@@ -33,8 +33,17 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+_root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_root))
+sys.path.insert(0, str(_root / "src"))
 
-PAGE = Path(__file__).resolve().parents[1] / "tradesync" / "live" / "web" / "dashboard.html"
+# The package directory, found through the import. Counting levels from this
+# file encodes the repo layout, which is exactly what broke when the packages
+# moved under src/.
+import tradesync as _ts
+PKG = Path(_ts.__file__).resolve().parent
+
+PAGE = PKG / "live" / "web" / "dashboard.html"
 
 #: Tokens that are deliberately theme-independent. A font stack does not have a
 #: light variant, and pretending it might would make rule 3 noise.

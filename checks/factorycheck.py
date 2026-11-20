@@ -36,6 +36,12 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+# The package directory, found through the import. Counting levels from this
+# file encodes the repo layout, which is exactly what broke when the packages
+# moved under src/.
+import tradesync as _ts
+PKG = Path(_ts.__file__).resolve().parent
 
 from tradesync.live import (control, factory, fleet, hedger, news, router, safety,
                       schema)
@@ -5215,7 +5221,7 @@ def test_a_pass_is_a_new_set_of_books():
     # `fresh()` imports the FACTORY policy; seating and promotion need the
     # FLEET one, which is a different table and a different question.
     imported = control.policy_import(
-        conn, Path(__file__).resolve().parents[1] / "tradesync" / "config"
+        conn, PKG / "config"
         / "defaults.yaml", actor="check")
     check("the fleet policy is loaded", imported.get("ok", True), True)
     r = control.account_add(conn, firm_id="wb", login="L1", server="S",

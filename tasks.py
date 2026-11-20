@@ -58,7 +58,7 @@ def lint() -> None:
 
 def typecheck() -> None:
     """Mypy. A REPORT, not a gate -- it is lenient on purpose."""
-    run(PY, "-m", "mypy", "prop_hedge", "tradesync", allow_fail=True)
+    run(PY, "-m", "mypy", "src/prop_hedge", "src/tradesync", allow_fail=True)
 
 
 def test() -> None:
@@ -95,7 +95,7 @@ def deploy() -> None:
     ps = shutil.which("powershell") or shutil.which("pwsh")
     if not ps:
         sys.exit("powershell not found -- run tradesync/live/push.ps1 by hand")
-    run(ps, "-NoProfile", "-File", "tradesync/live/push.ps1",
+    run(ps, "-NoProfile", "-File", "src/tradesync/live/push.ps1",
         "-VpsHost", "31.97.125.105")
 
 

@@ -86,11 +86,16 @@ $ErrorActionPreference = "Stop"
 # Run from the repo root whatever directory the user invoked from: the script
 # lives at tradesync/live/push.ps1, so the root is two levels up. deploy.sh asserts
 # the same thing server-side, but failing here costs no upload.
-$repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-Push-Location $repo
+# Two levels up from tradesync/live is now the repo`s src/ directory, not
+# the repo root. That is exactly where we want to be: `tar ... tradesync`
+# from here puts `tradesync/` at the root of the archive, which is the
+# layout /opt/tradesync already has -- so deploy.sh and the systemd unit
+# needed no change when the packages moved under src/.
+$srcDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+Push-Location $srcDir
 try {
     if (-not (Test-Path "tradesync\live\deploy.sh")) {
-        throw "tradesync\live\deploy.sh not found under $repo -- is this the repo root?"
+        throw "tradesync\live\deploy.sh not found under $srcDir -- expected the repo`s src/ directory"
     }
     foreach ($exe in @("ssh", "scp", "tar")) {
         if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) {

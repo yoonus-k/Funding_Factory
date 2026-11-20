@@ -24,7 +24,15 @@ import pytest
 # CI is headless, so this is excluded there; `make test-all` runs it locally.
 pytestmark = pytest.mark.gui
 
+# The package directory, found through the import -- it moved under src/
+# and every path that walked up from this file went stale.
+from pathlib import Path
+
+import prop_hedge as _ph
+PKG = Path(_ph.__file__).resolve().parent
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 tk = pytest.importorskip("tkinter")
 
@@ -532,8 +540,8 @@ def test_running_the_file_directly_works_from_any_directory(where, tmp_path):
     the command did nothing whatsoever. This is the test that says so: the
     previous one read the source for the word "execv" and passed throughout.
     """
-    target = REPO / "prop_hedge" / "setup_gui.py"
-    cwd = {"repo": REPO, "package": REPO / "prop_hedge",
+    target = PKG / "setup_gui.py"
+    cwd = {"repo": REPO, "package": PKG,
            "elsewhere": tmp_path}[where]
     out = _launch_from(cwd, target)
     assert out, "the shim neither re-exec'd nor re-entered"
@@ -553,11 +561,11 @@ def test_the_relaunch_cannot_loop(monkeypatch):
     answerable both ways, and getting it wrong is an infinite exec loop rather
     than a wrong answer.
     """
-    source = (REPO / "prop_hedge" / "setup_gui.py").read_text(encoding="utf-8")
+    source = (PKG / "setup_gui.py").read_text(encoding="utf-8")
     assert "PH_RELAUNCHED" in source
     env = dict(os.environ, PH_RELAUNCHED="1")
     out = subprocess.run([sys.executable, "-c", _DRIVER,
-                          str(REPO / "prop_hedge" / "setup_gui.py")],
+                          str(PKG / "setup_gui.py")],
                          cwd=str(REPO), capture_output=True, text=True,
                          env=env, timeout=120)
     assert out.returncode == 0, out.stderr

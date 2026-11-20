@@ -16,6 +16,14 @@ dependencies = []
 
 [project.optional-dependencies]
 agent = ["MetaTrader5>=5.0.45"]   # the edge hosts, which are Windows
+# The control host. Mirrors tradesync/live/requirements.txt, which deploy.sh
+# still installs from -- that file is what the VPS reads and stays the source
+# of truth for pinned versions; this makes the same set reachable with
+# `pip install -e ".[control]"` on a dev box.
+control = [
+    "fastapi>=0.115", "uvicorn>=0.30", "pydantic>=2.9", "pyyaml>=6",
+    "numpy>=2.1", "pandas>=2.2", "altair>=5.4",
+]
 yaml = ["PyYAML>=6"]              # optional: config.py falls back to a small parser
 dev = ["pytest>=8", "ruff>=0.14", "mypy>=1.11"]
 
@@ -25,26 +33,21 @@ prop-hedge = "prop_hedge.__main__:main"
 prop-hedge-setup = "prop_hedge.setup_gui:main"
 
 [tool.setuptools]
-# Explicit, so a new subpackage must be added here. prop_hedge.gui was missing
-# until 2026-10-11: an editable install resolves it by walking the directory, so
-# it worked here and would have failed on the first non-editable `pip install .`
-packages = ["prop_hedge", "prop_hedge.bus", "prop_hedge.gui", "prop_hedge.mt5",
-            "prop_hedge.roles"]
+# **DISCOVERY, NOT A HAND-WRITTEN LIST, AND THAT IS WHAT PROTECTS THE AGENT
+# HOST.** The list used to be explicit so that `pip install .` could not pull
+# `tradesync` onto a trading machine. Under a src/ layout `find` does the same
+# job more reliably: `deploy/install_vps.sh` copies ONLY `src/prop_hedge` into
+# the staging tree, so the build there discovers one package and installs one
+# package. The guarantee stops depending on somebody remembering to edit a
+# list, and a new subpackage can no longer be silently left out of a release
+# -- which is what happened to prop_hedge.gui until 2026-10-11.
+#
+# The heavy dependencies are the other half: numpy, pandas and altair live in
+# the `control` extra, so an agent host installing `.[agent]` cannot get them
+# whatever ends up in src/.
 
-# --------------------------------------------------------------------------
-# Tooling. Added 2026-11-20 as the first automated gate this repository has
-# had. The rule set is DELIBERATELY NARROW: it is what catches real defects
-# rather than what a style guide prefers, and it is green today, so the first
-# CI run is a baseline rather than a 4,000-line backlog nobody reads.
-#
-# It has already earned itself. Turning it on found a multi-line f-string
-# replacement field in `fleetctl.py` -- Python 3.12 syntax in a package that
-# declares >=3.11, so the CLI was one control-host rebuild away from failing
-# to import -- and an `OrderType` annotation that named a type nothing
-# imported.
-#
-# Widen it by adding codes here, never by passing flags in CI: the two have to
-# agree or a clean local run means nothing.
+[tool.setuptools.packages.find]
+where = ["src"]
 [tool.ruff]
 line-length = 100
 extend-exclude = [".venv", "artifacts", "snapshots", "docs"]

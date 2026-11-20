@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from prop_hedge import mandate as mandate_mod                 # noqa: E402
 from prop_hedge.mandate import Mandate, MandateCache          # noqa: E402
@@ -241,8 +242,10 @@ def test_every_mandate_field_main_reads_actually_exists():
     import re
     from pathlib import Path
 
-    source = (Path(__file__).resolve().parents[1]
-              / "prop_hedge" / "__main__.py").read_text(encoding="utf-8")
+    # Located through the import rather than by walking up from this file:
+    # the layout moved under src/ and a hardcoded relative path went stale.
+    import prop_hedge.__main__ as _main
+    source = Path(_main.__file__).read_text(encoding="utf-8")
     # Every `m.<name>` in the file: `m` is the mandate in both roles' wiring.
     used = set(re.findall(r"\bm\.([a-z_][a-z0-9_]*)\b", source))
     fields = set(Mandate.__dataclass_fields__) | {

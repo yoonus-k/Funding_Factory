@@ -39,6 +39,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 
 from tools.calibrate_profiles import RR_STD, TRADE_ACCEPTANCE, measure, solve  # noqa: E402
 from tradesync.store.live import DEFAULT_LIVE_DB  # noqa: E402

@@ -38,6 +38,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
+# The package directory, found through the import. Counting levels from this
+# file encodes the repo layout, which is exactly what broke when the packages
+# moved under src/.
+import tradesync as _ts
+PKG = Path(_ts.__file__).resolve().parent
 
 DB = Path(tempfile.mkdtemp()) / "tradesync.db"
 os.environ["TRADESYNC_DB"] = str(DB)
@@ -141,7 +147,7 @@ print(f"port : {PORT}\n")
 # one that is not there.
 # ---------------------------------------------------------------------------
 def check_dashboard_syntax() -> None:
-    page = ROOT / "tradesync" / "live" / "web" / "dashboard.html"
+    page = PKG / "live" / "web" / "dashboard.html"
     blocks = re.findall(r"<script[^>]*>(.*?)</script>",
                         page.read_text(encoding="utf-8"), re.S)
     ok("the dashboard has script to check", bool(blocks), f"{len(blocks)} block(s)")
@@ -191,7 +197,7 @@ BUILT_BY_SCRIPT = {
 
 
 def check_script_built_markup_is_styled() -> None:
-    page = (ROOT / "tradesync" / "live" / "web" / "dashboard.html").read_text(
+    page = (PKG / "live" / "web" / "dashboard.html").read_text(
         encoding="utf-8")
     styles = chr(10).join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     # Every individual selector in the sheet. A rule's selector LIST is split
@@ -229,7 +235,7 @@ check_script_built_markup_is_styled()
 # ---------------------------------------------------------------------------
 def check_dashboard_renders() -> None:
     probe = ROOT / "checks" / "pagerender.js"
-    page = ROOT / "tradesync" / "live" / "web" / "dashboard.html"
+    page = PKG / "live" / "web" / "dashboard.html"
     if not probe.exists():
         print("  skip checks/pagerender.js is missing")
         return
@@ -506,7 +512,7 @@ try:
 
     print("\n== setup, the way an operator walks it ==")
     status, result = call("/control/firms/import", ADMIN,
-                          {"dir": str(ROOT / "tradesync" / "config" / "firms")})
+                          {"dir": str(PKG / "config" / "firms")})
     ok("firms import", status == 200 and result["imported"],
        f"{len(result.get('imported', []))} firm(s)")
     status, result = call("/control/firms/reference", ADMIN,
@@ -547,7 +553,7 @@ try:
     ok("and deleted while nothing has been bought against it", status == 200)
 
     status, result = call("/control/policy/import", ADMIN,
-                          {"file": str(ROOT / "tradesync" / "config" / "defaults.yaml")})
+                          {"file": str(PKG / "config" / "defaults.yaml")})
     ok("policy import", status == 200, f"policy {result.get('policy_id')}")
 
     account_ids = []
@@ -565,7 +571,7 @@ try:
     # Now that something has been bought against it, the firm cannot go. Those
     # accounts read their target, their fail line and their fee off this row,
     # and a blown evaluation is evidence long after it stops trading.
-    status, result = call("/control/firms/tradesync/delete", ADMIN, {})
+    status, result = call("/control/firms/reference/delete", ADMIN, {})
     ok("a firm whose accounts read their target off it cannot be deleted",
        status == 400 and result.get("accounts") == 3, result.get("error", ""))
 

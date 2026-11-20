@@ -41,7 +41,7 @@ WINE_PY='C:\PyFactory\python.exe'
 WINE_PY_UNIX=/root/.wine/drive_c/PyFactory/python.exe
 PREFIX=/root/.wine
 
-[ -d prop_hedge ] || { echo "!! run from the directory holding prop_hedge/: bash deploy/install_vps.sh" >&2; exit 1; }
+[ -d src/prop_hedge ] || { echo "!! run from the repo root (the one holding src/prop_hedge/): bash deploy/install_vps.sh" >&2; exit 1; }
 # -f, not -x: the interpreter is launched through `wine`, which does not
 # care about the unix execute bit, and the NuGet zip it came out of does not
 # set one.
@@ -50,7 +50,10 @@ PREFIX=/root/.wine
 echo "[1/8] Staging the app into $APP"
 STAGE=$APP.stage
 rm -rf "$STAGE" && mkdir -p "$STAGE"
-cp -r prop_hedge "$STAGE/"
+# **SRC IN THE REPO, FLAT ON THE AGENT.** The agent imports `prop_hedge`
+# from its working directory rather than from an install, so the layout at
+# C:\FundingFactory must not gain a src/ level -- only the repo did.
+cp -r src/prop_hedge "$STAGE/"
 [ -d tests ] && cp -r tests "$STAGE/" || true
 [ -d deploy ] && cp -r deploy "$STAGE/" || true
 # Tools/ and the .bat are Windows-desktop helpers this host never runs, but

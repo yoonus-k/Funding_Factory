@@ -60,6 +60,7 @@ if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
 
 sys.path.insert(0, "/opt/tradesync")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from tradesync.live import factory, fleet, safety            # noqa: E402
 

@@ -50,7 +50,11 @@ import pathlib
 import sqlite3
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+_root = pathlib.Path(__file__).resolve().parents[1]
+
+sys.path.insert(0, str(_root))          # checks/, ops/
+
+sys.path.insert(0, str(_root / "src"))  # the packages
 
 args = [a for a in sys.argv[1:] if a != "--apply"]
 APPLY = "--apply" in sys.argv

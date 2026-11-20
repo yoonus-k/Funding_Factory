@@ -34,7 +34,23 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+def _app_root(start: Path) -> Path:
+    """The directory holding `agents/` -- where the launcher and venv live.
+
+    **COUNTING DIRECTORY LEVELS BROKE THE MOMENT THE LAYOUT CHANGED.** This
+    was `parents[2]`, which is right on an edge host -- the package sits
+    directly in the FundingFactory folder beside `agents/` -- and became wrong in
+    the repository when the packages moved under `src/`, pointing at `src/`
+    rather than the root. Searching for the marker answers both, and keeps
+    answering if either layout changes again.
+    """
+    for candidate in (start, *start.parents):
+        if (candidate / "agents").is_dir():
+            return candidate
+    return start
+
+
+REPO = _app_root(Path(__file__).resolve().parents[2])
 AGENTS = REPO / "agents"
 SETTINGS = AGENTS / ".setup.json"
 

@@ -25,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 os.environ["TRADESYNC_SIM_DB"] = str(Path(tempfile.mkdtemp()) / "apptest.db")
 
 from streamlit.testing.v1 import AppTest  # noqa: E402

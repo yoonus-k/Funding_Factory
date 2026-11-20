@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 DB = Path(tempfile.mkdtemp()) / "simulator.db"
 os.environ["TRADESYNC_SIM_DB"] = str(DB)

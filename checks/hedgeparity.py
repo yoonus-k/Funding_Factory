@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 # The agent lives in the Prop_Hedge repo beside this one.
 AGENT = ROOT.parent / "Prop_Hedge"
 if AGENT.exists():
