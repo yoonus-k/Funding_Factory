@@ -44,6 +44,7 @@ sys.path.insert(0, str(ROOT / "src"))
 # moved under src/.
 import tradesync as _ts
 PKG = Path(_ts.__file__).resolve().parent
+from checks import page as _page
 
 DB = Path(tempfile.mkdtemp()) / "tradesync.db"
 os.environ["TRADESYNC_DB"] = str(DB)
@@ -134,7 +135,7 @@ print(f"port : {PORT}\n")
 
 # ---------------------------------------------------------------------------
 # THE PAGE IS ONE SYNTAX ERROR AWAY FROM BLANK, AND NOTHING HERE COULD SEE IT.
-# `dashboard.html` is served as a static file, so every check below can pass
+# The page is served as static files, so every check below can pass
 # against a page whose script never ran: the tables render their headers and
 # every tbody stays empty. It has happened twice. The most recent one was a
 # BACKTICK inside an HTML comment that was itself inside a JS template literal
@@ -147,9 +148,11 @@ print(f"port : {PORT}\n")
 # one that is not there.
 # ---------------------------------------------------------------------------
 def check_dashboard_syntax() -> None:
-    page = PKG / "live" / "web" / "dashboard.html"
-    blocks = re.findall(r"<script[^>]*>(.*?)</script>",
-                        page.read_text(encoding="utf-8"), re.S)
+    # EVERY LINE THE PAGE RUNS, inline blocks and the external file alike.
+    # This read `<script>` bodies out of one monolithic HTML file; after the
+    # split those bodies are three empty `<script src=...>` tags, so it would
+    # have reported "0 block(s)" and gone on passing.
+    blocks = [_page.script()]
     ok("the dashboard has script to check", bool(blocks), f"{len(blocks)} block(s)")
     for index, source in enumerate(blocks):
         scratch = DB.parent / f"dashboard_block_{index}.js"
@@ -158,13 +161,13 @@ def check_dashboard_syntax() -> None:
             done = subprocess.run(["node", "--check", str(scratch)],
                                   capture_output=True, text=True)
         except (FileNotFoundError, OSError):
-            print(f"  skip node not installed -- dashboard.html block {index} unparsed")
+            print(f"  skip node not installed -- page script {index} unparsed")
             continue
         finally:
             scratch.unlink(missing_ok=True)
         detail = "" if done.returncode == 0 else \
             next((line for line in done.stderr.splitlines() if "Error" in line), "")
-        ok(f"dashboard.html script block {index} parses", done.returncode == 0, detail)
+        ok(f"the page script parses (block {index})", done.returncode == 0, detail)
 
 
 # ---------------------------------------------------------------------------
@@ -197,9 +200,7 @@ BUILT_BY_SCRIPT = {
 
 
 def check_script_built_markup_is_styled() -> None:
-    page = (PKG / "live" / "web" / "dashboard.html").read_text(
-        encoding="utf-8")
-    styles = chr(10).join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
+    styles = _page.stylesheet()
     # Every individual selector in the sheet. A rule's selector LIST is split
     # on commas first: `#ask-body input, #ask-body select {` styles both, and
     # a pattern that reads up to the brace would only ever see the last one.
@@ -235,7 +236,7 @@ check_script_built_markup_is_styled()
 # ---------------------------------------------------------------------------
 def check_dashboard_renders() -> None:
     probe = ROOT / "checks" / "pagerender.js"
-    page = PKG / "live" / "web" / "dashboard.html"
+    page = _page.INDEX
     if not probe.exists():
         print("  skip checks/pagerender.js is missing")
         return
@@ -245,7 +246,7 @@ def check_dashboard_renders() -> None:
     # renderers exercised -- but a renderer handed `{}` prints `undefined` and
     # `$NaN`, and the junk assertion added below would then report the
     # harness's own gap as a defect in the page. Taken from the page itself:
-    #     grep -o "getJSON('[^']*'" dashboard.html | sort -u
+    #     grep -o "getJSON('[^']*'" web/js/dashboard.js | sort -u
     urls = ["/factory/state", "/factory/journey", "/factory/hedge",
             "/factory/preflight", "/alerts", "/control/accounts",
             "/control/firms", "/control/bankroll", "/control/cash",

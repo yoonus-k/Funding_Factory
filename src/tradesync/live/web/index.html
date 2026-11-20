@@ -1,0 +1,2410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trade Sync Command Center</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+        /* THE THEME IS CHOSEN BEFORE ANYTHING IS PAINTED.
+           Run from <head>, synchronously, so the attribute is on <html> before
+           the first frame. Deferred to the end of the body it would work and
+           flash: a dark page for one frame, then white, on every single load.
+           That flash is the whole reason this is four lines in the head rather
+           than four lines with the rest of the JavaScript.
+
+           A STORED CHOICE OUTRANKS THE OPERATING SYSTEM. `prefers-color-scheme`
+           is the opening offer, not the answer -- somebody on a dark desktop at
+           midnight may still want this page light, and a toggle the OS can
+           overrule on the next load is a toggle that does not work. */
+        (function () {
+            try {
+                var saved = localStorage.getItem('tradesync-theme');
+                var sys = window.matchMedia
+                    && window.matchMedia('(prefers-color-scheme: light)').matches;
+                document.documentElement.dataset.theme =
+                    saved || (sys ? 'light' : 'dark');
+            } catch (e) {
+                /* Private browsing, blocked storage, a file:// origin. The page
+                   must still render, and dark is what it has always been. */
+                document.documentElement.dataset.theme = 'dark';
+            }
+        })();
+    </script>
+    <link rel="stylesheet" href="/css/dashboard.css">
+</head>
+<body>
+
+    <header class="glass-panel">
+        <div class="title-wrapper">
+            <!-- The phone's only way into the rail, so it sits in the one bar
+                 that is always on screen rather than inside the drawer it
+                 opens. Hidden on a desktop, where the rail is always there. -->
+            <button class="rail-open-btn" id="rail-open-btn" aria-expanded="false"
+                    aria-controls="sidenav" aria-label="Open the menu">☰</button>
+            <h1>Trade Sync Command Center</h1>
+        </div>
+        <div class="status-wrapper">
+            <!-- TWO LETTERS, NOT A DROPDOWN. There are two languages and the
+                 one you are not in is the only thing worth offering. -->
+            <!-- WHAT TO DO NEXT, ON EVERY TAB.
+                 The turnaround between attempts is four steps across three
+                 systems and it lived in the operator's head. This is the one
+                 place that answers it, fed by `factory.next_step` on the
+                 two-second poll so it is right wherever you are standing --
+                 the Factory tab is the one place you would have seen the
+                 condition anyway, so a badge only live there is no badge.
+                 Hover or focus it; keyboard-reachable because a pointer-only
+                 affordance for the one hint on the page is not a hint. -->
+            <div class="next-badge" id="next-badge" tabindex="0" role="button"
+                 aria-describedby="next-pop"
+                 aria-label="What to do next in the funding factory">
+                <span id="next-badge-glyph">!</span>
+                <span class="next-count" id="next-count" style="display:none"></span>
+                <div class="next-pop" id="next-pop" role="tooltip"></div>
+            </div>
+            <!-- ONE BUTTON SHOWING THE THING YOU ARE NOT IN, the same rule
+                 as the language switch beside it: there are two themes and
+                 the one you are looking at needs no offering. -->
+            <button class="lang-switch theme-switch" id="theme-switch"
+                    type="button" aria-label="Switch between the dark and light
+                    theme"><span id="theme-glyph">☀</span></button>
+            <button class="lang-switch" id="lang-switch" type="button"
+                    title="Switch between English and Arabic">العربية</button>
+            <!-- The zone is NAMED, because every other time on this page is now
+                 converted into it and a converted timestamp you cannot audit is
+                 worse than a raw one you can. -->
+            <span id="clock" title="All times on this page are shown in this zone. The record itself is stored in UTC.">00:00:00</span>
+            <!-- The news badge. Hidden while the guard is clear, because a
+                 permanent "all fine" is the fastest way to stop reading a
+                 status line. It is separate from the halt indicator on purpose:
+                 a halt is a decision somebody made and only they can undo, and a
+                 news window lets go by itself. -->
+            <span class="news-badge" id="news-badge" style="display:none"></span>
+            <div class="live-indicator" id="sync-status"
+                 title="Click to forget the stored API key and re-enter it"
+                 style="cursor:pointer" onclick="forgetKey()">
+                <div class="pulse-dot"></div>
+                Live Sync
+            </div>
+            <!-- THE EMERGENCY STOP. Last in the row, so it owns the corner.
+                 Stopping is ONE CLICK and asks nothing: it is reversible, it
+                 never closes a position, and a confirmation dialog in front of
+                 an emergency stop is the dialog you are reading while the thing
+                 you are trying to stop carries on. Resuming is the direction
+                 that needs the question, and it gets one. -->
+            <button class="kill-switch" id="kill-switch" type="button"
+                    onclick="toggleHalt()">⏻ <span id="kill-switch-text">STOP</span></button>
+        </div>
+    </header>
+
+    <!-- Drawn only while the fleet is stopped. Its whole job is to keep the
+         panels below from reading as normal, and to say plainly what a halt does
+         NOT do -- there may still be positions in the market, and this is the
+         one place on the page that says so. -->
+    <div class="halt-band" id="halt-band"></div>
+
+    <!-- The tab bar. Five views, ordered the way the day runs: what the fleet
+         IS, what it is DOING, whether it is in trouble, what it earned, and the
+         raw terminal view that predates all of it. -->
+    <!-- **A RAIL, NOT A STRIP.** Seven tabs across the top cost a full row
+         of vertical space on every screen and still could not show where the
+         sub-tabs belonged -- the Factory's five sat in a second strip further
+         down the page, visually attached to the panel rather than to the tab
+         that owns them. On a rail each tab's children nest under it, and the
+         whole of where-you-are is one column you read top to bottom.
+
+         The nav keeps its id and its click handler: the listener is bound to
+         `#tabbar` itself, so moving the element moves the behaviour with it. -->
+    <aside class="sidenav" id="sidenav">
+    <button class="rail-toggle" id="rail-toggle" aria-label="Collapse the menu"
+            title="Collapse the menu">☰</button>
+    <nav class="tabbar" id="tabbar">
+        <button class="tab active" data-tab="fleet" title="Fleet"><span class="ti">🏦</span><span class="tl">Fleet</span></button>
+        <button class="tab" data-tab="pipeline" title="Pipeline & Ladder"><span class="ti">🪜</span><span class="tl">Pipeline &amp; Ladder</span></button>
+        <button class="tab" data-tab="history" title="Trades History"><span class="ti">📜</span><span class="tl">Trades History</span></button>
+        <!-- THREE TABS THAT WERE THREE HALVES OF ONE QUESTION: what has
+             already gone wrong, what is about to stop us trading, and who gets
+             told. The badge is what makes burying Safety one click deeper safe
+             -- an open critical has to pull you here from wherever you are. -->
+        <button class="tab" data-tab="guardrails" title="Guardrails"><span
+                class="ti">🛡</span><span class="tl">Guardrails</span><span
+                class="badge" id="badge-guardrails" style="display:none"></span></button>
+        <button class="tab" data-tab="money" title="Money"><span class="ti">💵</span><span class="tl">Money</span></button>
+        <button class="tab" data-tab="terminals" title="Terminals & Trades"><span class="ti">🖥</span><span class="tl">Terminals &amp; Trades</span></button>
+        <button class="tab" data-tab="factory" title="Factory"><span class="ti">🏭</span><span class="tl">Factory</span></button>
+    </nav>
+    </aside>
+    <!-- Closes the drawer and keeps a tap from reaching the page under it. -->
+    <div class="rail-scrim" id="rail-scrim" hidden></div>
+
+    <!-- ==================== FLEET ==================== -->
+    <section class="tab-panel active" id="panel-fleet">
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">🏦 Prop accounts</span>
+                <span class="hint">how far each account is from its target and from
+                    its fail line — in dollars and as a share of the base each rule
+                    is measured against, from that firm's own numbers</span>
+                <span class="spacer"></span>
+                <!-- Renumbering an account is the one thing everywhere else in
+                     this system treats as impossible, so the button says what it
+                     is for and the server refuses it once the fleet has traded. -->
+                <button class="icon-btn" id="btn-renumber-accounts"
+                        title="Renumber the ids 1…N in label order. For a fleet still being set up — refused once it has a trade record">#</button>
+                <button class="icon-btn plus" id="btn-add-account"
+                        title="Add an account you bought">＋</button>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <!-- The `firm` column hides itself when every row reads the
+                         same word, and comes back the moment a second firm
+                         exists -- see `renderFleet`. It IS load-bearing: target,
+                         fail line, daily limit and the list fee all come off the
+                         firm's row, so an account filed under the wrong one is
+                         measured against rules it is not held to, and without
+                         the column that is invisible.
+
+                         `to daily` hides itself the same way and for the same
+                         reason: it needs `firm.daily_loss_pct`, and with that
+                         unset the column is em-dashes all the way down. The
+                         difference from `firm` is which way the silence cuts --
+                         no daily column means the guard is not running, so
+                         `renderFleet` shows it the moment ANY firm declares a
+                         limit, and the accounts under a firm that has not read
+                         `—` against the ones that have. -->
+                    <thead><tr>
+                        <th>id</th><th>label</th><th class="firm-col">firm</th>
+                        <th>login</th><th>phase</th><th>seat</th>
+                        <th class="num">risk</th>
+                        <th class="num">balance</th><th class="num">to target</th>
+                        <th class="num">to fail</th>
+                        <th class="num daily-col">to daily</th>
+                        <th>terminal</th><th>status</th><th class="actions-col">actions</th>
+                    </tr></thead>
+                    <tbody id="fleet-tbody"></tbody>
+                </table>
+            </div>
+            <p class="hint" id="fleet-empty" style="display:none; padding:1rem 1.1rem;">
+                No accounts yet. Add the evaluations you have bought with
+                <strong>＋</strong> above — then bind each one to the MT5 terminal
+                that trades it with the 🔗 in its <em>terminal</em> column, and give
+                it a seat.
+            </p>
+        </div>
+
+        <!-- A FIRM IS A RULE SET, and it is the only place a profit target
+             exists. `fleet.headroom` computes every `to target` and `to fail`
+             above from the row you edit here, which is why an account has no
+             target field of its own: a second copy of a rule is a rule free to
+             disagree with itself. A challenge with different numbers -- 8%
+             where this one says 10% -- is a new row, not an override. -->
+        <div class="glass-panel panel" style="margin-top:1.1rem;">
+            <div class="panel-head">
+                <span class="panel-title">🏛 Firms</span>
+                <span class="hint">the rules your accounts are measured against —
+                    a challenge with different numbers is a different firm</span>
+                <span class="spacer"></span>
+                <button class="icon-btn plus" id="btn-add-firm"
+                        title="Add a firm — a new set of rules to buy against">＋</button>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>id</th><th>label</th>
+                        <th class="num">eval start</th>
+                        <!-- TARGET AND FAIL LINE TOGETHER, PER PHASE. There
+                             used to be one `fail` column between P2 and the
+                             funded block, and it showed the evaluation's
+                             drawdown only -- so a table listing three phases
+                             showed two of them a target with no fail line and
+                             the third a fail line with no phase. Reading
+                             "-9%" next to "+5%" and the funded "-10%" four
+                             columns away is how 9-vs-10 got confused. -->
+                        <th class="num">P1 pass / fail</th>
+                        <th class="num">P2 pass / fail</th>
+                        <th class="num">funded start</th>
+                        <th class="num">lock / fail</th>
+                        <th class="num">split</th><th class="num">daily</th>
+                        <th class="num">min days</th><th class="num">list fee</th>
+                        <th class="num">accounts</th><th class="actions-col">actions</th>
+                    </tr></thead>
+                    <tbody id="firm-tbody"></tbody>
+                </table>
+            </div>
+            <p class="hint" id="firm-empty" style="display:none; padding:1rem 1.1rem;">
+                No firms yet, so there is nothing to buy an account against. Add one
+                with <strong>＋</strong>, or seed the simulator's own with
+                <code>fleetctl.py firm import</code>.
+            </p>
+        </div>
+    </section>
+
+    <!-- ==================== PIPELINE ==================== -->
+    <section class="tab-panel" id="panel-pipeline">
+        <!-- Only ever holds the "no policy yet" prompt. A fleet with a policy
+             reads its numbers off the chips in the toolbar below. -->
+        <div class="glass-panel" id="policy-summary"></div>
+
+        <div class="glass-panel panel">
+            <!-- The settings the chart was drawn under, ON the chart; the forms
+                 that change them are one click away rather than permanently
+                 occupying the space the chart is trying to use. -->
+            <div class="panel-head">
+                <span class="panel-title">🪜 The rotation calendar</span>
+                <span class="hint">one row per seat · one cell per trade</span>
+                <span class="spacer"></span>
+                <!-- TWO RENDERERS, ONE ROW, SEPARATE SPANS. `renderPipeline`
+                     writes the policy chips and `renderOverlap` the measured
+                     ones, both on the same 4s tick -- into one element each
+                     would erase the other on alternate frames. Same trick row
+                     1 of the factory's Now tab uses. -->
+                <div class="chips">
+                    <span class="chips" id="policy-chips"></span>
+                    <span class="chips" id="overlap-chips"></span>
+                </div>
+                <button class="icon-btn" id="btn-policy-open"
+                        title="Seats, ladder rung and duty cycle">⚙</button>
+                <button class="icon-btn" id="btn-rehearse-open"
+                        title="Simulate trades through the real router">🎲</button>
+                <button class="icon-btn danger" id="btn-reset-open"
+                        title="Reset the ladder to its initial state">↺</button>
+            </div>
+            <div class="chart-wrap">
+                <!-- The ghost column's key lives here rather than in the chart
+                     because the calendar may carry exactly ONE Vega legend --
+                     layered Vega-Lite resolves legends as shared and a second
+                     one merges into nonsense, which `checks/grid.py` asserts
+                     against. The swatches are the literal palette values, so a
+                     colour change in `tradesync/viz/palette.py` has to be made here
+                     too; there is no third copy. -->
+                <div class="ghost-key" id="ghost-key" hidden>
+                    <span class="ghost-key-title">Next trade</span>
+                    <span class="ghost-swatch"
+                          style="background:#9aa4b2;border-color:#6b7484"></span>will copy
+                    <span class="ghost-swatch"
+                          style="background:#39404d;border-color:#6b7484"></span>resting / waiting
+                    <span class="ghost-swatch"
+                          style="background:#39404d;border-color:#fab219"></span>blocked
+                    <span class="ghost-key-note" id="ghost-key-note"></span>
+                </div>
+                <!-- The chart is rendered at a pixel width the server is told,
+                     so on a phone it is drawn narrow rather than drawn wide and
+                     clipped. It still scrolls, because the floor is 4px a cell
+                     and a long run cannot honour both. -->
+                <div class="table-scroll"><div id="calendar"></div></div>
+                <p class="hint" id="calendar-note"></p>
+            </div>
+        </div>
+
+    </section>
+
+    <!-- ==================== TRADES HISTORY ====================
+         One row per MASTER trade, with the fleet's answer to it folded
+         underneath. The copier's tables are shaped the other way round --
+         `execution` is per terminal, `routing_decision` is per (signal x
+         account) -- so "what happened to the trade I placed at 14:32" was three
+         queries and a join done by eye. It is one row here, and the accounts
+         that SAT IT OUT are in that row too: an account resting is part of the
+         record of a trade, not an absence from it. -->
+    <section class="tab-panel" id="panel-history">
+        <div class="portfolio-grid" id="history-stats" style="margin-bottom:1.5rem;"></div>
+        <div id="history-orphans"></div>
+
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">📜 Trades history</span>
+                <span class="hint">one row per master trade · click it for every account's
+                    verdict, fill and close</span>
+                <span class="spacer"></span>
+                <select id="history-account" class="filter" title="Only trades this account was part of"></select>
+                <select id="history-symbol" class="filter" title="Symbol"></select>
+                <select id="history-status" class="filter" title="The master trade's own state">
+                    <option value="">any state</option>
+                    <option value="open">open</option>
+                    <option value="closed">closed</option>
+                    <option value="cancelled">cancelled</option>
+                    <option value="expired">expired</option>
+                </select>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th style="width:1.5rem"></th>
+                        <th class="num">seq</th><th>ticket</th><th>when</th>
+                        <th>symbol</th><th>type</th>
+                        <th class="num">price</th><th class="num">SL</th><th class="num">TP</th>
+                        <th class="num">master lots</th><th>state</th>
+                        <th class="num">copied</th><th class="num">skipped</th>
+                        <th class="num">filled</th><th class="num">net P&amp;L</th>
+                    </tr></thead>
+                    <tbody id="history-tbody"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot" id="history-pager"></div>
+        </div>
+    </section>
+
+    <!-- ==================== GUARDRAILS ====================
+         Alerts, News and Channel, which were three top-level tabs. They are
+         three halves of one question -- what has already gone wrong, what is
+         about to stop us trading, and who gets told -- and keeping them apart
+         meant the Channel page, which decides whether an alert reaches a
+         phone, was two tabs away from the alerts it carries. -->
+    <section class="tab-panel" id="panel-guardrails">
+
+        <div class="subtabbar" id="guardrails-subtabs">
+            <button class="subtab active" data-sub="alerts">🛡 Alerts
+                <span class="badge" id="badge-alerts" style="display:none"></span></button>
+            <button class="subtab" data-sub="news">📅 News</button>
+            <button class="subtab" data-sub="channel">🔔 Channel</button>
+        </div>
+
+        <!-- ============== ALERTS: what has already gone wrong ============= -->
+        <div class="sub-panel active" id="gsub-alerts">
+        <div class="section-title">🛡 Open alerts
+            <button class="btn small" id="alerts-clear-all" style="display:none;"
+                    title="Dismiss every open alert. Anything still true raises itself again on the next check, so this clears the list rather than the problems">✕ clear all</button>
+        </div>
+        <div id="alerts-list"></div>
+        <div class="section-title" style="margin-top:2rem;">🔍 Reconciliation — broker versus our record</div>
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead><tr>
+                    <th>acct</th><th>when</th><th class="num">ours</th><th class="num">broker</th>
+                    <th class="num">delta</th><th class="num">open</th><th class="num">orphans</th><th>verdict</th>
+                </tr></thead>
+                <tbody id="recon-tbody"></tbody>
+            </table>
+        </div>
+        <p class="hint">Drift is a quality metric before it is a fault: an inferred close
+           carries no commission and no swap, so a small persistent delta measures how
+           much of the record is approximate. A gap the record can never explain —
+           the brokers keep their balances through a reset, ours do not — is answered
+           with <strong>✔ known</strong> on the alert, which measures drift from here
+           on without touching the profit target or the fail line.</p>
+        </div><!-- /gsub-alerts -->
+
+    <!-- ==================== NEWS ====================
+         Every firm here forbids trading a restricted release, and XAUUSD sits
+         under the most violent tag on the calendar. The guard gates ENTRY and
+         the FLATTEN and never an exit: a master close, a modification and a
+         stop-out all pass through a blackout untouched.
+
+         It is not the kill switch. A halt is a decision somebody made about the
+         world and only they can undo it; a news window lets go by itself. -->
+        <!-- ============== NEWS: what is about to stop us trading ========= -->
+        <div class="sub-panel" id="gsub-news">
+        <div class="news-strip" id="news-strip">
+            <div class="news-phase" id="news-phase">—</div>
+            <div class="news-detail" id="news-detail"></div>
+        </div>
+
+        <div class="news-layout">
+            <!-- The settings are behind the ⚙ rather than beside the countdown.
+                 They are read once a month and changed less often than that; the
+                 next release is the thing you open this tab to see. A form
+                 permanently parked next to it was two things competing for the
+                 same glance, and the one you came for was the smaller of them. -->
+            <div class="glass-panel panel news-card">
+                <div class="section-title">⏱ Next release
+                    <span class="spacer"></span>
+                    <button class="icon-btn" id="btn-news-refresh"
+                            title="Pull the calendar now. A timer on the box already does this every half hour.">↻</button>
+                    <button class="icon-btn" id="btn-news-settings"
+                            title="The guard's settings — when it stops routing, when it closes what is open, and which events count">⚙</button>
+                </div>
+                <div id="news-next"></div>
+                <div id="news-summary"></div>
+            </div>
+
+            <div class="glass-panel panel news-card">
+                <div class="section-title">📅 The calendar
+                    <span class="hint" id="news-scope"></span>
+                    <span class="spacer"></span>
+                    <button class="btn small" id="btn-news-scope">show everything</button>
+                    <button class="icon-btn plus" id="btn-news-blackout"
+                            title="Black the fleet out over a window nobody published">＋</button>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table news-table">
+                        <thead><tr>
+                            <th>when</th><th>impact</th><th>instrument</th>
+                            <th>event</th><th class="num">forecast</th>
+                            <th class="num">actual</th><th></th>
+                        </tr></thead>
+                        <tbody id="news-tbody"></tbody>
+                    </table>
+                </div>
+                <p class="hint">
+                    <strong>⛔ blacks the fleet out.</strong>
+                    <strong>🔕 muted by you</strong> — your flag, and a refresh never
+                    overwrites it. Restricted events only, by default: the feed carries
+                    around 600 a month and all but a handful are noise here.
+                    <strong>Show everything</strong> is the half you come looking for when
+                    a release moved the market and nothing stopped. All-day events never
+                    black out — a bank holiday has no release minute to sit either side of.
+                </p>
+            </div>
+        </div>
+
+        <div class="glass-panel panel news-card" style="margin-top:1rem">
+            <div class="section-title">🧾 What the guard did
+                <span class="hint">instructions taken back before a release</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table news-withdrawn-table">
+                    <thead><tr>
+                        <th>when</th><th>account</th><th>terminal</th>
+                        <th class="num">master ticket</th><th>symbol</th>
+                    </tr></thead>
+                    <tbody id="news-withdrawn-tbody"></tbody>
+                </table>
+            </div>
+            <p class="hint">A withdrawal is <strong>final for that signal</strong>. The
+               ticket does not come back when the window clears, even though the master
+               may still hold the position — re-entering afterwards would buy back at a
+               post-news price against a stop computed for a pre-news structure. The
+               master's next signal routes normally.</p>
+        </div>
+        </div><!-- /gsub-news -->
+
+
+    <!-- ==================== CHANNEL ====================
+         The Telegram feed, and the reason it has a page at all: this repo has
+         a rule against CLI-only shipping, and a channel you can only configure
+         by editing tradesync.env and restarting is that same half-shipping one
+         layer down. It is how TRADESYNC_NOTIFY_MIN_SEVERITY ended up unchangeable.
+
+         The secrets are reported and never shown. The bot token and the chat
+         id live in tradesync.env on the box that holds the trading keys; a
+         form that could write them would put a credential surface behind the
+         weakest auth model in the system. "Is it set" is the question this
+         page answers. -->
+        <!-- ============== CHANNEL: who gets told ========================= -->
+        <div class="sub-panel" id="gsub-channel">
+        <div class="news-strip" id="chan-strip">
+            <div class="news-phase" id="chan-phase">—</div>
+            <div class="news-detail" id="chan-detail"></div>
+        </div>
+
+        <div class="news-layout">
+            <div class="glass-panel panel news-card">
+                <div class="section-title">🔔 The channel
+                    <span class="spacer"></span>
+                    <button class="icon-btn" id="btn-chan-test"
+                            title="Send one message now and say what happened to it.">✉</button>
+                </div>
+                <div class="chan-body" id="chan-transport"></div>
+            </div>
+
+            <div class="glass-panel panel news-card">
+                <div class="section-title">⚙ Settings
+                    <span class="spacer"></span>
+                    <button class="btn small" id="btn-chan-save">save</button>
+                </div>
+                <div class="chan-body">
+                    <label class="chan-field">
+                        <input type="checkbox" id="chan-activity">
+                        <span>Trade feed on
+                            <span class="hint">alerts are never gated by this —
+                                they go out whatever it says</span></span>
+                    </label>
+                    <label class="chan-field">
+                        <span>Alert floor</span>
+                        <select id="chan-severity">
+                            <option value="info">info and above</option>
+                            <option value="warn">warn and above</option>
+                            <option value="critical">critical only</option>
+                        </select>
+                    </label>
+                    <label class="chan-field">
+                        <span>Coalesce window
+                            <span class="hint">five fills over two seconds become
+                                one edit</span></span>
+                        <input type="number" id="chan-coalesce" min="0" max="60">
+                    </label>
+                    <label class="chan-field">
+                        <span>Rate limit
+                            <span class="hint">per minute; Telegram's group
+                                ceiling is about 20</span></span>
+                        <input type="number" id="chan-rate" min="1" max="20">
+                    </label>
+                    <label class="chan-field">
+                        <span>Escalate after
+                            <span class="hint">minutes, comma separated. An
+                                uncleared critical re-pushes on this schedule —
+                                blank never escalates</span></span>
+                        <input type="text" id="chan-escalate" placeholder="15, 60, 240">
+                    </label>
+                    <label class="chan-field">
+                        <span>Daily report at
+                            <span class="hint">UTC hour, or −1 to follow the
+                                firm's own reset hour</span></span>
+                        <input type="number" id="chan-digest" min="-1" max="23">
+                    </label>
+                </div>
+            </div>
+        </div>
+
+        <div class="glass-panel panel news-card">
+            <div class="section-title">📤 The outbox
+                <span class="hint" id="chan-scope"></span>
+                <span class="spacer"></span>
+                <button class="btn small" id="btn-chan-retry"
+                        title="Put every failed row back in the queue and send. A failed row is left alone on purpose — retrying a removed bot for ever is a busy loop.">retry failed</button>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>when</th><th>state</th><th>topic</th><th>severity</th>
+                        <th>what</th><th>tries</th>
+                    </tr></thead>
+                    <tbody id="chan-tbody"></tbody>
+                </table>
+            </div>
+        </div>
+        </div><!-- /gsub-channel -->
+
+    </section><!-- /panel-guardrails -->
+
+    <!-- ==================== MONEY ====================
+         Two headline figures, and they answer two different questions. AVAILABLE
+         is the budget: capital you put in, less what you took back, plus what the
+         strategy returned — the number that says whether you can buy the next
+         evaluation. NET is the strategy's own result and says nothing about
+         affordability. Before schema v12 there were no deposits at all, so the
+         first question could not be asked: the page could say $412 of fees paid
+         and never "and you have $1,588 left".
+
+         Account BALANCES are deliberately absent. That money is the firm's until
+         a payout clears; counting it would report a fortune on five evaluations
+         that could all fail tomorrow. -->
+    <section class="tab-panel" id="panel-money">
+        <div class="section-title">💵 Bankroll
+            <span class="hint">your capital, the fees it bought, and what came back
+                — none of this comes from MT5</span>
+            <span class="spacer"></span>
+            <button class="icon-btn plus" id="btn-add-cash"
+                    title="Record money in or out">＋</button>
+        </div>
+
+        <div class="money-head" id="bankroll-head"></div>
+        <div class="money-flow" id="bankroll-flow"></div>
+
+        <div class="section-title" style="margin-top:2rem;">🏷 Payouts
+            <span class="hint">requesting moves nothing — a firm reviews it and
+                sometimes says no</span>
+            <span class="spacer"></span>
+            <button class="icon-btn plus" id="btn-request-payout"
+                    title="Request a payout">＋</button>
+        </div>
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead><tr><th>id</th><th>account</th><th class="num">requested</th>
+                    <th class="num">received</th><th>status</th><th class="actions-col">actions</th></tr></thead>
+                <tbody id="payout-tbody"></tbody>
+            </table>
+        </div>
+        <p class="hint" id="payout-empty" style="display:none; padding:.6rem 0;">
+            No payouts requested yet.
+        </p>
+
+        <!-- The ledger is what makes the four cards above auditable. Every
+             movement with a running balance, so the budget can be watched dipping
+             on each fee and recovering on each payout — the working, next to the
+             answer. -->
+        <div class="section-title" style="margin-top:2rem;">📜 Cash ledger
+            <span class="hint">every movement, newest first, with what was left after it</span>
+        </div>
+        <div class="table-scroll">
+            <table class="data-table ledger-table">
+                <thead><tr><th>when</th><th>what</th><th>account</th>
+                    <th class="num">amount</th><th class="num">available after</th>
+                    <th>reference</th></tr></thead>
+                <tbody id="ledger-tbody"></tbody>
+            </table>
+        </div>
+        <p class="hint" id="ledger-empty" style="display:none; padding:.6rem 0;">
+            Nothing recorded yet. Start with your capital: <strong>＋</strong> above,
+            <em>Money in</em>.
+        </p>
+    </section>
+
+    <!-- ==================== TERMINALS (the original page) ==================== -->
+    <section class="tab-panel" id="panel-terminals">
+
+    <!-- THE ALARM, AND ONLY WHEN IT IS RINGING.
+         This panel exists for one failure: every slave can hold a balance,
+         ping green and copy nothing at all, and with no master connected
+         nothing else on this page says so. A table row cannot shout, so the
+         banner stays -- but a healthy master is not an alarm, and a permanent
+         red-bordered panel at the top of a working page is how you learn to
+         scroll past it. `renderSignalSource` hides this when the master is
+         online and the master becomes a ROW in the table below, under its own
+         group header. Absent or stale, it comes back, full width, first. -->
+    <div class="glass-panel signal-source" id="signal-source" style="display:none">
+        <div class="ss-head">
+            <span class="ss-dot warn"></span>
+            <span class="ss-title">Signal source</span>
+            <span class="ss-state">checking…</span>
+        </div>
+    </div>
+
+    <div class="portfolio-grid">
+        <div class="glass-panel metric-card">
+            <div class="metric-title">Fleet Balance <span class="metric-note">slaves only</span></div>
+            <div class="metric-value" id="global-balance">$0.00</div>
+        </div>
+        <div class="glass-panel metric-card">
+            <div class="metric-title">Fleet Equity <span class="metric-note">slaves only</span></div>
+            <div class="metric-value" id="global-equity">$0.00</div>
+        </div>
+        <div class="glass-panel metric-card">
+            <div class="metric-title">Fleet Floating P&amp;L <span class="metric-note">slaves only</span></div>
+            <div class="metric-value" id="global-profit">$0.00</div>
+        </div>
+    </div>
+
+    <div class="section-title">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+        Terminals
+    </div>
+    <!-- A TABLE, because the question this panel answers is a COMPARISON.
+         Five cards put every terminal's balance at a different height on the
+         page, so "which one is down?" meant reading five stacks of label/value
+         pairs and holding the numbers in your head. One column of figures
+         answers it at a glance, and the space the cards spent repeating six
+         labels five times each pays for the three facts they had no room for:
+         whether the terminal is still reporting, how many positions it is
+         holding, and what they are worth right now. -->
+    <div class="table-scroll">
+        <table class="data-table slaves-table" id="slaves-table">
+            <thead><tr>
+                <th class="lead">terminal</th>
+                <th>last seen</th>
+                <th class="broker-col">broker</th>
+                <th class="num">initial</th>
+                <th class="num">balance</th>
+                <th class="num">equity</th>
+                <th class="num">open</th>
+                <th class="num">floating</th>
+                <th class="num">P&amp;L</th>
+                <th class="num">margin</th>
+            </tr></thead>
+            <tbody id="accounts-container"></tbody>
+        </table>
+    </div>
+    <p class="hint" id="slaves-note"></p>
+
+    <div class="section-title" style="margin-top:2rem;">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+        The Trades Linker
+    </div>
+    <!-- THE ONE TABLE ON THE PAGE THAT WAS NOT WRAPPED, and eight columns of
+         `nowrap` is well past a phone's width — so instead of scrolling inside
+         its own box it pushed the BODY wide, and every panel above it went off
+         the left edge together. A wide table is fine; a wide page is not. -->
+    <div class="table-scroll">
+        <table class="trades-container">
+            <thead>
+                <tr class="trades-header">
+                    <th>Master Ticket</th>
+                    <th>Symbol</th>
+                    <th>Type</th>
+                    <th>Volume</th>
+                    <th>Open Price</th>
+                    <th>Slaves Linked</th>
+                    <th>Master Profit</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody id="trades-tbody">
+                <!-- Trades injected here -->
+            </tbody>
+        </table>
+    </div>
+
+    </section><!-- /panel-terminals -->
+
+    <!-- THE FUNDING FACTORY. Sequential hedged challenges UPSTREAM of the ladder:
+         one account at a time, hedged so a failure costs ~$0, graduating to a
+         funded seat on its first payout. The ladder is downstream and does not
+         hedge; this tab is deliberately separate from 🏦 Fleet for that reason.
+         See Prop_Hedge/docs/funding_factory_plan.md. -->
+    <section class="tab-panel" id="panel-factory">
+
+        <!-- Readiness first, because Phase 0's exit is a FACT and not a
+             judgement call: enough pairs to be a sample, basis tight enough for
+             the model's numbers to be achievable, one lineage settled. -->
+        <!-- **THE STRIP IS THE GATE AND NOTHING ELSE.** It carried the
+             factory's name, the Phase-0 readiness sentence, the ⚙ and the
+             light, which is four unrelated things competing for one glance --
+             and the one that changes minute to minute was losing. The name
+             and the ⚙ have moved down beside the tabs, which is where the
+             things that are true on every sub-tab belong; the readiness
+             sentence moved with them, because "ready to leave shadow mode" is
+             a fact about the EXPERIMENT and sits oddly next to a light about
+             the next five seconds. What is left is one row that answers one
+             question. -->
+        <div class="glass-panel panel gate-strip" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="gate" id="factory-gate" tabindex="0">
+                    <span class="ss-dot ok" id="gate-dot"></span>
+                    <span class="gate-words" id="gate-words">—</span>
+                    <span class="gate-head" id="gate-headline"></span>
+                    <span class="gate-chips" id="gate-chips"></span>
+                    <div class="gate-card" id="gate-card"></div>
+                </span>
+                <span class="spacer"></span>
+            </div>
+        </div>
+
+        <!-- Four questions, one sub-tab each, in the order they get asked.
+             NOW is first and default because it is the only urgent one.
+             The factory's name leads the row and the ⚙ closes it: both are
+             tab-wide, which is the test for what may sit here. -->
+        <div class="subtabbar" id="factory-subtabs">
+            <span class="subtab-brand" id="factory-ready-title">🏭 Funding Factory</span>
+            <button class="subtab active" data-sub="now">⚡ Now</button>
+            <button class="subtab" data-sub="hedge">💰 Hedge
+                <span class="badge" id="badge-hedge" style="display:none"></span></button>
+            <button class="subtab" data-sub="journey">🧭 Journey</button>
+            <button class="subtab" data-sub="economics">📊 Economics</button>
+            <!-- LAST OF THE TABS, and one badge for both things in it: a
+                 failing preflight row means the next trade will not be hedged,
+                 and a refusal on a prop position that is still open means one
+                 is unhedged right now. Either has to be visible from whichever
+                 sub-tab you are on, and two badges competing for the same
+                 glance is how both get ignored. -->
+            <button class="subtab" data-sub="log">📋 Log
+                <span class="badge" id="badge-log" style="display:none"></span></button>
+            <!-- The gear closes the row, PAST every tab. Put before Log it
+                 split the tabs in two and left one of them beached on the far
+                 side of a thing that is not a tab. -->
+            <span class="spacer"></span>
+            <button class="icon-btn" id="btn-factory-settings"
+                    title="Hedge ratio, execution mode, N per stage, symbol map — everything the factory can be calibrated with">⚙</button>
+        </div>
+
+        <!-- ============== NOW: can the next prop trade be hedged ========== -->
+        <div class="sub-panel active" id="fsub-now">
+
+        <!-- THREE STRIPS, IN THE ORDER THEY GET READ.
+
+             This tab used to open with the hedge ratio and the median basis --
+             machine settings and a sample size -- then a full-width daily
+             banner, and only then the account. The first thing on the page was
+             the thing you look at last.
+
+               1. ON THE LINE: is it running, what is it, where is its equity,
+                  and how much of today is left. Four cards, one row.
+               2. WHAT THIS ATTEMPT COSTS AND RETURNS: the money.
+               3. THE INSTRUMENT: settings and sample size, in small cards at
+                  the bottom, because you only read them when something above
+                  looks wrong.
+
+             Row 1 is ONE grid holding two `display:contents` wrappers, so the
+             three cards and the daily card -- written by different renderers,
+             off different payloads, on different clocks -- land in the same
+             four-column row without either one knowing about the other. -->
+        <!-- AN OBJECT'S ACTIONS SIT ON THE PANEL THAT SHOWS THE OBJECT.
+             Each is irreversible, so each confirms with the figure it is about
+             to book -- which is why they belong next to the figures rather
+             than above a tab bar. -->
+        <div class="panel-head" style="margin-bottom:.6rem;">
+            <span class="panel-title">⚡ The attempt on the line</span>
+            <span class="hint" id="factory-attempt-note"></span>
+            <span class="spacer"></span>
+            <!-- Correct and erase, kept apart from the lifecycle beside them.
+                 Editing fixes what was typed wrong at purchase; deleting says
+                 the lineage was never real. Neither is an OUTCOME, and only
+                 outcomes belong in the pass rate. -->
+            <button class="act" id="btn-factory-edit"
+                    title="EDIT — fee, label or broker login. The fee re-derives K, so a wrong price is a wrong hedge size for the whole lineage">✎</button>
+            <button class="act danger" id="btn-factory-delete"
+                    title="DELETE — erase a lineage opened by mistake. Not the same as blown, which records a real loss and counts in the pass rate">🗑</button>
+            <span class="act-sep"></span>
+            <button class="act" id="btn-factory-passed"
+                    title="PASSED this stage — book what the hedge actually paid into the sunk cost and freeze a new K">▲</button>
+            <button class="act warn" id="btn-factory-blown"
+                    title="BLOWN — settle the lineage. The model says it should land at about $0">▼</button>
+            <button class="act" id="btn-factory-graduate"
+                    title="PAYOUT — bank the first withdrawal; the account leaves the factory for the ladder">💰</button>
+            <!-- The retry for a purchase whose fee went through but whose
+                 restart did not, and the way to move a live lineage onto a
+                 different terminal. Both are the same operation. -->
+            <button class="act" id="btn-factory-wire"
+                    title="TERMINAL — point an MT5 terminal at this account's login and restart into it. Run again if a purchase wired itself only halfway">🔌</button>
+            <button class="icon-btn plus" id="btn-factory-open"
+                    title="Buy a challenge and freeze K for Phase 1">＋</button>
+        </div>
+
+        <!-- **ONE GRID, FOUR CARDS.** It was eight across two rows, and
+             five of the eight spent a whole card saying one word: Live,
+             Account, Equity, Sunk cost, Recovered. Those titles are captions
+             now. `display:contents` on each child keeps three renderers
+             feeding one grid. -->
+        <div class="portfolio-grid" id="factory-line" style="margin-bottom:1.5rem;">
+            <div id="factory-now" style="display:contents"></div>
+            <div id="factory-daily" style="display:contents"></div>
+            <div id="factory-header" style="display:contents"></div>
+        </div>
+
+
+        <!-- What this attempt costs, what it returns, and the one thing on
+             the page that means money is exposed RIGHT NOW. The instrument --
+             hedge ratio, K, the sample size, the median basis -- used to sit
+             under this in a third row, and none of it can change while you are
+             looking at it: K is frozen for the stage and the rest is a
+             cumulative measurement. It reads on Economics now, where the
+             question is "is this worth it" rather than "what is happening". -->
+
+
+
+
+        <!-- ABOVE THE PAIRS, because "can the next prop trade be hedged" is
+             answered by the agent being up and its terminal being LINKED
+             before it is answered by anything in the table below. It had a
+             sub-tab of its own, which is to say it was one click away on a
+             page nobody opens while things are fine. -->
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🩺 Agents</span>
+                <span class="hint">process health and TERMINAL health are different
+                    failures — a role heartbeating through a dead MT5 link looks
+                    fine while hedging nothing</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>node</th><th>role</th><th>process</th><th>terminal</th>
+                        <th>mode</th><th class="num">login</th>
+                        <th class="num">balance</th><th class="num">equity</th>
+                        <th class="num">poll</th>
+                        <th class="num">unsent</th><th>last ping</th>
+                    </tr></thead>
+                    <tbody id="factory-roles"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">⚖ Live pairs</span>
+                <!-- Basis is the one number that says whether the hedge works: on
+                     a median $3.15 stop, 30 pts is ~10% of its whole value. -->
+                <span class="hint">a prop position and its mirror are ONE position
+                    — basis is how far apart they opened</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>prop</th><th>hedge</th><th>side</th>
+                        <th class="num">lots</th>
+                        <th class="num">prop in</th><th class="num">hedge in</th>
+                        <th class="num">basis</th>
+                        <th class="num">K</th><th>state</th><th></th>
+                    </tr></thead>
+                    <tbody id="factory-pairs"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="factory-pairs-empty"></div>
+        </div>
+
+        </div><!-- /fsub-now -->
+
+        <!-- ============== PREFLIGHT: will the next trade be hedged ========= -->
+
+        <!-- ============== HEDGE: the account it is all paid for out of ===== -->
+        <div class="sub-panel" id="fsub-hedge">
+
+        <!-- THE THREE POTS MOVED TO ECONOMICS. They describe the factory's
+             whole bankroll, not the account below them -- `Available` is cash
+             that is in NO hedge account at all -- so reading them at the top
+             of a page listing one broker account invited exactly the wrong
+             subtraction. They are not on the 💵 Money tab either: that is the
+             LADDER's bankroll off `cash_flow`, and two different "Available"
+             figures under one heading is how attempt 13 lost its accuracy. -->
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">💰 Hedge accounts</span>
+                <!-- NO ＋ ON THIS PANEL, AND THAT IS THE DESIGN. The agent
+                     reports the login, balance, equity, free margin and
+                     currency on every heartbeat, and an unknown login becomes
+                     a row by itself -- the one source that cannot be mistyped.
+                     `factory.hedge_account_save` refuses to create: a hedge
+                     account typed in by hand is a row the books believe in and
+                     no agent can place an order on, which is worse than not
+                     having it.
+
+                     The hint says so OUT LOUD now. "Discovered from the agent"
+                     was accurate and read as decoration, so the absence of the
+                     button looked like an oversight rather than an answer. -->
+                <span class="hint" title="A running hedge agent registers its own login on its first heartbeat, with the balance and currency read off the terminal that will place the orders. ＋ is for the case where the agent is not running yet and you need the row now — it writes an UNCLAIMED account that cannot be hedged on.">they
+                    add themselves — run a hedge agent and it appears here ·
+                    click a row for its chart and its money</span>
+                <span class="spacer"></span>
+                <!-- TWO BUTTONS, NOT ONE THAT ASKS WHICH WAY. A confirm
+                     dialog whose OK means "money in" and whose Cancel means
+                     "money out" is a question nobody should have to parse
+                     while moving real money, and Cancel reads as "do
+                     nothing". -->
+                <button class="icon-btn wide" id="btn-hedge-fund"
+                        title="Fund this account — capital from the bankroll">💵 Fund</button>
+                <button class="icon-btn wide" id="btn-hedge-withdraw"
+                        title="Withdraw — money back to the bankroll">🏧 Withdraw</button>
+                <button class="icon-btn" id="btn-hedge-edit"
+                        title="Label it, or make it the active account">✎</button>
+                <button class="icon-btn danger" id="btn-hedge-retire"
+                        title="Retire this account's record">▼</button>
+                <!-- LAST, and deliberately the least prominent thing here: the
+                     agent is the way in, and this is the exception. -->
+                <button class="icon-btn plus" id="btn-hedge-add"
+                        title="Add an account by hand — for one whose agent is not running yet. It cannot be hedged on until an agent claims the login.">＋</button>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <!-- IDENTITY AND HEALTH, THEN THE MONEY IN THE ORDER IT
+                         MOVES, THEN THE CHECK. `last seen` was at the far
+                         right, six money columns away from `status`, so "is
+                         this thing alive" was the last question the row
+                         answered instead of the second. The money reads
+                         left to right as it happens: funded in, earned on top,
+                         paid out, and what the book says is left. -->
+                    <thead><tr>
+                        <th>account</th><th>status</th><th>last seen</th>
+                        <th class="num">login</th>
+                        <th class="num">funded</th><th class="num">earned</th>
+                        <th class="num">paid out</th><th class="num">book</th>
+                        <th class="num">broker</th><th class="num">drift</th>
+                    </tr></thead>
+                    <tbody id="hedge-accounts"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="hedge-accounts-empty"></div>
+        </div>
+
+        </div><!-- /fsub-hedge -->
+
+        <!-- ONE ACCOUNT'S DETAIL, IN A DIALOG. Four cards, a chart and two
+             full tables, for a page that lists one account -- so everything
+             below the row moved behind the row. Same pattern as the trades
+             history: click it to open, ESC / ✕ / backdrop to close, and the
+             4-second poll does not rebuild a dialog you have open.
+
+             The reconciliation verdict does NOT move: it is the `drift`
+             column, coloured, on the row itself. "Do the books agree with the
+             broker" should not cost a click. -->
+        <dialog class="modal trade" id="dlg-hedge">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title" id="hedge-modal-title">Hedge account</div>
+                    <div class="modal-sub" id="hedge-modal-sub"></div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+
+        <!-- THE MOVEMENT THE BOOKS CAN SEE AND NOBODY WROTE DOWN.
+             Recording a transfer is two actions in two systems and nothing
+             binds them, so the record can exist without the movement or the
+             movement without the record. The broker's balance arrives every
+             heartbeat and `reconcile` already computes the difference to the
+             cent -- this is that same arithmetic asked as a question instead
+             of reported as a fault. Hidden whenever the books agree, which
+             is almost always. See `factory.transfer_offer`. -->
+        <div id="hedge-offer" style="display:none; margin-bottom:1.5rem;"></div>
+
+        <div class="portfolio-grid" id="hedge-selected" style="margin-bottom:1.5rem;"></div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">📈 <span id="hedge-curve-title">The account</span></span>
+                <span class="hint">one step per event, not one point per
+                    reading — the flat weekends are gone because nothing
+                    happened in them. Drag to pan, scroll to zoom.
+                    <span style="color:#5fd6a4">●</span> the balance rose ·
+                    <span style="color:#e5556e">●</span> it fell ·
+                    <span style="color:#e0b341">◆</span> money out ·
+                    <span style="color:#4fc3a1">◆</span> money in.
+                    The dashed line is the capital standing in the
+                    account — it steps when money is paid in or taken out,
+                    and a trading loss never moves it — so the band is how
+                    far ahead of, or behind, that this account is.</span>
+            </div>
+            <div style="padding:1rem 1.1rem;" id="hedge-curve"></div>
+            <div class="panel-foot hint" id="hedge-curve-empty"></div>
+        </div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">💵 Its money</span>
+                <!-- The one thing about a hedge account no API can know: where
+                     the money came from and where it went. An UNRECORDED
+                     movement is indistinguishable from the ledger losing a
+                     pair's P&L -- which is exactly what cost attempt 13 its
+                     accuracy -- so recording is not optional even though
+                     withdrawing is. -->
+                <span class="hint">funding in, profit out, and the book after
+                    each one</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table ledger-table">
+                    <thead><tr><th>when</th><th>what</th><th>for</th>
+                        <th class="num">amount</th><th class="num">book after</th>
+                        <th>note</th></tr></thead>
+                    <tbody id="hedge-movements"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="hedge-movements-empty"></div>
+        </div>
+
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">🧾 What it carried</span>
+                <span class="hint">the attempts hedged on this account, and what
+                    each one earned it</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr><th>#</th><th>stage</th><th>outcome</th>
+                        <th class="num">pairs</th><th class="num">hedge P&amp;L</th>
+                        <th class="num">cost</th><th>ended</th></tr></thead>
+                    <tbody id="hedge-attempts"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="hedge-attempts-empty"></div>
+        </div>
+
+            </div>
+        </div>
+        </dialog>
+
+        <!-- ============== JOURNEY: every attempt, stage by stage =========== -->
+        <div class="sub-panel" id="fsub-journey">
+
+        <div class="portfolio-grid" id="journey-totals" style="margin-bottom:1.5rem;"></div>
+
+        <!-- HOW FAR THEY GOT. The money cards above say what the whole thing
+             came to; this says what happened to the attempts that produced it,
+             which is the question the per-attempt list below can only answer
+             by counting. Built from the same rows that list draws -- see
+             `factory._funnel` -- so the two cannot disagree. -->
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🪜 How far they got</span>
+                <span class="hint">each bar is as wide as the share of attempts
+                    that reached that phase, split by how they left it</span>
+                <span class="spacer"></span>
+                <span class="hint" id="funnel-sub"></span>
+            </div>
+            <div style="padding:.9rem 1.1rem .4rem;" id="funnel-stages"></div>
+            <div class="hint funnel-key" style="padding:.1rem 1.1rem .8rem;">
+                <span><span style="color:#5fd6a4">■</span> cleared it</span>
+                <span><span style="color:#e5556e">■</span> blown there</span>
+                <span><span style="color:#5e81f4">■</span> still on it</span>
+                <span class="spacer"></span>
+                <span>the rate counts SETTLED attempts only — one still
+                    running has not failed</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>how it ended</th><th class="num">attempts</th>
+                        <th class="num">fees</th><th class="num">hedge</th>
+                        <th class="num">payouts</th><th class="num">net</th>
+                    </tr></thead>
+                    <tbody id="funnel-endings"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="funnel-foot"></div>
+        </div>
+
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🧭 The journey</span>
+                <!-- `hedge_ledger` holds ONE row per attempt, for the stage it
+                     is on, and `start_stage` zeroes the accumulators of the
+                     stage that just ended. Without `hedge_stage` this view can
+                     only ever say what is happening now. -->
+                <span class="hint">one block per attempt, one row per stage —
+                    click to open</span>
+                <span class="spacer"></span>
+                <span class="hint" id="journey-note"></span>
+            </div>
+            <div style="padding:.6rem 1.1rem 1rem;" id="journey-list"></div>
+        </div>
+
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">📋 Every stage, flat</span>
+                <!-- The comparison the blocks above cannot make: stage 1 of
+                     every attempt, side by side. -->
+                <span class="hint">sortable by eye — is eval1 where we keep
+                    dying, and what does the hedge cost there</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>#</th><th>stage</th><th>outcome</th>
+                        <th class="num">K</th><th class="num">lots/lot</th>
+                        <th class="num">sunk in</th><th class="num">sunk out</th>
+                        <th class="num">pairs</th><th class="num">refused</th>
+                        <th class="num">hedge P&amp;L</th><th class="num">cost</th>
+                        <th class="num">basis</th><th>ended</th>
+                    </tr></thead>
+                    <tbody id="journey-stages"></tbody>
+                    <tfoot id="journey-stages-foot"></tfoot>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="journey-stages-empty"></div>
+        </div>
+
+        </div><!-- /fsub-journey -->
+
+        <!-- ============== ECONOMICS: is the insurance worth it ============= -->
+        <div class="sub-panel" id="fsub-economics">
+
+        <!-- FOUR QUESTIONS, EACH WITH A HEADING. This tab collected the
+             bankroll cards off the Hedge tab and the instrument cards off Now,
+             and nineteen cards in three unlabelled strips is a wall. The money
+             the factory HAS, the machine's settings, what friction costs, and
+             the verdict -- in that order, because the first is the one you can
+             act on. -->
+        <div class="section-title">💰 The bankroll
+            <span class="hint">what the factory has and what it has made —
+                prop balances are the firm's until a payout clears</span>
+        </div>
+        <div class="portfolio-grid" id="hedge-money" style="margin-bottom:1.5rem;"></div>
+
+        <div class="section-title">⚙ The instrument
+            <span class="hint">how the hedge is set up, and whether there is
+                enough of a sample to believe any of it yet</span>
+        </div>
+        <div class="portfolio-grid tight" id="factory-ready" style="margin-bottom:1.5rem;"></div>
+
+        <!-- Ledger and friction: K is frozen for the stage; lambda is measured
+             live and grosses K up so a FAIL still returns the sunk cost NET. -->
+        <div class="section-title">🔬 Friction and latency
+            <span class="hint">what the cover actually costs to run</span>
+        </div>
+        <div class="portfolio-grid" id="factory-ledger" style="margin-bottom:1.5rem;"></div>
+
+
+
+        <!-- Was the insurance worth it? Measured against the counterfactual of
+             not hedging at all, on this fleet's own rows. -->
+        <div class="section-title">⚖ Is the insurance worth it
+            <span class="hint">against the counterfactual of not hedging at
+                all, on this fleet's own rows</span>
+        </div>
+        <div class="portfolio-grid" id="factory-effectiveness" style="margin-bottom:1.5rem;"></div>
+        <div class="glass-panel panel" id="factory-verdict"></div>
+
+        </div><!-- /fsub-economics -->
+
+        <!-- ============== LOG: everything that went wrong, in one place ==== -->
+        <div class="sub-panel" id="fsub-log">
+
+        <!-- PREFLIGHT. One question, answered from the live system rather than
+             from a config file: will the next prop trade be hedged, and if not,
+             why not. Every row here is something that has actually broken, and
+             a failing row carries the fix rather than the symptom. -->
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title" id="factory-preflight-title">✈ Preflight</span>
+                <span class="hint" id="factory-preflight-note"></span>
+            </div>
+            <div style="padding:.4rem 1.1rem 1rem;" id="factory-preflight"></div>
+        </div>
+
+        <!-- A refusal means A PROP TRADE IS RUNNING UNHEDGED. It was visible
+             only in a console window on the trading PC until now. -->
+        <div class="glass-panel panel" id="panel-factory-refusals">
+            <div class="panel-head">
+                <span class="panel-title">⛔ Refusals</span>
+                <span class="hint">the hedge declined — if the prop leg is still
+                    open, that position is unhedged right now</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>when</th><th>prop</th><th>why</th><th>prop leg</th>
+                    </tr></thead>
+                    <tbody id="factory-refusals"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="factory-refusals-empty"></div>
+        </div>
+
+        <!-- THE FACTORY'S OWN ALERTS, which had no home on this tab at all.
+             `hedge_foreign_close`, `hedge_unmeasured`, `hedge_ledger_drift`,
+             `hedge_account_new` and `factory_event_failed` were only visible on
+             the Safety tab, mixed in with the ladder's -- so the conditions
+             this system raises about itself were the ones hardest to find. -->
+        <div class="glass-panel panel" style="margin-top:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🔔 What the factory has raised</span>
+                <span class="hint">live first, then what cleared itself — a
+                    condition that resolved is also an answer</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>raised</th><th>what</th><th>about</th>
+                        <th class="num">seen</th><th>state</th><th>detail</th>
+                        <th></th>
+                    </tr></thead>
+                    <tbody id="factory-alerts"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="factory-alerts-empty"></div>
+        </div>
+
+        </div><!-- /fsub-log -->
+
+    </section><!-- /panel-factory -->
+
+    <!-- ==================== MODALS ====================
+         Every form that used to sit under a table lives here instead. They are
+         native <dialog>s, so the page behind them is inert, ESC closes them and
+         the backdrop is the browser's own -- and because they are in the tree
+         the whole time, the pollers below can simply refuse to redraw an open
+         one rather than racing a person's typing. -->
+
+    <!-- One dialog for both jobs. Adding and editing a firm ask for the identical
+         numbers, and two dialogs would be two chances for one of them to fall
+         behind a schema change. `firm_id` is the only field that differs: it is
+         what every account points at, so it cannot be edited -- rename the label
+         instead, or add a firm and move nothing. -->
+    <dialog class="modal form-modal" id="dlg-firm">
+        <form class="modal-card" id="form-firm" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title" id="firm-title">🏛 Add a firm</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid grouped">
+                    <p class="form-section">Which firm</p>
+                    <label>Firm id<input name="firm_id" id="firm-id" required
+                           placeholder="ftmo-100k">
+                        <span class="hint">short, no spaces. Every account points at
+                            it, so it cannot be changed later</span>
+                    </label>
+                    <label>Label<input name="label" placeholder="FTMO 100K 2-step">
+                        <span class="hint">what it is called on screen</span>
+                    </label>
+
+                    <p class="form-section">The evaluation</p>
+                    <label>Starting balance<input name="eval_start_balance" type="number"
+                           step="any" required placeholder="100000"></label>
+                    <label>List price $<input name="eval_fee" type="number" step="any"
+                           required placeholder="500">
+                        <span class="hint">what they advertise. What you PAY is typed
+                            per account</span>
+                    </label>
+                    <label>Phase 1 target %<input name="eval_p1_target_pct" type="number"
+                           step="any" required placeholder="10">
+                        <span class="hint">the 8-vs-10% difference between firms</span>
+                    </label>
+                    <label>Phase 2 target %<input name="eval_p2_target_pct" type="number"
+                           step="any" required placeholder="5"></label>
+                    <label>Phase 1 fail line %<input name="eval_fail_pct" type="number"
+                           step="any" required placeholder="10">
+                        <span class="hint">total drawdown from the starting balance
+                            that ends phase 1</span>
+                    </label>
+                    <label>Phase 2 fail line %<input name="eval2_fail_pct" type="number"
+                           step="any" placeholder="same as phase 1">
+                        <span class="hint">leave it empty and phase 2 is held to the
+                            phase 1 line, which is what most firms publish. K is sized
+                            against whichever of the two the stage is in — see the
+                            Factory tab</span>
+                    </label>
+
+                    <p class="form-section">Funded</p>
+                    <label>Starting balance<input name="funded_start_balance" type="number"
+                           step="any" required placeholder="100000"></label>
+                    <label>Fail line %<input name="funded_fail_pct" type="number"
+                           step="any" required placeholder="9"></label>
+                    <label>Profit lock %<input name="funded_lock_pct" type="number"
+                           step="any" required placeholder="5">
+                        <span class="hint">where profit is taken — not a level cleared,
+                            which is why it is claimed again and again</span>
+                    </label>
+                    <label>Your split %<input name="funded_profit_split_pct" type="number"
+                           step="any" placeholder="100">
+                        <span class="hint">what you keep of a payout. 100 reproduces the
+                            field guide's gross figures; real firms pay 80–90</span>
+                    </label>
+
+                    <p class="form-section">Rules that fail accounts (optional)</p>
+                    <label>Daily loss %<input name="daily_loss_pct" type="number" step="any"
+                           placeholder="none">
+                        <span class="hint">of the DAY's opening balance, measured on the worse
+                            of balance and equity. Leave empty if the firm has none — the
+                            guard cannot run without it</span>
+                    </label>
+                    <label>Day starts at (UTC hour)<input name="daily_reset_hour_utc"
+                           type="number" step="1" min="0" max="23" placeholder="0">
+                        <span class="hint">when the daily allowance rolls over. 0 is midnight
+                            UTC; most firms use their server's midnight, which is 21 or 22
+                            here. Getting it wrong charges a loss to the wrong day</span>
+                    </label>
+                    <label>Min trading days<input name="min_trading_days" type="number"
+                           step="1" placeholder="none"></label>
+                    <label>Trailing drawdown<select name="drawdown_is_trailing">
+                        <option value="0">no — measured from the starting balance</option>
+                        <option value="1">yes — measured from the peak</option>
+                    </select></label>
+                    <label>Fee refunded on first payout<select name="eval_fee_refundable">
+                        <option value="0">no</option>
+                        <option value="1">yes</option>
+                    </select></label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint" id="firm-foot-hint"></span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn" id="firm-submit">Add firm</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal form-modal" id="dlg-account">
+        <form class="modal-card" id="form-account" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title" id="account-title">➕ Add an account you bought</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid grouped">
+                    <p class="form-section">Which books it is</p>
+                    <!-- The firm supplies the target, the fail line and the daily
+                         limit for every row in the fleet table, so it cannot go.
+                         With one firm on file there is nothing to choose, so the
+                         row hides itself and the single firm is submitted -- see
+                         `renderPickers`. -->
+                    <label id="firm-field">Firm<select name="firm_id" id="firm-select" required></select>
+                        <span class="hint">whose rules this account is held to</span>
+                    </label>
+                    <label>Label<input name="label" placeholder="FTMO 100k #1">
+                        <span class="hint">what it is called on every screen here</span>
+                    </label>
+                    <label>Broker login<input name="login" required placeholder="5100234">
+                        <span class="hint">the MT5 account number the firm issued</span>
+                    </label>
+                    <label>Broker server<input name="server" required placeholder="FTMO-Server">
+                        <span class="hint">exactly as the terminal spells it</span>
+                    </label>
+
+                    <p class="form-section">Where it starts</p>
+                    <label>Phase<select name="phase" id="account-phase">
+                        <option value="eval1">eval1 — first evaluation</option>
+                        <option value="eval2">eval2 — second evaluation</option>
+                        <option value="funded">funded</option>
+                    </select>
+                        <span class="hint">the level it is on TODAY, not where it began</span>
+                    </label>
+                    <label>Starting balance<input name="starting_balance" type="number" step="any"
+                           id="account-start" placeholder="from the firm">
+                        <span class="hint">leave empty to take the firm's own figure</span>
+                    </label>
+                    <!-- Filled by `describeFirmRules`. There is no target input
+                         because a target is not a property of an account; this
+                         is where people look for one, so this is where the
+                         firm's numbers are shown. -->
+                    <div class="firm-rules" id="account-rules"></div>
+
+                    <p class="form-section" id="account-cost-section">What it cost, what it risks</p>
+                    <!-- What you PAID, typed, not a checkbox that books the
+                         firm's list price. The list price knows nothing about
+                         your discount code, your reset, or the account you got
+                         in a promotion, and a bankroll that silently disagrees
+                         with the card statement is worse than one with a gap. -->
+                    <label id="account-fee-field">Evaluation fee $<input name="fee" type="number" step="any"
+                           min="0" value="0" placeholder="0">
+                        <span class="hint">what it actually cost — comes straight off
+                            your available budget. 0 books nothing</span>
+                    </label>
+                    <!-- BOTH OF THESE ARE ADD-ONLY, and hide on an edit. A fee is
+                         a cash movement that already happened: re-submitting it
+                         here would book it twice, and correcting one belongs in
+                         the Money tab where the ledger is. Risk has its own
+                         button (◎) because it clips against the policy ceiling
+                         and audits the old value — a second path that skipped
+                         either would be the one people used. -->
+                    <label id="account-risk-field">Risk per trade %<input name="risk_pct" type="number" step="any"
+                           value="1" min="0.01" max="20">
+                        <span class="hint">what ONE trade here may lose — the slave sizes from it</span>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint" id="account-foot-hint">Bind it to a terminal afterwards with the 🔗 in its row.</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn" id="account-submit">Add account</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal" id="dlg-cash">
+        <form class="modal-card" id="form-cash" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">💵 Record money</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>What happened<select name="kind" id="cash-kind">
+                        <option value="deposit">Money in — capital you are funding this with</option>
+                        <option value="withdrawal">Money out — capital taken back for yourself</option>
+                        <option value="eval_fee">Evaluation fee — an account you bought</option>
+                        <option value="fee_refund">Fee refunded — the firm gave it back</option>
+                        <option value="payout">Payout received — outside the payout table</option>
+                        <option value="chargeback">Chargeback — money taken back off you</option>
+                        <option value="adjustment">Adjustment — a correction, either direction</option>
+                    </select></label>
+                    <label>Amount $<input name="amount" type="number" step="any" required
+                           placeholder="2000">
+                        <span class="hint" id="cash-sign"></span>
+                    </label>
+                    <label>Against an account<select name="account_id" id="cash-account">
+                        <option value="">— none, this is not about one account —</option>
+                    </select></label>
+                    <label>Reference<input name="reference" placeholder="card ending 4417, wire id">
+                        <span class="hint">what you would look up to check this later</span>
+                    </label>
+                    <label class="wide">Note<input name="note" placeholder="optional"></label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint">Signs are enforced by the system: money in is
+                    positive, money out negative, whatever you type.</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Record it</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal" id="dlg-payout">
+        <form class="modal-card" id="form-payout" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">🏷 Request a payout</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>Account<select name="account_id" id="payout-account" required></select></label>
+                    <label>Amount $<input name="amount" type="number" step="any" required></label>
+                    <label class="wide">Note<input name="note" placeholder="optional"></label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint">This does not move the bankroll. Mark it received
+                    when the money actually arrives.</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Request</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- The only irreversible thing on this page, so it is the only dialog that
+         shows you the damage BEFORE it asks, and the only one whose confirm
+         button starts disabled. Typing the id is deliberate friction: a dialog
+         you can dismiss with the return key is not a confirmation. -->
+    <dialog class="modal danger" id="dlg-delete">
+        <form class="modal-card" id="form-delete" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">🗑 Delete this account</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body" id="delete-body"></div>
+            <div class="modal-foot">
+                <label class="del-confirm">Type <code id="delete-echo"></code> to confirm
+                    <input id="delete-confirm" autocomplete="off" inputmode="numeric"></label>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn danger" id="btn-delete-go" disabled>Delete for good</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal" id="dlg-bind">
+        <form class="modal-card" id="form-bind" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">🔗 Bind a terminal</span>
+                <span class="hint" id="bind-subject"></span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>Terminal<select name="node_id" id="node-select" required></select></label>
+                </div>
+                <p class="hint" style="margin-top:1rem;">
+                    A terminal appears here the first time its EA syncs. Binding backfills
+                    everything it already reported and seeds the balance. The
+                    <strong>master</strong> is not listed: it is the signal source, not a
+                    member of the fleet, and holds no account.
+                </p>
+            </div>
+            <div class="modal-foot">
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Bind</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- The three settings that decide what the fleet actually does. Editing
+         them supersedes the policy rather than overwriting it, so every past
+         routing decision stays explainable by the policy_id it stamped. -->
+    <!-- Everything the Funding Factory can be calibrated with. The server
+         APPENDS a version rather than updating in place, so the row you
+         supersede remains the record of what was actually running at the time --
+         the same rule `fleet_policy` follows. -->
+    <dialog class="modal" id="dlg-factory-edit">
+        <form class="modal-card" id="form-factory-edit" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">✎ Correct this lineage</span>
+                <span class="hint" id="fe-which"></span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+
+                <p class="form-section">What you actually paid</p>
+                <div class="form-grid">
+                    <label>Fee<input name="fee" id="fe-fee" type="number"
+                           step="0.01" min="0" style="width:9rem">
+                        <span class="hint">What you actually paid, and the part of
+                            the stake that moves the bankroll. A lineage opened at the
+                            wrong price hedges at the wrong size for its whole life,
+                            and every number downstream stays self-consistent, so
+                            nothing looks wrong. Changing this re-freezes K and bumps
+                            the mandate; agents pick it up on their next refresh.</span>
+                    </label>
+                    <label>Hedge losses carried in<input name="carried_in"
+                           id="fe-carried" type="number" step="0.01" min="0"
+                           style="width:9rem">
+                        <span class="hint">Zero for a challenge bought fresh. The
+                            rest of the stake for one that entered at a later phase —
+                            <strong>fee + this</strong> is what K is sized on. It
+                            writes no cash row: that money left the float when it was
+                            lost. Changing it re-freezes K too.</span>
+                    </label>
+                </div>
+
+                <p class="form-section" style="margin-top:1.2rem;">Which account this is</p>
+                <div class="form-grid">
+                    <label>Label<input name="label" id="fe-label"
+                           placeholder="FundedNext 100k #4"></label>
+                    <label>Broker login<input name="broker_login" id="fe-login"
+                           placeholder="arrives by email after the account does"></label>
+                    <label>Broker server<input name="broker_server" id="fe-server"
+                           placeholder="FundedNext-Server"></label>
+                </div>
+                <p class="hint" style="margin-top:.6rem;">
+                    The <strong>firm</strong> is not editable: its row holds the stage
+                    parameters that K was frozen against, so changing it would silently
+                    re-base the whole lineage. A lineage on the wrong firm should be
+                    deleted and re-opened.
+                </p>
+
+                <p class="form-section" style="margin-top:1.2rem;">Why</p>
+                <div class="form-grid">
+                    <label>Note<input name="note" id="fe-note"
+                           placeholder="fee was the promo price, not list">
+                        <span class="hint">goes on the audit row with the old values</span>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint">blank = leave alone</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn good">Apply</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal wide" id="dlg-factory-policy">
+        <form class="modal-card" id="form-factory-policy" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">⚙ Factory settings</span>
+                <span class="hint" id="fp-version"></span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+
+                <p class="form-section">How much insurance to buy</p>
+                <div class="form-grid">
+                    <label>Hedge ratio<input name="hedge_ratio" id="fp-ratio"
+                           type="number" step="0.05" min="0" max="2" style="width:7rem">
+                        <span class="hint">1.0 = the workbook's full cover: a blow-up nets $0
+                            and a pass pays the full premium. 0 = no hedge. Everything between
+                            is linear in both directions, so this one dial trades expected
+                            profit against ruin risk. <strong>0.50</strong> is the measured
+                            balance point.</span>
+                    </label>
+                    <label>Max hedge lots<input name="max_hedge_lots" id="fp-maxlots"
+                           type="number" step="0.5" min="0" style="width:7rem">
+                        <span class="hint">hard ceiling, on the WHOLE BOOK rather than per
+                            trade. The agent REFUSES above it rather than clamping &mdash; a
+                            clamp would report success while leaving the lineage
+                            under-hedged. Measured peak in backtest: 5.00</span>
+                    </label>
+                </div>
+
+                <p class="form-section">What the float can carry</p>
+                <p class="hint">
+                    <strong>The ceiling above is a number you typed; this one is derived from
+                    the hedge account&rsquo;s own equity.</strong> On 27 Oct the float held
+                    $1,362 against one open lot of gold &mdash; $100 of P&amp;L per $1.00 of
+                    gold, so <strong>$13.62 of adverse movement to zero</strong>, in a session
+                    whose own prop entries spanned $54.54. At the 6.00 ceiling it is $2.27.
+                    Nothing anywhere compared the two numbers.
+                    The hedge loses exactly when the prop account <em>wins</em>, so the float is
+                    drained by a winning streak &mdash; and a liquidation closes every hedge at
+                    once, leaving every prop position naked together.
+                </p>
+                <div class="form-grid">
+                    <!-- NEITHER OF THESE REFUSES ANYTHING. One is a sentence
+                         next to a figure being typed; the other decides when
+                         a card turns red. Both exist because the operator was
+                         carrying them in their head. -->
+                    <label>Keep this in the float<input name="hedge_float_target"
+                           id="fp-floattarget" type="number" step="50" min="0"
+                           style="width:7rem">
+                        <span class="hint">the level a profit pull takes it back to.
+                            Fourteen of fifteen withdrawals in this ledger land the
+                            book on 3,000 &mdash; this is that rule, written down, so
+                            the Fund and Withdraw forms can say it while you type.
+                            Nothing is refused on it.</span>
+                    </label>
+                    <label>Call it dead within<input name="lineage_dead_margin_pct"
+                           id="fp-deadmargin" type="number" step="0.05" min="0"
+                           style="width:7rem">
+                        <span class="hint">points of the fail line. 0.25 on a 100,000
+                            account failing at 9% turns the card red at 91,250.
+                            The last fraction of a point is not recovered, and waiting
+                            for the exact figure means the card never fires &mdash;
+                            account 35 sat 0.013% away for seven hours. A POINTER:
+                            nothing closes.</span>
+                    </label>
+                    <label>Survive a move of<input name="hedge_capacity_excursion"
+                           id="fp-capmove" type="number" step="1" min="0" style="width:7rem">
+                        <span class="hint">dollars of the instrument, against the whole book.
+                            15 is a little over a quarter of that session&rsquo;s range.</span>
+                    </label>
+                    <label>on this share of equity<input name="hedge_capacity_equity_share"
+                           id="fp-capshare" type="number" step="0.05" min="0" max="1"
+                           style="width:7rem">
+                        <span class="hint">0.80 = the move may consume four fifths of the
+                            float. Together these two give the lot ceiling the mandate
+                            carries.</span>
+                    </label>
+                    <label>Over capacity<select id="fp-capaction" style="width:11rem">
+                            <option value="warn">warn &mdash; hedge anyway</option>
+                            <option value="refuse">refuse the hedge</option>
+                        </select>
+                        <span class="hint"><strong>warn</strong> by default, and deliberately:
+                            refusing turns a thin float into no insurance at all, and an
+                            uncovered prop trade is the exposure this whole system exists to
+                            remove. Which is worse depends on your float &mdash; that is your
+                            call, not the agent&rsquo;s.</span>
+                    </label>
+                </div>
+
+                <p class="hint" style="margin-top:1.2rem;">
+                    <strong>There is no trades-to-fail number here any more.</strong>
+                    Three of them used to be — one per phase — and risk% was
+                    max-loss% ÷ N. The trader sizes each trade on its own merits,
+                    anywhere from 1% to 4.5%, so the divisor described a plan nobody
+                    was following and the card advertised a per-trade hedge that was
+                    wrong by whatever the real trade size was. Nothing is lost:
+                    <strong>K is dollars per percentage point of prop drawdown</strong>,
+                    so a 1% trade is covered by 1 × K and a 4.5% one by 4.5 × K,
+                    automatically. The fail line each phase is sized against is the
+                    firm's, on the Firms table.
+                </p>
+
+                <p class="form-section">Execution</p>
+                <p class="section-note">What actually reaches a broker, and what
+                    the mirror does when the prop leg ends.</p>
+                <div class="form-grid checks">
+                    <label class="check"><input type="checkbox" id="fp-execute">
+                        Execute — place real orders
+                        <span class="hint">off = shadow: everything is computed, logged and
+                            marked to market, and nothing reaches a broker</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="fp-confirm">
+                        Require confirmation
+                        <span class="hint">every hedge waits on the ✔ send button. Phase 1.</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="fp-brackets">
+                        Mirror brackets
+                        <span class="hint">the hedge carries the prop trade's SL/TP inverted,
+                            so it self-terminates if this process dies. Leave on.</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="fp-closewith">
+                        Close the hedge with the prop leg
+                        <span class="hint">OFF means the mirror is left on its own brackets
+                            when the prop trade closes — its loss is already capped by its
+                            stop, and price turning back can still reach its target. What it
+                            makes or loses after that is booked apart from the stage, because
+                            K's arithmetic only describes the part that mirrored something.
+                            <b>A mirror left running still uses margin and still counts
+                            against the max hedge lots.</b></span>
+                    </label>
+                </div>
+
+                <!-- **THE BRACKETS CANNOT SIT ON THE PROP'S OWN NUMBERS.** A
+                     prop long takes profit at the BID; its mirror short stops
+                     out at the ASK, so the hedge is closed a whole spread
+                     early — every time. 18 Nov 2026: both brackets at 3789.41,
+                     the hedge stopped out, the prop reached it two minutes
+                     later. The version that had not happened yet is the one
+                     that matters: hedge stopped out, prop misses its target,
+                     price reverses, prop stops out too — both legs lose. -->
+                <p class="form-section">Mirror brackets &amp; day-count trades</p>
+                <p class="section-note">Mirrored at the prop's own prices the two
+                    legs fire on <b>opposite sides of the spread</b> — a prop long
+                    takes profit at the bid, its mirror short stops out at the ask —
+                    so the hedge is always closed first. These push it clear.</p>
+                <div class="form-grid">
+                    <label>Push the mirror's brackets out by %<input
+                           name="mirror_bracket_buffer_pct" id="fp-bracketbuf"
+                           type="number" step="0.005" min="0" max="1"
+                           style="width:7rem">
+                        <span class="hint">percent of price. <b>Both</b> of the mirror's
+                            brackets shift the same way — up when the prop is long, down when
+                            it is short — so the hedge is <b>first to take profit and last to
+                            take a loss</b>. On a prop long with SL 3749.48 / TP 3789.41, the
+                            mirror gets SL 3790.17 and TP 3750.23: a falling market banks the
+                            hedge's gain before the prop stops out, and a rising one takes the
+                            prop's profit before the hedge can be stopped. No sequence of
+                            prices closes both legs at a loss. 0.02 is $0.76 on gold at 3790,
+                            against a measured basis of 0.564. It is paid on every trade,
+                            both directions — that is the premium for never meeting the race.
+                            <b>0 restores the old behaviour</b>, both brackets on the prop's
+                            own numbers, where the hedge always stopped out first.</span>
+                    </label>
+                    <label>Day-count trade, up to lots<input
+                           name="token_trade_max_lots" id="fp-tokenlots"
+                           type="number" step="0.01" min="0" style="width:7rem">
+                        <span class="hint">a prop trade this size or smaller is a
+                            <b>day-count trade</b> — placed to satisfy a minimum-trading-days
+                            rule, too small to hedge and too small to matter. Tagged and
+                            recorded, never hedged, never alerted, and it does not disqualify
+                            the stage as a friction sample. 0 turns it off and they go back to
+                            being critical refusals.</span>
+                    </label>
+                </div>
+
+                <!-- The HEDGE broker's leverage window, which is a different
+                     question from the prop firm's news rule and used to be
+                     hard-coded to every high and medium event on every
+                     instrument: eight windows on 18 Nov, one of them about
+                     gold. -->
+                <p class="form-section">News window — the hedge broker</p>
+                <div class="form-grid" style="grid-template-columns:1fr;">
+                    <label style="display:block;">Impact levels that count
+                        <span class="hint">which calendar rows can restrict leverage at the
+                            hedge broker. This is NOT the prop firm's news rule — that one
+                            filters on the firm's own restricted flag and is unchanged.</span>
+                        <div id="fp-newsimpacts" class="check-grid"></div>
+                    </label>
+                    <label style="display:block;">Instruments that count
+                        <span class="hint">tick the ones whose releases actually move the
+                            instrument being hedged. None ticked means no instrument filter at
+                            all, which is the old behaviour.</span>
+                        <div id="fp-newsinstruments" class="check-grid"></div>
+                    </label>
+                </div>
+
+                <p class="form-section">Symbols</p>
+                <div class="form-grid">
+                    <label>Symbol map<input name="symbol_map" id="fp-symbols"
+                           placeholder="XAUUSD:XAUUSDm">
+                        <span class="hint">prop symbol : hedge symbol, comma separated.
+                            Without it the agent assumes both brokers use identical names,
+                            which Exness does not.</span>
+                    </label>
+                </div>
+
+                <p class="form-section">Friction and sizing</p>
+                <div class="form-grid checks">
+                    <label class="check"><input type="checkbox" id="fp-costaware">
+                        Cost-aware sizing
+                        <span class="hint">K = sunk ÷ (max-loss% − friction) instead of
+                            sunk ÷ max-loss%, so a FAIL returns the sunk cost NET of
+                            spread, slippage and commission</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="fp-basislambda">
+                        Count entry basis as friction
+                        <span class="hint">folds measured basis into the same sizing, so a
+                            market-mode hedge is automatically sized to cover its own slippage</span>
+                    </label>
+                    <label>Friction EMA alpha<input name="friction_alpha" id="fp-alpha"
+                           type="number" step="0.05" min="0.01" max="1" style="width:7rem">
+                        <span class="hint">how fast λ and trades-per-stage follow new
+                            measurements. 0.20 default.</span>
+                    </label>
+                </div>
+                <p class="hint" style="margin-top:.6rem;">
+                    There is deliberately <strong>no spread, slippage or commission field
+                    here</strong>. Live friction is MEASURED from real fills (λ execution and
+                    λ basis on the tab) and fed straight into K's denominator. Those three
+                    numbers are inputs to the MQL5 backtest, where there are no real fills to
+                    measure — configuring them here would let a guess override what is
+                    actually happening.
+                </p>
+
+                <p class="form-section">Alerts and safety</p>
+                <div class="form-grid">
+                    <label>Basis alarm, points<input name="basis_alert_points" id="fp-basis"
+                           type="number" step="25" min="0" style="width:7rem">
+                        <span class="hint">raised on <b>each fill</b> whose entry basis is
+                            wider than this. 500 pts = $0.50, about a sixth of a median stop.
+                            <details><summary>how 500 was chosen</summary>Measured over 88
+                            pairs: median 160, p90 325, max 693 — so 500 fires on the top 3%,
+                            where 300 would fire on one fill in seven, and background noise is
+                            how the one alert that matters gets muted. This hint once read
+                            &ldquo;30 pts ≈ $0.30&rdquo;, which is the units error itself:
+                            <code>XAUUSDr</code> quotes to three decimals, so a point is
+                            $0.001 and thirty of them are three cents.</details></span>
+                    </label>
+                    <label>Phase 0 gate, points<input name="basis_ready_points" id="fp-ready"
+                           type="number" step="5" min="0" style="width:7rem">
+                        <span class="hint">the <b>median</b> basis Phase 0 must beat before
+                            the fleet may go live. A different statistic, and a different
+                            question, from the alarm beside it.
+                            <details><summary>how 300 was chosen</summary>The plan's
+                            requirement is 10% of a median $3.15 stop = $0.315 = 315 pts; its
+                            literal &ldquo;30 pts&rdquo; is $0.03, the same unit error as the
+                            rest. Measured median: 160 pts = $0.16 = 5.1% of the stop, half
+                            the bound. The two settings shared one number until now, so the
+                            exit gate was satisfied by anything at all.</details></span>
+                    </label>
+                    <label>On basis blowout<select id="fp-blowout" style="width:11rem">
+                            <option value="alert">alert only</option>
+                            <option value="close_both">close the hedge and escalate</option>
+                        </select>
+                        <span class="hint"><strong>alert</strong> by default: closing the hedge
+                            alone CREATES the one-legged position the pairing invariant
+                            forbids. A loose hedge is still a hedge.</span>
+                    </label>
+                    <label>Dead-man, seconds<input name="deadman_seconds" id="fp-deadman"
+                           type="number" step="60" min="60" style="width:7rem">
+                        <span class="hint">hedge open with no prop heartbeat for this long →
+                            close it. A backstop BEHIND the mirrored brackets, so it can
+                            afford to be generous. 1800 default.</span>
+                    </label>
+                </div>
+
+                <p class="form-section">Mandate</p>
+                <div class="form-grid">
+                    <label>Refresh, seconds<input name="mandate_refresh_seconds" id="fp-refresh"
+                           type="number" step="10" min="5" style="width:7rem"></label>
+                    <label>TTL, seconds<input name="mandate_ttl_seconds" id="fp-ttl"
+                           type="number" step="60" min="60" style="width:7rem">
+                        <span class="hint">refresh often, expire slowly. A role that refuses
+                            to hedge leaves a prop trade naked, so a brief control-host blip
+                            must not stop it working. 60 / 900.</span>
+                    </label>
+                </div>
+
+                <p class="form-section">Why</p>
+                <div class="form-grid">
+                    <label>Note<input name="note" id="fp-note"
+                           placeholder="phase 2: automatic at half cover">
+                        <span class="hint">goes on the audit row with this version</span>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="hint">appends a new version — the old one stays as the record
+                    of what the fleet was running</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn good">Apply</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal wide" id="dlg-policy">
+        <form class="modal-card" id="form-policy" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">⚙ Seats, ladder rung and duty cycle</span>
+                <span class="hint">rung 1 = each seat opens one trade after the last ·
+                    <span id="policy-seated"></span></span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead><tr><th>level</th><th>seats</th><th>ladder rung</th>
+                            <th>trades ON</th><th>trades OFF</th><th>offsets</th></tr></thead>
+                        <tbody id="policy-tbody"></tbody>
+                    </table>
+                </div>
+                <p class="hint" style="margin-top:.9rem;">
+                    A seat's start is written when the account is seated, so changing the rung
+                    does nothing on its own — leave <strong>re-seat</strong> ticked unless you
+                    want the new numbers to apply only to accounts seated from now on.
+                    Seat <em>k</em> opens at k × rung and rests k rungs late — that is why the
+                    offsets count down.
+                </p>
+
+                <!-- An evaluation past its target keeps nothing it wins: the
+                     balance resets when it promotes. So the router aims that
+                     account's TP just past the line instead of at the master's,
+                     and this is how far past. Funded accounts are never
+                     trimmed — there the surplus is real money. -->
+                <p class="form-section" style="margin-top:1.2rem;">Take profit near the target</p>
+                <div class="form-grid">
+                    <label>Buffer past the target %<input name="target_buffer_pct"
+                           id="policy-buffer" type="number" step="0.05" min="0" max="5"
+                           style="width:7rem">
+                        <span class="hint" id="policy-buffer-note">percent of the account's
+                            starting balance to aim BEYOND the profit target, so commission,
+                            swap and slippage cannot land the trade on the wrong side of the
+                            line. 0 turns the trim off and sends the master's own TP.</span>
+                    </label>
+                </div>
+
+                <!-- The daily gate. `daily_proximity_pct` is a floor on the
+                     day's allowance and knows nothing about the size of the
+                     trade being sent; the buffer is the half that does. The
+                     router takes whichever is stricter. -->
+                <p class="form-section" style="margin-top:1.2rem;">Daily loss guard</p>
+                <div class="form-grid">
+                    <label>Stop at % of the day's allowance<input name="daily_proximity_pct"
+                           id="policy-daily-proximity" type="number" step="1" min="0" max="100"
+                           style="width:7rem">
+                        <span class="hint">the floor. 20 against
+                            a firm's 5% daily limit means routing stops once the account is
+                            4% down on the day.</span>
+                    </label>
+                    <label>…and one full loss + %<input name="daily_buffer_pct"
+                           id="policy-daily-buffer" type="number" step="0.05" min="0" max="5"
+                           style="width:7rem">
+                        <span class="hint">percent of the account's starting balance kept back
+                            ON TOP of what the next trade can lose, so a trade is never sent
+                            that would breach the limit if it lost. This is what makes the
+                            guard aware of the trade rather than only of the line.</span>
+                    </label>
+                </div>
+
+                <!-- The max-loss gate, and it is NOT the daily one with a
+                     different number. The daily line REFUSES: nothing good
+                     happens there, so the last of the allowance is left
+                     untraded. The fail line CAPS: the trade is sized so its
+                     stop lands on the line, because that is where the hedge is
+                     built to pay out -- the account dies and the mirror takes
+                     profit at one price. This is the only gap left above it. -->
+                <p class="form-section" style="margin-top:1.2rem;">Max loss guard</p>
+                <div class="form-grid">
+                    <label>Stop short of the fail line by %<input name="fail_buffer_pct"
+                           id="policy-fail-buffer" type="number" step="0.05" min="0" max="5"
+                           style="width:7rem">
+                        <span class="hint">percent of the account's starting balance left ABOVE
+                            the max-loss line when a trade is sized down to fit under it. 0.2
+                            is $200 on $100k: the stop lands at 90,200 rather than 90,000, so
+                            commission, swap and slippage cannot carry the account through the
+                            firm's line before the stop fills. <b>0 aims at the line
+                            itself</b> — the exact hedge, and no margin for the cost of
+                            getting there.</span>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <label class="hint" style="display:flex; align-items:center; gap:.4rem;">
+                    <input type="checkbox" id="policy-reseat" checked>
+                    re-seat everyone on the new rungs
+                </label>
+                <span class="hint" id="policy-note"></span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Apply policy</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- Rehearsal. Made-up trades through the REAL router, so you can watch
+         accounts promote and seats turn over without waiting for the market.
+         The dialog deliberately does NOT close when a trade fires: the calendar
+         behind it is what moves, and closing to look at it and reopening to
+         fire again is the whole interaction. -->
+    <dialog class="modal" id="dlg-rehearse">
+        <form class="modal-card" id="form-rehearse" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">🎲 Simulate trades</span>
+                <span class="hint">you give the outcome; the real router decides who took it</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>Win is worth<input name="win_pct" type="number" step="0.1" value="2.0"> %</label>
+                    <label>Loss is worth<input name="loss_pct" type="number" step="0.1" value="1.5"> %</label>
+                    <div style="display:flex; gap:.5rem; align-items:end;">
+                        <button type="button" class="btn" id="btn-win">▲ Fire a WIN</button>
+                        <button type="button" class="btn danger" id="btn-loss">▼ Fire a LOSS</button>
+                    </div>
+                    <label>Or run<input name="run" type="number" value="40"> trades</label>
+                    <label>at win rate<input name="win_rate" type="number" value="55"> %</label>
+                    <div style="display:flex; gap:.5rem; align-items:end;">
+                        <button type="button" class="btn" id="btn-run">Run them</button>
+                    </div>
+                </div>
+                <p class="hint" style="margin-top:1rem;">Only the price action is invented. Who
+                   copies comes from the real router — resting accounts rest, laddered ones
+                   wait — and passing, blowing up and profit locking read the firm's own
+                   numbers. Every row is tagged <code>rehearsal</code>.
+                   <strong>Take back the rehearsal</strong> removes exactly those and puts every
+                   account back at eval1; it refuses on a database that holds real signals.
+                   To empty the record itself, use ↺ on the calendar.</p>
+                <pre id="rehearse-out" class="hint" style="margin:.9rem 0 0;
+                     white-space:pre-wrap; max-height:16rem; overflow:auto;"></pre>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn danger" id="btn-clear">Take back the rehearsal</button>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Done</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- The news guard's settings. A dialog rather than a permanent panel: six
+         fields read once a month have no claim on the space beside the thing you
+         opened the tab to look at. It is also where the explanations can be long
+         enough to be worth reading — each of these decides when five live
+         evaluations stop trading and when their open positions are closed at
+         market, and a number with only a unit beside it is one nobody can set
+         with any confidence.
+
+         Its body is rendered from `renderNewsSettings` when the ⚙ is pressed and
+         NOT on the four-second poll: a tick that rewrites a form is a tick that
+         throws away whatever was half-typed into it. -->
+    <dialog class="modal form-modal" id="dlg-news">
+        <form class="modal-card" id="form-news" method="dialog">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title">⚙ The news guard</div>
+                    <div class="modal-sub">around a restricted release the fleet
+                        refuses new signals and takes back the ones it already gave,
+                        so the terminals close what they are holding. Exits are never
+                        blocked — the master can close and move stops throughout.</div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body" id="news-settings"></div>
+            <div class="modal-foot">
+                <span class="hint">Saving supersedes the fleet policy, so every
+                    decision already made keeps the one it was made under. A firm
+                    publishing a stricter window of its own still wins — its number
+                    is a floor, never overwritten by these.</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Save</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- The full reset. It has a preview, an options pair and a word to type,
+         because "reset the system" means different things to the person
+         pressing it and to the schema, and the gap between those two is where a
+         real trading record dies. -->
+    <dialog class="modal wide" id="dlg-reset">
+        <form class="modal-card" id="form-reset" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">↺ Reset the ladder to its initial state</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="hint">Everything the system <strong>produced</strong> goes — signals,
+                   routing decisions, seats and tenancies, executions, telemetry, alerts. Every
+                   account goes back to eval1 at its firm's starting balance and holds
+                   <strong>no seat</strong>, so nothing is routed to it until you seat it from the
+                   fleet table. Everything the system <strong>was told</strong> stays: the firms,
+                   the fleet policy, the terminals and their bindings, and the audit log — which
+                   this reset writes itself into.</p>
+                <div class="form-grid" style="margin-top:1rem;">
+                    <label class="check"><input type="checkbox" id="reset-keep-cash" checked>
+                        Keep the cash ledger
+                        <span class="hint" id="reset-keep-cash-why">deposits and fees are money that
+                            moved in the real world — a reset here cannot un-charge a card</span>
+                    </label>
+                    <label class="check"><input type="checkbox" id="reset-wipe-accounts">
+                        Delete the accounts entirely
+                        <span class="hint">rather than putting them back at eval1 — this takes
+                            their fees and payouts with them</span>
+                    </label>
+                    <!-- Off, and the reset used to do it unconditionally. A seat
+                         is what makes an account receive live orders, so seating
+                         five real evaluations is a decision and not the tidy end
+                         of a clean-up. -->
+                    <label class="check"><input type="checkbox" id="reset-reseat">
+                        Seat them again straight away
+                        <span class="hint" id="reset-reseat-why">in account order, so the ladder
+                            opens on the same staircase it did the first time — leave this off to
+                            seat the fleet yourself from the fleet table</span>
+                    </label>
+                </div>
+                <div id="reset-preview" class="reset-list" style="margin-top:1rem;"></div>
+                <div class="danger-box">
+                    <label style="display:flex; flex-direction:column; gap:.4rem; font-size:.8rem;">
+                        Type <strong>RESET</strong> to confirm
+                        <input id="reset-confirm" placeholder="RESET" autocomplete="off"
+                               style="background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.12);
+                                      color:#fff; padding:.5rem .6rem; border-radius:8px; max-width:14rem;">
+                    </label>
+                    <p class="hint" style="margin-top:.5rem;">A halt is not cleared by this —
+                       the kill switch is a decision you made about the world. Nothing routes
+                       again until every terminal has reconciled against the broker.</p>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn danger">Reset the system</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- What the stop actually did. It opens AFTER the fleet is already halted,
+         never before: this is a report, not a confirmation. The two lists are
+         the two halves an operator needs and one of them is easy to forget --
+         what was pulled, and what is still in the market. -->
+    <dialog class="modal" id="dlg-halt-report">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title">The fleet is stopped</div>
+                    <div class="modal-sub">Nothing new will be copied until you switch it back on.</div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="halt-report" id="halt-report"></div>
+            </div>
+            <div class="modal-foot">
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Close</button>
+            </div>
+        </div>
+    </dialog>
+
+    <!-- Resuming is the direction that gets the question. Stopping is safe and
+         reversible; letting a fleet trade again after you stopped it because
+         something looked wrong is the press worth slowing down. -->
+    <dialog class="modal" id="dlg-resume">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title">Let the fleet trade again?</div>
+                    <div class="modal-sub" id="resume-sub"></div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="hint">Every account that is seated, bound and on duty starts
+                   receiving the master's trades again from its <strong>next</strong> signal.</p>
+                <div class="danger-box" style="margin-top:1rem;">
+                    <p class="hint">The instructions the stop withdrew are <strong>not</strong>
+                       given back. A withdrawal is final for that signal — re-entering now would
+                       buy at a price the stop loss was never computed against, sized off a
+                       balance that has since moved, wearing the master's old ticket. The fleet
+                       comes back on the master's next trade, not on the one it missed.</p>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Stay stopped</button>
+                <button type="button" class="btn good" onclick="resumeFleet()">Resume copying</button>
+            </div>
+        </div>
+    </dialog>
+
+    <!-- One master trade, in full. Its body is rewritten by the poll while it
+         is open, so an open position's floating P&L moves here exactly as it
+         does in the table behind it -- a modal showing a frozen number would
+         be worse than no modal, because nothing on it says it is stale. -->
+    <!-- ONE ASK DIALOG, BUILT PER QUESTION.
+         The six prompts it replaces took an ENUM as free text ("Promote to?
+         eval2 / funded"), a FOREIGN KEY as free text ("firm_id for this
+         challenge?") and MONEY as free text ("Payout NET actually received").
+         The server validates all of them, so a typo was an error toast rather
+         than corruption -- the server is sound and the page was the weak part
+         -- but `prompt` cannot show the firm's list price beside the field it
+         is asking for, cannot offer the firms that exist, is unstylable, and
+         is blocked outright in some embedded browsers.
+
+         Deliberately NOT a replacement for the `confirm()`s on the
+         irreversible lineage actions. Those already print the figure they are
+         about to book, which is the part that matters. -->
+    <dialog class="modal form-modal" id="dlg-ask">
+        <form class="modal-card" id="form-ask" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title" id="ask-title">?</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body" id="ask-body"></div>
+            <div class="modal-foot">
+                <button type="button" class="btn ghost" data-close>Cancel</button>
+                <button type="submit" class="btn" id="ask-ok">OK</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- **BUYING A CHALLENGE NEEDED ITS OWN DIALOG.** `ask()` renders a
+         static list of fields, and every number this screen exists to show
+         changes when the firm, the phase, the opening balance or the sunk
+         cost above it changes. The old form asked for a firm and a fee and
+         showed neither the K it froze nor what the K would return. -->
+    <dialog class="modal form-modal" id="dlg-buy">
+        <form class="modal-card" id="form-buy" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">＋ Buy a challenge</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body stack-form">
+                <label>Which firm
+                    <span class="hint">its numbers ARE the stage parameters —
+                        the target, the fail line, the daily limit and K all
+                        read off this row</span>
+                    <select id="buy-firm" name="firm_id" required></select>
+                </label>
+                <label>Which phase
+                    <span class="hint">a lineage does not have to start at
+                        Phase 1 to be worth hedging</span>
+                    <select id="buy-phase" name="phase">
+                        <option value="eval1" selected>eval1</option>
+                        <option value="eval2">eval2</option>
+                        <option value="funded">funded</option>
+                    </select>
+                </label>
+                <label>Fee you actually PAID
+                    <span class="hint" id="buy-fee-hint"></span>
+                    <input type="number" step="any" id="buy-fee" name="fee">
+                </label>
+                <label>Opens at
+                    <span class="hint">blank is the firm's own starting
+                        balance. Higher if the account is already in profit;
+                        below it is refused.</span>
+                    <input type="number" step="any" id="buy-open"
+                           name="opening_balance">
+                </label>
+                <label>Hedge losses already taken on this account
+                    <span class="hint">leave blank for a challenge you are
+                        buying now — there are none yet. Fill it in only when
+                        the account played earlier phases whose hedge losses
+                        are NOT on this system's books: read them off the
+                        float's statement and round DOWN. The fee does not go
+                        here; it is added for you.</span>
+                    <input type="number" step="any" id="buy-carried"
+                           name="carried_in" placeholder="0.00">
+                </label>
+
+                <!-- **THE ACCOUNT ITSELF, WIRED BY THE SAME SUBMIT.**
+                     This is the moment the operator has the credentials in
+                     front of them, and it used to be followed by: set the
+                     login on a second dialog, SSH in, change `Login=` in the
+                     terminal's startup.ini, change `terminal.login` in
+                     agents/prop.yaml, restart two services, then come back and
+                     bind a node. Four files and a developer, every swap, in a
+                     system whose entire purpose is to run account after
+                     account.
+
+                     The block hides itself off the fleet VPS -- see
+                     `/factory/terminals` -- because a picker offering
+                     terminals that are not there is worse than no picker. -->
+                <div id="buy-wiring" style="display:none;">
+                    <p class="form-section" style="margin-top:1.2rem;">
+                        The broker account</p>
+                    <label>Which terminal
+                        <span class="hint">the MT5 install this account will
+                            run in. What each one currently holds is shown, so
+                            choosing one that is busy is a visible mistake
+                            rather than a silent one.</span>
+                        <select id="buy-terminal" name="terminal"></select>
+                    </label>
+                    <label>Broker login
+                        <span class="hint">the account number the firm
+                            issued</span>
+                        <input type="text" id="buy-login" name="broker_login"
+                               inputmode="numeric" autocomplete="off">
+                    </label>
+                    <label>Password
+                        <span class="hint">the <b>MASTER</b> password, not the
+                            investor one — the slave EA has to be able to place
+                            the copied trade. It is written into that
+                            terminal's own root-only startup.ini and held
+                            nowhere else: not in the database, not in the audit
+                            log. Blank keeps the password already stored
+                            there.</span>
+                        <input type="password" id="buy-password" name="password"
+                               autocomplete="new-password">
+                    </label>
+                    <label>Server
+                        <span class="hint">exactly as the terminal spells it,
+                            <b>spaces and all</b> — “FundedNext-Server 2”, not
+                            “FundedNext-Server2”. A name out by one space is how
+                            a live account got logged out of its broker on 11
+                            November.</span>
+                        <input type="text" id="buy-server" name="broker_server"
+                               list="buy-server-names" autocomplete="off">
+                        <!-- The names that actually resolve on this box, read
+                             off the terminals that are working. Typing one
+                             from memory is what broke account 2. -->
+                        <datalist id="buy-server-names"></datalist>
+                    </label>
+                    <p class="hint" style="margin-top:.6rem;">
+                        On submit: the account is created and the fee booked,
+                        then this terminal is pointed at it, the prop agent's
+                        attach assertion is moved, both are restarted, and the
+                        agent is watched until it reports the new login. That
+                        last part can take up to a minute.
+                    </p>
+                </div>
+                <div id="buy-preview" class="buy-preview"></div>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn ghost" data-close>Cancel</button>
+                <button type="submit" class="btn" id="buy-ok">Buy it</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="modal trade" id="dlg-trade">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title" id="trade-modal-title">Trade</div>
+                    <div class="modal-sub" id="trade-modal-sub"></div>
+                </div>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body" id="trade-modal-body"></div>
+        </div>
+    </dialog>
+
+    <!-- Vega, for the rotation calendar. The spec is built server-side by the
+         SAME `tradesync.viz.calendar.rotation_calendar` the simulator's dashboard
+         uses, so this is a renderer and not a second implementation of the
+         chart. Loaded from a CDN: if the box or the browser has no outbound
+         internet, the Pipeline tab says so rather than showing a blank panel. -->
+    <script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
+
+    <script src="/js/dashboard.js"></script>
+</body>
+</html>

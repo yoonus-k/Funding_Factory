@@ -1268,7 +1268,7 @@ release approaches, so a cached tab would freeze its countdown at exactly the
 moment you were watching it.
 
 **THE PAGE IS ONE FILE AND ONE SYNTAX ERROR EMPTIES ALL OF IT, so `checks/controlcheck.py`
-parses it before it starts the server.** `dashboard.html` is served as a static file, so all
+parses it before it starts the server.** The page is served as static files, so all
 181 checks passed against a page whose script never ran — every one of them talks to the API,
 and the API was healthy. The symptom is the worst shape a failure can take: the static
 headers render, the layout is intact, and every `tbody` is empty, so the page reads as *a

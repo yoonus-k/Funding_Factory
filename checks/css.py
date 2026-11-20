@@ -43,7 +43,10 @@ sys.path.insert(0, str(_root / "src"))
 import tradesync as _ts
 PKG = Path(_ts.__file__).resolve().parent
 
-PAGE = PKG / "live" / "web" / "dashboard.html"
+# The page is three files now; `checks/page.py` is the one place that knows
+# which. Slicing <style> out of the HTML would still "work" here -- it would
+# find nothing, and a stylesheet check with no stylesheet PASSES.
+from checks import page as _page
 
 #: Tokens that are deliberately theme-independent. A font stack does not have a
 #: light variant, and pretending it might would make rule 3 noise.
@@ -89,8 +92,7 @@ def _block(css: str, pattern: str) -> dict[str, str]:
     return found
 
 def main() -> int:
-    css = PAGE.read_text(encoding="utf-8")
-    css = css[css.index("<style>"):css.index("</style>")]
+    css = _page.stylesheet()
 
     dark = _block(css, r":root(?!\[)")
     light = _block(css, r':root\[data-theme="light"\]')
@@ -131,15 +133,22 @@ def main() -> int:
     # can be reached. The <head> script matters as much as the button: set from
     # the end of the body it works and flashes the wrong theme on every load.
     print("\n5. the toggle")
-    full = PAGE.read_text(encoding="utf-8")
-    head = full[:full.index("<style>")]
+    full = _page.html()
+    # The theme is set before the first paint, so that script stays INLINE in
+    # the shell -- the stylesheet moved out from under it, so there is no
+    # <style> to cut at any more. The shell is all head and markup now.
+    head = full[:full.index("</head>")]
     check("the theme is set before the first paint",
           "dataset.theme" in head, True)
     check("a stored choice outranks the OS",
           "localStorage.getItem('tradesync-theme')" in head, True)
     check("the button exists", full.count('id="theme-switch"'), 1)
+    # The BUTTON is in the shell and its LISTENER is in the script, so these
+    # two checks now read two different files -- which is the split working,
+    # not an inconvenience. Asking the shell for the listener would have found
+    # nothing and reported the toggle as dead.
     check("...and is wired", 'getElementById("theme-switch").addEventListener'
-          in full, True)
+          in _page.script(), True)
     check("color-scheme is declared for both",
           css.count("color-scheme:"), 2)
 

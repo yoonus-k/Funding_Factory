@@ -16,7 +16,7 @@ without knowing which slave is asking. That is identity, not authentication.
 """
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from typing import Annotated, List
@@ -1436,15 +1436,69 @@ def admin_unhalt(node: str = ACTOR):
     return {"message": "Halt cleared", **result}
 
 
+# ---------------------------------------------------------------------------
+# THE PAGE AND ITS TWO ASSETS.
+#
+# The page was one 13,056-line file with its CSS and JavaScript inline; it is
+# `web/index.html` + `web/css/dashboard.css` + `web/js/dashboard.js` now, so
+# there are three routes where there was one.
+#
+# **EACH IS CLASSIFIED DELIBERATELY, AND THEY ARE THE SHELL.** This file's own
+# rule is that a new endpoint must be classified rather than inherit a
+# prefix's answer by accident -- so these are named paths, not a StaticFiles
+# mount. A mount would publish a directory behind a wildcard and add a
+# path-traversal surface to the one route that takes no key; two named routes
+# take no parameter at all, so there is nothing to traverse.
+#
+# They carry NO DATA, exactly as `/` never did: markup, rules and script. The
+# key is what `/dashboard/data` wants, and the page asks for one before it
+# calls anything. Caddy publishes them with `/` for the same reason.
+#
+# The URL mirrors the path on disk -- `/js/dashboard.js` IS `web/js/dashboard.js`.
+# A shorter `/dashboard.js` is one more mapping to hold in your head, and the
+# node probe resolves the shell's own tags against the directory, so a URL that
+# did not mirror the layout simply failed to open.
+#
+# `no-store` because the three now arrive as separate requests. A browser
+# holding yesterday's `dashboard.js` against today's `index.html` is a page
+# that is half-updated and looks fine, which is the worst shape a failure
+# here can take -- and this page re-fetches its data every two seconds, so
+# there is nothing to gain from caching the shell.
+# ---------------------------------------------------------------------------
+WEB = os.path.join(os.path.dirname(__file__), "web")
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _shell(*parts: str, media_type: str) -> Response:
+    """One of the page's own files, or a 404 that says which one is missing."""
+    path = os.path.join(WEB, *parts)
+    if not os.path.exists(path):
+        rel = "web/" + "/".join(parts)
+        return Response(f"{rel} is missing", status_code=404,
+                        media_type="text/plain", headers=NO_STORE)
+    with open(path, "r", encoding="utf-8") as handle:
+        return Response(handle.read(), media_type=media_type, headers=NO_STORE)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def read_dashboard():
     """The UI shell only. It carries no data -- `/dashboard/data` is what needs
     the key, and the page asks for one before it calls anything."""
-    dashboard_path = os.path.join(os.path.dirname(__file__), "web", "dashboard.html")
-    if os.path.exists(dashboard_path):
-        with open(dashboard_path, "r", encoding="utf-8") as f:
-            return f.read()
-    return "<h1>Dashboard UI Not Found (web/dashboard.html is missing)</h1>"
+    # No charset here: Starlette appends one for every text/* media type, and
+    # passing it as well served `text/html; charset=utf-8; charset=utf-8`.
+    return _shell("index.html", media_type="text/html")
+
+
+@app.get("/css/dashboard.css")
+async def read_dashboard_css():
+    """The stylesheet. No data, no key, same as the page above."""
+    return _shell("css", "dashboard.css", media_type="text/css")
+
+
+@app.get("/js/dashboard.js")
+async def read_dashboard_js():
+    """The page's script. No data, no key, same as the page above."""
+    return _shell("js", "dashboard.js", media_type="text/javascript")
 
 # ======================== TELEGRAM COPIER & RISK ENGINE ========================
 #

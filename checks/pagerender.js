@@ -1,6 +1,6 @@
 /* RUN the dashboard's renderers against real payloads, in node.
  *
- *     node checks/pagerender.js <dashboard.html> <payloads.json>
+ *     node checks/pagerender.js <web/index.html> <payloads.json>
  *
  * `node --check` proves the file PARSES, and its own comment in controlcheck.py
  * admits that is not a run. The gap is not theoretical: `esc()` looked like a
@@ -18,17 +18,46 @@
  */
 'use strict';
 const fs = require('fs');
+const path = require('path');
 
 const html = fs.readFileSync(process.argv[2], 'utf8');
 const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 const payloads = spec.payloads || {};
 const expect = spec.expect || {};
 
-const src = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
-  .map(m => m[1]).join('\n;\n');
+/* **EVERYTHING THE BROWSER WOULD LOAD, RESOLVED FROM THE PAGE ITSELF.**
+ * This took the inline <script> bodies and joined them, which was the whole
+ * story while the page was one file. It is three now, and the bodies of its
+ * `<script src=...>` tags are EMPTY -- so this would have evaluated the
+ * pre-paint theme script and nothing else, found no renderers to call, and
+ * reported a page that runs.
+ *
+ * The src attributes are read out of the shell rather than hard-coded here,
+ * so adding or reordering a file needs no change in this probe and cannot
+ * silently drop one. Local paths only: the vega tags point at a CDN, and
+ * those are stubbed further down. */
+const WEB = path.dirname(path.resolve(process.argv[2]));
+const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)]
+  .map(m => m[1]);
+const external = [...html.matchAll(/<script[^>]*\bsrc="(\/[^"]+)"/g)]
+  .map(m => fs.readFileSync(path.join(WEB, m[1].replace(/^\//, '')), 'utf8'));
+const src = [...inline, ...external].join('\n;\n');
 
 const written = {};
-const ids = new Set([...html.matchAll(/\bid="([\w-]+)"/g)].map(m => m[1]));
+/* **THE SHELL'S IDS PLUS THE ONES THE SCRIPT ITSELF WRITES.** `getElementById`
+ * below returns null for anything not in here, so this set is what the stub
+ * DOM is said to contain. The shell alone is not it: the page builds panels at
+ * runtime and then looks their controls up -- `btn-offer-record` is created by
+ * a renderer and read back by the handler beside it, and that is correct code.
+ *
+ * While the page was ONE file this worked by accident, because `html` held the
+ * script too and an id sitting inside a template literal was indistinguishable
+ * from one in the markup. Splitting the files made the accident visible: the
+ * check failed on a page that is fine. Stating the union is the same answer,
+ * deliberately -- what it still catches is a `getElementById` for an id that
+ * appears NOWHERE, which is the typo this was written for. */
+const ids = new Set([...(html + src).matchAll(/\bid="([\w-]+)"/g)]
+  .map(m => m[1]));
 const missing = new Set();
 const cache = {};
 

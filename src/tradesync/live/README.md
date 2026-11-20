@@ -63,7 +63,7 @@ The Trade Sync Engine consists of three components:
 1. **Trade Execution:** You place a manual trade on the **Master**. The Master EA broadcasts the signal via a POST request to `/trades/open`.
 2. **Slave Replication:** Slave EAs continuously poll the API. When a new trade appears, they queue it, apply dynamic Price, Lot, and Stop/TakeProfit variance, and execute it.
 3. **Live Telemetry:** Every 5 seconds, both the Master and all Slaves send their complete account status (Balances, Equities, Margin) and physical active MT5 positions back to the API.
-4. **Dashboard Visualization:** The `dashboard.html` single-page application aggregates this telemetry and visually links Master trades to all cloned Slave child trades in an accordion table.
+4. **Dashboard Visualization:** The control centre (`web/index.html` plus `web/css/` and `web/js/`) aggregates this telemetry and visually links Master trades to all cloned Slave child trades in an accordion table.
 
 ---
 
@@ -80,7 +80,7 @@ The Trade Sync Engine consists of three components:
              ▼
 ┌──────────────────────────┐       ┌────────────────────────┐
 │     PYTHON BACKEND       │──────►│ COMMAND CENTER UI      │
-│  (VPS, behind Caddy)     │       │ dashboard.html         │
+│  (VPS, behind Caddy)     │       │ web/index.html + css+js│
 │  FastAPI + SQLite        │◄──────│ Port 8080 (Browser)    │
 └────────────┬─────────────┘       └────────────────────────┘
              │ Polling & Telemetry
@@ -124,7 +124,9 @@ tradesync/live/
 ├── deploy.sh            # Server side of the deploy: venv, systemd, Caddy, backups
 ├── push.ps1             # Windows side: pack, upload, run deploy.sh, verify
 ├── requirements.txt     # fastapi, uvicorn, pydantic, pyyaml + numpy/pandas/altair
-├── web/dashboard.html   # The control centre
+├── web/index.html       # The control centre: the shell
+├── web/css/dashboard.css #   its rules, served at /css/dashboard.css
+├── web/js/dashboard.js  #   its script, served at /js/dashboard.js
 (the EA source moved to mql5/copier/Trade_M.mq5 and Trade_S.mq5 -- all MQL5
 lives under mql5/ now, and the control plane needs no MetaTrader source)
 ```

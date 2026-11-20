@@ -1,0 +1,2882 @@
+        :root {
+            --bg-color: #0b0c10;
+            --panel-bg: rgba(18, 18, 20, 0.6);
+            --panel-border: var(--ov-08);
+            --text-main: #fcfcfc;
+            --text-muted: #8b8b96;
+            /* Was never declared, only ever used as `var(--text-dim,var(--text-dim))`,
+               so every one of those was resolving to its fallback. Declared once
+               here so a rule that forgets the fallback still gets the colour. */
+            --text-dim: #8a93a3;
+            --accent-green: #00E676;
+            --accent-green-glow: rgba(0, 230, 118, 0.2);
+            --accent-red: #FF1744;
+            --accent-red-glow: rgba(255, 23, 68, 0.2);
+            /* The third sync state: the box is up and one of the two poll
+               loops is not. Amber, because the page is still showing real
+               numbers -- just not current ones. Same hue the news strip and
+               the ghost key already warn in. */
+            --accent-amber: #FFAB00;
+            --accent-blue: #2979FF;
+            --accent-blue-glow: rgba(41, 121, 255, 0.2);
+            --accent-purple: #7C4DFF;
+
+            /* ---- THE PALETTE, AS TOKENS -------------------------------
+               Every value below is EXACTLY the literal it replaced, so the
+               dark theme renders byte for byte as it did -- which is the
+               whole safety argument for tokenising 380 scattered colours in
+               one pass. The light theme further down is then a block of
+               overrides rather than a second sweep through the file.
+
+               Two colours were a unit apart from each other (var(--ink-strong) against
+               var(--ink-strong), var(--ink-soft) against var(--ink-soft)). They are one token each now:
+               the eye cannot tell them apart and two names for one colour is
+               how a palette stops being a palette. */
+            --ink-bright: #e6e9ef;      /* headings on a panel */
+            --ink-strong: #c7cedb;      /* body text that must carry */
+            --ink-soft:   #9aa3b2;      /* labels, secondary values */
+            --ink-faint:  #5b6373;      /* captions, column heads */
+            --ink-fainter:#5c6572;      /* the quietest thing still readable */
+
+            --good:       #5fd6a4;
+            /* The ink for a label sitting ON a filled bar. It has to flip with
+               the theme because the FILL does: `--good` is pale here and deep
+               in light mode, so a single colour is unreadable in one of them.
+               This is the one declared per theme rather than guessed at with
+               shadows. */
+            --bar-ink:    #06231a;
+            --bad:        #ef5350;
+            --bad-soft:   #e08484;
+            --bad-bright: #ff8a80;
+            --bad-pale:   #ffb3c0;
+            --warn:       #ffc107;
+            --warn-deep:  #fab219;
+            --warn-soft:  #f0c878;
+            --info:       #8ea4f7;
+
+            /* Overlays. On a dark page a wash is white at low alpha; on a
+               light one it has to be ink at low alpha, or every border and
+               hover state disappears. One scale, two themes. */
+            --ov-02: rgba(255,255,255,.02);
+            --ov-03: rgba(255,255,255,.03);
+            --ov-04: rgba(255,255,255,.04);
+            --ov-05: rgba(255,255,255,.05);
+            --ov-06: rgba(255,255,255,.06);
+            --ov-07: rgba(255,255,255,.07);
+            --ov-08: rgba(255,255,255,.08);
+            --ov-10: rgba(255,255,255,.10);
+            --ov-12: rgba(255,255,255,.12);
+            --ov-14: rgba(255,255,255,.14);
+            --ov-16: rgba(255,255,255,.16);
+            --ov-22: rgba(255,255,255,.22);
+
+            --shadow-sm: 0 8px 32px rgba(0,0,0,.2);
+            --shadow-md: 0 14px 34px var(--field-bg);
+            --shadow-lg: 0 18px 44px rgba(0,0,0,.6);
+
+            /* The two washes behind the page. Named so the light theme can
+               replace them rather than fight them. */
+            --glow-a: rgba(41, 121, 255, 0.08);
+            --glow-b: rgba(124, 77, 255, 0.08);
+            /* THE CARD A POPOVER IS DRAWN ON, AND IT MUST NOT BE THE PAGE.
+               This was rgba(12,12,14,.97) against a #0b0c10 page -- two
+               greys one unit apart, so the gate card read as a hole cut in
+               the dashboard rather than as a thing on top of it, and its
+               edge was the only clue where it began. A floating surface is
+               LIGHTER than what it covers on a dark page, darker on a light
+               one, and it is opaque: a translucent panel over a dashboard
+               full of numbers shows them through itself.
+
+               `--sheet-edge` and `--shadow-pop` are the other half of the
+               same job. The border separates the surface from the page; the
+               shadow says which of the two is in front. */
+            --sheet: #191c23;
+            --sheet-edge: rgba(255,255,255,.14);
+            --shadow-pop: 0 28px 70px rgba(0,0,0,.72),
+                          0 2px 10px rgba(0,0,0,.55);
+            /* A form field: a hole punched in the panel. */
+            --field-bg: rgba(0,0,0,.28);
+            /* Surfaces that sit ABOVE a panel: a dropdown, a popover. On a
+               dark page they are darker than what they cover; on a light one
+               they have to be lighter, which no inversion of a hex gets
+               right. */
+            --raise-1: #15161c;
+            --raise-2: #101218;
+            /* Text ON a solid accent fill -- a red button, an amber pill. It
+               is the background colour of the page in dark mode and stays
+               near-white in light, because the fill is dark in both. */
+            --on-solid: #12151b;
+            /* Ink on a TINTED background (a 30%-alpha wash of its own hue),
+               which needs more lift than ink on a panel. */
+            --good-on-tint: #9ff0cd;
+            --info-on-tint: #b9c8ff;
+            --purple-on-tint: #B388FF;
+            --font-family: 'Outfit', sans-serif;
+        }
+
+        /* ====================================================================
+           LIGHT THEME
+           ====================================================================
+           Not an inversion. A photographic negative of a dark interface gives
+           you pure white panels, black text and shadows that read as dirt --
+           the contrast is technically fine and it is exhausting to sit in
+           front of for an hour, which is what this page is for.
+
+           So: a soft blue-grey page with frosted white panels sitting ON it,
+           ink that steps down in four readable tiers, and status colours
+           DARKENED rather than reused. #5fd6a4 is a lovely green on near-black
+           and close to invisible on near-white; green at the same lightness as
+           the background is a colour nobody can read, however correct the hue.
+
+           `data-theme` on <html>, not a media query, because the toggle has to
+           win over the operating system -- somebody on a dark desktop at
+           midnight may still want this page light, and the reverse. The system
+           preference is only the FIRST answer, before anybody has chosen.
+        */
+        :root[data-theme="light"] {
+            --bg-color: #eef1f6;
+            --panel-bg: rgba(255,255,255,.76);
+            --panel-border: rgba(16,24,40,.10);
+            --text-main: #11182a;
+            --text-muted: #5a6478;
+            --text-dim: #6b7280;
+
+            --ink-bright: #0f172a;
+            --ink-strong: #1f2937;
+            --ink-soft:   #5a6478;
+            /* Both measured against a panel rather than chosen by eye.
+               #8b94a8 came out at 2.96:1, which fails even the 3:1 floor for
+               large text and these are small uppercase captions; #6b7488 is
+               4.56:1 and passes AA for body text. Light backgrounds are less
+               forgiving than dark ones here -- the same step down in
+               lightness buys far less contrast. */
+            --ink-faint:  #747e95;      /* 3.96:1 */
+            --ink-fainter:#6b7488;      /* 4.56:1 */
+
+            /* Darkened to carry on white. The hue is the same signal it always
+               was; only the lightness moves. */
+            --good:       #0a7f52;
+            --bar-ink:    #ffffff;
+            --bad:        #c62828;
+            --bad-soft:   #b3261e;
+            --bad-bright: #d32f2f;
+            --bad-pale:   #ad1457;
+            --warn:       #a16207;
+            --warn-deep:  #92610a;
+            --warn-soft:  #8a5a0b;
+            --info:       #3b4fd0;
+
+            --accent-green: #059669;
+            --accent-green-glow: rgba(5,150,105,.18);
+            --accent-red: #dc2626;
+            --accent-red-glow: rgba(220,38,38,.16);
+            --accent-amber: #b45309;
+            --accent-blue: #1d4ed8;
+            --accent-blue-glow: rgba(29,78,216,.16);
+            --accent-purple: #6d28d9;
+
+            --ov-02: rgba(16,24,40,.025);
+            --ov-03: rgba(16,24,40,.035);
+            --ov-04: rgba(16,24,40,.045);
+            --ov-05: rgba(16,24,40,.055);
+            --ov-06: rgba(16,24,40,.065);
+            --ov-07: rgba(16,24,40,.075);
+            --ov-08: rgba(16,24,40,.085);
+            --ov-10: rgba(16,24,40,.10);
+            --ov-12: rgba(16,24,40,.12);
+            --ov-14: rgba(16,24,40,.14);
+            --ov-16: rgba(16,24,40,.16);
+            --ov-22: rgba(16,24,40,.22);
+
+            /* Shadows on a light page are a hint of depth, not a hole. */
+            --shadow-sm: 0 6px 20px rgba(16,24,40,.07);
+            --shadow-md: 0 12px 28px rgba(16,24,40,.10);
+            --shadow-lg: 0 18px 44px rgba(16,24,40,.16);
+
+            --glow-a: rgba(41,121,255,.07);
+            --glow-b: rgba(124,77,255,.06);
+            /* White on a blue-grey page is the same separation the other
+               way round, and the shadow carries more of the work because a
+               light page has less contrast to spend. */
+            --sheet: #ffffff;
+            --sheet-edge: rgba(16,24,40,.16);
+            --shadow-pop: 0 28px 70px rgba(16,24,40,.22),
+                          0 2px 10px rgba(16,24,40,.10);
+            --field-bg: rgba(255,255,255,.92);
+            --raise-1: #ffffff;
+            --raise-2: #ffffff;
+            --on-solid: #ffffff;
+            --good-on-tint: #065f46;
+            --info-on-tint: #1e3a8a;
+            --purple-on-tint: #5b21b6;
+        }
+
+        /* The one thing a token cannot carry: `color-scheme` tells the browser
+           to render scrollbars, form controls and the caret for this theme.
+           Without it a light page keeps dark scrollbars and looks broken in a
+           way no stylesheet rule explains. */
+        :root { color-scheme: dark; }
+        :root[data-theme="light"] { color-scheme: light; }
+
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: var(--font-family);
+        }
+
+        body {
+            background-color: var(--bg-color);
+            background-image: radial-gradient(circle at 15% 50%, var(--glow-a), transparent 25%),
+                              radial-gradient(circle at 85% 30%, var(--glow-b), transparent 25%);
+            color: var(--text-main);
+            min-height: 100vh;
+            padding: 2rem;
+            line-height: 1.5;
+            background-attachment: fixed;
+        }
+
+        .glass-panel {
+            background: var(--panel-bg);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--panel-border);
+            border-radius: 16px;
+            padding: 1.5rem;
+            box-shadow: var(--shadow-sm);
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
+
+        .glass-panel:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+        }
+
+        /* Header */
+        /* **A HEADER IS NOT A CARD.** It carried `.glass-panel`, so the
+           page opened with a bordered, blurred box whose entire content was
+           the product's own name -- a panel competing with the panels that
+           have something to say. It is a bar now: no border, no fill, no
+           radius, and one hairline underneath it to separate the chrome from
+           the content. */
+        /* **A TOP BAR, NOT A BLOCK IN THE COLUMN.** Un-carding it stopped it
+           competing with the panels but left it scrolling away with them, and
+           the two controls that matter most on this page -- the next-step
+           badge and STOP -- went with it. It spans the window, sits above the
+           rail, and stays. */
+        :root { --hdr-h:58px; }
+        header {
+            position:fixed; top:0; left:0; right:0; height:var(--hdr-h);
+            z-index:50; display:flex; justify-content:space-between;
+            align-items:center; margin:0; padding:0 1.5rem;
+        }
+        header.glass-panel {
+            background:var(--raise-1); border:0; border-radius:0;
+            box-shadow:0 1px 0 var(--sheet-edge), 0 2px 14px rgba(0,0,0,.28);
+            backdrop-filter:none; -webkit-backdrop-filter:none;
+        }
+        /* The page clears the bar; the rail's own rule starts it below it. */
+        body { padding-top:calc(var(--hdr-h) + 1.5rem); }
+        header .title-wrapper h1 { letter-spacing:-.02em; font-size:1.15rem;
+                                   white-space:nowrap; }
+
+        .title-wrapper h1 {
+            font-size: 1.5rem;
+            font-weight: 600;
+            /* The title fades from the brightest ink to a soft one. In
+               light mode that has to run the other way round or the
+               first half of the word is white on white. */
+            background: linear-gradient(90deg, var(--text-main), var(--ink-soft));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .status-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 1.5rem;
+            font-size: 0.9rem;
+            color: var(--text-muted);
+        }
+
+        .live-indicator {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            color: var(--accent-green);
+            font-weight: 500;
+        }
+
+        .pulse-dot {
+            width: 8px;
+            height: 8px;
+            background-color: var(--accent-green);
+            border-radius: 50%;
+            box-shadow: 0 0 8px var(--accent-green);
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(0.95); box-shadow: 0 0 0 0 var(--accent-green-glow); }
+            70% { transform: scale(1); box-shadow: 0 0 0 6px rgba(0, 230, 118, 0); }
+            100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(0, 230, 118, 0); }
+        }
+
+        /* Global Portfolio */
+        .portfolio-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+            gap: 1.1rem;
+            margin-bottom: 2.5rem;
+        }
+
+        .metric-card {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+
+        .metric-title {
+            color: var(--text-muted);
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            font-weight: 500;
+        }
+
+        /* The qualifier on a headline number. Lower contrast than the label so
+           it reads as a footnote, but attached to it rather than parked in a
+           legend -- "slaves only" is what stops the master's demo balance being
+           read into these figures. */
+        .metric-note {
+            text-transform: none;
+            letter-spacing: 0;
+            font-size: 0.75rem;
+            opacity: 0.65;
+            font-weight: 400;
+        }
+
+        .metric-value {
+            font-size: 2.5rem;
+            font-weight: 700;
+            letter-spacing: -1px;
+        }
+
+        /* A CARD THAT CHANGES COLOUR WHEN SOMETHING IS WRONG. The tone comes
+           from the server with the number -- there is one definition of "near
+           the daily limit" and it is not in the browser -- and it is a class so
+           that the bar, the headline and the border all move together. */
+        .metric-card.tone-ok     { border-left:3px solid var(--good); }
+        .metric-card.tone-warn   { border-left:3px solid var(--warn);
+                                   background:rgba(255,179,0,.07); }
+        .metric-card.tone-danger { border-left:3px solid var(--bad-soft);
+                                   background:rgba(224,132,132,.09); }
+        .metric-card.tone-stale  { border-left:3px solid var(--text-dim); opacity:.8; }
+
+        /* ---- THE TWO STATES WORTH LOOKING UP FROM YOUR WORK FOR ----------
+           A lineage reaching its target, and one reaching the fail line.
+           Both end the attempt, both need a button pressed, and both used to
+           be a two-decimal number in a hint among five other two-decimal
+           numbers. The whole card carries it so it is readable from across
+           the room, and the matching button pulses so there is no hunting
+           for which one.
+
+           `prefers-reduced-motion` turns the pulse off and leaves the colour,
+           because the colour is the information and the movement is only
+           what makes you look. */
+        .metric-card.tone-hit {
+            border-left:3px solid var(--good);
+            background:linear-gradient(180deg,
+                color-mix(in srgb, var(--good) 16%, transparent),
+                color-mix(in srgb, var(--good) 4%, transparent));
+            box-shadow:0 0 0 1px color-mix(in srgb, var(--good) 35%, transparent) inset;
+        }
+        .metric-card.tone-hit  .metric-value { color:var(--good); }
+        .metric-card.tone-dead {
+            border-left:3px solid var(--bad-soft);
+            background:linear-gradient(180deg,
+                color-mix(in srgb, var(--bad-soft) 18%, transparent),
+                color-mix(in srgb, var(--bad-soft) 4%, transparent));
+            box-shadow:0 0 0 1px color-mix(in srgb, var(--bad-soft) 38%, transparent) inset;
+        }
+        .metric-card.tone-dead .metric-value { color:var(--bad-soft); }
+
+        @keyframes act-glow-good {
+            0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--good) 55%, transparent); }
+            50%     { box-shadow:0 0 0 7px color-mix(in srgb, var(--good) 0%, transparent); }
+        }
+        @keyframes act-glow-bad {
+            0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--bad-soft) 55%, transparent); }
+            50%     { box-shadow:0 0 0 7px color-mix(in srgb, var(--bad-soft) 0%, transparent); }
+        }
+        /* NOT `.act.call-good`. The three lifecycle buttons are `.act`, but
+           Fund, Withdraw and the plus are `.icon-btn` -- scoping the glow to
+           one of them meant the money half of the turnaround could never be
+           pointed at. Class-only, so anything `next_step` names can light up. */
+        .call-good {
+            color:var(--good) !important; border-color:var(--good) !important;
+            animation:act-glow-good 1.8s ease-in-out infinite;
+        }
+        .call-bad {
+            color:var(--bad-soft) !important; border-color:var(--bad-soft) !important;
+            animation:act-glow-bad 1.8s ease-in-out infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .call-good, .call-bad { animation:none; }
+        }
+
+        /* ---- WHAT TO DO NEXT -------------------------------------------
+           Always present, so the header does not reflow as work appears and
+           disappears -- a control that moves is a control you hunt for. It
+           is DIM when there is nothing waiting and lit when there is, which
+           is the opposite of a permanent "all fine" nobody reads. */
+        .next-badge {
+            position:relative; display:inline-flex; align-items:center;
+            justify-content:center; gap:.25rem;
+            width:2rem; height:2rem; border-radius:999px;
+            border:1px solid var(--panel-border); background:var(--panel-bg);
+            color:var(--text-dim); font-weight:700; cursor:default;
+            user-select:none; transition:color .2s, border-color .2s;
+        }
+        .next-badge.has-work {
+            color:var(--warn); border-color:var(--warn);
+            animation:act-glow-warn 2.4s ease-in-out infinite;
+        }
+        .next-badge .next-count {
+            position:absolute; top:-.3rem; inset-inline-end:-.3rem;
+            min-width:1.05rem; height:1.05rem; padding:0 .2rem;
+            border-radius:999px; background:var(--warn); color:#111;
+            font-size:.68rem; line-height:1.05rem; text-align:center;
+        }
+        /* **FIXED, NOT ABSOLUTE, AND POSITIONED IN SCRIPT.**
+           Absolute inside the header put it behind the page: `.next-badge`
+           is `position:relative`, which opens a stacking context, and a
+           z-index set inside one cannot climb out of it -- so the panel was
+           painted under the tab content and the last line of the step was
+           cut off mid-sentence. Raising the number does nothing; the only
+           reliable fix is to leave the ancestor chain entirely.
+
+           `position:fixed` takes it out of flow, and `placeNextPop` sets the
+           coordinates from the badge's own rect on every open, so it also
+           flips ABOVE the badge when the viewport has no room below. The
+           backdrop-filter on the panels below would clip it too; fixed
+           escapes that as well.
+
+           It is also opaque rather than translucent: the page behind it is a
+           dense table and a glass panel over one is unreadable. */
+        .next-pop {
+            position:fixed; top:0; inset-inline-start:0;
+            width:min(26rem, 78vw); padding:.85rem 1rem;
+            border-radius:.6rem; border:1px solid var(--panel-border);
+            /* `--bg-color` is the page's own opaque colour; `--panel-bg`
+               is translucent by design and a glass panel floating over a
+               dense table cannot be read. Both exist in both themes. */
+            background:var(--bg-color);
+            box-shadow:var(--shadow-lg);
+            text-align:start; font-weight:400; color:var(--text-main);
+            opacity:0; visibility:hidden; transform:translateY(-4px);
+            transition:opacity .15s, transform .15s, visibility .15s;
+            z-index:2147483000; cursor:default;
+        }
+        /* **THE PANEL IS MOVED TO <body>, so it is no longer a descendant
+           of the badge and a :hover selector on the badge cannot reach it.**
+           Opened and closed by script instead -- see `placeNextPop`. */
+        .next-pop.open {
+            opacity:1; visibility:visible; transform:translateY(0);
+        }
+        .next-pop .step { padding:.5rem 0; border-top:1px solid var(--panel-border); }
+        .next-pop .step:first-child { border-top:0; padding-top:0; }
+        .next-pop .step-title { font-weight:600; margin-bottom:.15rem; }
+        .next-pop .step-title .n {
+            display:inline-block; min-width:1.2rem; color:var(--warn);
+        }
+        .next-pop .step.soon .step-title { color:var(--text-dim); }
+        .next-pop .step-what { font-size:.86rem; color:var(--text-dim);
+                               line-height:1.45; }
+        .next-pop .step-where { font-size:.78rem; color:var(--text-dim);
+                                opacity:.8; margin-top:.2rem; }
+
+        @keyframes act-glow-warn {
+            0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--warn) 50%, transparent); }
+            50%     { box-shadow:0 0 0 6px color-mix(in srgb, var(--warn) 0%, transparent); }
+        }
+        .call-warn {
+            color:var(--warn) !important; border-color:var(--warn) !important;
+            animation:act-glow-warn 1.8s ease-in-out infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .next-badge.has-work, .call-warn { animation:none; }
+        }
+
+        /* The drift, asked as a question. Deliberately not an alert colour:
+           nothing is wrong yet, something is unrecorded. */
+        .offer-card {
+            padding:1rem 1.1rem;
+            border-left:3px solid var(--warn);
+            background:linear-gradient(180deg,
+                color-mix(in srgb, var(--warn) 12%, transparent),
+                color-mix(in srgb, var(--warn) 3%, transparent));
+        }
+        /* The preview half of the purchase dialog: a plain two-column
+           readout, because every line of it is "name: number" and a table
+           that says so is easier to scan than prose. */
+        /* The readout sits BELOW the fields, full width, and must not be
+           squeezed by the column's `max-width` the inputs carry. */
+        .buy-preview { margin-top:.2rem; max-width:none; }
+        .buy-preview .bp-head {
+            font-size:.72rem; letter-spacing:.08em; text-transform:uppercase;
+            color:var(--text-dim); margin:.9rem 0 .35rem;
+        }
+        .buy-preview .bp-row {
+            display:flex; justify-content:space-between; gap:1rem;
+            padding:.2rem 0; font-size:.88rem;
+        }
+        .buy-preview .bp-row span:first-child { color:var(--text-dim); }
+        .buy-preview .bp-row b { font-weight:600; font-variant-numeric:tabular-nums; }
+        .buy-preview .bp-note {
+            margin-top:.6rem; padding:.55rem .7rem; border-radius:8px;
+            font-size:.84rem; line-height:1.45;
+            background:var(--ov-05); border:1px solid var(--ov-10);
+        }
+        .buy-preview .bp-note.warn {
+            border-color:var(--accent-amber); color:var(--text-main);
+        }
+        .buy-preview .bp-note.bad {
+            border-color:var(--bad-soft); color:var(--text-main);
+        }
+        .offer-lead { font-weight:600; margin-bottom:.35rem; }
+        /* **`.act` IS 30x30.** It is the icon button the tables use, and a
+           sentence-length label inside one is crammed into a 30px column and
+           spills out of the card -- which is exactly what it did. A text
+           button needs its own size. */
+        .offer-btn {
+            background:var(--ov-05); border:1px solid var(--ov-10);
+            color:var(--text-main); border-radius:8px; cursor:pointer;
+            font-size:.88rem; line-height:1; padding:.55rem .9rem;
+            white-space:nowrap; font-family:inherit;
+            transition:background .13s ease, border-color .13s ease;
+        }
+        .offer-btn:hover {
+            background:rgba(94,129,244,.26); border-color:rgba(94,129,244,.5);
+        }
+        .offer-btn:focus-visible {
+            outline:2px solid var(--accent-blue); outline-offset:2px;
+        }
+        .offer-acts { margin-top:.7rem; display:flex; gap:.8rem;
+                      align-items:center; flex-wrap:wrap; }
+        /* THE BOTTOM ROW IS NOT THE HEADLINE. Same card, two thirds of the
+           type: a hedge ratio set once a month should not be the biggest
+           number on a page about an account that is live right now. */
+        .portfolio-grid.tight { grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+                                gap:1rem; }
+        .portfolio-grid.tight .glass-panel { padding:1rem 1.15rem; }
+        .portfolio-grid.tight .metric-value { font-size:1.5rem; letter-spacing:-.5px; }
+        .portfolio-grid.tight .metric-title { font-size:.72rem; }
+        .portfolio-grid.tight .hint { font-size:.72rem; }
+
+        .metric-card .good { color:var(--good); }
+        .metric-card .bad  { color:var(--bad-soft); }
+        .metric-card.tone-warn   .metric-value { color:var(--warn); }
+        .metric-card.tone-danger .metric-value { color:var(--bad-soft); }
+
+        /* Today's loss. One card, because "how much is gone" and "how much is
+           left" are one question and splitting them across four cards means
+           only one of them can turn red. */
+        /* **THE BAR SAYS WHAT IT IS SHOWING.** A 5px rule carried a
+           percentage that was only written out in a caption underneath, or
+           not at all. Tall enough to hold the figure, which sits INSIDE it --
+           right of the fill where there is room, and parked at the left edge
+           when the fill is too short to hold it. */
+        .daily-bar { position:relative; height:20px; border-radius:6px;
+                     overflow:hidden; background:var(--ov-08);
+                     margin:.35rem 0 .2rem; }
+        .daily-bar span { display:block; height:100%; background:var(--good);
+                          transition:width .4s ease; }
+        .daily-bar b {
+            position:absolute; inset:0; display:flex; align-items:center;
+            justify-content:center; padding:0 .5rem;
+            font-size:.72rem; font-weight:700; letter-spacing:.04em;
+            /* **DARK, OUTLINED.** White lost against the pale green fill --
+               the fills here are all light (green, amber, red) and the track
+               behind them is dark, so no single flat colour reads on both. A
+               dark label with a light halo does: dark-on-pale where the bar is
+               filled, and the halo carries it where it is not. */
+            color:var(--bar-ink);
+            pointer-events:none;
+        }
+        .tone-warn   .daily-bar span { background:var(--warn); }
+        .tone-danger .daily-bar span { background:var(--bad-soft); }
+        .daily-flag { font-weight:700; color:var(--bad-soft); letter-spacing:.5px; }
+
+        .profit-pos { color: var(--accent-green); text-shadow: 0 0 12px var(--accent-green-glow); }
+        .profit-neg { color: var(--accent-red); text-shadow: 0 0 12px var(--accent-red-glow); }
+
+        /* Accounts Grid */
+        .section-title {
+            font-size: 1.25rem;
+            font-weight: 600;
+            margin-bottom: 1rem;
+            color:var(--text-main);
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+        }
+
+        /* `.accounts-grid`, `.account-card`, `.acc-header`, `.acc-name`,
+           `.acc-row`, `.acc-label`, `.acc-val` and `.role-slave` were the slave
+           CARDS and are deleted with them, not left behind for a selector that
+           no longer matches anything. `.acc-role` / `.role-master` stay --
+           `renderSignalSource` still draws the master's badge. Git has them. */
+        .acc-role {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            padding: 2px 8px;
+            border-radius: 12px;
+            background: var(--ov-10);
+        }
+        
+        .role-master { background: rgba(124, 77, 255, 0.2); color: var(--purple-on-tint);}
+
+        /* The signal source. A left border rather than a card in the grid,
+           because the master is not one terminal among the others: it is the
+           thing they all copy, and it is either there or the page below it is
+           describing a fleet that is trading nothing. */
+        .signal-source {
+            border-left: 3px solid var(--accent-purple);
+            margin-bottom: 2.5rem;
+        }
+        .signal-source.absent { border-left-color: var(--accent-red); }
+        .signal-source.stale  { border-left-color: var(--accent-amber); }
+
+        .ss-head {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            margin-bottom: 1rem;
+        }
+        .ss-title { font-weight: 600; font-size: 1.1rem; }
+        .ss-state { color: var(--text-muted); font-size: 0.85rem; }
+        .ss-dot {
+            width: 10px; height: 10px; border-radius: 50%;
+            flex: none;
+        }
+        /* Only the healthy dot pulses. An animated fault reads as activity. */
+        .ss-dot.ok   { background: var(--accent-green); box-shadow: 0 0 8px var(--accent-green);
+                       animation: pulse 1.5s infinite; }
+        .ss-dot.warn { background: var(--accent-amber); box-shadow: 0 0 8px var(--accent-amber); }
+        .ss-dot.bad  { background: var(--accent-red); box-shadow: 0 0 8px var(--accent-red); }
+
+
+        /* ---- THE HEDGE GATE -------------------------------------------
+           One light answering "will the next prop trade be hedged", with a
+           chip per factor beside it. The chips are drawn even when everything
+           is green on purpose: a row that is only ever seen in trouble has no
+           familiar shape, and a single dark dot in a row of eight is legible
+           at a glance in a way that an appearing warning is not.
+
+           Colours and the dot come from `.ss-dot` rather than being invented
+           here, so this reads the same as every other status on the page. */
+        /* One row, one question. Less padding than a panel that has content
+           under it, because there is none -- the strip IS the content. */
+        .gate-strip { padding:.7rem 1.1rem; }
+        .gate-strip .panel-head { margin:0; }
+        /* The name, demoted from a panel title to the label on the tab row:
+           still the first thing read, no longer competing with the light. */
+        .subtab-brand { font-weight:600; font-size:.92rem; letter-spacing:-.01em;
+                        margin-right:.35rem; white-space:nowrap; }
+        /* `.spacer` is scoped to `.panel-head` and `.modal-foot`, so the one
+           in the tab row did nothing and the ⚙ sat tight against Economics.
+           The News cards hit the identical trap; see the note on
+           `.news-card .section-title .spacer`. */
+        .subtabbar .spacer { margin-left:auto; }
+
+        /* Square, because it holds one glyph rather than a word. Shares
+           `.lang-switch` so the two sit as a pair rather than as two
+           unrelated controls that happen to be adjacent. */
+        .theme-switch { min-width:2.1rem; padding-left:.45rem;
+                        padding-right:.45rem; font-size:.95rem; line-height:1; }
+
+        .gate { position:relative; display:flex; align-items:center;
+                flex-wrap:wrap; gap:.35rem .55rem; cursor:help;
+                flex:1 1 auto; min-width:0; }
+        .gate-words { font-size:.72rem; font-weight:600; letter-spacing:.06em; }
+        .gate.ready    .gate-words { color:var(--accent-green); }
+        .gate.degraded .gate-words { color:var(--accent-amber); }
+        .gate.blocked  .gate-words { color:var(--accent-red); }
+        .gate.shadow   .gate-words { color:var(--info); }
+        .gate-head { font-size:.72rem; color:var(--text-dim); }
+        .gate-chips { display:flex; flex-wrap:wrap; gap:.3rem .5rem;
+                      align-items:center; margin-left:auto; }
+        .gate-chip { display:inline-flex; align-items:center; gap:.25rem;
+                     font-size:.7rem; color:var(--ink-soft); letter-spacing:.01em;
+                     padding:.12rem .4rem; border-radius:999px;
+                     border:1px solid var(--ov-08); background:var(--ov-03);
+                     white-space:nowrap; }
+        .gate-chip .ss-dot { width:.42rem; height:.42rem; }
+        /* Only the healthy dot pulses, the same rule as `.ss-dot` itself: an
+           animated fault reads as activity. In a row of eight that would be
+           eight things moving, so nothing pulses here. */
+        .gate-chip .ss-dot.ok { animation:none; }
+        /* A failing chip is the only one that changes shape. Tinting all
+           ten would be ten colours competing; tinting one is a thing you see
+           without looking for it. */
+        .gate-chip.bad  { color:var(--bad-bright); border-color:var(--bad);
+                          background:var(--accent-red-glow); font-weight:600; }
+        .gate-chip.warn { color:var(--warn-soft); border-color:var(--warn-soft);
+                          font-weight:600; }
+
+        /* The whole machine, on hover. Everything `preflight` knows, grouped
+           the way the chips are, with the FIX on any row that is failing --
+           the row already carries it and an operator reading a red light
+           wants the next action, not a second adjective. */
+        /* **IT LIVES ON <body>, NOT IN THE PANEL.** `.glass-panel` carries
+           `backdrop-filter`, which creates a stacking context -- so a child of
+           it cannot paint above anything outside it at ANY z-index, and this
+           card came up behind the metric cards on the row below. The same trap
+           the vega tooltip note further down records. `position:fixed` alone
+           does not help either: a fixed child of a stacking context is still
+           confined to it. So `gateCardSetup` moves this element to <body> once
+           and places it from the trigger's bounding rect. */
+        /* **A BOARD, NOT A COLUMN.** This was one narrow stack of twenty
+           rows, each carrying the full sentence its check writes, in .72rem
+           text with a 9.5rem label gutter -- so reading the state of a HEALTHY
+           system meant scrolling twenty paragraphs that all said the same
+           thing in different words. The one job a status light has is to be
+           read in a glance, and that card could not be.
+
+           What it is now: a tile per group, laid out across the width instead
+           of down it, and each row a LABEL and a FIGURE -- `1:2000`, `80 pts`,
+           `K 201.99`. The sentence is still there and it appears where it
+           earns its place: under a row that is not green, next to the fix. A
+           passing row has nothing to explain. */
+        .gate-card {
+            display:none; position:fixed; z-index:2147483000;
+            width:min(64rem, 94vw); max-height:78vh; overflow-y:auto;
+            padding:.9rem 1rem 1rem; border-radius:.75rem;
+            background:var(--sheet); border:1px solid var(--sheet-edge);
+            box-shadow:var(--shadow-pop); cursor:default;
+            text-align:left;
+        }
+        .gate-card.open { display:block; }
+
+        .gate-card-h { display:flex; align-items:center; gap:.5rem;
+                       flex-wrap:wrap; padding-bottom:.6rem; margin-bottom:.75rem;
+                       border-bottom:1px solid var(--ov-08); }
+        .gate-card-h .ss-dot { width:.5rem; height:.5rem; }
+        .gate-card-h .w { font-size:.9rem; font-weight:700; letter-spacing:.04em;
+                          color:var(--ink-bright); }
+        .gate-card-h .q { font-size:.76rem; color:var(--text-dim); }
+        /* The count, at the far end: "all 21 checks clear" is the answer most
+           of the time, and a number is a faster read than twenty green dots. */
+        .gate-card-h .tally { margin-left:auto; font-size:.72rem; font-weight:600;
+                              color:var(--ink-soft); white-space:nowrap; }
+        .gate-card-h .tally.bad  { color:var(--bad-bright); }
+        .gate-card-h .tally.warn { color:var(--warn-soft); }
+
+        /* `auto-fill` and not `auto-fit`: with ten tiles and a 64rem card this
+           gives three or four even columns, and an odd last tile keeps its
+           width instead of stretching across the whole row. */
+        .gate-tiles { display:grid; gap:.5rem;
+                      grid-template-columns:repeat(auto-fill, minmax(15rem, 1fr)); }
+        .gate-tile { border:1px solid var(--ov-10); border-radius:.5rem;
+                     background:var(--ov-05); padding:.45rem .6rem .5rem; }
+        .gate-tile.bad  { border-color:var(--bad); background:var(--accent-red-glow); }
+        .gate-tile.warn { border-color:var(--warn-soft); }
+        /* A failing tile is pulled out of the grid flow to the front, so the
+           thing that is wrong is never three rows down behind nine that are
+           fine. `order` only, so nothing moves while everything passes. */
+        .gate-tile.bad  { order:-2; }
+        .gate-tile.warn { order:-1; }
+        .gate-tile-h { display:flex; align-items:center; gap:.35rem;
+                       font-size:.68rem; text-transform:uppercase;
+                       letter-spacing:.08em; color:var(--ink-fainter);
+                       margin-bottom:.3rem; }
+        .gate-tile.bad  .gate-tile-h { color:var(--bad-bright); }
+        .gate-tile.warn .gate-tile-h { color:var(--warn-soft); }
+        .gate-tile-h .ss-dot { width:.42rem; height:.42rem; animation:none; }
+
+        .gate-r { display:flex; align-items:baseline; gap:.6rem;
+                  padding:.14rem 0; font-size:.78rem; line-height:1.3; }
+        /* A LABEL MUST NOT BE SQUEEZED TO "m...". When the value wrapped to
+           two lines the label gave up its own width to it, which is the one
+           thing in the row that cannot be guessed from context. It keeps a
+           floor and the value gives way instead. */
+        .gate-r .k { color:var(--ink-soft); white-space:nowrap;
+                     overflow:hidden; text-overflow:ellipsis;
+                     min-width:4.2rem; }
+        .gate-r .v { min-width:0; }
+        /* `tabular-nums` so a column of figures lines up on the decimal point
+           rather than wandering with the glyph widths. */
+        .gate-r .v { margin-left:auto; text-align:right; font-weight:600;
+                     color:var(--ink-strong); font-variant-numeric:tabular-nums; }
+        .gate-r.bad  .v { color:var(--bad-bright); }
+        .gate-r.warn .v { color:var(--warn-soft); }
+        /* NO DOT ON A PASSING ROW. The tile's own header carries one, and
+           three more green dots under a green header say nothing that the
+           header has not already said -- they are just three more things to
+           look past. A row that is not green gets one, and it is the only
+           mark in the tile. */
+        .gate-r .ss-dot { width:.38rem; height:.38rem; animation:none;
+                          align-self:center; }
+        .gate-note { font-size:.73rem; line-height:1.4; color:var(--text-dim);
+                     margin:.1rem 0 .35rem; }
+        .gate-note .fix { display:block; color:var(--warn-soft); margin-top:.12rem; }
+
+        .ss-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 0.75rem 1.5rem;
+        }
+        .ss-field { display: flex; flex-direction: column; gap: 0.15rem; }
+        .ss-field .k {
+            color: var(--text-muted); font-size: 0.72rem;
+            text-transform: uppercase; letter-spacing: 1px;
+        }
+        .ss-field .v { font-weight: 500; font-variant-numeric: tabular-nums; }
+
+        .ss-msg { margin-top: 0.25rem; font-size: 0.9rem; }
+        .ss-note, .ss-hint {
+            margin-top: 1rem; font-size: 0.82rem; color: var(--text-muted);
+            border-top: 1px solid var(--panel-border); padding-top: 0.75rem;
+        }
+        .ss-hint code {
+            background: var(--ov-07); padding: 1px 5px;
+            border-radius: 4px; font-family: ui-monospace, monospace;
+        }
+        .ss-master + .ss-master {
+            margin-top: 1.25rem; border-top: 1px solid var(--panel-border);
+            padding-top: 1.25rem;
+        }
+
+        /* Trades Linker */
+        .trades-container {
+            width: 100%;
+            border-collapse: separate;
+            border-spacing: 0 8px;
+        }
+
+        .trades-header {
+            color: var(--text-muted);
+            font-size: 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            text-align: left;
+        }
+
+        .trades-header th {
+            padding: 0 1rem 0.5rem 1rem;
+            font-weight: 500;
+        }
+
+        .master-row {
+            background: var(--panel-bg);
+            backdrop-filter: blur(16px);
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .master-row:hover {
+            background: var(--ov-05);
+        }
+
+        .master-row td {
+            padding: 1.2rem 1rem;
+            border-top: 1px solid var(--panel-border);
+            border-bottom: 1px solid var(--panel-border);
+        }
+
+        .master-row td:first-child {
+            border-left: 1px solid var(--panel-border);
+            border-top-left-radius: 12px;
+            border-bottom-left-radius: 12px;
+        }
+
+        .master-row td:last-child {
+            border-right: 1px solid var(--panel-border);
+            border-top-right-radius: 12px;
+            border-bottom-right-radius: 12px;
+        }
+
+        .type-buy { color: var(--accent-blue); font-weight: 600; }
+        .type-sell { color: var(--accent-red); font-weight: 600; }
+
+        .slave-table-wrapper {
+            padding: 0;
+            /* The accordion needs the vertical clip; the inner table needs the
+               horizontal scroll. Spelling both axes out gives each what it
+               wants — a single `overflow:hidden` cut the slave columns off on a
+               phone with no way to reach them. */
+            overflow-x: auto;
+            overflow-y: hidden;
+            transition: max-height 0.3s ease-out;
+            max-height: 0;
+        }
+        
+        .slave-row.expanded .slave-table-wrapper {
+            max-height: 800px;
+        }
+
+        .slave-row > td {
+            padding: 0;
+            border: none;
+        }
+
+        .inner-table {
+            width: 95%;
+            margin: 0.5rem auto 1.5rem auto;
+            border-collapse: collapse;
+            background: rgba(0, 0, 0, 0.2);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+
+        .inner-table th, .inner-table td {
+            padding: 0.75rem 1rem;
+            text-align: left;
+            font-size: 0.85rem;
+            border-bottom: 1px solid var(--ov-03);
+        }
+
+        .inner-table th {
+            color: var(--text-muted);
+            background: var(--ov-02);
+            font-weight: 500;
+        }
+        
+        /* Utility */
+        .symbol-badge {
+            background: var(--ov-10);
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            font-size: 0.85rem;
+        }
+        
+        .chevron {
+            display: inline-block;
+            transition: transform 0.3s ease;
+        }
+        .expanded-master .chevron {
+            transform: rotate(180deg);
+        }
+
+        /* ---- The control centre: tabs, tables and forms ------------------
+           Five views instead of one long scroll. The tab is a plain button and
+           the panel a plain section, because a page that manages real money
+           should not depend on a framework to render its own state. */
+        /* The rail is FIXED and the body is inset by its width, rather than
+           the page being wrapped in a flex shell -- wrapping would mean moving
+           every panel inside a new element, and the rail does not scroll with
+           the content anyway. */
+        /* One width, declared once, so the rail and the inset the body
+           takes for it cannot disagree. */
+        :root { --rail-w:216px; }
+        :root.rail-collapsed { --rail-w:62px; }
+        .sidenav {
+            position:fixed; top:var(--hdr-h); left:0; bottom:0; width:var(--rail-w);
+            /* **`overflow:auto` CLIPS A FLYOUT**, and the flyouts are the
+               point of the collapsed rail -- and of any non-open tab while it
+               is expanded. Seven items never needed to scroll. */
+            z-index:40; padding:1rem .6rem; overflow:visible;
+            background:var(--raise-1); border-right:1px solid var(--sheet-edge);
+            display:flex; flex-direction:column; gap:.15rem;
+            transition:width .18s ease;
+        }
+        body { padding-left:calc(var(--rail-w) + 2rem);
+               transition:padding-left .18s ease; }
+
+        .rail-open-btn {
+            display:none; background:transparent; border:0; cursor:pointer;
+            color:var(--text-dim); font-size:1.2rem; line-height:1;
+            padding:.4rem .45rem; margin-right:.1rem; border-radius:8px;
+        }
+        .rail-open-btn:hover { background:var(--ov-06); color:var(--text-main); }
+        header .title-wrapper { display:flex; align-items:center; gap:.5rem; }
+        .rail-scrim {
+            display:none; position:fixed; inset:0; z-index:79;
+            background:rgba(4,6,12,.6); backdrop-filter:blur(2px);
+            opacity:0; pointer-events:none; transition:opacity .22s ease;
+        }
+        :root.rail-open .rail-scrim { opacity:1; pointer-events:auto; }
+        .rail-scrim[hidden] { display:none; }
+
+        .rail-toggle {
+            background:transparent; border:0; cursor:pointer; color:var(--text-dim);
+            font-size:1.1rem; line-height:1; padding:.5rem .6rem; border-radius:9px;
+            align-self:flex-start; margin-bottom:.7rem;
+            transition:background .15s ease, color .15s ease;
+        }
+        .rail-toggle:hover { background:var(--ov-06); color:var(--text-main); }
+
+        .tabbar { display:flex; flex-direction:column; gap:.15rem; margin:0;
+                  position:relative; }
+        /* **NO BOX.** A rail item is a row of text, not a chip: the border and
+           the filled background that made sense for seven buttons sitting on
+           the page read as seven stacked boxes once they were a column. What
+           marks the open one is a tint and a weight, not an outline. */
+        .tabbar .tab {
+            width:100%; text-align:left; display:flex; align-items:center;
+            gap:.65rem; background:transparent; border:0; border-radius:9px;
+            padding:.55rem .6rem; font-size:.9rem; color:var(--text-dim);
+            white-space:nowrap; position:relative;
+        }
+        .tabbar .tab .ti { font-size:1.05rem; line-height:1; flex:0 0 auto;
+                           width:1.3rem; text-align:center; }
+        .tabbar .tab .tl { overflow:hidden; text-overflow:ellipsis; }
+        .tabbar .tab:hover { background:var(--ov-06); color:var(--text-main); }
+        .tabbar .tab.active {
+            background:var(--ov-08); color:var(--text-main); font-weight:600;
+        }
+        .tabbar .tab.active::before {
+            content:""; position:absolute; left:0; top:22%; bottom:22%;
+            width:3px; border-radius:0 3px 3px 0; background:var(--accent-blue, #5e81f4);
+        }
+
+        /* Collapsed: the icons stay, everything that needs width goes. The
+           `title` on each button is the label, so hovering still names it. */
+        :root.rail-collapsed .sidenav { padding:1rem .5rem; }
+        :root.rail-collapsed .tabbar .tab { justify-content:center; padding:.6rem 0; gap:0; }
+        :root.rail-collapsed .tabbar .tab .tl { display:none; }
+        /* **COLLAPSED MOVED THEM, IT DID NOT DELETE THEM.** Hiding the
+           nested list was right; leaving nothing in its place meant the
+           Factory's five views could not be reached at all without expanding
+           the rail first. They become a flyout beside the icon, which is what
+           the collapsed state of a rail is for. `left:100%` with no `top`
+           keeps the static position, so it opens beside its own icon. */
+        /* **A FLYOUT IS THE DEFAULT AND NESTING IS THE EXCEPTION.** The
+           list used to be built only for the open tab, so hovering any other
+           one had nothing to show -- the sub-views of a tab you have not
+           selected yet are exactly the ones you are hovering to find. Every
+           tab has its list now; the open tab's is nested under it while the
+           rail is expanded, and every other one floats beside its icon. */
+        :root:not(.rail-collapsed) .side-sub.is-open-tab {
+            display:flex; position:static; min-width:0;
+            margin:.1rem 0 .3rem .5rem; padding:0 0 0 .55rem;
+            background:none; border:0; border-left:1px solid var(--ov-12);
+            border-radius:0; box-shadow:none;
+        }
+        /* **A TOUCHSCREEN HAS NO HOVER**, and a hover rule that still
+           matches there is worse than none: it fires on the tap and the menu
+           opens under your finger just as the page navigates away. The
+           flyout is a pointer affordance; the drawer below has its own. */
+        @media (hover: hover) {
+            .tabbar .tab:hover + .side-sub, .side-sub:hover { display:flex; }
+        }
+        :root.rail-collapsed .rail-toggle { align-self:center; }
+
+        /* A tab's children, nested under it and drawn only while it is the
+           open tab. They are MIRRORS: the real buttons stay in the panel and
+           stay authoritative, and these forward a click to them. Cloning the
+           behaviour instead would be two sources of truth for which sub-tab
+           is open, and they would drift. */
+        .side-sub {
+            display:none; flex-direction:column; gap:.1rem;
+            position:absolute; left:100%; margin:0 0 0 .5rem;
+            min-width:168px; padding:.35rem; border-radius:10px;
+            background:var(--raise-1); border:1px solid var(--sheet-edge);
+            box-shadow:var(--shadow-pop); z-index:60;
+        }
+        /* **THE GAP WAS A DEAD ZONE.** `margin-left` put half a rem between
+           the icon and the menu where NEITHER is hovered, so the menu closed
+           the moment the pointer set off towards it -- it could only ever be
+           looked at, never used. The standard answer is to make the hover
+           region continuous: an invisible bridge spanning the gap, so the
+           pointer is always over one or the other. */
+        .side-sub::before {
+            content:""; position:absolute; top:0; bottom:0;
+            right:100%; width:.75rem;
+        }
+        /* A nested menu sits in the flow with no gap in front of it, and is
+           static -- so this would be measured against `.tabbar` too. */
+        :root:not(.rail-collapsed) .side-sub.is-open-tab::before { content:none; }
+        /* **AND NOTHING ELSE**, which is the lesson. The first version of
+           this also had an `::after` "forgiveness" box at `inset:-.4rem
+           -.5rem`. On a NESTED menu -- which is `position:static` -- that
+           resolves against `.tabbar` instead of the menu, so it became an
+           invisible sheet over all seven tabs and swallowed every click on
+           them. `z-index:-1` does not take a box out of hit-testing. */
+        .side-sub button {
+            display:flex; align-items:center; justify-content:space-between;
+            gap:.5rem;
+            background:transparent; border:0; cursor:pointer; text-align:left;
+            color:var(--text-dim); font:inherit; font-size:.82rem;
+            padding:.33rem .5rem; border-radius:7px; line-height:1.3;
+            white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+            transition:background .15s ease, color .15s ease;
+        }
+        .side-sub button:hover { background:var(--ov-06); color:var(--text-main); }
+        .side-sub .sl { overflow:hidden; text-overflow:ellipsis; }
+        /* A count, drawn the way a count is drawn: a pill, and absent rather
+           than reading "0" when there is nothing in it. */
+        .side-sub .sb {
+            flex:0 0 auto; min-width:1.15rem; padding:0 .33rem;
+            border-radius:999px; font-size:.68rem; font-weight:700;
+            line-height:1.35; text-align:center;
+            background:var(--bad-soft); color:#fff;
+        }
+        .side-sub .sb[hidden] { display:none; }
+        .side-sub button.active { background:var(--ov-08); color:var(--text-main);
+                                  font-weight:600; }
+
+        /* The sub-tab buttons the rail mirrors are hidden from the strip they
+           live in; what is left of that strip is its label and its gear, which
+           is a panel header and reads as one. */
+        .sidenav-on .subtabbar .subtab { display:none; }
+        .sidenav-on .subtabbar:not(:has(.subtab-brand)) { display:none; }
+        .tab {
+            background:var(--ov-04); border:1px solid var(--ov-10);
+            color:var(--text-dim,var(--ink-soft)); padding:.55rem 1rem; border-radius:10px;
+            font-size:.9rem; cursor:pointer; transition:all .18s ease;
+        }
+        .tab:hover { background:var(--ov-08); color:var(--text-main); }
+        .tab.active {
+            background:rgba(94,129,244,.18); border-color:rgba(94,129,244,.45); color:var(--text-main);
+        }
+        .tab-panel { display:none; }
+        .tab-panel.active { display:block; }
+
+        /* ---- sub-tabs ---------------------------------------------------
+           The Factory tab grew to nine stacked panels answering four
+           different questions -- "can I trade right now", "how did the
+           attempts go", "is the insurance worth it", "are the agents up" --
+           and the operational one, which is the only urgent one, had scrolled
+           off the bottom. One row of sub-tabs, one question each, the
+           operational one first. The lifecycle buttons stay OUTSIDE them,
+           because wanting to record a pass does not depend on which view you
+           happen to be reading. */
+        .subtabbar {
+            /* `center`, now that the row carries a text label and an icon
+               button beside the tabs: with the default `stretch` the spans
+               grow to the tallest item and their text rides at the top. */
+            display:flex; align-items:center;
+            gap:.35rem; flex-wrap:wrap; margin:0 0 1.25rem;
+            padding:.3rem; border-radius:12px;
+            background:var(--ov-03);
+            border:1px solid var(--ov-07);
+        }
+        .subtab {
+            background:transparent; border:1px solid transparent;
+            color:var(--text-dim,var(--ink-soft)); padding:.45rem .9rem;
+            border-radius:9px; font-size:.85rem; cursor:pointer;
+            transition:all .15s ease; display:flex; align-items:center;
+            gap:.45rem;
+        }
+        .subtab:hover { background:var(--ov-06); color:var(--text-main); }
+        .subtab.active {
+            background:rgba(94,129,244,.20);
+            border-color:rgba(94,129,244,.40); color:var(--text-main);
+        }
+        /* A count that only appears when it is not zero: a badge reading 0 is
+           noise, and the two things badged here -- refusals and unhedged
+           positions -- are the two the operator must not miss. */
+        .subtab .badge {
+            background:rgba(224,132,132,.22); color:var(--bad-soft);
+            border-radius:6px; padding:0 .35rem; font-size:.72rem;
+            font-variant-numeric:tabular-nums;
+        }
+        .subtab .badge.warn { background:rgba(240,200,120,.18); color:var(--warn-soft); }
+        .sub-panel { display:none; }
+        .sub-panel.active { display:block; }
+
+        /* ---- the journey ------------------------------------------------
+           One block per attempt, one row per stage inside it. The stage rows
+           are what `hedge_ledger` cannot hold: it keeps the stage that is
+           running and `start_stage` zeroes the accumulators of the one that
+           just ended. */
+        .jattempt {
+            border:1px solid var(--ov-08); border-radius:12px;
+            margin-bottom:.7rem; overflow:hidden;
+            background:var(--ov-02);
+        }
+        .jattempt.live { border-color:rgba(94,129,244,.35); }
+        .jhead {
+            display:flex; align-items:center; gap:.7rem; flex-wrap:wrap;
+            padding:.75rem 1rem; cursor:pointer; user-select:none;
+        }
+        .jhead:hover { background:rgba(255,255,255,.035); }
+        .jhead .jchev {
+            color:var(--ink-faint); font-size:.75rem; transition:transform .2s ease;
+        }
+        .jattempt.open .jhead .jchev { transform:rotate(90deg); }
+        .jhead .jid { font-weight:600; font-variant-numeric:tabular-nums; }
+        .jhead .jfirm { color:var(--text-dim,var(--text-dim)); font-size:.82rem; }
+        .jhead .jspacer { flex:1; }
+        .jhead .jnet {
+            font-variant-numeric:tabular-nums; font-weight:600;
+            font-size:.95rem;
+        }
+        .jbody { display:none; padding:0 1rem 1rem; }
+        .jattempt.open .jbody { display:block; }
+
+        .pill {
+            font-size:.72rem; padding:.15rem .5rem; border-radius:999px;
+            border:1px solid transparent; letter-spacing:.02em;
+        }
+        .pill.running { background:rgba(94,129,244,.16); color:var(--info); }
+        .pill.passed  { background:rgba(95,214,164,.14); color:var(--good); }
+        .pill.blown   { background:rgba(224,132,132,.16); color:var(--bad-soft); }
+        .pill.paid    { background:rgba(240,200,120,.16); color:var(--warn-soft); }
+        .pill.gone    { background:var(--ov-07); color:var(--text-dim); }
+
+        /* The stage, as a sentence: what K it was sized at, what the hedge did,
+           how tight the pairing was, how it ended. */
+        .jstage {
+            display:grid; gap:.25rem 1rem; padding:.6rem .2rem;
+            grid-template-columns:7.5rem 1fr auto;
+            border-top:1px solid var(--ov-06);
+            font-size:.84rem;
+        }
+        .jstage .jname { font-weight:600; }
+        .jstage .jfacts {
+            color:var(--text-dim,var(--text-dim));
+            display:flex; gap:.9rem; flex-wrap:wrap;
+        }
+        .jstage .jfacts b {
+            color:var(--text,var(--ink-bright)); font-weight:600;
+            font-variant-numeric:tabular-nums;
+        }
+        .jstage .jout { text-align:right; white-space:nowrap; }
+        .jnote {
+            color:var(--text-dim); font-size:.78rem; padding:.5rem .2rem 0;
+            border-top:1px solid var(--ov-06);
+        }
+        #hedge-curve { width:100%; min-height:300px; }
+
+        /* THE FUNNEL. Each stage's track is as wide as the share of attempts
+           that REACHED it, so the attrition is the shape rather than a number
+           you have to subtract -- phase 2 is a third of phase 1 because only a
+           third of them got there. Inside a track, the segments are how those
+           attempts ended, in proportion. Plain flex: no library, nothing to
+           load, and it degrades to readable text if the CSS never arrives. */
+        .funnel-row {
+            display:flex; align-items:center; gap:.75rem; padding:.35rem 0;
+        }
+        .funnel-name {
+            width:5.2rem; flex:none; font-size:.82rem; font-weight:600;
+        }
+        .funnel-reached {
+            width:2.6rem; flex:none; text-align:right; font-size:.82rem;
+            font-variant-numeric:tabular-nums; color:var(--text-dim,var(--text-dim));
+        }
+        .funnel-track { flex:1; min-width:0; }
+        .funnel-bar {
+            display:flex; height:1.45rem; border-radius:5px; overflow:hidden;
+            background:var(--ov-04); min-width:2px;
+        }
+        .funnel-bar > span {
+            display:flex; align-items:center; justify-content:center;
+            font-size:.72rem; font-weight:600; white-space:nowrap;
+            overflow:hidden; min-width:0;
+        }
+        .funnel-cleared { background:rgba(95,214,164,.30); color:var(--good-on-tint); }
+        .funnel-blown   { background:rgba(229,85,110,.30); color:var(--bad-pale); }
+        .funnel-onit    { background:rgba(94,129,244,.30); color:var(--info-on-tint); }
+        .funnel-rate {
+            width:4.2rem; flex:none; text-align:right; font-size:.82rem;
+            font-variant-numeric:tabular-nums;
+        }
+        .funnel-money {
+            width:6.5rem; flex:none; text-align:right; font-size:.82rem;
+            font-variant-numeric:tabular-nums; color:var(--text-dim,var(--text-dim));
+        }
+        .funnel-key { display:flex; gap:1rem; flex-wrap:wrap; }
+        .funnel-key b { font-weight:600; }
+
+        /* THE CHART TOOLTIP, PARENTED TO WHATEVER OWNS THE CHART.
+           A modal <dialog> renders in the browser's TOP LAYER -- above every
+           stacking context in the document, backdrop included -- and
+           vega-tooltip appends its element to <body>. So hovering a point on
+           the hedge curve drew the tooltip BEHIND the backdrop: dimmed,
+           detached, and sitting out in the dark beside the dialog rather than
+           next to the cursor. No z-index can lift a body child over the top
+           layer; the element has to be inside the dialog, which is what
+           `chartTooltip` does.
+
+           `position:fixed` keeps it measured against the viewport, so it also
+           escapes `.table-scroll` on the charts that are not in a dialog. */
+        .vg-tip {
+            position:fixed; z-index:99; pointer-events:none; display:none;
+            direction:ltr; text-align:left;
+            background:rgba(14,18,26,.97);
+            border:1px solid var(--ov-14); border-radius:8px;
+            padding:.45rem .6rem; font-size:.78rem; line-height:1.45;
+            color:var(--text,var(--ink-bright));
+            box-shadow:0 12px 34px rgba(0,0,0,.6);
+        }
+        .vg-tip table { border-collapse:collapse; }
+        .vg-tip td { padding:.06rem 0; vertical-align:top; }
+        .vg-tip .tip-k { color:var(--text-dim); padding-right:.6rem; white-space:nowrap; }
+        .vg-tip .tip-v { font-variant-numeric:tabular-nums; white-space:nowrap; }
+
+        .hint { color:var(--text-dim,var(--text-dim)); font-size:.78rem; font-weight:400; }
+        .section-title .hint { margin-left:.6rem; }
+
+        .table-scroll { overflow-x:auto; }        /* wide tables scroll, the page never does */
+        .data-table { width:100%; border-collapse:collapse; font-size:.85rem; }
+        .data-table th {
+            text-align:left; padding:.55rem .6rem; color:var(--text-dim,var(--text-dim));
+            font-weight:500; border-bottom:1px solid var(--ov-10);
+            white-space:nowrap;
+        }
+        .data-table td {
+            padding:.5rem .6rem; border-bottom:1px solid var(--ov-05);
+            white-space:nowrap;
+        }
+        .data-table tr:hover td { background:var(--ov-03); }
+        .data-table .num { text-align:right; font-variant-numeric:tabular-nums; }
+        /* The two distances point opposite ways -- one is what you are climbing
+           to, the other what you are falling toward -- and they used to render
+           identically as `+8,295` / `+11,705`, two positive numbers meaning
+           opposite things. Muted rather than saturated: they are read together,
+           and a row of full-strength green and red is a warning light. */
+        .data-table .num.good { color:var(--good); }
+        .data-table .num.bad  { color:var(--bad-soft); }
+        /* A dash is not a zero. An unset firm rule means "no such rule", and
+           rendering it as 0 would read as "no room left". */
+        .data-table .unset { color:var(--ink-faint); }
+        /* A GROUP HEADER INSIDE THE BODY. The master and the slaves are all
+           terminals and the question this table answers is a COMPARISON down
+           one column of figures -- which is why they are one table and not two
+           stacked ones with two sets of headings between them. What they are
+           not is interchangeable, so each run of rows is introduced. */
+        .data-table tr.tgroup td {
+            padding:.85rem .75rem .3rem; border-bottom:none;
+            font-size:.7rem; letter-spacing:.09em; text-transform:uppercase;
+            color:var(--text-dim,var(--ink-soft)); font-weight:600;
+        }
+        .data-table tr.tgroup:first-child td { padding-top:.2rem; }
+        .data-table tr.tgroup td .what { color:var(--ink-faint); text-transform:none;
+            letter-spacing:0; font-weight:400; margin-left:.5rem; }
+        .data-table tr.tgroup:hover td { background:none; }
+        .data-table .lead { font-weight:600; }
+        /* The `hint` inside a numeric cell is the percent riding along with the
+           dollar figure, so it sits on the same line rather than under it. */
+        .data-table .num .hint { margin-left:.35rem; font-size:.75rem; }
+        /* The share qualifies the figure it follows, so it inherits that
+           figure's colour (good/bad/pos/neg) at reduced weight rather than
+           taking the flat muted grey a .hint would. A red -4.20% under a red
+           -$4,204 reads as one number twice; a grey one reads as a footnote to
+           something else. tabular-nums keeps the brackets in a column. */
+        .pct-note {
+            margin-left:.3rem; font-size:.78em; opacity:.66; font-weight:400;
+            font-variant-numeric:tabular-nums; white-space:nowrap;
+        }
+
+        /* SLAVE TERMINALS. A terminal that has stopped reporting copies nothing
+           and raises no error of its own -- silence is the failure you do not
+           notice -- so it is the one thing in this table that shouts. */
+        .slaves-table .seen-bad { color:var(--bad-soft); font-weight:600; }
+        .slaves-table.hide-broker .broker-col { display:none; }
+
+        .form-grid {
+            display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+            gap:1rem; padding:1.25rem; align-items:end;
+        }
+        .form-grid label { display:flex; flex-direction:column; gap:.35rem;
+                           font-size:.8rem; color:var(--text-dim,var(--text-dim)); }
+        /* **A CHECKBOX ROW READS DOWNWARD: box, name, then the explanation
+           UNDER the name.** This was `flex-direction:row`, which put the box,
+           the label and a hundred-word hint all on ONE LINE -- so every
+           checkbox became a tall narrow ribbon of prose, and a row of four
+           made the settings dialog unreadable. Two columns: the box, and
+           everything that describes it. */
+        .form-grid label.check {
+            display:grid; grid-template-columns:auto 1fr;
+            gap:.2rem .55rem; align-items:start; line-height:1.45;
+        }
+        .form-grid label.check > input[type=checkbox] { margin-top:.2rem; }
+        .form-grid label.check > .hint { grid-column:2; margin:0; }
+        .form-grid label.wide { grid-column:1 / -1; }
+        .form-grid input, .form-grid select {
+            background:var(--field-bg); border:1px solid var(--ov-12);
+            color:var(--text-main); padding:.5rem .6rem; border-radius:8px; font-size:.9rem;
+        }
+        .form-grid button, .btn {
+            background:rgba(94,129,244,.22); border:1px solid rgba(94,129,244,.5);
+            color:var(--text-main); padding:.55rem 1rem; border-radius:8px; cursor:pointer;
+            font-size:.85rem;
+        }
+        .form-grid button:hover, .btn:hover { background:rgba(94,129,244,.35); }
+        .btn.small { padding:.3rem .6rem; font-size:.75rem; }
+        .btn.danger { background:rgba(239,83,80,.18); border-color:rgba(239,83,80,.5); }
+        .btn.good { background:rgba(95,214,164,.18); border-color:rgba(95,214,164,.5); }
+        .btn.good:hover { background:rgba(95,214,164,.32); }
+        .form-grid .hint { grid-column:1 / -1; }
+
+        /* A modal form is READ before it is filled, so it is laid out in
+           labelled groups on a fixed grid rather than by auto-fit.
+
+           `align-items:end` above is right for a filter bar of bare inputs and
+           wrong here: one field carrying a hint makes its whole row tall, and
+           the fields beside it then sink to the bottom of that row. That is
+           exactly what the add-account form looked like -- "Risk per trade"
+           floating half a row above "Phase" and "Starting balance", with the
+           eye unable to find which line it was on. */
+        .form-grid.grouped {
+            grid-template-columns:repeat(2,minmax(0,1fr));
+            align-items:start; gap:.9rem 1.1rem;
+        }
+        .form-grid.grouped .form-section {
+            grid-column:1 / -1; margin:.75rem 0 -.2rem;
+            display:flex; align-items:center; gap:.6rem;
+            font-size:.72rem; text-transform:uppercase; letter-spacing:1px;
+            color:var(--text-muted); white-space:nowrap;
+        }
+        .form-grid.grouped .form-section:first-child { margin-top:0; }
+        .form-grid.grouped .form-section::after {
+            content:''; flex:1; height:1px; background:var(--ov-08);
+        }
+        .form-grid.grouped label { gap:.3rem; }
+        .form-grid.grouped label .hint { line-height:1.3; }
+        @media (max-width:620px) { .form-grid.grouped { grid-template-columns:1fr; } }
+        /* **AN ID BEATS A MEDIA QUERY.** The phone block sets
+           `.form-grid { 1fr }`, but `#dlg-factory-policy .form-grid` is
+           (1,1,0) against its (0,1,0) -- a media query adds no specificity of
+           its own -- so the Factory settings dialog, which is where every
+           policy on this system is set, kept two columns on a phone while
+           every other form collapsed. Stated with the same ID so it wins. */
+        @media (max-width:620px) {
+            #dlg-factory-policy .form-grid { grid-template-columns:1fr; }
+        }
+
+        /* THERE IS NO TARGET FIELD BECAUSE A TARGET IS NOT A PROPERTY OF THE
+           ACCOUNT -- it is the firm's rule, and every account at that firm
+           shares it. Saying that in prose would be an apology; saying it with
+           the actual numbers, at the moment you are looking for the field,
+           answers the question instead. */
+        .firm-rules {
+            grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:.3rem .9rem;
+            padding:.6rem .75rem; border-radius:10px; font-size:.78rem;
+            color:var(--text-muted);
+            background:rgba(94,129,244,.08); border:1px solid rgba(94,129,244,.22);
+        }
+        .firm-rules b { color:var(--text-main); font-weight:600;
+                        font-variant-numeric:tabular-nums; }
+        .firm-rules .rule-note { flex-basis:100%; color:var(--text-dim);
+                                 font-size:.74rem; line-height:1.4; }
+        dialog.modal.form-modal { width:min(700px, 94vw); }
+
+        /* An account's own state, which is not its terminal's. Two locks mean
+           opposite things and must not share a colour: `stop` is a corpse,
+           `pass` is a win being protected. */
+        .state {
+            display:inline-block; padding:.12rem .45rem; border-radius:6px;
+            font-size:.68rem; font-weight:600; letter-spacing:.4px;
+            white-space:nowrap;
+        }
+        .state.pass { color:var(--good); background:rgba(95,214,164,.13);
+                      border:1px solid rgba(95,214,164,.35); }
+        .state.stop { color:var(--bad-soft); background:rgba(224,132,132,.13);
+                      border:1px solid rgba(224,132,132,.35); }
+        /* Unseated is neither. Nothing is wrong and nothing has been won -- the
+           operator took this account out of the rotation on purpose. Drawing it
+           red would put a deliberate stand-down in the same colour as a corpse. */
+        .state.idle { color:var(--ink-soft); background:rgba(154,164,178,.12);
+                      border:1px solid rgba(154,164,178,.30); }
+
+        .chart-wrap { padding:1rem; overflow-x:auto; }
+        .alert-row {
+            display:flex; gap:1rem; align-items:baseline; padding:.7rem 1rem;
+            border-left:3px solid var(--accent-red,var(--bad)); margin-bottom:.5rem;
+            background:rgba(239,83,80,.07); border-radius:0 8px 8px 0;
+        }
+        .alert-row.warn { border-left-color:var(--warn); background:rgba(255,179,0,.07); }
+        .alert-row.info { border-left-color:var(--info); background:rgba(74,158,255,.07); }
+        .alert-kind { font-weight:600; }
+        .toast {
+            position:fixed; right:1.25rem; bottom:1.25rem; z-index:99;
+            padding:.8rem 1.1rem; border-radius:10px; font-size:.85rem; max-width:420px;
+            background:rgba(20,24,33,.96); border:1px solid var(--ov-16);
+            box-shadow:0 8px 30px rgba(0,0,0,.5);
+        }
+        .toast.bad { border-color:rgba(239,83,80,.6); }
+        .toast.good { border-color:rgba(38,166,154,.6); }
+        /* A third tone, for "it worked, and there is something you should
+           know" -- a risk stored above the policy cap is not a failure and
+           is not a clean success either. */
+        .toast.warn { border-color:var(--accent-amber); }
+
+        /* ---- panels with a toolbar ---------------------------------------
+           A card whose first row is its own title, its current settings and
+           the buttons that change them. The settings a chart was drawn under
+           belong ON the chart -- the form that sets them does not, because a
+           form is six inputs of chrome permanently occupying the space the
+           chart is trying to use. */
+        .panel { padding:0; }
+        /* A card that IS the content does not lift on hover. The effect was
+           written for small metric tiles; on a table it moves the row you are
+           reading out from under the pointer. */
+        .glass-panel.panel:hover { transform:none; box-shadow:0 8px 32px rgba(0,0,0,.2); }
+        .panel-head {
+            display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;
+            padding:.85rem 1.1rem; border-bottom:1px solid var(--panel-border);
+        }
+        .panel-title { font-size:1.05rem; font-weight:600; }
+        .panel-head .spacer { margin-left:auto; }
+
+        .chips { display:flex; gap:.4rem; flex-wrap:wrap; }
+        .chip {
+            background:var(--ov-05); border:1px solid var(--ov-10);
+            border-radius:999px; padding:.2rem .7rem; font-size:.75rem;
+            color:var(--text-muted); white-space:nowrap;
+        }
+        .chip strong { color:var(--text-main); font-weight:600; }
+
+        /* ---- bilingual -------------------------------------------------
+           The switch, and what changes under it. Arabic is written
+           right-to-left, so the whole page flips via `dir` on <html> rather
+           than by overriding a hundred margins -- the browser mirrors the box
+           model, the tables and the scrollbars for free, and what is left is
+           the handful of places that hard-coded a side. */
+        .lang-switch {
+            background:var(--ov-05); border:1px solid var(--ov-12);
+            color:var(--text-muted); border-radius:999px;
+            padding:.25rem .7rem; font-size:.78rem; cursor:pointer;
+            font-family:inherit; transition:all .15s ease;
+        }
+        .lang-switch:hover { background:var(--ov-10); color:var(--text-main); }
+
+        /* NUMBERS DO NOT FLIP. A figure is read left-to-right in Arabic too,
+           and `dir=rtl` would otherwise drag a minus sign to the far side of
+           the digits. `.num` cells and every money field are pinned LTR and
+           keep their right alignment, which is what makes a column of figures
+           comparable down the page in either language. */
+        html[dir="rtl"] .num,
+        html[dir="rtl"] .metric-value,
+        html[dir="rtl"] .money-value,
+        html[dir="rtl"] .flow-value,
+        html[dir="rtl"] input[type="number"] {
+            direction:ltr; text-align:right;
+        }
+        html[dir="rtl"] .metric-value,
+        html[dir="rtl"] .money-value { text-align:start; }
+        /* Latin identifiers -- logins, tickets, node ids, symbols -- are LTR
+           tokens wherever they sit. */
+        html[dir="rtl"] code, html[dir="rtl"] .mono { direction:ltr; unicode-bidi:isolate; }
+        /* The chart library measures and draws in its own coordinates; an RTL
+           container mirrors its axis labels into nonsense. */
+        html[dir="rtl"] #calendar, html[dir="rtl"] #hedge-curve { direction:ltr; }
+        html[dir="rtl"] .ghost-key { direction:rtl; }
+        /* A few hard-coded sides. */
+        html[dir="rtl"] .data-table .num .hint { margin-left:0; margin-right:.35rem; }
+        html[dir="rtl"] .ghost-key-note { margin-left:0; margin-right:.3rem; }
+        html[dir="rtl"] .act-menu-head .where { text-align:right; }
+        html[dir="ltr"] .ar-only, html[dir="rtl"] .en-only { display:none; }
+        /* A CHIP THAT CAN GO AMBER. Pairwise overlap is the number this whole
+           architecture exists to hold DOWN, so it is the one chip here that
+           carries a verdict rather than a reading. `effective = n / (1 + (n-1)p)`
+           -- on five accounts p=0.80 gives 2.0 effective, which is to say half
+           the fleet is decoration. Red is the honest word for that. */
+        .chip.warn {
+            background:rgba(240,200,120,.14); border-color:rgba(240,200,120,.34);
+            color:var(--warn-soft);
+        }
+        .chip.warn strong { color:var(--warn-soft); }
+        .chip.bad {
+            background:rgba(224,132,132,.16); border-color:rgba(224,132,132,.38);
+            color:var(--bad-soft);
+        }
+        .chip.bad strong { color:var(--bad-soft); }
+
+        /* The ghost column's key. Sits above the chart, in the chart's own
+           gutter, so it reads as part of the calendar rather than as a caption
+           about it. Dashed border throughout, because that is what the ghost
+           cells themselves wear -- the key should look like the thing. */
+        .ghost-key {
+            display:flex; align-items:center; gap:.4rem; flex-wrap:wrap;
+            font-size:.72rem; color:var(--text-muted);
+            padding:.35rem .6rem; margin:0 0 .5rem 0;
+            border:1px dashed var(--ov-14); border-radius:8px;
+            background:var(--ov-02); width:fit-content;
+        }
+        .ghost-key-title {
+            color:var(--text-main); font-weight:600; letter-spacing:.02em;
+            margin-right:.15rem;
+        }
+        .ghost-key-title::after { content:'·'; margin-left:.45rem; opacity:.5; }
+        .ghost-swatch {
+            display:inline-block; width:16px; height:10px; border-radius:2px;
+            border:1px dashed; margin-left:.5rem; vertical-align:middle;
+        }
+        .ghost-swatch:first-of-type { margin-left:0; }
+        .ghost-key-note { margin-left:.3rem; opacity:.85; }
+        .ghost-key-note.warn { color:var(--warn-deep); opacity:1; }
+
+        .icon-btn {
+            background:var(--ov-05); border:1px solid var(--ov-12);
+            color:var(--text-main); width:34px; height:34px; border-radius:10px;
+            cursor:pointer; display:inline-flex; align-items:center;
+            justify-content:center; font-size:1rem; line-height:1; flex:none;
+            transition:background .15s ease, border-color .15s ease;
+        }
+        .icon-btn:hover { background:rgba(94,129,244,.28); border-color:rgba(94,129,244,.55); }
+        .icon-btn.danger:hover { background:rgba(239,83,80,.25); border-color:rgba(239,83,80,.55); }
+        .icon-btn.plus { font-size:1.25rem; font-weight:500; }
+        /* A LABELLED one. `.icon-btn` is a 34px square and clips anything but
+           a glyph -- fine for an action whose tooltip is enough, wrong for one
+           that moves money, where the button has to say which direction before
+           it is pressed rather than after. */
+        .icon-btn.wide {
+            width:auto; padding:0 .7rem; gap:.4rem; font-size:.82rem;
+            letter-spacing:.01em; white-space:nowrap;
+        }
+
+        /* ---- row actions --------------------------------------------------
+           One square per action, tooltip-labelled. Colour is reserved for the
+           two that cannot be taken back: everything else is the same neutral
+           chip, so "close" and "delete" are the only things on the row that
+           look like a decision. */
+        .row-actions { white-space:nowrap; }
+        .act {
+            background:var(--ov-05); border:1px solid var(--ov-10);
+            color:var(--text-main); width:30px; height:30px; border-radius:8px;
+            cursor:pointer; font-size:.9rem; line-height:1; padding:0;
+            display:inline-flex; align-items:center; justify-content:center;
+            vertical-align:middle; margin-right:.25rem;
+            transition:background .13s ease, border-color .13s ease, transform .13s ease;
+        }
+        .act:hover {
+            background:rgba(94,129,244,.26); border-color:rgba(94,129,244,.5);
+            transform:translateY(-1px);
+        }
+        .act:focus-visible { outline:2px solid var(--accent-blue); outline-offset:2px; }
+        .act.warn:hover  { background:rgba(250,178,25,.22); border-color:rgba(250,178,25,.5); }
+        .act.danger { color:#e88; }
+        .act.danger:hover { background:rgba(239,83,80,.25); border-color:rgba(239,83,80,.55); }
+        /* A hairline, not a gap: a gap at this size reads as a rendering
+           accident, and the point is that what follows it is different. */
+        /* The preflight rows. Deliberately a list and not cards: the question
+           is "is anything wrong", and nine metric-cards make that harder to
+           see, not easier. */
+        /* **`flex-basis:100%` ON A `nowrap` LINE DOES NOT WRAP -- IT SHOVES.**
+           `.pf-fix` asks for the full width and `.pf-row` never said
+           `flex-wrap`, so instead of dropping to its own line the fix text
+           stayed on this one and demanded everything. `.pf-detail` is
+           `flex:1` with the default `min-width:auto`, so the only width it
+           could give back took it down to MIN-CONTENT -- the longest single
+           word -- and a sentence came out one word per line. The `13rem`
+           indent on `.pf-fix` is the proof it was always meant to sit on a
+           line of its own. */
+        .pf-row {
+            display:flex; flex-wrap:wrap; align-items:baseline; gap:.75rem;
+            padding:.45rem .2rem; border-bottom:1px solid var(--ov-05);
+            font-size:.88rem;
+        }
+        .pf-row:last-child { border-bottom:0; }
+        .pf-mark { width:1.2rem; flex:none; text-align:center; }
+        .pf-label { width:11rem; flex:none; color:var(--text-dim); }
+        /* `min-width:0` so it shrinks by WRAPPING rather than by collapsing
+           to its longest word if anything ever crowds it again. */
+        .pf-detail { flex:1; min-width:0; color:var(--text-main); }
+        .pf-fix {
+            flex-basis:100%; margin:.15rem 0 .1rem 13rem;
+            font-size:.8rem; color:var(--warn-deep);
+        }
+        .pf-row.bad .pf-mark  { color:var(--bad); }
+        .pf-row.warn .pf-mark { color:var(--warn-deep); }
+        .pf-row.ok .pf-mark   { color:var(--good); }
+
+        /* A level the ladder no longer runs: still listed, because the
+           numbers explain past decisions and putting them back restores it. */
+        tr.level-off td { opacity:.55; }
+        .off-tag { font-size:.66rem; text-transform:uppercase; letter-spacing:.05em;
+                   color:var(--text-dim); border:1px solid var(--ov-12);
+                   border-radius:999px; padding:.05rem .4rem; margin-left:.4rem; }
+
+        /* A chip for a condition rather than a count. */
+        .chip-bad { border-color:var(--bad); color:var(--bad-bright);
+                    background:var(--accent-red-glow); }
+
+        .act-sep {
+            display:inline-block; width:1px; height:18px; margin:0 .45rem .1rem .2rem;
+            background:var(--ov-14); vertical-align:middle;
+        }
+        .actions-col { width:1%; }
+
+        /* ---- the row action menu ------------------------------------------
+           SEVEN UNLABELLED GLYPHS IN A ROW READ AS SEVEN EQUAL ACTIONS, and
+           they are not: the first edits a label and the last erases 61,118
+           rows. Five rows of them was thirty-five icons, and the only way to
+           tell any of them apart was to hover and wait for a tooltip.
+
+           So the strip collapses to one button and the actions get their NAMES
+           back. A menu can carry what a 30px square cannot: a label, the
+           current value the action would change, which seat it would free, and
+           a destructive group that looks destructive.
+
+           IT IS FIXED-POSITION AND LIVES ON <body>, not in the cell. The table
+           sits inside `.table-scroll { overflow-x:auto }`, and an absolutely
+           positioned child of a scroll container is clipped by it -- the menu
+           would open and be cut off at the table's edge. Fixed positioning
+           takes it out of that box entirely, which is also why it carries a
+           header naming the account: a panel floating free of its row must say
+           which row it belongs to. */
+        .act-menu-btn { font-size:1.05rem; letter-spacing:.06em; margin-right:0; }
+        .act-menu-btn[aria-expanded="true"] {
+            background:rgba(94,129,244,.26); border-color:rgba(94,129,244,.5);
+        }
+        .act-menu {
+            position:fixed; z-index:60; min-width:268px; max-width:320px;
+            /* Opaque, unlike --panel-bg: this floats over a table, and a
+               translucent panel with rows showing through is unreadable. */
+            background:var(--raise-1); border:1px solid var(--ov-14);
+            border-radius:10px; padding:.3rem; display:none;
+            box-shadow:0 14px 38px rgba(0,0,0,.6);
+            /* A MENU TALLER THAN THE WINDOW CANNOT BE PLACED, only scrolled.
+               Without this it clamps to the top edge and overflows the bottom,
+               and what falls off is the END of the list -- which is the
+               destructive group. Measured at 407px of menu in a 368px window. */
+            max-height:calc(100vh - 16px); overflow-y:auto; overscroll-behavior:contain;
+        }
+        .act-menu.open { display:block; }
+        .act-menu-head {
+            padding:.45rem .6rem .5rem; border-bottom:1px solid rgba(255,255,255,.09);
+            margin-bottom:.3rem;
+        }
+        .act-menu-head .who { font-size:.85rem; font-weight:600; color:var(--text-main); }
+        .act-menu-head .where { font-size:.74rem; color:var(--text-dim); margin-top:.1rem; }
+        .act-menu-group {
+            font-size:.66rem; letter-spacing:.09em; text-transform:uppercase;
+            color:var(--text-dim); padding:.5rem .6rem .25rem;
+        }
+        .act-menu-item {
+            display:flex; align-items:baseline; gap:.55rem; width:100%;
+            background:none; border:0; border-radius:7px; cursor:pointer;
+            padding:.42rem .6rem; text-align:left; color:var(--text-main);
+            font-family:inherit; font-size:.84rem; line-height:1.3;
+        }
+        .act-menu-item .ico { flex:0 0 1.1rem; font-size:.92rem; }
+        .act-menu-item .lbl { flex:1 1 auto; }
+        /* The value the action would change, on the row that changes it --
+           "0.95%" beside Risk per trade answers the question that made you
+           open the menu, so half the time you can close it again. */
+        .act-menu-item .val {
+            flex:0 0 auto; font-size:.72rem; color:var(--text-dim);
+            font-variant-numeric:tabular-nums; white-space:nowrap;
+        }
+        .act-menu-item:hover, .act-menu-item:focus-visible {
+            background:rgba(94,129,244,.22); outline:none;
+        }
+        .act-menu-item:focus-visible { box-shadow:inset 0 0 0 1px rgba(94,129,244,.75); }
+        .act-menu-item.warn:hover,   .act-menu-item.warn:focus-visible   { background:rgba(250,178,25,.20); }
+        .act-menu-item.danger        { color:#e88; }
+        .act-menu-item.danger:hover, .act-menu-item.danger:focus-visible { background:rgba(239,83,80,.22); }
+        .act-menu-item.warn .val, .act-menu-item.danger .val { color:inherit; opacity:.68; }
+        .act-menu-rule {
+            height:1px; background:rgba(255,255,255,.09); margin:.35rem .4rem;
+        }
+
+        /* ---- money --------------------------------------------------------
+           Three cards, and the first is twice the others because it is the only
+           one that changes a decision. Four equal cards said all four numbers
+           mattered equally, which is how "Net $0.00" ended up the same size as
+           the budget you are about to spend. */
+        .money-head {
+            display:grid; gap:1rem; margin-bottom:1rem;
+            grid-template-columns:1.6fr 1fr 1fr;
+        }
+        .money-card {
+            background:var(--ov-03); border:1px solid var(--ov-08);
+            border-radius:14px; padding:1.1rem 1.25rem;
+            border-left:3px solid var(--ov-14);
+        }
+        .money-card.lead { border-left-color:var(--accent-blue); }
+        .money-card.up   { border-left-color:var(--accent-green); }
+        .money-card.down { border-left-color:var(--accent-red); }
+        .money-label {
+            font-size:.72rem; letter-spacing:.09em; text-transform:uppercase;
+            color:var(--text-dim);
+        }
+        .money-value {
+            font-size:1.9rem; font-weight:600; margin:.35rem 0 .4rem;
+            font-variant-numeric:tabular-nums;
+        }
+        .money-card.lead .money-value { font-size:2.6rem; }
+        .money-note { font-size:.76rem; color:var(--text-dim); line-height:1.45; }
+
+        /* The components, in the order they happen to the money. A strip rather
+           than four more cards: these are the working, not the answer. */
+        .money-flow {
+            display:flex; flex-wrap:wrap; gap:.5rem;
+            background:var(--ov-02); border:1px solid var(--ov-07);
+            border-radius:14px; padding:.9rem 1.1rem;
+        }
+        .flow-leg { flex:1 1 150px; padding:0 .6rem; border-left:2px solid transparent; }
+        .flow-leg.in  { border-left-color:rgba(0,230,118,.45); }
+        .flow-leg.out { border-left-color:rgba(255,23,68,.4); }
+        .flow-value { font-size:1.1rem; font-weight:600; font-variant-numeric:tabular-nums; }
+        .flow-label { font-size:.78rem; color:var(--text-main); margin-top:.1rem; }
+        .flow-note  { font-size:.72rem; color:var(--text-dim); }
+
+        /* A word, not a raw column value. The kind is the class too, so an
+           unknown one renders plainly rather than disappearing. */
+        .pill {
+            display:inline-block; padding:.15rem .5rem; border-radius:999px;
+            font-size:.72rem; border:1px solid var(--ov-14);
+            background:var(--ov-05); white-space:nowrap;
+        }
+        .pill.kind-deposit, .pill.kind-payout, .pill.kind-fee_refund, .pill.received {
+            color:var(--good); border-color:rgba(0,230,118,.3); background:rgba(0,230,118,.08);
+        }
+        .pill.kind-withdrawal, .pill.kind-eval_fee, .pill.kind-chargeback, .pill.denied {
+            color:var(--bad-soft); border-color:rgba(255,23,68,.28); background:rgba(255,23,68,.07);
+        }
+        .pill.requested { color:var(--warn-soft); border-color:rgba(250,178,25,.3); }
+        .ledger-table td { font-size:.82rem; }
+
+        @media (max-width:900px) {
+            .money-head { grid-template-columns:1fr; }
+            .money-card.lead .money-value { font-size:2.1rem; }
+        }
+
+        /* ---- PHONES ------------------------------------------------------
+           The page was built at desk width and the one thing that made it
+           unusable on a phone was structural rather than cosmetic: an unwrapped
+           eight-column table pushed the BODY wide, and once the body scrolls
+           horizontally every panel above it slides off the left edge together.
+           That is fixed where it happened (the Trades Linker now scrolls inside
+           its own box, like every other table here). What is left is spacing.
+
+           2rem of body padding is 64px of a 390px screen — a sixth of the
+           screen spent on margin — and the numbers are the content. */
+        @media (max-width:720px) {
+            body { padding:1rem .75rem; }
+            header, header.glass-panel {
+                position:static; height:auto; box-shadow:none;
+                border-bottom:1px solid var(--sheet-edge);
+            }
+            .sidenav { top:0; }
+            body { padding-top:1rem; }
+            header {
+                flex-wrap:wrap; gap:.5rem .75rem; padding:.75rem .25rem;
+                margin-bottom:1.25rem;
+            }
+            .title-wrapper h1 { font-size:1.15rem; }
+            /* The header wraps and its right-hand group did not, so a fourth
+               item in there pushed the BODY wide — the one failure this whole
+               block exists to prevent. The stop stays in the group rather than
+               being pulled out of it: an emergency control you have to scroll
+               to find is not one. */
+            .status-wrapper { flex-wrap:wrap; gap:.5rem .9rem; }
+            .kill-switch { padding:.32rem .7rem; }
+            .halt-band { margin:-.35rem 0 1rem; padding:.6rem .8rem; }
+            /* 300px minimums do not fit, so auto-fit never folds them and they
+               overflow instead of stacking — the exact failure the grid is
+               there to prevent. */
+            .portfolio-grid { grid-template-columns:1fr; gap:.9rem; margin-bottom:1.5rem; }
+            .metric-value { font-size:1.9rem; }
+            /* **A RAIL IS A DESKTOP IDEA.** On a phone a fixed 216px column
+               is more than half the screen, so below this width it unpins and
+               becomes the horizontal wrapping strip it has always been --
+               which is also what the rest of this block was written for. */
+            /* **A PHONE GETS A DRAWER, NOT NO RAIL.** Unpinning it turned it
+               back into the wrapping strip the rail was built to replace, so
+               the phone kept the layout and lost the navigation. It is an
+               off-canvas drawer now -- the pattern every mobile site uses --
+               opened by the burger in the header and closed by the scrim, by
+               picking something, or by Escape.
+
+               `rail-collapsed` is a DESKTOP preference and is overridden here
+               rather than respected: a drawer is already hidden, and a
+               collapsed drawer would be a 62px strip of icons over the page. */
+            .sidenav, :root.rail-collapsed .sidenav {
+                position:fixed; top:0; left:0; bottom:0;
+                width:264px; max-width:82vw; padding:1rem .7rem;
+                overflow-y:auto; overflow-x:hidden;
+                background:var(--raise-1);
+                border-right:1px solid var(--sheet-edge);
+                transform:translateX(-101%); transition:transform .22s ease;
+                z-index:80;
+            }
+            :root.rail-open .sidenav, :root.rail-open.rail-collapsed .sidenav {
+                transform:none;
+            }
+            .rail-scrim { display:block; }
+            body { padding-left:1rem; }
+            .rail-toggle { display:none; }
+            .rail-open-btn { display:inline-flex; }
+            .tabbar, :root.rail-collapsed .tabbar { flex-direction:column; }
+            :root.rail-collapsed .tabbar .tab .tl { display:inline; }
+            :root.rail-collapsed .tabbar .tab { justify-content:flex-start;
+                                                padding:.55rem .6rem; gap:.65rem; }
+            /* In a drawer the open tab's list nests, whatever the desktop
+               collapse preference happens to be, and nothing floats. */
+            .side-sub.is-open-tab, :root.rail-collapsed .side-sub.is-open-tab {
+                display:flex; position:static; min-width:0;
+                margin:.1rem 0 .3rem .5rem; padding:0 0 0 .55rem;
+                background:none; border:0; border-left:1px solid var(--ov-12);
+                border-radius:0; box-shadow:none;
+            }
+            .side-sub.is-open-tab::before { content:none; }
+            /* **FIRST TAP OPENS THE LIST, SECOND TAP GOES THERE.** With no
+               hover, a parent that navigates on the first tap takes its own
+               children off screen with it -- the drawer closes and the five
+               Factory views are unreachable except by opening it again. So in
+               the drawer the list is keyed on `is-expanded`, which the first
+               tap sets, rather than on which tab happens to be active. */
+            .side-sub.is-open-tab, :root.rail-collapsed .side-sub.is-open-tab {
+                display:none;
+            }
+            .side-sub.is-expanded, :root.rail-collapsed .side-sub.is-expanded {
+                display:flex; position:static; min-width:0;
+                margin:.1rem 0 .3rem .5rem; padding:0 0 0 .55rem;
+                background:none; border:0; border-left:1px solid var(--ov-12);
+                border-radius:0; box-shadow:none;
+            }
+            /* A parent says it has children, and whether they are showing. */
+            .tabbar .tab[data-has-sub]::after {
+                content:"b8"; margin-left:auto; font-size:.72rem;
+                opacity:.55; padding-left:.4rem;
+            }
+            .tabbar .tab[data-has-sub][aria-expanded="true"]::after { content:"be"; }
+            /* **THESE THREE ARE WHY THE DRAWER LOOKED LIKE NOTHING HAD
+               CHANGED.** They are what is left of unpinning the rail into a
+               horizontal strip, they sit BELOW the drawer rules, and at equal
+               specificity the last one wins -- so the nav was laid back out
+               as a wrapping row inside the drawer. The drawer is a column. */
+            .tabbar { gap:.15rem; margin:0; }
+            .tab { padding:.45rem .7rem; font-size:.82rem; }
+            .section-title { font-size:1.05rem; }
+            .panel-head, .panel-foot { padding:.7rem .75rem; }
+            .data-table th, .data-table td { padding:.45rem .5rem; }
+            .form-grid { grid-template-columns:1fr; }
+            /* A dialog at 94vw still has 1.3rem of padding each side inside it. */
+            .modal-head, .modal-body, .modal-foot { padding-left:.85rem; padding-right:.85rem; }
+            .detail-wrap { padding:.8rem .75rem 1rem; }
+            .toast { left:.75rem; right:.75rem; max-width:none; }
+
+            /* ---- the hedge gate on a phone ----------------------------
+               The strip is a light, a verdict, a sentence and ten chips on
+               one line. On 390px the line has room for about two of those,
+               so it becomes three stacked rows -- and the ORDER is the
+               point: the light and the verdict first, the sentence under
+               it, the chips last. A chip row that pushed the verdict off
+               the screen would be the summary hiding its own answer. */
+            .gate { flex-wrap:wrap; gap:.4rem .5rem; }
+            .gate-head { flex-basis:100%; order:3; font-size:.68rem;
+                         line-height:1.35; }
+            .gate-chips { flex-basis:100%; order:4; flex-wrap:wrap;
+                          margin-left:0; gap:.4rem .7rem; }
+            .gate-strip { padding:.65rem .8rem; }
+            /* Nearly the full width: the detail card carries the fix text for
+               every failing row, which is the thing somebody on a phone is
+               actually trying to read. */
+            .gate-card { width:calc(100vw - 1.5rem); max-height:78vh;
+                         padding:.75rem .8rem .85rem; }
+            /* One column. The tiles already stack themselves at this width --
+               `minmax(15rem, 1fr)` cannot fit two in 390px -- but saying it
+               outright stops a 420px phone getting two 7rem columns with a
+               figure wrapped under every label. */
+            .gate-tiles { grid-template-columns:1fr; gap:.45rem; }
+            .gate-card-h .q { flex-basis:100%; }
+            .gate-card-h .tally { margin-left:0; }
+
+            /* The factory's own tab row carries a brand label and a gear
+               besides its tabs. */
+            .subtab-brand { font-size:.85rem; }
+            .subtab { padding:.4rem .65rem; font-size:.8rem; }
+            .subtabbar { gap:.3rem; padding:.25rem; }
+
+            /* TOUCH TARGETS. A 0.45rem tab is 28px tall and the guidance
+               everybody agrees on is ~44. Nobody is going to redesign the tab
+               row for that, but a min-height costs nothing and is the
+               difference between hitting Hedge and hitting Journey. */
+            .tab, .subtab, .btn, .icon-btn, .lang-switch, .kill-switch {
+                min-height:38px;
+            }
+            .icon-btn { min-width:38px; }
+        }
+
+        /* ---- genuinely small phones -----------------------------------
+           390px is an iPhone; 360px is most Androids; below that is a fold
+           in its closed state. The rules above hold down to about 360 and
+           this is what gives way after it: the page title shortens, the
+           metric numbers come down a step, and anything that was still
+           side by side stops being. */
+        @media (max-width:430px) {
+            body { padding:.7rem .55rem; }
+            .title-wrapper h1 { font-size:1rem; letter-spacing:-.01em; }
+            .status-wrapper { gap:.4rem .6rem; font-size:.8rem; }
+            .metric-value { font-size:1.6rem; }
+            .section-title { font-size:.98rem; }
+            .glass-panel { padding:.85rem; border-radius:12px; }
+            .tab { padding:.4rem .6rem; font-size:.78rem; }
+            .gate-words { font-size:.68rem; }
+            .gate-chip { font-size:.62rem; }
+            .data-table th, .data-table td { padding:.4rem .4rem;
+                                             font-size:.78rem; }
+            .modal-card { max-height:94vh; }
+        }
+
+        /* ---- a pointer that cannot hover -------------------------------
+           Every `:hover` affordance on this page is a convenience except one:
+           the gate's detail card is the only route to the FIX text on a
+           failing row. A phone has no hover, so there the strip is a button
+           -- `gateCardSetup` binds the tap. This rule only removes the hover
+           cue that would otherwise suggest something that cannot happen. */
+        @media (hover: none) {
+            .gate { cursor:pointer; }
+            /* **A 17px CIRCLE IS NOT A TAP TARGET**, and on a phone it is the
+               only route to what a card means -- everything explanatory moved
+               behind it. 28px with a wider hit area, and `.open` is toggled by
+               tap since there is no hover to trigger it. */
+            .card-info { width:26px; height:26px; font-size:14px; opacity:.75; }
+            .card-btn { padding:.45rem .8rem; font-size:.72rem; }
+            /* Right-anchored would hang off the left edge of a narrow card;
+               centred under the badge cannot. */
+            .card-tip-host { max-width:calc(100vw - 1.5rem); }
+        }
+
+        /* A table is allowed to be wider than the phone; the PAGE is not. This
+           is the invariant, stated once — every wide thing on this page lives
+           inside a `.table-scroll`, and anything new that does not will show up
+           here as a body that scrolls sideways. */
+        html, body { max-width:100%; }
+
+        /* ---- the delete dialog --------------------------------------------
+           It shows the damage before it asks, so most of it is a table. */
+        .modal.danger .modal-card { border-color:rgba(239,83,80,.35); }
+        .del-subject { margin:0 0 .9rem; display:flex; flex-direction:column; gap:.15rem; }
+        .del-table { width:100%; margin-bottom:.7rem; }
+        .del-total { color:var(--bad-soft); font-size:.85rem; margin:.2rem 0 .8rem; }
+        .del-alt {
+            font-size:.8rem; color:var(--text-dim); margin:.9rem 0 0;
+            padding-top:.8rem; border-top:1px solid var(--ov-08);
+        }
+        .del-confirm { display:flex; align-items:center; gap:.5rem; font-size:.8rem; }
+        .del-confirm input {
+            width:90px; padding:.35rem .5rem; border-radius:8px;
+            border:1px solid var(--ov-16); background:var(--field-bg);
+            color:var(--text-main); font-family:inherit;
+        }
+        .del-confirm code {
+            background:var(--ov-08); padding:.1rem .35rem; border-radius:5px;
+        }
+        .btn.danger[disabled] { opacity:.4; cursor:not-allowed; }
+
+        /* The bind affordance, in the terminal column. A link that is not made
+           reads as a gap in the row, which is what it is. */
+        .linkbtn {
+            background:none; border:1px solid transparent; color:var(--text-main);
+            padding:.2rem .45rem; border-radius:7px; cursor:pointer; font-size:.82rem;
+        }
+        .linkbtn:hover { background:rgba(94,129,244,.2); border-color:rgba(94,129,244,.45); }
+        .linkbtn.unbound { color:var(--ink-faint); }
+
+        /* ---- modals -------------------------------------------------------
+           A native <dialog>: it comes with a backdrop, ESC, focus trapping and
+           inertness for the page behind it, none of which is worth
+           reimplementing on a page that manages real money. */
+        dialog.modal {
+            border:none; padding:0; background:transparent; color:var(--text-main);
+            width:min(880px, 94vw); max-height:90vh;
+            /* A MODAL <dialog> IS CENTRED BY `margin:auto` AGAINST THE UA'S
+               `inset:0`, and the `* { margin:0 }` reset at the top of this
+               sheet is an author rule, so it beats the UA one and every dialog
+               on this page opened pinned to the top-left corner. Restoring it
+               here rather than exempting dialogs from the reset keeps the fix
+               next to the thing it fixes. */
+            margin:auto;
+        }
+        dialog.modal::backdrop { background:rgba(4,6,12,.72); backdrop-filter:blur(3px); }
+        dialog.modal.wide { width:min(1080px, 96vw); }
+        .modal-card {
+            background:var(--raise-2); border:1px solid var(--ov-14);
+            border-radius:16px; box-shadow:0 24px 70px rgba(0,0,0,.65);
+            display:flex; flex-direction:column; max-height:90vh;
+        }
+        .modal-head {
+            display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;
+            padding:1.05rem 1.3rem; border-bottom:1px solid var(--panel-border);
+        }
+        .modal-head .modal-title { font-size:1.05rem; font-weight:600; }
+        .modal-body { padding:1.2rem 1.3rem; overflow:auto; }
+        .modal-foot {
+            display:flex; gap:.6rem; align-items:center; flex-wrap:wrap;
+            padding:.9rem 1.3rem; border-top:1px solid var(--panel-border);
+        }
+        .modal-foot .spacer { margin-left:auto; }
+        .modal-x {
+            margin-left:auto; background:none; border:none; color:var(--text-muted);
+            font-size:1.3rem; line-height:1; cursor:pointer; padding:.1rem .3rem;
+        }
+        .modal-x:hover { color:var(--text-main); }
+        /* Inside a modal the grid is the whole body, so it carries no padding
+           of its own and no panel background. */
+        /* THE `ask()` DIALOG'S OWN FIELDS, which nothing had ever laid out.
+           `ask` builds `<label>text<span class=hint>..</span><input></label>`
+           and relied on CSS that only existed for `.form-grid` -- so a label
+           was inline, a hint was inline and an input was inline-block, and
+           the three ran together like words in a paragraph:
+
+               Broker loginthe number the agent will report. This row is
+               matched on it, so an agent[____________]What to call ithow it
+               reads on this page - blank uses the login[______]Broker...
+
+           Eleven dialogs across five pages were built by this one helper and
+           every one of them looked like that.
+
+           ONE FIELD PER ROW, deliberately, rather than reusing the two-up
+           `.form-grid.grouped`. These dialogs are READ before they are
+           filled -- most fields carry a sentence about what the number does
+           to the money, and the fee field's runs to four lines -- and a
+           two-column grid puts that beside a one-line hint and leaves the
+           eye hunting for which control belongs to which sentence. */
+        /* **A STACKED FORM: label, its own hint, then the field.**
+           `.form-grid` is the other shape -- a two-column grid of short
+           labels -- and it has no room for a hint per field, which is why
+           `.form-grid .hint` spans the whole row as a sibling instead.
+           Where every field needs its own sentence, this is the one to use.
+
+           It was written as `#ask-body`, private to one dialog, and the next
+           form that needed it got no layout at all: `dlg-buy` rendered its
+           labels, hints and inputs as one run-on paragraph with the inputs
+           wedged into the middle of sentences. An id is a bad home for a
+           layout two things want. */
+        #ask-body, .stack-form {
+            display:flex; flex-direction:column; gap:1.15rem;
+        }
+        #ask-body label, .stack-form label {
+            display:flex; flex-direction:column; gap:.4rem;
+            font-size:.95rem; font-weight:600; color:var(--text,var(--ink-bright));
+        }
+        #ask-body label .hint, .stack-form label .hint {
+            font-size:.79rem; font-weight:400; line-height:1.5;
+            color:var(--text-dim,var(--text-dim)); max-width:70ch; margin:0;
+        }
+        #ask-body input, #ask-body select,
+        .stack-form input, .stack-form select {
+            background:var(--field-bg); border:1px solid var(--ov-12);
+            color:var(--text-main); padding:.55rem .65rem; border-radius:8px;
+            font-size:.95rem; font-family:inherit; font-weight:400;
+            width:100%; max-width:26rem;
+        }
+        #ask-body input:focus-visible, #ask-body select:focus-visible,
+        .stack-form input:focus-visible, .stack-form select:focus-visible {
+            outline:none; border-color:rgba(94,129,244,.75);
+            box-shadow:0 0 0 3px rgba(94,129,244,.2);
+        }
+        /* A required field that is empty should say so where the eye already
+           is, not only in the browser's own bubble. */
+        #ask-body input:required:invalid, #ask-body select:required:invalid,
+        .stack-form input:required:invalid, .stack-form select:required:invalid {
+            border-color:rgba(224,132,132,.5);
+        }
+        @media (max-width:620px) {
+            #ask-body input, #ask-body select,
+            .stack-form input, .stack-form select { max-width:none; }
+        }
+
+        .modal-body .form-grid { padding:0; background:none; border:none; box-shadow:none; }
+        .modal-body .form-grid:hover { transform:none; box-shadow:none; }
+
+        /* ---- the trade record --------------------------------------------
+           A master trade is a row you OPEN, and what it opens into is a modal
+           rather than a detail row underneath it.
+
+           Inline expansion was wrong for this content twice over. It pushed
+           every row below it down the page, so opening the second trade in a
+           list moved the rest of the list out from under the pointer; and the
+           detail is a wide grid of cards living inside one <td> of a
+           fifteen-column table, so it was always fighting a container sized
+           for something else. A modal gets the whole viewport, keeps the
+           table still behind it, and comes with ESC, a backdrop and focus
+           trapping already written. */
+        .panel-foot {
+            display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;
+            padding:.75rem 1.1rem; border-top:1px solid var(--panel-border);
+            font-size:.8rem; color:var(--text-muted);
+        }
+        .filter {
+            background:var(--field-bg); border:1px solid var(--ov-12);
+            color:var(--text-main); padding:.35rem .5rem; border-radius:8px; font-size:.8rem;
+        }
+        .trade-row { cursor:pointer; }
+        .trade-row:hover td { background:rgba(94,129,244,.09); }
+        /* The row that is open in the modal stays marked, so closing it puts
+           you back where you were in a long list. */
+        .trade-row.open td { background:rgba(94,129,244,.14); }
+        .trade-row .caret { display:inline-block; color:var(--text-muted);
+                            transition:color .15s ease; }
+        .trade-row:hover .caret, .trade-row.open .caret { color:var(--text-main); }
+        .btn[disabled] { opacity:.35; cursor:default; }
+        .btn[disabled]:hover { background:rgba(94,129,244,.22); }
+        .detail-wrap { padding:1rem 1.1rem 1.3rem; background:var(--field-bg); }
+        /* In the modal the detail IS the body, so it drops the inset panel
+           look it needs when it sits inside a table row. */
+        .modal-body .detail-wrap { padding:0; background:none; }
+
+        /* The trade modal is the widest thing on the page: the card grid wants
+           room, and the whole point of moving it out of the table was to stop
+           rationing width to it. */
+        dialog.modal.trade { width:min(1500px, 96vw); }
+        .modal-head .modal-sub {
+            display:flex; align-items:center; gap:.55rem; flex-wrap:wrap;
+            font-size:.82rem; color:var(--text-muted);
+        }
+        .modal-head .modal-sub .sep { opacity:.4; }
+        .modal-head .modal-sub b { color:var(--text-main); font-weight:600;
+                                   font-variant-numeric:tabular-nums; }
+        .detail-head {
+            font-size:.75rem; text-transform:uppercase; letter-spacing:1px;
+            color:var(--text-muted); margin:1.1rem 0 .5rem;
+        }
+        .detail-head:first-child { margin-top:0; }
+        .sub-table th, .sub-table td { white-space:nowrap; }
+        /* The group header: which system produced the columns under it. Without
+           it seventeen columns read as one undifferentiated wall. */
+        .sub-table tr.group th {
+            font-size:.7rem; text-transform:uppercase; letter-spacing:1px;
+            color:var(--text-muted); border-bottom:none; padding-bottom:.15rem;
+        }
+        .sub-table tr.group th + th { border-left:1px solid var(--ov-10); }
+        .pos { color:var(--accent-green); }
+        .neg { color:var(--accent-red); }
+        .pill {
+            font-size:.7rem; padding:1px 7px; border-radius:999px;
+            border:1px solid var(--ov-14); background:var(--ov-05);
+        }
+        .pill.copy { color:var(--info-on-tint); border-color:rgba(41,121,255,.45); background:rgba(41,121,255,.14); }
+        .pill.skip { color:var(--text-muted); }
+        .pill.open { color:var(--accent-amber); border-color:rgba(255,171,0,.45); background:rgba(255,171,0,.12); }
+        .events { list-style:none; font-size:.82rem; }
+        .events li { padding:.25rem 0; border-bottom:1px solid var(--ov-04); }
+        .events .k { color:var(--text-muted); margin-right:.6rem; }
+
+        /* ===================================================================
+           THE EXPANDED TRADE: the master's log collapses, the fleet is rows.
+
+           Rows beat cards here for the reason tables exist at all -- the seven
+           legs differ in a handful of numbers and are identical in shape, so
+           putting lots under lots and fill under fill lets the eye compare a
+           column instead of hopping between seven separate boxes. Cards spent
+           a label on every value on every leg; the header spends it once.
+
+           This is NOT the seventeen-column table that was here before. That
+           one carried three column groups and eleven empty cells for a leg
+           that skipped. This is twelve columns, the ticket has moved into a
+           tooltip, and a skip collapses to one spanning cell.
+           =================================================================== */
+        .detail-head .head-note {
+            float:right; text-transform:none; letter-spacing:0;
+            font-size:.74rem; color:var(--text-muted);
+        }
+        /* What is left of the eight-field signal grid. */
+        .trade-meta { font-size:.8rem; color:var(--text-muted); margin-bottom:.9rem; }
+        .trade-meta .sep { opacity:.4; margin:0 .45rem; }
+        .master-tl { list-style:none; font-size:.82rem; position:relative;
+                     margin:.2rem 0 .2rem .3rem; padding-left:1rem;
+                     border-left:1px solid var(--ov-10); }
+        .master-tl li { padding:.3rem 0; position:relative; }
+        .master-tl li::before {
+            content:''; position:absolute; left:-1.31rem; top:.65rem;
+            width:7px; height:7px; border-radius:50%;
+            background:var(--accent-blue); box-shadow:0 0 0 3px rgba(41,121,255,.16);
+        }
+        .master-tl .t { color:var(--text-muted); margin-right:.55rem;
+                        font-variant-numeric:tabular-nums; }
+        .master-tl .act { font-weight:600; margin-right:.5rem; }
+        .master-tl .k { color:var(--text-muted); margin:0 .2rem 0 .5rem;
+                        font-size:.75rem; text-transform:uppercase; letter-spacing:.5px; }
+        .master-tl .v { font-variant-numeric:tabular-nums; }
+
+        /* The master's log folds away. It is the same five lines on almost
+           every trade and it sat above the thing you opened the row to read,
+           so it is a <details> -- native, keyboard-operable, no JS -- with a
+           digest on the summary so the collapsed state still answers "when did
+           this run, and did the master touch it". */
+        details.master-log { margin-bottom:1rem; }
+        details.master-log > summary {
+            cursor:pointer; list-style:none; display:flex; align-items:center;
+            gap:.5rem; padding:.4rem 0;
+            font-size:.75rem; text-transform:uppercase; letter-spacing:1px;
+            color:var(--text-muted);
+        }
+        details.master-log > summary::-webkit-details-marker { display:none; }
+        details.master-log > summary::before {
+            content:'›'; display:inline-block; transition:transform .15s ease;
+            font-size:1rem; line-height:1;
+        }
+        details.master-log[open] > summary::before { transform:rotate(90deg); }
+        details.master-log > summary:hover { color:var(--text-main); }
+        details.master-log .digest {
+            margin-left:auto; text-transform:none; letter-spacing:0;
+            font-variant-numeric:tabular-nums;
+        }
+
+        /* One row per leg. The left edge carries the outcome, which is the one
+           thing worth seeing before you have read anything. */
+        .fleet-table td { border-bottom:1px solid var(--ov-04); }
+        .fleet-table .lead { border-left:3px solid transparent; }
+        .fleet-table tr.is-win  .lead { border-left-color:var(--accent-green); }
+        .fleet-table tr.is-loss .lead { border-left-color:var(--accent-red); }
+        .fleet-table tr.is-open .lead { border-left-color:var(--accent-amber); }
+        .fleet-table tr.is-fault .lead { border-left-color:var(--accent-red); }
+        .fleet-table tr.is-fault td { background:rgba(255,23,68,.05); }
+        .fleet-table tr.is-skip td { color:var(--text-muted); }
+        /* A duplicate is RED, not amber: amber already means "open" two columns
+           away, and a fault that shares a colour with an ordinary state is a
+           fault nobody sees. */
+        .fleet-table tr.is-dupe td { background:rgba(255,23,68,.07); }
+        .fleet-table tr.is-dupe:hover td { background:rgba(255,23,68,.11); }
+        .fleet-table .acct { font-weight:600; }
+        .fleet-table .sub { color:var(--text-muted); font-size:.78rem; }
+        .fleet-table .amt { font-weight:600; }
+        .fleet-table .rmul {
+            font-size:.72rem; padding:1px 6px; border-radius:999px;
+            border:1px solid var(--ov-14); background:var(--ov-05);
+        }
+        .leg-note { font-size:.8rem; color:var(--text-muted); }
+        .leg-flag {
+            font-size:.68rem; padding:0 6px; border-radius:999px; color:var(--bad-bright);
+            border:1px solid rgba(255,23,68,.5); background:rgba(255,23,68,.12);
+        }
+        .dupe-banner {
+            margin:.1rem 0 .6rem; padding:.5rem .7rem; border-radius:10px;
+            font-size:.8rem; color:var(--bad-bright);
+            border:1px solid rgba(255,23,68,.45); background:rgba(255,23,68,.08);
+        }
+
+        .reset-list { font-size:.82rem; }
+        .reset-list .keep { color:var(--ink-faint); }
+        /* The money line. Loud, because a row count in a table called
+           `cash_flow` is the quietest way to say "$2,836.24 is about to go". */
+        .reset-list .bad {
+            color:var(--bad-bright); padding:.5rem .7rem; border-radius:10px;
+            border:1px solid rgba(255,23,68,.45); background:rgba(255,23,68,.08);
+        }
+        .danger-box {
+            border:1px solid rgba(239,83,80,.45); background:rgba(239,83,80,.08);
+            border-radius:10px; padding:.8rem 1rem; margin-top:1rem;
+        }
+
+        /* ---- the news guard ----------------------------------------------
+           THREE STATES AND THREE COLOURS, because the whole value of this strip
+           is being readable from across the room. Grey is clear, amber is
+           "routing has stopped", red is "and anything open should be out by
+           now". The guard being OFF gets its own muted look rather than the
+           clear one: "nothing is happening" and "nothing is watching" are
+           opposite facts and must not share a colour. */
+        .news-strip {
+            display:flex; align-items:center; gap:1rem; flex-wrap:wrap;
+            border-radius:12px; padding:1rem 1.25rem; margin-bottom:1.25rem;
+            border:1px solid var(--ov-10); background:var(--ov-03);
+        }
+        .news-strip.clear   { border-color:rgba(95,214,164,.35); background:rgba(95,214,164,.07); }
+        .news-strip.blocking{ border-color:rgba(255,193,7,.45);  background:rgba(255,193,7,.09); }
+        .news-strip.blackout{ border-color:rgba(239,83,80,.55);  background:rgba(239,83,80,.11); }
+        .news-strip.off     { border-color:rgba(154,164,178,.30);background:rgba(154,164,178,.06); }
+        .news-phase {
+            font-size:1.35rem; font-weight:700; letter-spacing:.04em; white-space:nowrap;
+        }
+        .news-strip.clear    .news-phase { color:var(--good); }
+        .news-strip.blocking .news-phase { color:var(--warn); }
+        .news-strip.blackout .news-phase { color:var(--bad); }
+        .news-strip.off      .news-phase { color:var(--ink-soft); }
+        .news-detail { font-size:.88rem; color:var(--ink-strong); line-height:1.5; }
+        .news-detail .why { color:var(--ink-soft); }
+
+        .news-badge {
+            font-size:.78rem; font-weight:600; padding:.25rem .6rem; border-radius:999px;
+            border:1px solid rgba(255,193,7,.45); background:rgba(255,193,7,.12);
+            color:var(--warn); white-space:nowrap;
+        }
+        .news-badge.blackout {
+            border-color:rgba(239,83,80,.55); background:rgba(239,83,80,.14); color:var(--bad);
+        }
+
+        /* ---- THE EMERGENCY STOP -------------------------------------------
+           **It is always drawn, which is the exact opposite of the rule the
+           news badge follows, and the difference is what each one is.** A badge
+           ANNOUNCES; you read it or you do not. This is a control you have to
+           FIND, and the moment you need it is the moment you cannot go looking
+           for it. So it is quiet while the fleet is running -- an outline, no
+           fill, no motion -- and it is the loudest thing on the page when the
+           fleet is not.
+
+           It sits in the header rather than on the Safety tab because a danger
+           you notice on the Money tab is still a danger, and a stop that is
+           three clicks away on the wrong tab is a stop you press too late. */
+        .kill-switch {
+            display:inline-flex; align-items:center; gap:.4rem;
+            font-family:inherit; font-size:.76rem; font-weight:700; letter-spacing:.07em;
+            padding:.38rem .85rem; border-radius:999px; cursor:pointer;
+            border:1px solid rgba(239,83,80,.45); background:transparent;
+            color:var(--bad); white-space:nowrap;
+            transition:background .15s, border-color .15s, color .15s;
+        }
+        .kill-switch:hover {
+            background:rgba(239,83,80,.15); border-color:rgba(239,83,80,.85);
+        }
+        .kill-switch.stopped {
+            background:var(--bad); border-color:var(--bad); color:var(--on-solid);
+            animation:killPulse 2s ease-in-out infinite;
+        }
+        .kill-switch.stopped:hover { background:var(--bad-bright); border-color:var(--bad-bright); }
+        .kill-switch[disabled] { opacity:.55; cursor:progress; }
+        @keyframes killPulse {
+            0%, 100% { box-shadow:0 0 0 0 rgba(239,83,80,.5); }
+            50%      { box-shadow:0 0 0 8px rgba(239,83,80,0); }
+        }
+        /* A pulsing pill is an attention-getter, not information, and for
+           somebody who cannot filter motion it is only in the way. */
+        @media (prefers-reduced-motion: reduce) {
+            .kill-switch.stopped { animation:none; }
+        }
+
+        /* THE BAND, because a pill in the corner is enough to FIND the switch
+           and not nearly enough to say the fleet is stopped. Every panel below
+           -- the fleet table, the calendar, each P&L figure -- goes on looking
+           exactly as it did while it was trading, and a page that looks normal
+           is a page you believe. */
+        .halt-band {
+            display:none; align-items:center; gap:.75rem; flex-wrap:wrap;
+            padding:.7rem 1.1rem; margin:-1rem 0 1.5rem; border-radius:12px;
+            border:1px solid rgba(239,83,80,.5); background:rgba(239,83,80,.12);
+            color:var(--bad); font-size:.86rem; font-weight:600; line-height:1.5;
+        }
+        body.fleet-halted .halt-band { display:flex; }
+        .halt-band .why { color:var(--bad-soft); font-weight:500; }
+
+        /* The report a stop hands back: what it pulled, and what it did not. */
+        .halt-report { display:flex; flex-direction:column; gap:1rem; }
+        .halt-group h4 {
+            font-size:.78rem; letter-spacing:.06em; text-transform:uppercase;
+            color:var(--text-muted); margin-bottom:.5rem;
+        }
+        .halt-group ul { list-style:none; display:flex; flex-direction:column; gap:.3rem; }
+        .halt-group li {
+            font-size:.85rem; padding:.45rem .65rem; border-radius:8px;
+            background:var(--ov-04); border:1px solid var(--ov-07);
+        }
+        .halt-group.kept li { border-color:rgba(255,193,7,.35); background:rgba(255,193,7,.08); }
+        .halt-group li .hint { display:block; margin-top:.15rem; }
+
+        /* A COLUMN OF CARDS BESIDE THE TABLE, not a row of cards above it.
+           Capping the tab at 1360px stopped the form stretching and left half a
+           wide screen empty instead -- trading one bad use of the width for
+           another. The controls are a fixed-width column because a form is read
+           a row at a time; the calendar takes everything else, because a table
+           stretched is still a table you can read. */
+        .news-layout {
+            display:grid; grid-template-columns:minmax(320px,26rem) minmax(0,1fr);
+            gap:1rem;
+            /* Stretch, not `start`. Two cards side by side with two different
+               bottom edges read as one card and one leftover, and the row is
+               meant to be a pair. The grid default does it; `align-items:start`
+               was the line switching it off. */
+        }
+        /* And the short card fills the height it is given rather than floating
+           its content at the top of an empty box: the countdown stays at the top,
+           the settings summary is pushed to the bottom edge. That is what makes
+           the stretch read as deliberate instead of as a gap. */
+        .news-layout > .news-card { display:flex; flex-direction:column; }
+        #news-summary { margin-top:auto; }
+        /* **`1fr` IS `minmax(auto, 1fr)`**, and `auto` will not shrink a
+           column below its content's min-content width. The news card holds a
+           wide table, so on a phone the single column grew to 917px and took
+           the BODY sideways with it -- the one failure the phone rules exist
+           to prevent. `minmax(0,1fr)` lets the column be as narrow as the
+           screen and leaves the table to scroll inside its own box. */
+        @media (max-width:1100px) { .news-layout { grid-template-columns:minmax(0,1fr); } }
+
+        /* ONE CARD SHAPE, THREE CARDS. The first cut put the left column's title
+           INSIDE its panel and the right column's ABOVE one, so the two headings
+           the eye pairs sat on different baselines and the columns read as two
+           unrelated things; the third table had no panel at all. Every heading
+           now sits in its own card at the same offset, so the tops line up by
+           construction rather than by matching numbers in two places.
+           `.glass-panel.panel` is `padding:0` -- correct for its usual content, a
+           table wanting the full width -- so the gutter is supplied here. */
+        .news-card .section-title {
+            padding:1.1rem 1.25rem .9rem; margin:0; font-size:1.1rem;
+            border-bottom:1px solid var(--ov-06);
+        }
+        .news-card > .table-scroll { padding-top:.25rem; }
+        /* The first and last cells line up with the heading above them. A table
+           is full-bleed inside a panel by default, which is right when the panel
+           is only a table and wrong the moment it has a title to align to. */
+        .news-card .data-table th:first-child,
+        .news-card .data-table td:first-child { padding-left:1.25rem; }
+        .news-card .data-table th:last-child,
+        .news-card .data-table td:last-child { padding-right:1.25rem; }
+        /* Prose is read in lines, not in columns. Left to the width of a card on
+           a wide screen these ran as a single 2000px sentence. */
+        .news-card > .hint { padding:.9rem 1.25rem 1.25rem; max-width:104ch;
+                             line-height:1.6; }
+        #news-next { padding:1rem 1.25rem 1rem; }
+
+        /* The channel. It borrows `.news-card` wholesale -- same shape, same
+           two-column layout, same strip -- because it is the same kind of page:
+           a status you glance at, a form you touch monthly, and a table you
+           only read when something is wrong. Two card shapes for two panels
+           that do the same job would read as two unrelated systems. */
+        .chan-body { padding:1rem 1.25rem 1.25rem; display:flex;
+                     flex-direction:column; gap:.75rem; }
+        .chan-field { display:flex; align-items:center; gap:.75rem;
+                      font-size:.86rem; color:var(--text-dim); }
+        .chan-field > span:first-child { flex:1 1 auto; }
+        .chan-field .hint { display:block; font-size:.75rem; margin-top:.15rem; }
+        .chan-field input[type=number], .chan-field input[type=text],
+        .chan-field select {
+            flex:0 0 auto; width:9.5rem; padding:.35rem .5rem; border-radius:8px;
+            background:var(--ov-05); color:var(--text-main);
+            border:1px solid var(--ov-12); font-size:.85rem;
+        }
+        .chan-field input[type=checkbox] { flex:0 0 auto; order:-1; }
+        .chan-line { display:flex; gap:.6rem; font-size:.86rem; }
+        .chan-line .k { flex:0 0 9rem; color:var(--text-dim); }
+        .chan-line .v { font-variant-numeric:tabular-nums; }
+        .chan-state { font-size:.75rem; letter-spacing:.04em; text-transform:uppercase; }
+        .chan-state.sent, .chan-state.edited { color:var(--good); }
+        .chan-state.queued  { color:var(--warn); }
+        .chan-state.failed  { color:var(--bad); }
+        .chan-state.dropped { color:var(--ink-faint); }
+        .chan-key { font-family:var(--mono,monospace); font-size:.78rem; }
+        /* `.act` is a fixed 30x30 ICON button and these two carry words, so
+           they are `.btn.small`. The first cut used `.act` and the label
+           overflowed its own pill -- which is the shape telling you the class
+           is for a glyph. */
+        .news-card .section-title .btn { white-space:nowrap; flex:0 0 auto; }
+        /* The alerts heading made the identical mistake: `.act` is 30x30 with
+           `padding:0`, so "clear all" wrapped inside its own pill. And
+           `.section-title` is `display:flex`, where `float:right` does nothing
+           at all -- a flex item is pushed right with `margin-left:auto`.
+           BY ID, not `.section-title > .btn`: the News and Channel cards put
+           several buttons in a title and group them with a `.spacer`, so a
+           rule that gave every one of them `margin-left:auto` would push them
+           apart instead of right. */
+        #alerts-clear-all { white-space:nowrap; flex:0 0 auto; margin-left:auto; }
+        /* The news checklists. Two columns on a desktop, one on a phone, and
+           the whole row is a click target. */
+        .check-grid { display:grid; gap:.25rem .9rem; margin-top:.4rem;
+                      grid-template-columns:repeat(auto-fill, minmax(15rem, 1fr)); }
+        .check-grid .check { margin:0; }
+
+        /* The payout plan. A table rather than cards, because the whole point
+           is comparing four rows down the same columns. */
+
+        /* The payout card sits in the metric grid, so it inherits the card
+           shell and only needs its own two extras: the mode tag and the
+           second line of context. */
+        /* **A STAT IS A COLUMN, SO ITS CAPTION CANNOT DRIFT.** Figures in
+           one flex row and captions in another meant "EQUITY" and "SINCE THE
+           START" lined up with whichever number happened to be the same width
+           -- which is none of them. */
+        .stat-row { display:flex; align-items:flex-start; flex-wrap:wrap;
+                    gap:.3rem 1rem; margin:.25rem 0 .55rem; }
+        /* Three across, on one line, by being smaller -- not by wrapping,
+           which is what put "net if it fails" on a row of its own and broke
+           the comparison the row exists to make. */
+        .stat-row-tight { flex-wrap:nowrap; gap:.2rem .6rem; }
+        .stat-row-tight .stat-v { font-size:clamp(1rem, 1.3vw, 1.65rem); }
+        .stat-row-tight .stat-k { font-size:.6rem; letter-spacing:.04em; }
+        .stat-row-tight .stat-sep { font-size:1.3rem; }
+
+        /* The payout card carries two figures in a card sized for four, so
+           they sat in the left corner of it. Centred, and bigger, because
+           there is the room for it. */
+        .payout-card .stat-row { justify-content:center; gap:.3rem 1.9rem;
+                                 margin-top:.5rem; }
+        .payout-card .stat { align-items:center; text-align:center; }
+        .payout-card .stat-v { font-size:clamp(1.5rem, 2.15vw, 2.6rem); }
+        .payout-card .stat-k { font-size:.7rem; }
+        .stat { display:flex; flex-direction:column; gap:.1rem; min-width:0; }
+        /* **NOTHING IN THE CARD SCALED.** Four cards, up to four figures
+           each, every one at a fixed 1.55rem -- so the only way the row could
+           fit was to wrap, and a figure that wraps away from its neighbours
+           stops being comparable with them. It shrinks now, between a
+           readable floor and the size it had. */
+        .stat-v { font-size:clamp(1.25rem, 1.75vw, 2.15rem); font-weight:600;
+                  line-height:1.1; color:var(--text-main);
+                  letter-spacing:-.015em; white-space:nowrap; }
+        .stat-v.dim { color:var(--text-dim); font-weight:500; }
+        .stat-k { font-size:.68rem; text-transform:uppercase;
+                  letter-spacing:.05em; color:var(--text-dim);
+                  white-space:nowrap; }
+        .stat-sep { align-self:center; color:var(--text-dim); opacity:.28;
+                    font-size:1.7rem; font-weight:200; margin-top:-.5rem; }
+
+        /* The one line a card keeps: what CHANGED, not what is true. */
+        .card-call { font-size:.74rem; font-weight:600; text-transform:uppercase;
+                     letter-spacing:.05em; margin-top:.15rem; }
+        .card-call.good { color:var(--good); }
+        .card-call.bad  { color:var(--bad-soft); }
+
+        /* **THESE ARE BUTTONS AND HAD STOPPED LOOKING LIKE ANY.** Sitting in
+           the title row beside a pill, in the pill's own shape, they read as
+           two more tags. A button on this page is square-cornered, has a
+           surface, and lifts under the cursor. */
+        .card-btns { display:inline-flex; margin-left:auto; flex:0 0 auto;
+                     border:1px solid var(--ov-12); border-radius:7px;
+                     overflow:hidden; }
+        .card-btn { appearance:none; border:0; cursor:pointer;
+                    background:rgba(255,255,255,.04); color:var(--text-dim);
+                    font:inherit; font-size:.68rem; font-weight:600;
+                    text-transform:uppercase; letter-spacing:.05em;
+                    padding:.22rem .55rem; line-height:1.3;
+                    transition:background .14s ease, color .14s ease; }
+        .card-btn + .card-btn { border-left:1px solid var(--ov-12); }
+        .card-btn:hover { background:rgba(94,129,244,.22); color:var(--text-main); }
+        .card-btn[aria-pressed="true"] { background:rgba(94,129,244,.18);
+                                         color:var(--text-main); }
+
+        .payout-tag { font-size:.6rem; text-transform:uppercase;
+                      letter-spacing:.05em; padding:.1rem .4rem; border-radius:999px;
+                      border:1px solid rgba(94,129,244,.45);
+                      background:rgba(94,129,244,.14); color:var(--text-main); }
+        /* **THE `!` BADGE AND ITS HOVER.**
+           Two faults in the first cut, both inherited rather than written:
+
+           `--field-bg` IS TRANSLUCENT -- rgba(0,0,0,.28) -- so the card's own
+           figures read straight through the tooltip. `--raise-1` is the
+           variable for exactly this ("surfaces that sit ABOVE a panel: a
+           dropdown, a popover") and is opaque in both themes.
+
+           AND `.metric-title` SETS `text-transform:uppercase` with a 1px
+           letter-spacing, which the tooltip inherited -- so the explanation
+           arrived as a wall of tracked-out capitals. A tooltip is prose and
+           has to say so.
+
+           `white-space:pre-line` is what makes it readable: the tip is built
+           as SHORT LINES joined by \n, so it reads as a list of facts rather
+           than one paragraph. */
+        .card-info {
+            position:relative; margin-left:auto; flex:0 0 auto;
+            width:17px; height:17px; border-radius:50%;
+            display:inline-flex; align-items:center; justify-content:center;
+            font-size:11px; font-weight:700; line-height:1; cursor:help;
+            /* Visible against the card rather than blending into it: the
+               page's own foreground, which inverts with the theme by
+               construction. */
+            color:var(--text-main); border:1.5px solid var(--text-main);
+            background:transparent; opacity:.55; transition:opacity .15s ease;
+            text-transform:none; letter-spacing:normal;
+        }
+        .card-info:hover, .card-info:focus-visible { opacity:1; }
+        /* **A REAL CHILD, NOT `::after`.** `attr(data-tip)` can carry no
+           markup, so seven facts arrived as one undifferentiated run of text
+           whatever the punctuation. As an element it can be a two-column
+           grid -- label dim, figure bright -- which is the shape every other
+           table on this page already uses. */
+        /* **A `backdrop-filter` ANCESTOR IS A CONTAINING BLOCK FOR
+           `position:fixed`.** `.glass-panel` has `blur(16px)`, so "fixed" on a
+           descendant of a card is fixed TO THE CARD, not to the window --
+           which is why viewport coordinates from `getBoundingClientRect`
+           landed the tooltip a card's offset away from where they said. This
+           page already learned it once: `gateCardSetup` moves the gate's
+           detail card to <body> for exactly this reason.
+
+           So the tip in the badge is now only the CONTENT. One host element
+           sits on <body>, outside every panel, and is filled from whichever
+           badge is open. One host rather than moving each tip out and back:
+           the cards are rebuilt on every poll, and an element moved out of
+           one would be an orphan the next time its card was redrawn. */
+        .card-tip { display:none; }
+        .card-tip-host {
+            position:fixed; top:0; left:0;
+            display:grid; grid-template-columns:auto 1fr; gap:.3rem .9rem;
+            width:max-content; max-width:min(26rem, calc(100vw - 1.5rem));
+            box-sizing:border-box;
+            padding:.7rem .85rem; border-radius:10px;
+            background:var(--raise-1); border:1px solid var(--sheet-edge);
+            box-shadow:var(--shadow-pop);
+            font-size:.76rem; font-weight:400; line-height:1.5;
+            letter-spacing:normal; text-transform:none; text-align:left;
+            opacity:0; visibility:hidden; transform:translateY(-3px);
+            transition:opacity .14s ease, transform .14s ease; z-index:80;
+            pointer-events:none;
+        }
+        .card-tip-host .k { color:var(--text-dim); white-space:nowrap; }
+        .card-tip-host .v { color:var(--text-main); font-weight:600; }
+        .card-tip-host .v.good { color:var(--good); }
+        .card-tip-host .v.bad  { color:var(--bad-soft); }
+        .card-tip-host .note {
+            grid-column:1 / -1; color:var(--text-dim); font-size:.74rem;
+            line-height:1.55; border-top:1px solid var(--ov-12);
+            padding-top:.45rem; margin-top:.15rem;
+            /* `max-width` in a grid cell does not stop the cell; it just makes
+               the text narrower than the box it overflowed out of. */
+            min-width:0; overflow-wrap:anywhere;
+        }
+        .card-tip-host .k, .card-tip-host .v { min-width:0; overflow-wrap:anywhere; }
+        .card-tip-host.on { opacity:1; visibility:visible; transform:translateY(0); }
+        /* **THE BAR IS THE FLOOR OF THE CARD.** It used to sit wherever the
+           text above it happened to end, so four cards with four different
+           amounts of text put their bars at four different heights and the
+           row read as ragged. A column with the bar pushed to the bottom puts
+           them all on one line, because the grid already makes the cards the
+           same height. */
+        .metric-card { overflow:visible; }   /* the column is declared at :368 */
+        .metric-card > .daily-bar { margin-top:auto; margin-bottom:0; }
+        /* **IT HAS TO WRAP ON A PHONE.** `white-space:nowrap` fixed one
+           two-word title on a desktop and broke the daily card everywhere
+           else, because that title carries "resets 01:00 Riyadh in 4h 4m"
+           inside it -- which on a 390px screen is wider than the screen, and
+           a card that cannot wrap pushes the BODY wide. The long title that
+           caused the original problem is three letters now. */
+        .metric-title { display:flex; align-items:center; gap:.4rem;
+                       flex-wrap:wrap; font-size:.78rem; letter-spacing:.07em; }
+        .metric-title .metric-note { white-space:normal; }
+
+        /* Two words that used to cost a card each. */
+        .pill { font-size:.6rem; text-transform:uppercase; letter-spacing:.05em;
+                padding:.1rem .4rem; border-radius:999px; font-weight:600;
+                border:1px solid var(--ov-12); color:var(--text-main); }
+        .pill-good { border-color:rgba(95,214,164,.5); background:rgba(95,214,164,.14); }
+        .pill-bad  { border-color:rgba(239,83,80,.5);  background:rgba(239,83,80,.14); }
+
+        /* The bar takes its colour from the reading, not only the card tone. */
+        .daily-bar.bar-danger span { background:var(--bad-soft); }
+        .daily-bar.bar-warn span   { background:var(--warn); }
+        .daily-bar.bar-hit span    { background:var(--good); }
+        .daily-bar.bar-good span   { background:var(--good); }
+        /* The number a bar is showing, said once under it rather than in a
+           sentence beside it. */
+        .bar-caption { font-size:.68rem; text-transform:uppercase;
+                       letter-spacing:.05em; color:var(--text-dim);
+                       margin-top:-.15rem; }
+
+        /* A second reading that belongs WITH the headline rather than under
+           it: same line, smaller, dimmer. */
+        .metric-aside { font-size:.55em; font-weight:500; margin-left:.5rem;
+                        color:var(--text-dim); letter-spacing:0; }
+        /* Two headline figures on one line, with their captions beneath so
+           neither needs a sentence to explain it. */
+        .metric-value.duo { display:flex; align-items:baseline; gap:.55rem; }
+        .metric-value.duo .duo-sep { color:var(--text-dim); font-weight:300;
+                                     opacity:.5; }
+        .metric-value.duo .dim { color:var(--text-dim); }
+
+        /* **A SETTINGS DIALOG IS READ BEFORE IT IS FILLED IN.** Every control
+           in the factory dialog carries a paragraph saying what it does, and
+           the shared `auto-fit, minmax(210px, 1fr)` turned a 1200px modal into
+           five narrow columns of that prose. Two columns, fixed, and the
+           checkbox groups get one -- a checkbox whose explanation is a
+           paragraph has no business sharing a row with three others. */
+        #dlg-factory-policy .form-grid {
+            grid-template-columns:repeat(2, minmax(0, 1fr));
+            padding:0 1.25rem 1rem; align-items:start; gap:1.1rem 1.5rem;
+        }
+        #dlg-factory-policy .form-grid.checks { grid-template-columns:1fr; gap:.85rem; }
+        #dlg-factory-policy .form-grid.checks label.check {
+            padding:.6rem .75rem; border:1px solid var(--ov-12); border-radius:10px;
+            background:rgba(255,255,255,.015);
+        }
+        /* Section headings earn a rule and real space above them: on a dialog
+           this long they are the only way to find anything. */
+        #dlg-factory-policy .form-section {
+            margin:1.6rem 1.25rem .55rem; padding-top:.9rem;
+            border-top:1px solid var(--ov-12);
+            font-size:.95rem; font-weight:600; color:var(--text-main);
+            letter-spacing:.01em;
+        }
+        #dlg-factory-policy .form-section:first-of-type { border-top:0; padding-top:0; }
+        /* The prose that belongs to a whole section rather than one field. */
+        #dlg-factory-policy .section-note {
+            margin:-.2rem 1.25rem .7rem; font-size:.78rem; line-height:1.5;
+            color:var(--text-dim); max-width:72ch;
+        }
+        #dlg-factory-policy .form-grid > label > .hint { max-width:52ch; }
+        /* The justification for a number is worth keeping and is not worth
+           reading every time. A one-line summary stays, the measurements fold
+           away behind it. */
+        #dlg-factory-policy .hint details { margin-top:.35rem; }
+        #dlg-factory-policy .hint summary {
+            cursor:pointer; color:var(--accent,#5e81f4); font-size:.74rem;
+            list-style:none; width:fit-content;
+        }
+        #dlg-factory-policy .hint summary::-webkit-details-marker { display:none; }
+        #dlg-factory-policy .hint summary::before { content:"▸ "; }
+        #dlg-factory-policy .hint details[open] summary::before { content:"▾ "; }
+        #dlg-factory-policy .hint details > :not(summary),
+        #dlg-factory-policy .hint details { line-height:1.5; }
+        #dlg-factory-policy input[type=number], #dlg-factory-policy select {
+            max-width:11rem;
+        }
+        @media (max-width: 900px) {
+            #dlg-factory-policy .form-grid { grid-template-columns:1fr; }
+        }
+        /* `.spacer` only pushed things right inside `.panel-head`, so every
+           card title here drew its button tight against the heading and the
+           right half of the bar stayed empty. Both the News and Channel cards
+           use this shape. */
+        .news-card .section-title .spacer { margin-left:auto; }
+
+        /* The settings, as one read-only line under the countdown. The form is
+           behind the ⚙, but a guard whose terms you can only see by opening a
+           dialog is a guard you stop trusting -- so the terms stay on the page
+           and only the editing moved. */
+        .news-summary {
+            margin:0 1.25rem 1.25rem; padding:.75rem .85rem; border-radius:10px;
+            background:var(--ov-03); border:1px solid var(--ov-08);
+        }
+        .news-summary-head { display:flex; align-items:center; gap:.5rem;
+                             flex-wrap:wrap; margin-bottom:.5rem; }
+        .news-summary-body { display:flex; flex-direction:column; gap:.3rem;
+                             font-size:.8rem; color:var(--ink-soft); line-height:1.45; }
+        .news-summary-body b { color:var(--ink-strong); font-weight:600;
+                               font-variant-numeric:tabular-nums; }
+        .news-summary-body i { color:var(--warn-soft); font-style:normal; }
+
+        /* A CHECKBOX AND ITS EXPLANATION ARE ONE THING. Left as siblings in a
+           two-column grid, the explanation lands in the column BESIDE the box it
+           explains and reads as if it belonged to the field next to it. This
+           keeps the pair together and spanning, which also gives the prose a full
+           line to be read on. */
+        .check-block { grid-column:1 / -1; display:flex; flex-direction:column;
+                       gap:.35rem; }
+        .check-block .hint { line-height:1.5; }
+        .form-grid .hint b { color:var(--ink-strong); font-weight:600; }
+
+        .news-next-title { font-size:1.05rem; font-weight:600; margin-bottom:.15rem; }
+        /* The countdown is the number people actually read, so it gets the size
+           and the stamp goes underneath it -- labelled with its zone, because an
+           unlabelled hour is a bug waiting for a boundary. */
+        .news-when { font-size:1.9rem; font-weight:700; font-variant-numeric:tabular-nums;
+                     line-height:1.2; }
+        .news-times {
+            margin-top:1rem; padding-top:.75rem; border-top:1px solid var(--ov-08);
+            display:grid; grid-template-columns:auto 1fr; gap:.3rem .75rem;
+            font-size:.83rem; color:var(--ink-soft); align-items:baseline;
+        }
+        .news-times b { color:var(--ink-strong); font-weight:600; font-variant-numeric:tabular-nums;
+                        white-space:nowrap; }
+
+        .impact-high   { color:var(--bad); font-weight:600; }
+        .impact-medium { color:var(--warn); }
+        .impact-low    { color:var(--ink-faint); }
+        .news-row.muted td { opacity:.45; }
+        .news-row.hot td { background:rgba(239,83,80,.06); }
+        /* Explicit widths. On auto layout the browser sizes `instrument` to the
+           longest tag on the feed -- "USD + US Indices + XAUUSD + DXY" -- and
+           then hands the leftover width out proportionally, which opened a hand's
+           breadth of empty column between it and the event beside it. */
+        .news-table { table-layout:fixed; }
+        .news-table th:nth-child(1), .news-table td:nth-child(1) { width:17rem; }
+        .news-table th:nth-child(2), .news-table td:nth-child(2) { width:5.5rem; }
+        .news-table th:nth-child(3), .news-table td:nth-child(3) {
+            width:15rem; overflow:hidden; text-overflow:ellipsis; }
+        .news-table th:nth-child(5), .news-table td:nth-child(5),
+        .news-table th:nth-child(6), .news-table td:nth-child(6) { width:6.5rem; }
+        .news-table th:nth-child(7), .news-table td:nth-child(7) {
+            width:5rem; text-align:right; }
+        /* The event name is the only column that may run long, so it is the one
+           that takes the slack and the one allowed to wrap. */
+        .news-table td:nth-child(4) { white-space:normal; }
+        /* Same reason as the calendar's: on auto layout the leftover width is
+           handed out proportionally, so five short columns drifted to the far
+           corners of a 2000px card with nothing between them. */
+        .news-withdrawn-table { table-layout:fixed; }
+        .news-withdrawn-table th:nth-child(1),
+        .news-withdrawn-table td:nth-child(1) { width:16rem; }
+        .news-withdrawn-table th:nth-child(3),
+        .news-withdrawn-table td:nth-child(3) { width:12rem; }
+        .news-withdrawn-table th:nth-child(4),
+        .news-withdrawn-table td:nth-child(4) { width:11rem; }
+        .news-withdrawn-table th:nth-child(5),
+        .news-withdrawn-table td:nth-child(5) { width:8rem; }
