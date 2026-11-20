@@ -1,0 +1,270 @@
+"""Plotly charts for the dashboard.
+
+Everything on the page except the rotation calendar, which is Vega-Lite and
+lives in `wwa.viz.calendar`. Both import the same palette so the two rendering
+stacks cannot drift.
+
+Every chart takes a frame or dict that an engine `get_*` method produced. None
+of them derive anything -- put new derivations in `wwa.engine.views`.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+import plotly.graph_objects as go
+
+from wwa.models.enums import CashFlow, Phase, Reason
+from wwa.viz.palette import (
+    AXIS, DIVERGING, GRID, INK, INK_MUTED, PHASE_LABEL, SEQUENTIAL, SERIES,
+    STAGE, STATUS, STATUS_ICON, SURFACE,
+)
+
+
+def style(fig: go.Figure, title: str = "", subtitle: str = "", height: int | None = None) -> go.Figure:
+    """Recessive chrome, generous padding, one consistent look for every chart."""
+    heading = title
+    if subtitle:
+        heading = f"{title}<br><span style='font-size:12px;color:{INK_MUTED}'>{subtitle}</span>"
+    fig.update_layout(
+        title=dict(text=heading, font=dict(size=16, color=INK), x=0, xanchor="left"),
+        paper_bgcolor=SURFACE,
+        plot_bgcolor=SURFACE,
+        font=dict(color=INK, family='system-ui, -apple-system, "Segoe UI", sans-serif', size=12),
+        margin=dict(l=60, r=30, t=70 if subtitle else 50, b=50),
+        hoverlabel=dict(bgcolor="#1a1a19", font_size=12, bordercolor=AXIS),
+        legend=dict(orientation="h", yanchor="bottom", y=1.0, xanchor="right", x=1,
+                    bgcolor="rgba(0,0,0,0)", font=dict(size=11)),
+    )
+    if height:
+        fig.update_layout(height=height)
+    fig.update_xaxes(gridcolor=GRID, zerolinecolor=AXIS, linecolor=AXIS,
+                     tickfont=dict(color=INK_MUTED, size=11), title_font=dict(color=INK_MUTED, size=11))
+    fig.update_yaxes(gridcolor=GRID, zerolinecolor=AXIS, linecolor=AXIS,
+                     tickfont=dict(color=INK_MUTED, size=11), title_font=dict(color=INK_MUTED, size=11))
+    return fig
+
+
+# =========================================================================
+# L3 - Money
+# =========================================================================
+def money_waterfall(cash: pd.DataFrame, starting_bankroll: float) -> go.Figure:
+    fees = float(-cash.loc[cash["event"] == CashFlow.EVAL_FEE, "amount"].sum()) if not cash.empty else 0.0
+    payouts = float(cash.loc[cash["event"] == CashFlow.PAYOUT, "amount"].sum()) if not cash.empty else 0.0
+    ending = starting_bankroll - fees + payouts
+    fig = go.Figure(go.Waterfall(
+        orientation="v",
+        measure=["absolute", "relative", "relative", "total"],
+        x=["Starting bankroll", "Evaluation fees", "Payouts locked", "Ending bankroll"],
+        y=[starting_bankroll, -fees, payouts, ending],
+        text=[f"${starting_bankroll:,.0f}", f"−${fees:,.0f}", f"+${payouts:,.0f}", f"${ending:,.0f}"],
+        textposition="outside",
+        connector=dict(line=dict(color=AXIS, width=1)),
+        increasing=dict(marker=dict(color=STATUS["good"])),
+        decreasing=dict(marker=dict(color=STATUS["critical"])),
+        totals=dict(marker=dict(color=STAGE[Phase.FUNDED])),
+        hovertemplate="<b>%{x}</b><br>$%{y:,.0f}<extra></extra>",
+    ))
+    fig.update_yaxes(title_text="USD")
+    return style(fig, "Where the Cash Went",
+                 f"{int((cash['event'] == CashFlow.EVAL_FEE).sum()) if not cash.empty else 0} evaluations bought · "
+                 f"{int((cash['event'] == CashFlow.PAYOUT).sum()) if not cash.empty else 0} payouts locked",
+                 height=380)
+
+
+def equity_curves(equity: pd.DataFrame) -> go.Figure:
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=equity["step"], y=equity["net_equity"], mode="lines",
+                             name="Net equity", line=dict(color=SERIES[0], width=2)))
+    fig.add_trace(go.Scatter(x=equity["step"], y=equity["locked_payout_total"], mode="lines",
+                             name="Locked payouts", line=dict(color=SERIES[2], width=2)))
+    fig.add_trace(go.Scatter(x=equity["step"], y=equity["bankroll"], mode="lines",
+                             name="Fee bankroll", line=dict(color=SERIES[3], width=2)))
+    fig.update_layout(hovermode="x unified")
+    fig.update_xaxes(title_text="Trade step")
+    fig.update_yaxes(title_text="USD")
+    return style(fig, "System Equity",
+                 "Note: net equity double-counts each payout (added to bankroll AND to locked total)",
+                 height=400)
+
+
+# =========================================================================
+# L4 - Market & diversification
+# =========================================================================
+def deployment_overlap(trades: pd.DataFrame) -> go.Figure:
+    """How many accounts took the SAME trade at each step.
+
+    This replaced the old "market windows" chart, which plotted a per-account
+    offset into the trade stream. That offset no longer exists: one trader
+    placing one trade cannot get a different outcome per account, so every
+    account live on a step shares that step's result. Concurrency is therefore
+    the thing to watch -- N accounts trading together behave as one account
+    N times over, and only rotation and non-overlapping lifetimes reduce it.
+    """
+    fig = go.Figure()
+    if trades.empty:
+        return style(fig, "Deployment Overlap", "No trades yet")
+    taken = trades[trades["was_trade_taken"]]
+    if taken.empty:
+        return style(fig, "Deployment Overlap", "No trades taken yet")
+
+    live = taken.groupby("step")["account_id"].nunique()
+    rested = (trades[trades["reason"] == Reason.REST]
+              .groupby("step")["account_id"].nunique().reindex(live.index, fill_value=0))
+    fig.add_trace(go.Bar(
+        x=live.index, y=live.to_numpy(), name="Trading together",
+        marker=dict(color=STAGE[Phase.FUNDED], line=dict(width=0)),
+        hovertemplate="step %{x}<br><b>%{y} accounts on the same trade</b><extra></extra>",
+    ))
+    fig.add_trace(go.Bar(
+        x=rested.index, y=rested.to_numpy(), name="Resting (rotation)",
+        marker=dict(color=STATUS["serious"], line=dict(width=0)),
+        hovertemplate="step %{x}<br>%{y} resting<extra></extra>",
+    ))
+    fig.add_hline(y=float(live.mean()), line=dict(color=INK_MUTED, width=1, dash="dot"),
+                  annotation_text=f"mean {live.mean():.1f}", annotation_position="top left")
+    fig.update_layout(barmode="stack")
+    fig.update_xaxes(title_text="Trade step")
+    fig.update_yaxes(title_text="Accounts")
+    return style(fig, "Deployment Overlap",
+                 "Accounts sharing a step share its outcome. Lower and flatter = a genuinely "
+                 "revolving fleet; a tall block = one account wearing many hats.",
+                 height=380)
+
+
+def correlation_heatmap(matrix: pd.DataFrame) -> go.Figure:
+    fig = go.Figure()
+    if matrix.empty:
+        return style(fig, "Fleet Correlation", "Not enough overlapping history yet")
+    labels = [f"A{c}" for c in matrix.columns]
+    fig.add_trace(go.Heatmap(
+        z=matrix.to_numpy(), x=labels, y=labels,
+        colorscale=DIVERGING, zmid=0, zmin=-1, zmax=1,
+        colorbar=dict(title=dict(text="corr", font=dict(color=INK_MUTED, size=11)),
+                      tickfont=dict(color=INK_MUTED, size=10), outlinewidth=0),
+        hovertemplate="%{y} vs %{x}<br><b>%{z:.2f}</b><extra></extra>",
+        xgap=2, ygap=2,
+    ))
+    return style(fig, "Fleet Correlation Matrix",
+                 "Red = accounts moving together (bad). Grey = independent variance cycles (good).",
+                 height=460)
+
+
+def regime_ribbon(trades: pd.DataFrame) -> go.Figure:
+    """Market regime over time as a thin ordered band."""
+    fig = go.Figure()
+    if trades.empty:
+        return style(fig, "Market Regime", "No trades yet")
+    order = ["chop", "volatile", "clean", "trend"]
+    per_step = trades.groupby("step")["regime"].first()
+    codes = [order.index(r) if r in order else 0 for r in per_step]
+    fig.add_trace(go.Heatmap(
+        z=[codes], x=list(per_step.index), y=["regime"],
+        colorscale=SEQUENTIAL, showscale=True,
+        colorbar=dict(tickvals=list(range(len(order))), ticktext=order,
+                      tickfont=dict(color=INK_MUTED, size=10), outlinewidth=0),
+        hovertemplate="step %{x}<extra></extra>",
+    ))
+    fig.update_yaxes(showticklabels=False)
+    fig.update_xaxes(title_text="Trade step")
+    return style(fig, "Market Regime Over Time",
+                 "The hidden regime driving the shared trade stream", height=180)
+
+
+# =========================================================================
+# L5 - Account inspector
+# =========================================================================
+def account_balance(trace: dict, config) -> go.Figure:
+    account = trace["account"]
+    trades = trace["taken"] if "taken" in trace else pd.DataFrame()
+    fig = go.Figure()
+    if account is None or trades.empty:
+        return style(fig, "Account Balance", "No trades for this account yet")
+
+    # One line per phase. The balance RESETS on every phase change, so a single
+    # connected line would imply trades across the gap that never happened, and
+    # each phase has its own pass/fail thresholds.
+    thresholds = {
+        Phase.EVAL1: (config.eval_start_balance, config.eval_p1_target_pct, config.eval_fail_pct, "P1 target"),
+        Phase.EVAL2: (config.eval_start_balance, config.eval_p2_target_pct, config.eval_fail_pct, "P2 target"),
+        Phase.FUNDED: (config.funded_start_balance, config.funded_lock_pct, config.funded_fail_pct, "Payout lock"),
+    }
+    phase_runs, current, start_idx = [], None, 0
+    phases = list(trades["phase_at_trade"])
+    for idx, phase in enumerate(phases):
+        if phase != current:
+            if current is not None:
+                phase_runs.append((current, start_idx, idx))
+            current, start_idx = phase, idx
+    if current is not None:
+        phase_runs.append((current, start_idx, len(phases)))
+
+    first = True
+    for phase, lo, hi in phase_runs:
+        part = trades.iloc[lo:hi]
+        # raw_balance_after: the balance actually reached, before any pass or
+        # payout-lock reset -- otherwise the spike that triggered the event is
+        # invisible and the curve appears to pass below its own target.
+        fig.add_trace(go.Scatter(
+            x=part["step"], y=part["raw_balance_after"], mode="lines",
+            name="Balance", legendgroup="balance", showlegend=first,
+            line=dict(color=SERIES[0], width=2),
+            hovertemplate=f"{PHASE_LABEL.get(phase, phase)}<br>step %{{x}}<br><b>$%{{y:,.0f}}</b><extra></extra>",
+        ))
+        first = False
+
+        base, target_pct, fail_pct, target_label = thresholds.get(phase, thresholds[Phase.FUNDED])
+        x0, x1 = float(part["step"].min()), float(part["step"].max())
+        for value, colour, text in [
+            (base, AXIS, "Start"),
+            (base * (1 + target_pct / 100), STATUS["good"], target_label),
+            (base * (1 - fail_pct / 100), STATUS["critical"], "Blow-up"),
+        ]:
+            fig.add_shape(type="line", x0=x0, x1=x1, y0=value, y1=value,
+                          line=dict(color=colour, width=1, dash="dot"))
+        fig.add_annotation(x=x1, y=base * (1 + target_pct / 100), text=target_label,
+                           showarrow=False, xanchor="left", font=dict(color=STATUS["good"], size=10))
+
+    payouts = trace["payouts"]
+    if not payouts.empty:
+        fig.add_trace(go.Scatter(
+            x=payouts["step"], y=payouts["balance_before"], mode="markers", name="Payout locked",
+            marker=dict(symbol="triangle-up", size=11, color=STATUS["good"],
+                        line=dict(color=SURFACE, width=2)),
+            customdata=payouts[["locked_payout"]].to_numpy(),
+            hovertemplate="Locked <b>$%{customdata[0]:,.0f}</b><extra></extra>",
+        ))
+    transitions = trace["transitions"]
+    if not transitions.empty:
+        fig.add_trace(go.Scatter(
+            x=transitions["step"], y=transitions["raw_balance_after"], mode="markers", name="Phase change",
+            marker=dict(symbol="diamond", size=10, color=STATUS["warning"],
+                        line=dict(color=SURFACE, width=2)),
+            customdata=transitions[["reason"]].to_numpy(),
+            hovertemplate="<b>%{customdata[0]}</b> at step %{x}<extra></extra>",
+        ))
+
+    fig.update_xaxes(title_text="Trade step")
+    fig.update_yaxes(title_text="Balance (USD)")
+    icon = STATUS_ICON.get(account.status, "●")
+    return style(fig, f"Account A{account.account_id} — {icon} {account.status}",
+                 f"{PHASE_LABEL.get(account.phase, account.phase)} · {account.trade_count} trades · "
+                 f"rotation slot {account.rotation_offset} · ${account.total_payout:,.0f} paid out · "
+                 "line breaks where the phase changed and the balance reset",
+                 height=420)
+
+
+# =========================================================================
+# L7 - Distribution
+# =========================================================================
+def outcome_distribution(values: pd.Series, label: str) -> go.Figure:
+    fig = go.Figure()
+    fig.add_trace(go.Histogram(x=values, nbinsx=24, marker=dict(color=SERIES[0],
+                               line=dict(color=SURFACE, width=2)), name=label))
+    for q, colour, name in [(0.05, STATUS["critical"], "p05"), (0.5, INK, "median"), (0.95, STATUS["good"], "p95")]:
+        fig.add_vline(x=float(values.quantile(q)), line=dict(color=colour, width=1, dash="dot"),
+                      annotation_text=name, annotation_font_color=colour)
+    fig.update_xaxes(title_text=label)
+    fig.update_yaxes(title_text="Runs")
+    return style(fig, f"Distribution of {label}",
+                 "The staggering shows up in the tail (p05), not the median — watch the left edge",
+                 height=380)

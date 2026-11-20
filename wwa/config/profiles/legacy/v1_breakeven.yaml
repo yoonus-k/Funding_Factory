@@ -1,0 +1,15 @@
+# A trader who, on paper, barely makes money.
+name: v1_breakeven
+label: Breakeven
+description: Slight positive edge from a small win-rate advantage at modest R:R.
+win_prob: 0.51
+rr_mean: 1.60
+rr_std: 0.75
+trade_acceptance: 0.88
+# Measured over 10 seeds x 10 cycles at the current defaults. See CLAUDE.md.
+calibrated: false
+realized_r_per_trade: 0.477
+notes: >
+  Realizes +0.48 R against a nominal +0.33 R. The regime sigmoid lifts the win
+  rate above nominal, so this is a comfortably profitable trader, not a
+  breakeven one.

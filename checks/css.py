@@ -1,0 +1,129 @@
+"""checks/css.py — the stylesheet's own invariants.
+
+**A CSS CUSTOM PROPERTY FAILS SILENTLY, AND THAT IS THE WHOLE REASON THIS FILE
+EXISTS.** There is no error, no console warning and no visual hint that
+anything is wrong with the rule itself: an undeclared or self-referential
+`var()` is invalid at computed-value time, so the declaration is simply
+discarded and the property falls back to `inherit`. A border vanishes. A label
+turns the colour of the text above it. The page still renders, still passes
+every server-side check, and still looks broadly right in a screenshot taken
+from the theme that happens to work.
+
+27 Oct 2026: tokenising the palette inserted the token block BEFORE running the
+literal-to-token substitution, so the substitution rewrote the new declarations
+into `--good: var(--good)`. Twenty-eight custom properties named themselves.
+Every rule using one of them lost its value, the page title disappeared, panel
+borders went, and it shipped -- because nothing in this repo reads the
+stylesheet and the only way to see it was to open the page in the theme that
+broke.
+
+So: three invariants, each of which that incident would have failed.
+
+    1. no custom property may reference itself
+    2. every `var(--x)` without a fallback must be declared
+    3. every themed token must exist in BOTH themes
+
+The third is what stops a light theme shipping with a dark-only token in it --
+the same bug one layer along, where the value is valid and simply never
+changes.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+PAGE = Path(__file__).resolve().parents[1] / "wwa" / "live" / "web" / "dashboard.html"
+
+#: Tokens that are deliberately theme-independent. A font stack does not have a
+#: light variant, and pretending it might would make rule 3 noise.
+THEME_FREE = {"--font-family"}
+
+failures: list[str] = []
+
+
+def check(label: str, got, want=True) -> None:
+    ok = got == want
+    print(f"  {'ok  ' if ok else 'FAIL'}  {label}: {got!r}"
+          + ("" if ok else f"  (want {want!r})"))
+    if not ok:
+        failures.append(label)
+
+
+def _block(css: str, pattern: str) -> dict[str, str]:
+    """The declarations inside one rule, as {token: value}."""
+    m = re.search(pattern + r"\s*\{(.*?)\n        \}", css, re.S)
+    if not m:
+        return {}
+    return {k: v.strip()
+            for k, v in re.findall(r"(--[a-z0-9-]+)\s*:([^;]*);", m.group(1))}
+
+
+def main() -> int:
+    css = PAGE.read_text(encoding="utf-8")
+    css = css[css.index("<style>"):css.index("</style>")]
+
+    dark = _block(css, r":root(?!\[)")
+    light = _block(css, r':root\[data-theme="light"\]')
+    print(f"\n1. the palette: {len(dark)} tokens dark, {len(light)} light")
+    check("the dark theme declares a palette", len(dark) > 40, True)
+    check("...and the light theme answers it", len(light) > 40, True)
+
+    # -- 1. nothing names itself ---------------------------------------------
+    #
+    # `--good: var(--good)` is not a fallback to some earlier value. There is
+    # no earlier value; a custom property cannot refer to its own cascade.
+    print("\n2. no property references itself")
+    circular = sorted(t for t, v in list(dark.items()) + list(light.items())
+                      if f"var({t})" in v)
+    check("no token is defined as itself", circular, [])
+
+    # -- 2. every var() resolves ---------------------------------------------
+    #
+    # Only those WITHOUT a fallback: `var(--mono, monospace)` is a deliberate
+    # optional, and demanding a declaration for it would be demanding a token
+    # nobody wants.
+    print("\n3. every var() without a fallback is declared")
+    used = set(re.findall(r"var\((--[a-z0-9-]+)\s*\)", css))
+    undeclared = sorted(used - set(dark))
+    check("no rule reads a token that does not exist", undeclared, [])
+
+    # -- 3. a theme is not half a theme --------------------------------------
+    print("\n4. every token the page uses exists in both themes")
+    themed = (used & set(dark)) - THEME_FREE
+    only_dark = sorted(themed - set(light))
+    check("no token is dark-only", only_dark, [])
+    stray = sorted(set(light) - set(dark))
+    check("...and none is light-only", stray, [])
+
+    # -- 4. the toggle is wired ----------------------------------------------
+    #
+    # Cheap, and it is the difference between a theme that exists and one that
+    # can be reached. The <head> script matters as much as the button: set from
+    # the end of the body it works and flashes the wrong theme on every load.
+    print("\n5. the toggle")
+    full = PAGE.read_text(encoding="utf-8")
+    head = full[:full.index("<style>")]
+    check("the theme is set before the first paint",
+          "dataset.theme" in head, True)
+    check("a stored choice outranks the OS",
+          "localStorage.getItem('wwa-theme')" in head, True)
+    check("the button exists", full.count('id="theme-switch"'), 1)
+    check("...and is wired", 'getElementById("theme-switch").addEventListener'
+          in full, True)
+    check("color-scheme is declared for both",
+          css.count("color-scheme:"), 2)
+
+    print("\n" + "=" * 60)
+    if failures:
+        print(f"{len(failures)} STYLESHEET CHECK(S) FAILED")
+        for f in failures:
+            print("  -", f)
+        return 1
+    print("ALL STYLESHEET CHECKS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,136 @@
+# Baseline simulation settings.
+#
+# This file is the single source of truth for every SimulationConfig field that
+# is NOT a property of the trader (see profiles/) or of the prop firm (see
+# firms/). The CLI and the dashboard both start here, so they cannot drift the
+# way they used to -- the CLI once defaulted to a 3-trade day and a 0.55 common
+# shock while the dashboard used 5 and 0.03, and the two reported different
+# numbers for what looked like the same run.
+#
+# Values below follow "The Revolving Door Strategy — Complete Field Guide"
+# (docs/), which is the specification this simulator is measured against. Where
+# a value differs from the guide, the comment says why.
+
+# --- Horizon --------------------------------------------------------------
+# THE UNIT IS A TRADE. Nothing in this model is denominated in weeks: the
+# horizon is `cycles * trades_per_cycle` trades, the ladder is measured in
+# trades, and the duty cycle is measured in trades. `trades_per_day` survives
+# only for day-stamped accounting on the event log.
+cycles: 10                      # blocks of trades
+trades_per_cycle: 10            # trades per block -> 100 trades total
+trades_per_day: 2
+seed: 41
+
+# --- Capital --------------------------------------------------------------
+# Guide, phase 1: "$5K-$10K personal capital -> 15-20 evaluations via Golden
+# Bullet." At $500 a go, 7500 buys 15.
+initial_fee_bankroll: 7500.0
+
+# --- Risk (whole-number percents, divided by 100 at the point of use) ------
+# Guide rule 06: aggressive eval risk 4-4.5% (Golden Bullet). Rule 07: funded
+# risk 1% fixed, "protect the golden goose".
+eval_p1_risk_pct: 1.0
+eval_p2_risk_pct: 1.0
+funded_risk_pct: 1.0
+loss_risk_multiplier: 1.0      # evaluations only; funded accounts stay flat
+max_risk_pct: 4.5              # hard cap; was 3.5, which clipped every eval trade
+
+# --- The three levels -----------------------------------------------------
+# P1, P2 and FUNDED are ONE structure with three sets of numbers. Each level
+# holds a fixed number of seats, ladders every account that enters it, and runs
+# its own duty cycle. Nothing below is special-cased by level -- change a number
+# here and only that level changes.
+#
+#   seats                how many accounts the level holds at once. A seat is a
+#                        permanent row on the rotation calendar; an empty row is
+#                        information. Sized by the guide's capital split:
+#                        funded $500K = 5 x $100K, P2 $500K held ready, P1
+#                        $200-300K of evaluations in flight.
+#   stagger_trades       THE LADDER, in two parts. Seat k of a level opens at
+#                        `k * rung`, which is the opening ramp: A0 starts at
+#                        trade 0, A1 at 5, ... A4 at 20. And no two entrants to
+#                        a level may start on the same trade -- a second account
+#                        arriving on a trade already claimed is pushed one rung
+#                        on. That is the only way co-live accounts can
+#                        decorrelate at entry, since they all take the identical
+#                        trade.
+#
+#                        5, because the rung has to be wide enough to see and to
+#                        matter. At 1 the ramp was over by trade 4 and a
+#                        colliding entrant was separated by a single trade --
+#                        less than the duty cycle already gave it. The guide's
+#                        calendar column is a week and ours is a trade, so
+#                        "activate weekly" has no exact rate here; what it fixes
+#                        is the SHAPE, one account per rung:
+#
+#                          trade  0   A0
+#                          trade  5   A0 A1
+#                          trade 10   A0 A1 A2
+#                          trade 15   A0 A1 A2 A3
+#                          trade 20   A0 A1 A2 A3 A4
+#
+#                        after which the duty cycle below keeps four of the five
+#                        trading and one resting, forever.
+#   rotation_on_trades   THE DUTY CYCLE. Trades ON then trades OFF, phased by
+#   rotation_off_trades  SEAT, so the seats of a level rest in turn instead of
+#                        the whole level resting at once. Set either to 0 to
+#                        leave this level always on.
+#
+# 4 ON / 1 OFF, in trades: the guide's ratio at this model's grain.
+phases:
+  eval1:
+    seats: 5
+    stagger_trades: 1
+    rotation_on_trades: 4
+    rotation_off_trades: 1
+  eval2:
+    seats: 5
+    stagger_trades: 1
+    rotation_on_trades: 4
+    rotation_off_trades: 1
+  funded:
+    seats: 5
+    stagger_trades: 1
+    rotation_on_trades: 4
+    rotation_off_trades: 1
+
+# The guide's rotation calendar is FIVE accounts, entering one block apart:
+# Acc 1 in W1, Acc 2 in W2, ... Acc 5 in W5. That is this number, and the P1
+# `seats` above has to be at least as large or the last rungs have nowhere to
+# sit. The fees all leave the bankroll at trade 0; only the starts are laddered.
+initial_accounts: 5             # evaluations BOUGHT at trade 0 (started on a ladder)
+p2_buffer_cap: 5                # accounts queued for a Phase 2 seat
+funded_buffer_cap: 5            # accounts queued for a funded seat
+
+# --- Revolving Door deployment -------------------------------------------
+# Every account live on a step takes that step's trade, so accounts can only
+# decorrelate by NOT being alive together:
+#   "Accounts don't start simultaneously. Different accounts experience
+#    different equity curve segments. This is the foundational mechanism --
+#    time-diversification."
+# The per-level ladder and duty cycle above are that mechanism. This switch
+# turns the whole ladder off, which reproduces the copy-all failure mode.
+stagger_enabled: true
+execution_noise_std: 0.05       # fill slippage on a SHARED winner's R; never flips win/loss
+
+# --- Market model ---------------------------------------------------------
+common_shock_std: 0.03
+rr_min: 0.2
+rr_max: 5.0                     # 2.0 clipped the right tail off every profile
+regime_switch_prob: 0.02
+
+# --- Account rules --------------------------------------------------------
+profit_reset_after_lock: true   # lock the excess and keep trading, don't retire
+
+# --- Artifacts ------------------------------------------------------------
+output_dir: artifacts/wwa_simulation
+
+# --- Batch analysis (CLI only) -------------------------------------------
+generate_sweep: false
+sweep_rr_min: 0.8
+sweep_rr_max: 5.0
+sweep_rr_steps: 10
+sweep_win_min: 0.25
+sweep_win_max: 0.7
+sweep_win_steps: 10
+monte_carlo_runs: 100

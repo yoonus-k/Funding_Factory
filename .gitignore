@@ -1,13 +1,46 @@
-# Created by pytest automatically.
-.pytest_cache/
+# One repository, two runtimes: the agents (Windows/Wine + MetaTrader5) and the
+# control plane (Linux venv + fastapi/numpy/pandas). This file covers both.
+
+# ---- Python, everywhere ---------------------------------------------------
 __pycache__/
-
+*.py[cod]
+.pytest_cache/
 .venv/
-# Machine-local setup state written by the setup window.
-agents/.setup.json
-
+# A zipped-up venv is not source. 21MB of it even less so.
+.venv.zip
 # Build artefacts: `pip wheel .` / `python -m build` leave these behind.
 build/
 dist/
-# A zipped-up venv is not source. 21MB of it even less so.
-.venv.zip
+
+# ---- the agents (prop_hedge/) ---------------------------------------------
+# Machine-local setup state written by the setup window.
+agents/.setup.json
+
+# ---- the simulator (wwa/, checks/, ops/) ----------------------------------
+/artifacts
+# Run ledger (wwa/store/ledger.py). Local data, not source.
+# Override the location with the WWA_DB environment variable.
+wwa.db
+wwa.db-wal
+wwa.db-shm
+
+# ---- LIVE DATA AND CREDENTIALS, which must never reach a commit -----------
+# The bootstrap key is a working admin credential and the .env carries
+# deployment config. Pathless patterns, because the database follows
+# WWA_TRADESYNC_DB and does not always sit next to the code.
+tradesync.db
+tradesync.db-wal
+tradesync.db-shm
+bootstrap_admin_key.txt
+*.env
+wwa/live/*.bak
+# Snapshots pulled off the VPS for inspection in a SQL client. Same live data
+# as the file above, under a different name -- the pattern above is matched on
+# the NAME, so a copy called anything else is not covered by it.
+/snapshots/
+
+# ---- compiled EAs ---------------------------------------------------------
+# `wwa/live/ea/build/` is generated. PropHedgeSimulator.ex5 at the root is NOT
+# ignored on purpose: the Strategy Tester loads the binary, and the repo is
+# where it is published from.
+wwa/live/ea/build/

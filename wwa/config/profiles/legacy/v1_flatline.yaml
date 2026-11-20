@@ -1,0 +1,13 @@
+# Meant to grind sideways.
+name: v1_flatline
+label: Flatline
+description: Middling win rate, decent R:R, no trend in either direction.
+win_prob: 0.37
+rr_mean: 2.10
+rr_std: 0.90
+trade_acceptance: 0.90
+calibrated: false
+realized_r_per_trade: 0.479
+notes: >
+  Nominal +0.147 R, realized +0.479 R. Despite the name this is the second most
+  profitable profile in the set.

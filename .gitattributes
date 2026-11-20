@@ -1,0 +1,6 @@
+# core.autocrlf=true rewrites every text file to CRLF on checkout. That is
+# harmless for Python and fatal for anything a Linux shell parses: deploy.sh
+# reached the VPS with CRLF line endings once and died on `line 47: $'\r':
+# command not found`, having already half-run. The server-side scripts are
+# pinned to LF here so the working copy the deploy packs is the one that runs.
+*.sh text eol=lf

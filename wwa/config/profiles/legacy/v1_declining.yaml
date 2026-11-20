@@ -1,0 +1,17 @@
+# Intended as the losing trader. It is not one.
+name: v1_declining
+label: Declining
+description: Low win rate at low R:R -- the profile the guide calls the loser.
+win_prob: 0.43
+rr_mean: 1.40
+rr_std: 0.85
+trade_acceptance: 0.84
+calibrated: false
+realized_r_per_trade: 0.304
+notes: >
+  Nominal edge is +0.032 R. It realizes +0.304 R -- nearly ten times that --
+  because the sigmoid in the market model pulls the realized win rate from 0.43
+  to 0.466 and rr_max 5.0 lets the full lognormal tail through. Any run of this
+  profile is a profitable trader making money; it cannot support the zero-EV
+  claim. Fix by ADDING a calibrated profile, not by editing this one: every
+  number in CLAUDE.md was measured against it.

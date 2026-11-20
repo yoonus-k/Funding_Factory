@@ -1,0 +1,28 @@
+# The Flatline -- calibrated to the Revolving Door field guide, p4.
+#
+# The guide states a REALIZED win rate and net return; the simulator takes
+# NOMINAL inputs that pass through a regime shift, a shared shock, a sigmoid and
+# a clipped lognormal before becoming outcomes. The two numbers below were found
+# by search, not chosen -- rerun ops/calibrate_profiles.py to reproduce them.
+name: flatline
+label: The Flatline
+description: Violent swings both ways, ends breakeven. Most locks captured the upswings.
+source: "Revolving Door Strategy field guide, p4 (five equity archetypes)"
+
+win_prob: 0.3453
+rr_mean: 1.3595
+rr_std: 0.75
+trade_acceptance: 1.0    # the trader takes every valid setup; nothing is skipped
+
+calibrated: true
+realized_r_per_trade: 0.0000
+target_win_rate: 0.37
+target_net_return_pct: 0.0
+target_rd_locked: 15000
+notes: >
+  Guide target: 37% win rate, +0% net on the trader's own
+  account over 100 trades at 1% risk, which is +0.0000 R per trade.
+  Measured here: 0.3700 win rate, +0.0000 R per trade.
+  The guide says the Revolving Door still extracted $15,000 from this
+  trader; checks/doctrine.py measures whether it does, and reports the gap
+  rather than asserting it.

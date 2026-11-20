@@ -1,0 +1,56 @@
+# Prop-firm rules: what the firm charges and what it demands.
+#
+# Everything here is a term of the account agreement, not a property of the
+# trader. Swapping firms means dropping another file in this directory and
+# passing `--firm <name>`; nothing in the engine needs to change.
+
+name: wwa
+label: WWA (default)
+description: >
+  The staged-evaluation architecture the simulator was built around: two
+  evaluation phases at a fixed fee, then a funded account that locks profit
+  above a threshold instead of paying out on a schedule.
+
+eval_fee: 500.0
+eval_start_balance: 100000.0
+eval_p1_target_pct: 10.0        # profit needed to clear Phase 1
+eval_p2_target_pct: 5.0         # profit needed to clear Phase 2
+eval_fail_pct: 10.0             # drawdown that kills an evaluation
+
+funded_start_balance: 100000.0
+# NOT THE GUIDE'S NUMBERS, DELIBERATELY. The field guide's rule 01 is "lock at
+# 3%" and rule 02 is "bin losers at -6%"; these are the band the live fleet
+# actually runs, set in 145424c and kept. `checks/doctrine.py` asserts the
+# guide's figures against `checks/common.DOCTRINE_BASELINE`, which holds them,
+# so the two can disagree without either going unchecked.
+funded_lock_pct: 5.0            # guide: 3.0
+funded_fail_pct: 9.0            # guide: 6.0
+# Share of locked profit the trader keeps. Real firms pay 80-90%; the guide's
+# payout figures ($3,000 per 3% lock on $100K) are gross, so 100 reproduces
+# them and DOCTRINE_BASELINE sets it back to 100 for that reason.
+funded_profit_split_pct: 80.0   # guide: 100.0 (its figures are gross)
+
+# --- Rules the live system found and the model was missing -------------------
+# Phase 6 of docs/production_plan.md. All three are OFF here, so every figure in
+# CLAUDE.md still reproduces; fill them in from your firm's actual terms and the
+# engine starts applying them. `python fleetctl.py firm list` prints
+# what the live side has for each firm.
+#
+# The three the ENGINE applies. Others the copier tracks -- consistency rules,
+# news blackouts, weekend holding, payout cycle, copy-trading terms -- stay in
+# its database, because a config field the engine never reads is inert debt.
+
+# Percent of the DAY's opening balance. The single most common cause of a real
+# failed evaluation, and until Phase 6 this model had no such rule at all --
+# only the total drawdown below. Expect pass rates to fall when you set it.
+daily_loss_pct: null
+
+# An account cannot clear a phase until it has traded on this many distinct
+# days. The default fleet passes Phase 1 in a handful of trades, which no firm
+# would actually pay out on.
+min_trading_days: null
+
+# Many firms return the evaluation fee with the first payout. It lands in the
+# bankroll, which then buys more evaluations -- so this materially changes the
+# fee-recycling arithmetic the whole strategy rests on.
+eval_fee_refundable: false
