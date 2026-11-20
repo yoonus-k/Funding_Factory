@@ -28,6 +28,21 @@ Things that follow from that, and are easy to get wrong:
 * **Deployment is per-part.** `tradesync/live/push.ps1` tars the `tradesync` directory by
   name and `deploy/install_vps.sh` ships the agent; neither deploys the
   repository.
+* **THERE ARE SIX TERMINAL DIRECTORIES AND ONLY THREE TERMINALS IN USE.**
+  `MT5-M` is the master and carries `Trade_M`. ONE slave terminal carries
+  `Trade_S` -- currently `MT5-1`, the FundedNext account, reporting as
+  `Slave_FN_P2`. **`MT5-2` IS THE EXNESS TERMINAL AND MUST CARRY NO EA AT
+  ALL**: it exists for the hedge agent, which is Python driving MT5 over the
+  `MetaTrader5` package, not an expert on a chart. `MT5-3/4/5` are parked
+  leftovers from when the ladder ran five evaluations.
+  So **a missing `Expert=` line in `MT5-2/startup.ini` is CORRECT and is not a
+  fault.** It was read as one on 20 Nov 2026 and "fixed", which attached
+  `Trade_S` to the hedge broker's terminal; the heal timer then restarted that
+  terminal and loaded it. No harm came of it -- the node was unbound, so
+  `routed_instructions` had nothing for it and it held no mappings -- but the
+  EA's heuristic duplicate-guard adopts positions it believes it opened, and
+  the hedge agent's own XAU positions were sitting right there. Check which
+  terminal is which BEFORE reading its configuration as broken.
 * **All MQL5 is under `mql5/`, and `mql5/tester/` is one self-contained
   unit.** `PropHedgeSimulator.mq5` includes `"Include/..."` relative to
   itself and `Scripts/Validate_PortfolioMath.mq5` includes

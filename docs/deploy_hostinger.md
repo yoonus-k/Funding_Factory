@@ -272,9 +272,38 @@ slaves and `https://sync.yourdomain.com` on the master. It is matched against th
 URL string, so the entry has to match `API_URL` exactly — a mismatch fails every
 request with error 4014 and no other symptom.
 
-`Trade_M.mq5` goes on the master terminal, `Trade_S.mq5` on each slave. They
-ship as source: compile them in MetaEditor on the box (F7) rather than copying a
-`.ex5` from elsewhere.
+`Trade_M.mq5` goes on the master terminal, `Trade_S.mq5` on the slave. They
+ship as source and are compiled ON THE BOX, never by copying a `.ex5` from
+elsewhere -- and it does not need the GUI. MetaEditor compiles headlessly under
+Wine, which is how the 20 Nov 2026 rebuild was done:
+
+```bash
+# from the repo, ship the current source
+ssh root@HOST 'mkdir -p /root/.wine/drive_c/ff-build'
+scp mql5/copier/Trade_M.mq5 mql5/copier/Trade_S.mq5 root@HOST:/root/.wine/drive_c/ff-build/
+
+# compile with the box's own MetaEditor; neither EA has an #include, so they
+# build standalone wherever they sit
+ssh root@HOST 'export DISPLAY=:20 WINEDEBUG=-all
+  ME=/root/.wine/drive_c/MT5-1/MetaEditor64.exe
+  for n in M S; do
+    wine "$ME" /compile:"C:\ff-build\Trade_$n.mq5" /log:"C:\ff-build\c_$n.log" >/dev/null 2>&1
+    tr -d "\0" < /root/.wine/drive_c/ff-build/c_$n.log | grep -a Result | tail -1
+  done'
+```
+
+**MetaEditor's exit code is the FILE COUNT, not an error count** -- the log's
+`Result:` line is the only truth, and the log is UTF-16, hence the `tr -d`.
+A missing source file produces no `Result:` line at all rather than an error.
+
+Install into `MQL5/Experts/TradeSync/` on the terminal that needs it, and point
+`startup.ini` at it: `Expert=TradeSync\Trade_S` with
+`ExpertParameters=trade_slave.set`. **Both halves have to agree with the disk.**
+On 20 Nov 2026 every terminal read `ExpertParameters=wwa_slave.set` while the
+file was `trade_slave.set`: the rename moved the file and left the reference, so
+the EA loaded with its COMPILED DEFAULTS -- no `SLAVE_ID`, therefore an unknown
+node id, therefore routed nothing. It only worked at all because the EAs had
+been re-attached by hand, which the next restart would have undone.
 
 ---
 
