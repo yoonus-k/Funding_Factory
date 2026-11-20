@@ -187,7 +187,32 @@ class LiveView(RunView):
         # Clearing Phase 2 means having cleared Phase 1, whether or not the
         # earlier transition was ever written down -- an account seeded
         # straight into eval2 is a real thing the dashboard allows.
-        return p1 | p2, p2
+        p1 |= p2
+
+        # **AND WHERE AN ACCOUNT STANDS IS ALSO A RECORD OF HAVING PASSED.**
+        # `control.account_set` can edit `phase` as a CORRECTION, and writes
+        # no `phase_transition` by design -- nothing appears on the calendar
+        # and no seat changes hands. The consequence nobody had followed is
+        # here: the funnel derives its passes from those rows, so one
+        # hand-corrected phase left an account that had reached `funded`
+        # absent from both sets. Inflow then never matched outflow again and
+        # the page carried its "this chart is lying" banner permanently.
+        #
+        # Measured on the live fleet: account 37, phase funded, status failed,
+        # zero transitions -- `p1: False, funded: False` on every render.
+        #
+        # This is the same argument as the paragraph above, one step further
+        # out: standing at a level means having cleared the ones beneath it,
+        # however the account got there. A transition still carries the WHEN,
+        # which is what puts the marker on the calendar; this only carries
+        # the WHETHER, which is all conservation asks.
+        for r in conn.execute("SELECT account_id, phase FROM prop_account"):
+            account, phase = int(r["account_id"]), r["phase"]
+            if phase == Phase.FUNDED:
+                p1.add(account); p2.add(account)
+            elif phase == Phase.EVAL2:
+                p1.add(account)
+        return p1, p2
 
     #: Filled by `_build`. Empty is the honest answer for a fleet with no
     #: recorded transition, not a reason to fall back to the trade stream --

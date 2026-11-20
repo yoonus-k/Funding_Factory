@@ -5673,35 +5673,25 @@
         //
         // The terminals carry no key at all -- they reach the API over
         // loopback. See tradesync/live/auth.py.
-        /* **CARRY THE OLD KEYS OVER ONCE.** These are values in somebody's
-           browser, not names in this file: renaming the legacy keys to `tradesync_*`
-           without this makes every open dashboard forget its key and prompt
-           for it again, and lose the tab, sub-tab, rail state and language
-           it had remembered. Runs before anything reads them, and only fills
-           a key that is not already set, so it cannot clobber a new value. */
-        (function carryLegacyKeys() {
-            const moved = {
-                'tradesync_dashboard_key': 'tradesync_dashboard_key',
-                'tradesync_lang': 'tradesync_lang',
-                'tradesync_tab': 'tradesync_tab',
-                'tradesync_factory_sub': 'tradesync_factory_sub',
-                'tradesync_hedge_pick': 'tradesync_hedge_pick',
-                'tradesync_journey_open': 'tradesync_journey_open',
-                'tradesync_sub_factory': 'tradesync_sub_factory',
-                'tradesync_sub_guardrails': 'tradesync_sub_guardrails',
-                'tradesync.rail.collapsed': 'tradesync.rail.collapsed',
-            };
-            try {
-                for (const [from, to] of Object.entries(moved)) {
-                    const old = localStorage.getItem(from);
-                    if (old !== null && localStorage.getItem(to) === null) {
-                        localStorage.setItem(to, old);
-                    }
-                    if (old !== null) localStorage.removeItem(from);
-                }
-            } catch (e) { /* private window, blocked storage: nothing to carry */ }
-        })();
+        /* **THE KEY CARRY-OVER IS GONE, AND LEAVING IT IN WAS THE BUG.**
+           It copied nine remembered values from their pre-rename names to
+           their current ones and then deleted the originals. The rename that
+           created the new names rewrote BOTH SIDES of its map, so every pair
+           became `x -> x` -- and the loop then read `x`, skipped the copy
+           because `x` was already set, and removed `x` anyway.
 
+           So the page wiped the dashboard key, the language, the active tab,
+           both sub-tabs, the hedge pick, the journey state and the rail on
+           EVERY LOAD: it prompted for the key every time and came back in
+           English on tab one. Exactly what the old comment here said the
+           function existed to prevent.
+
+           It is deleted rather than repaired because repairing it means
+           naming the old keys again, and that name is not coming back. The
+           cost is one re-entry of the dashboard key per browser; everything
+           after that sticks, which is more than the function was managing.
+           Values stored under the old names are simply left where they are.
+        */
         const KEY_STORE = 'tradesync_dashboard_key';
 
         function apiKey() {
@@ -6768,13 +6758,13 @@
             "STOP": "إيقاف", "RESUME": "استئناف", "checking…": "جارٍ الفحص…",
 
             // -- tabs --------------------------------------------------
-            "🏦 Fleet": "🏦 الأسطول",
-            "🪜 Pipeline & Ladder": "🪜 المسار والسلّم",
-            "📜 Trades History": "📜 سجل الصفقات",
-            "🛡 Guardrails": "🛡 الحمايات",
-            "💵 Money": "💵 المال",
-            "🖥 Terminals & Trades": "🖥 المنصات والصفقات",
-            "🏭 Factory": "🏭 المصنع",
+            "Fleet": "الأسطول",
+            "Pipeline & Ladder": "المسار والسلّم",
+            "Trades History": "سجل الصفقات",
+            "Guardrails": "الحمايات",
+            "Money": "المال",
+            "Terminals & Trades": "المنصات والصفقات",
+            "Factory": "المصنع",
             "🛡 Alerts": "🛡 التنبيهات", "📅 News": "📅 الأخبار",
             "🔔 Channel": "🔔 القناة",
             "⚡ Now": "⚡ الآن", "💰 Hedge": "💰 التحوّط",
@@ -6992,6 +6982,15 @@
             root.querySelectorAll("option").forEach(el => {
                 const v = AR[String(el.textContent).trim()];
                 if (v) el.textContent = v;
+            });
+            // A COLLAPSED SIDEBAR IS NOTHING BUT TOOLTIPS. The rail hides every
+            // label and leaves the icon, so `title` is the only word a reader
+            // gets -- and an attribute is not a text node, so the walk above
+            // could never reach it. An exact dictionary hit is required, as in
+            // the placeholder pass, so a title carrying live figures is left be.
+            root.querySelectorAll("[title]").forEach(el => {
+                const v = AR[String(el.title).trim()];
+                if (v) el.title = v;
             });
         }
 

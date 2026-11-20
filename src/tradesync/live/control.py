@@ -1915,7 +1915,18 @@ def promote(conn: sqlite3.Connection, account_id: int, to_phase: str,
                     (account_id,)).fetchone()["routing_lock_reason"] \
             == safety.TARGET_LOCK_REASON:
         unlocked = safety.unlock_account(conn, account_id, actor)
+    # **THE ALERT IS KEYED BY THE STAGE, AND THIS CLEARED THE UNKEYED NAME.**
+    # `check_limits` raises it as `target_reached:<id>:<phase>` so that each
+    # level announces its own pass -- and cleared only the CURRENT phase's key.
+    # Promoting therefore left the alert of the phase being LEFT raised with
+    # nothing able to take it down ever again: the raise site only ever tries
+    # the phase the account is on now, and the account is never on that one
+    # again. A permanent warn on the page for a target two levels back, which
+    # is the "alert you learn to scroll past" this system has paid for once.
+    # It also made a FUNDED account read as awaiting a pass it is exempt from.
+    # The unsuffixed name is cleared too, for rows written before the suffix.
     safety.clear_alert(conn, f"{safety.TARGET_REACHED}:{account_id}")
+    safety.clear_alert(conn, f"{safety.TARGET_REACHED}:{account_id}:{row['phase']}")
     safety.audit(conn, actor, "promote", "account", str(account_id),
                  after={"from": row["phase"], "to": to_phase, "evidence": evidence,
                         "login": login, "unlocked": unlocked})

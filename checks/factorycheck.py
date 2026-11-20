@@ -43,6 +43,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import tradesync as _ts
 PKG = Path(_ts.__file__).resolve().parent
 
+# THE INSTRUMENT STRING IS THE FEED'S, NOT A TIDIED VERSION OF IT.
+# `news.hedge_window` filters `instrument IN (policy.news_instruments)`, and
+# the shipped policy carries this exact string because that is what FTMO's
+# calendar publishes -- 10 events in 8 weeks, every one high impact. Seeding a
+# row as a bare "USD" writes an event no filter can match, so the window never
+# opens and FOUR checks here failed on every run against correct product code.
+FEED_INSTRUMENT = "USD + US Indices + XAUUSD + DXY"
+
 from tradesync.live import (control, factory, fleet, hedger, news, router, safety,
                       schema)
 from tradesync.live.db import init_risk, now as now_iso
@@ -1146,7 +1154,7 @@ def test_the_margin_comes_from_the_broker_not_from_arithmetic():
                         impact, restriction, event_type, ignored,
                         first_seen, last_seen)
                     VALUES ('test',?,?,?,?,0,'release',0,?,?)""",
-                 (now.isoformat(), "FOMC Statement", "USD", "high",
+                 (now.isoformat(), "FOMC Statement", FEED_INSTRUMENT, "high",
                   _ago(60), _ago(60)))
     r = rows()
     check("the news row is in the desk's zone",
@@ -1170,7 +1178,7 @@ def test_the_hedge_news_window_is_not_the_prop_firms():
                         impact, restriction, event_type, ignored,
                         first_seen, last_seen)
                     VALUES ('test',?,?,?,?,0,'release',0,?,?)""",
-                 (at.isoformat(), "Non-Farm Payrolls", "USD", "high",
+                 (at.isoformat(), "Non-Farm Payrolls", FEED_INSTRUMENT, "high",
                   _ago(60), _ago(60)))
     conn.execute("INSERT OR REPLACE INTO meta (key,value) VALUES "
                  "('news_last_refresh',?), ('news_last_refresh_status','ok')",

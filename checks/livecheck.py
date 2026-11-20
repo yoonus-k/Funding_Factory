@@ -112,15 +112,34 @@ if calendar is not None:
           set(calendar["seats"]) == set(Phase.ORDER), str(calendar["seats"]))
     # The ladder is the reason the chart exists; a live fleet with every seat
     # opening on the same signal has lost it.
+    #
+    # **ONLY WHERE A RUNG IS CONFIGURED, THOUGH.** `<phase>_stagger_trades`
+    # is the rung, and at 0 every seat opens on the same signal BY SETTING:
+    # `first_activation(k)` is `k * rung`. Asserting a staircase there reports
+    # the operator's own configuration as a defect -- and this fleet is
+    # funded-only now, with the eval levels at 0 seats, so the levels that
+    # still carry tenancies are precisely the ones with no rung. Both checks
+    # failed on every run against a fleet that is doing what it was told.
+    #
+    # Same disease and same cure as the empty calendar above: a suite that
+    # always fails is a suite nobody reads.
     seating = results["get_seating"]
-    opens = seating.groupby("phase")["start_step"].nunique()
-    check("entrants do not all start on the same signal",
-          bool((opens > 1).any()) or len(seating) <= 1,
-          f"distinct start signals per level: {opens.to_dict()}")
-    starts = seating[["phase", "start_step"]]
-    check("no two tenancies at a level share a start signal",
-          not starts.duplicated().any(),
-          str(starts[starts.duplicated(keep=False)].to_dict("records")))
+    rungs = {phase: live.config.stagger_for(phase) for phase in set(seating["phase"])}
+    laddered = seating[seating["phase"].map(lambda p: rungs.get(p, 0) > 0)]
+    if laddered.empty:
+        print("  skipped -- no level holding a tenancy has a rung: "
+              + ", ".join(f"{p}_stagger_trades={r}" for p, r in sorted(rungs.items()))
+              + ".")
+        print("  There is no ladder to find, which is a setting, not a fault.")
+    else:
+        opens = laddered.groupby("phase")["start_step"].nunique()
+        check("entrants do not all start on the same signal",
+              bool((opens > 1).any()) or len(laddered) <= 1,
+              f"distinct start signals per level: {opens.to_dict()}")
+        starts = laddered[["phase", "start_step"]]
+        check("no two tenancies at a level share a start signal",
+              not starts.duplicated().any(),
+              str(starts[starts.duplicated(keep=False)].to_dict("records")))
 
 
 section("4. THE FUNNEL CONSERVES")

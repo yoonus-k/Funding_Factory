@@ -47,7 +47,10 @@ PAGE = PKG / "live" / "web" / "dashboard.html"
 
 #: Tokens that are deliberately theme-independent. A font stack does not have a
 #: light variant, and pretending it might would make rule 3 noise.
-THEME_FREE = {"--font-family"}
+# Tokens with no light counterpart BY DESIGN. Geometry is not a colour: the
+# header is 58px tall and the rail 216px wide in both themes, so demanding a
+# light variant would be demanding a duplicate that can only ever drift.
+THEME_FREE = {"--font-family", "--hdr-h", "--rail-w"}
 
 failures: list[str] = []
 
@@ -61,13 +64,29 @@ def check(label: str, got, want=True) -> None:
 
 
 def _block(css: str, pattern: str) -> dict[str, str]:
-    """The declarations inside one rule, as {token: value}."""
-    m = re.search(pattern + r"\s*\{(.*?)\n        \}", css, re.S)
-    if not m:
-        return {}
-    return {k: v.strip()
-            for k, v in re.findall(r"(--[a-z0-9-]+)\s*:([^;]*);", m.group(1))}
+    """Every declaration under rules matching `pattern`, as {token: value}.
 
+    **IT USED TO READ ONE RULE, AND THE PAGE HAS MORE THAN ONE.** The old
+    body was a single `re.search` for a block closing with a newline and
+    eight spaces, so it found the first MULTI-LINE `:root` and nothing else.
+    The layout tokens are declared compactly beside the rules that use them,
+
+        :root { --hdr-h:58px; }
+        :root { --rail-w:216px; }
+        :root.rail-collapsed { --rail-w:62px; }
+
+    and all three were invisible to it. Check 3 then reported `--hdr-h` and
+    `--rail-w` as read-but-never-declared -- a FALSE alarm against a page
+    that is correct. A stylesheet check that cries wolf is one nobody reads,
+    which is how 28 self-referential tokens shipped in the first place.
+
+    `finditer` takes both shapes, and a later rule wins, as the cascade does.
+    """
+    found: dict[str, str] = {}
+    for m in re.finditer(pattern + r"\s*\{(.*?)\}", css, re.S):
+        found.update({k: v.strip() for k, v in
+                      re.findall(r"(--[a-z0-9-]+)\s*:([^;]*);", m.group(1))})
+    return found
 
 def main() -> int:
     css = PAGE.read_text(encoding="utf-8")

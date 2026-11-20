@@ -861,10 +861,17 @@ try:
     # threshold is claimed repeatedly and the surplus there is real money.
     #
     # The fixture is arithmetic, not a magic number: 100k start, 10% target,
-    # balance parked at 108,000 leaves $2,000 to go. 1% risk on 108,000 makes
-    # 1R = $1,080, so the account needs 2,200/1,080 = 2.037R once the 0.2%
-    # ($200) buffer is added -- comfortably inside the 3R the master is aiming
-    # for, which is what makes the trim visible at all.
+    # balance parked at 108,000 leaves $2,000 to go. **1R IS A PERCENT OF THE
+    # STARTING BALANCE, NOT OF THE BALANCE TODAY** -- so 1% is $1,000, not the
+    # $1,080 this check used to assume, and the account needs 2,200/1,000 =
+    # 2.2R once the 0.2% ($200) buffer is added. Comfortably inside the 3R the
+    # master is aiming for, which is what makes the trim visible at all.
+    #
+    # `router.risk_amount_for` says why at length and it is load-bearing: the
+    # fail line, the daily line, the target and K are all denominated in the
+    # opening figure, so sizing off today's balance makes three losses at the
+    # operator's own number add up to nine tenths of the allowance. This check
+    # was measuring the old behaviour and failing against the corrected code.
     # -----------------------------------------------------------------------
     print("\n== an evaluation's take profit is trimmed to its own target ==")
     subject = account_ids[0]
@@ -881,7 +888,7 @@ try:
     ok("the evaluation gets its own take profit", trimmed is not None,
        f"decision {row[1] if row else '-'}, tp {trimmed}")
 
-    expected = 1.1000 + (2200.0 / 1080.0) * 0.0100
+    expected = 1.1000 + (2200.0 / 1000.0) * 0.0100
     ok("and it lands just past the target, not at the master's",
        trimmed is not None and abs(trimmed - expected) < 0.0002 and trimmed < 1.1300,
        f"{trimmed} vs master 1.13 (wanted {expected:.5f})")
@@ -2015,9 +2022,20 @@ try:
         return row["severity"] if row else None
 
     fresh_stamp = (release + timedelta(days=400)).replace(microsecond=0).isoformat()
-    ok("a quiet calendar with a healthy feed warns, it does not shout",
+    # **IT RAISES NOTHING AT ALL, AND THAT IS THE THIRD ANSWER HERE.** This
+    # asked for a `warn`, which was itself the fix for a `critical` that held
+    # /health at degraded for 32 hours with the feed reporting ok. The warn
+    # was no better: the quiet stretch is most of the month, so it sat on the
+    # Safety page permanently and came back from every dismissal, over a
+    # detail that read `stale: false, refresh_ok: true`. An alert whose own
+    # text says it is not a fault should not be an alert -- a healthy feed
+    # with nothing scheduled is STATUS, and the News tab already shows the
+    # next release and the last refresh. Downgrading the severity treated the
+    # symptom; clearing it answers the question. The two genuinely bad states
+    # below are untouched, which is what keeps this from being a silence.
+    ok("a quiet calendar with a healthy feed raises nothing at all",
        staleness(news_last_refresh=fresh_stamp,
-                 news_last_refresh_status="ok") == "warn",
+                 news_last_refresh_status="ok") is None,
        "no restricted release scheduled is a quiet week, not a broken guard")
     ok("...and the SAME condition with a failing fetch is critical",
        staleness(news_last_refresh=fresh_stamp,

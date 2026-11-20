@@ -110,6 +110,20 @@ global.localStorage = {
 // nothing: the stub DOM holds no text nodes, so this proves the walk is
 // reached and does not throw, not that it translates.
 global.NodeFilter = { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 };
+
+/* The sidebar mirrors the active tab's sub-tabs through a MutationObserver,
+ * because the sub-tab is switched from several places and a mirror refreshed
+ * from only one of them goes stale. Node has no such global, so the page
+ * threw `ReferenceError: MutationObserver is not defined` at boot and BOTH
+ * render checks failed -- against a page that is fine in a browser.
+ *
+ * It never fires, and that is honest rather than lazy: this DOM is static, so
+ * a real observer would have nothing to report either. Same bargain as the
+ * TreeWalker above -- it proves the wiring is reached and does not throw. */
+global.MutationObserver = class {
+  constructor(callback) { this.callback = callback; }
+  observe() {} disconnect() {} takeRecords() { return []; }
+};
 /* THE PAGE BOOTS ITSELF: `pollDashboard()` runs at the bottom of the script,
  * so `renderDashboard` is called once during the eval below, before this file
  * calls anything. Answering that with `{}` made the boot throw into stderr on
@@ -250,9 +264,16 @@ api.__setJSON(async (url) => {
         + latin.slice(0, 5).map(([k]) => k).join(', '));
     }
     if (process.env.TRADESYNC_LANG === 'ar') {
-      const sample = api.t('🏭 Factory');
-      console.log(sample !== '🏭 Factory'
-        ? 'PASS the page boots in Arabic'
+      /* THE SAMPLE COMES OUT OF THE DICTIONARY, never a literal typed here.
+       * This asked for `t('🏭 Factory')` -- a key that stopped existing the
+       * day the sidebar split its emoji into its own <span>, so the one check
+       * that proves the page boots translated started reporting the PROBE's
+       * staleness as a page defect. Any entry answers the actual question,
+       * which is whether `applyLang` ran and `t` consults AR at all. */
+      const [key, want] = Object.entries(api.AR)[0];
+      const got = api.t(key);
+      console.log(got === want
+        ? `PASS the page boots in Arabic | t(${JSON.stringify(key)}) is translated`
         : (failures++, 'FAIL the page boots in Arabic | t() returned English'));
     }
   }
