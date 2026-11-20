@@ -221,7 +221,7 @@ def _geometry(seats: dict, order: tuple) -> tuple[dict, dict, float]:
     row_of, extent = {}, {}
     cursor = 0.0
     for phase in order:
-        count = max(int(seats.get(phase, 0)), 1)
+        count = max(int(seats.get(phase, 0)), 0)
         for seat in range(count):
             row_of[(phase, seat)] = cursor + seat
         extent[phase] = (cursor, cursor + count)
@@ -291,6 +291,10 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
     seating = calendar.get("seating")
     seats = calendar.get("seats", {})
     order = tuple(reversed(BAND_ORDER)) if pipeline_first else BAND_ORDER
+    # A level configured to zero seats is one this ladder does not run, so it
+    # gets no band, no title and no gap. Nothing changes for a configuration
+    # that gives every level seats, which is every simulator run.
+    order = tuple(p for p in order if int(seats.get(p, 0)) > 0) or order
     total_steps = int(calendar.get("total_steps", 1))
 
     has_forecast = forecast is not None and not forecast.empty
@@ -370,7 +374,7 @@ def rotation_calendar(calendar: dict, cursor: int | None = None,
          "y1": row_of[(phase, seat)] + 1 - CELL_INSET,
          "x0": dlo - 0.5, "x1": dhi + 0.5,
          "label": f"S{seat + 1}", "band": BAND_TITLE[phase]}
-        for phase in order for seat in range(max(int(seats.get(phase, 0)), 1))
+        for phase in order for seat in range(max(int(seats.get(phase, 0)), 0))
     ])
     layers.append(
         alt.Chart(seat_rows).mark_rect(fill=SEAT_ROW_FILL, fillOpacity=0.55).encode(

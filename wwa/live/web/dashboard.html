@@ -1714,6 +1714,13 @@
         .pf-row.warn .pf-mark { color:var(--warn-deep); }
         .pf-row.ok .pf-mark   { color:var(--good); }
 
+        /* A level the ladder no longer runs: still listed, because the
+           numbers explain past decisions and putting them back restores it. */
+        tr.level-off td { opacity:.55; }
+        .off-tag { font-size:.66rem; text-transform:uppercase; letter-spacing:.05em;
+                   color:var(--text-dim); border:1px solid var(--ov-12);
+                   border-radius:999px; padding:.05rem .4rem; margin-left:.4rem; }
+
         .act-sep {
             display:inline-block; width:1px; height:18px; margin:0 .45rem .1rem .2rem;
             background:var(--ov-14); vertical-align:middle;
@@ -3124,7 +3131,7 @@
                  occupying the space the chart is trying to use. -->
             <div class="panel-head">
                 <span class="panel-title">🪜 The rotation calendar</span>
-                <span class="hint">one row per seat · one cell per trade · three level bands</span>
+                <span class="hint">one row per seat · one cell per trade</span>
                 <span class="spacer"></span>
                 <!-- TWO RENDERERS, ONE ROW, SEPARATE SPANS. `renderPipeline`
                      writes the policy chips and `renderOverlap` the measured
@@ -8409,14 +8416,23 @@ reset ${reset.accounts} account(s) to eval1 and `
                 const stamp = JSON.stringify(policy.levels);
                 if (!isOpen('dlg-policy') && (force || tbody.dataset.stamp !== stamp)) {
                     tbody.dataset.stamp = stamp;
-                    tbody.innerHTML = (policy.levels || []).map(l => `<tr>
-                        <td><strong>${l.phase}</strong></td>
+                    // **ZERO SEATS IS A VALID ANSWER, AND IT MEANS SOMETHING.**
+                    // The ladder is funded-only: the factory carries an account
+                    // through eval1 and eval2 and hands it over at the first
+                    // payout, so those bands are set to 0 rather than left
+                    // standing empty. There is deliberately NO max -- 5 is the
+                    // default, not a limit.
+                    tbody.innerHTML = (policy.levels || []).map(l => `<tr${
+                        Number(l.seats) > 0 ? '' : ' class="level-off"'}>
+                        <td><strong>${l.phase}</strong>${Number(l.seats) > 0 ? ''
+                            : ' <span class="off-tag">not on the ladder</span>'}</td>
                         <td><input class="pol" data-k="${l.phase}_seats" type="number"
-                                   min="1" value="${l.seats}" style="width:5rem"></td>
+                                   min="0" value="${l.seats}" style="width:5rem"></td>
                         <td><input class="pol" data-k="${l.phase}_stagger_trades" type="number"
                                    min="0" value="${l.stagger_trades}" style="width:5rem"></td>
                         <td><input class="pol" data-k="${l.phase}_rotation_on_trades" type="number"
-                                   min="1" value="${l.rotation_on_trades}" style="width:5rem"></td>
+                                   min="${Number(l.seats) > 0 ? 1 : 0}"
+                                   value="${l.rotation_on_trades}" style="width:5rem"></td>
                         <td><input class="pol" data-k="${l.phase}_rotation_off_trades" type="number"
                                    min="0" value="${l.rotation_off_trades}" style="width:5rem"></td>
                         <td class="hint">[${l.offsets.join(', ')}]</td></tr>`).join('');
@@ -8465,9 +8481,18 @@ reset ${reset.accounts} account(s) to eval1 and `
             const s = chart.summary || {};
             note.textContent = `${s.steps} signal(s) · ${s.cells} cell(s) · `
                 + `showing trades ${s.window ? s.window[0] + '–' + s.window[1] : '—'}`
-                + (s.conserved === false ? ' · ⚠ the funnel does not balance' : '');
+                // **A FUNNEL NEEDS SOMETHING TO FLOW BETWEEN.** With the
+                // ladder funded-only there is one live band, so "the funnel
+                // does not balance" compares a level's intake against levels
+                // that no longer exist -- it was on screen permanently, which
+                // is how a real warning gets ignored.
+                + (s.conserved === false && liveBands(s) > 1
+                    ? ' · ⚠ the funnel does not balance' : '');
             renderGhostKey(s.forecast);
         }
+
+        const liveBands = (s) =>
+            Object.values((s && s.seats) || {}).filter(n => Number(n) > 0).length;
 
         // The ghost column's caption. Two jobs: name the column (a grey box on
         // a calendar of green and red needs saying), and put the ONE number

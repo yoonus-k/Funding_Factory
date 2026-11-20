@@ -186,8 +186,20 @@ class SimulationConfig:
 
     def seats_for(self, phase: str) -> int:
         """How many accounts this level holds at once -- and therefore how many
-        rows the rotation calendar draws for it."""
-        return max(self.phase_field(phase, "seats"), 1)
+        rows the rotation calendar draws for it.
+
+        **ZERO IS A REAL ANSWER, not a misconfiguration to be corrected.** The
+        live ladder is funded-only: the Funding Factory carries an account
+        through eval1 and eval2 and hands it over at the first payout, so those
+        two levels are configured to no seats rather than left standing empty.
+        The floor used to be 1, which turned "this level is not run" into "this
+        level is empty" -- a different and wrong statement, and one that cost a
+        band, a title and a gap on every calendar.
+
+        No simulator run changes: `defaults.yaml` sets 5 seats at every level,
+        and a config that asked for 0 was previously given 1 without saying so.
+        """
+        return max(self.phase_field(phase, "seats"), 0)
 
     def stagger_for(self, phase: str) -> int:
         """The ladder rung at this level, in trades. 0 when laddering is off."""

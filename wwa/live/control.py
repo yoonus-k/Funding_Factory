@@ -1509,12 +1509,26 @@ def policy_set(conn: sqlite3.Connection, settings: dict, actor: str = "operator"
         if values[column] < 0:
             return _fail(f"{column} cannot be negative")
 
+    # **SEATS MAY GO TO ZERO, BUT NOT OUT FROM UNDER SOMEBODY.** A band with no
+    # seats is how the ladder is made funded-only, and how a level is retired
+    # without dropping the columns that explain past decisions. What must never
+    # happen is a seat count below the number of accounts sitting in that band:
+    # the occupancy rows would outlive the seats they name, and `SeatingChart`
+    # would rebuild a chart that cannot hold its own tenants.
+    seated = {row["phase"]: int(row["n"]) for row in conn.execute(
+        "SELECT phase, COUNT(*) AS n FROM occupancy "
+        "WHERE to_seq IS NULL GROUP BY phase")}
     for phase in ("eval1", "eval2", "funded"):
-        if values[f"{phase}_seats"] < 1:
-            return _fail(f"{phase} needs at least one seat")
+        held = seated.get(phase, 0)
+        if values[f"{phase}_seats"] < held:
+            return _fail(
+                f"{phase} has {held} account(s) seated -- unseat "
+                f"{held - values[f'{phase}_seats']} of them before cutting it "
+                f"to {values[f'{phase}_seats']} seat(s)")
         # A duty cycle with no ON block never trades; one with no OFF block
         # never rests, which is the copy-all arm wearing the fleet's clothes.
-        if values[f"{phase}_rotation_on_trades"] < 1:
+        # A band with no seats has nothing to rotate, so it is exempt.
+        if values[f"{phase}_seats"] > 0 and values[f"{phase}_rotation_on_trades"] < 1:
             return _fail(f"{phase} rotation_on_trades must be at least 1 -- "
                          "a level that never trades is not a level")
 

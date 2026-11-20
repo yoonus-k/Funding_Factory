@@ -65,7 +65,15 @@ class PolicyShim:
     def __init__(self, policy_row):
         self._seats, self._stagger, self._rotation = {}, {}, {}
         for phase in Phase.ORDER:
-            self._seats[phase] = max(int(policy_row[f"{phase}_seats"] or 1), 1)
+            # **A BAND MAY HAVE NO SEATS.** The ladder is funded-only now: the
+            # factory carries an account through eval1 and eval2 and hands it
+            # over at the first payout, so those two bands are configured to
+            # zero rather than left standing empty. `SeatingChart` builds
+            # `range(seats_for(phase))` and copes with 0 already -- this floor
+            # of 1 was the only thing insisting every level exist. It lives
+            # here and not in `wwa/engine/seating.py`, so the simulator and
+            # `checks/grid.py` still run byte-identical seating rules.
+            self._seats[phase] = max(int(policy_row[f"{phase}_seats"] or 0), 0)
             self._stagger[phase] = max(int(policy_row[f"{phase}_stagger_trades"] or 0), 0)
             on = max(int(policy_row[f"{phase}_rotation_on_trades"] or 0), 0)
             off = max(int(policy_row[f"{phase}_rotation_off_trades"] or 0), 0)

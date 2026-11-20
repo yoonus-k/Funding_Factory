@@ -223,6 +223,17 @@ def seat_account(conn: sqlite3.Connection, account_id: int, phase: str,
 
     slot = chart.free_seat(phase)
     if slot is None:
+        # **"FULL" AND "RETIRED" ARE DIFFERENT ANSWERS.** A band configured to
+        # zero seats is not a band that ran out -- it is one the ladder no
+        # longer runs, because the factory carries eval1 and eval2 now and
+        # hands an account over at the first payout. Saying "full (0 seats)"
+        # would send someone looking for a seat to free.
+        if int(policy[f"{phase}_seats"] or 0) <= 0:
+            return {"seated": False,
+                    "error": f"{phase} has no seats on the ladder -- the "
+                             "Funding Factory carries an account to funded and "
+                             "hands it over at the first payout. Seat it at "
+                             "funded, or give the band seats in fleet policy."}
         return {"seated": False,
                 "error": f"{phase} is full ({policy[f'{phase}_seats']} seats)"}
 
