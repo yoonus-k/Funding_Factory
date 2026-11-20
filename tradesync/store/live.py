@@ -45,7 +45,7 @@ from pathlib import Path
 
 from tradesync.models.account import AccountState
 from tradesync.models.config import SimulationConfig
-from tradesync.models.enums import Action, Phase, Reason, Status
+from tradesync.models.enums import Phase, Reason, Status
 from tradesync.models.events import CashEvent, EquityEvent, TradeEvent
 from tradesync.models.slot import Occupancy
 from tradesync.store.ledger import RunView

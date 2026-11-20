@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .events import Event, Kind, OrderType, Side
+from .events import Event, OrderType, Side
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS outbox (

@@ -308,7 +308,7 @@ def test_no_lineage_at_all_is_still_a_refusal():
 # the stream stays in order
 # --------------------------------------------------------------------------- #
 def _ev(kind, ticket):
-    from prop_hedge.events import Event, Kind, Side
+    from prop_hedge.events import Event, Side
     return Event(kind=kind, source_role="hedge", prop_ticket=ticket,
                  hedge_ticket=ticket + 1, lineage_id="7", symbol="XAUUSDr",
                  side=Side.SELL, volume=0.35, price=2650.0)

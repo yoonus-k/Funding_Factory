@@ -96,10 +96,8 @@ roll. The market is also shut, so no trade can land mid-change.
 """
 import os
 import pathlib
-import shutil
 import sqlite3
 import sys
-from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, "/opt/tradesync")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))

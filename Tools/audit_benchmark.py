@@ -35,7 +35,6 @@ Companion: `docs/edge_case_audit_2026-10-27_resolution.md`, which argues the
 two findings answered differently from the way the audit proposed.
 """
 import io
-import re
 import sys
 from pathlib import Path
 

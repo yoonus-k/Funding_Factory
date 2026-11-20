@@ -1653,7 +1653,6 @@ def digest_body(conn: sqlite3.Connection, day: str | None = None,
     except Exception as error:                       # noqa: BLE001
         lines.append(f"  calendar unavailable ({error})")
 
-    label = "WEEK TO" if weekly else ""
     return block(f"📊 {'WEEKLY' if weekly else 'DAILY'} REPORT  {day}",
                  [f"{day} · {_local_hour(hour):02d}:00 → "
                   f"{_local_hour(hour):02d}:00 {_tz()}"

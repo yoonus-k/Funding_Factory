@@ -19,7 +19,6 @@ WHAT IS BEING RECORDED (the operator's own account of it):
     spent, so it reaches zero and stays there. From that line down, every
     figure in this ledger is the factory's.
 """
-import json
 import os
 import shutil
 import sqlite3

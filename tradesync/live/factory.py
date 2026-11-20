@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 
 from . import control, db, fleet, hedger, news, safety
 
@@ -3792,8 +3792,6 @@ def preflight(conn: sqlite3.Connection) -> dict:
     # ---- the two agents ----------------------------------------------------
     for role, hb in (("prop", prop), ("hedge", hedge)):
         age = _age(hb["last_ping"]) if hb else None
-        alive = bool(hb and hb["session_alive"] and age is not None
-                     and age < AGENT_STALE_SECONDS)
         if hb is None:
             check(f"{role}_agent", f"{role} agent", False, "never reported",
                   f"start the {role} agent from the setup window",

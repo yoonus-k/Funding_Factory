@@ -6,7 +6,6 @@ thing that would otherwise only be discovered on the live box.
 """
 import queue
 import subprocess
-import sys
 import types
 
 import pytest

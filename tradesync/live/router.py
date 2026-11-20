@@ -610,7 +610,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
     from . import factory
 
     factory_ids = fleet.factory_account_ids(conn)
-    rows = conn.execute(f"""
+    rows = conn.execute("""
         SELECT a.*, f.daily_loss_pct, f.drawdown_is_trailing,
                f.eval_p1_target_pct, f.eval_p2_target_pct, f.eval_fail_pct,
                f.eval2_fail_pct,

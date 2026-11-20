@@ -15,10 +15,7 @@ These run two real buses over loopback, because that is the only way the gap
 between "reads as finished" and "works" gets closed.
 """
 
-import json
 import sys
-import threading
-from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

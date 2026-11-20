@@ -36,6 +36,10 @@ only and this module must never multiply by it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # the annotation below names it; nothing imports it at runtime
+    from prop_hedge.events import OrderType
 from math import floor
 
 

@@ -45,7 +45,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 # Agent-side settings travel on the mandate so there is ONE place to change them.
@@ -863,8 +863,6 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
         raise ValueError(f"no such account {account_id}")
     firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
                         (account["firm_id"],)).fetchone()
-    p = stage_params(conn, firm, stage)
-
     prev = read_ledger(conn, account_id)
     if sunk_cost is None:
         sunk_cost = float(prev["sunk_cost"]) if prev else 0.0

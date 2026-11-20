@@ -17,7 +17,7 @@ dependencies = []
 [project.optional-dependencies]
 agent = ["MetaTrader5>=5.0.45"]   # the edge hosts, which are Windows
 yaml = ["PyYAML>=6"]              # optional: config.py falls back to a small parser
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.14", "mypy>=1.11"]
 
 [project.scripts]
 prop-hedge = "prop_hedge.__main__:main"
@@ -31,5 +31,48 @@ prop-hedge-setup = "prop_hedge.setup_gui:main"
 packages = ["prop_hedge", "prop_hedge.bus", "prop_hedge.gui", "prop_hedge.mt5",
             "prop_hedge.roles"]
 
+# --------------------------------------------------------------------------
+# Tooling. Added 2026-11-20 as the first automated gate this repository has
+# had. The rule set is DELIBERATELY NARROW: it is what catches real defects
+# rather than what a style guide prefers, and it is green today, so the first
+# CI run is a baseline rather than a 4,000-line backlog nobody reads.
+#
+# It has already earned itself. Turning it on found a multi-line f-string
+# replacement field in `fleetctl.py` -- Python 3.12 syntax in a package that
+# declares >=3.11, so the CLI was one control-host rebuild away from failing
+# to import -- and an `OrderType` annotation that named a type nothing
+# imported.
+#
+# Widen it by adding codes here, never by passing flags in CI: the two have to
+# agree or a clean local run means nothing.
+[tool.ruff]
+line-length = 100
+extend-exclude = [".venv", "artifacts", "snapshots", "docs"]
+
+[tool.ruff.lint]
+# E9  syntax errors    F  pyflakes: undefined names, unused imports, dead stores
+select = ["E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# A fixture that builds a value to prove construction works, then asserts on
+# something else, is not a defect. Production code is held to F841.
+"tests/**" = ["F841"]
+"checks/**" = ["F841"]
+
+[tool.mypy]
+# Deliberately lenient: this is a REPORT, not a gate, until the annotations
+# are there to make it meaningful. CI does not fail on it.
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+exclude = '(^|/)(\.venv|artifacts|snapshots)/'
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Phase 3 converts checks/ into these; the markers exist now so CI can be
+# written once and not changed when they arrive.
+markers = [
+    "slow: minutes, not seconds -- excluded from the default CI run",
+    "live: needs the VPS or a terminal -- never runs in CI",
+    "gui: builds a real tkinter window -- needs a desktop session",
+]

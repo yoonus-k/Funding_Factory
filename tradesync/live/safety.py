@@ -898,7 +898,7 @@ def systemic_halt_check(conn: sqlite3.Connection) -> bool:
                        notify.TOPIC_ALERTS, "critical",
                        notify.block("⏻ FLEET HALTED", [
                            "by system",
-                           f"reason the router is being disobeyed",
+                           "reason the router is being disobeyed",
                            notify.RULE,
                            f"{unrouted} account(s) hold positions the router did",
                            "not authorise. Every route is now refused.",

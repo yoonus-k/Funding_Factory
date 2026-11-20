@@ -30,7 +30,6 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .events import Event, Kind
 from .mt5.session import SessionError
 from .standing import Standing
 

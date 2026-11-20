@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from time import monotonic
 
-from ..events import Event, Kind, OrderType, Side
+from ..events import Event, Kind, OrderType
 from ..mt5.session import PendingOrder, Position, ReadOnly
 
 log = logging.getLogger(__name__)

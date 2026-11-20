@@ -13,15 +13,16 @@ were once broken still hold:
 
 from __future__ import annotations
 
-import json
 import os
-import queue
 import subprocess
 import sys
 import time
-import types
 
 import pytest
+
+# Builds a real window offscreen, so it needs tkinter and a desktop session.
+# CI is headless, so this is excluded there; `make test-all` runs it locally.
+pytestmark = pytest.mark.gui
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

@@ -138,7 +138,7 @@ if conn.execute("SELECT 1 FROM hedge_position WHERE prop_ticket=?",
 cols = ", ".join(PAIR)
 conn.execute(f"INSERT INTO hedge_position ({cols}) "
              f"VALUES ({', '.join('?' * len(PAIR))})", tuple(PAIR.values()))
-print(f"\nRESTORING")
+print("\nRESTORING")
 print(f"  prop {PAIR['prop_ticket']} -> hedge {PAIR['hedge_ticket']}  "
       f"{PAIR['lots']} {PAIR['symbol']} {PAIR['hedge_side']}")
 print(f"    {PAIR['realised_pnl']:+,.2f} less {PAIR['exec_cost']:,.2f} cost "

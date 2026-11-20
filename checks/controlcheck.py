@@ -2250,7 +2250,7 @@ try:
     ok("...and the fleet is clear the moment it goes",
        view["state"]["phase"] == "clear", str(view["state"]["phase"]))
 
-    status, muted = call(f"/control/news/999999/ignore", ADMIN, {"ignored": True})
+    status, muted = call("/control/news/999999/ignore", ADMIN, {"ignored": True})
     ok("muting an event that does not exist is refused", status == 400,
        str(muted.get("error"))[:50])
 
@@ -2319,7 +2319,7 @@ try:
 
     # Bound is refused outright, with no force -- which account a terminal
     # trades is a decision, not housekeeping.
-    call(f"/control/nodes/Ghost_C9/bind", ADMIN, {"account_id": account_ids[2], "force": True})
+    call("/control/nodes/Ghost_C9/bind", ADMIN, {"account_id": account_ids[2], "force": True})
     status, refused = call("/control/nodes/Ghost_C9/forget", ADMIN, {"force": True})
     ok("...and a BOUND terminal is refused even with force",
        not refused.get("ok") and not refused.get("needs_force"),

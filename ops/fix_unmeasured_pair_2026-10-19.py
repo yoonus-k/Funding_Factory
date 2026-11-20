@@ -154,7 +154,7 @@ for account in factory.hedge_accounts(conn):
         "SELECT hedge_pnl FROM hedge_stage WHERE stage_id=?",
         (stage_id,)).fetchone() if stage_id else None
 
-    print(f"\n  AFTER")
+    print("\n  AFTER")
     print(f"    book   {after['book']:>12,.2f}   broker "
           f"{after['broker_balance']:>12,.2f}   drift {after['drift']:>8,.2f}")
     if stage_before is not None:

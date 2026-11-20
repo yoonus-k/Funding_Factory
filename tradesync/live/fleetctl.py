@@ -45,7 +45,6 @@ from . import fleet
 from . import notify
 from . import router
 from . import rehearse
-from . import safety
 from . import schema
 from . import seating_bridge
 from .db import get_db, init_risk, now
@@ -801,9 +800,11 @@ def cmd_notify(args) -> int:
             print(f"    escalate after    "
                   f"{', '.join(str(m) + 'm' for m in cfg['escalate_minutes']) or 'never'}")
             hour = cfg["notify_digest_hour_utc"]
-            print(f"    daily report at   "
-                  f"{('follows the firm (%02d:00)' % notify.digest_hour(conn))
-                     if hour < 0 else '%02d:00 UTC' % hour}")
+            # Computed before the f-string: a replacement field spanning
+            # lines is 3.12 syntax, and this package claims >=3.11.
+            when = ("follows the firm (%02d:00)" % notify.digest_hour(conn)
+                    if hour < 0 else "%02d:00 UTC" % hour)
+            print(f"    daily report at   {when}")
             return 0
 
         rows = conn.execute(

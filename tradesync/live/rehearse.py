@@ -83,7 +83,7 @@ def clear(conn: sqlite3.Connection, reset: bool = True) -> dict:
                 f"DELETE FROM execution WHERE execution_id IN ({emarks})", ids).rowcount
         removed["decisions"] = conn.execute(
             "DELETE FROM routing_decision WHERE signal_id IN "
-            f"(SELECT signal_id FROM signal WHERE origin=?)", (ORIGIN,)).rowcount
+            "(SELECT signal_id FROM signal WHERE origin=?)", (ORIGIN,)).rowcount
         removed["signals"] = conn.execute(
             "DELETE FROM signal WHERE origin=?", (ORIGIN,)).rowcount
 

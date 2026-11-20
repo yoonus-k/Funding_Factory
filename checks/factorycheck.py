@@ -2400,7 +2400,7 @@ def test_the_breach_line_is_the_line_k_is_sized_from():
         # while the firm said 9%, so attempt 14 failed at -9.162% and the agent
         # never announced it. Past the line the hedge returns MORE than was
         # sunk, which makes failing the challenge profitable.
-        check(f"...and a loss of exactly it returns the sunk cost",
+        check("...and a loss of exactly it returns the sunk cost",
               float(led["k_per_percent"]) * m["max_loss_points"],
               float(led["sunk_cost"]), tol=0.02)
         if stage != "funded":

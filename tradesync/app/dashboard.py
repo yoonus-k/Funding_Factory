@@ -492,7 +492,7 @@ def transport(sim, state, read_only: bool) -> int:
 
 def calendar_tab(sim, state, diag, read_only: bool, expanded: bool = False) -> None:
     calendar = sim.get_calendar()
-    cells, seating = calendar["cells"], calendar["seating"]
+    seating = calendar["seating"]
     cursor = transport(sim, state, read_only)
 
     if seating.empty:
