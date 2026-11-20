@@ -56,10 +56,14 @@ rm -rf "$STAGE" && mkdir -p "$STAGE"
 cp -r src/prop_hedge "$STAGE/"
 [ -d tests ] && cp -r tests "$STAGE/" || true
 [ -d deploy ] && cp -r deploy "$STAGE/" || true
-# Tools/ and the .bat are Windows-desktop helpers this host never runs, but
-# two tests read them to check the launcher has not drifted. Shipping them is
+# ops/ and the .bat are Windows-desktop helpers this host never runs, but two
+# tests read them to check the launcher has not drifted. Shipping them is
 # cheaper than a suite with two permanent failures nobody reads any more.
-[ -d Tools ] && cp -r Tools "$STAGE/" || true
+#
+# This said Tools/ until the capitalised directory was dissolved. Those two
+# helpers are in ops/ now, and a `[ -d ]` guard fails SILENTLY -- the stage
+# would simply not have them and the tests would fail on the box only.
+[ -d ops ] && cp -r ops "$STAGE/" || true
 cp "Funding Factory.bat" factory.ico "$STAGE/" 2>/dev/null || true
 cp pyproject.toml "$STAGE/" 2>/dev/null || true
 find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true

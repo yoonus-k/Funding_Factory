@@ -38,12 +38,18 @@ Things that follow from that, and are easy to get wrong:
   needs every include path rewritten, and no MQL5 compiler is reachable
   from this repo to prove such a change. `mql5/copier/` holds `Trade_M.mq5`
   and `Trade_S.mq5`, which include nothing and so moved freely.
-* **`Tools/` is gone.** It held the MQL5 validator and `audit_benchmark.py`,
-  which are not the same kind of thing at all. The validator is now
-  `mql5/tester/Scripts/` and the benchmark is `ops/audit_benchmark.py`.
+* **`Tools/` is gone, and it took two passes to actually be gone.** It held
+  the MQL5 validator, `audit_benchmark.py`, two Windows-desktop helpers and a
+  shortcut installer -- which are not the same kind of thing at all. The first
+  pass moved the validator to `mql5/tester/Scripts/` and the benchmark to
+  `ops/`, and claimed the directory was gone while three scripts were still
+  sitting in it. `make_icon.py`, `withdraw_stale_deadman.py` and
+  `install_shortcut.ps1` are in `ops/` now and the directory is empty.
   `ops/` itself used to be `tools/`, renamed because Windows cannot tell
-  `Tools` from `tools` -- with the capitalised one deleted that collision
-  is gone rather than merely avoided.
+  `Tools` from `tools` -- with the capitalised one dissolved that collision
+  is gone rather than merely avoided. Note `deploy/install_vps.sh` ships
+  `ops/` for the two tests that read those helpers, behind a `[ -d ]` guard
+  that fails silently, so a move here is a move there.
 
 The rest of this file is about the simulator and the control plane. For the
 agents, start at `README.md` and `docs/factory_operating_guide.md`.

@@ -588,11 +588,11 @@ def test_the_launcher_uses_the_module_form_and_leaves_no_console():
 
 
 def test_the_shortcut_installer_points_at_the_repository():
-    ps1 = (REPO / "Tools" / "install_shortcut.ps1").read_text(encoding="utf-8")
+    ps1 = (REPO / "ops" / "install_shortcut.ps1").read_text(encoding="utf-8")
     assert "Funding Factory.bat" in ps1
     assert "factory.ico" in ps1
     assert "WindowStyle" in ps1, "the console must start minimised"
-    assert (REPO / "factory.ico").exists(), "run: python Tools/make_icon.py"
+    assert (REPO / "factory.ico").exists(), "run: python ops/make_icon.py"
 
 
 
