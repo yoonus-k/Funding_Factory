@@ -466,7 +466,7 @@ Re-run `push.ps1` with the same arguments. It is safe to repeat:
 
 - The code is **staged and swapped**, so a file deleted from the repo is gone
   from the server rather than lingering as an importable stale module.
-- The previous tree is kept at `/opt/tradesync/wwa.old`.
+- The previous tree is kept at `/opt/tradesync/tradesync.old`.
 - `tradesync.env` is **not** rewritten — it holds the Telegram credentials and
   the dashboard key. Regenerating it would turn alerting off while everything
   still looked fine, and would log you out of your own control centre with no
@@ -477,7 +477,7 @@ Rollback, printed by the script at the end of every run:
 
 ```bash
 systemctl stop tradesync
-rm -rf /opt/tradesync/wwa && mv /opt/tradesync/wwa.old /opt/tradesync/wwa
+rm -rf /opt/tradesync/tradesync && mv /opt/tradesync/tradesync.old /opt/tradesync/tradesync
 systemctl start tradesync
 ```
 

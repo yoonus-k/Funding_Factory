@@ -19,7 +19,7 @@ Layout:
 Streamlit, and the engine must stay importable without them.
 """
 
-from tradesync.engine import WWASimulator
+from tradesync.engine import Simulator
 from tradesync.models import (
     AccountState, Action, CashEvent, CashFlow, EquityEvent, FirmRules, MarketTick,
     Phase, Reason, SimulationConfig, Source, Status, TradeEvent, TraderProfile,
@@ -28,7 +28,7 @@ from tradesync.models import (
 __version__ = "0.3.0"
 
 __all__ = [
-    "WWASimulator", "SimulationConfig", "AccountState",
+    "Simulator", "SimulationConfig", "AccountState",
     "TradeEvent", "CashEvent", "EquityEvent", "MarketTick",
     "Phase", "Status", "Reason", "Action", "CashFlow", "Source",
     "TraderProfile", "FirmRules", "__version__",

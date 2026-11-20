@@ -28,7 +28,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from tradesync.engine import WWASimulator
+from tradesync.engine import Simulator
 from tradesync.models import presets
 from tradesync.models.config import SimulationConfig
 from tradesync.models.enums import CashFlow, Phase, Status
@@ -209,7 +209,7 @@ def build_config(args: argparse.Namespace) -> SimulationConfig:
 # ===========================================================================
 def simulate_run(config: SimulationConfig, seed_offset: int = 0) -> RunResult:
     """Run the engine once and shape its output into the CLI's report tables."""
-    sim = WWASimulator(config, seed_offset=seed_offset)
+    sim = Simulator(config, seed_offset=seed_offset)
     sim.run_all()
 
     trade_df = sim.get_trades().copy()
@@ -425,7 +425,7 @@ def _plot_report(result: RunResult, config: SimulationConfig, mc_df: pd.DataFram
         fontsize=16, fontweight="bold",
     )
     plt.tight_layout(rect=[0, 0.03, 1, 0.95])
-    out_path = config.output_dir / "wwa_simulation_report.png"
+    out_path = config.output_dir / "simulation_report.png"
     fig.savefig(out_path)
     plt.close(fig)
     return out_path
@@ -435,10 +435,10 @@ def _save_artifacts(result: RunResult, config: SimulationConfig, mc_df: pd.DataF
                     sweep_df: pd.DataFrame | None) -> dict[str, str]:
     config.output_dir.mkdir(parents=True, exist_ok=True)
     paths = {
-        "trade_log": config.output_dir / "wwa_trade_log.csv",
-        "account_states": config.output_dir / "wwa_account_states.csv",
-        "equity_curve": config.output_dir / "wwa_equity_curve.csv",
-        "monte_carlo": config.output_dir / "wwa_monte_carlo.csv",
+        "trade_log": config.output_dir / "trade_log.csv",
+        "account_states": config.output_dir / "account_states.csv",
+        "equity_curve": config.output_dir / "equity_curve.csv",
+        "monte_carlo": config.output_dir / "monte_carlo.csv",
     }
     result.trade_log.to_csv(paths["trade_log"], index=False)
     result.account_summary.to_csv(paths["account_states"], index=False)
@@ -446,10 +446,10 @@ def _save_artifacts(result: RunResult, config: SimulationConfig, mc_df: pd.DataF
     mc_df.to_csv(paths["monte_carlo"], index=False)
 
     if sweep_df is not None:
-        paths["sweep"] = config.output_dir / "wwa_sweep.csv"
+        paths["sweep"] = config.output_dir / "sweep.csv"
         sweep_df.to_csv(paths["sweep"], index=False)
 
-    summary = config.output_dir / "wwa_summary.json"
+    summary = config.output_dir / "summary.json"
     with summary.open("w", encoding="utf-8") as handle:
         json.dump({"config": asdict(config), **result.metrics}, handle, indent=2, default=str)
     paths["summary"] = summary

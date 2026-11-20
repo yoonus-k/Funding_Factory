@@ -1,7 +1,7 @@
 """The live fleet, drawn by the simulator's own chart code.
 
 **The rotation calendar the control centre shows is not a second
-implementation.** `LiveView` subclasses `RunView` subclasses `WWASimulator`, so
+implementation.** `LiveView` subclasses `RunView` subclasses `Simulator`, so
 `get_calendar()` returns the same frames for a real fleet as for a simulated
 one; `tradesync.viz.calendar.rotation_calendar` turns those into the same Vega-Lite
 spec Streamlit renders; this module serves that spec as JSON and the browser

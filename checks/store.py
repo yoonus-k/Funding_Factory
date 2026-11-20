@@ -1,6 +1,6 @@
 """Round-trip fidelity for the SQLite run ledger.
 
-`RunView` subclasses `WWASimulator` so a stored run answers the same `get_*`
+`RunView` subclasses `Simulator` so a stored run answers the same `get_*`
 calls as a live one. This asserts that literally: the derived frames must come
 back identical, not merely similar. It also covers the schema-version guard, the
 v2 → v3 migration and the cascade delete.

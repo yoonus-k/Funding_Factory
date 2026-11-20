@@ -56,7 +56,7 @@ tradesync/
     market.py     MarketModel: the trader's single trade stream
     seating.py    SeatingChart: who sits where, and therefore who rests when
     pipeline.py   Stage / Pipeline: buying, promoting, seating
-    simulator.py  WWASimulator: state and the step loop
+    simulator.py  Simulator: state and the step loop
     views.py      DerivedViews: every get_* the charts read
   viz/        charts — Plotly (charts.py) + Vega-Lite (calendar.py), one palette
   store/      ledger.py — the SQLite run ledger
@@ -286,7 +286,7 @@ by its own pass — which is exactly what happened the first time this was wired
 
 ## The live fleet (`tradesync/store/live.py`)
 
-**`LiveView` subclasses `RunView` subclasses `WWASimulator`, so the rotation calendar
+**`LiveView` subclasses `RunView` subclasses `Simulator`, so the rotation calendar
 draws a real fleet with no second implementation.** That was the stated point of
 `run.source` from the day the ledger was written, and it is now load-bearing: the page
 calls `get_calendar`, `get_seating`, `get_duty`, `get_funnel`, `get_diagnostics` and the
@@ -1856,7 +1856,7 @@ SQLite sits **at the boundary, not in the hot loop**. The engine computes in mem
 - **`PRAGMA user_version` holds the schema version; `RunStore.MIGRATIONS` upgrades in order** and an unbridgeable gap raises `SchemaVersionError` rather than writing mixed-shape rows. Currently **v5**: v1→v2 renamed `account.stream_offset` to `rotation_offset`; v2→v3 added `account.purchased_step`; v3→v4 added `account.seat` and the `occupancy` table; v4→v5 renames `occupancy.tier` to `occupancy.phase` and adds `occupancy.start_step`, backfilled to `from_step` (a pre-v5 run laddered nothing outside P1, so "started when seated" is what actually happened). Add a migration whenever the dataclasses change.
 - **Occupancy is stored, not re-derived.** A seat's history across levels cannot be recovered from the trade log, and the calendar draws one row per seat, so a run loaded from SQLite would otherwise render a different chart than the live one. `checks/store.py` asserts the calendar frames come back byte-identical. A run stored before v4 has no occupancy rows and degrades to an empty calendar — its trade log, funnel and equity views are unaffected.
 - **`_config_from_json` fills fields the model has gained since the run was stored** rather than raising, and reports them as `<name> (defaulted)` in `meta["unknown_config_fields"]`. Refusing to open an older run teaches nobody anything; silently pretending it was run at today's defaults would be worse.
-- **`RunView` subclasses `WWASimulator` deliberately.** Every `get_*` derivation then works on a stored run *exactly* as on a live one — verified byte-identical for the trade frame, calendar (seating and cells), ladder, funnel, step slice, per-level duty and diagnostics. It has no market stream and no pipeline, so `step()` / `run_all()` raise, and it carries `read_only = True`.
+- **`RunView` subclasses `Simulator` deliberately.** Every `get_*` derivation then works on a stored run *exactly* as on a live one — verified byte-identical for the trade frame, calendar (seating and cells), ladder, funnel, step slice, per-level duty and diagnostics. It has no market stream and no pipeline, so `step()` / `run_all()` raise, and it carries `read_only = True`.
 - **Guard on `getattr(sim, "read_only", False)`, never `isinstance`.** Under some entry points the engine module can load twice and an isinstance check silently returns False for a genuine `RunView`.
 - The DB path is `simulator.db`, overridable with `TRADESYNC_SIM_DB` (which is how the check harness keeps it out of the repo). It is gitignored.
 

@@ -4,7 +4,7 @@ Phase 5 of [docs/production_plan.md](../../docs/production_plan.md). The rotatio
 calendar stops being a report on a simulation and becomes an operations screen.
 
 **This is the trick `RunView` already proved, applied once more.** `RunView`
-subclasses `WWASimulator`, so every `get_*` derivation works on a stored run
+subclasses `Simulator`, so every `get_*` derivation works on a stored run
 exactly as on a live one, with no second implementation to drift. `LiveView`
 subclasses `RunView` and fills the same four lists from the trade copier's
 database instead of from the run ledger. Nothing in `tradesync/viz` changes, nothing in
@@ -90,7 +90,7 @@ class LiveDataMissing(RuntimeError):
 
 
 class LiveView(RunView):
-    """The live fleet as a `WWASimulator`."""
+    """The live fleet as a `Simulator`."""
 
     read_only = True
     source = "live"

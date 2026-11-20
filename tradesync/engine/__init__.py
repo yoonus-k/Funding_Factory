@@ -2,8 +2,8 @@
 
 from tradesync.engine.market import MarketModel, clip, sigmoid
 from tradesync.engine.pipeline import Pipeline, Stage
-from tradesync.engine.simulator import WWASimulator
+from tradesync.engine.simulator import Simulator
 from tradesync.engine.views import DerivedViews
 
-__all__ = ["MarketModel", "Pipeline", "Stage", "WWASimulator", "DerivedViews",
+__all__ = ["MarketModel", "Pipeline", "Stage", "Simulator", "DerivedViews",
            "clip", "sigmoid"]

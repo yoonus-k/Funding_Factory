@@ -33,7 +33,7 @@ from typing import Any, Iterable
 import pandas as pd
 
 from tradesync.engine.seating import SeatingChart
-from tradesync.engine.simulator import WWASimulator
+from tradesync.engine.simulator import Simulator
 from tradesync.models.account import AccountState
 from tradesync.models.config import SimulationConfig
 from tradesync.models.enums import Source
@@ -154,7 +154,7 @@ class SchemaVersionError(RuntimeError):
     """The file on disk was written by a different schema than this code."""
 
 
-class RunView(WWASimulator):
+class RunView(Simulator):
     """A run read back from the store.
 
     Subclasses the simulator on purpose: every `get_*` derivation then works on
@@ -300,7 +300,7 @@ class RunStore:
                 )
 
     # -- write ----------------------------------------------------------
-    def save_run(self, sim: WWASimulator, label: str | None = None,
+    def save_run(self, sim: Simulator, label: str | None = None,
                  source: str = Source.SIM, metrics: dict[str, float] | None = None) -> str:
         """Persist a whole run in one transaction. Returns the new run_id."""
         run_id = str(uuid.uuid4())

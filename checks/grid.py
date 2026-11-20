@@ -22,7 +22,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from checks.common import ARTIFACTS, cfg, run, section  # noqa: E402
-from tradesync.engine import WWASimulator  # noqa: E402
+from tradesync.engine import Simulator  # noqa: E402
 from tradesync.engine.seating import rotation_offset  # noqa: E402
 from tradesync.models.enums import Action, CashFlow, Phase, Reason  # noqa: E402
 from tradesync.viz.calendar import readable_window, rotation_calendar  # noqa: E402
@@ -331,7 +331,7 @@ if not refills.empty:
 # The ladder must be legible from trade 0, which is the whole point: at trade 0
 # nothing has happened yet, so anything driven only by completed trades draws
 # nothing at all.
-early = WWASimulator(cfg(7))
+early = Simulator(cfg(7))
 early.step()
 early_cal = early.get_calendar()
 early_cells = early_cal["cells"]
@@ -433,7 +433,7 @@ except Exception as exc:  # vl-convert-python is optional
     print(f"  (PNG export skipped: {exc})")
 
 rotation_calendar(calendar, cursor=0, window=window, pipeline_first=True)
-rotation_calendar(WWASimulator(cfg(3)).get_calendar(), cursor=0)
+rotation_calendar(Simulator(cfg(3)).get_calendar(), cursor=0)
 print("  OK - flipped band order and a fresh calendar both render")
 
 print("\nALL CHECKS PASSED")

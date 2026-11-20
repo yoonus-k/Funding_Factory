@@ -8,7 +8,7 @@ is exactly what happened the last time derivations lived in the UI.
 **Layout: one header, three views, no sidebar.**
 
     ┌──────────────────────────────────────────────────────────────┐
-    │ WWA SIMULATOR   bleeder · wwa · seed 41 · trade 37/250        │
+    │ FUNDING FACTORY   bleeder · wwa · seed 41 · trade 37/250        │
     │                            ⚙ Settings   💾 Runs   ↻ New run   │
     │ Net Equity   Locked   Bankroll   Paid/Bought   Overlap        │
     ├──────────────────────────────────────────────────────────────┤
@@ -53,7 +53,7 @@ import streamlit as st
 
 from tradesync.app import controls as settings
 from tradesync.app.controls import Controls
-from tradesync.engine import WWASimulator
+from tradesync.engine import Simulator
 from tradesync.models.enums import Action, Phase
 from tradesync.store import RunStore, live
 from tradesync.viz import charts, palette
@@ -88,13 +88,13 @@ CSS = """
   button[title="View fullscreen"], button[title="Exit fullscreen"] {display: none !important;}
   [data-testid="stMetricValue"] {font-size: 1.4rem;}
   [data-testid="stMetricLabel"] p {font-size: 0.78rem; color: #8b949e;}
-  .wwa-rule {border-bottom: 1px solid #262d3a; margin: 0.35rem 0 0.9rem 0;}
-  .wwa-title {font-size: 1.45rem; font-weight: 700; letter-spacing: 0.02em;
+  .ts-rule {border-bottom: 1px solid #262d3a; margin: 0.35rem 0 0.9rem 0;}
+  .ts-title {font-size: 1.45rem; font-weight: 700; letter-spacing: 0.02em;
               line-height: 1.1; margin: 0;}
-  .wwa-id {font-size: 0.8rem; color: #8b949e; font-family: ui-monospace, monospace;
+  .ts-id {font-size: 0.8rem; color: #8b949e; font-family: ui-monospace, monospace;
            margin: 0.25rem 0 0 0;}
-  .wwa-id b {color: #c9d1d9; font-weight: 600;}
-  .wwa-dirty {color: #d29922;}
+  .ts-id b {color: #c9d1d9; font-weight: 600;}
+  .ts-dirty {color: #d29922;}
 </style>
 """
 
@@ -114,7 +114,7 @@ def start_run(panel: Controls, seed: int | None = None) -> None:
     Interactive runs are deliberately NOT reproducible -- only the Multi-Sim
     path uses a deterministic seed -- so an unspecified seed is a random one.
     """
-    st.session_state.simulator = WWASimulator(
+    st.session_state.simulator = Simulator(
         panel.config(random.randint(1, 999999) if seed is None else seed))
     st.session_state.inspect_account = None
     st.session_state.grid_pick = None
@@ -190,12 +190,12 @@ def header(sim, panel: Controls, wanted: Controls, state, funnel, diag,
     identity = (f"<b>{panel.profile}</b> · {panel.firm} · seed <b>{sim.config.seed}</b> · "
                 f"trade <b>{state['current_step']}</b>/{state['total_steps']}")
     if pending:
-        identity += (f" · <span class='wwa-dirty'>⚙ {len(pending)} setting(s) changed — "
+        identity += (f" · <span class='ts-dirty'>⚙ {len(pending)} setting(s) changed — "
                      "Apply to take effect</span>")
 
     left, nav = st.columns([7, 3], vertical_alignment="center")
-    left.markdown(f"<p class='wwa-title'>WWA SIMULATOR</p>"
-                  f"<p class='wwa-id'>{identity}</p>", unsafe_allow_html=True)
+    left.markdown(f"<p class='ts-title'>FUNDING FACTORY SIMULATOR</p>"
+                  f"<p class='ts-id'>{identity}</p>", unsafe_allow_html=True)
 
     buttons = nav.columns(3)
     buttons[0].button("⚙ Settings", use_container_width=True, on_click=_goto,
@@ -206,7 +206,7 @@ def header(sim, panel: Controls, wanted: Controls, state, funnel, diag,
                       help="Same settings, a fresh random seed.",
                       on_click=start_run, args=(panel,))
 
-    st.markdown("<div class='wwa-rule'></div>", unsafe_allow_html=True)
+    st.markdown("<div class='ts-rule'></div>", unsafe_allow_html=True)
 
     blown = funnel["blown_p1"] + funnel["blown_p2"] + funnel["blown_funded"]
     overlap = diag["avg_lifetime_overlap"]
@@ -268,7 +268,7 @@ def settings_view(sim, panel: Controls, read_only: bool) -> Controls:
                "they sit next to the chart and apply at once.")
     wanted = settings.render(panel)
 
-    st.markdown("<div class='wwa-rule'></div>", unsafe_allow_html=True)
+    st.markdown("<div class='ts-rule'></div>", unsafe_allow_html=True)
     pending = _pending_changes(sim, wanted, read_only)
     act = st.columns([2, 2, 6], vertical_alignment="center")
     act[0].button("✔ Apply & restart run", type="primary", use_container_width=True,
@@ -315,7 +315,7 @@ def library_view(read_only: bool) -> None:
     st.markdown("### 💾 Run Library")
     st.caption("Runs are computed in memory and saved here on demand. Simulated and live "
                "runs share one schema, so the same charts render either — a `RunView` is a "
-               "`WWASimulator` and every `get_*` works on it unchanged.")
+               "`Simulator` and every `get_*` works on it unchanged.")
     st.button("← Back", on_click=_goto, args=("run",))
     store = get_store()
 
@@ -345,7 +345,7 @@ def library_view(read_only: bool) -> None:
         name = row["label"] or row["run_id"][:8]
         return f"{name} · seed {row['seed']} · {row['events']} events · {row['created_at'][:16]}"
 
-    st.markdown("<div class='wwa-rule'></div>", unsafe_allow_html=True)
+    st.markdown("<div class='ts-rule'></div>", unsafe_allow_html=True)
     pick = st.columns([6, 2, 2], vertical_alignment="bottom")
     pick[0].selectbox("Stored runs", catalogue["run_id"].tolist(), format_func=describe,
                       key="library_pick")
@@ -360,11 +360,11 @@ def library_view(read_only: bool) -> None:
 def _live_section() -> None:
     """Open the real fleet in the same charts.
 
-    `LiveView` subclasses `RunView` subclasses `WWASimulator`, so every `get_*`
+    `LiveView` subclasses `RunView` subclasses `Simulator`, so every `get_*`
     the page calls works unchanged -- the calendar cannot tell a live fleet from
     a simulated one, which is what `run.source` was put in the ledger for.
     """
-    st.markdown("<div class='wwa-rule'></div>", unsafe_allow_html=True)
+    st.markdown("<div class='ts-rule'></div>", unsafe_allow_html=True)
     st.markdown("##### 📡 Live fleet")
     st.caption("The trade copier's own database, rendered by these charts. Read-only: "
                "the transport is disabled because a live fleet is advanced by the "
@@ -565,7 +565,7 @@ def calendar_tab(sim, state, diag, read_only: bool, expanded: bool = False) -> N
           "is the cursor; ◀ ▶ move it one trade at a time, and **⛶ Expand chart** gives the "
           "calendar the whole page without leaving those buttons behind.")
 
-    st.markdown("<div class='wwa-rule'></div>", unsafe_allow_html=True)
+    st.markdown("<div class='ts-rule'></div>", unsafe_allow_html=True)
     # 🔀 belonged to the top-level "Market & Diversification" tab; two tabs on one
     # page wearing the same glyph is a page you have to read twice.
     below = st.tabs([f"🔍 Live at trade {cursor}", "🩺 Fleet health", "🪑 Seat history"])
@@ -763,7 +763,7 @@ def distribution_tab(panel: Controls) -> None:
         st.info("Run a Multi-Sim to see the outcome distribution across N runs.")
         return
     frame = st.session_state.mc_results
-    st.markdown("<div class='wwa-rule'></div>", unsafe_allow_html=True)
+    st.markdown("<div class='ts-rule'></div>", unsafe_allow_html=True)
     m = st.columns(4)
     m[0].metric("Median Payouts", f"${frame['Locked Payouts'].median():,.0f}")
     m[1].metric("5th Percentile", f"${frame['Locked Payouts'].quantile(0.05):,.0f}",
@@ -783,7 +783,7 @@ def run_batch(panel: Controls, runs: int, seed_base: int, save: bool, label: str
     progress_bar = st.progress(0)
     for i in range(runs):
         progress_text.caption(f"Running iteration {i + 1}/{runs}...")
-        sim = WWASimulator(panel.config(seed_base + i))
+        sim = Simulator(panel.config(seed_base + i))
         sim.run_all()
         state, diag, funnel = sim.get_state(), sim.get_diagnostics(), sim.get_funnel()
         if save:
@@ -909,7 +909,7 @@ def trade_log_tab(trade_df) -> None:
     st.dataframe(view[cols].sort_values(["step", "account_id"], ascending=[False, True]),
                  use_container_width=True, hide_index=True)
     st.download_button("Download filtered log (CSV)", view.to_csv(index=False),
-                       "wwa_trade_log.csv", "text/csv")
+                       "trade_log.csv", "text/csv")
 
 
 # ===========================================================================

@@ -39,7 +39,7 @@ import pandas as pd  # noqa: E402
 from checks.common import doctrine_cfg as cfg, section  # noqa: E402
 from tradesync.engine.market import MarketModel  # noqa: E402
 from tradesync.engine.seating import rotation_offset  # noqa: E402
-from tradesync.engine.simulator import WWASimulator  # noqa: E402
+from tradesync.engine.simulator import Simulator  # noqa: E402
 from tradesync.models import presets  # noqa: E402
 from tradesync.models.config import SimulationConfig  # noqa: E402
 from tradesync.models.enums import CashFlow, Phase, Reason  # noqa: E402
@@ -133,7 +133,7 @@ section("2. ZERO DOWNTIME  (rule 03 -- asserted)")
 # it must take that seat on the very next step if one is standing by.
 gaps, refills = [], 0
 for seed in SEEDS:
-    sim = WWASimulator(cfg(seed))
+    sim = Simulator(cfg(seed))
     sim.run_all()
     seating = sim.get_seating()
     funded = seating[seating["phase"] == Phase.FUNDED]
@@ -208,7 +208,7 @@ for name in presets.profile_names():
         continue
     locks, fleet_r, zero = [], [], 0
     for seed in SEEDS:
-        sim = WWASimulator(cfg(seed, profile=name))
+        sim = Simulator(cfg(seed, profile=name))
         sim.run_all()
         locks.append(sim.locked_payout_total)
         fleet_r.append(sim.get_diagnostics()["realized_r_per_trade"])
@@ -246,7 +246,7 @@ for name in presets.profile_names():
     for label, extra in [("copy-all", COPY_ALL), ("revolving door", {})]:
         locks, overlap, zero = [], [], 0
         for seed in SEEDS:
-            sim = WWASimulator(cfg(seed, profile=name, **extra))
+            sim = Simulator(cfg(seed, profile=name, **extra))
             sim.run_all()
             locks.append(sim.locked_payout_total)
             overlap.append(sim.get_diagnostics()["avg_lifetime_overlap"])
@@ -291,7 +291,7 @@ check("fee refund ships off", default.eval_fee_refundable, False)
 
 
 def _run(**overrides):
-    sim = WWASimulator(SimulationConfig.from_preset(**BASE, **overrides))
+    sim = Simulator(SimulationConfig.from_preset(**BASE, **overrides))
     sim.run_all()
     return sim
 

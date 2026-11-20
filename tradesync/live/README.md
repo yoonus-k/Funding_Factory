@@ -180,7 +180,7 @@ the second check and fails the first, and only the first is the one the terminal
 about. For a Hostinger VPS specifically — the panel firewall in front of `ufw`, the DNS
 record, the interim-to-TLS flip — follow [docs/deploy_hostinger.md](../../docs/deploy_hostinger.md).
 
-> **It ships a tarball rather than `scp -r wwa`, and refuses to upload one containing a
+> **It ships a tarball rather than `scp -r tradesync`, and refuses to upload one containing a
 > credential.** The recursive copy this section used to prescribe sent the whole tree,
 > including the developer machine's `tradesync.db` (landing beside the real fleet's), any
 > `*.env`, `bootstrap_admin_key.txt`, and `__pycache__` — where a `.pyc` whose source has
@@ -205,7 +205,7 @@ from the directory holding `tradesync/`, not from inside it:
 
 ```bash
 ssh root@<your-vps>
-cd /root/wwa-deploy       # wherever the package was unpacked
+cd /root/tradesync-deploy       # wherever the package was unpacked
 
 # With a domain pointed at this box -- Caddy gets a Let's Encrypt certificate,
 # uvicorn binds to localhost, and 8080 stops being reachable from outside.
@@ -227,7 +227,7 @@ The script will:
 4. Write `/opt/tradesync/tradesync.env` (mode 600) on a first install, and **keep it**
    on every later one, including the dashboard key it minted on the first run.
 5. Create a **systemd service** with `Restart=on-failure` and a burst limit.
-6. Stop the service, **swap** `tradesync/` (keeping the old tree as `wwa.old`), start it.
+6. Stop the service, **swap** `tradesync/` (keeping the old tree as `tradesync.old`), start it.
 7. Allow SSH, configure the ports, and **enable ufw**. With `DOMAIN` set: install Caddy,
    get a certificate, close 8080.
 8. Install a **backup timer** — `sqlite3 .backup` every 15 minutes into

@@ -27,7 +27,7 @@ from tradesync.models.enums import CashFlow, Phase, Reason, Status
 from tradesync.models.events import CashEvent, EquityEvent, TradeEvent
 
 
-class WWASimulator(DerivedViews):
+class Simulator(DerivedViews):
     """Steps the fleet forward one trade at a time."""
 
     def __init__(self, config: SimulationConfig, seed_offset: int = 0):

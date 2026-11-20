@@ -178,7 +178,7 @@ The existing Monte Carlo panel, extended with the per-run correlation and effect
 
 ## 5. Data plumbing required
 
-The dashboard should be a thin renderer; today it re-derives everything inline. Add to `WWASimulator`:
+The dashboard should be a thin renderer; today it re-derives everything inline. Add to `Simulator`:
 
 | Method | Returns | Feeds |
 |---|---|---|

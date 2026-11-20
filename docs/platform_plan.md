@@ -199,7 +199,7 @@ Clicking a box sets the Account Inspector selection and switches tabs — closin
 ## 3. Data plumbing
 
 Per the existing rule — derivations live in the engine, the dashboard is a thin renderer —
-two new methods on `WWASimulator`:
+two new methods on `Simulator`:
 
 | method | returns | feeds |
 |---|---|---|
@@ -306,7 +306,7 @@ store.list_runs(source="sim", limit=50)            # -> DataFrame for a run pick
 store.load_run(run_id)                             # -> RunView
 ```
 
-`RunView` exposes **the same method names and DataFrame shapes** as `WWASimulator`
+`RunView` exposes **the same method names and DataFrame shapes** as `Simulator`
 (`get_tier_grid`, `get_funnel`, `get_trades`, …). `viz` then cannot tell whether it is
 drawing a live simulator, a saved run, or a real fleet — which is the whole point.
 
@@ -368,7 +368,7 @@ Not in scope now; recorded so the design does not preclude it.
 Phase 1 alone answers the screenshot. Phases 3–4 are what make it a system rather than a toy.
 
 **Phase 4 is now the binding constraint.** With the ledger in place, `RunView` proved the
-pattern works — it subclasses `WWASimulator`, so a stored run and a live one share one
+pattern works — it subclasses `Simulator`, so a stored run and a live one share one
 implementation of every derivation. The model *rules* have no such single home:
 [simulate_wwa_strategy.py](../simulate_wwa_strategy.py) still carries its own copy, and it did
 not get `max_concurrent_p1/p2` or the `rr_max` change. Until `core/rules.py` exists, a live

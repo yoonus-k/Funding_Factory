@@ -1,7 +1,7 @@
 """A live fleet must render through the same derivations as a simulated one.
 
 Phase 5 of docs/production_plan.md. `LiveView` subclasses `RunView` subclasses
-`WWASimulator`, so the claim under test is that **every `get_*` the dashboard
+`Simulator`, so the claim under test is that **every `get_*` the dashboard
 calls works on the trade copier's database with no second implementation**. If
 that ever stops being true the calendar is drawing one thing for the simulator
 and another for the fleet, which is exactly the divergence `checks/parity.py`
@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pandas as pd  # noqa: E402
 
-from tradesync.engine import WWASimulator  # noqa: E402
+from tradesync.engine import Simulator  # noqa: E402
 from tradesync.models.config import SimulationConfig  # noqa: E402
 from tradesync.models.enums import Action, Phase  # noqa: E402
 from tradesync.store.live import LiveDataMissing, LiveView  # noqa: E402
@@ -49,7 +49,7 @@ except LiveDataMissing as error:
 
 
 section("1. IT IS A SIMULATOR, AND IT IS READ-ONLY")
-check("LiveView is a WWASimulator", isinstance(live, WWASimulator))
+check("LiveView is a Simulator", isinstance(live, Simulator))
 check("read_only is set", live.read_only is True)
 for method in ("step", "run_all"):
     try:
@@ -137,7 +137,7 @@ if funnel is not None:
 section("5. THE FRAMES MATCH THE SIMULATOR'S SHAPE")
 # Same columns, same dtypes-in-spirit: the charts index by name, so a missing
 # column is a KeyError at render time rather than a wrong picture.
-reference = WWASimulator(SimulationConfig.from_preset(cycles=2, trades_per_cycle=10))
+reference = Simulator(SimulationConfig.from_preset(cycles=2, trades_per_cycle=10))
 reference.run_all()
 for name in ("get_calendar", "get_seating", "get_ladder", "get_trades", "get_step_slice"):
     want = getattr(reference, name)

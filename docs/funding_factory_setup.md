@@ -123,15 +123,15 @@ artefact. The Git Bash equivalent, which does not have the problem:
 
 ```bash
 cd /d/Users/yoonus/documents/GitHub/Trading/Prop_Hedge
-tar -czf /tmp/wwa-deploy.tgz --exclude='__pycache__' --exclude='*.pyc' \
+tar -czf /tmp/tradesync-deploy.tgz --exclude='__pycache__' --exclude='*.pyc' \
     --exclude='tradesync.db*' --exclude='*.env' --exclude='.stage' wwa
-tar -tzf /tmp/wwa-deploy.tgz | grep -E 'tradesync.db|[.]env$|__pycache__' \
+tar -tzf /tmp/tradesync-deploy.tgz | grep -E 'tradesync.db|[.]env$|__pycache__' \
     && echo 'LEAK - do not upload'
-scp /tmp/wwa-deploy.tgz 31.97.125.105:/tmp/
+scp /tmp/tradesync-deploy.tgz 31.97.125.105:/tmp/
 ssh 31.97.125.105 'set -e
-  rm -rf /root/wwa-deploy && mkdir -p /root/wwa-deploy
-  tar -xzf /tmp/wwa-deploy.tgz -C /root/wwa-deploy && rm -f /tmp/wwa-deploy.tgz
-  cd /root/wwa-deploy && DOMAIN=sync.trading2030.online bash tradesync/live/deploy.sh'
+  rm -rf /root/tradesync-deploy && mkdir -p /root/tradesync-deploy
+  tar -xzf /tmp/tradesync-deploy.tgz -C /root/tradesync-deploy && rm -f /tmp/tradesync-deploy.tgz
+  cd /root/tradesync-deploy && DOMAIN=sync.trading2030.online bash tradesync/live/deploy.sh'
 ```
 
 **3.3 Confirm the migration landed.**
@@ -479,7 +479,7 @@ the lever is `--ratio`.
 
 ```bash
 ssh 31.97.125.105 "systemctl stop tradesync \
-  && rm -rf /opt/tradesync/wwa && mv /opt/tradesync/wwa.old /opt/tradesync/wwa \
+  && rm -rf /opt/tradesync/tradesync && mv /opt/tradesync/tradesync.old /opt/tradesync/tradesync \
   && cp /var/backups/tradesync/pre-v20-<date>.db /opt/tradesync/tradesync.db \
   && systemctl start tradesync"
 ```

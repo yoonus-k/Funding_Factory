@@ -29,7 +29,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from tradesync.cli import main as cli  # noqa: E402
-from tradesync.engine import WWASimulator  # noqa: E402
+from tradesync.engine import Simulator  # noqa: E402
 from tradesync.models import presets  # noqa: E402
 from tradesync.models.config import PHASE_FIELDS, SimulationConfig  # noqa: E402
 from tradesync.models.enums import Phase  # noqa: E402
@@ -136,7 +136,7 @@ args = cli.build_parser().parse_args([
 config = cli.build_config(args)
 
 result = cli.simulate_run(config)      # the CLI path
-sim = WWASimulator(config)             # the dashboard path
+sim = Simulator(config)             # the dashboard path
 sim.run_all()
 state, funnel, diag = sim.get_state(), sim.get_funnel(), sim.get_diagnostics()
 equity = pd.DataFrame([event.__dict__ for event in sim.equity_events])

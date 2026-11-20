@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tradesync.engine import WWASimulator  # noqa: E402
+from tradesync.engine import Simulator  # noqa: E402
 from tradesync.models import presets  # noqa: E402
 from tradesync.models.config import SimulationConfig  # noqa: E402
 
@@ -95,15 +95,15 @@ def cfg(seed: int, profile: str = "bleeder", firm: str = "wwa",
     )
 
 
-def run(seed: int, **overrides) -> WWASimulator:
-    sim = WWASimulator(cfg(seed, **overrides))
+def run(seed: int, **overrides) -> Simulator:
+    sim = Simulator(cfg(seed, **overrides))
     sim.run_all()
     return sim
 
 
-def run_legacy(seed: int, **overrides) -> WWASimulator:
+def run_legacy(seed: int, **overrides) -> Simulator:
     """The pre-doctrine settings, for comparing against the recorded tables."""
-    sim = WWASimulator(cfg(seed, **{**LEGACY_BASELINE, **overrides}))
+    sim = Simulator(cfg(seed, **{**LEGACY_BASELINE, **overrides}))
     sim.run_all()
     return sim
 
