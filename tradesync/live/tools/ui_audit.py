@@ -4,7 +4,10 @@ from selenium.webdriver.chrome.options import Options
 from selenium.common.exceptions import NoAlertPresentException
 import time, sys
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-URL = "file:///D:/Users/yoonus/documents/GitHub/Trading/wwa_simulator/tradesync/live/web/dashboard.html"
+# Resolved from this file, not hardcoded: it pointed at a second checkout
+# that no longer exists.
+from pathlib import Path
+URL = (Path(__file__).resolve().parents[1] / "web" / "dashboard.html").as_uri()
 o = Options(); o.add_argument("--headless=new")
 d = webdriver.Chrome(options=o); d.set_window_size(1500,950)
 try: d.get(URL)

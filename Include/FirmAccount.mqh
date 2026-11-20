@@ -1,7 +1,7 @@
 //+------------------------------------------------------------------+
 //|                                                  FirmAccount.mqh |
 //|  One virtual prop-firm challenge attempt. Balance-floor/ceiling  |
-//|  state machine (mirrors wwa_simulator's AccountState: balance    |
+//|  state machine (mirrors tradesync's AccountState: balance    |
 //|  compounds per trade, pass = balance >= start*(1+target%),       |
 //|  blown = drawdown-from-stage-start >= stage max-loss%), plus the |
 //|  MODEL-sheet recovery sizing (H/I/J/K) recomputed at every       |
