@@ -39,7 +39,7 @@ jobs:
           python -m pip install -e ".[dev]"
 
       - name: Lint
-        run: python -m ruff check .
+        run: python tasks.py lint
 
       - name: Import both packages
         # Cheap, and it is the check that would have failed on 3.11 while
@@ -51,8 +51,8 @@ jobs:
       - name: Test
         # The agent suite. No MetaTrader5: every test runs against
         # prop_hedge/mt5/fakes.py, which is why it can run here at all.
-        run: python -m pytest tests -q -m "not slow and not live and not gui"
+        run: python tasks.py test
 
       - name: Typecheck (report only)
         continue-on-error: true
-        run: python -m mypy prop_hedge tradesync
+        run: python tasks.py typecheck
