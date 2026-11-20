@@ -874,6 +874,10 @@ def sync_slave(sync: SlaveSync):
                     safety.check_limits(conn, account_id, account, firm,
                                         fleet.headroom(account, firm))
                 safety.check_stale_nodes(conn, int(policy["node_stale_seconds"]))
+                # A seat held by a finished account is a standing condition,
+                # so it is swept here rather than discovered when somebody
+                # happens to open the policy dialog.
+                safety.check_dead_seats(conn)
                 safety.systemic_halt_check(conn)
             except router.NoPolicy:
                 pass    # nothing to reconcile against until a policy exists

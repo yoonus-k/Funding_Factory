@@ -1622,6 +1622,11 @@ def policy_show(conn: sqlite3.Connection) -> dict:
                # already using -- see the v41 migration.
                fail_buffer_pct=_carry_live_columns(dict(policy))["fail_buffer_pct"],
                news=news.settings(policy),
+               # A seat held by an account that will never trade again is not
+               # an available seat, and the count of occupied seats cannot tell
+               # you that on its own. Read here rather than recomputed in the
+               # page, so the number and the alert can never disagree.
+               dead_seats=safety.check_dead_seats(conn),
                seated=[dict(r) for r in seated])
 
 

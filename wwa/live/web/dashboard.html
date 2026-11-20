@@ -1721,6 +1721,10 @@
                    color:var(--text-dim); border:1px solid var(--ov-12);
                    border-radius:999px; padding:.05rem .4rem; margin-left:.4rem; }
 
+        /* A chip for a condition rather than a count. */
+        .chip-bad { border-color:var(--bad); color:var(--bad-bright);
+                    background:var(--accent-red-glow); }
+
         .act-sep {
             display:inline-block; width:1px; height:18px; margin:0 .45rem .1rem .2rem;
             background:var(--ov-14); vertical-align:middle;
@@ -8403,11 +8407,32 @@ reset ${reset.accounts} account(s) to eval1 and `
                     + `<strong>${l.rotation_off_trades}</strong> off`;
                 const uniform = levels.length > 1
                     && levels.every(l => shape(l) === shape(levels[0]));
+                const deadInfo = policy.dead_seats || {};
+                const dead = Number(deadInfo.count || 0);
+                const deadTitle = dead
+                    ? ['Held by an account that will not trade again:']
+                        .concat((deadInfo.seats || []).map(d =>
+                            `${d.seat} — ${d.label || ('account ' + d.account_id)}`
+                            + ` (${d.reason})`))
+                        .concat(['Close it to free the seat for the next graduate.'])
+                        .join(String.fromCharCode(10))
+                    : '';
                 document.getElementById('policy-chips').innerHTML =
                     (uniform
                         ? `<span class="chip">every level · ${shape(levels[0])}</span>`
                         : levels.map(l => `<span class="chip">${l.phase} · ${shape(l)}</span>`).join(''))
-                    + `<span class="chip"><strong>${policy.seated.length}</strong> seated</span>`;
+                    + `<span class="chip"><strong>${policy.seated.length}</strong> seated</span>`
+                    // **A HELD SEAT IS NOT THE SAME AS A USED SEAT.** The
+                    // factory closes its own blown lineage and frees what it
+                    // held; nothing does that on the ladder, so a funded seat
+                    // can be occupied by an account the firm has already
+                    // failed. "5 seated" then means four working accounts and
+                    // a corpse, and the next graduate is refused a seat that
+                    // is not really in use. Only shown when there is one.
+                    + (dead > 0
+                        ? `<span class="chip chip-bad" title="${escapeHtml(deadTitle)}"
+                                 ><strong>${dead}</strong> dead-held</span>`
+                        : '');
 
                 // The editable grid. Rebuilt only when the shape changes, and
                 // never while the dialog holding it is open, so typing into a
@@ -8453,7 +8478,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                     `policy ${policy.policy_id} · from ${policy.imported_from || 'hand-set'}`;
 
                 document.getElementById('policy-seated').textContent =
-                    `${policy.seated.length} account(s) seated`;
+                    `${policy.seated.length} account(s) seated`
+                    + (dead ? ` · ${dead} held by a finished account` : '');
             }
 
             // Ask for the width we actually have. 1100 was hard-coded, so a

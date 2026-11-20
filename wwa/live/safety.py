@@ -46,6 +46,8 @@ DAILY_BREACH = "daily_loss_breach"
 TARGET_REACHED = "target_reached"
 NODE_STALE = "node_stale"
 POSITION_MISMATCH = "position_mismatch"
+#: A ladder seat held by an account that is never going to trade again.
+DEAD_SEAT = "dead_seat"
 
 # The exact reason string written onto `prop_account.routing_lock_reason` when
 # an evaluation reaches its target. It is matched, not just displayed --
@@ -641,6 +643,14 @@ def _orphans(conn: sqlite3.Connection, account_id: int, broker_trades) -> list[d
 #: typo, and the thing it would silently stop doing is releasing the lock.
 DAILY_LOCK_REASON = "daily loss limit breached"
 
+#: **THE LOCKS THAT DO NOT COME BACK.** A locked account is not necessarily a
+#: dead one: a DAILY breach clears when the day rolls, and a target lock is a
+#: WIN waiting on the firm. Only the fail line is terminal -- the firm has
+#: already decided. Counting the other two as dead would have the ladder
+#: nagging to close an account that is about to trade again tomorrow, or one
+#: that is waiting to be paid.
+TERMINAL_LOCK_REASONS = ("fail line breached",)
+
 
 def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
                  headroom: dict) -> list[str]:
@@ -749,6 +759,64 @@ def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
         clear_alert(conn, f"{TARGET_REACHED}:{account_id}:{account['phase']}")
 
     return breached
+
+
+def check_dead_seats(conn: sqlite3.Connection) -> dict:
+    """A ladder seat held by an account that will never trade again.
+
+    **THE FACTORY BURIES ITS OWN DEAD AND THE LADDER DOES NOT.** When a factory
+    lineage blows, `factory.py` calls `control.account_close(..., "blown")`,
+    which stands the account down and frees whatever it held. Nothing does that
+    on the ladder side: `check_limits` LOCKS an account that breaches its fail
+    line -- routing stops, which is the urgent half -- and then leaves it
+    sitting in its seat. The seat is occupied by a corpse.
+
+    That costs nothing while the factory produces one graduate at a time into
+    five seats. It starts costing exactly when graduations outpace blow-ups,
+    which is the condition the funded-only ladder is built for: the next
+    graduate is refused a seat that is not really in use.
+
+    So this does not CLOSE anything -- the firm's verdict and the operator's
+    are allowed to differ, and an automatic close on a bad reading costs more
+    than a held seat does. It says the seat is dead, names it, and counts it.
+
+    Returns the count and the seats, for the ladder card to show.
+    """
+    rows = conn.execute("""
+        SELECT o.account_id, o.phase, o.seat_index,
+               a.label, a.routing_lock_reason, a.closed_at
+          FROM occupancy o JOIN prop_account a USING (account_id)
+         WHERE o.to_seq IS NULL
+    """).fetchall()
+
+    dead = []
+    for row in rows:
+        # A closed account still holding a seat is a bug rather than a
+        # judgement call, and it belongs in the same count: either way the
+        # seat is not available and nothing on the page said so.
+        finished = (row["closed_at"] is not None
+                    or (row["routing_lock_reason"] or "") in TERMINAL_LOCK_REASONS)
+        key = f"{DEAD_SEAT}:{row['account_id']}"
+        if not finished:
+            clear_alert(conn, key)
+            continue
+        who = row["label"] or f"account {row['account_id']}"
+        seat = f"{row['phase']} S{int(row['seat_index']) + 1}"
+        dead.append({"account_id": int(row["account_id"]), "phase": row["phase"],
+                     "seat_index": int(row["seat_index"]), "label": row["label"],
+                     "seat": seat,
+                     "reason": "closed" if row["closed_at"] is not None
+                               else (row["routing_lock_reason"] or "")})
+        raise_alert(
+            conn, DEAD_SEAT, "warn",
+            f"{seat} is held by {who}, which is finished "
+            f"({'closed' if row['closed_at'] is not None else row['routing_lock_reason']}). "
+            "It will not trade again -- close it to free the seat for the next "
+            "graduate.",
+            key, account_id=int(row["account_id"]),
+            detail={"phase": row["phase"], "seat_index": int(row["seat_index"])},
+            once=True)
+    return {"count": len(dead), "seats": dead}
 
 
 def check_stale_nodes(conn: sqlite3.Connection, limit_seconds: int) -> int:

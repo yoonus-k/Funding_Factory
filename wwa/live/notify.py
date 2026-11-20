@@ -834,6 +834,7 @@ def _watch(conn: sqlite3.Connection) -> None:
     except Exception:                                # noqa: BLE001 -- NoPolicy
         return                                       # nothing to measure against
     safety.check_stale_nodes(conn, int(policy["node_stale_seconds"]))
+    safety.check_dead_seats(conn)
     conn.commit()
 
 
