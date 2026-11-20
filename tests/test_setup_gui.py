@@ -579,12 +579,16 @@ def test_the_launcher_uses_the_module_form_and_leaves_no_console():
     is a second taskbar entry that does nothing except get closed by mistake,
     taking both agents with it.
     """
-    bat = (REPO / "Funding Factory.bat").read_text(encoding="utf-8")
+    bat = (REPO / "desktop" / "Funding Factory.bat").read_text(encoding="utf-8")
     assert "-m prop_hedge.setup_gui" in bat, "must not run the file by path"
     assert "pythonw.exe" in bat
-    assert "requirements.txt" in bat, "first run should install from one place"
+    # ONE place, and pyproject is now it. This asked for requirements.txt,
+    # which held `MetaTrader5` plus `-e .` -- exactly the `agent` extra, kept
+    # in a second file that could disagree with the first.
+    assert '-e ".[agent]"' in bat, "first run should install from one place"
     # It must point INSIDE the repo, so a `git pull` keeps the shortcut working.
-    assert 'cd /d "%~dp0"' in bat
+    # `..` because the launcher lives in desktop/ and .venv is a level up.
+    assert 'cd /d "%~dp0.."' in bat
 
 
 def test_the_shortcut_installer_points_at_the_repository():
@@ -592,7 +596,7 @@ def test_the_shortcut_installer_points_at_the_repository():
     assert "Funding Factory.bat" in ps1
     assert "factory.ico" in ps1
     assert "WindowStyle" in ps1, "the console must start minimised"
-    assert (REPO / "factory.ico").exists(), "run: python ops/make_icon.py"
+    assert (REPO / "desktop" / "factory.ico").exists(), "run: python ops/make_icon.py"
 
 
 

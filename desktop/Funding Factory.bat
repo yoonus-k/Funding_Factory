@@ -11,7 +11,9 @@ REM  with no known parent package". The module form below is the correct
 REM  one. (setup_gui.py now re-enters through the package if you do run it
 REM  directly, so that trap is gone either way.)
 REM ===================================================================
-cd /d "%~dp0"
+REM  ..  because this file lives in desktop/ and everything it
+REM  runs -- .venv, serve.py, the package -- is in the repo root.
+cd /d "%~dp0.."
 
 if not exist ".venv\Scripts\python.exe" goto :build
 
@@ -27,7 +29,7 @@ echo   First run - building the environment. This happens once.
 echo.
 py -3 -m venv .venv || goto :nopython
 .venv\Scripts\python -m pip install --upgrade pip -q
-.venv\Scripts\pip install -q -r requirements.txt
+.venv\Scripts\pip install -q -e ".[agent]"
 if errorlevel 1 goto :failed
 echo   Done. Opening the window...
 start "" ".venv\Scripts\pythonw.exe" -m prop_hedge.setup_gui

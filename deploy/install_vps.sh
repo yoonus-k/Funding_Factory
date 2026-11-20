@@ -64,7 +64,12 @@ cp -r src/prop_hedge "$STAGE/"
 # helpers are in ops/ now, and a `[ -d ]` guard fails SILENTLY -- the stage
 # would simply not have them and the tests would fail on the box only.
 [ -d ops ] && cp -r ops "$STAGE/" || true
-cp "Funding Factory.bat" factory.ico "$STAGE/" 2>/dev/null || true
+# **THE desktop/ DIRECTORY IS PRESERVED, NOT FLATTENED.** `test_setup_gui`
+# reads the launcher at `desktop/Funding Factory.bat` to check it has not
+# drifted, so copying it to the stage root would leave the test looking for a
+# file that is on the box under a different name.
+mkdir -p "$STAGE/desktop"
+cp desktop/"Funding Factory.bat" desktop/factory.ico "$STAGE/desktop/" 2>/dev/null || true
 cp pyproject.toml "$STAGE/" 2>/dev/null || true
 find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 # The configs are operator state: carry the existing ones across the swap.

@@ -32,7 +32,7 @@ see [`tradesync/live/README.md`](../tradesync/live/README.md).
 │    └─ prop_hedge --role hedge   places it ◄┼───┤   safety.py  alerts        │
 │         mirrors, guards the pair           │   │   dashboard.html           │
 │                                            │   │                            │
-│  Funding Factory.bat → the setup window    │   │  Caddy → TLS               │
+│  desktop/Funding Factory.bat → setup window│   │  Caddy → TLS               │
 └────────────────────────────────────────────┘   └────────────────────────────┘
    src/prop_hedge/ + mql5/                         src/tradesync/ + checks/ + ops/
             ONE REPOSITORY, TWO RUNTIMES: Wine+MetaTrader5 | Linux venv
@@ -379,7 +379,7 @@ general rule: **a line that repeats is a condition, not news.**
 
 ### Day to day
 
-1. **Open the window** (`Funding Factory.bat`), press **Start**. Both agents
+1. **Open the window** (`desktop/Funding Factory.bat`), press **Start**. Both agents
    must be running — one without the other is an unhedged account.
 2. **Look at Preflight before you place a prop trade.** That is the only
    pre-trade question: *will the next prop trade be hedged?* A red row means no.

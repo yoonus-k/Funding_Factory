@@ -19,12 +19,13 @@ set -u
 SRC_UNIX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$(cygpath -w "$SRC_UNIX" 2>/dev/null || printf %s "$SRC_UNIX")"
 
-# All MQL5 lives under mql5/ now, and `tester/` is ONE SELF-CONTAINED UNIT
+# This script lives in mql5/, so SRC_UNIX above IS the mql5 root and the
+# tester is one level in. `tester/` is ONE SELF-CONTAINED UNIT
 # that has to stay that way: PropHedgeSimulator includes "Include/..."
 # relative to itself and Scripts/ includes "../Include/...", so the EA,
 # Include/ and Scripts/ are siblings here exactly as they are in the terminal
 # folder below. That arrangement is the compiler's requirement, not a taste.
-TESTER="mql5/tester"
+TESTER="tester"
 TERMINAL="C:/Users/yoonus/AppData/Roaming/MetaQuotes/Terminal/D0E8209F77C8CF37AD8BF550E51FF075"
 DEST="$TERMINAL/MQL5/Experts/Prop_Hedge"
 METAEDITOR="C:/Program Files/MetaTrader 5/MetaEditor64.exe"

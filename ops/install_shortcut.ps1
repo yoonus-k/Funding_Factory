@@ -24,8 +24,8 @@ param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
 
 $repo   = Split-Path -Parent $PSScriptRoot
-$target = Join-Path $repo 'Funding Factory.bat'
-$icon   = Join-Path $repo 'factory.ico'
+$target = Join-Path $repo 'desktop\Funding Factory.bat'
+$icon   = Join-Path $repo 'desktop\factory.ico'
 
 $places = @(
     (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Funding Factory.lnk'),
@@ -41,7 +41,7 @@ if ($Remove) {
 
 if (-not (Test-Path $target)) { throw "not found: $target" }
 if (-not (Test-Path $icon)) {
-    Write-Warning "factory.ico is missing - run: python Tools\make_icon.py"
+    Write-Warning "factory.ico is missing - run: python ops\make_icon.py"
     $icon = $null
 }
 

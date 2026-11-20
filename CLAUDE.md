@@ -13,7 +13,7 @@ Read this first, because the commonest mistake here is assuming one runtime:
 | the agents | `prop_hedge/`, `agents/`, `tests/` | **Windows** Python + `MetaTrader5`, under Wine on the VPS |
 | the control plane | `tradesync/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
 | the simulator + checks | `tradesync/engine`, `tradesync/models`, `tradesync/store`, `tradesync/viz`, `tradesync/app`, `checks/`, `ops/` | the same Linux venv |
-| the MQL5 code | `mql5/tester/` (Strategy Tester EA), `mql5/copier/` (the live EAs) | MetaTrader 5; the tester is built by `build.sh` |
+| the MQL5 code | `mql5/tester/` (Strategy Tester EA), `mql5/copier/` (the live EAs) | MetaTrader 5; the tester is built by `mql5/build.sh` |
 
 Things that follow from that, and are easy to get wrong:
 
@@ -102,7 +102,10 @@ checks/       parity, grid, doctrine, store, app, css, livecheck,
               controlcheck, factorycheck, hedgeparity -- all reached by
               pytest through tests/test_check_suites.py and the two
               adopter modules beside it; `run_all.py` is gone
-tools/        calibrate_profiles.py — solves the archetypes, rewrites their YAML
+ops/          calibrate_profiles.py — solves the archetypes, rewrites their YAML
+              plus the Windows-desktop helpers and the audit benchmark
+desktop/      the .bat launchers and factory.ico — what a double-click runs
+mql5/         build.sh + tester/ (Strategy Tester) + copier/ (the live EAs)
 dashboard.py  streamlit entry point (3 lines)
 simulate.py   CLI entry point (3 lines)
 ```

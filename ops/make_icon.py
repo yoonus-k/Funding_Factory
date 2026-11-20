@@ -24,7 +24,7 @@ ACCENT = "#4C8DFF"       # the prop leg
 OK = "#35C77D"           # and its mirror
 LINE = "#262E3A"
 
-OUT = Path(__file__).resolve().parents[1] / "factory.ico"
+OUT = Path(__file__).resolve().parents[1] / "desktop" / "factory.ico"
 SIZES = (16, 24, 32, 48, 64, 128, 256)
 
 

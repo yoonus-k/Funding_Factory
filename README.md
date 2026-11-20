@@ -12,7 +12,7 @@ the other — they talk over HTTP and always did.
 | the agents — watch the prop terminal, mirror onto the hedge terminal | `prop_hedge/`, `agents/` | **Windows** Python + `MetaTrader5` (under Wine on the VPS) |
 | the control plane — dashboard, router, hedger, SQLite | `tradesync/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
 | the simulator the model is derived from, and its checks | `tradesync/engine`, `tradesync/models`, `tradesync/store`, `tradesync/viz`, `checks/`, `ops/` | the same Linux venv |
-| the MQL5 code | `mql5/tester/` (Strategy Tester EA), `mql5/copier/` (the live EAs) | MetaTrader 5; the tester is built by `build.sh` |
+| the MQL5 code | `mql5/tester/` (Strategy Tester EA), `mql5/copier/` (the live EAs) | MetaTrader 5; the tester is built by `mql5/build.sh` |
 
 **The two runtimes are not an accident and must stay separate.** `MetaTrader5`
 is Windows-only, so the agent host cannot be the control host. `pyproject.toml`
@@ -42,8 +42,8 @@ applies the mandate it is given and never derives one.
 
 ## Fast setup
 
-**Double-click `Funding Factory.bat`.** First run builds `.venv`, installs the
-agent from `requirements.txt`, and opens the setup window. Every run after that
+**Double-click `desktop\Funding Factory.bat`.** First run builds `.venv`,
+installs the agent with `pip install -e ".[agent]"`, and opens the setup window. Every run after that
 just opens it, with no console left behind.
 
 For a desktop and Start-menu shortcut with the app's own icon, once:
@@ -73,7 +73,7 @@ you try.
 
 ```powershell
 py -3 -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\pip install -e ".[agent]"
 .venv\Scripts\python -m prop_hedge.setup_gui
 ```
 
@@ -184,7 +184,7 @@ Two rows are worth understanding because they are how this system fails quietly:
 ## Tests
 
 ```powershell
-pip install -r requirements-dev.txt
+pip install -e ".[dev]"
 python -m pytest -q        # 331 passed
 
 python ops/audit_benchmark.py                        # 83 claims

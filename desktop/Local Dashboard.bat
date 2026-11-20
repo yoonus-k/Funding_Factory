@@ -18,7 +18,9 @@ rem  a real environment variable. So the local server would answer to the
 rem  VPS key unless it is set here, from the file, before python starts.
 rem ===================================================================
 title Trade Sync local dashboard - close this window to stop
-cd /d "%~dp0"
+REM  ..  because this file lives in desktop/ and everything it
+REM  runs -- .venv, serve.py, the package -- is in the repo root.
+cd /d "%~dp0.."
 
 set "KEY="
 for /f "usebackq tokens=1,* delims==" %%a in (`findstr /b /c:"TRADESYNC_DASHBOARD_KEY=" local.env`) do set "KEY=%%b"
