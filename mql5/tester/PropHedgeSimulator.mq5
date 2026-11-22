@@ -10,7 +10,7 @@
 //|  to whichever ONE virtual prop-firm challenge account is         |
 //|  currently active (see Include/PortfolioManager.mqh) plus one    |
 //|  shared virtual hedge account, sized per                         |
-//|  docs/Prop_Firm_Hedge_Master_Model.xlsx's MODEL sheet formulas.   |
+//|  docs/reference/Prop_Firm_Hedge_Master_Model.xlsx's MODEL sheet formulas.   |
 //|  Attempts are SEQUENTIAL: the instant one fails — at any phase,  |
 //|  Funded included — a fresh Phase-1 attempt spawns immediately,   |
 //|  repeating for the whole backtest. At OnDeinit, a portfolio      |

@@ -1,6 +1,6 @@
 """The durable execution record: open, observe, close, recover.
 
-Phase 1 of docs/production_plan.md. `slave_trades` remains the cache of what is
+Phase 1 of docs/plans/production_plan.md. `slave_trades` remains the cache of what is
 open right now -- correct for a cache, and what the dashboard reads. Everything
 here writes the *record*, which is append-only and never truncated.
 

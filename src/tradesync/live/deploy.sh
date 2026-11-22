@@ -6,14 +6,14 @@
 #     bash tradesync/live/deploy.sh
 #
 # From Windows you do not run this by hand -- `tradesync/live/push.ps1` uploads the
-# package and invokes it over SSH in one command. See docs/deploy_hostinger.md.
+# package and invokes it over SSH in one command. See docs/guide/deploy_hostinger.md.
 #
 # It ships the whole `tradesync` package, not a hand-picked subset. The live service
 # is `tradesync.live.api:app` and the CLI is `python -m tradesync.live.fleetctl` -- one
 # package, one copy of the seating rules, and the control centre can draw the
 # real rotation calendar because the chart code is on the box.
 #
-# Phase 0 of docs/production_plan.md. What changed from the first version:
+# Phase 0 of docs/plans/production_plan.md. What changed from the first version:
 #
 #   * The API requires a key on every endpoint.
 #   * With DOMAIN set, Caddy terminates TLS and uvicorn binds to localhost

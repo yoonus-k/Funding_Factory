@@ -1,6 +1,6 @@
 """Solve a trader profile from the operator's OWN measured record.
 
-Phase 6 of docs/production_plan.md — closing the loop. Until now every run of
+Phase 6 of docs/plans/production_plan.md — closing the loop. Until now every run of
 this simulator was one of five archetypes from the field guide's p4. Those are
 illustrations of somebody else. Once the trade copier has a few hundred closed
 trades in it, the trader the model runs can be a **measurement of you**.

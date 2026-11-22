@@ -19,7 +19,7 @@
 10. [Log Code Reference](#log-code-reference)
 11. [Troubleshooting](#troubleshooting)
 
-> **Status: all six phases of [../docs/production_plan.md](../docs/production_plan.md) are
+> **Status: all six phases of [../docs/plans/production_plan.md](../docs/plans/production_plan.md) are
 > implemented.** The control centre is behind one dashboard key and the two `/admin` endpoints that
 > could wipe or dump the database are gone; there is a durable, append-only trade record
 > with real closed-trade P&L; accounts, firms and terminals have names; the **fleet
@@ -152,7 +152,7 @@ On the VPS the service is `uvicorn tradesync.live.api:app` under systemd, and th
 - SSH access to the VPS, by key. See Step 0.
 - **443** open with a domain, or **8080** open without one. On a hosted VPS that usually
   means two firewalls — the provider's, in front of `ufw` — and a port has to be open in
-  both. [docs/deploy_hostinger.md](../../docs/deploy_hostinger.md) walks through it.
+  both. [docs/guide/deploy_hostinger.md](../../docs/guide/deploy_hostinger.md) walks through it.
 
 ### Step 0: SSH keys, not a password
 
@@ -181,7 +181,7 @@ rules, the chart code and the YAML config are all inside it. From the **repo roo
 *your* machine as well as from the box — a service that is up but firewalled off passes
 the second check and fails the first, and only the first is the one the terminals care
 about. For a Hostinger VPS specifically — the panel firewall in front of `ufw`, the DNS
-record, the interim-to-TLS flip — follow [docs/deploy_hostinger.md](../../docs/deploy_hostinger.md).
+record, the interim-to-TLS flip — follow [docs/guide/deploy_hostinger.md](../../docs/guide/deploy_hostinger.md).
 
 > **It ships a tarball rather than `scp -r tradesync`, and refuses to upload one containing a
 > credential.** The recursive copy this section used to prescribe sent the whole tree,

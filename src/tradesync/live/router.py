@@ -1,6 +1,6 @@
 """The fleet manager: which accounts take this trade, and why not the rest.
 
-Phase 3 of docs/production_plan.md, and the phase the whole plan exists for.
+Phase 3 of docs/plans/production_plan.md, and the phase the whole plan exists for.
 
 Until now every slave polled `GET /trades/active`, got every open master trade,
 and took all of them. Lifetime overlap 100% by construction -- which is the

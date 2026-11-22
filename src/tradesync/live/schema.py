@@ -1,6 +1,6 @@
 """Schema definition and ordered migrations.
 
-Phase 1 of docs/production_plan.md -- durability. Before this, the backend kept
+Phase 1 of docs/plans/production_plan.md -- durability. Before this, the backend kept
 only *currently open* positions: `/slaves/sync` deleted every row for a slave and
 rewrote it from the terminal's report. When a trade closed, its row vanished. So
 there was no P&L history, no fill archive, no audit trail, and therefore no live
@@ -1090,7 +1090,7 @@ V19 = [
 # ---------------------------------------------------------------------------
 # v20 -- the Funding Factory. Sequential hedged challenges upstream of the
 # ladder: one account at a time, hedged so a failure costs ~$0, graduating to a
-# funded seat on its first payout. See Prop_Hedge/docs/funding_factory_plan.md.
+# funded seat on its first payout. See Prop_Hedge/docs/plans/funding_factory_plan.md.
 # ---------------------------------------------------------------------------
 
 # One row per lineage. `sunk_cost` and `k_per_percent` are the model; everything

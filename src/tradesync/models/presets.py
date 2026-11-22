@@ -159,7 +159,7 @@ class FirmRules:
     funded_profit_split_pct: float = 100.0
 
     # --- rules the live system found and the model was missing ----------
-    # Back-ported in Phase 6 of docs/production_plan.md. All three default to
+    # Back-ported in Phase 6 of docs/plans/production_plan.md. All three default to
     # OFF, so every measurement taken before they existed still reproduces --
     # setting them in a firm's YAML is what turns each rule on.
     #

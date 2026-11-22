@@ -7,7 +7,7 @@ It does **not** replay market data. Trade outcomes come from a regime-conditione
 probability model, because the question is not "does this trader make money" but
 **"can the structure extract payouts from a trader who doesn't?"**
 
-The specification is the *Revolving Door Strategy* field guide in [docs/](docs/).
+The specification is the *Revolving Door Strategy* field guide in [docs/](../).
 `checks/doctrine.py` measures the model against its published numbers **on the
 guide's own terms** — `checks.common.DOCTRINE_BASELINE` — because the shipped
 defaults have moved away from them on purpose (145424c: a 1-trade rung, a 5%/9%
@@ -44,10 +44,10 @@ decorrelation; the factory manufactures funded accounts to put on it.
 
 | you want to | read |
 |---|---|
-| deploy it, and operate it day to day | [tradesync/live/README.md](tradesync/live/README.md) — setup Steps 0–7, then *Running it day to day* |
-| understand the hedge factory, its money and its invariants | [docs/funding_factory_reference.md](docs/funding_factory_reference.md) — verified against the live box |
-| press its buttons | `Prop_Hedge/docs/factory_operating_guide.md`, in the agent's repo |
-| know why it is built this way | [docs/production_plan.md](docs/production_plan.md) — the design record, 6 phases, 18 tables |
+| deploy it, and operate it day to day | [tradesync/live/README.md](../../src/tradesync/live/README.md) — setup Steps 0–7, then *Running it day to day* |
+| understand the hedge factory, its money and its invariants | [docs/guide/funding_factory_reference.md](funding_factory_reference.md) — verified against the live box |
+| press its buttons | `Prop_Hedge/docs/guide/factory_operating_guide.md`, in the agent's repo |
+| know why it is built this way | [docs/plans/production_plan.md](../plans/production_plan.md) — the design record, 6 phases, 18 tables |
 | draw the real fleet | the dashboard's **💾 Runs → 📡 Live fleet** — same charts, via `tradesync/store/live.py` |
 | simulate *yourself* instead of an archetype | `python ops/calibrate_live.py --write` |
 
@@ -132,5 +132,5 @@ regime-conditioned probability draw with no spreads, no slippage, no news gaps,
 no broker rule enforcement, and no link between the trader's edge and the
 regime. The guide's claim is stronger than anything this simulator can settle.
 
-See [CLAUDE.md](CLAUDE.md) for the full engineering notes and
-[docs/](docs/) for the model rationale and design plans.
+See [CLAUDE.md](../../CLAUDE.md) for the full engineering notes and
+[docs/](../) for the model rationale and design plans.

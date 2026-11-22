@@ -1,6 +1,6 @@
 """A live fleet must render through the same derivations as a simulated one.
 
-Phase 5 of docs/production_plan.md. `LiveView` subclasses `RunView` subclasses
+Phase 5 of docs/plans/production_plan.md. `LiveView` subclasses `RunView` subclasses
 `Simulator`, so the claim under test is that **every `get_*` the dashboard
 calls works on the trade copier's database with no second implementation**. If
 that ever stops being true the calendar is drawing one thing for the simulator

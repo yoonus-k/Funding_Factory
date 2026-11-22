@@ -200,7 +200,7 @@ and asserts the code no longer does it — so the tests prove behaviour and that
 proves the **wiring** is still there: a fix removed, a condition quietly
 loosened, a guard left computing the right answer with nothing acting on it.
 Run it before touching any of the code it names. See
-`docs/edge_case_audit_2026-10-27_resolution.md`.
+`docs/audits/edge_case_audit_2026-10-27_resolution.md`.
 
 ---
 
@@ -224,7 +224,7 @@ agents/            prop.yaml, hedge.yaml, run-*.bat  (machine state, not source)
 docs/              plans and the setup runbook
 ```
 
-Design rationale: [`docs/funding_factory_plan.md`](docs/funding_factory_plan.md).
+Design rationale: [`docs/plans/funding_factory_plan.md`](docs/plans/funding_factory_plan.md).
 Step-by-step first-time setup, including the prop-firm side:
-[`docs/funding_factory_setup.md`](docs/funding_factory_setup.md). The window's
-before/after: [`docs/gui_refactor_plan.md`](docs/gui_refactor_plan.md).
+[`docs/guide/funding_factory_setup.md`](docs/guide/funding_factory_setup.md). The window's
+before/after: [`docs/plans/gui_refactor_plan.md`](docs/plans/gui_refactor_plan.md).

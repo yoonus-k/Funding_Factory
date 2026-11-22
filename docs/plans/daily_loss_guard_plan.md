@@ -7,7 +7,7 @@
 > set of books cannot move without a trade, so a snapshot that disagrees with
 > them is the terminal still showing the previous account and is ignored
 > (`8ff0979`, `266ac0b`). Read
-> [`funding_factory_reference.md`](funding_factory_reference.md) §4 for what it
+> [`funding_factory_reference.md`](../guide/funding_factory_reference.md) §4 for what it
 > actually does; this is the record of why it exists.
 
 *Written 15 Oct 2026, for review before any code is written.*

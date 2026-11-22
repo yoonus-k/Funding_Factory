@@ -1,4 +1,4 @@
-"""Benchmark the code against `docs/edge_case_audit_2026-10-27.md`.
+"""Benchmark the code against `docs/audits/edge_case_audit_2026-10-27.md`.
 
     python ops/audit_benchmark.py            # one repo: both roots default to it
 
@@ -31,7 +31,7 @@ mask forbids IOC would have BLOCKED the gate over a placeable hedge. F10
 applied to the send path and not to the path that asks about it: the section 7
 fault, committed while closing the audit. See F6/F10 below.
 
-Companion: `docs/edge_case_audit_2026-10-27_resolution.md`, which argues the
+Companion: `docs/audits/edge_case_audit_2026-10-27_resolution.md`, which argues the
 two findings answered differently from the way the audit proposed.
 """
 import io

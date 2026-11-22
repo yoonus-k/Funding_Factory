@@ -4,7 +4,7 @@
 
 The window itself now lives in `prop_hedge.gui`, which is four files instead of
 one: tokens, widgets, the system layer, and the window. See
-`docs/gui_refactor_plan.md` for why.
+`docs/plans/gui_refactor_plan.md` for why.
 
 This module stays because two things point at it by name — `Funding
 Factory.bat` and the `prop-hedge-setup` console script — and because the names it

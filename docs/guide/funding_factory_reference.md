@@ -13,9 +13,9 @@ Two repositories, one machine each, one job:
 This is the current reference for how that works, what the numbers actually
 are, and which invariants must not be broken. For the day-to-day button-by-
 button guide see
-[`Prop_Hedge/docs/factory_operating_guide.md`](../../Prop_Hedge/docs/factory_operating_guide.md);
+[`Prop_Hedge/docs/guide/factory_operating_guide.md`](factory_operating_guide.md);
 for the trade copier and the ladder — a separate system sharing this database —
-see [`tradesync/live/README.md`](../tradesync/live/README.md).
+see [`tradesync/live/README.md`](../../src/tradesync/live/README.md).
 
 ---
 
@@ -370,7 +370,7 @@ from a floor that depends on why it was refused. Four hours of a shut market is
 243 requests instead of 288,000, one log line instead of 288,000, and the hedge
 closes itself the moment the venue takes it.
 
-See [the agent's own note](../../Prop_Hedge/prop_hedge/standing.py) for the
+See [the agent's own note](../../src/prop_hedge/standing.py) for the
 general rule: **a line that repeats is a condition, not news.**
 
 ---
@@ -506,7 +506,7 @@ and a doctrine suite that had failed every run since August.
 
 > Re-read 1 Nov 2026 after the edge-case audit. The four items below still
 > stand as written. What changed since: sixteen findings closed (see
-> `../../Prop_Hedge/docs/edge_case_audit_2026-10-27_resolution.md`), schema
+> `../../Prop_Hedge/docs/audits/edge_case_audit_2026-10-27_resolution.md`), schema
 > **v34**, and the model's core claim measured on real settlements for the
 > first time — 17 settled lineages, **mean blown settlement -$24.72 against
 > -$600 unhedged**, pass rate 0.12 against a 0.18 break-even, verdict "hedge

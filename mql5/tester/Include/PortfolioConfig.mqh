@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //|                                              PortfolioConfig.mqh |
-//|  Config structs mirroring docs/Prop_Firm_Hedge_Master_Model.xlsx |
+//|  Config structs mirroring docs/reference/Prop_Firm_Hedge_Master_Model.xlsx |
 //|  FIRM_CONFIG / PHASE_CONFIG / STRATEGY / EXECUTION_COSTS /       |
 //|  PAYOUT_RULES, field-for-field. DefaultPortfolioConfig() returns |
 //|  the workbook's shipped default values (as read 2026-09-25) so   |

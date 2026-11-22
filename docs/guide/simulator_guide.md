@@ -2,16 +2,16 @@
 
 > **STATUS 2026-10-18: the concepts are current, the entry point is not what it
 > was.** `scripts/the guide's strategy script` became
-> [`simulate.py`](../simulate.py) at the repository root, and the profile names
+> [`simulate.py`](../../simulate.py) at the repository root, and the profile names
 > it documents were superseded — `declining`, `breakeven`, `profitable` are now
 > the field guide's archetypes (`bleeder`, `flatline`, `grinder`, `climber`,
 > `rocket`), with the originals kept loadable as `v1_declining` and friends so
 > stored runs still open. The command lines below have been corrected; the
 > parameter reference in §8 is generated from nothing and may lag `simulate.py
 > --help`, which is authoritative. For the architecture rather than the model,
-> read [`../README.md`](../README.md) and [`../CLAUDE.md`](../CLAUDE.md).
+> read [`../README.md`](../../README.md) and [`../CLAUDE.md`](../../CLAUDE.md).
 
-This document explains the purpose, mechanics, assumptions, parameters, outputs, and practical interpretation of the simulator implemented in [`simulate.py`](../simulate.py).
+This document explains the purpose, mechanics, assumptions, parameters, outputs, and practical interpretation of the simulator implemented in [`simulate.py`](../../simulate.py).
 
 The simulator is intended to validate the the reference architecture prop-firm architecture as a research model, not to guarantee live performance. It is a scenario engine for studying how the structure behaves under different trader profiles, payout rules, and parameter combinations.
 

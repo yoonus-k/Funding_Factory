@@ -1,6 +1,6 @@
 """A live fleet, rendered by the simulator's own charts.
 
-Phase 5 of [docs/production_plan.md](../../docs/production_plan.md). The rotation
+Phase 5 of [docs/plans/production_plan.md](../../docs/plans/production_plan.md). The rotation
 calendar stops being a report on a simulation and becomes an operations screen.
 
 **This is the trick `RunView` already proved, applied once more.** `RunView`

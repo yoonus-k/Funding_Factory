@@ -14,10 +14,10 @@
 > agents on their hosts, and opening the first lineage. Steps 3-5 are done and
 > are kept below as the record of how, and for the next redeploy.
 >
-> Design rationale: [funding_factory_plan.md](funding_factory_plan.md).
+> Design rationale: [funding_factory_plan.md](../plans/funding_factory_plan.md).
 > The ladder's own runbooks — which still apply and are *not* repeated here —
 > are `tradesync/live/README.md` steps 0–7 and
-> `docs/deploy_hostinger.md`.
+> `docs/guide/deploy_hostinger.md`.
 
 **Do the whole thing on DEMO accounts first.** Every step below works identically
 on demo, and the one thing you cannot test any other way is whether your real

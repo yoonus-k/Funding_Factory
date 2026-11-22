@@ -1,7 +1,7 @@
 """The simulator's seating rules, in the live system, unmodified.
 
 **The single most important line in Phase 3 is that this file imports rather than
-reimplements.** `docs/production_plan.md` §13 opens with it, and this repository
+reimplements.** `docs/plans/production_plan.md` §13 opens with it, and this repository
 has already paid for the alternative once: the CLI carried a second copy of the
 model, the copies drifted, and the divergent one manufactured exactly the
 diversification the simulator exists to measure. A live router that reimplements

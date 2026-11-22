@@ -9,7 +9,7 @@
         .\tradesync\live\push.ps1 -VpsHost 203.0.113.10
         .\tradesync\live\push.ps1 -VpsHost 203.0.113.10 -Domain sync.example.com
 
-    The runbook is docs/deploy_hostinger.md; this is the step it automates.
+    The runbook is docs/guide/deploy_hostinger.md; this is the step it automates.
 
     IT SHIPS A TARBALL, NOT `scp -r tradesync`. The recursive copy the README used to
     give sent everything in the tree, and three of those things must never reach

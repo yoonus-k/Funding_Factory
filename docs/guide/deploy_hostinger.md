@@ -1,9 +1,9 @@
 # Deploying to a Hostinger KVM VPS
 
 The runbook for putting `tradesync.live.api:app` on a Hostinger KVM box. It is the
-Hostinger-specific wrapper around [`tradesync/live/deploy.sh`](../tradesync/live/deploy.sh);
-the API's own reference is [`tradesync/live/README.md`](../tradesync/live/README.md) and the
-staging plan is [`docs/production_plan.md`](production_plan.md).
+Hostinger-specific wrapper around [`tradesync/live/deploy.sh`](../../src/tradesync/live/deploy.sh);
+the API's own reference is [`tradesync/live/README.md`](../../src/tradesync/live/README.md) and the
+staging plan is [`docs/plans/production_plan.md`](../plans/production_plan.md).
 
 Target: **Ubuntu 24.04, SSH already working, root access.**
 
