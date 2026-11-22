@@ -164,7 +164,7 @@ def test_journey_matches_the_sheet():
 def test_agent_sizes_the_same_way():
     print("\nTHE AGENT'S ONE FORMULA, against the same K")
     try:
-        from prop_hedge.sizing import LotSpec, size_hedge
+        from prop_hedge.core.sizing import LotSpec, size_hedge
     except ImportError:
         print("  skip  prop_hedge not importable (agent repo not beside this one)")
         return

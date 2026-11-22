@@ -256,7 +256,7 @@ def test_a_first_run_still_writes_the_pc_shape(tmp_path, monkeypatch):
 
 def test_the_saved_config_still_loads(tmp_path, monkeypatch):
     """The real test of a config writer: config.py has to accept it."""
-    from prop_hedge import config
+    from prop_hedge.core import config
     prop, _ = _save_over(tmp_path, monkeypatch, _FLEET_PROP, _FLEET_HEDGE)
     cfg = config.load(tmp_path / "prop.yaml")
     assert cfg.terminal.attach_only is True

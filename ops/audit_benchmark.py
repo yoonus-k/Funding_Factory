@@ -66,11 +66,11 @@ def claim(fid: str, what: str, ok: bool, evidence: str = "") -> None:
 # --------------------------------------------------------------------------
 session = read(PH / "prop_hedge" / "mt5" / "session.py")
 hedge = read(PH / "prop_hedge" / "roles" / "hedge.py")
-store = read(PH / "prop_hedge" / "store.py")
-sizing = read(PH / "prop_hedge" / "sizing.py")
-mandate = read(PH / "prop_hedge" / "mandate.py")
-config = read(PH / "prop_hedge" / "config.py")
-supervisor = read(PH / "prop_hedge" / "supervisor.py")
+store = read(PH / "prop_hedge" / "core" / "store.py")
+sizing = read(PH / "prop_hedge" / "core" / "sizing.py")
+mandate = read(PH / "prop_hedge" / "core" / "mandate.py")
+config = read(PH / "prop_hedge" / "core" / "config.py")
+supervisor = read(PH / "prop_hedge" / "core" / "supervisor.py")
 http = read(PH / "prop_hedge" / "bus" / "http.py")
 direct = read(PH / "prop_hedge" / "bus" / "direct.py")
 main = read(PH / "prop_hedge" / "__main__.py")
@@ -132,7 +132,7 @@ claim("F3", "DirectBus forwards last_mandate_answered",
       "def last_mandate_answered" in direct)
 claim("F3", "...and it reads the mirror rather than defaulting False",
       'getattr(self.mirror, "last_mandate_answered", False)' in direct)
-tdb = read(_ROOT / "tests" / "test_direct_bus.py")   # tests did not move
+tdb = read(_ROOT / "tests" / "agent" / "test_direct_bus.py")
 claim("F3", "the stand-down is DRIVEN over DirectBus in a test",
       "stands_the_agent_down_over_the_direct_bus" in tdb
       and "acquire(hedge, cfg).stand_down is True" in tdb)

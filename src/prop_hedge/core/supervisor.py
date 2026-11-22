@@ -30,8 +30,8 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .mt5.session import SessionError
-from .standing import Standing
+from prop_hedge.mt5.session import SessionError
+from prop_hedge.core.standing import Standing
 
 log = logging.getLogger(__name__)
 

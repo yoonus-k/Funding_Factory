@@ -8,7 +8,7 @@ red, the live agent has drifted from the oracle and the oracle is right.
 import sys
 from pathlib import Path
 
-_root = Path(__file__).resolve().parents[1]
+_root = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0, str(_root))          # checks/, ops/
 
@@ -16,7 +16,7 @@ sys.path.insert(0, str(_root / "src"))  # the packages
 
 import pytest
 
-from prop_hedge.sizing import (
+from prop_hedge.core.sizing import (
     LotSpec, basis_points, mirrored_brackets, size_hedge,
 )
 
@@ -225,22 +225,22 @@ class TestMirroredOrderType:
     mirror waits for the opposite price move."""
 
     def test_limit_and_stop_swap(self):
-        from prop_hedge.events import OrderType
-        from prop_hedge.sizing import mirrored_order_type as m
+        from prop_hedge.core.events import OrderType
+        from prop_hedge.core.sizing import mirrored_order_type as m
         assert m(OrderType.LIMIT) is OrderType.STOP
         assert m(OrderType.STOP) is OrderType.LIMIT
 
     def test_market_passes_through(self):
-        from prop_hedge.events import OrderType
-        from prop_hedge.sizing import mirrored_order_type as m
+        from prop_hedge.core.events import OrderType
+        from prop_hedge.core.sizing import mirrored_order_type as m
         assert m(OrderType.MARKET) is OrderType.MARKET
 
     def test_the_mirror_waits_for_the_same_price_move(self):
         """prop BUY LIMIT @P fills on a FALL to P; so must the hedge."""
-        from prop_hedge.events import OrderType, Side
+        from prop_hedge.core.events import OrderType, Side
         from prop_hedge.mt5.fakes import _triggers
         from prop_hedge.mt5.session import PendingOrder
-        from prop_hedge.sizing import mirrored_order_type
+        from prop_hedge.core.sizing import mirrored_order_type
 
         P = 2645.0
         prop = PendingOrder(ticket=1, symbol="XAUUSD", side=Side.BUY,
@@ -281,7 +281,7 @@ def test_basis_is_measured_in_the_brokers_own_points():
 def test_the_measured_basis_reaches_the_control_host():
     """It is carried on HEDGE_PLACED so the server never has to guess the
     digits of a broker it has no connection to."""
-    from prop_hedge.events import Event, Kind
+    from prop_hedge.core.events import Event, Kind
     ev = Event(kind=Kind.HEDGE_PLACED, prop_ticket=1, basis_points=316.0)
     assert Event.from_dict(ev.to_dict()).basis_points == 316.0
 
@@ -290,13 +290,13 @@ def test_the_measured_basis_reaches_the_control_host():
 # the ceiling is aggregate
 # --------------------------------------------------------------------------- #
 def _spec():
-    from prop_hedge.sizing import LotSpec
+    from prop_hedge.core.sizing import LotSpec
     return LotSpec(min_lot=0.01, max_lot=200.0, lot_step=0.01,
                    point_value=1.0, contract_size=100.0)
 
 
 def _size(**kw):
-    from prop_hedge.sizing import size_hedge
+    from prop_hedge.core.sizing import size_hedge
     base = dict(k_per_percent=60.0, stop_distance_points=315.0, spec=_spec(),
                 max_hedge_lots=1.0, prop_lots=5.0, lots_per_prop_lot=0.2,
                 prop_contract_size=100.0)

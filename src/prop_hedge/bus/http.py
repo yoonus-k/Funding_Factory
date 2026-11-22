@@ -37,8 +37,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-from ..events import Event
-from ..store import Store
+from prop_hedge.core.events import Event
+from prop_hedge.core.store import Store
 
 log = logging.getLogger(__name__)
 Handler = Callable[[Event], None]

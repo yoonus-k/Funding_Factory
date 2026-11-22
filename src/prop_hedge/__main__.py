@@ -15,16 +15,16 @@ import argparse
 import logging
 import sys
 
-from . import config as config_mod
-from . import mandate as mandate_mod
-from .mandate import MandateCache
-from .events import Side
+from prop_hedge.core import config as config_mod
+from prop_hedge.core import mandate as mandate_mod
+from prop_hedge.core.mandate import MandateCache
+from prop_hedge.core.events import Side
 from .mt5.session import Mt5Session, ReadOnly
 from .roles.hedge import HedgeRole, PairGuard
 from .roles.prop import PropRole
-from .standing import Standing
-from .store import Store
-from .supervisor import Supervisor
+from prop_hedge.core.standing import Standing
+from prop_hedge.core.store import Store
+from prop_hedge.core.supervisor import Supervisor
 
 log = logging.getLogger("prop_hedge")
 

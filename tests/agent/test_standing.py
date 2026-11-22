@@ -14,8 +14,8 @@ import logging
 import pytest
 
 from prop_hedge.mt5.session import SessionError
-from prop_hedge.standing import Standing
-from prop_hedge.supervisor import Supervisor
+from prop_hedge.core.standing import Standing
+from prop_hedge.core.supervisor import Supervisor
 
 
 class Tick:

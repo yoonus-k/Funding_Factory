@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from time import monotonic, sleep
 from typing import Protocol, runtime_checkable
 
-from ..events import OrderType, Side
+from prop_hedge.core.events import OrderType, Side
 
 log = logging.getLogger(__name__)
 

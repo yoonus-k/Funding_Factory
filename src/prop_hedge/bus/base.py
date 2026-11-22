@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from typing import Callable, Protocol
 
-from ..events import Event
+from prop_hedge.core.events import Event
 
 log = logging.getLogger(__name__)
 

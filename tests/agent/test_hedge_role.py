@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-_root = Path(__file__).resolve().parents[1]
+_root = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0, str(_root))          # checks/, ops/
 
@@ -19,14 +19,14 @@ sys.path.insert(0, str(_root / "src"))  # the packages
 
 import pytest
 
-from prop_hedge.events import Event, Kind, OrderType, Side
-from prop_hedge.mandate import Mandate, MandateCache
+from prop_hedge.core.events import Event, Kind, OrderType, Side
+from prop_hedge.core.mandate import Mandate, MandateCache
 from prop_hedge.mt5.fakes import FakeSession
 from prop_hedge.mt5.session import (
     OrderResult, ReadOnly, ReadOnlyViolation,
 )
 from prop_hedge.roles.hedge import HedgeRole, PairGuard
-from prop_hedge.store import Store
+from prop_hedge.core.store import Store
 
 NOW = lambda: datetime.now(timezone.utc)          # noqa: E731
 
@@ -1103,7 +1103,7 @@ class TestMandateDrivesTheAgent:
     dashboard's execute toggle came to do nothing."""
 
     def _rig(self, store, *, local_execute=True, local_confirm=False):
-        from prop_hedge.config import Config
+        from prop_hedge.core.config import Config
         cfg = Config(execute=local_execute, require_confirm=local_confirm)
         role = HedgeRole(session=FakeSession(), store=store,
                          mandate=Mandate(), execute=local_execute,

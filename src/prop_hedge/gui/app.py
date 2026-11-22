@@ -22,7 +22,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 from typing import Callable
 
-from . import system as sys_
+from prop_hedge.gui import system as sys_
 from .theme import (px, ACCENT, BAD, BG, DIM, FAINT, FONT, GAP, GUTTER, LINE,
                     OK, PAD, RAISED, SECTION, SIDEBAR_W, STATE_COLOUR, SURFACE,
                     TEXT, WARN, install)

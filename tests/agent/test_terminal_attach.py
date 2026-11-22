@@ -12,7 +12,7 @@ import types
 
 import pytest
 
-from prop_hedge import config
+from prop_hedge.core import config
 from prop_hedge.mt5 import session as S
 
 

@@ -36,13 +36,13 @@ from datetime import datetime, timezone
 from math import floor
 from time import monotonic
 
-from ..events import Event, Kind, OrderType, Side
-from ..mandate import Mandate
+from prop_hedge.core.events import Event, Kind, OrderType, Side
+from prop_hedge.core.mandate import Mandate
 from ..mt5.session import OrderResult, Session
-from ..sizing import (
+from prop_hedge.core.sizing import (
     LotSpec, basis_points, mirrored_brackets, mirrored_order_type, size_hedge,
 )
-from ..store import Pair, Store
+from prop_hedge.core.store import Pair, Store
 
 log = logging.getLogger(__name__)
 

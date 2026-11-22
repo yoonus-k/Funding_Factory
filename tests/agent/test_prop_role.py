@@ -4,7 +4,7 @@ must NOT emit."""
 import sys
 from pathlib import Path
 
-_root = Path(__file__).resolve().parents[1]
+_root = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0, str(_root))          # checks/, ops/
 
@@ -13,7 +13,7 @@ sys.path.insert(0, str(_root / "src"))  # the packages
 import pytest
 from dataclasses import replace
 
-from prop_hedge.events import Kind, OrderType, Side
+from prop_hedge.core.events import Kind, OrderType, Side
 from prop_hedge.mt5.fakes import FakeSession
 from prop_hedge.mt5.session import ReadOnly
 from prop_hedge.roles.prop import PropRole

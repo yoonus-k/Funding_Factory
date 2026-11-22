@@ -34,10 +34,10 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from prop_hedge import mandate as mandate_mod                 # noqa: E402
-from prop_hedge.mandate import Mandate, MandateCache          # noqa: E402
-from prop_hedge.sizing import LotSpec, size_hedge             # noqa: E402
-from prop_hedge.store import Store                            # noqa: E402
+from prop_hedge.core import mandate as mandate_mod                 # noqa: E402
+from prop_hedge.core.mandate import Mandate, MandateCache          # noqa: E402
+from prop_hedge.core.sizing import LotSpec, size_hedge             # noqa: E402
+from prop_hedge.core.store import Store                            # noqa: E402
 
 
 def now_iso(offset_s: float = 0.0) -> str:

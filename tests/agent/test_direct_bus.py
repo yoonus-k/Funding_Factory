@@ -18,14 +18,14 @@ between "reads as finished" and "works" gets closed.
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 import pytest
 
 from prop_hedge.bus.direct import DirectBus
-from prop_hedge.events import Event, Kind, Side
-from prop_hedge.store import Store
+from prop_hedge.core.events import Event, Kind, Side
+from prop_hedge.core.store import Store
 
 MANDATE = {"lineage_id": "9", "stage": "eval1", "k_per_percent": 75.0,
            "max_hedge_lots": 6.0,
@@ -284,7 +284,7 @@ def test_a_settled_lineage_stands_the_agent_down_over_the_direct_bus(pair):
     broken, which is the general lesson: **a safety behaviour proved against
     one transport is not proved for the deployment.**
     """
-    from prop_hedge.mandate import acquire
+    from prop_hedge.core.mandate import acquire
 
     class Cfg:
         lineage_id = "auto"

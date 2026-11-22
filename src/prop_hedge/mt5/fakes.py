@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import replace
 from itertools import count
 
-from ..events import OrderType, Side
+from prop_hedge.core.events import OrderType, Side
 from .session import (
     AccountInfo, OrderResult, PendingOrder, Position, SymbolSpec, RETCODE_DONE,
 )

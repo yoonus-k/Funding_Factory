@@ -14,7 +14,7 @@ has to defend.
 import sys
 from pathlib import Path
 
-_root = Path(__file__).resolve().parents[1]
+_root = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0, str(_root))          # checks/, ops/
 
@@ -22,8 +22,8 @@ sys.path.insert(0, str(_root / "src"))  # the packages
 
 import pytest
 
-from prop_hedge.config import Config
-from prop_hedge.events import OrderType, Side
+from prop_hedge.core.config import Config
+from prop_hedge.core.events import OrderType, Side
 from prop_hedge.mt5.session import Mt5Session
 
 

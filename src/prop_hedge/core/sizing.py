@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # the annotation below names it; nothing imports it at runtime
-    from prop_hedge.events import OrderType
+    from prop_hedge.core.events import OrderType
 from math import floor
 
 
@@ -318,7 +318,7 @@ def mirrored_order_type(order_type: "OrderType") -> "OrderType":
     triggered, which in production would have looked like an unhedged trade for
     no visible reason.
     """
-    from .events import OrderType as _OT
+    from prop_hedge.core.events import OrderType as _OT
     if order_type is _OT.LIMIT:
         return _OT.STOP
     if order_type is _OT.STOP:

@@ -39,8 +39,8 @@ from queue import Empty, Queue
 from time import monotonic
 from typing import Callable
 
-from ..events import Event
-from ..store import Store
+from prop_hedge.core.events import Event
+from prop_hedge.core.store import Store
 
 log = logging.getLogger(__name__)
 Handler = Callable[[Event], None]

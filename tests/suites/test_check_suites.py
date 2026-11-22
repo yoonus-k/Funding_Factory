@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 #: suite -> markers. `slow` is "minutes, and it simulates or serves something".
 #: `live` is "needs data or a service this repository does not carry" -- which

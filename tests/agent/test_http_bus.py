@@ -22,16 +22,16 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 import pytest
 
 import fakehttp
 from prop_hedge.bus.http import HttpBus
-from prop_hedge.events import Event, Kind, Side
-from prop_hedge.mandate import MandateCache
-from prop_hedge.store import Store
+from prop_hedge.core.events import Event, Kind, Side
+from prop_hedge.core.mandate import MandateCache
+from prop_hedge.core.store import Store
 
 # tradesync/live/auth.py: KEY_HEADER / NODE_HEADER. If these are ever renamed server
 # side, this is the test that should go red.
@@ -247,7 +247,7 @@ class Cfg:
 
 
 def test_auto_asks_for_whatever_is_active():
-    from prop_hedge.mandate import acquire
+    from prop_hedge.core.mandate import acquire
     bus = FakeBus(active=dict(MANDATE, lineage_id="9"))
     got = acquire(bus, Cfg("auto"))
     assert got.mandate["lineage_id"] == "9"
@@ -258,7 +258,7 @@ def test_a_dead_pin_falls_through_to_the_active_lineage():
     """Settling or deleting a challenge used to stop the hedge dead: the config
     still named the old id, every fetch came back empty, and the agent refused
     every trade while reporting itself healthy. Three separate evenings."""
-    from prop_hedge.mandate import acquire
+    from prop_hedge.core.mandate import acquire
     bus = FakeBus(active=dict(MANDATE, lineage_id="9"), known={})   # 8 is gone
     cfg = Cfg("8")
 
@@ -277,7 +277,7 @@ def test_a_dead_pin_falls_through_to_the_active_lineage():
 def test_a_live_pin_is_honoured_and_nothing_else_is_asked():
     """Pinning must still mean pinning: a host deliberately tied to one lineage
     does not get silently moved while that lineage is alive."""
-    from prop_hedge.mandate import acquire
+    from prop_hedge.core.mandate import acquire
     bus = FakeBus(active=dict(MANDATE, lineage_id="9"),
                   known={"8": dict(MANDATE, lineage_id="8")})
     cfg = Cfg("8")
@@ -297,7 +297,7 @@ def test_no_lineage_at_all_is_still_a_refusal():
     900-second TTL runs out. Fifteen minutes is long enough for the operator
     to reset the demo and start the next challenge.
     """
-    from prop_hedge.mandate import acquire
+    from prop_hedge.core.mandate import acquire
     bus = FakeBus(active=None)
     for cfg in (Cfg("8"), Cfg("auto")):
         got = acquire(bus, cfg)
@@ -309,7 +309,7 @@ def test_no_lineage_at_all_is_still_a_refusal():
 # the stream stays in order
 # --------------------------------------------------------------------------- #
 def _ev(kind, ticket):
-    from prop_hedge.events import Event, Side
+    from prop_hedge.core.events import Event, Side
     return Event(kind=kind, source_role="hedge", prop_ticket=ticket,
                  hedge_ticket=ticket + 1, lineage_id="7", symbol="XAUUSDr",
                  side=Side.SELL, volume=0.35, price=2650.0)
@@ -329,7 +329,7 @@ def test_a_new_event_does_not_jump_the_queue(wire):
     With the queue drained in order first, an event can still arrive LATE but
     it cannot arrive before something that was queued ahead of it.
     """
-    from prop_hedge.events import Kind
+    from prop_hedge.core.events import Kind
     bus, sent, reply = wire
 
     # The link is down: the first event queues and nothing goes out.
@@ -357,7 +357,7 @@ def test_a_new_event_does_not_jump_the_queue(wire):
 def test_an_empty_queue_is_still_one_post(wire):
     """The common path must not get slower. Nothing is queued, so there is
     nothing to drain and the event goes straight out."""
-    from prop_hedge.events import Kind
+    from prop_hedge.core.events import Kind
     bus, sent, reply = wire
     reply["body"] = {"ok": True}
     before = len(sent)
