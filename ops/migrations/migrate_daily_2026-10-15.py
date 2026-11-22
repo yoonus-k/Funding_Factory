@@ -49,8 +49,8 @@ from datetime import datetime, timedelta
 # The deployed tree on the VPS, and the checkout this file lives in -- so the
 # same script rehearses against a downloaded snapshot on a laptop.
 sys.path.insert(0, "/opt/tradesync")
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "src"))
 os.environ.setdefault("TRADESYNC_DB", "/opt/tradesync/tradesync.db")
 
 DB = sys.argv[1]

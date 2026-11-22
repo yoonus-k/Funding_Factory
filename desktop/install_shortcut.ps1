@@ -41,7 +41,7 @@ if ($Remove) {
 
 if (-not (Test-Path $target)) { throw "not found: $target" }
 if (-not (Test-Path $icon)) {
-    Write-Warning "factory.ico is missing - run: python ops\make_icon.py"
+    Write-Warning "factory.ico is missing - run: python desktop\make_icon.py"
     $icon = $null
 }
 

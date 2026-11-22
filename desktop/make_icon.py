@@ -1,6 +1,6 @@
 """Draw the Funding Factory icon, the same mark the window wears.
 
-    python ops/make_icon.py
+    python desktop/make_icon.py
 
 Two bars -- the prop leg and its mirror -- on the app's own surface colour.
 `gui/app.py::_icon` paints the same thing into the taskbar at runtime; this
@@ -24,7 +24,7 @@ ACCENT = "#4C8DFF"       # the prop leg
 OK = "#35C77D"           # and its mirror
 LINE = "#262E3A"
 
-OUT = Path(__file__).resolve().parents[1] / "desktop" / "factory.ico"
+OUT = Path(__file__).resolve().parent / "factory.ico"
 SIZES = (16, 24, 32, 48, 64, 128, 256)
 
 

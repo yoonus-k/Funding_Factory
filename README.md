@@ -49,11 +49,11 @@ just opens it, with no console left behind.
 For a desktop and Start-menu shortcut with the app's own icon, once:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File ops\install_shortcut.ps1
+powershell -ExecutionPolicy Bypass -File desktop\install_shortcut.ps1
 ```
 
 It points at the `.bat` inside the repository, so `git pull` keeps it working.
-(`ops\install_shortcut.ps1 -Remove` takes them away again.)
+(`desktop\install_shortcut.ps1 -Remove` takes them away again.)
 
 Then, in the window:
 

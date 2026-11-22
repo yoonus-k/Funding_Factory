@@ -69,7 +69,10 @@ cp -r src/prop_hedge "$STAGE/"
 # drifted, so copying it to the stage root would leave the test looking for a
 # file that is on the box under a different name.
 mkdir -p "$STAGE/desktop"
-cp desktop/"Funding Factory.bat" desktop/factory.ico "$STAGE/desktop/" 2>/dev/null || true
+# The whole directory: the launcher, the icon, AND the two helpers that
+# moved here out of ops/. test_setup_gui reads the .ps1 and the .ico by
+# path, and a `[ -d ]`-style miss fails silently on the box only.
+cp -r desktop/. "$STAGE/desktop/" 2>/dev/null || true
 cp pyproject.toml "$STAGE/" 2>/dev/null || true
 find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 # The configs are operator state: carry the existing ones across the swap.

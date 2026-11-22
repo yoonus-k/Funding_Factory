@@ -58,8 +58,17 @@ Things that follow from that, and are easy to get wrong:
   shortcut installer -- which are not the same kind of thing at all. The first
   pass moved the validator to `mql5/tester/Scripts/` and the benchmark to
   `ops/`, and claimed the directory was gone while three scripts were still
-  sitting in it. `make_icon.py`, `withdraw_stale_deadman.py` and
-  `install_shortcut.ps1` are in `ops/` now and the directory is empty.
+  sitting in it. `withdraw_stale_deadman.py` is in `ops/` now, the two
+  Windows-desktop helpers (`make_icon.py`, `install_shortcut.ps1`) are in
+  `desktop/` beside the launcher and the icon they build and install, and the
+  capitalised directory is empty.
+* **`ops/` is three kinds of thing and says which.** Five RECURRING tools sit
+  at the top -- `calibrate_profiles`, `calibrate_live`, `audit_benchmark`,
+  `firm_reset_hour`, `withdraw_stale_deadman` -- and `ops/migrations/` holds
+  the fifteen dated one-offs that have already been applied to the live
+  database. Those are spent, and kept as the record of what was done to the
+  money rather than as anything to run again; they are still correct, so
+  their `sys.path` depth was fixed when they moved rather than left to rot.
   `ops/` itself used to be `tools/`, renamed because Windows cannot tell
   `Tools` from `tools` -- with the capitalised one dissolved that collision
   is gone rather than merely avoided. Note `deploy/install_vps.sh` ships
