@@ -84,7 +84,17 @@ LOCAL_POLL_MS, ONLINE_POLL_MS = 50, 250
 VENV_PY = REPO / ".venv" / "Scripts" / "python.exe"
 PY = str(VENV_PY) if _can_see(VENV_PY) else sys.executable
 
-DEFAULT_CONTROL = "https://sync.trading2030.online"
+# **IT SHIPS EMPTY, AND THAT IS THE POINT.** This held one operator's real
+# control host, so a fresh clone's setup window offered somebody else's fleet
+# as the default and a new operator who pressed Save without reading it posted
+# there. It is only ever the FIRST-RUN value: `App._load` runs after this and
+# `read_configs()` overwrites it from `agents/*.yaml`, so an existing install
+# still opens on its own host.
+#
+# Not read from `operator.yaml` either, deliberately: `prop_hedge` must not
+# import `tradesync` (they talk over HTTP), and prefilling one text box is not
+# worth a second reader of that file.
+DEFAULT_CONTROL = ""
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 SECRETS = ("PH_MASTER_KEY", "PH_PROP_PASSWORD", "PH_HEDGE_PASSWORD")

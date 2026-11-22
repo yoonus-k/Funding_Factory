@@ -117,6 +117,24 @@ WINEPREFIX=$PREFIX WINEDEBUG=-all wine "$WINE_PY_UNIX" -c \
     "import MetaTrader5, yaml, numpy; print('      MT5', MetaTrader5.__version__, 'numpy', numpy.__version__)" \
     < /dev/null 2>&1 | grep -v '^wine:' | tail -1
 
+# Substitute a broker login into a config just written, or say loudly that it
+# is still 0. **IT WARNS AND CARRIES ON RATHER THAN REFUSING**: the rest of
+# this script lays down the Wine prefix, the terminals, systemd and the heal
+# timer, and aborting eight steps in over a number that takes ten seconds to
+# edit would be the worst trade available. An agent on login 0 cannot attach
+# to anything, so the failure is loud at the right moment anyway.
+_set_login() {
+  local file="$1" login="$2" role="$3" var="$4"
+  if [ -n "$login" ]; then
+    sed -i "s/^  login: 0$/  login: $login/" "$file"
+    echo "      wrote agents/$role.yaml (login $login)"
+  else
+    echo "      wrote agents/$role.yaml -- !! login is 0 !!"
+    echo "         set it:  sed -i 's/login: 0/login: <yours>/' $file"
+    echo "         or re-run with $var=<yours> after deleting that file"
+  fi
+}
+
 echo "[4/8] Agent configs (written once, never overwritten)"
 mkdir -p "$APP/agents"
 if [ ! -f "$APP/agents/prop.yaml" ]; then
@@ -125,15 +143,17 @@ cat > "$APP/agents/prop.yaml" <<'EOF'
 # process before any write can reach a broker, and `attach_only` means the
 # agent never logs the terminal in either.
 #
-# MT5-1 is the FundedNext STLR 2-Step **Phase 2** account, 14390230, opened
-# 11 Nov 2026 at 100,000.00. Its startup.ini attaches `Trade_S` on XAUUSD H1 as
-# `Slave_FN_P2`, so the copy fleet's master fills it -- and those fills are
-# exactly what this agent watches and the hedge mirrors. Whether the copier
-# actually sends anything is NOT decided here: an unbound node receives
-# nothing, and `fleet.bind_node` is the switch (it permits a slave on a factory
-# account only while the prop agent is watching it).
+# MT5-1 is the PROP terminal: the firm's evaluation account. Its startup.ini
+# attaches `Trade_S` on XAUUSD H1, so the copy fleet's master fills it -- and
+# those fills are exactly what this agent watches and the hedge mirrors.
+# Whether the copier actually sends anything is NOT decided here: an unbound
+# node receives nothing, and `fleet.bind_node` is the switch (it permits a
+# slave on a factory account only while the prop agent is watching it).
 #
-# It used to be MT5-4, FTMO 100K #1.
+# **THE LOGIN SHIPS AS 0 AND YOU MUST SET IT.** It was a real account number
+# baked into this script, so a second operator's install came up pointed at
+# somebody else's evaluation. Pass PROP_LOGIN=... to this script, or edit the
+# file afterwards -- the block below is written once and never overwritten.
 role: prop
 node_id: prop-vps-fn-p2
 # The control host is on this same box. Loopback skips Caddy, TLS and DNS, so
@@ -154,10 +174,10 @@ starting_balance: 100000
 max_loss_pct: 0.10
 terminal:
   terminal_path: C:\MT5-1\terminal64.exe
-  login: 14390230
+  login: 0
   attach_only: true
 EOF
-echo "      wrote agents/prop.yaml  (MT5-1, FundedNext P2, 14390230)"
+_set_login "$APP/agents/prop.yaml" "${PROP_LOGIN:-}" prop PROP_LOGIN
 else
 echo "      agents/prop.yaml exists - left alone"
 fi
@@ -166,8 +186,11 @@ if [ ! -f "$APP/agents/hedge.yaml" ]; then
 cat > "$APP/agents/hedge.yaml" <<'EOF'
 # The HEDGE side. The only account in this system anything writes to.
 #
-# MT5-2 is Exness-MT5Real33 252899743 ("Prop-Hedge"), a REAL account, hedging,
-# 1:2000. It replaced FTMO 100k #2 on that terminal on 11 Nov 2026.
+# MT5-2 is the HEDGE terminal: a REAL retail account at a broker that is not a
+# prop firm, which is the only account in this system anything writes to.
+#
+# **THE LOGIN SHIPS AS 0 AND YOU MUST SET IT** -- pass HEDGE_LOGIN=... or edit
+# the file afterwards. Same reason as the prop block above.
 role: hedge
 node_id: hedge-vps-exness
 control_url: http://127.0.0.1:8080
@@ -192,10 +215,10 @@ require_confirm: false
 symbol_map: XAUUSD:XAUUSD
 terminal:
   terminal_path: C:\MT5-2\terminal64.exe
-  login: 252899743
+  login: 0
   attach_only: true
 EOF
-echo "      wrote agents/hedge.yaml (MT5-2, Exness 252899743)"
+_set_login "$APP/agents/hedge.yaml" "${HEDGE_LOGIN:-}" hedge HEDGE_LOGIN
 else
 echo "      agents/hedge.yaml exists - left alone"
 fi

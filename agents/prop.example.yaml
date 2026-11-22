@@ -1,0 +1,26 @@
+# TEMPLATE. Copy to `prop.yaml` (gitignored) or let the setup window write
+# it -- `Funding Factory.bat` fills every field below and saves both files.
+#
+# Passwords are NOT here and never will be: they live in your user
+# environment, which is where config.py reads them from. The logins and the
+# control URL are this OPERATOR's, so they ship empty -- see
+# docs/plans/profile_layer_plan.md section 2.1.
+role: prop
+node_id: prop-pc-1
+control_url: ""         # https://<your control host>, or http://127.0.0.1:8080 on the VPS
+dashboard_key_env: PH_MASTER_KEY
+bus: direct
+poll_interval_ms: 50
+lineage_id: auto
+state_dir: C:\ProgramData\prop_hedge
+log_level: INFO
+direct_bind: 127.0.0.1:8772
+direct_peer: http://127.0.0.1:8771
+watch_symbol: XAUUSDm
+starting_balance: 100000
+max_loss_pct: 0.10
+terminal:
+  terminal_path: ""       # the terminal64.exe this role drives
+  login: 0                # YOUR broker login
+  password_env: PH_PROP_PASSWORD
+  server: ""              # YOUR broker server

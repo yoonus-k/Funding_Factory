@@ -55,6 +55,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+from tradesync import operator
+
 BOT_TOKEN = os.environ.get("TRADESYNC_TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TRADESYNC_TELEGRAM_CHAT_ID", "").strip()
 
@@ -328,6 +330,22 @@ def enqueue(conn: sqlite3.Connection, kind: str, dedupe_key: str, topic: str,
         cfg = _policy_settings(conn)
         stamp = _now()
         state = "queued" if _would_send(cfg, topic, severity) else "dropped"
+
+        # **WHOSE FLEET THIS IS, AND THIS IS THE ONE PLACE TO DO IT.** Several
+        # operators report into one supergroup -- one `chat_id`, a topic pair
+        # each -- and before this two boxes produced byte-identical messages,
+        # so "FAIL LINE BREACHED" named no fleet. Every message passes through
+        # here, so a new hook cannot ship without the stamp.
+        #
+        # Prefixed to the BODY rather than built into `block()`: that function
+        # takes no connection, and three dozen call sites would each have to
+        # pass the tag through. Re-applied on an edit because the body is
+        # rewritten wholesale, so it cannot double up.
+        #
+        # Empty is the normal single-operator state and means "say nothing" --
+        # a `[unknown]` on every line would be worse than no prefix at all.
+        if (whose := operator.operator_id(conn)):
+            body = f"<b>[{esc(whose)}]</b> {body}"
 
         row = conn.execute(
             "SELECT notification_id, state, message_id, severity FROM notification "

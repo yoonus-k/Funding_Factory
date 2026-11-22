@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 44
+SCHEMA_VERSION = 45
 
 
 class SchemaVersionError(RuntimeError):
@@ -234,6 +234,13 @@ CREATE TABLE IF NOT EXISTS firm (
     -- that was last checked.
     copy_trading_allowed    INTEGER,
     max_funded_accounts     INTEGER,
+    -- The firm's total funded allocation for ONE trader, in account currency.
+    -- v45. NULL means the firm has not been told its number, which is "no
+    -- ceiling and no warning" -- never 0, which would read as "you may hold
+    -- nothing". `fleet.allocation` measures against it and WARNS; nothing
+    -- refuses a purchase on it, because the firm's own allocation page is the
+    -- authority and this column is a copy.
+    max_funded_capital      REAL,
     terms_url               TEXT,
     terms_reviewed_at       TEXT,
     notes                   TEXT,
@@ -2299,6 +2306,31 @@ V44 = [
     "  COALESCE(payout_target_auto, 1)",
 ]
 
+# v45. **THE FIRM'S CAPITAL CEILING, WHICH NOTHING HELD.**
+#
+# `max_funded_accounts` has been here since v3 and the comment above it says
+# "Account terms. Recorded, not enforced" -- but the limit the firms actually
+# publish is a DOLLAR figure, not a count. FundedNext caps one trader at
+# $400,000 of funded allocation however many accounts that is, so the system
+# could not say "$300k of $400k allocated, room for one more $100k" and could
+# not notice the purchase that crossed it.
+#
+# That gap had a cost worth recording: the obvious way past a ceiling you
+# cannot see is to stop being one trader, and the route that suggests --
+# accounts opened in somebody else's name but traded as your own -- is the one
+# docs/plans/profile_layer_plan.md section 2.1 rejects. A ceiling that is
+# visible is managed; one that is invisible gets evaded.
+#
+# **NULL MEANS NO CEILING AND THEREFORE NO WARNING.** Not 0, which would read
+# as "you may hold nothing" on every firm that has not been told its number --
+# the same reason the eight `REQUIRED_FIRM_FIELDS` have no defaults. And it
+# WARNS rather than refuses: a firm's own allocation page is the authority,
+# this column is a copy of it, and a copy must not be able to block a purchase
+# the firm has already approved.
+V45 = [
+    "ALTER TABLE firm ADD COLUMN max_funded_capital REAL",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2343,6 +2375,7 @@ MIGRATIONS: dict[int, list[str]] = {
     42: V42,
     43: V43,
     44: V44,
+    45: V45,
 }
 
 

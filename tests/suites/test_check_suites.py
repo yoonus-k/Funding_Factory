@@ -36,6 +36,11 @@ ROOT = Path(__file__).resolve().parents[2]
 #: for livecheck means a trade-copier database; it SKIPS cleanly without one,
 #: and the marker is so a run can decline to even ask.
 SUITES = {
+    # Fast and has no fixtures: it reads tracked files and asks git what is
+    # tracked. Unmarked, so it runs in `tasks.py test` -- which is the point,
+    # since the thing it catches is a literal creeping back into a config
+    # somebody is about to deploy.
+    "operator": (),
     "parity": ("slow",),
     "grid": ("slow",),
     "doctrine": ("slow",),

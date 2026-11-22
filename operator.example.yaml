@@ -1,0 +1,62 @@
+# WHO THIS INSTALLATION BELONGS TO.
+#
+# Copy to `operator.yaml` (gitignored) and fill it in. One install, one
+# operator, one person -- see docs/plans/profile_layer_plan.md §2.1.
+#
+# **NOTHING SECRET GOES HERE.** Passwords live in the user environment, the
+# dashboard and master keys in root-owned 0600 files on the control host. This
+# file is identity and topology, which is why it is safe to name in a message
+# and unsafe to guess.
+#
+# Only values that were HARDCODED in tracked source belong in it. The agents
+# keep their own `agents/prop.yaml` / `agents/hedge.yaml` (both gitignored,
+# with `.example` files beside them) and the control host keeps its own
+# `tradesync.env`; duplicating either here would be two places to change one
+# thing.
+
+operator:
+  # A short slug. It is stamped on every outbound Telegram message and
+  # reported by /health, so that two fleets reporting into one place can be
+  # told apart. Lower case, no spaces.
+  #
+  # **IT IS REPORTED, NEVER JOINED ON.** No query anywhere filters by it --
+  # `checks/operator.py` asserts that. The multi-tenant design this replaces
+  # was dangerous because a missed `WHERE profile_id` routes a trade to the
+  # wrong person's account; an id that is never used to filter cannot be
+  # missed from a filter.
+  id: ""
+
+  # For your own reading. Never sent anywhere.
+  name: ""
+
+  # standalone | observed
+  #
+  # `standalone` is one fleet that reports only to itself. `observed` adds
+  # this operator to an `operators.yaml` somewhere so several fleets can be
+  # read on one screen -- which is read-only and off the trading path.
+  #
+  # There is deliberately no value here for "shares a master with another
+  # operator": that is parked, and the plan's §4 measures it as the worse
+  # arrangement anyway.
+  coordination: standalone
+
+control:
+  # The SSH target for `pull_db.ps1` and `push.ps1`. An IP, or a name from
+  # ~/.ssh/config.
+  host: ""
+
+  # The public hostname Caddy serves. **NOT OPTIONAL, AND LEAVING IT EMPTY IS
+  # NOT A NEUTRAL CHOICE.** `deploy.sh` reads an unset DOMAIN as "no TLS in
+  # front" and does three things: binds uvicorn to 0.0.0.0 instead of
+  # 127.0.0.1, runs `ufw allow 8080/tcp`, and writes no Caddyfile. Caddy is
+  # where the auth boundary lives, so a no-domain deploy puts the keyless EA
+  # endpoints on the public internet -- and `/telegram/signal` feeds trades
+  # INTO the copier. Found in exactly that state on 2026-11-22.
+  domain: ""
+
+  # Ports ufw must keep open besides SSH and the API. The deploy turns ufw ON,
+  # and this box also serves the MT5 terminals over XRDP (3389) and VNC
+  # (5900): a firewall that has only heard of SSH and the API takes remote
+  # desktop down with it, which you discover long after "a deploy that only
+  # touched the API".
+  allow_ports: "3389/tcp,5900/tcp"

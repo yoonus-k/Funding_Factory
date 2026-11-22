@@ -51,7 +51,8 @@ FIRM_SETTABLE: dict[str, type] = {
     "consistency_max_day_pct": float, "news_blackout_minutes": int,
     "weekend_holding_allowed": int, "payout_cycle_days": int,
     "eval_fee_refundable": int, "copy_trading_allowed": int,
-    "max_funded_accounts": int, "terms_url": str, "terms_reviewed_at": str,
+    "max_funded_accounts": int, "max_funded_capital": float,
+    "terms_url": str, "terms_reviewed_at": str,
     "notes": str, "label": str,
     # The shared ones too, so a box with no YAML on it is not stuck.
     "eval_fee": float, "eval_start_balance": float, "eval_p1_target_pct": float,
@@ -500,8 +501,20 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
     safety.audit(conn, actor, "account_add", "account", str(account_id),
                  after={"firm": firm_id, "login": login, "phase": phase,
                         "risk_pct": float(risk_pct), "fee": fee})
+    # **THE FIRM'S CAPITAL CEILING, AS A WARNING ON THE WAY OUT.** It rides on
+    # the success rather than gating it: the firm's own allocation page is the
+    # authority and `max_funded_capital` is a copy typed by hand, so a copy
+    # must not be able to refuse a purchase the firm has already approved.
+    # None when the firm has no ceiling recorded, which is the shipped state.
+    #
+    # **`adding=0` BECAUSE THE ROW IS ALREADY IN.** The INSERT is above, so
+    # `allocation` counts this account itself; passing `start` as well made the
+    # fourth $100k account on a $400k ceiling warn about $500,000 -- it counted
+    # the new one twice and fired one account early. The parameter is for a
+    # caller asking BEFORE it inserts.
+    warning = fleet.allocation_warning(conn, firm_id)
     return _ok(account_id=account_id, starting_balance=start, fee_booked=booked,
-               risk_pct=float(risk_pct))
+               risk_pct=float(risk_pct), warning=warning)
 
 
 def account_list(conn: sqlite3.Connection, include_closed: bool = False) -> dict:

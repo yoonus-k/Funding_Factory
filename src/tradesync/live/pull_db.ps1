@@ -28,7 +28,7 @@
     ./src/tradesync/live/pull_db.ps1
 #>
 param(
-    [string]$VpsHost = '31.97.125.105',
+    [string]$VpsHost = '',
     [string]$Out     = ''
 )
 
@@ -38,6 +38,21 @@ $ErrorActionPreference = 'Stop'
 # lands on src/ and the snapshot was being written to src/snapshots/.
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 if ($Out -eq '') { $Out = Join-Path $repo 'storage/snapshots/tradesync_vps.db' }
+
+# **THE DEFAULT USED TO BE ONE OPERATOR'S IP.** It comes from operator.yaml
+# now, and through python rather than a regex over the YAML -- PowerShell has
+# no parser and a hand-rolled one that quietly matched the wrong `host:` would
+# snapshot the wrong box. -VpsHost still wins, which is what makes this a
+# default and not a configuration.
+if ($VpsHost -eq '') {
+    Push-Location $repo
+    try {
+        $VpsHost = (& python -c "import sys; sys.path.insert(0, 'src'); from tradesync import operator; print(operator.value('control', 'host', fallback=''))").Trim()
+    } finally { Pop-Location }
+}
+if ($VpsHost -eq '') {
+    throw "no control host: set control.host in operator.yaml (copy operator.example.yaml), or pass -VpsHost"
+}
 
 $dir = Split-Path -Parent $Out
 if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }

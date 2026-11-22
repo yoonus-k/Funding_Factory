@@ -1,0 +1,34 @@
+# THE OPERATORS WHOSE FLEETS YOU WANT TO SEE ON ONE SCREEN.
+#
+# Copy to `operators.yaml` (gitignored) and fill it in, then:
+#
+#     python src/tradesync/live/fleetctl.py operators
+#
+# **NO BOX HOLDS THIS FILE.** It lives wherever you do the looking. A box that
+# knows the other boxes is a box that can reach them, and a server-to-server
+# path between two traders' deployments is the one thing this architecture is
+# deliberately without -- see docs/plans/profiles_plan.md, which refuses "box A
+# forwards to box B" for the same reason.
+#
+# **AND THERE IS NO KEY IN HERE.** The reading is done from pulled snapshots on
+# disk, not over HTTP, so nothing needs a credential. That is the point: the
+# dashboard key halts the fleet and resets the database, so one file holding
+# several of them would be the highest-value target in the system.
+#
+# Get a snapshot with:
+#
+#     ./src/tradesync/live/pull_db.ps1 -VpsHost <host> -Out storage/snapshots/<name>.db
+#
+# It is a detached copy -- editing it changes nothing on the VPS, and there is
+# no path back. storage/ is gitignored, which matters: these files hold real
+# account numbers and real trade history.
+
+operators:
+  - id: yoonus
+    name: "Yoonus K"
+    # Relative to the checkout root. This is pull_db.ps1's own default.
+    db: storage/snapshots/tradesync_vps.db
+
+  # - id: second
+  #   name: "..."
+  #   db: storage/snapshots/second.db

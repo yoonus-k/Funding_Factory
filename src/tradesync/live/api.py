@@ -33,6 +33,7 @@ from tradesync.live.copier import router
 from tradesync.live.guards import notify
 from tradesync.live.guards import safety
 from tradesync.live import schema
+from tradesync import operator
 from tradesync.live.copier import seating_bridge
 from tradesync.live.routes.auth import (ACTOR, DASHBOARD, MASTER, NODE, key_configured,
                    master_key_configured)
@@ -1371,7 +1372,16 @@ def admin_status(node: str = ACTOR):
             "WHERE routing_locked=1")]
         awaiting = conn.execute(
             "SELECT COUNT(*) FROM prop_account WHERE closed_at IS NULL").fetchone()[0]             - len(safety.reconciled_since_boot(conn))
+        # **HERE AND NOT ON `/health`, WHICH IS PUBLIC.** The plan said
+        # `/health`, and that was wrong: that endpoint is reachable without a
+        # credential so an uptime monitor can poll it, and its own docstring is
+        # that it says nothing about the fleet. An operator id is identity --
+        # it ties this domain to a named person -- which is a worse thing to
+        # publish than the alert counts it deliberately omits, not a better
+        # one. Empty when unset, which is the normal state for one fleet.
+        whose = operator.operator_id(conn)
     return {
+        "operator": whose,
         "dashboard_auth": "enforced" if key_configured() else "OPEN",
         "master_auth": "enforced" if master_key_configured() else "OPEN",
         "schema_version": version,

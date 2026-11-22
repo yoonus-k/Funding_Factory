@@ -37,9 +37,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
+from tradesync import operator, paths
 from tradesync.live.copier import control
 from tradesync.live.hedge import factory, hedger
 from tradesync.live.copier import fleet
@@ -140,6 +142,7 @@ def cmd_firm_list(_args) -> int:
     with get_db() as conn:
         _ensure(conn)
         rows = control.firm_list(conn)
+        held = {r["firm_id"]: r for r in fleet.allocation(conn)}
     if not rows:
         print("no firms. `fleetctl.py firm import --dir ./tradesync/config/firms`")
         return 0
@@ -153,6 +156,24 @@ def cmd_firm_list(_args) -> int:
         print(f"  daily loss {daily} | min days {d['min_trading_days'] or 'NOT SET'} "
               f"| trailing DD {'yes' if d['drawdown_is_trailing'] else 'no'} "
               f"| copy trading {_tri(d['copy_trading_allowed'])}")
+        # **THE CEILING IS DOLLARS, AND THE ONLY LIMIT THIS EVER PRINTED WAS A
+        # COUNT.** `max_funded_accounts` has been on the firm row since v3;
+        # what the firms publish is a total allocation per trader, and until
+        # v45 nothing held it -- so "how much room is left at this firm", the
+        # question that decides whether to buy another evaluation, had no
+        # answer anywhere. Printed as held-of-ceiling rather than as a limit on
+        # its own, because a limit with no usage beside it is a number you
+        # still have to go and work out.
+        if (a := held.get(d["firm_id"])):
+            if a["ceiling"] is None:
+                line = (f"  funded {a['held']:,.0f} in {a['accounts']} account(s)"
+                        f" | ceiling NOT SET")
+            else:
+                flag = "  !! OVER" if a["over"] else ""
+                line = (f"  funded {a['held']:,.0f} of {a['ceiling']:,.0f} "
+                        f"({a['pct']}%) in {a['accounts']} account(s) | "
+                        f"room {a['room']:,.0f}{flag}")
+            print(line)
         if unset:
             print(f"  unset: {', '.join(unset)}")
     return 0
@@ -186,6 +207,11 @@ def cmd_account_add(args) -> int:
     print(f"  risk {result['risk_pct']:.2f}% per trade — `account risk` to change it")
     if result["fee_booked"]:
         print(f"  cash_flow: eval_fee {result['fee_booked']:,.2f}")
+    # A WARNING, AFTER THE ACCOUNT EXISTS. The firm's own allocation page is
+    # the authority; this column is a copy of it and must not refuse what the
+    # firm already approved.
+    if result.get("warning"):
+        print(f"\n  !! {result['warning']}")
     print(f"  bind a terminal to it: python fleetctl.py node bind "
           f"--node <SLAVE_ID> --account {result['account_id']}")
     return 0
@@ -617,6 +643,149 @@ def cmd_overlap(_args) -> int:
     print("\n  verdicts:")
     for r in reasons:
         print(f"    {r['decision']:<5} {r['reason']:<22}{r['n']:>6}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# the operator  (the profile layer)
+# ---------------------------------------------------------------------------
+
+def cmd_operator(args) -> int:
+    """Who this database belongs to -- show it, or set it.
+
+    One row in `meta`, and `meta` is on `system_reset`'s KEEP side, so it
+    survives a rebuild of the trade record. That is right: who owns the box
+    does not change because its trades were cleared.
+
+    **IT IS REPORTED, NEVER JOINED ON.** `/admin/status` carries it and every
+    outbound Telegram message is prefixed with it, which is the whole job --
+    several fleets reporting into one supergroup can be told apart. Nothing
+    filters by it, and `checks/operator.py` asserts that no SQL in
+    `tradesync/live/` mentions the column at all. The `profile_id`-on-every-
+    table design this replaces was dangerous for exactly one reason: a missed
+    `WHERE profile_id` routes a trade to the wrong person's account. A value
+    that is never in a predicate cannot be missing from one.
+    """
+    with get_db() as conn:
+        _ensure(conn)
+        if args.id is None:
+            found = operator.operator_id(conn)
+            if found:
+                print(f"  operator  {found}")
+            else:
+                print("  operator  <unset>")
+                print("\nUnset is fine for one fleet -- it only disambiguates "
+                      "several reporting into one place.\nSet it with: "
+                      "fleetctl.py operator --id <slug>")
+            return 0
+        was = operator.operator_id(conn)
+        now_id = operator.set_operator_id(conn, args.id)
+        print(f"  operator  {was or '<unset>'} -> {now_id or '<unset>'}")
+        return 0
+
+
+def _or_dash(value) -> str:
+    """A number, or `-` when there is genuinely no answer rather than a zero."""
+    return "-" if value is None else str(value)
+
+
+def _operators_file() -> Path | None:
+    root = paths.checkout()
+    return None if root is None else root / "operators.yaml"
+
+
+def cmd_operators(_args) -> int:
+    """Every operator's fleet on one screen, from PULLED SNAPSHOTS.
+
+    **IT MAKES NO NETWORK CALL AND HOLDS NO CREDENTIAL**, which is the whole
+    reason it is shaped this way. The live alternatives both cost more than
+    they are worth here: a browser-side switcher needs CORS on every box and a
+    preflight on every request, and a server-side aggregator would have to hold
+    every operator's dashboard key -- one credential that halts every fleet.
+    `pull_db.ps1` already produces a detached copy, and `LiveView` already
+    derives everything from a file, so this is the cheapest honest answer to
+    "how are my fleets doing", which is not a two-second-poll question.
+
+    A snapshot that cannot be read is REPORTED AND SKIPPED, never fatal: one
+    stale or half-copied file must not hide the fleets that are fine.
+    """
+    target = _operators_file()
+    if target is None or not target.is_file():
+        print("no operators.yaml at the checkout root.\n\n"
+              "It lists the operators whose snapshots to read. Copy the "
+              "example and fill it in:\n\n    cp operators.example.yaml "
+              "operators.yaml\n\nThen pull each one with "
+              "src/tradesync/live/pull_db.ps1 -VpsHost <host> -Out <path>.")
+        return 1
+
+    import yaml
+    with target.open(encoding="utf-8") as handle:
+        listed = (yaml.safe_load(handle) or {}).get("operators") or []
+    if not listed:
+        print("operators.yaml lists no operators.")
+        return 1
+
+    root = paths.checkout()
+    print(f"  {len(listed)} operator(s), from snapshots on disk\n")
+    header = (f"  {'operator':<12}{'accounts':>9}{'signals':>9}"
+              f"{'overlap':>9}{'eff':>6}{'available':>13}  snapshot")
+    print(header)
+    print("  " + "-" * (len(header) - 2))
+
+    totals = {"accounts": 0, "available": 0.0}
+    overlaps = []
+    for entry in listed:
+        name = str((entry or {}).get("id") or "?")
+        rel = str((entry or {}).get("db") or "")
+        path_ = (root / rel) if rel and root else None
+        if path_ is None or not path_.is_file():
+            print(f"  {name:<12}{'-- no snapshot at ' + (rel or '<unset>'):>46}")
+            continue
+        try:
+            # Read-only and detached: never `_ensure`, which would migrate
+            # somebody else's copy. `uri=True` is what makes `mode=ro` mean it.
+            conn = sqlite3.connect(f"file:{path_}?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            try:
+                stats = control.overlap(conn)
+                book = control.bankroll(conn)
+                live = conn.execute("SELECT COUNT(*) FROM prop_account "
+                                    "WHERE closed_at IS NULL").fetchone()[0]
+            finally:
+                conn.close()
+        except Exception as exc:                      # noqa: BLE001
+            print(f"  {name:<12}  unreadable: {str(exc)[:52]}")
+            continue
+
+        # **None IS A REAL ANSWER HERE AND MUST NOT BE FORMATTED AS A NUMBER.**
+        # `control.overlap` returns None for both figures on a fleet that has
+        # taken no signals -- there are no pairs, so there is no overlap, which
+        # is not the same as an overlap of 0. A new operator's first snapshot
+        # is exactly that fleet, and `f"{None:>9}"` raises, so the one command
+        # for looking at a fleet that has just been set up died on it.
+        overlaps.append(stats["avg_pairwise_overlap"])
+        totals["accounts"] += int(live)
+        totals["available"] += float(book["available"])
+        print(f"  {name:<12}{live:>9}{stats['signals']:>9}"
+              f"{_or_dash(stats['avg_pairwise_overlap']):>9}"
+              f"{_or_dash(stats['effective_accounts']):>6}"
+              f"{book['available']:>13,.2f}  {rel}")
+
+    print("  " + "-" * (len(header) - 2))
+    print(f"  {'TOTAL':<12}{totals['accounts']:>9}{'':>9}{'':>9}{'':>6}"
+          f"{totals['available']:>13,.2f}")
+
+    # **THE UNION IS NOT THE AVERAGE, AND THIS DOES NOT PRETEND IT IS.**
+    # Overlap is a pairwise measure over accounts that share a trade stream;
+    # two operators placing their own trades share none, so there is no
+    # cross-fleet pair to measure and a combined figure would be invented.
+    # The per-fleet numbers above are the real ones. This line exists so that
+    # the question is answered rather than left looking unanswered.
+    if len(overlaps) > 1:
+        print("\n  No combined overlap figure: each operator trades their own "
+              "signals, so\n  there are no cross-fleet pairs to measure. The "
+              "fleets are independent by\n  construction -- which is the point "
+              "(docs/plans/profile_layer_plan.md section 4).")
     return 0
 
 
@@ -1756,6 +1925,14 @@ def main() -> int:
 
     sub.add_parser("overlap", help="how much of the fleet is really one account")\
        .set_defaults(func=cmd_overlap)
+
+    who = sub.add_parser("operator", help="who this database belongs to")
+    who.add_argument("--id", help="set it (a short slug); omit to show it")
+    who.set_defaults(func=cmd_operator)
+
+    sub.add_parser("operators", help="every operator's fleet, from pulled "
+                                     "snapshots -- no network, no keys")\
+       .set_defaults(func=cmd_operators)
 
     trades = sub.add_parser("trades", help="the master's trades, with what each "
                                            "account did about them")

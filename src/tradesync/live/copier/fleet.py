@@ -46,7 +46,8 @@ LIVE_ONLY_FIRM_FIELDS = (
     "daily_loss_pct", "drawdown_is_trailing", "min_trading_days",
     "consistency_max_day_pct", "news_blackout_minutes", "weekend_holding_allowed",
     "payout_cycle_days", "eval_fee_refundable", "copy_trading_allowed",
-    "max_funded_accounts", "terms_url", "terms_reviewed_at", "notes",
+    "max_funded_accounts", "max_funded_capital",
+    "terms_url", "terms_reviewed_at", "notes",
 )
 
 # ---------------------------------------------------------------------------
@@ -404,6 +405,99 @@ def fail_pct(firm, phase: str) -> float | None:
         if own is not None:
             return own
     return _firm_col(firm, "eval_fail_pct")
+
+
+# ---------------------------------------------------------------------------
+# HOW MUCH OF A FIRM'S ALLOCATION IS IN USE
+# ---------------------------------------------------------------------------
+
+def allocation(conn, firm_id: str | None = None) -> list[dict]:
+    """Funded capital held at each firm, against that firm's ceiling.
+
+    **THE CEILING IS A DOLLAR FIGURE AND THE SYSTEM ONLY HELD A COUNT.**
+    `firm.max_funded_accounts` has been here since v3; what the firms publish
+    is a total allocation per trader -- FundedNext at $400,000 -- so nothing
+    could answer "how much room is left", which is the question that decides
+    whether to buy another evaluation.
+
+    **ONLY FUNDED ACCOUNTS COUNT.** An evaluation is not allocation: the firm
+    has committed no capital to it and it is not in the figure the firm caps.
+    Counting evaluations would report a ceiling breach on a pipeline of
+    challenges that might all fail, which is the ordinary state of this
+    architecture.
+
+    **AND `starting_balance`, NOT `balance`.** The allocation is the size of
+    the account the firm issued; a funded account up 4% has not been allocated
+    4% more capital, and one down 4% has not given any back.
+
+    `over` is the warning and it is only ever that -- see `room` below. A firm
+    with no ceiling recorded yields `ceiling: None`, `room: None` and
+    `over: False`, because an unstated limit must not read as a breached one.
+    """
+    sql = """
+        SELECT f.firm_id, f.label, f.max_funded_capital AS ceiling,
+               f.max_funded_accounts AS max_accounts,
+               COALESCE(SUM(CASE WHEN a.phase = 'funded'
+                                  AND a.closed_at IS NULL
+                                 THEN a.starting_balance ELSE 0 END), 0) AS held,
+               COALESCE(SUM(CASE WHEN a.phase = 'funded'
+                                  AND a.closed_at IS NULL
+                                 THEN 1 ELSE 0 END), 0) AS accounts
+          FROM firm f
+          LEFT JOIN prop_account a ON a.firm_id = f.firm_id
+    """
+    args: tuple = ()
+    if firm_id is not None:
+        sql += " WHERE f.firm_id = ?"
+        args = (firm_id,)
+    sql += " GROUP BY f.firm_id ORDER BY f.firm_id"
+
+    out = []
+    for row in conn.execute(sql, args):
+        ceiling = row["ceiling"]
+        ceiling = None if ceiling is None else float(ceiling)
+        held = float(row["held"] or 0.0)
+        out.append({
+            "firm_id": row["firm_id"], "label": row["label"],
+            "held": held, "accounts": int(row["accounts"] or 0),
+            "ceiling": ceiling,
+            "max_accounts": row["max_accounts"],
+            "room": None if ceiling is None else ceiling - held,
+            "pct": None if not ceiling else round(held / ceiling * 100.0, 1),
+            "over": bool(ceiling is not None and held > ceiling),
+        })
+    return out
+
+
+def allocation_warning(conn, firm_id: str, adding: float = 0.0) -> str | None:
+    """One line about this firm's ceiling, or None when there is nothing to say.
+
+    **IT WARNS AND NEVER REFUSES, and that is a decision rather than a
+    shortcut.** The firm's own allocation page is the authority;
+    `max_funded_capital` is a copy of it typed by hand, and a copy that can
+    block a purchase the firm has already approved is worse than no copy. The
+    same reasoning `firm.daily_loss_pct` follows against
+    `policy.daily_proximity_pct`: record the firm's rule faithfully, act on
+    your own margin, and never let the record overrule the firm.
+
+    `adding` is for a caller asking BEFORE it writes the row -- a form
+    previewing the purchase. **A caller that has already inserted must leave it
+    at 0**, or the new account is counted twice and the warning fires one
+    account early: `control.account_add` passed `start` here and a fourth
+    $100k account on a $400k ceiling announced $500,000.
+    """
+    rows = allocation(conn, firm_id)
+    if not rows:
+        return None
+    row = rows[0]
+    if row["ceiling"] is None:
+        return None
+    after = row["held"] + max(0.0, float(adding or 0.0))
+    if after <= row["ceiling"]:
+        return None
+    return (f"{row['firm_id']} allows {row['ceiling']:,.0f} of funded "
+            f"allocation per trader; this would make {after:,.0f}. "
+            f"Recorded, not refused -- check the firm's own allocation page.")
 
 
 def _firm_col(firm, name: str):

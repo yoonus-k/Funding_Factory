@@ -112,20 +112,33 @@ def check() -> None:
 # serves the MT5 terminals over XRDP and VNC; push.ps1's own help says a
 # firewall that has only heard of SSH and the API takes RDP down with it, which
 # you discover long after "a deploy that only touched the API".
-VPS_HOST = "31.97.125.105"
-VPS_DOMAIN = "sync.trading2030.online"
-VPS_ALLOW_PORTS = "3389/tcp,5900/tcp"
-
-
+# **AND ALL THREE USED TO BE LITERALS HERE**, which made this file one
+# operator's. `operator.yaml` owns them now (gitignored, with
+# `operator.example.yaml` tracked beside it), and `require` exits with what to
+# do rather than falling back: the only value a fallback could offer is the
+# PREVIOUS operator's control host, and deploying there is the exact accident
+# untracking the configs was for.
 def deploy() -> None:
     """Ship tradesync/ to the control host, behind Caddy."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from tradesync import operator
+
+    host = operator.require("control", "host",
+                            what="the SSH target to deploy to")
+    domain = operator.require("control", "domain",
+                              what="see the warning in operator.example.yaml: "
+                                   "an empty domain publishes the keyless EA "
+                                   "endpoints with Caddy's auth matcher "
+                                   "bypassed")
+    ports = operator.value("control", "allow_ports", fallback="3389/tcp,5900/tcp")
+
     ps = shutil.which("powershell") or shutil.which("pwsh")
     if not ps:
         sys.exit("powershell not found -- run tradesync/live/push.ps1 by hand")
     run(ps, "-NoProfile", "-File", "src/tradesync/live/push.ps1",
-        "-VpsHost", VPS_HOST,
-        "-Domain", VPS_DOMAIN,
-        "-AllowPorts", VPS_ALLOW_PORTS)
+        "-VpsHost", host,
+        "-Domain", domain,
+        "-AllowPorts", ports)
 
 
 def clean() -> None:

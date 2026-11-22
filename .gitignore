@@ -12,9 +12,27 @@ __pycache__/
 build/
 dist/
 
+# ---- WHO THIS INSTALLATION BELONGS TO -------------------------------------
+# Nothing secret is in these -- they hold identity and topology, which is why
+# they are safe to name in a message and unsafe to inherit from somebody else.
+# They are untracked so that a clone belongs to whoever filled it in rather
+# than to whoever committed it. `.example` files are tracked beside each.
+/operator.yaml
+/operators.yaml
+
 # ---- the agents (prop_hedge/) ---------------------------------------------
 # Machine-local setup state written by the setup window.
 agents/.setup.json
+# **THESE TWO WERE TRACKED, WITH REAL BROKER LOGINS AND A REAL CONTROL URL IN
+# THEM.** `run-prop.bat` passes agents\prop.yaml straight to the agent with no
+# Save step, so a fresh clone's first double-click ran against the committer's
+# accounts and posted at the committer's control host. Both now ship as
+# `.example` and the setup window writes the real pair.
+#
+# Untracking does not remove them from history. That was left alone
+# deliberately rather than rewritten -- see docs/plans/onboarding_plan.md.
+/agents/prop.yaml
+/agents/hedge.yaml
 
 # ---- databases, all of them, in one place --------------------------------
 # Seven rules became one when the three .db files moved under storage/. The

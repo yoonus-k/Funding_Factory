@@ -31,7 +31,14 @@
 //  EA's inputs in the terminal -- that is what an input is for, it survives a
 //  recompile, and it keeps a working credential out of a file that gets
 //  committed. A default pasted here was committed once already.
-input string   API_URL        = "https://sync.trading2030.online";  // API Base URL (public)
+//
+//  **API_URL SHIPS EMPTY FOR THE SAME REASON, AND IT WAS NOT.** It carried one
+//  operator's real domain, so a fresh compile of this EA posted every trade the
+//  trader placed at somebody else's fleet -- a live signal-injection path
+//  created by a default. An input value is saved in the chart's .chr, so a
+//  terminal that already has it keeps it across a recompile; only a freshly
+//  attached chart has to be told, which is correct.
+input string   API_URL        = "";                           // API Base URL (public) -- REQUIRED
 input string   MASTER_ID      = "Master_01";                  // Dashboard ID
 input string   MASTER_KEY     = "";                           // TRADESYNC_MASTER_KEY (required off-VPS)
 input int      RETRY_ATTEMPTS = 3;                            // Max retry attempts on failure
