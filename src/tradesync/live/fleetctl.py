@@ -1483,10 +1483,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="group", required=True)
 
+    # **parents[1] IS the tradesync package, so naming it again was a level
+    # too many.** These two defaults read `parents[1] / "tradesync" / "config"`,
+    # correct while the package sat at the repo root and `src/tradesync/
+    # tradesync/config` after the move. Only the DEFAULTS were wrong, so every
+    # caller that passes --dir or --file kept working and no check noticed.
     firm = sub.add_parser("firm").add_subparsers(dest="action", required=True)
     imp = firm.add_parser("import", help="seed firms from the simulator's YAML")
     imp.add_argument("--dir", default=str(Path(__file__).resolve().parents[1]
-                                          / "tradesync" / "config" / "firms"))
+                                          / "config" / "firms"))
     imp.set_defaults(func=cmd_firm_import)
 
     fset = firm.add_parser("set", help="set the live-only rules and terms")
@@ -1633,7 +1638,7 @@ def main() -> int:
     policy = sub.add_parser("policy").add_subparsers(dest="action", required=True)
     pimp = policy.add_parser("import", help="make the simulator's defaults.yaml live")
     pimp.add_argument("--file", default=str(Path(__file__).resolve().parents[1]
-                                            / "tradesync" / "config" / "defaults.yaml"))
+                                            / "config" / "defaults.yaml"))
     pimp.set_defaults(func=cmd_policy_import)
     policy.add_parser("show").set_defaults(func=cmd_policy_show)
 

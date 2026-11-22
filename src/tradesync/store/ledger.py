@@ -69,8 +69,28 @@ from tradesync.models.slot import Occupancy
 #       is exactly what was true of every run stored before v6.
 SCHEMA_VERSION = 6
 # Overridable so tests and throwaway experiments don't write into the repo copy.
+#
+# **IT LOOKS FOR THE CHECKOUT RATHER THAN COUNTING UP TO IT**, because the two
+# layouts this file lives in are not the same depth. In the repository it is
+# `src/tradesync/store/`, three levels under the root; on the control host the
+# package is deployed FLAT at `/opt/tradesync/tradesync/store/`, two. A literal
+# `parents[n]` is therefore wrong in one of them whichever n is chosen -- it
+# was `parents[2]`, right until the src/ move, and then it pointed at
+# `src/simulator.db`: a new empty ledger beside the code, with every stored run
+# still in the real file at the root and nothing saying so.
+#
+# `pyproject.toml` marks a checkout and is absent from the deployed tree, so
+# off a checkout this falls back to the working directory -- which is where a
+# throwaway run should land anyway, and the VPS never writes a run ledger.
+def _ledger_home(start: Path) -> Path:
+    for candidate in (start, *start.parents):
+        if (candidate / "pyproject.toml").is_file():
+            return candidate
+    return Path.cwd()
+
+
 DEFAULT_DB = Path(os.environ.get("TRADESYNC_SIM_DB")
-                  or Path(__file__).resolve().parents[2] / "simulator.db")
+                  or _ledger_home(Path(__file__).resolve().parent) / "simulator.db")
 
 _SQL_TYPE = {bool: "INTEGER", int: "INTEGER", float: "REAL", str: "TEXT"}
 

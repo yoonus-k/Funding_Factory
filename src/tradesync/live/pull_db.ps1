@@ -25,7 +25,7 @@
     covers -- this file holds live account numbers and real trade history.
 
 .EXAMPLE
-    ./tradesync/live/pull_db.ps1
+    ./src/tradesync/live/pull_db.ps1
 #>
 param(
     [string]$VpsHost = '31.97.125.105',
@@ -34,7 +34,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# THREE, not two: this file is at src/tradesync/live, so stepping up twice
+# lands on src/ and the snapshot was being written to src/snapshots/.
+$repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 if ($Out -eq '') { $Out = Join-Path $repo 'snapshots/tradesync_vps.db' }
 
 $dir = Split-Path -Parent $Out

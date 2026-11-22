@@ -35,7 +35,7 @@ set "TRADESYNC_DASHBOARD_KEY=%KEY%"
 
 echo.
 echo   http://127.0.0.1:8081
-echo   database: tradesync\live\tradesync.db   ^(a copy -- the VPS is untouched^)
+echo   database: src\tradesync\live\tradesync.db   ^(a copy -- VPS untouched^)
 echo   key:      the TRADESYNC_DASHBOARD_KEY line in local.env
 echo.
 echo   Close this window to stop the dashboard.

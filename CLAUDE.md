@@ -572,7 +572,7 @@ answer from three fleets on, because the master EA then never changes again. Its
 one hard rule is that **the slaves never touch it**: a relay that decided who
 copies would be `router.evaluate` reimplemented. All planned, none built.
 
-The data comes from `tradesync/live/tradesync.db` — the trade copier, whose build-out
+The data comes from `src/tradesync/live/tradesync.db` — the trade copier, whose build-out
 is [docs/production_plan.md](docs/production_plan.md). **Deploying it is
 `tradesync/live/push.ps1` (Windows side: pack, upload, verify) driving
 `tradesync/live/deploy.sh` (server side: venv, systemd, Caddy, ufw, backups), with the
