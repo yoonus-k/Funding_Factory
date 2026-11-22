@@ -134,7 +134,24 @@ try {
         "--exclude=*.env",
         "--exclude=.stage"
     )
-    & tar -czf $tgz @excludes tradesync
+    # **GNU TAR READS `C:\...` AS A REMOTE HOST, AND WHICH TAR IS ON PATH IS
+    # NOT A CONSTANT.** `$tgz` is under $env:TEMP, so it carries a drive
+    # letter, and the colon makes GNU tar try to resolve a machine called "C":
+    #
+    #   tar (child): Cannot connect to C: resolve failed
+    #   tar: C:\Users\...\tradesync-deploy-....tgz: Cannot write: Broken pipe
+    #
+    # Windows ships bsdtar as `tar.exe`, which is fine with the path and does
+    # NOT understand `--force-local`; Git for Windows puts GNU tar 1.34 ahead
+    # of it on PATH, which needs the flag and is what a dev box with git
+    # installed actually resolves. So the flavour is detected rather than
+    # assumed -- the deploy must not depend on which shell happened to set up
+    # this session's PATH.
+    $forceLocal = @()
+    if ((& tar --version 2>&1 | Select-Object -First 1) -match 'GNU tar') {
+        $forceLocal = @("--force-local")
+    }
+    & tar -czf $tgz @forceLocal @excludes tradesync
     if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
     $mb = [math]::Round((Get-Item $tgz).Length / 1MB, 2)
     Write-Host "      $mb MB"
