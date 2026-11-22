@@ -121,6 +121,19 @@ def check() -> None:
 def deploy() -> None:
     """Ship tradesync/ to the control host, behind Caddy."""
     sys.path.insert(0, str(ROOT / "src"))
+    # **BEFORE `tradesync` IS IMPORTED, OR THE MESSAGE NEVER HAPPENS.**
+    # `tradesync/__init__.py` pulls in the engine and `models.presets` imports
+    # yaml at module scope, so a missing PyYAML dies there -- six frames deep,
+    # naming `presets.py` and not the one command that fixes it. PyYAML is an
+    # optional extra on purpose (`dependencies = []`, so an edge host running a
+    # trading terminal stays thin), which means a venv built from `.[agent]`
+    # genuinely does not have it. `onboard.py` hit exactly this.
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        sys.exit("deploy reads operator/operator.yaml, and PyYAML is not "
+                 "installed in this interpreter.\n\n    "
+                 f"{Path(sys.executable).name} -m pip install pyyaml\n")
     from tradesync import operator
 
     host = operator.require("control", "host",

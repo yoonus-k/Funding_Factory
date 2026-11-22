@@ -62,7 +62,18 @@ def load() -> dict[str, Any]:
     target = path()
     if target is None or not target.is_file():
         return {}
-    import yaml  # local: the agents' runtime has it, but only the GUI needs it
+    # **NO ImportError GUARD HERE, AND THAT IS DELIBERATE.** One was written
+    # and then removed: `tradesync/__init__.py` imports the engine and the
+    # models, `models.presets` imports yaml at module scope, so by the time
+    # anything can call this function PyYAML has already imported or the
+    # process is already dead. A try/except here would be unreachable code
+    # carrying a confident comment, which is worse than no guard at all.
+    #
+    # The guard belongs where it CAN fire -- before `tradesync` is imported.
+    # `tasks.py` and `onboard.py` each have one, and `onboard.py` offers to
+    # install it, because an installer that stops over a missing package has
+    # misunderstood its job.
+    import yaml
     with target.open(encoding="utf-8") as handle:
         return yaml.safe_load(handle) or {}
 

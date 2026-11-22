@@ -620,6 +620,64 @@ def stage_handover(ctx: Ctx, cfg: dict) -> None:
 
 # ---------------------------------------------------------------------------
 
+def ensure_yaml(ctx: Ctx | None = None) -> bool:
+    """PyYAML, or an offer to install it. Never a traceback.
+
+    **THE ONE SCRIPT THAT RUNS BEFORE ANYTHING IS INSTALLED CANNOT ASSUME AN
+    INSTALL.** This died with `ModuleNotFoundError: No module named 'yaml'` on
+    a venv built from `.[agent]`, which is the ordinary state of a new
+    operator's machine: `pyproject.toml` keeps `dependencies = []` deliberately
+    so that an edge host running a trading terminal does not drag a library
+    stack along, and PyYAML sits in the `yaml` extra because
+    `prop_hedge.core.config` falls back to `_mini_yaml` without it.
+
+    That fallback is not available here. `_mini_yaml` parses flat keys plus
+    ONE level of `section:` indentation, which is all an agent config uses;
+    `operator.yaml` is two deep (`fleet: -> firm: -> id:`). Writing a second,
+    deeper parser to avoid a dependency would be the duplicated-model mistake
+    this repository has removed twice -- and an installer whose entire job is
+    installing things has no business refusing over a missing package.
+
+    So it asks. It does not install silently: this is somebody's environment.
+    """
+    try:
+        import yaml  # noqa: F401
+        return True
+    except ImportError:
+        pass
+
+    print("""
+PyYAML is not in this environment, and operator.yaml is a YAML file.
+
+  This is normal on a fresh clone. pyproject.toml keeps the base dependency
+  list EMPTY on purpose, so that an edge host running a trading terminal does
+  not drag a library stack along with it -- PyYAML lives in an extra.
+""")
+    nowhere = (ctx is not None and not ctx.acting)
+    if nowhere or not sys.stdin.isatty():
+        print(f"  Install it and re-run:\n\n      "
+              f"{Path(sys.executable).name} -m pip install pyyaml\n")
+        return False
+    try:
+        answer = input("  Install it now into this interpreter? [Y/n]: ").strip().lower()
+    except EOFError:
+        answer = "n"
+    if answer not in ("", "y", "yes"):
+        print(f"\n  Then run:  {Path(sys.executable).name} -m pip install pyyaml\n")
+        return False
+    done = subprocess.run([sys.executable, "-m", "pip", "install", "pyyaml"])
+    if done.returncode:
+        print("\n  pip failed. Install it by hand and re-run.")
+        return False
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        print("\n  Installed, but still not importable -- re-run this command.")
+        return False
+    print()
+    return True
+
+
 def load_cfg() -> dict:
     if not OPERATOR.is_file():
         return {}
@@ -648,6 +706,10 @@ def main() -> int:
         parser.error("--doctor and --dry-run are the same promise; pick one")
 
     ctx = Ctx(args)
+    # Before anything else, and before any output that implies work is
+    # starting: this is the one prerequisite this script cannot do without.
+    if not ensure_yaml(ctx):
+        return 2
     cfg = load_cfg()
     state = load_state()
 

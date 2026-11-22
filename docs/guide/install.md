@@ -32,6 +32,16 @@ python onboard.py --doctor      # reports every stage against what exists
 If a stage fails, fix the thing it names and `python onboard.py --resume`. It
 does not start over.
 
+**The only thing it needs that Python does not ship with is PyYAML**, and it
+offers to install it on the first run. That is not an oversight in the
+packaging: `pyproject.toml` keeps the base dependency list **empty** on
+purpose, so that an edge host whose job is running a trading terminal cannot
+drag a library stack along with it. If you would rather do it yourself:
+
+```bash
+python -m pip install pyyaml
+```
+
 **It ends in shadow and there is no flag that changes that.** See §6.
 
 ---
