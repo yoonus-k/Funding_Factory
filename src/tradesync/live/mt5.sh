@@ -439,12 +439,57 @@ case "${1:-status}" in
     [ -z "$wi_server" ] && { echo "writeini: --server is required" >&2; exit 2; }
     dir="/root/.wine/drive_c/MT5-$n"
     [ -d "$dir" ] || { echo "MT5-$n  no terminal directory at $dir" >&2; exit 2; }
+
+    # **`Expert=` IS A PATH UNDER `MQL5\Experts`, NOT A NAME, AND GETTING IT
+    # WRONG IS SILENT.** MT5 looks for exactly what is written here; point it
+    # at a file that is not there and the terminal starts, logs in, draws its
+    # chart and attaches NOTHING -- process up, broker connected, window
+    # there, nothing copied. That is the precise failure this whole launcher
+    # exists to catch.
+    #
+    # It happened: `onboard.py` wrote `Expert=Trade_S` on a live box whose
+    # slave EA is at `MQL5\Experts\TradeSync\Trade_S.ex5`, and the breakage
+    # was invisible because the terminal was already running with the
+    # previous config loaded. It would have surfaced on the next restart --
+    # a heal, an apt upgrade, a reboot -- with two hedge positions open.
+    #
+    # So the name is RESOLVED against what is actually installed, and the
+    # subdirectory comes from the filesystem rather than from whoever typed
+    # the flag. A name given with its own path is respected as typed.
+    if [ -n "$wi_expert" ]; then
+        case "$wi_expert" in
+            */*|*\\*) : ;;   # already qualified -- the caller knows better
+            *)
+                found=$(find "$dir/MQL5/Experts" -name "$wi_expert.ex5" \
+                        -printf '%P\n' 2>/dev/null | sort | head -1)
+                if [ -n "$found" ]; then
+                    # %P is relative to Experts/; MT5 wants backslashes and
+                    # no extension.
+                    resolved=$(printf '%s' "${found%.ex5}" | tr '/' '\\')
+                    if [ "$resolved" != "$wi_expert" ]; then
+                        echo "MT5-$n  expert '$wi_expert' resolves to '$resolved'"
+                    fi
+                    wi_expert=$resolved
+                else
+                    echo "MT5-$n  !! no $wi_expert.ex5 under MQL5/Experts --" >&2
+                    echo "         writing it anyway, but this terminal will" >&2
+                    echo "         start with NO EXPERT until you install it:" >&2
+                    echo "           mt5 install-ea <path to $wi_expert.ex5> $n" >&2
+                fi ;;
+        esac
+    fi
     ini="$dir/startup.ini"
     # Carried over, never regenerated. An empty value is correct for a terminal
     # that has not had `setpass` run on it yet.
     wi_pass=""
     if [ -f "$ini" ]; then
         wi_pass=$(awk -F= '/^Password=/ { sub(/^Password=/, ""); print; exit }' "$ini")
+        # **KEEP THE ONE IT IS REPLACING.** This overwrites a file that may be
+        # the only record of how a working terminal was configured -- and on a
+        # box being re-onboarded it is overwriting a LIVE one. Rolling back
+        # has to be possible without remembering what was there. Root-owned
+        # 0600 like the original, because it still holds the password.
+        cp -p "$ini" "$ini.prev" 2>/dev/null && chmod 600 "$ini.prev" 2>/dev/null
     fi
     tmp=$(mktemp); chmod 600 "$tmp"
     {
@@ -479,6 +524,19 @@ case "${1:-status}" in
         echo "MT5-$n  no password yet -- run: mt5 setpass $n"
     else
         echo "MT5-$n  existing password preserved"
+    fi
+    # **THE CHANGE IS LATENT, AND THAT IS THE DANGEROUS PART.** A terminal
+    # reads this file at START, so one that is already running keeps the
+    # configuration it booted with -- and a mistake here therefore looks like
+    # nothing at all until something restarts it: the heal timer, an apt
+    # upgrade, a reboot. `install-ea` already says this about the EA; it is
+    # more important here, because this file decides whether the terminal
+    # logs in and what it attaches.
+    if pid_of "$n" >/dev/null 2>&1 && [ -n "$(pid_of "$n")" ]; then
+        echo "MT5-$n  RUNNING -- it keeps its current config until restarted."
+        echo "         Nothing has changed yet. Check the lines above are"
+        echo "         right, then: mt5 restart $n"
+        echo "         (not while the account holds a position)"
     fi ;;
 
   install-ea)
