@@ -37,7 +37,7 @@ $ErrorActionPreference = 'Stop'
 # THREE, not two: this file is at src/tradesync/live, so stepping up twice
 # lands on src/ and the snapshot was being written to src/snapshots/.
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
-if ($Out -eq '') { $Out = Join-Path $repo 'snapshots/tradesync_vps.db' }
+if ($Out -eq '') { $Out = Join-Path $repo 'storage/snapshots/tradesync_vps.db' }
 
 $dir = Split-Path -Parent $Out
 if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }

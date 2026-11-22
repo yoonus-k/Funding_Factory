@@ -22,7 +22,6 @@ tells an older file it needs a migration.
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import uuid
 from dataclasses import MISSING, asdict, fields
@@ -39,6 +38,7 @@ from tradesync.models.config import SimulationConfig
 from tradesync.models.enums import Source
 from tradesync.models.events import CashEvent, EquityEvent, TradeEvent
 from tradesync.models.slot import Occupancy
+from tradesync import paths
 
 # Schema history:
 #   v2  AccountState.stream_offset -> rotation_offset. The old column held a
@@ -82,15 +82,8 @@ SCHEMA_VERSION = 6
 # `pyproject.toml` marks a checkout and is absent from the deployed tree, so
 # off a checkout this falls back to the working directory -- which is where a
 # throwaway run should land anyway, and the VPS never writes a run ledger.
-def _ledger_home(start: Path) -> Path:
-    for candidate in (start, *start.parents):
-        if (candidate / "pyproject.toml").is_file():
-            return candidate
-    return Path.cwd()
-
-
-DEFAULT_DB = Path(os.environ.get("TRADESYNC_SIM_DB")
-                  or _ledger_home(Path(__file__).resolve().parent) / "simulator.db")
+DEFAULT_DB = paths.env_or_storage("TRADESYNC_SIM_DB", "simulator.db",
+                                  fallback=Path.cwd() / "simulator.db")
 
 _SQL_TYPE = {bool: "INTEGER", int: "INTEGER", float: "REAL", str: "TEXT"}
 

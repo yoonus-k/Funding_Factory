@@ -25,9 +25,16 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tradesync import paths
 
 _ENV_DB = os.environ.get("TRADESYNC_DB")
-DB_PATH = Path(_ENV_DB or Path(__file__).resolve().parent / "tradesync.db")
+# From a checkout this is `storage/live/tradesync.db`; off one -- which is
+# every deployed process -- it is still the file beside this module, because
+# changing where an unset TRADESYNC_DB lands would make a footgun this repo
+# already documents ("silently creates a second database") unfamiliar too.
+DB_PATH = paths.env_or_storage(
+    "TRADESYNC_DB", "live", "tradesync.db",
+    fallback=Path(__file__).resolve().parent / "tradesync.db")
 
 # The fallback is a developer convenience that becomes a trap on a server.
 #

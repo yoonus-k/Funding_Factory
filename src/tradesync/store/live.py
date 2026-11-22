@@ -39,7 +39,6 @@ Read-only, inherited from `RunView`: `step()` and `run_all()` raise, and
 
 from __future__ import annotations
 
-import os
 import sqlite3
 from pathlib import Path
 
@@ -49,15 +48,16 @@ from tradesync.models.enums import Phase, Reason, Status
 from tradesync.models.events import CashEvent, EquityEvent, TradeEvent
 from tradesync.models.slot import Occupancy
 from tradesync.store.ledger import RunView
+from tradesync import paths
 
 # Where the live database is. `TRADESYNC_DB` is the same variable the
 # service itself reads (`tradesync/live/db.py`), so on the VPS this resolves to the
 # real file and the fallback never fires. Off the VPS it is normally a copy
 # pulled down from /var/backups/tradesync, and `meta["fetched_from"]` records
 # that.
-DEFAULT_LIVE_DB = Path(os.environ.get("TRADESYNC_DB")
-                       or Path(__file__).resolve().parents[1]
-                       / "live" / "tradesync.db")
+DEFAULT_LIVE_DB = paths.env_or_storage(
+    "TRADESYNC_DB", "live", "tradesync.db",
+    fallback=Path(__file__).resolve().parents[1] / "live" / "tradesync.db")
 
 # The router's verdicts that mean "seated, on duty, took the trade".
 COPY = "copy"
