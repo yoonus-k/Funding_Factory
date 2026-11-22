@@ -2380,6 +2380,75 @@
         .news-detail { font-size:.88rem; color:var(--ink-strong); line-height:1.5; }
         .news-detail .why { color:var(--ink-soft); }
 
+        /* ---- THE TERMINALS PANEL -----------------------------------------
+           The pills reuse the status tokens; only the four states this table
+           has are declared, so a typo in a class name draws unstyled rather
+           than drawing something that looks deliberate. */
+        .pill.good   { color:var(--good); border-color:rgba(95,214,164,.35);
+                       background:rgba(95,214,164,.12); }
+        .pill.bad    { color:var(--bad);  border-color:rgba(224,132,132,.4);
+                       background:rgba(224,132,132,.14); }
+        .pill.warn   { color:var(--warn); border-color:rgba(250,178,25,.35);
+                       background:rgba(250,178,25,.12); }
+        .pill.muted  { color:var(--text-dim); border-color:var(--panel-border);
+                       background:var(--field-bg); }
+
+        /* The CPU budget, beside the heading. Quiet until it is not: three
+           terminals at ~1.05 load is information, six at ~2.1 is a warning,
+           and the colour is the only difference between those two readings. */
+        .term-budget { font-size:.75rem; color:var(--text-dim);
+                       margin-inline-end:.6rem; white-space:nowrap; }
+        .term-budget.tight { color:var(--warn); font-weight:600; }
+
+        .row-dots {
+            background:transparent; border:0; cursor:pointer; font-size:1.1rem;
+            line-height:1; color:var(--text-dim); padding:.1rem .35rem;
+            border-radius:6px;
+        }
+        .row-dots:hover { color:var(--text-main); background:var(--ov-07); }
+
+        /* **ON <body>, FIXED, AND NOT IN THE CELL.** The table sits inside
+           `.table-scroll { overflow-x:auto }`, and an absolutely positioned
+           child of a scroll container is CLIPPED by it -- the menu would open
+           and be cut off at the table's edge. Fixed positioning escapes that,
+           which is also why it carries a header naming the row: a panel
+           floating free of its row has to say which row it belongs to.
+
+           `max-height` with `overflow-y` is the other half. Measured at 407px
+           of menu in a 368px window on the fleet table: clamping to the top
+           edge alone still overflowed the bottom, and what falls off the
+           bottom is the END of the list -- the destructive group. */
+        .row-menu {
+            position:fixed; z-index:120; min-width:15rem;
+            max-height:calc(100vh - 16px); overflow-y:auto;
+            background:var(--sheet); border:1px solid var(--sheet-edge);
+            border-radius:10px; box-shadow:var(--shadow-pop); padding:.3rem;
+        }
+        .row-menu-head {
+            font-size:.72rem; font-weight:700; letter-spacing:.04em;
+            text-transform:uppercase; color:var(--text-dim);
+            padding:.4rem .55rem .25rem;
+        }
+        .row-menu-group {
+            font-size:.68rem; letter-spacing:.03em; color:var(--ink-faint);
+            padding:.45rem .55rem .2rem; border-top:1px solid var(--panel-border);
+            margin-top:.2rem;
+        }
+        .row-menu-group:first-of-type { border-top:0; margin-top:0; }
+        .row-menu-item {
+            display:flex; justify-content:space-between; gap:1rem; width:100%;
+            align-items:baseline; text-align:start; cursor:pointer;
+            background:transparent; border:0; border-radius:7px;
+            padding:.4rem .55rem; color:var(--text-main); font-size:.84rem;
+        }
+        .row-menu-item:hover { background:var(--ov-07); }
+        .row-menu-item.danger { color:var(--bad); }
+        .row-menu-item.danger:hover { background:rgba(224,132,132,.12); }
+        .row-menu-note { font-size:.72rem; color:var(--text-dim);
+                         white-space:nowrap; }
+
+        .form-note { font-size:.78rem; color:var(--warn); margin:.6rem 0 0; }
+
         /* WHOSE FLEET THIS IS. Deliberately the quietest thing in the header:
            it is a label, not a control and not a status, so it borrows the
            neutral panel tokens rather than any of the status colours -- an

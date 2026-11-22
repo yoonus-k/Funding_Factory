@@ -649,6 +649,42 @@
     <!-- ==================== TERMINALS (the original page) ==================== -->
     <section class="tab-panel" id="panel-terminals">
 
+    <!-- THE TERMINALS THEMSELVES, ABOVE THE TABLE OF WHAT HAS REPORTED.
+         Two tables, because they answer two questions and both are wanted:
+         this one is WHAT IS ON THIS BOX, the slaves table below is WHAT IS
+         REPORTING. A parked MT5-4 has never posted telemetry, so it has no
+         node row and could not appear anywhere on this page at all -- which
+         is the gap this panel exists to close.
+
+         The warnings column is the half that earns its keep: `Expert=`
+         pointing at a file that is not installed, an `ExpertParameters`
+         naming a preset that was renamed away, a SLAVE_ID shared with
+         another terminal. Each of those gives a terminal that starts, logs
+         in, draws its chart and copies NOTHING, with every outward sign
+         healthy -- and none of them was visible anywhere before this. -->
+    <div class="section-title">
+        <span>🖥 <span class="st-label">Terminals on this box</span></span>
+        <span class="st-right">
+            <span class="term-budget" id="term-budget"></span>
+            <button class="btn-quiet" id="term-new" type="button">+ new terminal</button>
+        </span>
+    </div>
+    <div class="table-scroll">
+        <table class="data-table" id="terminals-table">
+            <thead><tr>
+                <th class="lead">terminal</th>
+                <th>state</th>
+                <th>account</th>
+                <th>login</th>
+                <th>node id</th>
+                <th>expert</th>
+                <th>checks</th>
+                <th></th>
+            </tr></thead>
+            <tbody id="terminals-tbody"></tbody>
+        </table>
+    </div>
+
     <!-- THE ALARM, AND ONLY WHEN IT IS RINGING.
          This panel exists for one failure: every slave can hold a balance,
          ping green and copy nothing at all, and with no master connected
@@ -2409,6 +2445,122 @@
             </div>
             <div class="modal-body" id="trade-modal-body"></div>
         </div>
+    </dialog>
+
+    <!-- POINT A TERMINAL AT AN ACCOUNT. The preset is written first and the
+         ini second, because `writeini --params` has to name a file that
+         exists -- without it the EA falls back to its SOURCE default
+         SLAVE_ID, which the router has never heard of and therefore routes
+         nothing, silently. -->
+    <dialog class="modal form-modal" id="dlg-terminal">
+        <form class="modal-card" id="form-terminal" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title" id="terminal-title">🖥 Configure terminal</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid grouped">
+                    <p class="form-section">The broker account</p>
+                    <label>Login<input name="login" id="terminal-login" required
+                           placeholder="14391326"></label>
+                    <label>Server<input name="server" id="terminal-server" required
+                           placeholder="FundedNext-Server 2">
+                        <span class="hint">exactly as the terminal spells it,
+                            spaces and all</span>
+                    </label>
+
+                    <p class="form-section">What it runs</p>
+                    <label>Expert<input name="expert" id="terminal-expert"
+                           placeholder="Trade_S">
+                        <span class="hint"><b>Leave this EMPTY for the hedge
+                            terminal.</b> The hedge side is Python driving MT5
+                            directly, so a terminal with no expert is correct
+                            there -- it was read as a fault once and "fixed",
+                            which attached the slave EA to the hedge broker</span>
+                    </label>
+                    <label>SLAVE_ID<input name="slave_id" id="terminal-slave"
+                           placeholder="Slave_02">
+                        <span class="hint">the EA's own id, and it must be
+                            unique on this box. A shared one has the router
+                            sending both terminals the same trades while their
+                            telemetry overwrites one node row</span>
+                    </label>
+                    <label>Symbol<input name="symbol" id="terminal-symbol"
+                           value="XAUUSD"></label>
+                    <label>Period<input name="period" id="terminal-period"
+                           value="H1"></label>
+                </div>
+                <p class="form-note" id="terminal-latent"></p>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn-quiet" data-close>Cancel</button>
+                <button type="submit" class="btn-primary">Write it</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- THE PASSWORD. It is piped to `mt5 setpass` on STDIN and never as an
+         argument, because arguments are visible in `ps` to every process on
+         the box. It lands in a root-owned 0600 startup.ini, is never read
+         back, never logged and never in the audit payload -- which matters,
+         because the audit feeds the Telegram channel. -->
+    <dialog class="modal form-modal" id="dlg-terminal-pass">
+        <form class="modal-card" id="form-terminal-pass" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title" id="terminal-pass-title">🔑 Broker password</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>Password<input name="password" id="terminal-pass"
+                           type="password" autocomplete="new-password" required>
+                        <span class="hint">Stored in this terminal's own
+                            root-owned 0600 startup.ini so it can log itself
+                            in after a restart -- MT5 only persists
+                            credentials on a clean exit, and an X server
+                            pulled out from under Wine is not one. It takes
+                            effect the next time the terminal starts.</span>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn-quiet" data-close>Cancel</button>
+                <button type="submit" class="btn-primary">Store it</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- A NEW TERMINAL, CLONED FROM ONE THAT WORKS. A portable MT5 tree is
+         self-contained, so this is both faster and more reproducible than
+         running the installer again. The clone keeps the compiled EAs and
+         strips everything that is identity: the login, the SLAVE_ID, the
+         chart profile and the logs. It is born PARKED. -->
+    <dialog class="modal form-modal" id="dlg-terminal-new">
+        <form class="modal-card" id="form-terminal-new" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title">➕ New terminal</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid">
+                    <label>Number<input name="n" id="terminal-new-n" required
+                           placeholder="6">
+                        <span class="hint">it becomes <code>MT5-&lt;n&gt;</code></span>
+                    </label>
+                    <label>Copy from<input name="source" id="terminal-new-src"
+                           value="1">
+                        <span class="hint">an existing terminal. Its compiled
+                            EAs come across; its login, SLAVE_ID, charts and
+                            logs do not</span>
+                    </label>
+                </div>
+                <p class="form-note" id="terminal-new-note"></p>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn-quiet" data-close>Cancel</button>
+                <button type="submit" class="btn-primary">Create it, parked</button>
+            </div>
+        </form>
     </dialog>
 
     <!-- Vega, for the rotation calendar. The spec is built server-side by the

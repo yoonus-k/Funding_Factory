@@ -671,6 +671,12 @@
             // was drawn the page never said which.
             renderOperator(data.operator);
 
+            // The terminals ride their OWN endpoint, not this payload: it is
+            // filesystem state that changes when somebody changes it, so
+            // polling it alongside the fleet twice a second would be a cost
+            // with no payer. This only asks when the tab is open.
+            refreshTerminals(false);
+
             // Same poll, same reason, and here it is stronger: a halt is the one
             // state where every panel below carries on looking exactly as it did
             // while the fleet was trading. The switch and its band are the only
@@ -1054,6 +1060,352 @@
                 return null;
             }
             return data;
+        }
+
+
+        /* ---- THE TERMINALS ---------------------------------------------------
+           NO BACKTICKS IN THESE COMMENTS. Some sit inside template literals,
+           where a backtick ends the string and empties the whole page -- the
+           defect 'checks/controlcheck.py' runs node --check for.
+
+           THE PAGE KNEW ABOUT NODES AND NOT ABOUT TERMINALS. A node is an EA
+           identity that has posted telemetry; a terminal is a directory with a
+           startup.ini. A parked MT5-4 has no node row, so until this panel it
+           could not appear anywhere on this page at all.
+
+           It rides its OWN endpoint and not /dashboard/data, because this is
+           filesystem state that changes when somebody changes it -- polling it
+           twice a second alongside the fleet would be a cost with no payer. It
+           refreshes while the tab is open, and at most every 4 seconds. */
+        let termState = null;
+        let termLastFetch = 0;
+        let termBusy = false;
+
+        async function refreshTerminals(force) {
+            const panel = document.getElementById('panel-terminals');
+            if (!force && (!panel || !panel.classList.contains('active'))) return;
+            if (!force && Date.now() - termLastFetch < 4000) return;
+            if (termBusy) return;
+            termBusy = true;
+            try {
+                const response = await api('/live/terminals');
+                if (!response.ok) return;
+                termState = await response.json();
+                termLastFetch = Date.now();
+                renderTerminals();
+            } catch (e) { /* the next poll tries again */ }
+            finally { termBusy = false; }
+        }
+
+        function renderTerminals() {
+            const body = document.getElementById('terminals-tbody');
+            if (!body || !termState) return;
+            /* Do not redraw what someone is using: a refresh would destroy
+               the button an open menu is anchored to. The fleet table has
+               the same rule for the same reason. */
+            if (document.querySelector('.row-menu')) return;
+
+            const budget = document.getElementById('term-budget');
+            if (budget) {
+                const s = termState;
+                const tight = s.running >= s.budget;
+                budget.className = 'term-budget' + (tight ? ' tight' : '');
+                budget.textContent = s.running + ' of ' + s.budget
+                    + ' running · load ' + (s.load[0] || 0).toFixed(2)
+                    + ' on ' + s.cores + ' vCPU';
+                budget.title = tight
+                    ? 'Past about 2.0 load the terminals start missing polls, '
+                      + 'which reads as a copier bug rather than as a full machine.'
+                    : 'Measured at roughly 0.35 of load per running terminal.';
+            }
+
+            body.innerHTML = termState.terminals.map(function (t) {
+                const acct = t.account || {};
+                const name = t.is_master ? 'master' : (acct.label || '—');
+                const stateCls = t.state === 'running' ? 'good'
+                    : t.state === 'parked' ? 'muted' : 'warn';
+                const checks = t.warnings.length
+                    ? '<span class="pill bad" title="'
+                      + escapeHtml(t.warnings.join(' · '))
+                      + '">⚠ ' + t.warnings.length + '</span>'
+                    : '<span class="pill good">ok</span>';
+                /* Spelled out on a terminal with no expert that is not the
+                   master. A blank cell there invites exactly the "fix" that
+                   attached the slave EA to the hedge broker. */
+                const expert = t.expert
+                    ? escapeHtml(t.expert) + (t.expert_installed ? ''
+                        : ' <span class="pill bad">not installed</span>')
+                    : (t.is_master ? '—'
+                        : '<span class="muted">none — correct for a hedge terminal</span>');
+                const busy = t.busy
+                    ? ' <span class="pill">' + escapeHtml(t.busy) + '…</span>' : '';
+                return '<tr>'
+                    + '<td class="lead">MT5-' + escapeHtml(t.n) + '</td>'
+                    + '<td><span class="pill ' + stateCls + '">' + escapeHtml(t.state)
+                    + '</span>' + busy + '</td>'
+                    + '<td>' + escapeHtml(name)
+                    + (acct.phase ? ' <span class="muted">' + escapeHtml(acct.phase)
+                        + '</span>' : '')
+                    + (acct.open_positions ? ' <span class="pill warn">'
+                        + acct.open_positions + ' open</span>' : '') + '</td>'
+                    + '<td>' + escapeHtml(t.login || '—')
+                    + (t.has_password ? ''
+                        : ' <span class="pill warn">no password</span>') + '</td>'
+                    + '<td>' + escapeHtml(t.slave_id || '—') + '</td>'
+                    + '<td>' + expert + '</td>'
+                    + '<td>' + checks + '</td>'
+                    + '<td class="right"><button class="row-dots" type="button" '
+                    + 'data-term="' + escapeHtml(t.n) + '">⋯</button></td>'
+                    + '</tr>';
+            }).join('');
+
+            body.querySelectorAll('[data-term]').forEach(function (b) {
+                b.addEventListener('click', function () { openTerminalMenu(b); });
+            });
+        }
+
+        function terminalRow(n) {
+            if (!termState) return null;
+            return termState.terminals.find(function (t) {
+                return t.n === String(n);
+            }) || null;
+        }
+
+        /* One menu, grouped, each item carrying the value it would change --
+           the rule the fleet table's menu already follows. Seven unlabelled
+           glyphs read as seven equal actions when the first edits a field and
+           the last deletes a directory. */
+        function openTerminalMenu(button) {
+            const n = button.dataset.term;
+            const t = terminalRow(n);
+            if (!t) return;
+            const items = [];
+            items.push({ group: 'What it is' });
+            items.push({ label: 'Configure…', note: t.login || 'no login yet',
+                         act: function () { openTerminalForm(n); } });
+            items.push({ label: 'Set the broker password…',
+                         note: t.has_password ? 'one is stored' : 'none stored',
+                         act: function () { openTerminalPass(n); } });
+            items.push({ group: 'What it runs' });
+            if (t.state === 'running') {
+                items.push({ label: 'Stop it and park it',
+                             note: 'parking survives a reboot',
+                             act: function () { terminalStop(n, false); } });
+                items.push({ label: 'Restart it',
+                             note: 'applies a changed startup.ini',
+                             act: function () { terminalRestart(n); } });
+            } else {
+                items.push({ label: 'Start it',
+                             note: t.state === 'parked' ? 'also unparks it' : '',
+                             act: function () { terminalStart(n); } });
+            }
+            if (!t.is_master) {
+                items.push({ group: 'Ending it' });
+                items.push({ label: 'Delete this terminal…', danger: true,
+                             note: 'the directory, not the account',
+                             act: function () { terminalDelete(n); } });
+            }
+            showRowMenu(button, 'MT5-' + n, items);
+        }
+
+        /* Fixed to <body>, because the table lives in an overflow-x container
+           and an absolutely positioned child of a scroll box is clipped by it. */
+        function showRowMenu(button, title, items) {
+            document.querySelectorAll('.row-menu').forEach(function (m) { m.remove(); });
+            const menu = document.createElement('div');
+            menu.className = 'row-menu';
+            const head = document.createElement('div');
+            head.className = 'row-menu-head';
+            head.textContent = title;
+            menu.appendChild(head);
+            items.forEach(function (item) {
+                if (item.group) {
+                    const g = document.createElement('div');
+                    g.className = 'row-menu-group';
+                    g.textContent = item.group;
+                    menu.appendChild(g);
+                    return;
+                }
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'row-menu-item' + (item.danger ? ' danger' : '');
+                const label = document.createElement('span');
+                label.textContent = item.label;
+                b.appendChild(label);
+                if (item.note) {
+                    const note = document.createElement('span');
+                    note.className = 'row-menu-note';
+                    note.textContent = item.note;
+                    b.appendChild(note);
+                }
+                b.addEventListener('click', function () { menu.remove(); item.act(); });
+                menu.appendChild(b);
+            });
+            document.body.appendChild(menu);
+            const box = button.getBoundingClientRect();
+            const h = menu.offsetHeight;
+            /* Flip above when there is no room below. What falls off the
+               bottom is the END of the list, which is the destructive group. */
+            let top = box.bottom + 4;
+            if (top + h > window.innerHeight - 8) top = Math.max(8, box.top - h - 4);
+            menu.style.top = top + 'px';
+            menu.style.left = Math.max(8, Math.min(
+                box.right - menu.offsetWidth,
+                window.innerWidth - menu.offsetWidth - 8)) + 'px';
+            const close = function (event) {
+                if (menu.contains(event.target)) return;
+                menu.remove();
+                document.removeEventListener('mousedown', close);
+            };
+            setTimeout(function () {
+                document.addEventListener('mousedown', close);
+                /* On CAPTURE: the table scrolls in its own box and that does
+                   not bubble. Feature-test closest, because a page scroll
+                   targets the document, which has none. */
+                document.addEventListener('scroll', function (event) {
+                    if (event.target && event.target.closest
+                        && event.target.closest('.row-menu')) return;
+                    if (document.body.contains(menu)) menu.remove();
+                }, true);
+            }, 0);
+        }
+
+        async function terminalStart(n) {
+            const result = await post('/control/terminals/' + n + '/start', {});
+            if (!result) return;
+            if (result.warning) toast(result.warning, 'warn');
+            toast('MT5-' + n + ' starting', 'good');
+            setTimeout(function () { refreshTerminals(true); }, 1500);
+        }
+
+        async function terminalStop(n, force) {
+            const result = await post('/control/terminals/' + n + '/stop',
+                                      { force: !!force }, { quiet: true });
+            if (result && result.needs_force) {
+                /* A refusal the operator can ANSWER, so it asks rather than
+                   toasting -- the split the duplicate-transfer guard already
+                   makes. Stopping a terminal whose account holds a position
+                   leaves those positions with nothing managing them. */
+                if (confirm(result.error + '\n\nStop it anyway?')) {
+                    return terminalStop(n, true);
+                }
+                return;
+            }
+            if (!result || result.ok === false) {
+                toast((result && result.error) || 'could not stop it', 'bad');
+                return;
+            }
+            toast('MT5-' + n + ' stopped and parked', 'good');
+            setTimeout(function () { refreshTerminals(true); }, 1500);
+        }
+
+        async function terminalRestart(n) {
+            await terminalStop(n, false);
+            await refreshTerminals(true);
+            const t = terminalRow(n);
+            if (t && t.state === 'running') return;   /* the stop was refused */
+            await terminalStart(n);
+        }
+
+        function openTerminalForm(n) {
+            const t = terminalRow(n);
+            if (!t) return;
+            document.getElementById('terminal-title').textContent =
+                'Configure MT5-' + n;
+            document.getElementById('terminal-login').value = t.login || '';
+            document.getElementById('terminal-server').value = t.server || '';
+            document.getElementById('terminal-expert').value = t.expert || '';
+            document.getElementById('terminal-slave').value = t.slave_id || '';
+            document.getElementById('terminal-symbol').value = t.symbol || 'XAUUSD';
+            document.getElementById('terminal-period').value = t.period || 'H1';
+            document.getElementById('terminal-latent').textContent =
+                t.state === 'running'
+                    ? 'This terminal is RUNNING. A terminal keeps the '
+                      + 'configuration it booted with, so what you write here '
+                      + 'applies at the next restart and not now.'
+                    : '';
+            document.getElementById('form-terminal').dataset.n = n;
+            openModal('dlg-terminal');
+        }
+
+        function openTerminalPass(n) {
+            document.getElementById('terminal-pass-title').textContent =
+                'Broker password for MT5-' + n;
+            document.getElementById('terminal-pass').value = '';
+            document.getElementById('form-terminal-pass').dataset.n = n;
+            openModal('dlg-terminal-pass');
+        }
+
+        async function terminalDelete(n) {
+            const typed = prompt('Delete MT5-' + n + '?\n\nThis removes the '
+                + 'DIRECTORY, not the evaluation -- the account, its trades, '
+                + 'its seat history and its fee live in the database and are '
+                + 'untouched.\n\nType ' + n + ' to confirm:');
+            if (typed === null) return;
+            const result = await post('/control/terminals/' + n + '/delete',
+                                      { confirm: typed });
+            if (!result) return;
+            toast('MT5-' + n + ' deleted', 'good');
+            refreshTerminals(true);
+        }
+
+        function wireTerminals() {
+            const nu = document.getElementById('term-new');
+            if (nu) nu.addEventListener('click', function () {
+                const nums = (termState ? termState.terminals : [])
+                    .map(function (t) { return parseInt(t.n, 10); })
+                    .filter(function (x) { return !isNaN(x); });
+                document.getElementById('terminal-new-n').value =
+                    String(nums.length ? Math.max.apply(null, nums) + 1 : 1);
+                document.getElementById('terminal-new-src').value = '1';
+                const s = termState;
+                document.getElementById('terminal-new-note').textContent = s
+                    ? 'It is created PARKED, with no login and no SLAVE_ID. '
+                      + s.running + ' of ' + s.budget + ' terminals are running now.'
+                    : '';
+                openModal('dlg-terminal-new');
+            });
+
+            const form = document.getElementById('form-terminal');
+            if (form) form.addEventListener('submit', async function (event) {
+                event.preventDefault();
+                const n = form.dataset.n;
+                const data = Object.fromEntries(new FormData(form).entries());
+                const result = await post('/control/terminals/' + n + '/configure', data);
+                if (!result) return;
+                closeModal('dlg-terminal');
+                toast('MT5-' + n + ' configured', 'good');
+                if (result.note) toast(result.note, 'warn');
+                refreshTerminals(true);
+            });
+
+            const pass = document.getElementById('form-terminal-pass');
+            if (pass) pass.addEventListener('submit', async function (event) {
+                event.preventDefault();
+                const n = pass.dataset.n;
+                const field = document.getElementById('terminal-pass');
+                const value = field.value;
+                /* Cleared before the await, so it is not sitting in the DOM
+                   while the request is in flight. */
+                field.value = '';
+                const result = await post('/control/terminals/' + n + '/password',
+                                          { password: value });
+                if (!result) return;
+                closeModal('dlg-terminal-pass');
+                toast('MT5-' + n + ' password stored', 'good');
+                refreshTerminals(true);
+            });
+
+            const made = document.getElementById('form-terminal-new');
+            if (made) made.addEventListener('submit', async function (event) {
+                event.preventDefault();
+                const data = Object.fromEntries(new FormData(made).entries());
+                const result = await post('/control/terminals', data);
+                if (!result) return;
+                closeModal('dlg-terminal-new');
+                toast('MT5-' + data.n + ' created, parked', 'good');
+                refreshTerminals(true);
+            });
         }
 
         function toast(message, kind) {
@@ -2987,6 +3339,11 @@
             const result = await post(`/control/firms/${id}/delete`, {});
             if (result) { toast(`firm ${id} deleted`, 'good'); refreshFleet(true); }
         });
+
+        // The terminals panel's buttons and its three dialogs. Wired here,
+        // beside the other forms, and at top level like them -- the script is
+        // loaded at the end of the body, so the elements exist.
+        wireTerminals();
 
         document.getElementById('form-firm').addEventListener('submit', async (event) => {
             event.preventDefault();
