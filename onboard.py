@@ -314,7 +314,18 @@ your screen.
         why="It travels as X-Node-Id and it is identity, not authentication -- "
             "an unknown id routes to NOTHING, which is safe and also silent.")
 
-    print("\nTHE HEDGE")
+    cfg["fleet"]["prop"]["terminal"] = int(ask_number(
+        "which MT5-N directory is its terminal", default="1", minimum=1))
+
+    print("\nTHE HEDGE ACCOUNT")
+    print("  The real account at a broker that is NOT a prop firm. It is the")
+    print("  only account in this system anything writes to, and its terminal")
+    print("  carries no EA -- the hedge side is Python driving MT5 directly.")
+    cfg["fleet"]["hedge"]["login"] = ask("broker login")
+    cfg["fleet"]["hedge"]["server"] = ask("broker server, exactly as the "
+                                          "terminal spells it")
+    cfg["fleet"]["hedge"]["terminal"] = int(ask_number(
+        "which MT5-N directory is its terminal", default="2", minimum=1))
     cfg["fleet"]["hedge"]["symbol_map"] = ask(
         "symbol map prop:hedge (blank if both brokers name it the same)",
         default="-")
@@ -465,14 +476,35 @@ def stage_agents(ctx: Ctx, cfg: dict) -> None:
         say("dry", "would run deploy/install_vps.sh on the box and then "
                    "`factory doctor`")
         return
-    say("note", "install_vps.sh needs a CLONE of this repo on the box. If it "
-                "is not there yet, git clone it to /root/Funding_Factory first.")
-    done = ssh(host, "cd /root/Funding_Factory 2>/dev/null && "
-                     f"PROP_LOGIN={prop['login']} bash deploy/install_vps.sh",
-               capture=False)
-    if done.returncode:
-        warn(ctx, "install_vps.sh did not complete -- the agents can also be "
-                  "installed later; nothing above depends on them")
+    # **LOOK FIRST, AND SAY WHICH OF THE TWO IT IS.** This used to be one
+    # `cd ... 2>/dev/null && bash ...`, so a box without the clone produced a
+    # non-zero exit and a warning that said "did not complete" -- which reads
+    # as a failed install rather than as a missing directory, and leaves the
+    # operator with nothing to do about it. The two cases need different
+    # sentences.
+    clone = "/root/Funding_Factory"
+    found = ssh(host, f"test -f {clone}/deploy/install_vps.sh && echo yes || echo no")
+    if "yes" not in (found.stdout or ""):
+        warn(ctx, f"no clone at {clone}, so the agents were not installed")
+        say("note", "The agents are the half that watches the prop terminal "
+                    "and places the hedge. To install them:")
+        say("note", f"  ssh root@{host} 'git clone <this repo> {clone}'")
+        say("note", "  python onboard.py --stage 5")
+        say("note", "Nothing above this stage depends on them, so the rest of "
+                    "the run is still good.")
+    else:
+        hedge_login = (cfg["fleet"].get("hedge") or {}).get("login") or ""
+        env = f"PROP_LOGIN={prop['login']}"
+        if hedge_login:
+            env += f" HEDGE_LOGIN={hedge_login}"
+        done = ssh(host, f"cd {clone} && {env} bash deploy/install_vps.sh",
+                   capture=False)
+        if done.returncode:
+            bad(ctx, f"install_vps.sh exited {done.returncode} -- its own "
+                     f"output says which step")
+
+    # Worth running either way: it reports the agents that are ALREADY there,
+    # which on a box being re-onboarded is the answer to "did I break them".
     ssh(host, "factory doctor || true", capture=False)
 
 
@@ -480,39 +512,57 @@ def stage_terminals(ctx: Ctx, cfg: dict) -> None:
     head(6, "terminals -- startup.ini, the EA, and the password you type")
     host = cfg["control"]["host"]
     prop = cfg["fleet"]["prop"]
-    terminals = int(cfg["control"].get("terminals") or 2)
-    # MT5-1 is the prop terminal and carries the slave EA. MT5-2 is the hedge
-    # terminal and **MUST CARRY NO EXPERT AT ALL** -- it is driven by Python
-    # over the MetaTrader5 package, so a missing `Expert=` there is correct.
-    # `mt5 writeini` defaults to writing none, so the dangerous direction has
-    # to be asked for, and it is asked for exactly once, here.
-    plan = [("1", prop["login"], prop["server"], "Trade_S")]
-    if terminals >= 2:
-        plan.append(("2", "", "", None))       # the hedge terminal
+    hedge = cfg["fleet"].get("hedge") or {}
+
+    # **BOTH TERMINALS, FROM operator.yaml -- AND THIS USED TO DO HALF THE
+    # JOB.** The hedge login had nowhere to live, so the first run of this
+    # wrote MT5-1 and then printed instructions telling the operator to go and
+    # do MT5-2 by hand. An installer that gets half way and hands you a note
+    # is not an installer. `fleet.hedge.login` / `.server` / `.terminal` exist
+    # now and stage 1 asks for them.
+    #
+    # **THE HEDGE TERMINAL GETS NO EXPERT, AND THAT IS NOT CONFIGURABLE
+    # HERE.** It is driven by Python over the MetaTrader5 package, so a
+    # missing `Expert=` line in its startup.ini is CORRECT -- it was read as a
+    # fault on 20 Nov 2026 and "fixed", which attached Trade_S to the hedge
+    # broker's terminal. `mt5 writeini` writes none unless asked, and the only
+    # place in this whole flow that asks is the prop line below.
+    plan = [(str(prop.get("terminal") or 1), str(prop.get("login") or ""),
+             prop.get("server") or "", "Trade_S", "prop")]
+    if hedge.get("login"):
+        plan.append((str(hedge.get("terminal") or 2), str(hedge["login"]),
+                     hedge.get("server") or "", None, "hedge"))
+
     if ctx.mode != "run":
-        for n, login, server, expert in plan:
-            say("dry", f"would write MT5-{n} startup.ini"
-                       + (f" with expert {expert}" if expert else " with NO expert"))
+        for n, login, _server, expert, role in plan:
+            say("dry", f"would write MT5-{n} startup.ini for the {role} "
+                       f"account {login}"
+                       + (f", expert {expert}" if expert else ", NO expert"))
         say("dry", "would then prompt for each password via `mt5 setpass N`")
+        if not hedge.get("login"):
+            say("dry", "fleet.hedge.login is unset -- the hedge terminal "
+                       "would be skipped")
         return
-    for n, login, server, expert in plan:
-        if not login:
-            say("note", f"MT5-{n} is the HEDGE terminal. Its login and server "
-                        f"are in agents/hedge.yaml, and it must carry no EA.")
-            say("note", f"  mt5 writeini {n} --login <hedge login> "
-                        f"--server <hedge server>     # no --expert")
-            continue
+
+    if not hedge.get("login"):
+        warn(ctx, "fleet.hedge.login is not set in operator.yaml, so the "
+                  "hedge terminal is not configured. Add it and re-run "
+                  "--stage 6.")
+
+    for n, login, server, expert, role in plan:
         extra = f" --expert {expert}" if expert else ""
         ssh(host, f"mt5 writeini {n} --login {login} "
                   f"--server '{server}'{extra}", capture=False)
+
+    slaves = " ".join(n for n, _l, _s, expert, _r in plan if expert)
     say("note", "The EA has to be COMPILED on the box (MetaEditor), then:")
-    say("note", "  mt5 install-ea /root/.wine/drive_c/MT5-1/MQL5/Experts/Trade_S.ex5 1")
+    say("note", f"  mt5 install-ea <path to Trade_S.ex5> {slaves}")
     print("\n  THE PASSWORD IS TYPED ON THE BOX, NOT HERE. This opens an\n"
           "  interactive session so the prompt is yours: it reads without\n"
           "  echo and writes into a root-owned 0600 file, never an argument.\n")
-    for n, login, _server, _expert in plan:
-        if login:
-            ssh(host, f"mt5 setpass {n}", capture=False, interactive=True)
+    for n, _login, _server, _expert, role in plan:
+        print(f"  -- MT5-{n}, the {role} account --", flush=True)
+        ssh(host, f"mt5 setpass {n}", capture=False, interactive=True)
 
 
 def stage_verify(ctx: Ctx, cfg: dict) -> None:

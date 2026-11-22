@@ -332,6 +332,28 @@ Two rows are worth understanding because they are how this system fails quietly:
 
 ---
 
+## Installing, by role
+
+The base dependency list is **empty on purpose**, so an edge host whose job is
+running a trading terminal cannot drag a library stack along with it.
+Everything is an extra, and you install the one for what you are doing:
+
+| extra | for | brings |
+|---|---|---|
+| `agent` | the PC or VPS that drives MT5 terminals | `MetaTrader5` (Windows only) |
+| `control` | the control host, and a laptop running `serve.py` | fastapi, uvicorn, pydantic, numpy, pandas, altair |
+| `sim` | `dashboard.py`, `simulate.py`, `checks/` | streamlit (**capped below 1.49**), plotly, matplotlib, altair, vl-convert |
+| `yaml` | anything that reads `operator.yaml` | PyYAML |
+| `dev` | running the tests | pytest, ruff, mypy |
+
+```powershell
+pip install -e ".[sim,dev]"     # the simulator and its page, plus the tests
+pip install -e ".[agent,yaml]"  # an agent host. onboard.py installs this itself
+```
+
+`python onboard.py` works this out and installs what is missing, so on a new
+machine you do not have to.
+
 ## Tests
 
 ```powershell

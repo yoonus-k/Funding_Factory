@@ -24,6 +24,26 @@ control = [
     "fastapi>=0.115", "uvicorn>=0.30", "pydantic>=2.9", "pyyaml>=6",
     "numpy>=2.1", "pandas>=2.2", "altair>=5.4",
 ]
+# **THE SIMULATOR'S PAGE, WHICH NO EXTRA PROVIDED AT ALL.** `dashboard.py`
+# imports streamlit, `viz/charts.py` imports plotly and `cli/main.py` imports
+# matplotlib, and not one of them was installable from this file -- so
+# `python dashboard.py` in any venv built from here died, and CLAUDE.md's
+# advice was to use the system interpreter instead, which is a workaround for
+# a packaging gap rather than a fact about the project.
+#
+# **STREAMLIT IS CAPPED BELOW 1.49 AND THAT IS LOAD-BEARING.** On 1.44
+# `st.dataframe` / `st.plotly_chart` take `width` as an integer pixel count
+# and the page passes `use_container_width=True`; 1.49 changed that to
+# `width='stretch'` and raises `TypeError: 'str' object cannot be interpreted
+# as an integer`. The cap is the tested version, not caution.
+#
+# `vl-convert-python` is what writes the rotation calendar's PNG --
+# `checks/grid.py` saves two artifacts and skips without it.
+sim = [
+    "numpy>=2.1", "pandas>=2.2", "altair>=5.4", "pyyaml>=6",
+    "streamlit>=1.44,<1.49", "plotly>=5.24", "matplotlib>=3.9",
+    "vl-convert-python>=1.6",
+]
 yaml = ["PyYAML>=6"]              # optional: config.py falls back to a small parser
 dev = ["pytest>=8", "ruff>=0.14", "mypy>=1.11"]
 

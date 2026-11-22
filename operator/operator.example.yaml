@@ -136,7 +136,26 @@ fleet:
     # so if bootstrap says it has never reported, start the terminal and re-run.
     node_id: ""
 
+    # Which MT5-N directory this account's terminal is. `mt5 writeini` and
+    # `mt5 install-ea` both take it, so stage 6 of onboard.py can do the whole
+    # job instead of printing instructions for half of it.
+    terminal: 1
+
   hedge:
+    # **THE HEDGE ACCOUNT'S OWN BROKER, WHICH IS NOT A PROP FIRM.** It has no
+    # firm row, no seat and no phase -- it is the real account the mirror is
+    # placed on, and the only account in this system anything writes to.
+    login: ""
+    server: ""
+
+    # **AND ITS TERMINAL CARRIES NO EA, EVER.** The hedge side is Python
+    # driving MT5 through the MetaTrader5 package, not an expert on a chart,
+    # so a missing `Expert=` line in this terminal's startup.ini is CORRECT.
+    # It was read as a fault on 20 Nov 2026 and "fixed", which attached
+    # Trade_S to the hedge broker's terminal. `mt5 writeini` is called without
+    # `--expert` for this one and there is no setting here that changes that.
+    terminal: 2
+
     # Two brokers rarely name gold the same. `prop:hedge`, and an empty map
     # means they match. A map pointing at a symbol that does not exist is a
     # hedge that cannot be placed, so ask the live account what it actually

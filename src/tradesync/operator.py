@@ -27,6 +27,7 @@ adding this never silently changes where a deployed process points.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -48,9 +49,37 @@ See docs/plans/profile_layer_plan.md section 2.1."""
 
 
 def path() -> Path | None:
-    """Where `operator.yaml` would be, or None off a checkout."""
+    """Where `operator.yaml` is: an override, a checkout, or the deployed tree.
+
+    **IT USED TO BE CHECKOUT-ONLY, AND THAT BROKE `fleetctl bootstrap` ON THE
+    ONE HOST IT MATTERS ON.** `onboard.py` stage 4 copies the `fleet:` block to
+    `/opt/tradesync/operator.yaml` and then runs `bootstrap` there -- and
+    `bootstrap` reported *"operator.yaml has no fleet: block"* about a file
+    sitting right beside it. `paths.checkout()` finds the repository by walking
+    up for `pyproject.toml`, which the deployed tree does not have (that is the
+    whole point of the marker: it answers "am I running from source"), so this
+    returned None and `load()` returned `{}`.
+
+    Three places, in the order `paths.env_or_storage` already establishes:
+
+        TRADESYNC_OPERATOR      an explicit override, which wins
+        <checkout>/operator/    running from source
+        <package>/../           deployed: `/opt/tradesync/tradesync/` is the
+                                package, so this is `/opt/tradesync/`
+
+    The third is a *sibling* of the package rather than a path inside it,
+    deliberately: `push.ps1` tars the `tradesync` directory by name and swaps
+    it in whole, so anything stored inside would be destroyed on the next
+    deploy. Beside it is where `tradesync.env` and `tradesync.db` already live
+    for exactly that reason.
+    """
+    override = os.environ.get("TRADESYNC_OPERATOR")
+    if override:
+        return Path(override)
     root = paths.checkout()
-    return None if root is None else root / FILENAME
+    if root is not None:
+        return root / FILENAME
+    return Path(__file__).resolve().parent.parent / "operator.yaml"
 
 
 def load() -> dict[str, Any]:
