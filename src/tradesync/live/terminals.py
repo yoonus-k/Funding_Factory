@@ -255,11 +255,6 @@ def snapshot(conn=None) -> dict:
                     f"SLAVE_ID {slave_id} is also on MT5-{seen_slave_ids[slave_id]} "
                     f"-- two terminals on one node id share routing decisions")
             seen_slave_ids[slave_id] = n
-        if _ini_newer_than_process(dir_, pid):
-            warnings.append(
-                "startup.ini has changed since this terminal booted -- the "
-                "change applies at the next restart, not now")
-
         node = nodes.get(slave_id) if slave_id else None
         account = None
         if node and node.get("account_id") is not None:
@@ -275,6 +270,26 @@ def snapshot(conn=None) -> dict:
                     "SELECT COUNT(*) FROM occupancy WHERE account_id=? "
                     "AND to_seq IS NULL",
                     (account["account_id"],)).fetchone()[0] > 0
+
+        if _ini_newer_than_process(dir_, pid):
+            # **IT SAYS WHAT TO DO ABOUT IT, because the first version did
+            # not.** "the change applies at the next restart, not now" is a
+            # true sentence that leaves the reader with nothing to press, and
+            # a warning nobody can act on is a warning they learn to ignore.
+            #
+            # Note it is not a FAULT: the terminal is running fine on the
+            # configuration it booted with, and the edited file is what it
+            # will pick up whenever it next restarts anyway -- a heal, an
+            # upgrade, a reboot. Restarting is how you choose WHEN that
+            # happens rather than being surprised by it.
+            held = ((account or {}).get("open_positions") or 0) if account else 0
+            warnings.append(
+                "startup.ini was edited after this terminal booted, so it is "
+                "still running the OLD configuration. Restart it to apply the "
+                "new one"
+                + (f" -- but its account holds {held} open position(s), so do "
+                   f"that when it is flat" if held else
+                   " (its account is flat, so now is a safe time)"))
 
         busy = _busy.get(n)
         if busy and time.time() - busy["since"] > BUSY_TIMEOUT:

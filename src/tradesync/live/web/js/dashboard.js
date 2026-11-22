@@ -1083,7 +1083,12 @@
 
         async function refreshTerminals(force) {
             const panel = document.getElementById('panel-terminals');
-            if (!force && (!panel || !panel.classList.contains('active'))) return;
+            const sub = document.getElementById('tsub-box');
+            /* Both: the tab has to be open AND its Terminals sub showing.
+               Without the second test this kept reading the filesystem while
+               somebody was looking at the trade linker. */
+            if (!force && (!panel || !panel.classList.contains('active')
+                           || !sub || !sub.classList.contains('active'))) return;
             if (!force && Date.now() - termLastFetch < 4000) return;
             if (termBusy) return;
             termBusy = true;
@@ -1159,6 +1164,18 @@
                     + '</tr>';
             }).join('');
 
+            /* A COUNT ON THE SUB-TAB. A panel one click away is a panel
+               nobody is looking at, and these warnings are the kind that
+               describe a terminal which starts, logs in and copies nothing.
+               The Guardrails tab badges its subs for the same reason. */
+            const faults = termState.terminals
+                .reduce(function (n, x) { return n + x.warnings.length; }, 0);
+            const badge = document.getElementById('badge-terminals');
+            if (badge) {
+                badge.textContent = faults;
+                badge.style.display = faults ? '' : 'none';
+            }
+
             body.querySelectorAll('[data-term]').forEach(function (b) {
                 b.addEventListener('click', function () { openTerminalMenu(b); });
             });
@@ -1181,11 +1198,11 @@
             if (!t) return;
             const items = [];
             items.push({ group: 'What it is' });
-            items.push({ label: 'Configure…', note: t.login || 'no login yet',
+            items.push({ label: 'Configure…',
+                         note: t.login
+                             ? t.login + (t.has_password ? '' : ' · no password')
+                             : 'no login yet',
                          act: function () { openTerminalForm(n); } });
-            items.push({ label: 'Set the broker password…',
-                         note: t.has_password ? 'one is stored' : 'none stored',
-                         act: function () { openTerminalPass(n); } });
             items.push({ group: 'What it runs' });
             if (t.state === 'running') {
                 items.push({ label: 'Stop it and park it',
@@ -1318,6 +1335,16 @@
             document.getElementById('terminal-slave').value = t.slave_id || '';
             document.getElementById('terminal-symbol').value = t.symbol || 'XAUUSD';
             document.getElementById('terminal-period').value = t.period || 'H1';
+            /* Always blank on open, never prefilled -- nothing reads the
+               stored password back, and a dot-filled box would imply that
+               something could. The hint carries what blank MEANS, which is
+               the part that matters: leaving it alone is the common case. */
+            document.getElementById('terminal-pass').value = '';
+            document.getElementById('terminal-pass-hint').textContent =
+                t.has_password
+                    ? 'A password is stored. Leave this blank to keep it.'
+                    : 'No password is stored yet, so this terminal cannot log '
+                      + 'itself in. It goes into a root-owned 0600 file on the box.';
             document.getElementById('terminal-latent').textContent =
                 t.state === 'running'
                     ? 'This terminal is RUNNING. A terminal keeps the '
@@ -1326,14 +1353,6 @@
                     : '';
             document.getElementById('form-terminal').dataset.n = n;
             openModal('dlg-terminal');
-        }
-
-        function openTerminalPass(n) {
-            document.getElementById('terminal-pass-title').textContent =
-                'Broker password for MT5-' + n;
-            document.getElementById('terminal-pass').value = '';
-            document.getElementById('form-terminal-pass').dataset.n = n;
-            openModal('dlg-terminal-pass');
         }
 
         async function terminalDelete(n) {
@@ -1371,28 +1390,23 @@
                 event.preventDefault();
                 const n = form.dataset.n;
                 const data = Object.fromEntries(new FormData(form).entries());
+                /* Lifted out of the body and sent as its own request, so the
+                   password is never part of the payload that gets audited.
+                   Cleared from the DOM before either goes out. */
+                const password = data.password || '';
+                delete data.password;
+                document.getElementById('terminal-pass').value = '';
+
                 const result = await post('/control/terminals/' + n + '/configure', data);
                 if (!result) return;
+                if (password) {
+                    const stored = await post(
+                        '/control/terminals/' + n + '/password', { password: password });
+                    if (stored) toast('MT5-' + n + ' password stored', 'good');
+                }
                 closeModal('dlg-terminal');
                 toast('MT5-' + n + ' configured', 'good');
                 if (result.note) toast(result.note, 'warn');
-                refreshTerminals(true);
-            });
-
-            const pass = document.getElementById('form-terminal-pass');
-            if (pass) pass.addEventListener('submit', async function (event) {
-                event.preventDefault();
-                const n = pass.dataset.n;
-                const field = document.getElementById('terminal-pass');
-                const value = field.value;
-                /* Cleared before the await, so it is not sitting in the DOM
-                   while the request is in flight. */
-                field.value = '';
-                const result = await post('/control/terminals/' + n + '/password',
-                                          { password: value });
-                if (!result) return;
-                closeModal('dlg-terminal-pass');
-                toast('MT5-' + n + ' password stored', 'good');
                 refreshTerminals(true);
             });
 
@@ -5232,6 +5246,23 @@ reset ${reset.accounts} account(s) to eval1 and `
             refreshFleet(true);
         }
         wireSubtabs('guardrails', showGuardSub);
+
+        /* TERMINALS. Four unrelated panels were stacked on one scroll -- the
+           box's terminals, three fleet totals, the table of what is
+           reporting, and the whole trade linker. Picking a sub refreshes the
+           one being shown: the terminals panel reads the filesystem on its
+           own endpoint, so it has to be asked when it becomes visible rather
+           than waiting up to four seconds for the next poll. */
+        const TERMINAL_SUBS = ['box', 'live', 'trades'];
+        let terminalsSub = localStorage.getItem('tradesync_sub_terminals') || 'box';
+        function showTerminalsSub(name) {
+            terminalsSub = showSub('terminals', 'tsub-', TERMINAL_SUBS, name,
+                                   function (picked) {
+                if (picked === 'box') refreshTerminals(true);
+            });
+        }
+        wireSubtabs('terminals', showTerminalsSub);
+        showTerminalsSub(terminalsSub);
 
         /* A count on the sub-tab, because a panel that is one click away is a
            panel nobody is looking at. These two are the exceptions on this tab:

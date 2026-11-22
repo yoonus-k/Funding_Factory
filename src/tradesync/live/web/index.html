@@ -649,6 +649,21 @@
     <!-- ==================== TERMINALS (the original page) ==================== -->
     <section class="tab-panel" id="panel-terminals">
 
+        <!-- THREE SUB-TABS, BECAUSE THIS TAB HELD FOUR UNRELATED PANELS.
+             The box's terminals, three fleet totals, the table of what is
+             reporting and the whole trade linker were stacked on one scroll,
+             and the first thing an operator does on a page like that is
+             scroll past the part they came for. Same mechanism the
+             Guardrails and Factory tabs already use. -->
+        <div class="subtabbar" id="terminals-subtabs">
+            <button class="subtab active" data-sub="box">🖥 Terminals
+                <span class="badge" id="badge-terminals" style="display:none"></span></button>
+            <button class="subtab" data-sub="live">📡 Live fleet</button>
+            <button class="subtab" data-sub="trades">🔗 Trades</button>
+        </div>
+
+        <div class="sub-panel active" id="tsub-box">
+
     <!-- THE TERMINALS THEMSELVES, ABOVE THE TABLE OF WHAT HAS REPORTED.
          Two tables, because they answer two questions and both are wanted:
          this one is WHAT IS ON THIS BOX, the slaves table below is WHAT IS
@@ -666,7 +681,7 @@
         <span>🖥 <span class="st-label">Terminals on this box</span></span>
         <span class="st-right">
             <span class="term-budget" id="term-budget"></span>
-            <button class="btn-quiet" id="term-new" type="button">+ new terminal</button>
+            <button class="btn small" id="term-new" type="button">+ new terminal</button>
         </span>
     </div>
     <div class="table-scroll">
@@ -694,6 +709,11 @@
          scroll past it. `renderSignalSource` hides this when the master is
          online and the master becomes a ROW in the table below, under its own
          group header. Absent or stale, it comes back, full width, first. -->
+        </div><!-- /tsub-box -->
+
+        <!-- ===== LIVE FLEET: what is reporting, and what it is worth ===== -->
+        <div class="sub-panel" id="tsub-live">
+
     <div class="glass-panel signal-source" id="signal-source" style="display:none">
         <div class="ss-head">
             <span class="ss-dot warn"></span>
@@ -748,7 +768,12 @@
     </div>
     <p class="hint" id="slaves-note"></p>
 
-    <div class="section-title" style="margin-top:2rem;">
+        </div><!-- /tsub-live -->
+
+        <!-- ===== TRADES: one master trade and what each account did ===== -->
+        <div class="sub-panel" id="tsub-trades">
+
+    <div class="section-title">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
         The Trades Linker
     </div>
@@ -775,6 +800,8 @@
             </tbody>
         </table>
     </div>
+
+        </div><!-- /tsub-trades -->
 
     </section><!-- /panel-terminals -->
 
@@ -2489,43 +2516,35 @@
                            value="XAUUSD"></label>
                     <label>Period<input name="period" id="terminal-period"
                            value="H1"></label>
-                </div>
-                <p class="form-note" id="terminal-latent"></p>
-            </div>
-            <div class="modal-foot">
-                <button type="button" class="btn-quiet" data-close>Cancel</button>
-                <button type="submit" class="btn-primary">Write it</button>
-            </div>
-        </form>
-    </dialog>
 
-    <!-- THE PASSWORD. It is piped to `mt5 setpass` on STDIN and never as an
-         argument, because arguments are visible in `ps` to every process on
-         the box. It lands in a root-owned 0600 startup.ini, is never read
-         back, never logged and never in the audit payload -- which matters,
-         because the audit feeds the Telegram channel. -->
-    <dialog class="modal form-modal" id="dlg-terminal-pass">
-        <form class="modal-card" id="form-terminal-pass" method="dialog">
-            <div class="modal-head">
-                <span class="modal-title" id="terminal-pass-title">🔑 Broker password</span>
-                <button type="button" class="modal-x" data-close>✕</button>
-            </div>
-            <div class="modal-body">
-                <div class="form-grid">
+                    <!-- **THE PASSWORD IS HERE AND NOT IN A SECOND DIALOG.**
+                         It was split out on the reasoning that it deserved
+                         its own ceremony, which just made configuring a
+                         terminal two dialogs and four extra clicks for one
+                         job. Everything on this form is "point this terminal
+                         at this account", and the password is part of that.
+
+                         Blank LEAVES THE STORED ONE ALONE, so re-configuring
+                         a working terminal never silently clears its
+                         credentials -- the same rule `mt5 writeini` keeps
+                         when it regenerates the file. -->
+                    <p class="form-section">How it logs in</p>
                     <label>Password<input name="password" id="terminal-pass"
-                           type="password" autocomplete="new-password" required>
-                        <span class="hint">Stored in this terminal's own
-                            root-owned 0600 startup.ini so it can log itself
-                            in after a restart -- MT5 only persists
-                            credentials on a clean exit, and an X server
-                            pulled out from under Wine is not one. It takes
-                            effect the next time the terminal starts.</span>
+                           type="password" autocomplete="new-password">
+                        <span class="hint" id="terminal-pass-hint">Leave blank
+                            to keep the one already stored. It goes into this
+                            terminal's own root-owned 0600 startup.ini so it
+                            can log itself in after a restart — MT5 only
+                            persists credentials on a clean exit, and an X
+                            server pulled out from under Wine is not one.</span>
                     </label>
                 </div>
             </div>
             <div class="modal-foot">
-                <button type="button" class="btn-quiet" data-close>Cancel</button>
-                <button type="submit" class="btn-primary">Store it</button>
+                <span class="hint" id="terminal-latent"></span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn" id="terminal-submit">Write it</button>
             </div>
         </form>
     </dialog>
@@ -2542,10 +2561,11 @@
                 <button type="button" class="modal-x" data-close>✕</button>
             </div>
             <div class="modal-body">
-                <div class="form-grid">
+                <div class="form-grid grouped">
+                    <p class="form-section">The new terminal</p>
                     <label>Number<input name="n" id="terminal-new-n" required
-                           placeholder="6">
-                        <span class="hint">it becomes <code>MT5-&lt;n&gt;</code></span>
+                           inputmode="numeric" placeholder="6">
+                        <span class="hint">it becomes MT5-&lt;number&gt;</span>
                     </label>
                     <label>Copy from<input name="source" id="terminal-new-src"
                            value="1">
@@ -2554,11 +2574,12 @@
                             logs do not</span>
                     </label>
                 </div>
-                <p class="form-note" id="terminal-new-note"></p>
             </div>
             <div class="modal-foot">
-                <button type="button" class="btn-quiet" data-close>Cancel</button>
-                <button type="submit" class="btn-primary">Create it, parked</button>
+                <span class="hint" id="terminal-new-note"></span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn">Create it, parked</button>
             </div>
         </form>
     </dialog>

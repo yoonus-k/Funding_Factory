@@ -2447,8 +2447,6 @@
         .row-menu-note { font-size:.72rem; color:var(--text-dim);
                          white-space:nowrap; }
 
-        .form-note { font-size:.78rem; color:var(--warn); margin:.6rem 0 0; }
-
         /* WHOSE FLEET THIS IS. Deliberately the quietest thing in the header:
            it is a label, not a control and not a status, so it borrows the
            neutral panel tokens rather than any of the status colours -- an
