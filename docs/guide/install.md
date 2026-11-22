@@ -32,15 +32,20 @@ python onboard.py --doctor      # reports every stage against what exists
 If a stage fails, fix the thing it names and `python onboard.py --resume`. It
 does not start over.
 
-**The only thing it needs that Python does not ship with is PyYAML**, and it
-offers to install it on the first run. That is not an oversight in the
-packaging: `pyproject.toml` keeps the base dependency list **empty** on
-purpose, so that an edge host whose job is running a trading terminal cannot
-drag a library stack along with it. If you would rather do it yourself:
+**It installs its own dependencies.** On the first run it works out everything
+this machine is missing, installs the whole set in one `pip install -e`, and
+carries on; a second run finds nothing to do and goes straight to stage 0. pip
+skips what is already there, which is why this is unconditional rather than
+clever.
 
-```bash
-python -m pip install pyyaml
-```
+That it has to is not an oversight in the packaging: `pyproject.toml` keeps the
+base dependency list **empty** on purpose, so that an edge host whose job is
+running a trading terminal cannot drag a library stack along with it. The
+packages live in extras, and this reads the extras rather than keeping a second
+list of its own.
+
+`--no-install` prints what is missing and stops, for anyone managing their own
+environment.
 
 **It ends in shadow and there is no flag that changes that.** See §6.
 

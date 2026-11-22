@@ -620,62 +620,95 @@ def stage_handover(ctx: Ctx, cfg: dict) -> None:
 
 # ---------------------------------------------------------------------------
 
-def ensure_yaml(ctx: Ctx | None = None) -> bool:
-    """PyYAML, or an offer to install it. Never a traceback.
+# What this machine needs: (import name, the pyproject extra that provides it,
+# whether it applies here, why).
+#
+# **THE PACKAGE NAMES ARE NOT IN THIS FILE.** They are extras in
+# `pyproject.toml`, which is the one place that knows what each role installs.
+# A second list here would drift from it -- the same two-lists-that-disagree
+# failure `tasks.py` was written to end for commands.
+NEEDS = [
+    ("yaml", "yaml", True,
+     "both config files are YAML, and this script reads and writes them"),
+    ("MetaTrader5", "agent", sys.platform == "win32",
+     "the prop and hedge agents talk to the terminals through it"),
+]
 
-    **THE ONE SCRIPT THAT RUNS BEFORE ANYTHING IS INSTALLED CANNOT ASSUME AN
-    INSTALL.** This died with `ModuleNotFoundError: No module named 'yaml'` on
-    a venv built from `.[agent]`, which is the ordinary state of a new
-    operator's machine: `pyproject.toml` keeps `dependencies = []` deliberately
-    so that an edge host running a trading terminal does not drag a library
-    stack along, and PyYAML sits in the `yaml` extra because
-    `prop_hedge.core.config` falls back to `_mini_yaml` without it.
 
-    That fallback is not available here. `_mini_yaml` parses flat keys plus
-    ONE level of `section:` indentation, which is all an agent config uses;
-    `operator.yaml` is two deep (`fleet: -> firm: -> id:`). Writing a second,
-    deeper parser to avoid a dependency would be the duplicated-model mistake
-    this repository has removed twice -- and an installer whose entire job is
-    installing things has no business refusing over a missing package.
+def ensure_deps(ctx: Ctx) -> bool:
+    """Install everything this machine is missing, in ONE pip call.
 
-    So it asks. It does not install silently: this is somebody's environment.
+    **CHECKING ONE PACKAGE IS NOT A DEPENDENCY CHECK, IT IS THE LAST
+    TRACEBACK TURNED INTO A SENTENCE.** The first version of this looked for
+    PyYAML and asked permission for PyYAML, because PyYAML is what had just
+    failed. A machine missing two things would therefore have been told about
+    them one at a time, with a re-run in between, and the second only
+    discovered once the first was fixed.
+
+    So: work out everything that is missing, install the whole set at once,
+    and let **pip skip what is already there** -- which it does, and which is
+    the entire reason this can be unconditional instead of clever.
+
+    It does not ask. This is an installer, it was run deliberately, and a
+    prompt whose only sensible answer is yes is a prompt that should not
+    exist. `--no-install` is the way out for someone managing their own
+    environment.
+
+    Windows-only packages are best-effort: `MetaTrader5` has no wheel for
+    Linux or macOS, so an operator driving the VPS from a Mac still gets a
+    working onboarding. They simply cannot run the agents locally, which on a
+    Mac they were never going to do.
     """
-    try:
-        import yaml  # noqa: F401
+    missing = []
+    for module, extra, applies, why in NEEDS:
+        if not applies:
+            continue
+        try:
+            __import__(module)
+        except ImportError:
+            missing.append((module, extra, why))
+
+    if not missing:
         return True
-    except ImportError:
-        pass
 
-    print("""
-PyYAML is not in this environment, and operator.yaml is a YAML file.
+    # **FLUSHED, BECAUSE pip INHERITS THIS STDOUT.** Python buffers its own
+    # prints and the subprocess does not, so without this the whole of pip's
+    # output arrives ABOVE the lines explaining why it ran -- which reads as
+    # an installer that started doing things unannounced.
+    print("\n  This machine is missing:", flush=True)
+    for module, _extra, why in missing:
+        print(f"    - {module:<14} {why}", flush=True)
 
-  This is normal on a fresh clone. pyproject.toml keeps the base dependency
-  list EMPTY on purpose, so that an edge host running a trading terminal does
-  not drag a library stack along with it -- PyYAML lives in an extra.
-""")
-    nowhere = (ctx is not None and not ctx.acting)
-    if nowhere or not sys.stdin.isatty():
-        print(f"  Install it and re-run:\n\n      "
-              f"{Path(sys.executable).name} -m pip install pyyaml\n")
+    target = f".[{','.join(sorted({e for _m, e, _w in missing}))}]"
+    byhand = f'{Path(sys.executable).name} -m pip install -e "{target}"'
+
+    if not ctx.acting or ctx.args.no_install:
+        reason = ("--no-install was passed" if ctx.args.no_install
+                  else f"--{'dry-run' if ctx.mode == 'dry' else ctx.mode} changes nothing")
+        print(f"\n  {reason}. Install them with:\n\n      {byhand}\n")
         return False
-    try:
-        answer = input("  Install it now into this interpreter? [Y/n]: ").strip().lower()
-    except EOFError:
-        answer = "n"
-    if answer not in ("", "y", "yes"):
-        print(f"\n  Then run:  {Path(sys.executable).name} -m pip install pyyaml\n")
+
+    print(f"\n  Installing {target} into {sys.executable}\n", flush=True)
+    if subprocess.run([sys.executable, "-m", "pip", "install", "-e", target],
+                      cwd=ROOT).returncode:
+        print(f"\n  pip failed. Fix that and re-run, or:\n\n      {byhand}\n")
         return False
-    done = subprocess.run([sys.executable, "-m", "pip", "install", "pyyaml"])
-    if done.returncode:
-        print("\n  pip failed. Install it by hand and re-run.")
-        return False
-    try:
-        import yaml  # noqa: F401
-    except ImportError:
-        print("\n  Installed, but still not importable -- re-run this command.")
-        return False
+
+    # Reported rather than retried: a package that installs and does not
+    # import is a different problem from one that is absent, and guessing at
+    # it in a loop is how an installer hangs.
+    blocked = False
+    for module, _extra, _why in missing:
+        try:
+            __import__(module)
+        except ImportError:
+            required = any(m == module and applies
+                           for m, _e, applies, _w in NEEDS if m == module)
+            print(f"  installed but not importable: {module}"
+                  + ("  -- this one is required" if required else ""))
+            blocked = blocked or (module == "yaml")
     print()
-    return True
+    return not blocked
 
 
 def load_cfg() -> dict:
@@ -700,6 +733,9 @@ def main() -> int:
                         help="run only this stage number (repeatable)")
     parser.add_argument("--force-interview", action="store_true",
                         help="ask again even though operator.yaml is filled in")
+    parser.add_argument("--no-install", action="store_true",
+                        help="do not touch this machine's packages; print what "
+                             "is missing and stop")
     args = parser.parse_args()
 
     if args.doctor and args.dry_run:
@@ -708,7 +744,7 @@ def main() -> int:
     ctx = Ctx(args)
     # Before anything else, and before any output that implies work is
     # starting: this is the one prerequisite this script cannot do without.
-    if not ensure_yaml(ctx):
+    if not ensure_deps(ctx):
         return 2
     cfg = load_cfg()
     state = load_state()
