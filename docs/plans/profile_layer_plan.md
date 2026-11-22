@@ -1,8 +1,22 @@
 # The profile layer — several people, one architecture
 
-> **Status: plan only. Nothing here is built.** It is the third document on this
-> subject and it is the one that answers *"can the fleet hold accounts from more
-> than one person?"* — with a measurement rather than an opinion.
+> **Status: BUILT and deployed, 2026-11-22.** P0–P3 and P8 are in and live;
+> P4/P5 were declined (snapshot aggregation was chosen over live, so no CORS and
+> no third credential tier) and P6/P7 are parked by §2.1. §5 was left alone
+> deliberately — the simulator keeps its one-trader invariant.
+>
+> It is the third document on this subject and it is the one that answers *"can
+> the fleet hold accounts from more than one person?"* — with a measurement
+> rather than an opinion.
+>
+> **What shipped, against §10:** `operator.yaml` + `src/tradesync/operator.py`
+> and `checks/operator.py`; `agents/*.yaml` untracked with `.example` files and
+> the five remaining literals removed; `operator_id` in `meta`, on
+> `/admin/status` (**not** the public `/health` — see §6.1's note in the code)
+> and stamped on every outbound message in `notify.enqueue`; the header chip and
+> the browser tab title; `fleetctl operator` and `fleetctl operators`;
+> `firm.max_funded_capital` at schema **v45** with `fleet.allocation` /
+> `allocation_warning`, warning and never refusing.
 >
 > | document | owns |
 > |---|---|
