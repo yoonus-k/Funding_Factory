@@ -37,7 +37,7 @@ STAGE_NEXT = {"eval1": "eval2", "eval2": "funded"}
 LIVE_STATES = ("pending", "held", "confirmed", "open", "closing")
 
 #: The order types that REST at the broker rather than filling on arrival.
-#: Values are `prop_hedge.events.OrderType`, which crosses the wire as its
+#: Values are `prop_hedge.core.events.OrderType`, which crosses the wire as its
 #: string.
 PENDING_TYPES = ("limit", "stop", "stop_limit")
 

@@ -1217,7 +1217,7 @@ def mandate(conn: sqlite3.Connection,
         # NO `risk_pct_points`. It was max-loss/N, and the agent refused any
         # mandate that arrived without one -- then spent it only in a sizing
         # fallback that assumed every prop trade was exactly that size. See
-        # `prop_hedge.sizing.size_hedge`, which no longer has that path.
+        # `prop_hedge.core.sizing.size_hedge`, which no longer has that path.
         # Whole points, as the firm row and the rest of this module spell them.
         "max_loss_points": (None if terms is None else
                             float(terms.mll_points)),

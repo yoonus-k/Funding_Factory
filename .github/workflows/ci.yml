@@ -57,7 +57,7 @@ jobs:
         # host must not drag the simulator's stack along with it, and this is
         # the only place that claim is tested on every commit.
         run: |
-          python -c "import prop_hedge, prop_hedge.roles.hedge, prop_hedge.sizing"
+          python -c "import prop_hedge, prop_hedge.roles.hedge, prop_hedge.core.sizing"
           python - <<'PY'
           import importlib.util as u
           for mod in ("numpy", "pandas", "altair"):

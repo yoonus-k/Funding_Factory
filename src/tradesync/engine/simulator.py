@@ -352,7 +352,7 @@ class Simulator(DerivedViews):
         # most of what "why do my evaluations fail" means.
         # A PERCENT OF THE INITIAL BALANCE, measured down from the day's
         # opening one. The firms publish it that way and the live side agrees
-        # -- see `tradesync.live.fleet.daily_allowance`. Taking the percent of the
+        # -- see `tradesync.live.copier.fleet.daily_allowance`. Taking the percent of the
         # day's opening instead grants a winning account more room every day
         # it is up, which no firm does.
         daily_pct = self.config.daily_loss_pct

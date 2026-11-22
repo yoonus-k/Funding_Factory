@@ -523,7 +523,7 @@ def _capacity_facts(session, role, mandate) -> dict:
 #: close the venue will not take. Each re-announced itself on every sweep, and
 #: on 18 Oct one of them buried the whole log. Keyed on the exact text, so a
 #: line whose wording changes goes straight through: it is describing
-#: something that changed. See `prop_hedge.standing`.
+#: something that changed. See `prop_hedge.core.standing`.
 _SAID = Standing(remind_seconds=300.0)
 
 

@@ -470,7 +470,7 @@ def test_the_mirror_needs_no_stop():
     # failing the challenge into a profit.
     #
     # The trader sizes each trade on its own merits, so the nominal was never
-    # a fact about anything. `prop_hedge.sizing.size_hedge` now REFUSES
+    # a fact about anything. `prop_hedge.core.sizing.size_hedge` now REFUSES
     # without `lots_per_prop_lot` instead of guessing -- `hedgeparity` asserts
     # that directly. This keeps the arithmetic on the record: the literal
     # below is the divisor that used to be configured, not a number anything

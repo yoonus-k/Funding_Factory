@@ -198,7 +198,7 @@ def test_a_tick_that_always_fails_does_not_print_the_same_traceback_each_poll(
 
     sup = Supervisor(cfg=quiet_cfg, session=DeadSession(), bus=NullBus(),
                      store=NullStore(), on_tick=boom, label="hedge")
-    with caplog.at_level(logging.WARNING, logger="prop_hedge.supervisor"):
+    with caplog.at_level(logging.WARNING, logger="prop_hedge.core.supervisor"):
         _run_until(sup, 400)                # twenty seconds of polling
 
     failed = [r for r in caplog.records if "tick failed" in r.getMessage()]
@@ -217,7 +217,7 @@ def test_a_different_failure_is_never_swallowed_by_the_one_before_it(
 
     sup = Supervisor(cfg=quiet_cfg, session=DeadSession(), bus=NullBus(),
                      store=NullStore(), on_tick=boom, label="hedge")
-    with caplog.at_level(logging.WARNING, logger="prop_hedge.supervisor"):
+    with caplog.at_level(logging.WARNING, logger="prop_hedge.core.supervisor"):
         _run_until(sup, 100)
 
     assert len([r for r in caplog.records if "tick failed" in r.getMessage()]) == 2
@@ -236,7 +236,7 @@ def test_a_tick_that_recovers_and_fails_again_says_so_again(
 
     sup = Supervisor(cfg=quiet_cfg, session=DeadSession(), bus=NullBus(),
                      store=NullStore(), on_tick=flaky, label="hedge")
-    with caplog.at_level(logging.WARNING, logger="prop_hedge.supervisor"):
+    with caplog.at_level(logging.WARNING, logger="prop_hedge.core.supervisor"):
         _run_until(sup, 100)
 
     # Ten recoveries, so ten fresh reports -- not one, and not ninety.
@@ -253,7 +253,7 @@ def test_a_session_error_every_poll_is_also_one_line(
 
     sup = Supervisor(cfg=quiet_cfg, session=DeadSession(), bus=NullBus(),
                      store=NullStore(), on_tick=gone, label="hedge")
-    with caplog.at_level(logging.WARNING, logger="prop_hedge.supervisor"):
+    with caplog.at_level(logging.WARNING, logger="prop_hedge.core.supervisor"):
         _run_until(sup, 400)
 
     assert len([r for r in caplog.records
