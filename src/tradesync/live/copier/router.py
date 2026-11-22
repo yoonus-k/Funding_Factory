@@ -36,11 +36,11 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from . import fleet
-from . import news
-from . import safety
-from .db import now, read_risk
-from .seating_bridge import (Occupancy, Phase, PolicyShim, SeatingChart,
+from tradesync.live.copier import fleet
+from tradesync.live.guards import news
+from tradesync.live.guards import safety
+from tradesync.live.db import now, read_risk
+from tradesync.live.copier.seating_bridge import (Occupancy, Phase, PolicyShim, SeatingChart,
                             on_duty, rotation_offset)
 
 # Why an account did not take a trade. These are the words the calendar will
@@ -607,7 +607,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
     # the ring and whichever of the three loaded first would win. One local
     # import on a path that already takes a database round trip costs
     # nothing and keeps the ring open.
-    from . import factory
+    from tradesync.live.hedge import factory
 
     factory_ids = fleet.factory_account_ids(conn)
     rows = conn.execute("""

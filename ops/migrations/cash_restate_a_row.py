@@ -62,7 +62,9 @@ sys.path.insert(0, "/opt/tradesync")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "src"))
 
-from tradesync.live import factory, fleet, safety            # noqa: E402
+from tradesync.live.copier import fleet            # noqa: E402
+from tradesync.live.guards import safety
+from tradesync.live.hedge import factory
 
 EPSILON = 0.005
 

@@ -30,9 +30,9 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from . import control, fleet, views
-from .auth import ACTOR, DASHBOARD
-from .db import get_db
+from tradesync.live.copier import control, fleet, views
+from tradesync.live.routes.auth import ACTOR, DASHBOARD
+from tradesync.live.db import get_db
 
 router = APIRouter()
 
@@ -526,7 +526,7 @@ def rehearse_fire(body: dict, actor: str = ACTOR):
     rehearsal rows sitting beside real ones would poison the record the ROI is
     measured against.
     """
-    from . import rehearse as rehearsal
+    from tradesync.live.copier import rehearse as rehearsal
 
     with get_db() as conn:
         if body.get("clear"):

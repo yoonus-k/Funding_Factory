@@ -26,7 +26,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 
-from .db import DB_PATH
+from tradesync.live.db import DB_PATH
 
 # The spec is expensive; the version is not. One entry, because there is one
 # fleet. Guarded by a lock: uvicorn serves requests from a thread pool and two
@@ -118,7 +118,7 @@ def forecast_frame(conn: sqlite3.Connection):
 
     from tradesync.viz.palette import GHOST_BY_DESIGN
 
-    from . import router
+    from tradesync.live.copier import router
 
     try:
         data = router.forecast(conn)

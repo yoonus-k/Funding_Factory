@@ -81,17 +81,17 @@ TIMEOUT_SECONDS = int(os.environ.get("TRADESYNC_NOTIFY_TIMEOUT", "10"))
 # step with the rest. `db` is imported late here for the same reason `_post`
 # does it -- see `start()`.
 def _hhmm(ts) -> str:
-    from . import db as _db
+    from tradesync.live import db as _db
     return _db.local_hhmm(ts)
 
 
 def _tz() -> str:
-    from . import db as _db
+    from tradesync.live import db as _db
     return _db.DISPLAY_TZ_LABEL
 
 
 def _local_hour(hour: int) -> int:
-    from . import db as _db
+    from tradesync.live import db as _db
     return (int(hour) + _db.RIYADH_UTC_OFFSET) % 24
 
 TOPIC_ACTIVITY = "activity"
@@ -828,7 +828,8 @@ def _watch(conn: sqlite3.Connection) -> None:
     at three in the morning because the terminals are legitimately off is a
     decision this loop is not entitled to make.
     """
-    from . import router, safety                     # cycle: see the note above
+    from tradesync.live.copier import router                     # cycle: see the note above
+    from tradesync.live.guards import safety
     try:
         policy = router.current_policy(conn)
     except Exception:                                # noqa: BLE001 -- NoPolicy
@@ -839,7 +840,7 @@ def _watch(conn: sqlite3.Connection) -> None:
 
 
 def _loop() -> None:
-    from . import db as _db                          # imported late: see start()
+    from tradesync.live import db as _db                          # imported late: see start()
     last_watch = 0.0
     while not _stop.is_set():
         try:
@@ -985,7 +986,7 @@ def _structure(body: str) -> str:
 
 def signal_body(conn: sqlite3.Connection, signal_id: int) -> str:
     """One master signal and what the fleet did with it."""
-    from . import router                             # cycle: see the note above
+    from tradesync.live.copier import router                             # cycle: see the note above
 
     row = conn.execute("SELECT * FROM signal WHERE signal_id=?",
                        (signal_id,)).fetchone()
@@ -1135,7 +1136,7 @@ def close_body(conn: sqlite3.Connection, signal_id: int) -> str | None:
     filled", so a pulled order contributes no leg and no P&L, exactly as it does
     everywhere else in the repo.
     """
-    from . import fleet                              # cycle: see the note above
+    from tradesync.live.copier import fleet                              # cycle: see the note above
 
     signal = conn.execute("SELECT * FROM signal WHERE signal_id=?",
                           (signal_id,)).fetchone()
@@ -1382,7 +1383,7 @@ def push_cash(conn: sqlite3.Connection, kind: str, signed: float,
     two questions -- the strategy's result and the money left to spend -- and
     the one that belongs under a cash movement is the second.
     """
-    from . import fleet                              # cycle: see the note above
+    from tradesync.live.copier import fleet                              # cycle: see the note above
     try:
         icon = "💸" if signed < 0 else "💰"
         lines = [RULE, f"{kind.replace('_', ' ')}  {money(abs(signed))}"]
@@ -1518,7 +1519,8 @@ def digest_hour(conn: sqlite3.Connection) -> int:
 def digest_body(conn: sqlite3.Connection, day: str | None = None,
                 weekly: bool = False) -> str:
     """The report for one trading day (or the week ending on it)."""
-    from . import fleet, news, router               # cycle: see the note above
+    from tradesync.live.copier import fleet, router               # cycle: see the note above
+    from tradesync.live.guards import news
 
     hour = digest_hour(conn)
     day = day or fleet.trading_day(_now(), hour)
@@ -1669,7 +1671,7 @@ def digest_due(conn: sqlite3.Connection) -> str | None:
     hour `fleet.trading_day(now)` has already rolled to the new day, so the
     stamp is taken a few minutes back.
     """
-    from . import fleet                              # cycle: see the note above
+    from tradesync.live.copier import fleet                              # cycle: see the note above
     at = _utcnow()
     if at.hour != digest_hour(conn):
         return None
@@ -1686,7 +1688,7 @@ def push_digest(conn: sqlite3.Connection, day: str | None = None,
     catch-up run after the box was off, and an operator pressing the button all
     produce one report for one day.
     """
-    from . import fleet                              # cycle: see the note above
+    from tradesync.live.copier import fleet                              # cycle: see the note above
     if if_due:
         day = digest_due(conn)
         if day is None:

@@ -37,8 +37,9 @@ import re
 import sqlite3
 from pathlib import Path
 
-from . import fleet, news, notify, router, safety
-from .db import now, read_risk, set_halt
+from tradesync.live.copier import fleet, router
+from tradesync.live.guards import news, notify, safety
+from tradesync.live.db import now, read_risk, set_halt
 
 # The live-only firm rules, and the type each is coerced to on the way in. A
 # form posts strings; argparse gives typed values; the database wants one shape.
@@ -1586,7 +1587,7 @@ def policy_show(conn: sqlite3.Connection) -> dict:
     except router.NoPolicy as error:
         return _fail(str(error))
 
-    from .seating_bridge import Phase, rotation_offset
+    from tradesync.live.copier.seating_bridge import Phase, rotation_offset
     levels = []
     for phase in Phase.ORDER:
         seats = policy[f"{phase}_seats"]

@@ -50,7 +50,8 @@ if not APPLY:
     shutil.copy(DB, target)
     DB = target
 
-from tradesync.live import control, factory, fleet                  # noqa: E402
+from tradesync.live.copier import control, fleet                  # noqa: E402
+from tradesync.live.hedge import factory
 
 conn = sqlite3.connect(DB, timeout=30.0)
 conn.row_factory = sqlite3.Row
@@ -134,7 +135,7 @@ with conn:
 
     control._refresh_hedge_funded(conn, KEEP)
 
-    from tradesync.live import safety
+    from tradesync.live.guards import safety
     safety.audit(conn, "migration", "money.rewrite", "cash_flow", "all",
                  before={"bankroll": before["bankroll"],
                          "rows": len(before["cash"]),

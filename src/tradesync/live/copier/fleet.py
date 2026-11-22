@@ -23,8 +23,8 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, time as dtime, timedelta, timezone
 
-from . import safety
-from .db import now
+from tradesync.live.guards import safety
+from tradesync.live.db import now
 
 # Shared with `tradesync/config/firms/*.yaml` -- these are the columns `firm import`
 # copies straight across, so the live rules and the simulator's cannot drift.
@@ -191,7 +191,7 @@ def bind_node(conn: sqlite3.Connection, node_id: str, account_id: int) -> dict:
     # routing time, because an operator who has just bound a terminal should
     # be told now, not by a skip row later.
     if is_factory_account(conn, account_id):
-        from . import factory          # see `router.evaluate` on the ring
+        from tradesync.live.hedge import factory          # see `router.evaluate` on the ring
         watching, why = factory.prop_is_watching(conn, account_id)
         if not watching:
             raise ValueError(

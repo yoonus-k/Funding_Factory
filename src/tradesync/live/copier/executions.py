@@ -32,8 +32,8 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from . import notify
-from .db import now
+from tradesync.live.guards import notify
+from tradesync.live.db import now
 
 # How long a position must stay absent from telemetry before the server calls it
 # closed. Four sync intervals at the EA's 5-second cadence -- long enough that a

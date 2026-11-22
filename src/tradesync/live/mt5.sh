@@ -142,7 +142,7 @@ heal_is_not_working() {
 import os, sqlite3, sys
 sys.path.insert(0, "/opt/tradesync")
 os.environ.setdefault("TRADESYNC_DB", "/opt/tradesync/tradesync.db")
-from tradesync.live import safety
+from tradesync.live.guards import safety
 
 n, node, age, tries = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 conn = sqlite3.connect(os.environ["TRADESYNC_DB"], timeout=30.0)
@@ -176,7 +176,7 @@ clear_heal_alert() {
 import os, sqlite3, sys
 sys.path.insert(0, "/opt/tradesync")
 os.environ.setdefault("TRADESYNC_DB", "/opt/tradesync/tradesync.db")
-from tradesync.live import safety
+from tradesync.live.guards import safety
 conn = sqlite3.connect(os.environ["TRADESYNC_DB"], timeout=30.0)
 conn.row_factory = sqlite3.Row
 conn.isolation_level = None

@@ -33,8 +33,8 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from . import notify
-from .db import now, set_halt
+from tradesync.live.guards import notify
+from tradesync.live.db import now, set_halt
 
 # Alert kinds. Strings, not an enum, for the same reason `tradesync/models/enums.py`
 # gives: they travel through JSON, SQLite and a Telegram message unchanged.

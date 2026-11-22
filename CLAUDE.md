@@ -11,7 +11,7 @@ Read this first, because the commonest mistake here is assuming one runtime:
 | part | directories | runtime |
 |------|-------------|---------|
 | the agents | `prop_hedge/`, `agents/`, `tests/` | **Windows** Python + `MetaTrader5`, under Wine on the VPS |
-| the control plane | `tradesync/live/` | **Linux** venv: fastapi, numpy, pandas, altair |
+| the control plane | `src/tradesync/live/` — `copier/` the fleet, `hedge/` the factory, `guards/` safety+news+notify, `routes/` the HTTP surface, with `api`, `fleetctl`, `db`, `schema` at the top as the entry points | **Linux** venv: fastapi, numpy, pandas, altair |
 | the simulator + checks | `tradesync/engine`, `tradesync/models`, `tradesync/store`, `tradesync/viz`, `tradesync/app`, `checks/`, `ops/` | the same Linux venv |
 | the MQL5 code | `mql5/tester/` (Strategy Tester EA), `mql5/copier/` (the live EAs) | MetaTrader 5; the tester is built by `mql5/build.sh` |
 

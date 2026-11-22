@@ -47,8 +47,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from . import notify, safety
-from .db import now
+from tradesync.live.guards import notify, safety
+from tradesync.live.db import now
 
 # The word the router records and the calendar renders.
 NEWS_REASON = "news_blackout"

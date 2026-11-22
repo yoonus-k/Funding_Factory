@@ -68,7 +68,8 @@ if not APPLY:
     shutil.copy(DB, target)
     DB = target
 
-from tradesync.live import factory, fleet                           # noqa: E402
+from tradesync.live.copier import fleet                           # noqa: E402
+from tradesync.live.hedge import factory
 from tradesync.live.db import now as db_now                         # noqa: E402
 
 conn = sqlite3.connect(DB, timeout=30.0)

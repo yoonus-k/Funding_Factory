@@ -24,19 +24,19 @@ import sqlite3
 import os
 from datetime import datetime, timedelta
 
-from . import control
-from . import executions
-from . import factory
-from . import fleet
-from . import news
-from . import router
-from . import notify
-from . import safety
-from . import schema
-from . import seating_bridge
-from .auth import (ACTOR, DASHBOARD, MASTER, NODE, key_configured,
+from tradesync.live.copier import control
+from tradesync.live.copier import executions
+from tradesync.live.hedge import factory
+from tradesync.live.copier import fleet
+from tradesync.live.guards import news
+from tradesync.live.copier import router
+from tradesync.live.guards import notify
+from tradesync.live.guards import safety
+from tradesync.live import schema
+from tradesync.live.copier import seating_bridge
+from tradesync.live.routes.auth import (ACTOR, DASHBOARD, MASTER, NODE, key_configured,
                    master_key_configured)
-from .db import (current_risk_pct, enable_wal, get_db, init_risk, now, read_risk,
+from tradesync.live.db import (current_risk_pct, enable_wal, get_db, init_risk, now, read_risk,
                 record_result, set_halt)
 
 app = FastAPI(title="Trade Sync Engine API")
@@ -45,14 +45,14 @@ app = FastAPI(title="Trade Sync Engine API")
 # It is a router in its own module because this file is the EA wire protocol and
 # the two have different audiences, different auth and different reasons to
 # change. See `control_api.py`; the logic is in `control.py`, once.
-from . import control_api  # noqa: E402
+from tradesync.live.routes import control_api  # noqa: E402
 app.include_router(control_api.router)
 
 # The Funding Factory: sequential hedged challenges upstream of the ladder. Its
 # own module for the same reason control_api is -- a different audience (two
 # Python agents plus one dashboard tab), a different guard on the agent wire, and
 # a different reason to change. Logic is in `factory.py` and `hedger.py`, once.
-from . import factory_api  # noqa: E402
+from tradesync.live.routes import factory_api  # noqa: E402
 app.include_router(factory_api.router)
 
 

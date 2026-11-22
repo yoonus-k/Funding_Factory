@@ -86,7 +86,7 @@ if not APPLY:
     src.close()
     DB = target
 
-from tradesync.live import hedger                                      # noqa: E402
+from tradesync.live.hedge import hedger                                      # noqa: E402
 
 conn = sqlite3.connect(DB, timeout=30.0)
 conn.row_factory = sqlite3.Row

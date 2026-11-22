@@ -51,8 +51,10 @@ PKG = Path(_ts.__file__).resolve().parent
 # opens and FOUR checks here failed on every run against correct product code.
 FEED_INSTRUMENT = "USD + US Indices + XAUUSD + DXY"
 
-from tradesync.live import (control, factory, fleet, hedger, news, router, safety,
-                      schema)
+from tradesync.live import schema
+from tradesync.live.copier import control, fleet, router
+from tradesync.live.guards import news, safety
+from tradesync.live.hedge import factory, hedger
 from tradesync.live.db import init_risk, now as now_iso
 
 FAILURES: list[str] = []
@@ -4952,7 +4954,7 @@ def test_a_dropped_critical_is_not_silent():
     that HAS delivered and is now dropping has lost its environment.
     """
     print("\n23g. a dropped critical is not silent")
-    from tradesync.live import notify
+    from tradesync.live.guards import notify
 
     conn = fresh()
     token, chat = notify.BOT_TOKEN, notify.CHAT_ID

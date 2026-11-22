@@ -37,8 +37,9 @@ from __future__ import annotations
 import random
 import sqlite3
 
-from . import control, fleet, router, safety
-from .db import now
+from tradesync.live.copier import control, fleet, router
+from tradesync.live.guards import safety
+from tradesync.live.db import now
 
 ORIGIN = "rehearsal"
 

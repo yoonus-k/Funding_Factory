@@ -14,15 +14,39 @@ one package honest is that a **signal's sequence number IS the simulator's
 `step`** -- so `on_duty`, `first_activation` and `start_step_for` run live,
 unmodified, out of `tradesync/engine/seating.py`.
 
-    api.py             the FastAPI service -- EA endpoints, control, live chart
-    control.py         every fleet operation, as functions the API and the CLI share
-    views.py           the live fleet as the simulator's own derivations
-    fleetctl.py        the CLI over the same functions in control.py
-    auth.py db.py schema.py        the dashboard key, connection, migrations
-    executions.py fleet.py         the trade record and the fleet's state
-    router.py safety.py notify.py  who copies, what is wrong, and telling you
-    ea/                the MQL5 expert advisors
-    web/               the control centre the browser loads
+**FOUR SUBPACKAGES, AND THE FOUR MODULES THAT STAYED ARE THE ENTRY POINTS.**
+    This was nineteen modules flat in one directory, 27,000 lines of it, with
+    no boundary between the thing that decides who copies a trade and the thing
+    that posts to Telegram about it.
+
+    api.py        the FastAPI service. **systemd targets `tradesync.live.api:app`**,
+                  so this one cannot move without the deploy moving with it
+    fleetctl.py   the CLI -- `python -m tradesync.live.fleetctl`, named in the
+                  `tradesync` wrapper and in a hundred help strings
+    db.py         the connection and the WAL settings
+    schema.py     the migrations
+
+    copier/       the trade copier's own domain: `router` (who copies),
+                  `control` (every fleet operation the API and the CLI share),
+                  `fleet` (the state the page draws), `executions`, `views`,
+                  `rehearse`, `wiring`, and `seating_bridge` -- the ONE place
+                  this half reaches into the simulator
+    hedge/        the funding factory: `factory` and `hedger`. Shares the
+                  database with copier/ and nothing else
+    guards/       what stops the fleet and what tells you: `safety`, `news`,
+                  `notify`. Cross-cutting on purpose -- each is reached from
+                  the request path AND from the clock, and none owns a domain
+    routes/       the HTTP surface by audience: `auth`, `control_api`,
+                  `factory_api`
+
+    web/          the control centre the browser loads
+    tools/        the Selenium UI auditor
+
+    **Imports inside here are absolute**, `from tradesync.live.copier import
+    router` rather than `from . import router`. With subpackages the relative
+    form stops saying where a module lives, and a deferred import inside a
+    function -- of which this package has a dozen, to break cycles -- becomes
+    unreadable at the call site.
 
 The service is `tradesync.live.api:app`; the CLI is `python -m tradesync.live.fleetctl`.
 """

@@ -74,7 +74,8 @@ if not APPLY:
     src.close()
     DB = target
 
-from tradesync.live import factory, fleet                              # noqa: E402
+from tradesync.live.copier import fleet                              # noqa: E402
+from tradesync.live.hedge import factory
 
 conn = sqlite3.connect(DB, timeout=30.0)
 conn.row_factory = sqlite3.Row

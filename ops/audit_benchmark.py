@@ -76,9 +76,12 @@ direct = read(PH / "prop_hedge" / "bus" / "direct.py")
 main = read(PH / "prop_hedge" / "__main__.py")
 fakes = read(PH / "prop_hedge" / "mt5" / "fakes.py")
 
-factory = read(CTRL / "tradesync" / "live" / "factory.py")
-hedger = read(CTRL / "tradesync" / "live" / "hedger.py")
-notify = read(CTRL / "tradesync" / "live" / "notify.py")
+# live/ is subpackaged now -- hedge/ for the factory and K, guards/ for the
+# cross-cutting ones. `api` and `schema` stayed at the top: systemd targets
+# `tradesync.live.api:app` and every module reaches for the schema.
+factory = read(CTRL / "tradesync" / "live" / "hedge" / "factory.py")
+hedger = read(CTRL / "tradesync" / "live" / "hedge" / "hedger.py")
+notify = read(CTRL / "tradesync" / "live" / "guards" / "notify.py")
 schema = read(CTRL / "tradesync" / "live" / "schema.py")
 api = read(CTRL / "tradesync" / "live" / "api.py")
 

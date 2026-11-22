@@ -337,7 +337,7 @@ def check_dashboard_renders() -> None:
 # Pure arithmetic, so it runs before the server does.
 # ---------------------------------------------------------------------------
 def check_headroom_shares() -> None:
-    from tradesync.live import fleet
+    from tradesync.live.copier import fleet
 
     def firm(**over):
         row = {"eval_p1_target_pct": 10.0, "eval_p2_target_pct": 5.0,
@@ -1019,7 +1019,7 @@ try:
     # account trimmed at its lock threshold would have its only paying trades
     # capped, and building that state over HTTP costs a promotion and a seat
     # for one boolean.
-    from tradesync.live import router as _router                       # noqa: E402
+    from tradesync.live.copier import router as _router                       # noqa: E402
 
     def _signal(price=1.10, sl=1.09, tp=1.13, stoplimit=0.0):
         return {"price": price, "sl": sl, "tp": tp, "stoplimit": stoplimit}
@@ -1086,7 +1086,8 @@ try:
     # Driven against the function that owns the rule rather than through a sync,
     # because the point is the DIRECTION each line is watched in, and a sync
     # would need a bound node, a balance and a reconciliation to say it.
-    from tradesync.live import fleet as _fleet, safety as _safety
+    from tradesync.live.copier import fleet as _fleet
+    from tradesync.live.guards import safety as _safety
 
     def limits_for(balance: float, phase: str = "eval1"):
         """Run check_limits at a balance, and report which alerts are live."""
@@ -1190,7 +1191,7 @@ try:
     #
     # The false alarm is the damage: a real double entry had already happened on
     # this fleet, and on the page the two were indistinguishable.
-    from tradesync.live import executions as _executions
+    from tradesync.live.copier import executions as _executions
 
     dupe_acct = account_ids[0]
     pulled_ticket, filled_ticket, dupe_master = 77000001, 77000002, 152486532185
@@ -1798,7 +1799,7 @@ try:
     #                                  3% down has already spent 3% of the day.
     # -----------------------------------------------------------------------
     print("\n== the daily loss guard ==")
-    from tradesync.live import fleet as fleet_mod, router as router_mod
+    from tradesync.live.copier import fleet as fleet_mod, router as router_mod
 
     # The day rolls at the FIRM's hour, and `daily_reset_hour_utc` was a column
     # nothing read. At hour 0 this is the identity, which is why switching it on
@@ -1942,7 +1943,8 @@ try:
     # -----------------------------------------------------------------------
     print("\n== the news guard ==")
     from datetime import datetime, timedelta, timezone
-    from tradesync.live import news as news_mod, schema as schema_mod
+    from tradesync.live import schema as schema_mod
+    from tradesync.live.guards import news as news_mod
 
     def utc(offset_minutes: float = 0) -> str:
         return (datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
@@ -2440,7 +2442,7 @@ try:
     # `notification` is the third, and naming it the day it was created is the
     # whole lesson of the second: `reconciliation` reached 69,785 rows by being
     # a table of exactly this shape that nobody had listed.
-    from tradesync.live import executions as _executions
+    from tradesync.live.copier import executions as _executions
     pruned = {t for t, *_ in _executions.PRUNABLE}
     ok("every series table is pruned",
        pruned == {"account_snapshot", "reconciliation", "notification"},
@@ -2793,7 +2795,7 @@ try:
     # not. A check that reached Telegram would be a check that fails when the
     # internet does, on a suite that is meant to answer whether the code works.
     print("\n== the channel ==")
-    from tradesync.live import notify as _notify, safety as _safety2
+    from tradesync.live.guards import notify as _notify, safety as _safety2
 
     WIRE: list = []
     _mid = [9000]
@@ -3399,7 +3401,7 @@ try:
     # first trade of the new record would have found a row already `sent` and
     # EDITED a message about a trade that no longer existed into a description
     # of one that does.
-    from tradesync.live import control as _control
+    from tradesync.live.copier import control as _control
     _db = sqlite3.connect(DB, timeout=10)
     try:
         live_tables = {r[0] for r in _db.execute(

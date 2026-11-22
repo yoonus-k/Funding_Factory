@@ -34,7 +34,8 @@ AGENT = ROOT.parent / "Prop_Hedge"
 if AGENT.exists():
     sys.path.insert(0, str(AGENT))
 
-from tradesync.live import factory, hedger, schema
+from tradesync.live import schema
+from tradesync.live.hedge import factory, hedger
 
 FAILURES: list[str] = []
 

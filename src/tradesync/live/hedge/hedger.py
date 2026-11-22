@@ -179,8 +179,8 @@ STAGES = ("eval1", "eval2", "funded")
 #  `db.now()` is naive UTC and byte-compatible with every timestamp already on
 #  disk -- see its docstring. An offset-aware stamp here made `fleet.node_status`
 #  raise on the subtraction, so the Factory tab could not render at all.
-from . import fleet
-from .db import now
+from tradesync.live.copier import fleet
+from tradesync.live.db import now
 
 
 def _utcnow() -> datetime:

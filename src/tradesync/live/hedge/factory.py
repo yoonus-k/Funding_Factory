@@ -28,7 +28,10 @@ import json
 import sqlite3
 from datetime import date, datetime, timedelta
 
-from . import control, db, fleet, hedger, news, safety
+from tradesync.live import db
+from tradesync.live.copier import control, fleet
+from tradesync.live.guards import news, safety
+from tradesync.live.hedge import hedger
 
 STAGE_NEXT = {"eval1": "eval2", "eval2": "funded"}
 LIVE_STATES = ("pending", "held", "confirmed", "open", "closing")
@@ -61,7 +64,7 @@ OPEN_STATUSES = ("eval1", "eval2", "funded")
 #  `db.now()` is naive UTC and byte-compatible with every timestamp already on
 #  disk -- see its docstring. An offset-aware stamp here made `fleet.node_status`
 #  raise on the subtraction, so the Factory tab could not render at all.
-from .db import now
+from tradesync.live.db import now
 
 
 #: How recently an identical hedge transfer has to have been recorded before
@@ -4946,7 +4949,7 @@ def _sizing_guidance(conn: sqlite3.Connection, account) -> dict | None:
     if account is None:
         return None
     try:
-        from . import router
+        from tradesync.live.copier import router
         pol = router.current_policy(conn)
     except Exception:
         return None

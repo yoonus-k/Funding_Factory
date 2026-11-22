@@ -25,9 +25,11 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from . import factory, hedger, news, safety, wiring
-from .auth import ACTOR, DASHBOARD, MASTER
-from .db import get_db
+from tradesync.live.copier import wiring
+from tradesync.live.guards import news, safety
+from tradesync.live.hedge import factory, hedger
+from tradesync.live.routes.auth import ACTOR, DASHBOARD, MASTER
+from tradesync.live.db import get_db
 
 router = APIRouter()
 

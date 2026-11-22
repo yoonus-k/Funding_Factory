@@ -53,7 +53,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .db import now
+from tradesync.live.db import now
 
 __all__ = ["on_fleet_host", "terminals", "wire_from_account",
            "FleetHostError", "WiringRefused"]

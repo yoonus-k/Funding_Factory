@@ -99,7 +99,9 @@ if not APPLY:
     src.close()
     DB = target
 
-from tradesync.live import factory, fleet, safety                      # noqa: E402
+from tradesync.live.copier import fleet                      # noqa: E402
+from tradesync.live.guards import safety
+from tradesync.live.hedge import factory
 from tradesync.live.db import now                                      # noqa: E402
 
 conn = sqlite3.connect(DB, timeout=30.0)

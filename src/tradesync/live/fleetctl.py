@@ -40,14 +40,15 @@ import os
 import sys
 from pathlib import Path
 
-from . import control, factory, hedger
-from . import fleet
-from . import notify
-from . import router
-from . import rehearse
-from . import schema
-from . import seating_bridge
-from .db import get_db, init_risk, now
+from tradesync.live.copier import control
+from tradesync.live.hedge import factory, hedger
+from tradesync.live.copier import fleet
+from tradesync.live.guards import notify
+from tradesync.live.copier import router
+from tradesync.live.copier import rehearse
+from tradesync.live import schema
+from tradesync.live.copier import seating_bridge
+from tradesync.live.db import get_db, init_risk, now
 
 ACTOR = os.environ.get("USER") or os.environ.get("USERNAME") or "operator"
 
