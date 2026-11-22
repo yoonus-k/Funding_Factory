@@ -10,11 +10,17 @@
 > | [profiles_plan.md](profiles_plan.md) | **distribution** — how one master's trades reach several boxes |
 > | **this one** | **the layer above both** — what a profile *is*, and which parts of the system may cross one |
 >
-> **The headline, measured on this repository in §4:** joining two people's
-> accounts into one fleet buys throughput and **no diversification whatsoever** —
-> `effective_accounts` moves 1.5 → 1.6 for twice the accounts and twice the fees,
-> and ROI against fees falls from **746% to 515%**. The integration you would
-> build is the one worth building least. Everything else on the list is cheap.
+> **The decision is made, and it is in §2.1: every operator is a separate person
+> trading their own accounts, with their own capital and their own payouts.** One
+> install, one profile, one person. That answers the question this document opened
+> with and it makes the plan **small — P0–P3, none of which touches the trading
+> path.** No shared master, no relay, no shared seating chart, no pooled capital.
+>
+> §4 is why none of that is missed. Measured on this repository: joining two
+> people's accounts into one fleet buys throughput and **no diversification
+> whatsoever** — `effective_accounts` moves 1.5 → 1.6 for twice the accounts and
+> twice the fees, while ROI against fees falls from **746% to 515%**. Separate
+> traders on separate boxes are independent already, and that costs nothing.
 
 ---
 
@@ -57,7 +63,77 @@ The design that follows from that: **a profile is a deployment, not a row.** The
 `profile_id`-on-every-table plan stays rejected, for the reason
 [profiles_plan.md](profiles_plan.md) already gives and one more that §4 supplies.
 
-## 3. What "together" can mean — five layers, and only two may cross
+### 2.1 The decision that shapes everything below
+
+**Every operator is a separate person trading their own accounts, with their own
+capital and their own payouts.** One install, one profile, one person. Taken
+2026-11-22, and recorded here because five sections used to branch on it and now
+do not:
+
+| question | answer |
+|---|---|
+| does a profile share a master? | **no** — each person places their own trades |
+| so does the copy-trading clause block anything? | **no**, it never arises (§9) |
+| does one fleet hold accounts from several profiles? | **no** — and §4 measures that as the worse arrangement anyway |
+| is capital pooled, or a hedge float shared? | **no** — each operator's money is their own |
+| what is left to build? | a name, a registry, and a way to look at several fleets at once |
+
+**Rejected, and recorded because it is what prompted this document.** The firms
+cap one trader's total allocation — FundedNext at $400k — and the obvious route
+past it is accounts opened in a second person's name but traded and beneficially
+owned by the first, with the separate VPS, device and location existing to keep
+the firm's correlation checks from reading them as one trader. Not built, not
+planned, for three reasons that are not about software:
+
+- the firm KYC'd a person who is not the one trading, which misstates the
+  counterparty on the contract the payouts are made under;
+- the separation would exist **in order to defeat the firm's own checks**, so the
+  engineering is the evasion rather than incidental to it;
+- the second person's name carries the liability and receives the money.
+
+The capital ceiling it was reaching for has a real answer, and the answer is not
+profiles.
+
+### 2.2 The capital ceiling is a FIRM question, not a profile one
+
+One trader may hold accounts at several firms, in their own name, and each firm
+allocates its own ceiling. So the way past FundedNext's $400k is **a second firm,
+not a second identity** — and it diversifies something the identity route does
+not: a firm changing its rules, delaying a payout, or folding.
+
+**The system is already built for this and it is worth knowing how far:**
+
+| already there | |
+|---|---|
+| `firm` is a full CRUD surface | `firm_add` / `firm_set` / `firm_delete`, `fleetctl firm add\|set\|delete\|list`, the 🏛 Firms panel, `firm_import` from `config/firms/*.yaml` |
+| `prop_account.firm_id` is per account and editable | and **moves the lines the account is judged on** |
+| `fleet.headroom` is computed per *that account's* firm | including `fail_from` honouring `drawdown_is_trailing` per firm |
+| the fleet table's `firm` column appears by itself | `new Set(accounts.map(a => a.firm_id)).size > 1`; `fleet_view` already sorts by `firm_id` first |
+| per-firm daily rules already work | `to daily` hides on ANY-not-ALL, and `firm.daily_reset_hour_utc` labels each account's day on its own firm's boundary |
+
+So **two firms on one box is configuration, not a build.** Two real gaps remain,
+and both are small:
+
+1. **Only `reference.yaml` ships.** There is no FundedNext or FTMO row in
+   `src/tradesync/config/firms/`. The eight `REQUIRED_FIRM_FIELDS` have no
+   defaults on purpose — *a fail line guessed on your behalf reads healthy right
+   up until the firm closes the account* — so a human has to read each firm's
+   terms and type them. Not automatable and not a bug.
+2. **There is no capital ceiling.** `firm.max_funded_accounts` exists and the
+   schema says of it *"Account terms. Recorded, not enforced"* — but FundedNext's
+   limit is **dollars, not a count of accounts**, and nothing holds it. So the
+   system cannot say *"$300k allocated of $400k at FundedNext, room for one more
+   $100k"* and cannot refuse an account that would cross it. That is a
+   `firm.max_funded_capital` column, a figure beside the rest of
+   `fleet.headroom`, and a guard on the add-account path — call it ~120 lines, and
+   it turns the ceiling into something managed rather than something hit.
+
+**This is orthogonal to the profile layer** and is listed here so that nobody
+re-derives the rejected route in §2.1 from the same starting pressure. It belongs
+to one operator scaling, and it is phased as **P8** in §10 precisely because it
+does not depend on anything else in this document.
+
+## 3. What "together" can mean — five layers, and only one may cross
 
 The request bundles five different kinds of sharing. They have different answers,
 and separating them is most of the work:
@@ -65,20 +141,27 @@ and separating them is most of the work:
 | # | layer | may it cross a profile? | why |
 |---|---|---|---|
 | 1 | **execution** — terminals, API, router, database | **no** | the firm's device/IP rule; plus 2 vCPU at ~35% per five terminals |
-| 2 | **signal** — who places the trade | **yes, with a question** | technically solved (fan-out / relay); gated on the copy-trading clause |
+| 2 | **signal** — who places the trade | **not needed** | §2.1: each operator places their own trades, so there is nothing to distribute |
 | 3 | **seating** — who rests when, who opens when | **pointless** — see §4 | measured: no decorrelation to be had |
 | 4 | **observation** — dashboards, alerts, the daily report | **yes, freely** | read-only, off the trading path entirely |
-| 5 | **capital** — bankroll, fees, payouts, the hedge float | **not a technical question** | it is whose money it is; §9 |
+| 5 | **capital** — bankroll, fees, payouts, the hedge float | **no** | §2.1: each operator's money is their own |
 
-Layer 4 is where nearly all the value is and it is the cheapest thing on the
-list. Layer 3 is what the question was really about, and the answer is no.
+**Layer 4 is the entire feature**, and it is the cheapest thing on the list.
+Layer 3 is what the question was really about and the answer is no. Layers 2 and
+5 are closed by §2.1 rather than by any technical argument — which is why this
+plan is a fifth of the size the first draft of it was.
 
 ## 4. The measurement — does a joint fleet actually help?
 
-The repository can answer this today with **no new code**: a fleet holding two
-people's accounts under one master is, in the model, simply a fleet with twice
-the seats taking the same trade stream. `checks/common.run()` and the shipped
-defaults are the whole instrument.
+§2.1 closes this by decision, so the measurement below is no longer load-bearing
+for *whether* to build a joint fleet. It is kept because it is evidence, it cost
+nothing to produce, and it is the reason nobody should reopen the question later
+on throughput grounds.
+
+The repository can answer it with **no new code**: a fleet holding two people's
+accounts under one master is, in the model, simply a fleet with twice the seats
+taking the same trade stream. `checks/common.run()` and the shipped defaults are
+the whole instrument.
 
 25 seeds, `bleeder` (the guide's losing trader — the case the thesis rests on),
 250 trades, shipped defaults otherwise, all three levels widened together:
@@ -137,9 +220,10 @@ is the whole point:
 > two masters, no distribution layer, no registry, no shared chart. The
 > correlation the joint fleet suffers from comes entirely from the shared signal.
 
-Which closes the question neatly. The version of "one fleet across profiles" that
-would help is the one that needs no machinery; the version that needs machinery is
-measurably not worth it.
+**That is the case §2.1 chose**, which is the happy ending: the arrangement with
+the best measured ROI is also the one that needs the least built, and the one that
+needs machinery is measurably not worth having. The table above is therefore a
+record of a road not taken, not a warning about one still open.
 
 ## 5. What the simulator cannot answer, and what it would cost
 
@@ -270,18 +354,22 @@ is required. **(c) should not be built without first adding
 today — `routes/auth.py` has exactly two keys — and an aggregator built on the
 dashboard key is a single credential that halts every fleet.
 
-### L3 — Coordinated: one master, N fleets
+### L3 — Coordinated: one master, N fleets — **PARKED by §2.1**
 
 Already designed, in full, in [profiles_plan.md](profiles_plan.md): per-box FIFO
 fan-out at N=2, the signal relay at N≥3, `signal.relay_id` UNIQUE for
-exactly-once ingest. Nothing in this document changes any of it.
+exactly-once ingest. Nothing in this document changes any of it, and nothing in
+this document asks for it — each operator places their own trades, so there is no
+signal to distribute.
 
-What this document adds is the gate in front of it: **§4 says the accounts you are
-joining are correlated, and §9 says the firm may not permit it at all.** Build the
-relay because you want one trader's signal on two boxes; do not build it believing
-it diversifies anything.
+Two gates would stand in front of it if that ever changed: **§4 says the accounts
+being joined are correlated, and §9 says the firm may not permit it at all.** The
+one piece of it worth building on its own merits is the master's local FIFO queue,
+because today a network blip costs the EA 17 blocked seconds
+(`3 × 5000 ms + 2 × 1000 ms`) on a *single*-box system. That is a latency fix, not
+a profile feature.
 
-### L4 — Integrated: shared capital and a shared hedge
+### L4 — Integrated: shared capital and a shared hedge — **PARKED by §2.1**
 
 The Factory is further along here than anything else, and that is worth knowing
 before designing: `hedge_account` (schema v25) is **already a registry** — many
@@ -329,29 +417,34 @@ If L3 is ever built and the union's overlap is then *measured* (L2a gives you
 that for free) and is genuinely bad, the first row is the cheap remedy. Measure
 before adding the column, not after.
 
-## 9. What cannot be shared, and only one of the three is settled
+## 9. What cannot be shared — all three now settled
 
-**1. The device/IP rule — settled.** Two traders may not operate from one device
-or IP. Separate deployments satisfy it completely and permanently. This is what
-retired the multi-tenant design and it is not reopened here.
+**1. The device/IP rule — settled by the firms.** Two traders may not operate from
+one device or IP. Separate deployments satisfy it completely and permanently. This
+is what retired the multi-tenant design and it is not reopened here.
 
-**2. The copy-trading clause — unanswered, and it gates L3.**
+**2. The copy-trading clause — no longer a gate, but still worth recording.**
 `firm.copy_trading_allowed` (`schema.py:235`) is nullable and **unset in the live
 database.** It asks whether one strategy may run across several traders' accounts
-at all, and no amount of signal plumbing addresses it. Fill it in from the firms'
-actual terms before building the relay. If each person places their own trades the
-question does not arise.
+at all. Under §2.1 the question does not arise, because no operator's trades reach
+another operator's accounts. **Fill it in anyway** when each firm's terms are read
+for §2.2 — it is one integer beside `terms_url` and `terms_reviewed_at`, those
+columns exist for exactly this, and it is the column that would have to be
+believed if L3 were ever unparked.
 
-**3. Whose accounts and whose money — not a technical question at all, and it
-gates L4.** A prop account is signed for by a person. If operator A's master
-drives operator B's accounts, the firms' own terms are what decide whether B is
-trading or whether A is managing B's account, and the answer governs payouts and
-the account itself, not the software. The same applies to one hedge account
-carrying two people's stages: the balance is one person's, both people's risk is
-in it, and `fleet.bankroll` is one ledger per deployment by construction.
+**3. Whose accounts and whose money — answered by §2.1.** A prop account is signed
+for by a person, and under this plan that person is the one trading it, with their
+own capital and their own payouts. The two consequences are structural rather than
+policy, and they hold for free:
 
-I am flagging these, not deciding them. The sequencing that follows is: **L0, L1
-and L2 need none of the three answered. L3 needs 2. L4 needs 3.**
+- `fleet.bankroll` is one ledger per deployment **by construction** — there is no
+  cross-deployment money path to build or to audit.
+- `hedge_account` (schema v25) is a registry *within* a deployment, so one
+  operator may run several hedge accounts; it has no notion of another
+  deployment's, and needs none.
+
+The sequencing is therefore simply **P0 → P3**, with nothing waiting on an
+external answer. That is the whole practical effect of the decision.
 
 ## 10. Phases
 
@@ -363,14 +456,21 @@ and L2 need none of the three answered. L3 needs 2. L4 needs 3.**
 | **P3** | `operators.yaml` + L2a: pull N databases, one aggregate page, overlap across the union | P1 | ~80 lines, no new auth, no CORS |
 | **P4** | `TRADESYNC_READONLY_KEY` as a third tier | — | only if live aggregation is wanted; do it before L2b/L2c, not after |
 | **P5** | L2b browser switcher + CORS | P3, P4 | [profiles_plan.md](profiles_plan.md) Phase 3 |
-| **P6** | L3 — fan-out, then relay | **§9 rule 2 answered** | [profiles_plan.md](profiles_plan.md), unchanged |
-| **P7** | L4 — shared capital or a shared hedge account | **§9 rule 3 answered** | design when the ownership question has an answer |
+| **P8** | `firm.max_funded_capital` + the allocation figure + the add-account guard, and real firm rows typed from each firm's terms | — | **§2.2. Independent of every row above** — it is one operator scaling, not profiles |
+| ~~P6~~ | ~~L3 — fan-out, then relay~~ | **parked by §2.1** | [profiles_plan.md](profiles_plan.md) keeps the design |
+| ~~P7~~ | ~~L4 — shared capital or a shared hedge~~ | **parked by §2.1** | nothing to design while each operator's money is their own |
 
 **P0–P3 is the whole of "profiles" as a usable feature**, and none of it touches
-the trading path. P2 is the one with the best ratio of felt benefit to work.
+the trading path. P2 is the one with the best ratio of felt benefit to work, and
+**P8 is the one that answers the pressure that started all this** — it is listed
+last only because it depends on nothing, not because it matters least.
 
 ## 11. Alternatives considered and rejected
 
+- **Accounts in a second person's name, operated as one trader's fleet.** The
+  route past a firm's allocation cap, rejected in §2.1 with its three reasons.
+  Recorded there rather than here because it is the reason this document exists,
+  and §2.2 is what replaces it.
 - **`profile_id` on the trading tables.** Rejected in
   [profiles_plan.md](profiles_plan.md) for the device/IP rule; §4 now adds a
   second reason — the fleet it would enable is measurably worse per fee dollar
@@ -395,22 +495,32 @@ the trading path. P2 is the one with the best ratio of felt benefit to work.
   sites, `--profile`, every stored run's config JSON, `checks/doctrine.py` §3, and
   two calibration tools, for a synonym. `operator` costs nothing.
 
-## 12. Decisions for you
+## 12. Decisions
 
-1. **Do the profiles share a trader, or does each place their own trades?** This
-   is the single question that decides the whole shape. Own trades ⇒ P0–P3 and
-   stop; §4's correlation never arises and §9 rule 2 never arises. Shared master
-   ⇒ P6 and the copy-trading clause first.
-2. **§9 rule 2** — read the firms' terms, fill in `firm.copy_trading_allowed`.
-   Needed before P6 and cheap to do now.
-3. **§9 rule 3** — is the second operator a separate legal person with their own
-   accounts and their own money? Needed before P7.
-4. **Is live aggregation actually wanted, or is a pulled snapshot enough?** P3 is
-   ~80 lines; P4+P5 is a new credential tier, CORS on every box and a preflight on
-   every request. I would start with the snapshot.
-5. **Does any decision depend on §5** — whether two *independent* traders pooled
-   into one structure beat two separate structures? If not, leave the simulator's
-   one-trader invariant alone.
+**Settled (§2.1):** each operator is a separate person trading their own accounts,
+with their own capital and their own payouts. That retires what used to be
+decisions 1, 2 and 3 here — the shared-trader question, the copy-trading clause as
+a gate, and the ownership question — and parks P6 and P7 with them.
+
+**Still open, and none of them blocks P0:**
+
+1. **Live aggregation, or a pulled snapshot?** P3 is ~80 lines, no new auth and no
+   CORS; P4+P5 is a third credential tier, `CORSMiddleware` on every box and a
+   preflight on every request. **I would start with the snapshot** — "how are my
+   fleets doing" is not a two-second-poll question, and it is the only option that
+   computes overlap across the union without joining anything.
+2. **Which firms, for §2.2 / P8.** Someone has to read each firm's terms and type
+   the eight `REQUIRED_FIRM_FIELDS`. Tell me which firms and I will do the typing
+   against their published numbers, but the numbers have to be read from the firm,
+   not guessed, and `terms_reviewed_at` is the column that records when.
+3. **Does `max_funded_capital` refuse or warn?** `firm.max_funded_accounts` is
+   deliberately *"recorded, not enforced"*. A refusal is the safer default and a
+   warning is more honest about who owns the decision; adding the column is the
+   same work either way, so this is only about the guard.
+4. **Does anything depend on §5** — whether two *independent* traders pooled into
+   one structure beat two separate structures? Under §2.1 they cannot share a box
+   anyway, so the answer would be academic. If nothing depends on it, leave the
+   simulator's one-trader invariant alone.
 
 ---
 
