@@ -115,31 +115,67 @@ fleet:
     # this is a hand-typed copy of it. Leave it out for no ceiling.
     # max_funded_capital: 400000
 
-  prop:
-    # The evaluation you bought. The login is the one thing that has to be
-    # right everywhere: here, in agents/prop.yaml, and in the terminal.
-    login: ""
-    server: ""
-    label: ""
-    phase: eval1              # eval1 | eval2 | funded
-    starting_balance: 100000
-    risk_pct: 1.0             # what ONE trade may lose. Clipped by the policy.
-    fee: 0                    # TYPED, not looked up: the firm's number is a
+  # **A LIST, BECAUSE ONE PROP ACCOUNT RAN OUT IMMEDIATELY.** This was a
+  # single `prop:` mapping, so `bootstrap` seeded one account and
+  # `onboard.py` configured one terminal -- and the first real question asked
+  # of it was "later we may use MT5-3 for another prop account", which fell
+  # straight out of the automated path into eight hand-typed commands.
+  #
+  # ADDING ONE LATER is this block plus:
+  #     python onboard.py --stage 4 --stage 6
+  #
+  # An old single `prop:` mapping is still read as a one-element list, so an
+  # install written before this does not have to be rewritten.
+  #
+  # **ONE TERMINAL DRIVES ONE LOGIN, AND ONE node_id BELONGS TO ONE
+  # TERMINAL.** Both are checked. A shared `node_id` is worse than a wrong
+  # one: an unknown id is routed NOTHING, which is safe and silent, but a
+  # SHARED id has the router handing both terminals the same decisions while
+  # their telemetry overwrites one node row -- so one account's balance and
+  # open positions are reported as the other's.
+  #
+  # **AND IT IS A CPU BUDGET.** Measured: ~0.35 load per terminal on 2 vCPU.
+  # Three terminals sit at ~1.05; past ~2.0 they start missing polls, which
+  # reads as a copier bug rather than as a full machine. On 2 vCPU that is
+  # three or four terminals in total, master included.
+  accounts:
+    - # The evaluation you bought. The login is the one thing that has to be
+      # right everywhere: here, in agents/prop.yaml, and in the terminal.
+      login: ""
+      server: ""
+      label: ""
+      phase: eval1            # eval1 | eval2 | funded
+      starting_balance: 100000
+      risk_pct: 1.0           # what ONE trade may lose. Clipped by the policy.
+      fee: 0                  # TYPED, not looked up: the firm's number is a
                               # list price and knows nothing about your
                               # discount code, your reset, or the account that
                               # came free in a promotion.
 
-    # **THE SLAVE EA'S `SLAVE_ID`, CHARACTER FOR CHARACTER.** It travels as
-    # `X-Node-Id` and it is identity, not authentication -- an unknown id
-    # routes to NOTHING, which is the safe direction and also the silent one.
-    # The node appears in the database by itself the first time the EA posts,
-    # so if bootstrap says it has never reported, start the terminal and re-run.
-    node_id: ""
+      # **THE SLAVE EA'S `SLAVE_ID`, CHARACTER FOR CHARACTER.** It travels as
+      # `X-Node-Id`. `mt5 preset <N> --slave-id <this>` writes it into the
+      # terminal's own MQL5\Presets\trade_slave.set, and refuses an id another
+      # terminal is already using. The node row appears in the database by
+      # itself the first time the EA posts, so if bootstrap says it has never
+      # reported, start the terminal and re-run.
+      node_id: ""
 
-    # Which MT5-N directory this account's terminal is. `mt5 writeini` and
-    # `mt5 install-ea` both take it, so stage 6 of onboard.py can do the whole
-    # job instead of printing instructions for half of it.
-    terminal: 1
+      # Which MT5-N directory drives it.
+      terminal: 1
+
+      # Optional: a different firm from fleet.firm.id, for a box holding
+      # accounts at two firms. Defaults to fleet.firm.id.
+      # firm: ftmo-100k
+
+    # A second one, later. Nothing else changes.
+    # - login: ""
+    #   server: ""
+    #   label: "FN #2"
+    #   phase: eval1
+    #   starting_balance: 100000
+    #   risk_pct: 1.0
+    #   node_id: Slave_02
+    #   terminal: 3
 
   hedge:
     # **THE HEDGE ACCOUNT'S OWN BROKER, WHICH IS NOT A PROP FIRM.** It has no

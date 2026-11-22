@@ -741,16 +741,23 @@ def cmd_bootstrap(args) -> int:
                  "rules and the prop account, which nothing can guess for you.")
 
     firm_id = _need(cfg, "firm", "id", what="which firm's rules this fleet is held to")
-    login = str(_need(cfg, "prop", "login", what="the prop account's broker login"))
-    node_id = _need(cfg, "prop", "node_id",
-                    what="the slave EA's SLAVE_ID -- it must match exactly, "
-                         "because an unknown node id routes to NOTHING")
-    server = cfg.get("prop", {}).get("server") or ""
-    phase = cfg.get("prop", {}).get("phase") or "eval1"
-    balance = cfg.get("prop", {}).get("starting_balance")
-    risk = float(cfg.get("prop", {}).get("risk_pct") or 1.0)
-    fee = cfg.get("prop", {}).get("fee")
-    label = cfg.get("prop", {}).get("label") or f"{firm_id}-{login}"
+    # **A LIST, AND IT USED TO BE ONE ACCOUNT.** `fleet.prop` was a single
+    # mapping, so this seeded one account and `onboard.py` configured one
+    # terminal -- and the first real question asked of it was "later we may
+    # use MT5-3 for another prop account", which fell straight out of the
+    # automated path into eight hand-typed commands. `op.prop_accounts` reads
+    # `fleet.accounts`, and still reads an old `fleet.prop` as a one-element
+    # list so no existing install has to be rewritten to keep working.
+    accounts = op.prop_accounts(cfg)
+    if not accounts:
+        sys.exit("operator.yaml has no prop accounts. Add a `fleet.accounts:` "
+                 "list -- see operator/operator.example.yaml. Each entry needs "
+                 "at least a login and a node_id.")
+    for entry in accounts:
+        if not entry.get("node_id"):
+            sys.exit(f"operator.yaml: the account on login {entry['login']} has "
+                     f"no node_id. It is the slave EA's SLAVE_ID and must match "
+                     f"exactly, because an unknown node id routes to NOTHING.")
     firm_rules = {k: v for k, v in (cfg.get("firm") or {}).items() if k != "id"}
     symbol_map = (cfg.get("hedge") or {}).get("symbol_map") or ""
 
@@ -759,8 +766,8 @@ def cmd_bootstrap(args) -> int:
 
     with get_db() as conn:
         _ensure(conn)
-        print(f"Seeding from operator.yaml  (firm {firm_id}, login {login}, "
-              f"node {node_id})\n")
+        print(f"Seeding from operator.yaml  (firm {firm_id}, "
+              f"{len(accounts)} prop account(s))\n")
 
         # 1. THE POLICY, FIRST, ALWAYS.
         try:
@@ -853,88 +860,100 @@ def cmd_bootstrap(args) -> int:
             else:
                 _boot_say("firm rules", "FAIL", changed.get("error", ""))
 
-        # 3. THE ACCOUNT.
-        row = conn.execute(
-            "SELECT account_id FROM prop_account "
-            "WHERE broker_login=? AND closed_at IS NULL", (login,)).fetchone()
-        if row:
-            account_id = int(row["account_id"])
-            _boot_say(f"account {login}", "ok", f"is account {account_id}")
-        elif args.dry_run:
-            account_id = None
-            _boot_say(f"account {login}", "skip",
-                      f"would add at {phase}, risk {risk}%")
-        else:
-            added = control.account_add(
-                conn, firm_id=firm_id, login=login, server=server, label=label,
-                phase=phase, starting_balance=balance, fee=fee,
-                risk_pct=risk, actor=ACTOR)
-            if not added["ok"]:
-                _boot_say(f"account {login}", "FAIL", added["error"])
-                return 1
-            account_id = int(added["account_id"])
-            _boot_say(f"account {login}", "did",
-                      f"account {account_id}, start "
-                      f"{added['starting_balance']:,.0f}, risk {risk}%")
-            if added.get("warning"):
-                _boot_say("firm ceiling", "WARN", added["warning"])
+        # 3, 4 and 5, ONCE PER ACCOUNT.
+        for entry in accounts:
+            login = entry["login"]
+            phase = entry.get("phase") or "eval1"
+            risk = float(entry.get("risk_pct") or 1.0)
+            node_id = entry["node_id"]
+            label = entry.get("label") or f"{entry['firm']}-{login}"
+            print(f"\n  -- {label}   login {login}, MT5-{entry['terminal']}, "
+                  f"node {node_id} --")
 
-        # 4. THE SEAT. Routing goes to SEATS, so an unseated account is a live
-        #    evaluation nothing is sent to -- bound, online, and silent.
-        if account_id is None:
-            _boot_say("seat", "skip", "no account yet")
-        elif fleet.is_factory_account(conn, account_id):
-            # **A FACTORY ACCOUNT HOLDS NO SEAT, AND THAT IS NOT AN OVERSIGHT.**
-            # `router.evaluate` gives the factory's one account a clause of its
-            # own: it skips seating, the ladder rung and the duty cycle,
-            # because all three answer "how do I share one signal across many
-            # accounts" and the factory has one. `control.seat` refuses it
-            # outright. Caught by dry-running this against a snapshot of the
-            # live database, where it read "would seat at eval2" against an
-            # account that must never be seated -- in a real run that is a
-            # refusal, which is correct and also looks like a broken install.
-            _boot_say("seat", "ok",
-                      "not seated -- it is a Funding Factory account, which "
-                      "skips the ladder by design")
-        else:
-            held = conn.execute(
-                "SELECT phase, seat_index FROM occupancy "
-                "WHERE account_id=? AND to_seq IS NULL", (account_id,)).fetchone()
-            if held:
-                _boot_say("seat", "ok",
-                          f"{held['phase']} S{int(held['seat_index']) + 1}")
+            # 3. THE ACCOUNT.
+            row = conn.execute(
+                "SELECT account_id FROM prop_account "
+                "WHERE broker_login=? AND closed_at IS NULL", (login,)).fetchone()
+            if row:
+                account_id = int(row["account_id"])
+                _boot_say("account", "ok", f"is account {account_id}")
             elif args.dry_run:
-                _boot_say("seat", "skip", f"would seat at {phase}")
+                account_id = None
+                _boot_say("account", "skip", f"would add at {phase}, risk {risk}%")
             else:
-                seated = control.seat(conn, account_id, phase, actor=ACTOR)
-                if not seated["ok"]:
-                    _boot_say("seat", "FAIL", seated.get("error", ""))
-                else:
-                    _boot_say("seat", "did",
-                              f"{phase} S{int(seated['seat_index']) + 1}, "
-                              f"first signal {seated.get('start_seq')}")
+                added = control.account_add(
+                    conn, firm_id=entry["firm"], login=login,
+                    server=entry.get("server") or "", label=label, phase=phase,
+                    starting_balance=entry.get("starting_balance"),
+                    fee=entry.get("fee"), risk_pct=risk, actor=ACTOR)
+                if not added["ok"]:
+                    _boot_say("account", "FAIL", added["error"])
+                    return 1
+                account_id = int(added["account_id"])
+                _boot_say("account", "did",
+                          f"account {account_id}, start "
+                          f"{added['starting_balance']:,.0f}, risk {risk}%")
+                if added.get("warning"):
+                    _boot_say("firm ceiling", "WARN", added["warning"])
 
-        # 5. THE BINDING. The node id must match the EA's `SLAVE_ID` exactly:
-        #    an unknown id routes to nothing, which is the safe direction and
-        #    also the silent one.
-        bound = conn.execute("SELECT account_id FROM node WHERE node_id=?",
-                             (node_id,)).fetchone()
-        if bound is None:
-            _boot_say(f"node {node_id}", "WARN",
-                      "has never reported -- it appears by itself once the EA "
-                      "posts once, then re-run this")
-        elif bound["account_id"] is not None:
-            _boot_say(f"node {node_id}", "ok",
-                      f"bound to account {bound['account_id']}")
-        elif args.dry_run or account_id is None:
-            _boot_say(f"node {node_id}", "skip",
-                      f"would bind to account {account_id}")
-        else:
-            res = fleet.bind_node(conn, node_id, account_id)
-            if not res.get("ok", True):
-                _boot_say(f"node {node_id}", "FAIL", res.get("error", ""))
+            # 4. THE SEAT. Routing goes to SEATS, so an unseated account is a
+            #    live evaluation nothing is sent to -- bound, online, silent.
+            if account_id is None:
+                _boot_say("seat", "skip", "no account yet")
+            elif fleet.is_factory_account(conn, account_id):
+                # **A FACTORY ACCOUNT HOLDS NO SEAT, AND THAT IS NOT AN
+                # OVERSIGHT.** `router.evaluate` gives it a clause of its own:
+                # it skips seating, the ladder rung and the duty cycle,
+                # because all three answer "how do I share one signal across
+                # many accounts" and the factory has one. `control.seat`
+                # refuses it outright. Caught by dry-running this against a
+                # snapshot of the live database, where it read "would seat at
+                # eval2" against an account that must never be seated -- in a
+                # real run that is a refusal, which is correct and also looks
+                # exactly like a broken install.
+                _boot_say("seat", "ok",
+                          "not seated -- a Funding Factory account, which "
+                          "skips the ladder by design")
             else:
-                _boot_say(f"node {node_id}", "did", f"bound to {account_id}")
+                held = conn.execute(
+                    "SELECT phase, seat_index FROM occupancy WHERE account_id=? "
+                    "AND to_seq IS NULL", (account_id,)).fetchone()
+                if held:
+                    _boot_say("seat", "ok",
+                              f"{held['phase']} S{int(held['seat_index']) + 1}")
+                elif args.dry_run:
+                    _boot_say("seat", "skip", f"would seat at {phase}")
+                else:
+                    seated = control.seat(conn, account_id, phase, actor=ACTOR)
+                    if not seated["ok"]:
+                        _boot_say("seat", "FAIL", seated.get("error", ""))
+                    else:
+                        _boot_say("seat", "did",
+                                  f"{phase} S{int(seated['seat_index']) + 1}, "
+                                  f"first signal {seated.get('start_seq')}")
+
+            # 5. THE BINDING. The node id must match the EA's `SLAVE_ID`
+            #    exactly: an unknown id routes to nothing, which is the safe
+            #    direction and also the silent one.
+            bound = conn.execute("SELECT account_id FROM node WHERE node_id=?",
+                                 (node_id,)).fetchone()
+            if bound is None:
+                _boot_say("node", "WARN",
+                          f"{node_id} has never reported -- it appears by "
+                          f"itself once the EA posts, then re-run this")
+            elif bound["account_id"] is not None:
+                _boot_say("node", "ok",
+                          f"{node_id} bound to account {bound['account_id']}")
+            elif args.dry_run or account_id is None:
+                _boot_say("node", "skip", f"would bind {node_id} to {account_id}")
+            else:
+                res = fleet.bind_node(conn, node_id, account_id)
+                if not res.get("ok", True):
+                    _boot_say("node", "FAIL", res.get("error", ""))
+                else:
+                    _boot_say("node", "did", f"{node_id} bound to {account_id}")
+
+        print()
 
         # 6. THE FACTORY POLICY -- the symbol map only.
         #

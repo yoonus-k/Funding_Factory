@@ -569,6 +569,64 @@ case "${1:-status}" in
         echo "         (not while the account holds a position)"
     fi ;;
 
+  preset)
+    # THE EA'S INPUTS, AS A FILE, WITH THE COLLISION GUARD THAT MATTERS.
+    #
+    # usage: mt5 preset N --slave-id ID [--api-url URL] [--name FILE.set]
+    #
+    # `startup.ini`'s `ExpertParameters` names one of these in MQL5\Presets,
+    # and for a slave the only two inputs that have to be right per terminal
+    # are in it. Everything else the EA ships with is a sane default.
+    #
+    # **SLAVE_ID IS IDENTITY AND A DUPLICATE IS WORSE THAN A WRONG ONE.** It
+    # travels as `X-Node-Id`; an unknown id is routed NOTHING, which is safe
+    # and silent, but a SHARED id is neither -- the router hands both
+    # terminals the same decisions and their telemetry overwrites one node
+    # row, so one account's balance and open positions are reported as the
+    # other's. This refuses to write an id another terminal on this box is
+    # already using, which is the one mistake cloning a terminal sets up for
+    # you: a copied tree brings the seed's presets with it.
+    #
+    # **API_URL IS LOOPBACK AND NOT THE DOMAIN.** The slave endpoints never
+    # leave this box and Caddy answers 403 to them from outside, so a slave
+    # pointed at the domain fails loudly rather than quietly -- but it still
+    # fails, so the default is the one that works.
+    n=${2:-}
+    [ -z "$n" ] && { echo "usage: mt5 preset N --slave-id ID" >&2; exit 2; }
+    shift 2
+    ps_id=""; ps_url="http://127.0.0.1:8080"; ps_name="trade_slave.set"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --slave-id) ps_id=${2:-}; shift 2 ;;
+            --api-url)  ps_url=${2:-}; shift 2 ;;
+            --name)     ps_name=${2:-}; shift 2 ;;
+            *) echo "preset: unknown argument $1" >&2; exit 2 ;;
+        esac
+    done
+    [ -z "$ps_id" ] && { echo "preset: --slave-id is required" >&2; exit 2; }
+    dir="/root/.wine/drive_c/MT5-$n"
+    [ -d "$dir" ] || { echo "MT5-$n  no terminal directory" >&2; exit 2; }
+
+    for other in $ALL; do
+        [ "$other" = "$n" ] && continue
+        od="/root/.wine/drive_c/MT5-$other/MQL5/Presets"
+        [ -d "$od" ] || continue
+        if grep -lx "SLAVE_ID=$ps_id" "$od"/*.set >/dev/null 2>&1; then
+            echo "MT5-$n  REFUSED: MT5-$other already uses SLAVE_ID=$ps_id" >&2
+            echo "         Two terminals on one node id share routing" >&2
+            echo "         decisions and overwrite each other's telemetry." >&2
+            exit 2
+        fi
+    done
+
+    mkdir -p "$dir/MQL5/Presets"
+    out="$dir/MQL5/Presets/$ps_name"
+    printf 'API_URL=%s\nSLAVE_ID=%s\n' "$ps_url" "$ps_id" > "$out"
+    echo "MT5-$n  wrote MQL5\\Presets\\$ps_name  SLAVE_ID=$ps_id  API_URL=$ps_url"
+    echo "MT5-$n  point the ini at it:  mt5 writeini $n ... --params $ps_name"
+    echo "MT5-$n  and bind it:  tradesync fleetctl node bind --node $ps_id --account <id>"
+    echo "MT5-$n  (the node row appears by itself the first time the EA posts)" ;;
+
   install-ea)
     # DISTRIBUTE A COMPILED EA INTO EVERY TERMINAL THAT NEEDS IT.
     #
@@ -882,6 +940,7 @@ case "${1:-status}" in
      echo "                          a slave without it reports as Slave_01" >&2
      echo "                      (no --expert = no Expert= line, which is" >&2
      echo "                       CORRECT for the hedge terminal)" >&2
+     echo "       mt5 preset N --slave-id ID [--api-url URL] [--name F.set]" >&2
      echo "       mt5 install-ea <file.ex5> [N...]" >&2
      exit 2 ;;
 esac

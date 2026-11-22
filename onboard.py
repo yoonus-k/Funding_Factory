@@ -72,6 +72,38 @@ STAGES = ["preflight", "interview", "provision", "control", "seed",
           "agents", "terminals", "verify", "handover"]
 
 
+def prop_accounts(fleet: dict) -> list[dict]:
+    """Every prop account in `fleet:`, normalised to a list.
+
+    **A COPY OF `tradesync.operator.prop_accounts`, AND THE DUPLICATION IS
+    DELIBERATE.** Importing it would mean importing `tradesync`, whose
+    `__init__` pulls the engine and the models -- numpy, pandas -- and this
+    script's whole point is running on a machine where nothing is installed
+    yet. `ensure_deps` installs `.[agent,yaml]`, not the control stack, so
+    that import would fail at exactly the moment this has to work.
+
+    Kept to the same six lines on both sides so there is nothing to drift:
+    the SHAPE is the contract, and `operator/operator.example.yaml`
+    documents it once for both readers.
+    """
+    rows = fleet.get("accounts")
+    if not rows:
+        single = fleet.get("prop")
+        rows = [single] if isinstance(single, dict) and single else []
+    default_firm = ((fleet.get("firm") or {}).get("id")) or ""
+    out = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or not row.get("login"):
+            continue
+        entry = dict(row)
+        entry.setdefault("firm", default_firm)
+        entry.setdefault("terminal", index + 1)
+        entry.setdefault("phase", "eval1")
+        entry["login"] = str(entry["login"])
+        out.append(entry)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # plumbing
 # ---------------------------------------------------------------------------
@@ -217,7 +249,8 @@ GOES IN IT -- broker passwords are typed into the box itself at stage 6, and
 the dashboard and master keys are minted by the deploy and printed once to
 your screen.
 """)
-    cfg: dict = {"operator": {}, "control": {}, "fleet": {"firm": {}, "prop": {}, "hedge": {}}}
+    cfg: dict = {"operator": {}, "control": {},
+                 "fleet": {"firm": {}, "accounts": [], "hedge": {}}}
 
     print("WHO YOU ARE")
     cfg["operator"]["id"] = ask(
@@ -292,30 +325,58 @@ your screen.
         except ValueError:
             warn(ctx, f"ceiling {cap!r} is not a number -- left unset")
 
-    print("\nTHE PROP ACCOUNT")
-    cfg["fleet"]["prop"]["login"] = ask("broker login")
-    cfg["fleet"]["prop"]["server"] = ask("broker server, exactly as the "
-                                         "terminal spells it")
-    cfg["fleet"]["prop"]["label"] = ask("a short label for it",
-                                        default=f"{firm_id}-{cfg['fleet']['prop']['login']}")
-    cfg["fleet"]["prop"]["phase"] = ask(
-        "phase", default="eval1",
-        validate=lambda v: None if v in ("eval1", "eval2", "funded")
-        else "eval1, eval2 or funded")
-    cfg["fleet"]["prop"]["starting_balance"] = ask_number(
-        "starting balance", default="100000", minimum=1)
-    cfg["fleet"]["prop"]["risk_pct"] = ask_number(
-        "risk per trade, percent of balance", default="1.0", minimum=0.01)
-    cfg["fleet"]["prop"]["fee"] = ask_number(
-        "fee to book against the bankroll (0 if none)", default="0", minimum=0)
-    cfg["fleet"]["prop"]["node_id"] = ask(
-        "the slave EA's SLAVE_ID, character for character",
-        default="Slave_01",
-        why="It travels as X-Node-Id and it is identity, not authentication -- "
-            "an unknown id routes to NOTHING, which is safe and also silent.")
+    # **A LIST, ASKED FOR ONE AT A TIME.** Most installs start with a single
+    # prop account, and the second one arrives months later when a terminal
+    # is woken -- so the format is plural from the beginning and the
+    # interview simply loops. Adding one afterwards is six lines of YAML plus
+    # `onboard.py --stage 4 --stage 6`, rather than the eight hand-typed
+    # commands this used to force.
+    cfg["fleet"].pop("prop", None)
+    cfg["fleet"]["accounts"] = []
+    used_terminals: set[int] = set()
+    used_nodes: set[str] = set()
+    while True:
+        index = len(cfg["fleet"]["accounts"]) + 1
+        print(f"\nPROP ACCOUNT {index}")
+        entry: dict = {}
+        entry["login"] = ask("broker login")
+        entry["server"] = ask("broker server, exactly as the terminal spells it")
+        entry["label"] = ask("a short label for it",
+                             default=f"{firm_id}-{entry['login']}")
+        entry["phase"] = ask(
+            "phase", default="eval1",
+            validate=lambda v: None if v in ("eval1", "eval2", "funded")
+            else "eval1, eval2 or funded")
+        entry["starting_balance"] = ask_number("starting balance",
+                                               default="100000", minimum=1)
+        entry["risk_pct"] = ask_number(
+            "risk per trade, percent of balance", default="1.0", minimum=0.01)
+        entry["fee"] = ask_number(
+            "fee to book against the bankroll (0 if none)", default="0",
+            minimum=0)
+        entry["node_id"] = ask(
+            "the slave EA's SLAVE_ID, character for character",
+            default=f"Slave_{index:02d}",
+            validate=lambda v: ("another account already uses that id -- two "
+                                "terminals on one node id share routing "
+                                "decisions and overwrite each other's "
+                                "telemetry") if v in used_nodes else None,
+            why="It travels as X-Node-Id and it is identity, not "
+                "authentication -- an unknown id routes to NOTHING, which is "
+                "safe and also silent.")
+        entry["terminal"] = int(ask_number(
+            "which MT5-N directory is its terminal", default=str(index),
+            minimum=1))
+        if entry["terminal"] in used_terminals:
+            warn(ctx, f"MT5-{entry['terminal']} is already taken by another "
+                      f"account in this list -- one terminal drives one login")
+        used_terminals.add(entry["terminal"])
+        used_nodes.add(entry["node_id"])
+        cfg["fleet"]["accounts"].append(entry)
 
-    cfg["fleet"]["prop"]["terminal"] = int(ask_number(
-        "which MT5-N directory is its terminal", default="1", minimum=1))
+        more = ask("another prop account on this box? [y/N]", default="n")
+        if more.strip().lower() not in ("y", "yes"):
+            break
 
     print("\nTHE HEDGE ACCOUNT")
     print("  The real account at a broker that is NOT a prop firm. It is the")
@@ -471,7 +532,7 @@ def stage_seed(ctx: Ctx, cfg: dict) -> None:
 def stage_agents(ctx: Ctx, cfg: dict) -> None:
     head(5, "agents -- install_vps.sh, then factory doctor")
     host = cfg["control"]["host"]
-    prop = cfg["fleet"]["prop"]
+    accounts = prop_accounts(cfg["fleet"])
     if ctx.mode != "run":
         say("dry", "would run deploy/install_vps.sh on the box and then "
                    "`factory doctor`")
@@ -494,7 +555,7 @@ def stage_agents(ctx: Ctx, cfg: dict) -> None:
                     "the run is still good.")
     else:
         hedge_login = (cfg["fleet"].get("hedge") or {}).get("login") or ""
-        env = f"PROP_LOGIN={prop['login']}"
+        env = f"PROP_LOGIN={accounts[0]['login']}" if accounts else ""
         if hedge_login:
             env += f" HEDGE_LOGIN={hedge_login}"
         done = ssh(host, f"cd {clone} && {env} bash deploy/install_vps.sh",
@@ -511,8 +572,8 @@ def stage_agents(ctx: Ctx, cfg: dict) -> None:
 def stage_terminals(ctx: Ctx, cfg: dict) -> None:
     head(6, "terminals -- startup.ini, the EA, and the password you type")
     host = cfg["control"]["host"]
-    prop = cfg["fleet"]["prop"]
     hedge = cfg["fleet"].get("hedge") or {}
+    accounts = prop_accounts(cfg["fleet"])
 
     # **BOTH TERMINALS, FROM operator.yaml -- AND THIS USED TO DO HALF THE
     # JOB.** The hedge login had nowhere to live, so the first run of this
@@ -527,17 +588,21 @@ def stage_terminals(ctx: Ctx, cfg: dict) -> None:
     # fault on 20 Nov 2026 and "fixed", which attached Trade_S to the hedge
     # broker's terminal. `mt5 writeini` writes none unless asked, and the only
     # place in this whole flow that asks is the prop line below.
-    plan = [(str(prop.get("terminal") or 1), str(prop.get("login") or ""),
-             prop.get("server") or "", "Trade_S", "prop")]
+    # Every prop account, then the hedge. A `preset` per slave carries its
+    # own SLAVE_ID -- `mt5 preset` refuses an id another terminal already
+    # uses, which is the one mistake a cloned terminal sets up for you.
+    plan = [(str(a["terminal"]), a["login"], a.get("server") or "",
+             "Trade_S", a["node_id"], a.get("label") or "prop")
+            for a in accounts]
     if hedge.get("login"):
         plan.append((str(hedge.get("terminal") or 2), str(hedge["login"]),
-                     hedge.get("server") or "", None, "hedge"))
+                     hedge.get("server") or "", None, None, "hedge"))
 
     if ctx.mode != "run":
-        for n, login, _server, expert, role in plan:
-            say("dry", f"would write MT5-{n} startup.ini for the {role} "
-                       f"account {login}"
-                       + (f", expert {expert}" if expert else ", NO expert"))
+        for n, login, _s, expert, node, role in plan:
+            say("dry", f"would configure MT5-{n} for {role} ({login})"
+                       + (f", expert Trade_S, SLAVE_ID {node}" if expert
+                          else ", NO expert"))
         say("dry", "would then prompt for each password via `mt5 setpass N`")
         if not hedge.get("login"):
             say("dry", "fleet.hedge.login is unset -- the hedge terminal "
@@ -549,18 +614,26 @@ def stage_terminals(ctx: Ctx, cfg: dict) -> None:
                   "hedge terminal is not configured. Add it and re-run "
                   "--stage 6.")
 
-    for n, login, server, expert, role in plan:
-        extra = f" --expert {expert}" if expert else ""
+    for n, login, server, expert, node, _role in plan:
+        extra = ""
+        if expert:
+            # The preset first: writeini's `--params` has to name a file that
+            # exists, and without it the EA falls back to its SOURCE default
+            # SLAVE_ID -- an unknown node id, routed nothing, silently.
+            ssh(host, f"mt5 preset {n} --slave-id {node}", capture=False)
+            extra = f" --expert {expert} --params trade_slave.set"
         ssh(host, f"mt5 writeini {n} --login {login} "
                   f"--server '{server}'{extra}", capture=False)
 
-    slaves = " ".join(n for n, _l, _s, expert, _r in plan if expert)
-    say("note", "The EA has to be COMPILED on the box (MetaEditor), then:")
-    say("note", f"  mt5 install-ea <path to Trade_S.ex5> {slaves}")
+    slaves = " ".join(n for n, _l, _s, expert, _n, _r in plan if expert)
+    say("note", "The EA is COMPILED ON YOUR PC with MetaEditor (the box has "
+                "none), uploaded, then:")
+    say("note", f"  scp Trade_S.ex5 root@{host}:/tmp/ && "
+                f"ssh root@{host} 'mt5 install-ea /tmp/Trade_S.ex5 {slaves}'")
     print("\n  THE PASSWORD IS TYPED ON THE BOX, NOT HERE. This opens an\n"
           "  interactive session so the prompt is yours: it reads without\n"
           "  echo and writes into a root-owned 0600 file, never an argument.\n")
-    for n, _login, _server, _expert, role in plan:
+    for n, _login, _server, _expert, _node, role in plan:
         print(f"  -- MT5-{n}, the {role} account --", flush=True)
         ssh(host, f"mt5 setpass {n}", capture=False, interactive=True)
 

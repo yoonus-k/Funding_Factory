@@ -25,6 +25,10 @@ until you deliberately arm it, and there is no flag on the installer that
 changes that. The runbook has always said three to four weeks, and an installer
 is exactly what makes skipping that easy.
 
+**Adding an account to a box already running:**
+[docs/guide/adding_an_account.md](docs/guide/adding_an_account.md) — waking a
+parked terminal, and the CPU budget that decides whether you can.
+
 **Handing it to someone else:** [docs/guide/handover.md](docs/guide/handover.md).
 What they get, what they must bring, what you must not hand over, and what is
 still yours to answer.

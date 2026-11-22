@@ -122,6 +122,43 @@ def value(*keys: str, fallback: Any) -> Any:
     return fallback if node is None or node == "" else node
 
 
+def prop_accounts(fleet: dict | None = None) -> list[dict]:
+    """Every prop account in `fleet:`, normalised to a list.
+
+    **ONE ACCOUNT WAS THE ORIGINAL SHAPE AND IT RAN OUT IMMEDIATELY.**
+    `fleet.prop` was a single mapping, so `bootstrap` seeded one account and
+    `onboard.py` configured one terminal -- and the first real question asked
+    of it was *"later we may use MT5-3 for another prop account"*, which fell
+    straight out of the automated path into eight hand-typed commands.
+
+    `fleet.accounts` is a list now and `fleet.prop` is still read as a
+    one-element one, because a config format that breaks every existing
+    install to gain a feature has charged for it twice.
+
+    Each entry carries its own `terminal` and `node_id`, which is what lets
+    one `operator.yaml` describe a box with several of them. `firm` defaults
+    to `fleet.firm.id`, since the ordinary case is several accounts at one
+    firm.
+    """
+    block = fleet if fleet is not None else value("fleet", fallback={}) or {}
+    rows = block.get("accounts")
+    if not rows:
+        single = block.get("prop")
+        rows = [single] if isinstance(single, dict) and single else []
+    default_firm = ((block.get("firm") or {}).get("id")) or ""
+    out = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or not row.get("login"):
+            continue
+        entry = dict(row)
+        entry.setdefault("firm", default_firm)
+        entry.setdefault("terminal", index + 1)
+        entry.setdefault("phase", "eval1")
+        entry["login"] = str(entry["login"])
+        out.append(entry)
+    return out
+
+
 def require(*keys: str, what: str) -> Any:
     """One value, or exit with what to do about it.
 

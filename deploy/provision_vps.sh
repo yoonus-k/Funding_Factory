@@ -293,6 +293,16 @@ if step terminals "$((TERMINALS + 1)) portable terminals: MT5-{$(echo $SLAVES | 
                     rm -f "$DRIVE_C/MT5-$n/startup.ini"
                     rm -rf "$DRIVE_C/MT5-$n/logs" "$DRIVE_C/MT5-$n/MQL5/Logs" \
                            "$DRIVE_C/MT5-$n/MQL5/Profiles/Charts/Default"
+                    # **AND THE PRESETS, WHICH THE FIRST VERSION KEPT.**
+                    # `MQL5\Presets\*.set` is where the slave EA's SLAVE_ID
+                    # lives, so a clone that inherits them is a second
+                    # terminal reporting as the FIRST one -- the router hands
+                    # both the same decisions and their telemetry overwrites
+                    # one node row. Every terminal gets its own with
+                    # `mt5 preset N --slave-id ...`, which refuses a
+                    # duplicate. Found on the live box, where MT5-3 was
+                    # already carrying MT5-1's.
+                    rm -rf "$DRIVE_C/MT5-$n/MQL5/Presets"
                     say "did" "cloned MT5-$n"
                 fi
             done
