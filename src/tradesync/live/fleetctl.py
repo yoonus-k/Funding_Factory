@@ -1299,9 +1299,29 @@ def cmd_factory_status(_args) -> int:
     print(f"\n  EFFECTIVENESS   {eff['settled']} settled "
           f"({eff['graduated']} passed / {eff['blown']} blown)")
     if eff["settled"]:
-        print(f"    pass rate     {eff['pass_rate'] * 100:.1f}%     "
-              f"break-even {eff['break_even_pass_rate'] * 100:.1f}%"
-              f"  (the hedge wins BELOW this)")
+        # **`break_even_pass_rate` IS NULLABLE AND THIS LINE CRASHED ON IT.**
+        # `hedger.effectiveness` returns None until a lineage has actually
+        # PASSED, because p* compares the blown branch against the graduated
+        # one and only one of them has ever happened -- null rather than 0.0
+        # on purpose, since a zero here reads as "the hedge never pays".
+        # `eff["settled"]` is not the guard for it: the live box has 1 settled
+        # and 0 graduated, so this printed the whole report and then died with
+        # `TypeError: unsupported operand type(s) for *: 'NoneType' and 'int'`
+        # -- found on 2026-11-22 by running it.
+        #
+        # The page has always handled it (`eff.break_even_pass_rate == null`
+        # draws the explanation instead) and `checks/factorycheck.py` asserts
+        # the None. So this was the browser being right and the CLI being
+        # wrong -- the inverse of the CLI-only half-shipping this repo has a
+        # rule against, and worse here, because the CLI is the surface that
+        # still works when the box cannot be reached from a browser.
+        p_star = eff["break_even_pass_rate"]
+        if p_star is None:
+            breakeven = ("break-even n/a  (needs a lineage that PASSED to "
+                         "compare against -- nothing has yet)")
+        else:
+            breakeven = f"break-even {p_star * 100:.1f}%  (the hedge wins BELOW this)"
+        print(f"    pass rate     {eff['pass_rate'] * 100:.1f}%     {breakeven}")
         print(f"    net hedged    {eff['net_hedged']:+,.2f}     "
               f"unhedged {eff['net_unhedged']:+,.2f}")
         print(f"    {eff['verdict']}")

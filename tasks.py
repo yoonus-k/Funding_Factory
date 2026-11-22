@@ -91,13 +91,41 @@ def check() -> None:
     audit()
     print("\nEverything passed.")
 
+# The control host, and the two arguments that must travel with it.
+#
+# **`-Domain` IS NOT OPTIONAL AND THIS TASK USED TO OMIT IT.** deploy.sh reads
+# an unset DOMAIN as "no TLS in front", which does three things: it binds
+# uvicorn to 0.0.0.0 instead of 127.0.0.1, it runs `ufw allow 8080/tcp`, and it
+# writes no Caddyfile. Caddy is where the auth boundary lives -- the matcher
+# that answers 403 to `/trades/active`, `/slaves/sync` and `/telegram/*`
+# through the domain -- so a no-domain deploy does not merely skip TLS, it puts
+# the keyless EA endpoints on the public internet with the matcher bypassed.
+# `/telegram/signal` feeds trades INTO the copier.
+#
+# Found on 2026-11-22 in exactly that state: `--host 0.0.0.0` in the unit and
+# `8080/tcp ALLOW Anywhere` in ufw, with only Hostinger's upstream firewall
+# -- which nothing in this repository manages or asserts -- between the two.
+# Deploying WITH the domain is the repair: BIND becomes 127.0.0.1 and the
+# script runs `ufw delete allow 8080/tcp` itself.
+#
+# `-AllowPorts` is the other one. The deploy turns ufw ON, and this box also
+# serves the MT5 terminals over XRDP and VNC; push.ps1's own help says a
+# firewall that has only heard of SSH and the API takes RDP down with it, which
+# you discover long after "a deploy that only touched the API".
+VPS_HOST = "31.97.125.105"
+VPS_DOMAIN = "sync.trading2030.online"
+VPS_ALLOW_PORTS = "3389/tcp,5900/tcp"
+
+
 def deploy() -> None:
-    """Ship tradesync/ to the control host."""
+    """Ship tradesync/ to the control host, behind Caddy."""
     ps = shutil.which("powershell") or shutil.which("pwsh")
     if not ps:
         sys.exit("powershell not found -- run tradesync/live/push.ps1 by hand")
     run(ps, "-NoProfile", "-File", "src/tradesync/live/push.ps1",
-        "-VpsHost", "31.97.125.105")
+        "-VpsHost", VPS_HOST,
+        "-Domain", VPS_DOMAIN,
+        "-AllowPorts", VPS_ALLOW_PORTS)
 
 
 def clean() -> None:
