@@ -666,6 +666,11 @@
             // announces itself on the News tab announces itself to nobody.
             renderNewsBadge(data.news);
 
+            // Same poll, and for the plainest reason of all: every figure
+            // below belongs to exactly one operator's fleet, and until this
+            // was drawn the page never said which.
+            renderOperator(data.operator);
+
             // Same poll, same reason, and here it is stronger: a halt is the one
             // state where every panel below carries on looking exactly as it did
             // while the fleet was trading. The switch and its band are the only
@@ -6923,6 +6928,40 @@ reset ${reset.accounts} account(s) to eval1 and `
         function newsWhen(utc) {
             return `${fmtMinute(utc) || '—'} <span class="hint">${DISPLAY_TZ_LABEL}`
                  + ` · ${String(utc).slice(11, 16)}Z</span>`;
+        }
+
+        // WHOSE FLEET THIS IS.
+        //
+        // **IT WAS ON `/admin/status` AND THE PAGE NEVER ASKS FOR THAT**, so
+        // the one surface an operator actually looks at could not say which
+        // fleet it was showing. It rides `/dashboard/data` now -- not because
+        // it changes (it is set once with `fleetctl operator --id`) but because
+        // that is the payload the page already has, and a second endpoint for
+        // one constant string is a second request and a second failure mode.
+        //
+        // **THE TAB TITLE IS THE HALF THAT MATTERS.** The confusion this
+        // exists to prevent is two tabs open on two fleets, and a tab is
+        // chosen by its title -- the chip is invisible until you have already
+        // picked the wrong one. `BASE_TITLE` is captured at load because
+        // nothing else writes `document.title`, and the guard stops the
+        // two-second poll reassigning an identical string forever.
+        const BASE_TITLE = document.title;
+
+        function renderOperator(who) {
+            const chip = document.getElementById('operator-chip');
+            const name = (who || '').trim();
+            if (!name) {
+                // Unset is the normal single-fleet state, not an error, so it
+                // says nothing at all. A chip reading "unknown" on every page
+                // would be worse than no chip.
+                chip.style.display = 'none';
+                if (document.title !== BASE_TITLE) document.title = BASE_TITLE;
+                return;
+            }
+            chip.style.display = '';
+            chip.textContent = name;
+            const wanted = `[${name}] ${BASE_TITLE}`;
+            if (document.title !== wanted) document.title = wanted;
         }
 
         // The header badge. Drawn only when something is happening: a permanent

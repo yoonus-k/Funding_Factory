@@ -2380,6 +2380,23 @@
         .news-detail { font-size:.88rem; color:var(--ink-strong); line-height:1.5; }
         .news-detail .why { color:var(--ink-soft); }
 
+        /* WHOSE FLEET THIS IS. Deliberately the quietest thing in the header:
+           it is a label, not a control and not a status, so it borrows the
+           neutral panel tokens rather than any of the status colours -- an
+           operator id is never good or bad news.
+
+           `min-width:0` with an ellipsis because the h1 beside it is
+           `white-space:nowrap`, and the header's own CSS already records what
+           a non-shrinking extra item does here: "a fourth item in there pushed
+           the BODY wide". A long slug truncates instead. */
+        .operator-chip {
+            font-size:.72rem; font-weight:600; letter-spacing:.02em;
+            padding:.2rem .55rem; border-radius:999px;
+            border:1px solid var(--panel-border); background:var(--field-bg);
+            color:var(--text-dim); white-space:nowrap;
+            min-width:0; max-width:14ch; overflow:hidden; text-overflow:ellipsis;
+        }
+
         .news-badge {
             font-size:.78rem; font-weight:600; padding:.25rem .6rem; border-radius:999px;
             border:1px solid rgba(255,193,7,.45); background:rgba(255,193,7,.12);

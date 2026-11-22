@@ -43,6 +43,21 @@
             <button class="rail-open-btn" id="rail-open-btn" aria-expanded="false"
                     aria-controls="sidenav" aria-label="Open the menu">☰</button>
             <h1>Trade Sync Command Center</h1>
+            <!-- WHOSE FLEET THIS IS. In the TITLE group and not the status
+                 group beside it, because that is the split those two groups
+                 are: the right-hand one is state that moves and this never
+                 does -- it is set once with `fleetctl operator --id`.
+
+                 Hidden when unset, like the news badge and for the same
+                 reason: on a single-fleet install there is nothing to
+                 disambiguate and a permanent chip reading your own name is
+                 one more thing to stop seeing. Setting the id is the opt-in.
+
+                 The real confusion case is two browser tabs on two fleets,
+                 which is why `renderOperator` also writes `document.title` --
+                 you pick a tab by its title, never by a chip inside it. -->
+            <span class="operator-chip" id="operator-chip" style="display:none"
+                  title="Which operator's fleet this is. Set on the box with `fleetctl.py operator --id <slug>`."></span>
         </div>
         <div class="status-wrapper">
             <!-- TWO LETTERS, NOT A DROPDOWN. There are two languages and the

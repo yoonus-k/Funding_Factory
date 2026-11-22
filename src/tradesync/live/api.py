@@ -1226,6 +1226,16 @@ def get_dashboard_data():
             factory_next = []
 
         return {
+            # WHOSE FLEET THIS IS, for the header and the browser tab title.
+            #
+            # **IT WAS ONLY ON `/admin/status`, WHICH THE PAGE NEVER ASKS
+            # FOR** -- so the surface an operator actually looks at could not
+            # say which fleet it was showing, which is the entire point of
+            # having an id. Here and not on a dedicated endpoint because this
+            # is the payload the page already fetches: it does not change, but
+            # a second request for one constant string is a second failure
+            # mode. Empty when unset, and the page then draws nothing.
+            "operator": operator.operator_id(conn),
             "master_accounts": masters,
             "last_signal": last_signal,
             "news": news_state,
