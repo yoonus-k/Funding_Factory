@@ -424,7 +424,7 @@ case "${1:-status}" in
     n=${2:-}
     [ -z "$n" ] && { echo "usage: mt5 writeini N --login L --server S" >&2; exit 2; }
     shift 2
-    wi_login=""; wi_server=""; wi_symbol="XAUUSD"; wi_period="H1"; wi_expert=""
+    wi_login=""; wi_server=""; wi_symbol="XAUUSD"; wi_period="H1"; wi_expert=""; wi_params=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --login)  wi_login=${2:-}; shift 2 ;;
@@ -432,6 +432,7 @@ case "${1:-status}" in
             --symbol) wi_symbol=${2:-}; shift 2 ;;
             --period) wi_period=${2:-}; shift 2 ;;
             --expert) wi_expert=${2:-}; shift 2 ;;
+            --params) wi_params=${2:-}; shift 2 ;;
             *) echo "writeini: unknown argument $1" >&2; exit 2 ;;
         esac
     done
@@ -484,6 +485,20 @@ case "${1:-status}" in
     wi_pass=""
     if [ -f "$ini" ]; then
         wi_pass=$(awk -F= '/^Password=/ { sub(/^Password=/, ""); print; exit }' "$ini")
+        # **AND THE EA'S INPUTS, WHICH ARE AS LOAD-BEARING AS THE PASSWORD.**
+        # `ExpertParameters` names a .set in MQL5\Presets, and for the slave
+        # that file is what carries `SLAVE_ID`. Writing it empty does not
+        # leave the EA unconfigured in some harmless way -- it falls back to
+        # the SOURCE default, `Slave_01`, and **an unknown node id routes to
+        # NOTHING**. The terminal then starts, logs in, attaches the expert
+        # and copies not one trade, with every outward sign healthy.
+        #
+        # That is exactly what the first version of this did to a live box:
+        # it wrote `ExpertParameters=` over a line naming `trade_slave.set`.
+        # Preserved unless `--params` says otherwise, for the same reason the
+        # password is.
+        [ -z "$wi_params" ] && wi_params=$(awk -F= \
+            '/^ExpertParameters=/ { sub(/^ExpertParameters=/, ""); print; exit }' "$ini")
         # **KEEP THE ONE IT IS REPLACING.** This overwrites a file that may be
         # the only record of how a working terminal was configured -- and on a
         # box being re-onboarded it is overwriting a LIVE one. Rolling back
@@ -508,7 +523,7 @@ case "${1:-status}" in
         echo "Period=$wi_period"
         if [ -n "$wi_expert" ]; then
             echo "Expert=$wi_expert"
-            echo "ExpertParameters="
+            echo "ExpertParameters=$wi_params"
         fi
         echo "AllowLiveTrading=1"
         echo "AllowDllImport=0"
@@ -517,6 +532,21 @@ case "${1:-status}" in
     mv "$tmp" "$ini"; chmod 600 "$ini"; chown root:root "$ini" 2>/dev/null || true
     if [ -n "$wi_expert" ]; then
         echo "MT5-$n  startup.ini written  login $wi_login  $wi_symbol $wi_period  expert $wi_expert"
+        if [ -n "$wi_params" ]; then
+            echo "MT5-$n  inputs from MQL5\\Presets\\$wi_params"
+            [ -f "$dir/MQL5/Presets/$wi_params" ] || \
+                echo "MT5-$n  !! that preset file does not exist" >&2
+        else
+            # The slave's SLAVE_ID lives in that file. Without it the EA uses
+            # the source default and the node id is unknown to the router,
+            # which routes it NOTHING -- safe, and completely silent.
+            echo "MT5-$n  !! NO ExpertParameters -- the EA will use its SOURCE" >&2
+            echo "         defaults, so a slave reports as 'Slave_01' and an" >&2
+            echo "         unknown node id is routed NOTHING. Set its inputs:" >&2
+            echo "           mt5 writeini $n ... --params trade_slave.set" >&2
+            avail=$(ls "$dir/MQL5/Presets/"*.set 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')
+            [ -n "$avail" ] && echo "         presets on this terminal: $avail" >&2
+        fi
     else
         echo "MT5-$n  startup.ini written  login $wi_login  $wi_symbol $wi_period  NO EXPERT (correct for the hedge terminal)"
     fi
@@ -848,6 +878,8 @@ case "${1:-status}" in
      echo "       mt5 status   |   mt5 setpass N   |   mt5 savetemplate N" >&2
      echo "       mt5 writeini N --login L --server S [--symbol SYM]" >&2
      echo "                      [--period H1] [--expert Trade_S]" >&2
+     echo "                      [--params trade_slave.set]  <- the EA's inputs;" >&2
+     echo "                          a slave without it reports as Slave_01" >&2
      echo "                      (no --expert = no Expert= line, which is" >&2
      echo "                       CORRECT for the hedge terminal)" >&2
      echo "       mt5 install-ea <file.ex5> [N...]" >&2
