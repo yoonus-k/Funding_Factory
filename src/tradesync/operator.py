@@ -1,6 +1,6 @@
 """Who this installation belongs to.
 
-`operator.yaml` at the checkout root, gitignored, with `operator.example.yaml`
+`operator/operator.yaml`, gitignored, with `operator/operator.example.yaml`
 tracked beside it. It holds the values that used to be literals in tracked
 source: a VPS address, a public domain, a control URL, two broker logins.
 
@@ -33,8 +33,9 @@ from typing import Any
 from tradesync import paths
 
 #: The file, beside `pyproject.toml`. None when not running from a checkout.
-FILENAME = "operator.yaml"
-EXAMPLE = "operator.example.yaml"
+DIRNAME = "operator"
+FILENAME = "operator/operator.yaml"
+EXAMPLE = "operator/operator.example.yaml"
 
 _MISSING = """no {name} found at the checkout root.
 

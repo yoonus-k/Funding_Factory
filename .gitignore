@@ -20,8 +20,8 @@ dist/
 # The trailing `*` covers `operator.yaml.bak`, which `onboard.py` writes before
 # it overwrites an existing file -- a backup of a gitignored file is not less
 # private than the file.
-/operator.yaml*
-/operators.yaml*
+/operator/operator.yaml*
+/operator/operators.yaml*
 
 # ---- the agents (prop_hedge/) ---------------------------------------------
 # Machine-local setup state written by the setup window.

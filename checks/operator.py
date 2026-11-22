@@ -158,13 +158,14 @@ def _templates() -> None:
     if not tracked:
         print("  skip  not a git checkout, or git is not on PATH")
         return
-    for name in ("operator.example.yaml", "operators.example.yaml",
+    for name in ("operator/operator.example.yaml",
+                 "operator/operators.example.yaml",
                  "agents/prop.example.yaml", "agents/hedge.example.yaml"):
         check(f"{name} is tracked", name in tracked)
     # **THE REAL FILES MUST NOT BE.** This is the invariant that was broken,
     # and it is broken by `git add -A` on a clone that has filled them in --
     # an ignore rule does nothing for a path already in the index.
-    for name in ("operator.yaml", "operators.yaml",
+    for name in ("operator/operator.yaml", "operator/operators.yaml",
                  "agents/prop.yaml", "agents/hedge.yaml"):
         check(f"{name} is NOT tracked", name in tracked, False)
 

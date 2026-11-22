@@ -737,7 +737,7 @@ def cmd_bootstrap(args) -> int:
     cfg = op.value("fleet", fallback=None)
     if cfg is None:
         sys.exit("operator.yaml has no `fleet:` block. Copy the one in "
-                 "operator.example.yaml and fill it in -- it holds the firm's "
+                 "operator/operator.example.yaml and fill it in -- it holds the firm's "
                  "rules and the prop account, which nothing can guess for you.")
 
     firm_id = _need(cfg, "firm", "id", what="which firm's rules this fleet is held to")
@@ -1001,7 +1001,7 @@ def _or_dash(value) -> str:
 
 def _operators_file() -> Path | None:
     root = paths.checkout()
-    return None if root is None else root / "operators.yaml"
+    return None if root is None else root / "operator" / "operators.yaml"
 
 
 def cmd_operators(_args) -> int:
@@ -1023,7 +1023,7 @@ def cmd_operators(_args) -> int:
     if target is None or not target.is_file():
         print("no operators.yaml at the checkout root.\n\n"
               "It lists the operators whose snapshots to read. Copy the "
-              "example and fill it in:\n\n    cp operators.example.yaml "
+              "example and fill it in:\n\n    cp operator/operators.example.yaml "
               "operators.yaml\n\nThen pull each one with "
               "src/tradesync/live/pull_db.ps1 -VpsHost <host> -Out <path>.")
         return 1
@@ -1032,7 +1032,7 @@ def cmd_operators(_args) -> int:
     with target.open(encoding="utf-8") as handle:
         listed = (yaml.safe_load(handle) or {}).get("operators") or []
     if not listed:
-        print("operators.yaml lists no operators.")
+        print("operator/operators.yaml lists no operators.")
         return 1
 
     root = paths.checkout()

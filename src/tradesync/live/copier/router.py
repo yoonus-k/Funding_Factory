@@ -309,6 +309,22 @@ def risk_pct_for(account: sqlite3.Row, policy: sqlite3.Row) -> float:
 
     `max_risk_pct` still clips it: a per-account number the operator can raise
     needs a fleet-wide ceiling above it, or one bad edit sizes one order at 40%.
+
+    **A RISK_PCT NEAR ZERO IS A LEGITIMATE SETTING AND MUST NOT BE "FIXED".**
+    The live account has run at `0.001`, which is $1 on a $100k base and looks
+    exactly like a misplaced decimal point. It is deliberate: FundedNext
+    requires a minimum number of distinct TRADING DAYS before a phase can be
+    cleared, and the cheapest way to tick one off is an order at the broker's
+    minimum lot. Sizing to ~$1 is how you get `0.01` lots out of
+    `RawRiskLots` without putting real money at risk on a day that exists only
+    to be counted.
+
+    So the fleet is not "trading air" -- it is trading the calendar, and the
+    real position on that account comes from elsewhere. Anyone reading this
+    column as a fault should ask what the firm's `min_trading_days` is first.
+    Recorded here because the obvious correction -- setting it back to 1.0 --
+    would put a full-size order on a live evaluation on a day nobody intended
+    to trade.
     """
     return min(float(account["risk_pct"] or 0.0),
                float(policy["max_risk_pct"] or 100.0))

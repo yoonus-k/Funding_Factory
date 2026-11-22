@@ -65,8 +65,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
 STATE = ROOT / "storage" / "onboard-state.json"
-OPERATOR = ROOT / "operator.yaml"
-EXAMPLE = ROOT / "operator.example.yaml"
+OPERATOR = ROOT / "operator" / "operator.yaml"
+EXAMPLE = ROOT / "operator" / "operator.example.yaml"
 
 STAGES = ["preflight", "interview", "provision", "control", "seed",
           "agents", "terminals", "verify", "handover"]
@@ -329,7 +329,7 @@ def write_operator(cfg: dict) -> None:
         backup = OPERATOR.with_suffix(".yaml.bak")
         shutil.copy2(OPERATOR, backup)
         say("did", f"existing operator.yaml copied to {backup.name}")
-    text = ("# Written by onboard.py. Gitignored. See operator.example.yaml\n"
+    text = ("# Written by onboard.py. Gitignored. See operator/operator.example.yaml\n"
             "# for what every field means and why nothing secret is in here.\n")
     OPERATOR.write_text(text + yaml.safe_dump(cfg, sort_keys=False),
                         encoding="utf-8")

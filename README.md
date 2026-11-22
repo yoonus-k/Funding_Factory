@@ -3,6 +3,38 @@
 Mirrors prop-firm trades onto a personal account, so a failed challenge is paid
 for by the hedge instead of out of pocket.
 
+---
+
+## Start here
+
+**Standing this up on your own PC and your own VPS:**
+
+```bash
+git clone <this repo> && cd Funding_Factory
+python onboard.py --dry-run     # the plan, changing nothing
+python onboard.py               # the interview, then nine stages over SSH
+```
+
+Read **[docs/guide/install.md](docs/guide/install.md)** first — it lists the
+seven things you must have before you start (a VPS, a domain with an A record,
+a challenge, a **funded** hedge account, the firm's eight rule numbers, a
+Telegram bot, your capital figure), none of which can be automated.
+
+**It ends in shadow.** The factory computes every hedge and places nothing
+until you deliberately arm it, and there is no flag on the installer that
+changes that. The runbook has always said three to four weeks, and an installer
+is exactly what makes skipping that easy.
+
+**Handing it to someone else:** [docs/guide/handover.md](docs/guide/handover.md).
+What they get, what they must bring, what you must not hand over, and what is
+still yours to answer.
+
+**Is it ready for that?**
+[docs/reference/production_readiness.md](docs/reference/production_readiness.md)
+is an honest review with the open gaps ranked.
+
+---
+
 **One repository, three parts, two Python runtimes.** They were two repositories
 until they were merged; nothing had to be rewired, because neither half ever
 imported the other — they talk over HTTP and always did.

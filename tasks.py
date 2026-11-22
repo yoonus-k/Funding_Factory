@@ -114,7 +114,7 @@ def check() -> None:
 # you discover long after "a deploy that only touched the API".
 # **AND ALL THREE USED TO BE LITERALS HERE**, which made this file one
 # operator's. `operator.yaml` owns them now (gitignored, with
-# `operator.example.yaml` tracked beside it), and `require` exits with what to
+# `operator/operator.example.yaml` tracked beside it), and `require` exits with what
 # do rather than falling back: the only value a fallback could offer is the
 # PREVIOUS operator's control host, and deploying there is the exact accident
 # untracking the configs was for.
@@ -126,7 +126,7 @@ def deploy() -> None:
     host = operator.require("control", "host",
                             what="the SSH target to deploy to")
     domain = operator.require("control", "domain",
-                              what="see the warning in operator.example.yaml: "
+                              what="see the warning in operator/operator.example.yaml: "
                                    "an empty domain publishes the keyless EA "
                                    "endpoints with Caddy's auth matcher "
                                    "bypassed")
