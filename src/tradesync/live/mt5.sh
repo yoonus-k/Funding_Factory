@@ -30,7 +30,24 @@ export WINEDEBUG=-all
 # not, because it was not in this list. The fleet then sat perfectly healthy
 # with nothing to copy -- the worst-looking state there is, since every slave
 # reads online. It is last so the slaves still come up left to right.
-ALL='1 2 3 4 5 M'
+# **DERIVED, NOT TYPED.** It was the literal `'1 2 3 4 5 M'`, which is a list
+# that has to be remembered -- and once a terminal can be CREATED from the
+# dashboard, a hand-written list is one that silently stops covering the
+# newest one. `mt5 start` would skip it, `mt5-fleet.service` would never
+# manage it, and the next package upgrade would leave it down with everything
+# around it looking healthy. Read off the filesystem, numerics first and in
+# order, master last so the slaves still come up left to right.
+#
+# The literal remains as the fallback for the case where the prefix is not
+# there at all, so this script still parses and prints usage off-box.
+_discover_all() {
+    found=$(ls -d /root/.wine/drive_c/MT5-* 2>/dev/null \
+            | sed 's|.*/MT5-||' | grep -E '^[0-9]+$' | sort -n | tr '\n' ' ')
+    [ -d /root/.wine/drive_c/MT5-M ] && found="$found M"
+    printf '%s' "$found"
+}
+ALL=$(_discover_all)
+[ -z "$ALL" ] && ALL='1 2 3 4 5 M'
 WINDOW_TIMEOUT=90          # seconds to wait for a terminal's window to appear
 
 # The profile MT5 actually loads in portable mode. Cleared before every launch:
@@ -569,6 +586,92 @@ case "${1:-status}" in
         echo "         (not while the account holds a position)"
     fi ;;
 
+  clone)
+    # MAKE A NEW TERMINAL FROM AN EXISTING ONE.
+    #
+    # usage: mt5 clone <source N> <new N>
+    #
+    # A portable MT5 tree is self-contained by definition, which is what
+    # makes this both faster and more reproducible than running the installer
+    # again -- six installer runs give six subtly different trees, and the
+    # difference surfaces months later as one terminal behaving unlike its
+    # siblings.
+    #
+    # **IT DOES NOT INHERIT IDENTITY.** Four things are stripped, and each
+    # would be a real fault if carried over:
+    #
+    #   startup.ini   the source's LOGIN. A clone that logs into the account
+    #                 it was copied from is two terminals on one login.
+    #   MQL5/Presets  the source's SLAVE_ID. Worse than a wrong one: the
+    #                 router hands both terminals the same decisions and
+    #                 their telemetry overwrites one node row.
+    #   Profiles      the source's charts, which carry its attached expert.
+    #   logs          somebody else's history, which `mt5 ea` would read.
+    #
+    # The .ex5 files under MQL5/Experts ARE kept, deliberately -- they are
+    # the same build for every terminal and copying them is the point.
+    src=${2:-}; dst=${3:-}
+    [ -z "$src" ] || [ -z "$dst" ] && { echo "usage: mt5 clone <source N> <new N>" >&2; exit 2; }
+    case "$dst" in ''|*[!0-9]*) echo "clone: the new terminal must be a number" >&2; exit 2 ;; esac
+    sdir="/root/.wine/drive_c/MT5-$src"
+    ddir="/root/.wine/drive_c/MT5-$dst"
+    [ -f "$sdir/terminal64.exe" ] || { echo "clone: MT5-$src is not a terminal" >&2; exit 2; }
+    [ -e "$ddir" ] && { echo "clone: MT5-$dst already exists -- refusing" >&2; exit 2; }
+
+    # The CPU budget is real and this is where someone finds out. ~0.35 of
+    # load per running terminal was measured on 2 vCPU; past ~2.0 the
+    # terminals start missing polls, which reads as a copier bug rather than
+    # as a full machine. A warning, not a refusal: the operator may be
+    # building one to replace another.
+    running=0
+    for t in $ALL; do [ -n "$(pid_of "$t")" ] && running=$((running + 1)); done
+    cores=$(nproc 2>/dev/null || echo 2)
+    if [ "$running" -ge $((cores * 2)) ]; then
+        echo "clone: !! $running terminals already running on $cores vCPU." >&2
+        echo "       Past ~2.0 load they miss polls. Creating it anyway;" >&2
+        echo "       it stays PARKED until you start it." >&2
+    fi
+
+    echo "MT5-$dst  copying MT5-$src ..."
+    cp -a "$sdir" "$ddir"
+    rm -f "$ddir/startup.ini"
+    rm -rf "$ddir/MQL5/Presets" "$ddir/logs" "$ddir/MQL5/Logs" \
+           "$ddir/$PROFILE_REL"
+    # Born parked, so that creating one never starts it. Waking it is a
+    # separate act, after it has been given a login and a password.
+    mkdir -p "$PARK_DIR" && touch "$PARK_DIR/$dst"
+    echo "MT5-$dst  created, PARKED, with no login and no SLAVE_ID"
+    echo "MT5-$dst  next:  mt5 preset $dst --slave-id <id>"
+    echo "MT5-$dst         mt5 writeini $dst --login L --server S --expert Trade_S --params trade_slave.set"
+    echo "MT5-$dst         mt5 setpass $dst"
+    echo "MT5-$dst         mt5 start $dst" ;;
+
+  destroy)
+    # REMOVE A TERMINAL ENTIRELY. The opposite of clone, and the only
+    # command here that deletes anything.
+    #
+    # usage: mt5 destroy N --confirm N
+    #
+    # The id has to be typed back, because a dialog you can dismiss with the
+    # return key is not a confirmation -- the same rule `account_delete`
+    # follows. It refuses while the terminal is running, since a tree pulled
+    # out from under a live MT5 is how a profile gets corrupted.
+    n=${2:-}; shift 2 2>/dev/null || shift $#
+    dconfirm=""
+    while [ $# -gt 0 ]; do
+        case "$1" in --confirm) dconfirm=${2:-}; shift 2 ;; *) shift ;; esac
+    done
+    [ -z "$n" ] && { echo "usage: mt5 destroy N --confirm N" >&2; exit 2; }
+    dir="/root/.wine/drive_c/MT5-$n"
+    [ -d "$dir" ] || { echo "MT5-$n  no such terminal" >&2; exit 2; }
+    [ "$n" = "M" ] && { echo "MT5-M is the master -- refusing" >&2; exit 2; }
+    [ -n "$(pid_of "$n")" ] && { echo "MT5-$n is RUNNING -- stop it first" >&2; exit 2; }
+    [ "$dconfirm" = "$n" ] || { echo "MT5-$n  rerun with --confirm $n" >&2; exit 2; }
+    rm -rf "$dir"; rm -f "$PARK_DIR/$n"
+    echo "MT5-$n  destroyed"
+    echo "         its ACCOUNT and its trade record are untouched -- this"
+    echo "         removed a directory, not an evaluation." ;;
+
   preset)
     # THE EA'S INPUTS, AS A FILE, WITH THE COLLISION GUARD THAT MATTERS.
     #
@@ -940,6 +1043,7 @@ case "${1:-status}" in
      echo "                          a slave without it reports as Slave_01" >&2
      echo "                      (no --expert = no Expert= line, which is" >&2
      echo "                       CORRECT for the hedge terminal)" >&2
+     echo "       mt5 clone <source N> <new N>   |   mt5 destroy N --confirm N" >&2
      echo "       mt5 preset N --slave-id ID [--api-url URL] [--name F.set]" >&2
      echo "       mt5 install-ea <file.ex5> [N...]" >&2
      exit 2 ;;

@@ -56,6 +56,12 @@ app.include_router(control_api.router)
 from tradesync.live.routes import factory_api  # noqa: E402
 app.include_router(factory_api.router)
 
+# The terminals. Its own router because what it operates is the AGENT half --
+# it shells out to /usr/local/bin/mt5 and reads the Wine tree -- reached from
+# the control half, and keeping that in one file makes the boundary visible.
+from tradesync.live.routes import terminal_api  # noqa: E402
+app.include_router(terminal_api.router)
+
 
 def init_db():
     """Create the database if it is not there, then bring it to the current schema.
