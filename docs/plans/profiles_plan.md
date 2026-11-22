@@ -16,6 +16,11 @@
 > only in how one master's trades reach several fleets. The fan-out's per-box FIFO
 > queue is the same code the relay needs in the master, so building the fan-out
 > first wastes nothing.
+>
+> **Read [profile_layer_plan.md](profile_layer_plan.md) first.** It sits above this
+> document: what a profile *is*, which of the five layers may cross one, and a
+> measurement of whether a fleet holding two people's accounts is worth building.
+> It does not change anything below — it is the gate in front of it.
 
 ## The question
 
