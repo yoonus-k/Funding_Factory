@@ -40,6 +40,31 @@ operator:
   # arrangement anyway.
   coordination: standalone
 
+# ---------------------------------------------------------------------------
+# SEVERAL OPERATORS REPORTING INTO ONE PLACE -- there is nothing to configure
+# here, and this note is where you would have gone looking for it.
+#
+# Telegram mutes a TOPIC, not a chat, so the arrangement is one supergroup with
+# Forum topics on and a topic PAIR per operator. Each box keeps its own
+# `tradesync.env` and sets:
+#
+#   TRADESYNC_TELEGRAM_BOT_TOKEN      the same bot is fine for all of them
+#   TRADESYNC_TELEGRAM_CHAT_ID        the same supergroup
+#   TRADESYNC_TELEGRAM_ALERT_THREAD   THIS operator's alerts topic
+#   TRADESYNC_TELEGRAM_ACTIVITY_THREAD  THIS operator's activity topic
+#
+# `operator.id` above is what makes it readable: every outbound message is
+# prefixed with it, so a line that used to read "FAIL LINE BREACHED" and name
+# no fleet now says which one. Before that the two boxes produced byte-
+# identical messages. Set the id even if you never share a group -- it costs
+# nothing and it is the thing you will wish had been set.
+#
+# There is no second bot token and no second chat: one group means one
+# permission surface, where two would be two secrets and two chances for one
+# to be misconfigured silently. And the channel is OUTBOUND ONLY -- no webhook
+# and no bot commands, so a group membership can never act on a fleet.
+# ---------------------------------------------------------------------------
+
 control:
   # The SSH target for `pull_db.ps1` and `push.ps1`. An IP, or a name from
   # ~/.ssh/config.
