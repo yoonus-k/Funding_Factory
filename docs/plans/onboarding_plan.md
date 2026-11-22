@@ -1,15 +1,33 @@
 # Onboarding — a second operator, on their own PC and their own VPS
 
-> **Status: planned, not built.** Nothing in this document has shipped.
+> **Status: BUILT, 2026-11-22. Phases 0–5 are in.** Phase 6 (master fan-out) is
+> parked — see [`profile_layer_plan.md` §2.1](profile_layer_plan.md), where the
+> decision that each operator trades their own accounts retired it.
+>
+> | phase | shipped as |
+> |---|---|
+> | **0** de-personalise | `operator.yaml` + `src/tradesync/operator.py` + `checks/operator.py`; `agents/*.yaml` untracked with `.example` files |
+> | **1** provision | `deploy/provision_vps.sh` — `--doctor` reports **0 findings** against the live box |
+> | **2** seed | `fleetctl bootstrap` — idempotent, policy first, opens no lineage |
+> | **3** terminals | `mt5 writeini` (no `Expert=` unless asked) and `mt5 install-ea` |
+> | **4** the wizard | `onboard.py` — nine stages, `--dry-run` / `--doctor` / `--resume` |
+> | **5** one runbook | [`docs/guide/install.md`](../guide/install.md); the three old guides become reference |
+>
+> The sections below are the design and the reasoning, kept as written. Where
+> the implementation departed from them it is noted inline — §5's step 7 is the
+> main one: the hedge account row is **discovered** from the agent's first
+> heartbeat (`factory._discover_hedge_account`), so `bootstrap` must not create
+> it and does not.
 >
 > It answers one question: *can a second person be handed this system and get it
 > running on their own machines, prompted for what only they know, without coming
 > back to the author?*
 >
-> **Today: no.** But the gap is smaller than it looks, and it is not evenly
-> distributed — the agent half is already close to one-click and the VPS half has
-> no installer at all. The honest shape of the work is **de-personalise, then
-> provision, then seed, then wrap**, in that order.
+> **When this was written: no.** The gap was smaller than it looked, and not
+> evenly distributed — the agent half was already close to one-click and the VPS
+> half had no installer at all. The shape of the work was **de-personalise, then
+> provision, then seed, then wrap**, in that order, and that is the order it was
+> built in.
 >
 > This is the sequel to [`profiles_plan.md`](profiles_plan.md), which already
 > settled the architecture question: **one deployment per trader, because the prop

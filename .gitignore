@@ -17,8 +17,11 @@ dist/
 # they are safe to name in a message and unsafe to inherit from somebody else.
 # They are untracked so that a clone belongs to whoever filled it in rather
 # than to whoever committed it. `.example` files are tracked beside each.
-/operator.yaml
-/operators.yaml
+# The trailing `*` covers `operator.yaml.bak`, which `onboard.py` writes before
+# it overwrites an existing file -- a backup of a gitignored file is not less
+# private than the file.
+/operator.yaml*
+/operators.yaml*
 
 # ---- the agents (prop_hedge/) ---------------------------------------------
 # Machine-local setup state written by the setup window.

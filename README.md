@@ -112,6 +112,7 @@ call:
 
 | file | what |
 |---|---|
+| `onboard.py` | **start here on a new box.** The interview + nine stages that stand the whole system up on your own PC and VPS. `--dry-run`, `--doctor`, `--resume`; it ends in shadow and has no flag that does otherwise. See [docs/guide/install.md](docs/guide/install.md) |
 | `tasks.py` | **the one place that knows how to run things**: `lint`, `test`, `test-all`, `check`, `audit`, `deploy`, `clean` |
 | `Makefile` | delegates to `tasks.py`, for machines that have `make` |
 | `dashboard.py` | `streamlit run dashboard.py` — the simulator's page |

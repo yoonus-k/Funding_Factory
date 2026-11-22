@@ -883,6 +883,19 @@ def cmd_bootstrap(args) -> int:
         #    evaluation nothing is sent to -- bound, online, and silent.
         if account_id is None:
             _boot_say("seat", "skip", "no account yet")
+        elif fleet.is_factory_account(conn, account_id):
+            # **A FACTORY ACCOUNT HOLDS NO SEAT, AND THAT IS NOT AN OVERSIGHT.**
+            # `router.evaluate` gives the factory's one account a clause of its
+            # own: it skips seating, the ladder rung and the duty cycle,
+            # because all three answer "how do I share one signal across many
+            # accounts" and the factory has one. `control.seat` refuses it
+            # outright. Caught by dry-running this against a snapshot of the
+            # live database, where it read "would seat at eval2" against an
+            # account that must never be seated -- in a real run that is a
+            # refusal, which is correct and also looks like a broken install.
+            _boot_say("seat", "ok",
+                      "not seated -- it is a Funding Factory account, which "
+                      "skips the ladder by design")
         else:
             held = conn.execute(
                 "SELECT phase, seat_index FROM occupancy "
