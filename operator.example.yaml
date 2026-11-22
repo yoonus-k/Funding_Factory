@@ -65,6 +65,90 @@ operator:
 # and no bot commands, so a group membership can never act on a fleet.
 # ---------------------------------------------------------------------------
 
+# ===========================================================================
+# WHAT THE DATABASE NEEDS SEEDING WITH.  `fleetctl.py bootstrap` reads this.
+#
+# **THE ORDER IT WRITES THEM IN IS LOAD-BEARING AND IS NOT YOURS TO CHOOSE.**
+# Until a fleet_policy row exists the router has no opinion and every slave is
+# refused with a 503 -- deliberately, because serving everything instead would
+# silently be `copy-all`. `bootstrap` does policy first, always.
+#
+# This block is NOT the agents' config. `agents/prop.yaml` tells the agent
+# PROCESS which terminal to drive; this tells the DATABASE which evaluation it
+# is holding and what rules it is judged by. They share the login and nothing
+# else, and they are written by different things at different times -- the
+# setup window writes the first, this writes the second.
+# ===========================================================================
+fleet:
+  firm:
+    # Matches a file in src/tradesync/config/firms/ to be imported from YAML.
+    # If there is no file, bootstrap takes the eight REQUIRED_FIRM_FIELDS from
+    # the keys below instead.
+    id: ""
+
+    # **THESE HAVE NO DEFAULTS AND bootstrap WILL NOT INVENT THEM.** Read them
+    # off the firm's own terms. A fail line guessed on your behalf reads
+    # healthy right up until the firm closes the account -- which is the whole
+    # reason `REQUIRED_FIRM_FIELDS` ships empty.
+    #
+    # Only needed when there is no YAML for this firm:
+    # eval_fee: 0
+    # eval_start_balance: 100000
+    # eval_p1_target_pct: 8
+    # eval_p2_target_pct: 5
+    # eval_fail_pct: 10
+    # funded_start_balance: 100000
+    # funded_lock_pct: 5
+    # funded_fail_pct: 10
+
+    # The live-only rules. No YAML carries these, because the simulator's
+    # engine cannot read them -- and the daily limit fails more evaluations
+    # than the total drawdown does.
+    # daily_loss_pct: 5.0
+    # daily_reset_hour_utc: 0
+    # drawdown_is_trailing: 0
+    # min_trading_days: 0
+    # copy_trading_allowed: 0
+
+    # The firm's total funded allocation for ONE trader (schema v45). It WARNS
+    # and never refuses -- the firm's own allocation page is the authority and
+    # this is a hand-typed copy of it. Leave it out for no ceiling.
+    # max_funded_capital: 400000
+
+  prop:
+    # The evaluation you bought. The login is the one thing that has to be
+    # right everywhere: here, in agents/prop.yaml, and in the terminal.
+    login: ""
+    server: ""
+    label: ""
+    phase: eval1              # eval1 | eval2 | funded
+    starting_balance: 100000
+    risk_pct: 1.0             # what ONE trade may lose. Clipped by the policy.
+    fee: 0                    # TYPED, not looked up: the firm's number is a
+                              # list price and knows nothing about your
+                              # discount code, your reset, or the account that
+                              # came free in a promotion.
+
+    # **THE SLAVE EA'S `SLAVE_ID`, CHARACTER FOR CHARACTER.** It travels as
+    # `X-Node-Id` and it is identity, not authentication -- an unknown id
+    # routes to NOTHING, which is the safe direction and also the silent one.
+    # The node appears in the database by itself the first time the EA posts,
+    # so if bootstrap says it has never reported, start the terminal and re-run.
+    node_id: ""
+
+  hedge:
+    # Two brokers rarely name gold the same. `prop:hedge`, and an empty map
+    # means they match. A map pointing at a symbol that does not exist is a
+    # hedge that cannot be placed, so ask the live account what it actually
+    # offers rather than assuming the suffix.
+    symbol_map: ""
+
+# **THERE IS NO `execute: true` HERE AND THERE NEVER WILL BE.** The factory
+# ships execute=0 / confirm=1, which IS shadow mode; the runbook says three to
+# four weeks of it and "do not skip it"; and an installer is precisely what
+# makes skipping easy. `bootstrap` asserts shadow and never sets it. Going
+# live is a separate deliberate act by someone who has read the numbers.
+
 control:
   # The SSH target for `pull_db.ps1` and `push.ps1`. An IP, or a name from
   # ~/.ssh/config.
@@ -78,6 +162,16 @@ control:
   # endpoints on the public internet -- and `/telegram/signal` feeds trades
   # INTO the copier. Found in exactly that state on 2026-11-22.
   domain: ""
+
+  # How many MT5 terminals this box runs. **IT IS A CPU BUDGET, NOT A
+  # PREFERENCE.** Measured on a 2 vCPU box: two terminals up sat at load ~1.0 --
+  # half the machine for two of them. Above ~2.0 the terminals start missing
+  # polls, which reads as a copier bug rather than as a full CPU.
+  #
+  # **START AT 2**: one prop terminal and one hedge terminal is everything the
+  # Funding Factory needs. The five-seat ladder is the SIMULATOR's default and
+  # the copier's capability, not a starting requirement.
+  terminals: 2
 
   # Ports ufw must keep open besides SSH and the API. The deploy turns ufw ON,
   # and this box also serves the MT5 terminals over XRDP (3389) and VNC

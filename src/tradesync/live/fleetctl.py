@@ -684,6 +684,303 @@ def cmd_operator(args) -> int:
         return 0
 
 
+# ---------------------------------------------------------------------------
+# bootstrap  (onboarding_plan.md phase 2)
+# ---------------------------------------------------------------------------
+# **EIGHT MANUAL STEPS ACROSS THREE RUNBOOKS, AND THE ORDER IS LOAD-BEARING.**
+# Until a `fleet_policy` row exists `router.routed_instructions` raises
+# `NoPolicy` and every slave is refused with a 503 -- which is deliberate and
+# must stay (serving everything instead would silently be `copy-all`, the arm
+# `checks/doctrine.py` section 5 measures as paying a losing trader nothing in
+# 19 runs out of 25). So the policy goes in FIRST, always, and a new operator
+# who seeds in the obvious order -- buy an account, add it, wonder why nothing
+# copies -- spends an evening on it.
+#
+# Three rules this command keeps:
+#
+#   * **It refuses rather than guesses.** A firm's eight numbers have no
+#     defaults for the reason `REQUIRED_FIRM_FIELDS` has none: a fail line
+#     invented on your behalf reads healthy right up until the firm closes the
+#     account. A missing value names the key and stops.
+#   * **It is idempotent.** Every step looks before it acts and says what it
+#     found, so a half-finished run is resumed by running it again.
+#   * **IT DOES NOT OPEN A LINEAGE AND CANNOT BE TOLD TO.** The factory's
+#     shipped `execute=False` / `require_confirm=True` is shadow mode, the
+#     runbook says three to four weeks of it and "do not skip", and an
+#     installer is exactly what makes skipping easy. Going live is a separate
+#     act by someone who has read the numbers.
+STEPS = ("policy", "firm", "account", "seat", "bind", "factory")
+
+
+def _boot_say(label: str, state: str, detail: str = "") -> None:
+    """`state` is one of ok / did / skip / WARN / FAIL."""
+    print(f"  {state:<4}  {label}" + (f"  {detail}" if detail else ""))
+
+
+def _need(cfg: dict, *keys: str, what: str):
+    """A value out of `operator.yaml`'s `fleet:` block, or exit saying which."""
+    node = cfg
+    for key in keys:
+        if not isinstance(node, dict) or key not in node:
+            node = None
+            break
+        node = node[key]
+    if node is None or node == "":
+        sys.exit(f"operator.yaml: fleet.{'.'.join(keys)} is not set -- {what}")
+    return node
+
+
+def cmd_bootstrap(args) -> int:
+    """Seed a virgin database from `operator.yaml`, in the one correct order."""
+    from tradesync import operator as op
+
+    cfg = op.value("fleet", fallback=None)
+    if cfg is None:
+        sys.exit("operator.yaml has no `fleet:` block. Copy the one in "
+                 "operator.example.yaml and fill it in -- it holds the firm's "
+                 "rules and the prop account, which nothing can guess for you.")
+
+    firm_id = _need(cfg, "firm", "id", what="which firm's rules this fleet is held to")
+    login = str(_need(cfg, "prop", "login", what="the prop account's broker login"))
+    node_id = _need(cfg, "prop", "node_id",
+                    what="the slave EA's SLAVE_ID -- it must match exactly, "
+                         "because an unknown node id routes to NOTHING")
+    server = cfg.get("prop", {}).get("server") or ""
+    phase = cfg.get("prop", {}).get("phase") or "eval1"
+    balance = cfg.get("prop", {}).get("starting_balance")
+    risk = float(cfg.get("prop", {}).get("risk_pct") or 1.0)
+    fee = cfg.get("prop", {}).get("fee")
+    label = cfg.get("prop", {}).get("label") or f"{firm_id}-{login}"
+    firm_rules = {k: v for k, v in (cfg.get("firm") or {}).items() if k != "id"}
+    symbol_map = (cfg.get("hedge") or {}).get("symbol_map") or ""
+
+    if args.dry_run:
+        print("DRY RUN -- nothing below is written.\n")
+
+    with get_db() as conn:
+        _ensure(conn)
+        print(f"Seeding from operator.yaml  (firm {firm_id}, login {login}, "
+              f"node {node_id})\n")
+
+        # 1. THE POLICY, FIRST, ALWAYS.
+        try:
+            router.current_policy(conn)
+            _boot_say("fleet policy", "ok", "already in force")
+        except router.NoPolicy:
+            if args.dry_run:
+                _boot_say("fleet policy", "skip", f"would import {args.defaults}")
+            else:
+                result = control.policy_import(conn, args.defaults, actor=ACTOR)
+                if not result.get("ok", True):
+                    _boot_say("fleet policy", "FAIL", result.get("error", ""))
+                    return 1
+                _boot_say("fleet policy", "did", f"imported from {args.defaults}")
+
+        # 2. THE FIRM, then its live-only rules.
+        exists = conn.execute("SELECT 1 FROM firm WHERE firm_id=?",
+                              (firm_id,)).fetchone()
+        if exists:
+            _boot_say(f"firm {firm_id}", "ok", "already on file")
+        elif args.dry_run:
+            _boot_say(f"firm {firm_id}", "skip", f"would import from {args.firms}")
+        else:
+            # **ONLY THIS FIRM.** `firm_import` takes a directory and imports
+            # everything in it, so seeding a FundedNext box also filed the
+            # simulator's `reference` firm -- and `fleet_view` starts drawing
+            # the `firm` column the moment a second one exists, on a fleet that
+            # has one. Import is attempted only when there is a YAML for the
+            # firm actually being set up.
+            has_yaml = (Path(args.firms) / f"{firm_id}.yaml").is_file()
+            names: list[str] = []
+            if has_yaml:
+                got = control.firm_import(conn, args.firms)
+                names = [d["firm_id"] for d in got.get("imported", [])]
+            if firm_id not in names and not conn.execute(
+                    "SELECT 1 FROM firm WHERE firm_id=?", (firm_id,)).fetchone():
+                # **A PROMPT, NOT A DEFAULT.** There is no YAML for this firm,
+                # so the eight numbers have to come from the firm's own terms.
+                missing = [f for f in control.REQUIRED_FIRM_FIELDS
+                           if firm_rules.get(f) is None]
+                if missing:
+                    _boot_say(f"firm {firm_id}", "FAIL",
+                              "no YAML for it and these have no defaults: "
+                              + ", ".join(missing))
+                    print("\nRead them off the firm's own terms and put them "
+                          "under fleet.firm in operator.yaml. A fail line "
+                          "guessed on your behalf\nreads healthy right up "
+                          "until the firm closes the account.")
+                    return 1
+                added = control.firm_add(
+                    conn, firm_id=firm_id,
+                    label=firm_rules.get("label") or firm_id,
+                    **{f: float(firm_rules[f]) for f in control.REQUIRED_FIRM_FIELDS},
+                )
+                if not added["ok"]:
+                    _boot_say(f"firm {firm_id}", "FAIL", added["error"])
+                    return 1
+                _boot_say(f"firm {firm_id}", "did", "added from operator.yaml")
+            else:
+                _boot_say(f"firm {firm_id}", "did", f"imported from {args.firms}")
+
+        # **ONLY THE ONES THAT DIFFER.** `firm_set` reports everything it was
+        # handed, so passing the whole block made an idempotent re-run print
+        # "did ... 12 fields" when it had changed nothing -- and `did` against
+        # `ok` is the entire signal of a command you are meant to be able to
+        # run twice. Compared here rather than in `firm_set`, which is a
+        # setter and is right to write what it is told.
+        current = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                               (firm_id,)).fetchone()
+        differs = {}
+        for key, value in firm_rules.items():
+            if key not in control.FIRM_SETTABLE:
+                continue
+            was = current[key] if current is not None and key in current.keys() else None
+            try:
+                same = was is not None and float(was) == float(value)
+            except (TypeError, ValueError):
+                same = str(was) == str(value)
+            if not same:
+                differs[key] = value
+        if not differs:
+            _boot_say("firm rules", "ok", "all match operator.yaml")
+        elif args.dry_run:
+            _boot_say("firm rules", "skip",
+                      f"would set {', '.join(sorted(differs))}")
+        else:
+            changed = control.firm_set(conn, firm_id, differs)
+            if changed.get("ok"):
+                _boot_say("firm rules", "did", ", ".join(sorted(differs)))
+            else:
+                _boot_say("firm rules", "FAIL", changed.get("error", ""))
+
+        # 3. THE ACCOUNT.
+        row = conn.execute(
+            "SELECT account_id FROM prop_account "
+            "WHERE broker_login=? AND closed_at IS NULL", (login,)).fetchone()
+        if row:
+            account_id = int(row["account_id"])
+            _boot_say(f"account {login}", "ok", f"is account {account_id}")
+        elif args.dry_run:
+            account_id = None
+            _boot_say(f"account {login}", "skip",
+                      f"would add at {phase}, risk {risk}%")
+        else:
+            added = control.account_add(
+                conn, firm_id=firm_id, login=login, server=server, label=label,
+                phase=phase, starting_balance=balance, fee=fee,
+                risk_pct=risk, actor=ACTOR)
+            if not added["ok"]:
+                _boot_say(f"account {login}", "FAIL", added["error"])
+                return 1
+            account_id = int(added["account_id"])
+            _boot_say(f"account {login}", "did",
+                      f"account {account_id}, start "
+                      f"{added['starting_balance']:,.0f}, risk {risk}%")
+            if added.get("warning"):
+                _boot_say("firm ceiling", "WARN", added["warning"])
+
+        # 4. THE SEAT. Routing goes to SEATS, so an unseated account is a live
+        #    evaluation nothing is sent to -- bound, online, and silent.
+        if account_id is None:
+            _boot_say("seat", "skip", "no account yet")
+        else:
+            held = conn.execute(
+                "SELECT phase, seat_index FROM occupancy "
+                "WHERE account_id=? AND to_seq IS NULL", (account_id,)).fetchone()
+            if held:
+                _boot_say("seat", "ok",
+                          f"{held['phase']} S{int(held['seat_index']) + 1}")
+            elif args.dry_run:
+                _boot_say("seat", "skip", f"would seat at {phase}")
+            else:
+                seated = control.seat(conn, account_id, phase, actor=ACTOR)
+                if not seated["ok"]:
+                    _boot_say("seat", "FAIL", seated.get("error", ""))
+                else:
+                    _boot_say("seat", "did",
+                              f"{phase} S{int(seated['seat_index']) + 1}, "
+                              f"first signal {seated.get('start_seq')}")
+
+        # 5. THE BINDING. The node id must match the EA's `SLAVE_ID` exactly:
+        #    an unknown id routes to nothing, which is the safe direction and
+        #    also the silent one.
+        bound = conn.execute("SELECT account_id FROM node WHERE node_id=?",
+                             (node_id,)).fetchone()
+        if bound is None:
+            _boot_say(f"node {node_id}", "WARN",
+                      "has never reported -- it appears by itself once the EA "
+                      "posts once, then re-run this")
+        elif bound["account_id"] is not None:
+            _boot_say(f"node {node_id}", "ok",
+                      f"bound to account {bound['account_id']}")
+        elif args.dry_run or account_id is None:
+            _boot_say(f"node {node_id}", "skip",
+                      f"would bind to account {account_id}")
+        else:
+            res = fleet.bind_node(conn, node_id, account_id)
+            if not res.get("ok", True):
+                _boot_say(f"node {node_id}", "FAIL", res.get("error", ""))
+            else:
+                _boot_say(f"node {node_id}", "did", f"bound to {account_id}")
+
+        # 6. THE FACTORY POLICY -- the symbol map only.
+        #
+        #    **`execute` AND `require_confirm` ARE NOT TOUCHED HERE.** They
+        #    ship False/True, which IS shadow mode, so the correct action is
+        #    none at all. Asserted rather than set, so that a box which has
+        #    already been taken live is reported and not quietly disarmed.
+        pol = dict(hedger.policy(conn))
+        if symbol_map and pol.get("symbol_map") != symbol_map:
+            if args.dry_run:
+                _boot_say("factory symbol map", "skip", f"would set {symbol_map}")
+            else:
+                res = factory.set_policy(conn, {"symbol_map": symbol_map},
+                                         actor=ACTOR)
+                if not res.get("ok", True):
+                    _boot_say("factory symbol map", "FAIL",
+                              res.get("reason") or res.get("error", ""))
+                else:
+                    _boot_say("factory symbol map", "did", symbol_map)
+        else:
+            _boot_say("factory symbol map", "ok", pol.get("symbol_map") or "(none)")
+
+        shadow = (not pol.get("execute")) and bool(pol.get("require_confirm"))
+        _boot_say("factory arming", "ok" if shadow else "WARN",
+                  "SHADOW (execute=0, confirm=1)" if shadow else
+                  f"execute={int(bool(pol.get('execute')))} "
+                  f"confirm={int(bool(pol.get('require_confirm')))} "
+                  "-- this box is NOT in shadow")
+
+        if not args.dry_run:
+            conn.commit()
+
+        # 7. WHAT IS STILL MISSING. Printed rather than acted on: every item
+        #    needs a human with a payment method, a phone or a legal identity.
+        print("\nSTILL YOURS TO DO -- nothing here can be automated:")
+        todo = []
+        if conn.execute("SELECT COUNT(*) FROM hedge_account").fetchone()[0] == 0:
+            todo.append("the hedge account appears BY ITSELF once the hedge "
+                        "agent reports (factory._discover_hedge_account) -- "
+                        "it is not added by hand")
+        missing_firm = control.firm_list(conn)
+        for entry in missing_firm:
+            if entry["firm_id"] == firm_id and entry.get("unset"):
+                todo.append(f"firm {firm_id} rules still unset: "
+                            + ", ".join(entry["unset"][:6]))
+                break
+        if conn.execute("SELECT COUNT(*) FROM cash_flow WHERE kind='deposit'"
+                        ).fetchone()[0] == 0:
+            todo.append("no capital recorded -- `cash add --kind deposit "
+                        "--amount N`, or every ROI figure has no denominator")
+        todo.append("3-4 WEEKS OF SHADOW. The factory stays execute=0 until "
+                    "you have read the numbers. There is no flag here that "
+                    "changes that.")
+        for item in todo:
+            print(f"  - {item}")
+
+    return 0
+
+
 def _or_dash(value) -> str:
     """A number, or `-` when there is genuinely no answer rather than a zero."""
     return "-" if value is None else str(value)
@@ -1925,6 +2222,19 @@ def main() -> int:
 
     sub.add_parser("overlap", help="how much of the fleet is really one account")\
        .set_defaults(func=cmd_overlap)
+
+    boot = sub.add_parser("bootstrap", help="seed a virgin database from "
+                                            "operator.yaml, in the one correct "
+                                            "order (policy FIRST)")
+    boot.add_argument("--dry-run", action="store_true",
+                      help="print the plan and change nothing")
+    boot.add_argument("--defaults", default=str(
+        Path(__file__).resolve().parents[1] / "config" / "defaults.yaml"),
+        help="the simulator defaults the fleet policy comes from")
+    boot.add_argument("--firms", default=str(
+        Path(__file__).resolve().parents[1] / "config" / "firms"),
+        help="where the firm YAML lives")
+    boot.set_defaults(func=cmd_bootstrap)
 
     who = sub.add_parser("operator", help="who this database belongs to")
     who.add_argument("--id", help="set it (a short slug); omit to show it")

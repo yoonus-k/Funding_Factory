@@ -397,6 +397,127 @@ case "${1:-status}" in
         label_window $n "$win"
         echo "MT5-$n  $(title_of "$win")"
     done ;;
+  writeini)
+    # GENERATE A TERMINAL'S startup.ini. `setpass` has always said "run the
+    # installer" when the file was missing, and **there was no installer** --
+    # every one of these was hand-written, which is how MT5-M came up with no
+    # ini at all and therefore came back from a reboot IDLE, with every slave
+    # below it reading perfectly healthy and nothing being copied.
+    #
+    # usage: mt5 writeini N --login L --server S [--symbol SYM] [--period P]
+    #                        [--expert NAME]
+    #
+    # **NO `Expert=` LINE UNLESS ONE IS ASKED FOR, AND THAT DEFAULT IS THE
+    # WHOLE POINT.** MT5-2 is the hedge terminal: it is driven by Python over
+    # the MetaTrader5 package, not by an expert on a chart, so a missing
+    # `Expert=` there is CORRECT. It was read as a fault on 20 Nov 2026 and
+    # "fixed", which attached `Trade_S` to the hedge broker's terminal; the
+    # heal timer then restarted it and loaded it, next to the hedge agent's own
+    # XAU positions that the EA's duplicate-guard adopts. Defaulting to "no
+    # expert" means the dangerous direction has to be typed out.
+    #
+    # **AND IT PRESERVES AN EXISTING PASSWORD.** Regenerating must not log a
+    # terminal out: MT5 persists credentials only on a CLEAN exit, which an X
+    # server being pulled out from under Wine is not, so `[Common]
+    # Login/Password/Server` is what removes the dependency on a graceful
+    # shutdown entirely.
+    n=${2:-}
+    [ -z "$n" ] && { echo "usage: mt5 writeini N --login L --server S" >&2; exit 2; }
+    shift 2
+    wi_login=""; wi_server=""; wi_symbol="XAUUSD"; wi_period="H1"; wi_expert=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --login)  wi_login=${2:-}; shift 2 ;;
+            --server) wi_server=${2:-}; shift 2 ;;
+            --symbol) wi_symbol=${2:-}; shift 2 ;;
+            --period) wi_period=${2:-}; shift 2 ;;
+            --expert) wi_expert=${2:-}; shift 2 ;;
+            *) echo "writeini: unknown argument $1" >&2; exit 2 ;;
+        esac
+    done
+    [ -z "$wi_login" ] && { echo "writeini: --login is required" >&2; exit 2; }
+    [ -z "$wi_server" ] && { echo "writeini: --server is required" >&2; exit 2; }
+    dir="/root/.wine/drive_c/MT5-$n"
+    [ -d "$dir" ] || { echo "MT5-$n  no terminal directory at $dir" >&2; exit 2; }
+    ini="$dir/startup.ini"
+    # Carried over, never regenerated. An empty value is correct for a terminal
+    # that has not had `setpass` run on it yet.
+    wi_pass=""
+    if [ -f "$ini" ]; then
+        wi_pass=$(awk -F= '/^Password=/ { sub(/^Password=/, ""); print; exit }' "$ini")
+    fi
+    tmp=$(mktemp); chmod 600 "$tmp"
+    {
+        echo "[Common]"
+        echo "Login=$wi_login"
+        echo "Password=$wi_pass"
+        echo "Server=$wi_server"
+        echo "KeepPrivate=1"
+        echo "NewsEnable=0"
+        echo ""
+        echo "[Charts]"
+        echo "ProfileLast=Default"
+        echo ""
+        echo "[StartUp]"
+        echo "Symbol=$wi_symbol"
+        echo "Period=$wi_period"
+        if [ -n "$wi_expert" ]; then
+            echo "Expert=$wi_expert"
+            echo "ExpertParameters="
+        fi
+        echo "AllowLiveTrading=1"
+        echo "AllowDllImport=0"
+        echo "Enabled=1"
+    } > "$tmp"
+    mv "$tmp" "$ini"; chmod 600 "$ini"; chown root:root "$ini" 2>/dev/null || true
+    if [ -n "$wi_expert" ]; then
+        echo "MT5-$n  startup.ini written  login $wi_login  $wi_symbol $wi_period  expert $wi_expert"
+    else
+        echo "MT5-$n  startup.ini written  login $wi_login  $wi_symbol $wi_period  NO EXPERT (correct for the hedge terminal)"
+    fi
+    if [ -z "$wi_pass" ]; then
+        echo "MT5-$n  no password yet -- run: mt5 setpass $n"
+    else
+        echo "MT5-$n  existing password preserved"
+    fi ;;
+
+  install-ea)
+    # DISTRIBUTE A COMPILED EA INTO EVERY TERMINAL THAT NEEDS IT.
+    #
+    # usage: mt5 install-ea <file.ex5> [N...]
+    #
+    # Neither copier EA has an `#include`, which is why each compiles
+    # standalone and why this is a copy rather than a build. It goes to
+    # `MQL5/Experts/` in each terminal's PORTABLE tree -- without `/portable`
+    # MT5 keeps its data in an AppData tree where the distributed EA is not,
+    # which is the whole reason the terminals are portable installs.
+    #
+    # **IT WRITES NO ini AND ATTACHES NOTHING.** Having the file present and
+    # having it attached are different states on purpose: a terminal can carry
+    # an EA it does not run, and the hedge terminal is exactly that case.
+    src=${2:-}
+    [ -z "$src" ] && { echo "usage: mt5 install-ea <file.ex5> [N...]" >&2; exit 2; }
+    [ -f "$src" ] || { echo "install-ea: no such file: $src" >&2; exit 2; }
+    case "$src" in *.ex5) ;; *) echo "install-ea: not an .ex5: $src" >&2; exit 2 ;; esac
+    shift 2
+    targets="$*"; [ -z "$targets" ] && targets="$ALL"
+    base=$(basename "$src")
+    for n in $targets; do
+        dest="/root/.wine/drive_c/MT5-$n/MQL5/Experts"
+        if [ ! -d "/root/.wine/drive_c/MT5-$n" ]; then
+            echo "MT5-$n  no terminal directory -- skipped"; continue
+        fi
+        mkdir -p "$dest"
+        if cmp -s "$src" "$dest/$base"; then
+            echo "MT5-$n  $base already current"
+        else
+            cp "$src" "$dest/$base" && echo "MT5-$n  $base installed"
+        fi
+    done
+    echo
+    echo "A terminal that is RUNNING keeps the copy it loaded at start."
+    echo "Restart the ones you changed:  mt5 restart $targets" ;;
+
   setpass)
     # THE PASSWORD IS TYPED HERE AND NOWHERE ELSE.
     # It is read without echo and written straight into the terminal's own
@@ -667,5 +788,10 @@ case "${1:-status}" in
     done ;;
   *) echo "usage: mt5 {start|stop|restart|label|ea|heal} [N...]" >&2
      echo "       mt5 status   |   mt5 setpass N   |   mt5 savetemplate N" >&2
+     echo "       mt5 writeini N --login L --server S [--symbol SYM]" >&2
+     echo "                      [--period H1] [--expert Trade_S]" >&2
+     echo "                      (no --expert = no Expert= line, which is" >&2
+     echo "                       CORRECT for the hedge terminal)" >&2
+     echo "       mt5 install-ea <file.ex5> [N...]" >&2
      exit 2 ;;
 esac
