@@ -277,7 +277,7 @@
                the same 1.5rem apart the status group uses internally. */
             gap:1.5rem; margin:0; padding:0 1.5rem;
         }
-        header > .title-wrapper { margin-right:auto; min-width:0; }
+        header > .title-wrapper { margin-inline-end:auto; min-width:0; }
 
         /* ---- THE PROFILE MENU ---------------------------------------------
            The theme, the language, the connection reading and the stop all had
@@ -328,9 +328,26 @@
             background:var(--accent-red); box-shadow:0 0 7px var(--accent-red);
         }
 
+        /* **PHYSICAL `right` PUT THE WHOLE MENU OFF THE SCREEN IN ARABIC,
+           AND THE ONE CONTROL THAT COULD UNDO IT WAS INSIDE THE MENU.**
+           `dir=rtl` reverses the header, so the button moves to the LEFT edge
+           -- and `right:0` kept anchoring the menu's right edge to the
+           button's right edge, which now means it grows leftward off the
+           page. The language switch, the theme and the stop all went with it.
+           `inset-inline-end` is the same statement in logical terms: pin the
+           END edge of the menu to the END edge of its anchor, which is the
+           right in English and the left in Arabic, and let it grow inward
+           either way. `inset-inline-start:auto` is needed too, or `left` from
+           an earlier cascade can pin both sides and stretch it.
+
+           `min-width` is clamped to the viewport for the same reason the max
+           is: a 264px floor on a 303px fold leaves 39px of margin, and the
+           moment anything else wants room the overflow comes back. */
         .profile-menu {
-            position:absolute; top:calc(100% + .5rem); right:0; z-index:90;
-            min-width:16.5rem; max-width:min(21rem, calc(100vw - 1.5rem));
+            position:absolute; top:calc(100% + .5rem); z-index:90;
+            inset-inline-end:0; inset-inline-start:auto;
+            min-width:min(16.5rem, calc(100vw - 1.1rem));
+            max-width:min(21rem, calc(100vw - 1.1rem));
             max-height:calc(100vh - var(--hdr-h) - 1.5rem); overflow-y:auto;
             background:var(--raise-2, var(--panel-bg)); border-radius:14px;
             border:1px solid var(--ov-14);
@@ -350,7 +367,7 @@
         }
         .pm-sec:last-child { border-bottom:0; }
         .pm-label { flex:1 1 auto; font-size:.84rem; color:var(--text-dim); }
-        .pm-clock { margin-left:auto; font-size:.78rem; color:var(--text-muted);
+        .pm-clock { margin-inline-start:auto; font-size:.78rem; color:var(--text-muted);
                     font-variant-numeric:tabular-nums; white-space:nowrap; }
         /* The connection is a READING here, not a control. It had an onclick
            that forgot the dashboard key -- an undiscoverable action on an
@@ -2010,17 +2027,22 @@
                 order:3; flex:0 1 auto; min-width:0; max-width:7rem;
                 overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
             }
-            header > .kill-switch { order:4; flex:0 0 auto; margin-left:auto; }
+            header > .kill-switch { order:4; flex:0 0 auto;
+                                    margin-inline-start:auto; }
             header > .status-wrapper { order:5; flex:1 1 100%;
                                        justify-content:flex-start; }
-            /* The menu is pinned to the right edge of the bar rather than to
-               the button, because on a phone the button is near the middle of
-               the second row and a 264px panel hanging off it would run past
-               the screen. `.profile-wrap` is static here so the offset parent
-               is the header. */
+            /* The menu is pinned to the edge of the BAR rather than to the
+               button, because on a phone the button sits in the middle of the
+               second row and a 264px panel hanging off it would run past the
+               screen. `.profile-wrap` goes static so the offset parent is the
+               header -- which therefore has to BE one: at desk width it is
+               `position:fixed` and already a containing block, here it is
+               `static`, and an absolutely positioned child of a static parent
+               escapes to the page and lands under the panels. */
+            header { position:relative; }
             .profile-wrap { position:static; }
-            header .profile-btn { margin-left:auto; }
-            .profile-menu { right:.55rem; left:auto;
+            header .profile-btn { margin-inline-start:auto; }
+            .profile-menu { inset-inline-end:.55rem; inset-inline-start:auto;
                             top:calc(100% - .9rem);
                             max-height:calc(100vh - 7rem); }
             /* **`nowrap` ON A TITLE THAT NO LONGER HAS A FIXED WIDTH IS AN

@@ -2141,7 +2141,20 @@
 
         const LANGS = { en: { dir: "ltr", label: "العربية" },
                         ar: { dir: "rtl", label: "English" } };
-        let lang = localStorage.getItem("tradesync_lang") === "ar" ? "ar" : "en";
+        /* **A WAY BACK THAT DOES NOT GO THROUGH THE UI.** The language
+           switch now lives in the profile menu, and when that menu rendered
+           off the left edge in Arabic the one control that could undo it was
+           inside the thing that was broken -- a trap with no exit on a phone,
+           where clearing site data is several screens deep. `?lang=en` is the
+           escape hatch: it wins over the stored choice and is then stored, so
+           one URL gets you out whatever the page is doing. Cheap, and this is
+           exactly the failure it is for. */
+        const langParam = new URLSearchParams(location.search).get("lang");
+        if (langParam === "en" || langParam === "ar") {
+            try { localStorage.setItem("tradesync_lang", langParam); } catch (e) {}
+        }
+        let lang = (langParam === "en" || langParam === "ar") ? langParam
+                 : (localStorage.getItem("tradesync_lang") === "ar" ? "ar" : "en");
 
         /** One phrase, in the active language. Falls through to English. */
         function t(s) {
