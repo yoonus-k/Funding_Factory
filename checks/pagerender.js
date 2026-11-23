@@ -160,6 +160,15 @@ global.MutationObserver = class {
  * every other fetch does, which makes the page's own boot path a test too. */
 global.fetch = async (url) => {
   const base = String(url).split('?')[0];
+  /* THE TRANSLATION DICTIONARY IS A FETCHED FILE, and it sits next to the
+   * page rather than behind the API -- so it is served off disk here, not
+   * out of `payloads`. Without this every Arabic assertion below would be
+   * testing an empty dictionary and passing for the wrong reason. */
+  if (/^\/i18n\/[a-z-]+\.json$/.test(base)) {
+    const file = path.join(WEB, base.replace(/^\//, ''));
+    const body = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '{}';
+    return { ok: true, status: 200, json: async () => JSON.parse(body) };
+  }
   return { ok: true, status: 200,
            json: async () => payloads[base] || {} };
 };
@@ -278,7 +287,19 @@ api.__setJSON(async (url) => {
     const latin = Object.entries(api.AR).filter(
       ([, v]) => !/[؀-ۿ]/.test(String(v)));
     const n = Object.keys(api.AR).length;
-    if (same.length || blank.length) {
+    /* **"0 entries" PASSED, AND THAT IS THE FAILURE THIS GUARDS.** The
+     * dictionary is a fetched file now, so every Arabic assertion below it
+     * can be satisfied by an empty object -- nothing maps to itself and
+     * nothing is blank when there is nothing there. In the Arabic pass an
+     * empty dictionary means the file did not load, which is the whole thing
+     * breaking silently. In the English pass it is correct: no file is
+     * fetched at all. */
+    const needDict = process.env.TRADESYNC_LANG === 'ar';
+    if (needDict && !n) {
+      failures++;
+      console.log('FAIL the Arabic dictionary translates something | '
+        + 'it is empty -- /i18n/ar.json did not load');
+    } else if (same.length || blank.length) {
       failures++;
       console.log('FAIL the Arabic dictionary translates something | '
         + `${same.length} map to themselves, ${blank.length} are empty`);

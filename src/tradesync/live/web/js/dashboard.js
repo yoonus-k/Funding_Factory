@@ -1939,205 +1939,41 @@
            Arabic rendering of "the number this whole architecture exists to
            hold down" would be worse than the English. Adding them later is
            adding dictionary entries and nothing else. */
-        const AR = {
-            // -- chrome ------------------------------------------------
-            "Trade Sync Command Center": "مركز التحكم بمزامنة التداول",
-            "Trade Sync": "مزامنة التداول",
-            // the profile menu
-            "this fleet": "هذا الأسطول", "Appearance": "المظهر",
-            "Language": "اللغة",
-            "🔑 Forget the dashboard key": "🔑 نسيان مفتاح اللوحة",
-            "Live Sync": "متصل", "Offline": "غير متصل",
-            "Control stale": "لوحة التحكم متأخرة", "Auth failed": "فشل التوثيق",
-            "STOP": "إيقاف", "RESUME": "استئناف", "checking…": "جارٍ الفحص…",
+        /* **THE DICTIONARY IS A FILE, NOT A LITERAL IN HERE.** It was 300
+           entries inline in an 8,200-line script, which made the one job a
+           translator can do -- add words -- require editing the program. It
+           is `web/i18n/ar.json` now: one file, sorted, diffable, and the
+           thing `ops/i18n_scan.py` writes the misses back into.
 
-            // -- tabs --------------------------------------------------
-            "Fleet": "الأسطول",
-            "Pipeline & Ladder": "المسار والسلّم",
-            "Trades History": "سجل الصفقات",
-            "Guardrails": "الحمايات",
-            "Money": "المال",
-            "Terminals & Trades": "المنصات والصفقات",
-            "Factory": "المصنع",
-            "🛡 Alerts": "🛡 التنبيهات", "📅 News": "📅 الأخبار",
-            "🔔 Channel": "🔔 القناة",
-            "⚡ Now": "⚡ الآن", "💰 Hedge": "💰 التحوّط",
-            "🧭 Journey": "🧭 الرحلة", "📊 Economics": "📊 الاقتصاد",
-            "📋 Log": "📋 السجل",
+           THE OBJECT IS NEVER REPLACED, only filled. `checks/pagerender.js`
+           captures `AR` by reference out of the eval, and so does every
+           closure in here; assigning a new object would leave all of them
+           holding the empty one.
 
-            // -- panel and section headings -----------------------------
-            "🏦 Prop accounts": "🏦 حسابات الشركات",
-            "🏛 Firms": "🏛 الشركات",
-            "🪜 The rotation calendar": "🪜 تقويم التناوب",
-            "📜 Trades history": "📜 سجل الصفقات",
-            "🛡 Open alerts": "🛡 التنبيهات المفتوحة",
-            "🔍 Reconciliation — broker versus our record":
-                "🔍 المطابقة — الوسيط مقابل سجلّنا",
-            "🔔 The channel": "🔔 القناة", "⚙ Settings": "⚙ الإعدادات",
-            "📤 The outbox": "📤 صندوق الإرسال",
-            "💵 Bankroll": "💵 رأس المال", "🏷 Payouts": "🏷 السحوبات",
-            "📜 Cash ledger": "📜 دفتر النقد",
-            "Terminals": "المنصات", "The Trades Linker": "رابط الصفقات",
-            "🏭 Funding Factory": "🏭 مصنع التمويل",
-            "⚡ The attempt on the line": "⚡ المحاولة الجارية",
-            "🩺 Agents": "🩺 الوكلاء", "⚖ Live pairs": "⚖ الأزواج الحيّة",
-            "💰 Hedge accounts": "💰 حسابات التحوّط",
-            "💵 Its money": "💵 أمواله", "🧾 What it carried": "🧾 ما حمله",
-            "🧭 The journey": "🧭 الرحلة",
-            "📋 Every stage, flat": "📋 كل المراحل، مسطّحة",
-            "💰 The bankroll": "💰 رأس المال",
-            "⚙ The instrument": "⚙ الأداة",
-            "🔬 Friction": "🔬 الاحتكاك",
-            "⏱ This attempt": "⏱ هذه المحاولة",
-            "⚖ Is the insurance worth it": "⚖ هل يستحق التأمين؟",
-            "📊 Verdict": "📊 الحكم", "✈ Preflight": "✈ ما قبل التشغيل",
-            "⛔ Refusals": "⛔ الرفضات",
-            "🔔 What the factory has raised": "🔔 ما رفعه المصنع",
-            "📈 The account": "📈 الحساب",
-            "Master — signal source": "الرئيسي — مصدر الإشارة",
-            "Slaves — copying it": "التابعون — ينسخون منه",
+           A FAILED LOAD IS NOT A BROKEN PAGE. Missing entries already render
+           in English by design -- that is what English-as-the-key buys -- so
+           the worst case of the file not arriving is the state the page was
+           in before any of this existed. It says so in the console and
+           carries on. */
+        const AR = {};
+        let dictLoaded = false;
 
-            // -- table headers -----------------------------------------
-            "id": "المعرّف", "label": "الاسم", "firm": "الشركة",
-            "login": "رقم الحساب", "phase": "المرحلة", "seat": "المقعد",
-            "risk": "المخاطرة", "balance": "الرصيد", "equity": "حقوق الملكية",
-            "to target": "إلى الهدف", "to fail": "إلى الفشل",
-            "to daily": "إلى الحد اليومي", "terminal": "المنصة",
-            "status": "الحالة", "actions": "إجراءات", "account": "الحساب",
-            "when": "التاريخ", "what": "النوع", "for": "لأجل",
-            "amount": "المبلغ", "note": "ملاحظة", "reference": "المرجع",
-            "symbol": "الرمز", "type": "النوع", "price": "السعر",
-            "state": "الحالة", "copied": "مُنسوخ", "skipped": "متروك",
-            "filled": "مُنفّذ", "net P&L": "صافي الربح والخسارة",
-            "seq": "التسلسل", "ticket": "التذكرة",
-            "master lots": "عقود الرئيسي", "last seen": "آخر ظهور",
-            "broker": "الوسيط", "initial": "الابتدائي", "open": "مفتوح",
-            "floating": "عائم", "margin": "الهامش", "funded": "مُموّل",
-            "earned": "مُكتسب", "paid out": "مدفوع", "book": "الدفاتر",
-            "drift": "الانحراف", "node": "العقدة", "role": "الدور",
-            "process": "العملية", "mode": "الوضع", "poll": "الاستعلام",
-            "unsent": "غير مُرسل", "last ping": "آخر نبضة",
-            "prop": "الشركة", "hedge": "التحوّط", "side": "الاتجاه",
-            "lots": "العقود", "prop in": "دخول الشركة",
-            "hedge in": "دخول التحوّط", "basis": "الفارق",
-            "stage": "المرحلة", "outcome": "النتيجة", "pairs": "الأزواج",
-            "hedge P&L": "ربح التحوّط", "cost": "التكلفة",
-            "ended": "انتهى", "refused": "مرفوض", "sunk in": "داخل غارق",
-            "🪜 How far they got": "🪜 إلى أين وصلت",
-            "how it ended": "كيف انتهت", "attempts": "المحاولات",
-            "fees": "الرسوم", "hedge": "التحوّط", "payouts": "المدفوعات",
-            "net": "الصافي",
-            "sunk out": "خارج غارق", "lots/lot": "عقود/عقد",
-            "acct": "الحساب", "ours": "سجلّنا", "delta": "الفرق",
-            "orphans": "يتيمة", "verdict": "الحكم", "topic": "الموضوع",
-            "severity": "الخطورة", "tries": "المحاولات",
-            "requested": "مطلوب", "received": "مستلم",
-            "available after": "المتاح بعدها", "book after": "الدفاتر بعدها",
-            "eval start": "بداية التقييم", "fail": "الفشل",
-            "funded start": "بداية التمويل", "lock": "القفل",
-            "split": "الحصة", "daily": "يومي",
-            "min days": "أقل أيام", "list fee": "السعر المعلن",
-            "accounts": "الحسابات", "P1": "المرحلة ١", "P2": "المرحلة ٢",
-            "SL": "وقف الخسارة", "TP": "جني الأرباح", "K": "ك",
-
-            // -- metric card titles ------------------------------------
-            "Live": "مباشر", "Equity": "حقوق الملكية",
-            "Today's loss": "خسارة اليوم", "Today's gain": "ربح اليوم", "Sunk cost": "التكلفة الغارقة",
-            "Recovered if it fails now": "المُسترد إذا فشل الآن",
-            "NET if it fails now": "الصافي إذا فشل الآن",
-            "Open pairs": "الأزواج المفتوحة", "Hedge ratio": "نسبة التحوّط",
-            "K — hedge $/1%": "ك — تحوّط $/١٪",
-            "Pairs observed": "الأزواج المرصودة",
-            "Median basis": "وسيط الفارق", "Available": "المتاح",
-            "In hedge accounts": "في حسابات التحوّط",
-            "Settled result": "النتيجة المسوّاة", "Total": "الإجمالي",
-            "Funded with": "مُموّل بـ", "Broker says": "الوسيط يقول",
-            "Capital in it": "رأس المال فيه",
-            "Above its capital": "فوق رأس ماله",
-            "Profit": "الربح", "Book vs broker": "الدفاتر مقابل الوسيط",
-            "Flow": "التدفق", "Net P&L": "صافي الربح والخسارة",
-            "Trade stats": "إحصاءات الصفقات", "Edge": "الأفضلية",
-            // the figures inside those cards
-            "master": "الرئيسي", "copied": "مُنسوخة", "filled": "مُنفّذة",
-            "win rate": "نسبة الربح", "avg R": "متوسط R",
-            "profit factor": "معامل الربح", "avg win": "متوسط الربح",
-            "avg loss": "متوسط الخسارة",
-            "Fleet Balance": "رصيد الأسطول", "Fleet Equity": "حقوق الأسطول",
-            "Fleet Floating P&L": "أرباح الأسطول العائمة",
-            "Net result": "النتيجة الصافية", "ROI": "العائد",
-            "Capital in": "رأس مال داخل", "Fees paid": "رسوم مدفوعة",
-            "Received": "مستلم", "Taken back": "مُسترجع",
-            "Adjustments": "تسويات", "Settled lineages": "المحاولات المسوّاة",
-            "Pass rate": "نسبة النجاح", "Net with hedge": "الصافي مع التحوّط",
-            "Hedge ratio": "نسبة التحوّط", "Pairs observed": "الأزواج المرصودة",
-            "Median basis": "وسيط الفارق", "Stage": "المرحلة",
-            "Mandate": "التفويض", "Measured shortfall": "النقص المقاس",
-            "held": "المدة", "the clock": "الوقت", "the outcome": "النتيجة",
-            "the position": "المركز",
-            "who, and what it was told": "من، وبماذا أُبلغ",
-            "what the master did": "ما فعله الحساب الرئيسي",
-            "Cost of the insurance": "تكلفة التأمين",
-            "Friction allowance Λ": "مخصص الاحتكاك Λ",
-            "Measured shortfall": "العجز المقاس",
-            "This stage": "هذه المرحلة", "Mandate": "التفويض",
-            "Latency p50": "التأخير p50", "Latency p95": "التأخير p95",
-            "Pairwise overlap": "التداخل الثنائي",
-            "Effective accounts": "الحسابات الفعّالة", "Signals": "الإشارات",
-            "Signal source": "مصدر الإشارة",
-            "Nothing on the line": "لا شيء جارٍ",
-            "No master connected": "لا يوجد رئيسي متصل",
-            "Balance": "الرصيد", "Margin level": "مستوى الهامش",
-            "Open positions": "الصفقات المفتوحة",
-            "Last signal": "آخر إشارة",
-
-            // -- buttons and verbs -------------------------------------
-            "Fund": "تمويل", "💵 Fund": "💵 تمويل",
-            "Withdraw": "سحب", "🏧 Withdraw": "🏧 سحب",
-            "save": "حفظ", "retry failed": "إعادة المحاولة",
-            "Cancel": "إلغاء", "OK": "موافق", "Add it": "أضفه",
-            "Seat it": "ضعه في مقعد", "Record it": "سجّله",
-            "Set it": "اضبطه", "Close it": "أغلقه", "Buy it": "اشترِه",
-            "Bank it": "أودعه", "Book it": "قيّده",
-            "Edit details": "تعديل التفاصيل",
-            "Risk per trade": "المخاطرة لكل صفقة",
-            "Broker credentials": "بيانات الوسيط",
-            "Unseat it": "أخرجه من المقعد",
-            "Record a pass": "سجّل اجتيازًا",
-            "Resume copying": "استئناف النسخ",
-            "Which phase": "أي مرحلة",
-            "Opens at": "يبدأ عند",
-            "Sunk cost to insure": "التكلفة الغارقة المراد تأمينها",
-            "What will be frozen": "ما سيتم تثبيته",
-            "What it means": "ماذا يعني ذلك",
-            "If it blows": "إذا سقط",
-            "If it passes": "إذا نجح",
-            "Pause copying": "إيقاف النسخ مؤقتًا",
-            "Pause it": "أوقفه مؤقتًا",
-            "Why": "لماذا",
-            "Close the evaluation": "إغلاق التقييم",
-            "Delete permanently": "حذف نهائي",
-            "Open in the Factory": "افتح في المصنع",
-            "What you typed": "ما أدخلته",
-            "What it trades": "ما يتداوله", "Ending it": "إنهاؤه",
-            "Where it is run from": "من أين يُدار",
-
-            // -- statuses and short states ------------------------------
-            "shadow": "ظل", "LIVE": "مباشر", "ACTIVE": "نشط",
-            "DISCOVERED": "مُكتشف", "RETIRED": "متقاعد",
-            "UNCLAIMED": "غير مُطالَب به", "never": "أبدًا",
-            "online": "متصل", "offline": "غير متصل", "stale": "قديم",
-            "linked": "مرتبط", "NO MT5 LINK": "لا اتصال بـ MT5",
-            "agrees": "متطابق", "running": "جارٍ",
-            "LIMIT BREACHED": "تم تجاوز الحد",
-            "🏭 RUN BY THE FACTORY": "🏭 يُدار بواسطة المصنع",
-            "FACTORY": "المصنع", "— prop agent": "— وكيل الشركة",
-            "unseated": "بلا مقعد",
-            "every account": "كل الحسابات", "every symbol": "كل الرموز",
-            "any state": "أي حالة", "closed": "مغلق",
-            "cancelled": "ملغى", "expired": "منتهٍ",
-            "no live pairs": "لا توجد أزواج حيّة",
-            "No open alerts.": "لا توجد تنبيهات مفتوحة.",
-        };
+        async function loadDictionary() {
+            if (dictLoaded || lang !== "ar") return;
+            try {
+                const res = await fetch("/i18n/" + lang + ".json");
+                if (!res || !res.ok) throw new Error("HTTP " + (res && res.status));
+                Object.assign(AR, await res.json());
+                dictLoaded = true;
+                // The page has already drawn itself in English by now, and
+                // every panel redraws on its own poll -- but the chrome does
+                // not, so the shell is walked again the moment the words
+                // arrive instead of a second or two later.
+                translateTree(document.body);
+            } catch (error) {
+                console.warn("[i18n] /i18n/" + lang + ".json did not load:", error);
+            }
+        }
 
         const LANGS = { en: { dir: "ltr", label: "العربية" },
                         ar: { dir: "rtl", label: "English" } };
@@ -2210,6 +2046,13 @@
             root.querySelectorAll("[title]").forEach(el => {
                 const v = AR[String(el.title).trim()];
                 if (v) el.title = v;
+            });
+            // `aria-label` is the whole label for anything that renders as a
+            // glyph -- the burger, the theme switch, the next-step badge --
+            // so in Arabic a screen reader was reading the page in English.
+            root.querySelectorAll("[aria-label]").forEach(el => {
+                const v = AR[String(el.getAttribute("aria-label")).trim()];
+                if (v) el.setAttribute("aria-label", v);
             });
         }
 
@@ -8643,4 +8486,8 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         showTab(activeTab);
         applyLang();
+        // Fire and forget: `applyLang` above has already set `dir` and `lang`
+        // so the layout is right from the first paint, and this fills in the
+        // words as soon as the file lands. English needs no file at all.
+        loadDictionary();
         pollControl();

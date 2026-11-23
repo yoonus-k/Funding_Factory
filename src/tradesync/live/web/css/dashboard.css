@@ -344,7 +344,12 @@
            is: a 264px floor on a 303px fold leaves 39px of margin, and the
            moment anything else wants room the overflow comes back. */
         .profile-menu {
-            position:absolute; top:calc(100% + .5rem); z-index:90;
+            /* **`.glass-panel` CARRIES `backdrop-filter`, WHICH MAKES EVERY
+               PANEL ON THE PAGE A STACKING CONTEXT**, and the menu was coming
+               out behind them on a phone. 120 is the figure the other floating
+               menu on this page already uses; below it the only things left are
+               the toast and the tooltip, which is the right order. */
+            position:absolute; top:calc(100% + .5rem); z-index:120;
             inset-inline-end:0; inset-inline-start:auto;
             min-width:min(16.5rem, calc(100vw - 1.1rem));
             max-width:min(21rem, calc(100vw - 1.1rem));
@@ -378,7 +383,12 @@
         /* Full width, because this is the one thing in here you might be
            reaching for in a hurry, and a 90px pill in a 264px menu is a
            smaller target than the rows above it. */
-        .pm-stop { padding:.7rem .9rem; }
+        /* LAST IN THE MENU, which is a change from first. Everything above
+           it is a setting you came here to change; this is the one thing you
+           came here to DO, and it is the only item that is not reversible by
+           pressing it again. Bottom of a list is where the destructive item
+           goes -- the same order the fleet row menu uses. */
+        .pm-stop { padding:.7rem .9rem; border-top:1px solid var(--ov-07); }
         .pm-stop .kill-switch { width:100%; justify-content:center; }
         .pm-item {
             width:100%; text-align:left; background:none; border:0; padding:0;
@@ -2006,11 +2016,12 @@
                the stop. Two rows, at every width down to a fold. */
             header > .title-wrapper { display:contents; }
             header .rail-open-btn { order:1; }
-            /* **ROW 1 IS IDENTITY AND THE STOP; ROW 2 IS STATUS.** With the
-               short name all four fit: 34 + 85 + 60 + 88 and the gaps is
-               about 300 of a 373px screen, and still fits a 320px fold. The
-               status strip is given a full-width basis so it takes the second
-               row on its own rather than being pulled up behind them. */
+            /* **ONE ROW NOW, BECAUSE THE MENU TOOK FOUR THINGS OFF THE BAR.**
+               It was two: identity and the stop on top, six status items
+               underneath. With the theme, the language, the connection reading
+               and the stop all behind one button, what is left is a burger, a
+               short name, the next-step badge and that button -- about 221 of
+               a 373px screen. The header is half the height it was. */
             .title-wrapper h1 .t-long  { display:none; }
             .title-wrapper h1 .t-short { display:inline; }
             /* **A WRAPPING FLEX CONTAINER BREAKS THE LINE RATHER THAN
@@ -2021,16 +2032,15 @@
                what pins all four to row 1 at any width; `max-content` then
                caps how far it grows back, so the operator chip stays beside
                the name instead of being flung to the far edge. */
+            /* A zero basis so the title can never be the item that does not
+               fit and pushes the group below it onto a second row; max-content
+               caps how far it grows back, so the status group stays at the far
+               end instead of being dragged into the middle. */
             header .title-wrapper h1 { order:2; flex:1 1 0; min-width:0;
                                        max-width:max-content; }
-            header .operator-chip {
-                order:3; flex:0 1 auto; min-width:0; max-width:7rem;
-                overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-            }
-            header > .kill-switch { order:4; flex:0 0 auto;
-                                    margin-inline-start:auto; }
-            header > .status-wrapper { order:5; flex:1 1 100%;
-                                       justify-content:flex-start; }
+            header > .status-wrapper { order:3; flex:0 1 auto; min-width:0;
+                                       flex-wrap:nowrap;
+                                       margin-inline-start:auto; }
             /* The menu is pinned to the edge of the BAR rather than to the
                button, because on a phone the button sits in the middle of the
                second row and a 264px panel hanging off it would run past the
@@ -2039,7 +2049,11 @@
                `position:fixed` and already a containing block, here it is
                `static`, and an absolutely positioned child of a static parent
                escapes to the page and lands under the panels. */
-            header { position:relative; }
+            /* Positioned so the menu has a containing block, and NOT a
+               stacking context: `z-index:50` from the desk-width rule would
+               cap everything inside the header at 50, and the menu has to
+               clear panels that make their own contexts. */
+            header { position:relative; z-index:auto; }
             .profile-wrap { position:static; }
             header .profile-btn { margin-inline-start:auto; }
             .profile-menu { inset-inline-end:.55rem; inset-inline-start:auto;
@@ -2222,7 +2236,11 @@
                place a second matters (how long ago did that happen) is `ago`
                on the row itself. Both stay in the element's own tooltip, and
                every timestamp on the page is still converted the same way. */
-            #clock .tz, #clock .secs { display:none; }
+            #clock { display:none; }
+            /* The name is the menu's own heading, three millimetres below the
+               button that opens it, so on the bar it is a second copy costing
+               100px of the one row everything now shares. */
+            header .profile-name { display:none; }
             .metric-value { font-size:1.6rem; }
             .section-title { font-size:.98rem; }
             .glass-panel { padding:.85rem; border-radius:12px; }
@@ -2243,13 +2261,6 @@
            tabs open and not at all on a phone you are holding. The title, the
            menu and the stop are the three things that have to survive, and
            here they do. */
-        @media (max-width:360px) {
-            /* The NAME goes, not the button: it is now the only way to the
-               theme, the language and the stop. A dot and a caret is still a
-               target. */
-            header .profile-name { display:none !important; }
-        }
-
         /* ---- a pointer that cannot hover -------------------------------
            Every `:hover` affordance on this page is a convenience except one:
            the gate's detail card is the only route to the FIX text on a

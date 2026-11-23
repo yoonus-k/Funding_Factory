@@ -336,6 +336,68 @@ def check_dashboard_renders() -> None:
 #
 # Pure arithmetic, so it runs before the server does.
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# **COVERAGE DRIFTS DOWN A FEW WORDS AT A TIME AND NOBODY NOTICES.** English
+# is its own dictionary key, which is what makes a partial translation safe to
+# ship -- a missing entry renders in English rather than as a placeholder. The
+# price of that is silence: nothing anywhere fails when a feature lands with
+# twelve new English strings in it, and the page was at 40% before anybody
+# counted. This is the counter, and it is the whole reason the number stays
+# where it is put.
+#
+# It runs the same scan `ops/i18n_scan.py` does -- imported, not shelled, so
+# there is one definition of what counts as a translatable string. Entries on
+# `i18n/ignore.json` are out of the denominator and say why in the file.
+# ---------------------------------------------------------------------------
+def check_translation_coverage() -> None:
+    import importlib.util
+    import json as _json
+
+    scan = ROOT / "ops" / "i18n_scan.py"
+    if not scan.exists():
+        print("  skip ops/i18n_scan.py is missing")
+        return
+    spec = importlib.util.spec_from_file_location("i18n_scan", scan)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    web = ROOT / "src" / "tradesync" / "live" / "web" / "i18n"
+    dictionary = _json.loads((web / "ar.json").read_text(encoding="utf-8"))
+    ignored: set[str] = set()
+    ignore_file = web / "ignore.json"
+    if ignore_file.exists():
+        for group, items in _json.loads(
+                ignore_file.read_text(encoding="utf-8")).items():
+            if not group.startswith("_"):
+                ignored.update(items)
+
+    strings = module.from_page(module.PAGE.read_text(encoding="utf-8"))
+    strings.update(module.from_script(module.SCRIPT.read_text(encoding="utf-8")))
+    strings = {k: v for k, v in strings.items() if k not in ignored}
+
+    missing = sorted(k for k in strings if k not in dictionary)
+    total = len(strings)
+    pct = 100.0 * (total - len(missing)) / total if total else 100.0
+    ok("every string the page shows has an Arabic entry", not missing,
+       f"{pct:.1f}% of {total}"
+       + (f" -- missing: {missing[:3]}" if missing else ""))
+
+    # A key whose value is the key is a seeded placeholder, not a translation.
+    # It renders as English and is indistinguishable from a hole unless this
+    # says so -- which is exactly what `--write` creates and what somebody is
+    # meant to come back and fill in.
+    seeded = sorted(k for k, v in dictionary.items() if k == v)
+    ok("no entry is still its own English text", not seeded,
+       f"{len(seeded)} seeded" + (f": {seeded[:3]}" if seeded else ""))
+
+    # The ignore list is a decision, and a decision that has been overtaken is
+    # worse than none: a key in BOTH files is translated by the page while the
+    # coverage figure pretends it was deliberately left alone.
+    both = sorted(k for k in dictionary if k in ignored)
+    ok("nothing is both translated and on the ignore list", not both,
+       f"{len(both)}" + (f": {both[:3]}" if both else ""))
+
+
 def check_headroom_shares() -> None:
     from tradesync.live.copier import fleet
 
@@ -3419,6 +3481,7 @@ try:
     print()
     print("== and the page actually renders what the server sends ==")
     check_dashboard_renders()
+    check_translation_coverage()
 
 except BaseException:
     # A call that times out or 500s is unreadable without the server's own

@@ -52,21 +52,6 @@
                  translates whichever one is being shown. -->
             <h1><span class="t-long">Trade Sync Command Center</span><span
                 class="t-short">Trade Sync</span></h1>
-            <!-- WHOSE FLEET THIS IS. In the TITLE group and not the status
-                 group beside it, because that is the split those two groups
-                 are: the right-hand one is state that moves and this never
-                 does -- it is set once with `fleetctl operator --id`.
-
-                 Hidden when unset, like the news badge and for the same
-                 reason: on a single-fleet install there is nothing to
-                 disambiguate and a permanent chip reading your own name is
-                 one more thing to stop seeing. Setting the id is the opt-in.
-
-                 The real confusion case is two browser tabs on two fleets,
-                 which is why `renderOperator` also writes `document.title` --
-                 you pick a tab by its title, never by a chip inside it. -->
-            <span class="operator-chip" id="operator-chip" style="display:none"
-                  title="Which operator's fleet this is. Set on the box with `fleetctl.py operator --id <slug>`."></span>
         </div>
         <div class="status-wrapper">
             <!-- WHAT TO DO NEXT, ON EVERY TAB.
@@ -172,6 +157,10 @@
                         <button class="lang-switch" id="lang-switch" type="button"
                                 title="Switch between English and Arabic">العربية</button>
                     </div>
+                    <div class="pm-sec">
+                        <button class="pm-item" id="pm-forget" type="button"
+                                onclick="forgetKey()">🔑 Forget the dashboard key</button>
+                    </div>
                     <div class="pm-sec pm-stop">
                         <!-- Stopping is ONE CLICK and asks nothing: it is
                              reversible, it never closes a position, and a
@@ -181,10 +170,6 @@
                              direction that needs the question, and it gets one. -->
                         <button class="kill-switch" id="kill-switch" type="button"
                                 onclick="toggleHalt()">⏻ <span id="kill-switch-text">STOP</span></button>
-                    </div>
-                    <div class="pm-sec">
-                        <button class="pm-item" id="pm-forget" type="button"
-                                onclick="forgetKey()">🔑 Forget the dashboard key</button>
                     </div>
                 </div>
             </div>
