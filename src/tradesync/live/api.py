@@ -1526,6 +1526,26 @@ async def read_dashboard_js():
     """The page's script. No data, no key, same as the page above."""
     return _shell("js", "dashboard.js", media_type="text/javascript")
 
+
+#: The languages that have a dictionary. A LIST, not a pattern, and that is
+#: the point: this is the only shell route that takes a parameter at all, and
+#: the note above says there is nothing to traverse because the others take
+#: none. A regex would let `..%2f` and friends be somebody else's problem; an
+#: exact membership test keeps the promise.
+I18N_LANGS = ("ar",)
+
+
+@app.get("/i18n/{lang}.json")
+async def read_dictionary(lang: str):
+    """The translation dictionary. Part of the shell, like the CSS and the
+    script: words, no data, no key. English is the source language and is its
+    own key, so there is deliberately no `en.json` -- the page fetches nothing
+    at all in English."""
+    if lang not in I18N_LANGS:
+        return Response('{}', status_code=404, media_type="application/json",
+                        headers=NO_STORE)
+    return _shell("i18n", f"{lang}.json", media_type="application/json")
+
 # ======================== TELEGRAM COPIER & RISK ENGINE ========================
 #
 # The risk ladder now reads and writes `risk_state` in SQLite. It used to be
