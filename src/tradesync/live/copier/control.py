@@ -2346,6 +2346,28 @@ def _rows(cursor) -> list[dict]:
     return [dict(row) for row in cursor]
 
 
+#: **A TRADE PLACED TO TICK OFF A TRADING DAY, NOT TO MAKE MONEY.** Every
+#: firm here requires a minimum number of distinct trading days before a phase
+#: can be claimed, so an account sitting on its target still has to put
+#: something in the market on the remaining days. The way that is done is
+#: `prop_account.risk_pct` turned down to 0.001 -- far below anything that can
+#: fill, so the slave sizes to the broker's minimum lot and the day is counted
+#: for a couple of dollars of spread. See `risk-pct-near-zero-is-deliberate`.
+#:
+#: These trades then sit in the record looking exactly like real ones and drag
+#: the win rate, the average R and the trade count with them, which is the
+#: question this constant exists to answer: a routed risk at or under 0.01% of
+#: balance cannot be a sized position. The real settings on this fleet are
+#: 0.95-1.0%, two orders of magnitude above the line, and the day-counters are
+#: 0.001% -- a factor of ten below it. Nothing lands in between by accident.
+#:
+#: It is measured on what was ROUTED (`routing_decision.computed_risk_pct`)
+#: rather than on the account's setting today, because the setting is turned
+#: back up the moment the days are ticked off and the trade stays in the
+#: record for ever. The decision carries what was true when it was made.
+DAY_COUNT_RISK_PCT = 0.01
+
+
 def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
                   account_id: int | None = None, symbol: str | None = None,
                   status: str | None = None) -> dict:
@@ -2409,7 +2431,16 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
                             # What the accounts that took this trade are worth,
                             # and the P&L as a share of it. See `_share_of_base`.
                             "base": 0.0, "net_pct": None,
-                            "float_base": 0.0, "floating_pct": None}
+                            "float_base": 0.0, "floating_pct": None,
+                            # How many of the legs below were sized to tick off
+                            # a trading day rather than to trade. See
+                            # DAY_COUNT_RISK_PCT. Counted per signal as well as
+                            # per leg so the TABLE can mark the row without the
+                            # reader having to open it: a master trade every
+                            # account day-counted is not a result, and reading
+                            # it as one is how a -0.17R row gets taken for a
+                            # strategy that is losing.
+                            "day_count": 0}
         by_id[signal["signal_id"]] = signal
 
     if by_id:
@@ -2467,7 +2498,13 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
             leg["exec_side"] = (ORDER_TYPES.get(leg["exec_type"])
                                 if leg["exec_type"] is not None else None)
             totals = signal["totals"]
+            leg["day_count"] = bool(
+                leg["decision"] == "copy"
+                and leg["computed_risk_pct"] is not None
+                and leg["computed_risk_pct"] <= DAY_COUNT_RISK_PCT)
             totals["copied" if leg["decision"] == "copy" else "skipped"] += 1
+            if leg["day_count"]:
+                totals["day_count"] += 1
             if leg["delivered_at"]:
                 totals["delivered"] += 1
             if leg["starting_balance"]:
@@ -2526,7 +2563,11 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
             if target is not None:
                 target["events"].append(event)
 
-    stats = dict(conn.execute(f"""
+    # NOT an f-string: `{day_count_risk}` is substituted by `.format` below,
+    # together with `{clause}`, so the threshold is written once in
+    # DAY_COUNT_RISK_PCT instead of being inlined here as a literal that can
+    # drift from the per-leg test above it.
+    stats = dict(conn.execute("""
         SELECT COUNT(*)                                             AS decisions,
                SUM(d.decision = 'copy')                             AS copied,
                SUM(d.decision = 'skip')                             AS skipped,
@@ -2539,7 +2580,26 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
                AVG(c.r_multiple)                                    AS avg_r,
                SUM(CASE WHEN c.net_pnl > 0  THEN 1 ELSE 0 END)      AS winners,
                SUM(CASE WHEN c.net_pnl <= 0 THEN 1 ELSE 0 END)      AS losers,
-               SUM(CASE WHEN c.close_source = 'inferred' THEN 1 ELSE 0 END) AS inferred
+               SUM(CASE WHEN c.close_source = 'inferred' THEN 1 ELSE 0 END) AS inferred,
+               -- **WHAT THE WINNERS AND THE LOSERS ARE EACH WORTH.** A win
+               -- rate on its own decides nothing: 22% is a working system if
+               -- the winners are four times the losers and a dead one if they
+               -- are not, and the page carried the rate with no way to tell
+               -- which. These two sums are what the ratio is built from, kept
+               -- separate so the card can show the average of each as well.
+               SUM(CASE WHEN c.net_pnl > 0  THEN c.net_pnl ELSE 0 END) AS gross_win,
+               SUM(CASE WHEN c.net_pnl <= 0 THEN c.net_pnl ELSE 0 END) AS gross_loss,
+               -- Trades placed to tick off a trading day. See
+               -- DAY_COUNT_RISK_PCT: minimum-lot orders on a near-zero risk
+               -- setting, which are in every figure above and belong to none
+               -- of them.
+               SUM(CASE WHEN d.decision = 'copy'
+                         AND d.computed_risk_pct IS NOT NULL
+                         AND d.computed_risk_pct <= {day_count_risk}
+                        THEN 1 ELSE 0 END)                           AS day_count,
+               SUM(CASE WHEN d.computed_risk_pct IS NOT NULL
+                         AND d.computed_risk_pct <= {day_count_risk}
+                        THEN c.net_pnl ELSE 0 END)                   AS day_count_pnl
           FROM signal s
           JOIN routing_decision d ON d.signal_id = s.signal_id
           LEFT JOIN execution e ON e.account_id = d.account_id
@@ -2547,7 +2607,18 @@ def trade_history(conn: sqlite3.Connection, *, limit: int = 50, offset: int = 0,
                                AND e.status <> 'cancelled'
           LEFT JOIN execution_close c USING (execution_id)
         {clause}
-    """, params).fetchone())
+    """.format(clause=clause, day_count_risk=DAY_COUNT_RISK_PCT), params).fetchone())
+
+    # **A RATE AND A RATIO ARE TWO HALVES OF ONE QUESTION.** `profit_factor` is
+    # what the winners are worth against what the losers cost, so 22% winners
+    # and a factor over 1 is a system that works and 22% with a factor under 1
+    # is one that does not -- and the card could not say which. None rather
+    # than infinity when nothing has lost yet: a number the arithmetic cannot
+    # produce is not a result to display.
+    won, lost = stats.get("gross_win") or 0.0, stats.get("gross_loss") or 0.0
+    stats["avg_win"] = round(won / stats["winners"], 2) if stats.get("winners") else None
+    stats["avg_loss"] = round(lost / stats["losers"], 2) if stats.get("losers") else None
+    stats["profit_factor"] = round(won / abs(lost), 2) if lost else None
 
     # **THE HEADLINE P&L HAD NO SCALE.** -$5,836 is a rounding error on a
     # twenty-account fleet and a third of a month's allowance on this one, and

@@ -196,6 +196,34 @@
             return new Date(guess - off * 60000).toISOString().slice(0, 16);
         }
 
+        // **HOW LONG IT WAS HELD.** The record carried an opening time and a
+        // closing time and left the reader to subtract them -- across two
+        // columns, in their head, on every row. Holding period is half of what
+        // a trade result means: -$2.56 over four minutes and -$2.56 over four
+        // days are different events, and the page could not tell them apart.
+        //
+        // Both ends are the naive-UTC strings the server writes, so the
+        // subtraction is zone-free and `utcDate` is the one parser. Null when
+        // either end is missing -- an open position has no duration yet, and
+        // guessing one from `now` would make the number move on every poll.
+        function held(from, to) {
+            const a = utcDate(from), b = utcDate(to);
+            if (!a || !b) return null;
+            const secs = Math.round((b.getTime() - a.getTime()) / 1000);
+            if (secs < 0) return null;
+            if (secs < 60) return `${secs}s`;
+            if (secs < 3600) {
+                const s = secs % 60;
+                return `${Math.floor(secs / 60)}m${s ? ' ' + s + 's' : ''}`;
+            }
+            if (secs < 86400) {
+                const m = Math.round((secs % 3600) / 60);
+                return `${Math.floor(secs / 3600)}h${m ? ' ' + m + 'm' : ''}`;
+            }
+            const h = Math.round((secs % 86400) / 3600);
+            return `${Math.floor(secs / 86400)}d${h ? ' ' + h + 'h' : ''}`;
+        }
+
         // `ago` is unaffected by the zone — an elapsed time is the same number
         // everywhere — but it parses the same naive-UTC string, so it uses the
         // same reader. Getting this wrong reported the master as "in 3h".
@@ -1873,7 +1901,8 @@
             "📋 Every stage, flat": "📋 كل المراحل، مسطّحة",
             "💰 The bankroll": "💰 رأس المال",
             "⚙ The instrument": "⚙ الأداة",
-            "🔬 Friction and latency": "🔬 الاحتكاك والتأخير",
+            "🔬 Friction": "🔬 الاحتكاك",
+            "⏱ This attempt": "⏱ هذه المحاولة",
             "⚖ Is the insurance worth it": "⚖ هل يستحق التأمين؟",
             "📊 Verdict": "📊 الحكم", "✈ Preflight": "✈ ما قبل التشغيل",
             "⛔ Refusals": "⛔ الرفضات",
@@ -1940,9 +1969,13 @@
             "Capital in it": "رأس المال فيه",
             "Above its capital": "فوق رأس ماله",
             "Profit": "الربح", "Book vs broker": "الدفاتر مقابل الوسيط",
-            "Master trades": "صفقات الرئيسي", "Copied": "مُنسوخة",
-            "Filled": "مُنفّذة", "Net P&L": "صافي الربح والخسارة",
-            "Win rate": "نسبة الربح", "Average R": "متوسط R",
+            "Flow": "التدفق", "Net P&L": "صافي الربح والخسارة",
+            "Trade stats": "إحصاءات الصفقات", "Edge": "الأفضلية",
+            // the figures inside those cards
+            "master": "الرئيسي", "copied": "مُنسوخة", "filled": "مُنفّذة",
+            "win rate": "نسبة الربح", "avg R": "متوسط R",
+            "profit factor": "معامل الربح", "avg win": "متوسط الربح",
+            "avg loss": "متوسط الخسارة",
             "Fleet Balance": "رصيد الأسطول", "Fleet Equity": "حقوق الأسطول",
             "Fleet Floating P&L": "أرباح الأسطول العائمة",
             "Net result": "النتيجة الصافية", "ROI": "العائد",
@@ -1950,6 +1983,13 @@
             "Received": "مستلم", "Taken back": "مُسترجع",
             "Adjustments": "تسويات", "Settled lineages": "المحاولات المسوّاة",
             "Pass rate": "نسبة النجاح", "Net with hedge": "الصافي مع التحوّط",
+            "Hedge ratio": "نسبة التحوّط", "Pairs observed": "الأزواج المرصودة",
+            "Median basis": "وسيط الفارق", "Stage": "المرحلة",
+            "Mandate": "التفويض", "Measured shortfall": "النقص المقاس",
+            "held": "المدة", "the clock": "الوقت", "the outcome": "النتيجة",
+            "the position": "المركز",
+            "who, and what it was told": "من، وبماذا أُبلغ",
+            "what the master did": "ما فعله الحساب الرئيسي",
             "Cost of the insurance": "تكلفة التأمين",
             "Friction allowance Λ": "مخصص الاحتكاك Λ",
             "Measured shortfall": "العجز المقاس",
@@ -3917,20 +3957,69 @@ reset ${reset.accounts} account(s) to eval1 and `
             const view = await getJSON('/control/trades?' + query.toString());
             const stats = view.stats || {};
 
-            const card = (title, value, hint) => `<div class="glass-panel metric-card">
+            /* **FIVE CARDS FOR THREE QUESTIONS, AND THE FIFTH WRAPPED.**
+               Master trades / Copied / Filled are one fact counted at three
+               stages -- a funnel -- and giving each a card the size of the
+               P&L said they were three findings of equal weight. Win rate and
+               Average R are one question too: was the trading any good. At
+               five, the grid wrapped the last one onto a row of its own, so
+               AVERAGE R sat alone under four others looking like a conclusion.
+
+               Four now, and each one is a question rather than a number: how
+               much got through, what it made, how it traded, and whether the
+               edge is real. The figures inside a card share its width through
+               `statRow`, which shrinks them to fit instead of wrapping -- the
+               comparison is the point, and a figure that wraps away from its
+               neighbours stops being comparable with them. */
+            const card = (title, body, hint) => `<div class="glass-panel metric-card">
                 <div class="metric-title">${title}</div>
-                <div class="metric-value" style="font-size:2rem">${value}</div>
+                ${body}
                 <div class="hint">${hint || ''}</div></div>`;
-            const decided = (stats.copied || 0) + (stats.skipped || 0);
+            // The one-figure card keeps the big type it always had: Net P&L is
+            // the headline and the only thing here that should read as one.
+            const lead = (value) => `<div class="metric-value"
+                style="font-size:2rem">${value}</div>`;
             const settled = (stats.winners || 0) + (stats.losers || 0);
+            const n = (v) => (v || 0).toLocaleString();
+            const dash = '<span class="unset">—</span>';
+
+            /* **THE DAY-COUNTERS ARE IN EVERY FIGURE ABOVE AND BELONG TO NONE
+               OF THEM.** A firm will not pass a phase until the account has
+               traded on N distinct days, so an evaluation sitting on its
+               target still has to put something in the market -- done by
+               turning `prop_account.risk_pct` down to 0.001, which sizes to
+               the broker's minimum lot and buys the day for the spread. The
+               server flags them (`DAY_COUNT_RISK_PCT`); the point of saying so
+               here is that they are counted as trades, counted as losses and
+               averaged into R, so a win rate of 22% over nine fills reads very
+               differently once three of them were never trying to win. */
+            const dayNote = stats.day_count
+                ? `· <span class="day-note" title="Minimum-lot orders placed `
+                  + `to tick off the firm&#39;s minimum trading days, not to make `
+                  + `money. They are routed at 0.001% risk, so they fill for the `
+                  + `spread and land in the record as ordinary losses — which `
+                  + `is what drags the win rate and the average R below what the `
+                  + `real trades did. Marked on the rows they belong to.">`
+                  + `📅 ${n(stats.day_count)} day-counter`
+                  + `${stats.day_count === 1 ? '' : 's'}`
+                  + `${stats.day_count_pnl
+                        ? ' ' + String(money(stats.day_count_pnl, 2))
+                                .replace(/<[^>]*>/g, '') : ''}</span>`
+                : '';
+
             document.getElementById('history-stats').innerHTML =
-                card('Master trades', view.total.toLocaleString(),
-                     `${decided.toLocaleString()} account-decisions on them`)
-                + card('Copied', (stats.copied || 0).toLocaleString(),
-                       `${(stats.skipped || 0).toLocaleString()} sat out — resting, `
-                       + 'laddered or refused')
-                + card('Filled', (stats.executed || 0).toLocaleString(),
-                       `${(stats.still_open || 0).toLocaleString()} still open`)
+                // 1. HOW MUCH GOT THROUGH. One trade, counted at the three
+                //    stages it can be lost at: the master placed it, the
+                //    router sent it, a terminal filled it.
+                card('Flow',
+                     statRow(stat(view.total.toLocaleString(), 'master'),
+                             stat(n(stats.copied), 'copied'),
+                             stat(n(stats.executed), 'filled')),
+                     `${n(stats.skipped)} sat out — resting, laddered or refused`
+                     + (stats.still_open
+                         ? ` · ${n(stats.still_open)} still open` : ''))
+
+                // 2. WHAT IT MADE.
                 // The share is against the STARTING balances of the accounts
                 // that actually put capital at risk under this filter, not the
                 // fleet's -- with one account selected the card is answering a
@@ -3947,23 +4036,56 @@ reset ${reset.accounts} account(s) to eval1 and `
                 // when there is no gap, and when a symbol or status filter
                 // makes a whole-account baseline inapplicable.
                 + card('Net P&L',
-                       withShare(pnl(stats.net_reconciled ?? stats.net_pnl),
-                                 stats.net_reconciled_pct ?? stats.net_pct, 2, true),
+                       lead(withShare(pnl(stats.net_reconciled ?? stats.net_pnl),
+                                      stats.net_reconciled_pct ?? stats.net_pct,
+                                      2, true)),
                        `gross ${money(stats.gross_pnl, 2)} · commission `
                        + `${money(stats.commission, 2)} · swap ${money(stats.swap, 2)}`
                        + (stats.unrecorded
                            ? ` · unrecorded ${money(stats.unrecorded, 2)}` : '')
                        + (stats.capital_base
                            ? ` · of ${money(stats.capital_base)} at risk` : ''))
-                + card('Win rate', settled
-                        ? Math.round(100 * (stats.winners || 0) / settled) + '%'
-                        : '<span class="unset">—</span>',
-                       `${stats.winners || 0}W / ${stats.losers || 0}L closed`)
-                + card('Average R', stats.avg_r === null || stats.avg_r === undefined
-                        ? '<span class="unset">—</span>' : Number(stats.avg_r).toFixed(2),
-                       (stats.inferred
-                           ? `⚠ ${stats.inferred} close(s) inferred — no commission or swap`
-                           : 'every close reported by its terminal'));
+
+                // 3. HOW IT TRADED. The rate and the average belong together:
+                //    neither decides anything alone.
+                + card('Trade stats',
+                       statRow(stat(settled
+                                      ? Math.round(100 * (stats.winners || 0)
+                                                   / settled) + '%'
+                                      : dash, 'win rate'),
+                               stat(stats.avg_r === null || stats.avg_r === undefined
+                                      ? dash : Number(stats.avg_r).toFixed(2),
+                                    'avg R')),
+                       `${stats.winners || 0}W / ${stats.losers || 0}L closed `
+                       + dayNote)
+
+                // 4. IS THE EDGE REAL. **A WIN RATE DECIDES NOTHING ON ITS
+                //    OWN** -- 22% is a working system when the winners are
+                //    four times the losers and a dead one when they are not,
+                //    and the page carried no figure that could tell those
+                //    apart. This is the card that was missing rather than a
+                //    fifth one restated: profit factor with the two averages
+                //    it is built from, so the ratio can be checked against its
+                //    own parts instead of being taken on trust.
+                + card('Edge',
+                       statRow(stat(stats.profit_factor === null
+                                      || stats.profit_factor === undefined
+                                      ? dash : Number(stats.profit_factor).toFixed(2),
+                                    'profit factor',
+                                    stats.profit_factor == null ? ''
+                                      : (stats.profit_factor >= 1 ? 'pos' : 'neg')),
+                               stat(stats.avg_win == null
+                                      ? dash : plainMoney(stats.avg_win, 0), 'avg win'),
+                               stat(stats.avg_loss == null
+                                      ? dash : plainMoney(stats.avg_loss, 0), 'avg loss')),
+                       stats.profit_factor == null
+                           ? 'what the winners are worth against what the losers '
+                             + 'cost — nothing has lost yet'
+                           : 'above 1.00 the record is in profit'
+                             + (stats.inferred
+                                 ? ` · ⚠ ${stats.inferred} close(s) inferred, `
+                                   + 'so commission and swap are missing from them'
+                                 : ''));
 
             // An execution matching no signal is the failure this view exists to
             // make visible: on the calendar that account draws a SKIP on a trade
@@ -4035,12 +4157,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td>${when(trade.received_at)}</td>
                     <td><span class="symbol-badge">${trade.symbol}</span></td>
                     <td class="${trade.order_type % 2 ? 'type-sell' : 'type-buy'}">${trade.side}</td>
-                    <td class="num">${num(trade.price, 5)}${trade.stoplimit
-                        ? `<span class="hint" title="The limit this stop places once it is touched — and the price the position actually opens at">→ ${num(trade.stoplimit, 5)}</span>`
+                    <td class="num">${px(trade.price)}${trade.stoplimit
+                        ? `<span class="hint" title="The limit this stop places once it is touched — and the price the position actually opens at">→ ${px(trade.stoplimit)}</span>`
                         : ''}</td>
-                    <td class="num">${num(trade.sl, 5)}</td>
-                    <td class="num">${num(trade.tp, 5)}</td>
-                    <td class="num">${num(trade.master_volume, 2)}</td>
+                    <td class="num">${px(trade.sl)}</td>
+                    <td class="num">${px(trade.tp)}</td>
+                    <td class="num">${num(trade.master_volume, 2)}${
+                        trade.totals.day_count && trade.totals.day_count === trade.totals.copied
+                          ? ' <span class="leg-flag day" title="A DAY-COUNTER. Every '
+                            + 'account that copied this was routed at a risk too small '
+                            + 'to be a position, so the terminal filled the broker&#39;s '
+                            + 'minimum lot. It is here to put the account in the market '
+                            + 'on one more calendar day \u2014 the firm will not pass a '
+                            + 'phase without a minimum number of them \u2014 and its '
+                            + 'result is the spread. Not evidence about the strategy.'
+                            + '">\ud83d\udcc5</span>'
+                          : ''}</td>
                     <td>${state}</td>
                     <td class="num">${totals.copied}</td>
                     <td class="num">${totals.skipped}</td>
@@ -4095,15 +4227,25 @@ reset ${reset.accounts} account(s) to eval1 and `
             // the trade ran and whether the master moved anything after
             // placing it, which is the question the log is usually opened for.
             const mods = evs.filter(e => String(e.kind).startsWith('modify')).length;
+            /* **HOW LONG IT RAN, ON THE LINE THAT IS ALWAYS VISIBLE.** The
+               digest gave the two clock times and left the reader to subtract
+               them -- and holding period is half of what a result means:
+               -$2.56 over four minutes and -$2.56 over four days are not the
+               same event. It goes on the SUMMARY rather than inside the fold
+               because the fold is shut by default and this is the question
+               the log is usually opened for. */
+            const ran = evs.length
+                ? held(evs[0].at_ts, evs[evs.length - 1].at_ts) : null;
             const digest = evs.length
                 ? `${clock(evs[0].at_ts)} → ${clock(evs[evs.length - 1].at_ts)}`
+                  + (ran ? `<span class="sep"> · </span><b>${ran}</b>` : '')
                   + `<span class="sep"> · </span>${evs.length} actions`
                   + (mods ? `<span class="sep"> · </span>${mods} modification`
                             + `${mods === 1 ? '' : 's'}` : '')
                 : '';
             const events = evs.length
                 ? `<details class="master-log">
-                     <summary>the master's own actions
+                     <summary>what the master did
                        <span class="digest">${digest}</span></summary>
                    <ul class="master-tl">${evs.map(e => {
                         const moved = ['price', 'sl', 'tp', 'volume'].map(k => {
@@ -4117,7 +4259,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                         const by = e.issued_by && e.issued_by !== trade.master_node
                             ? `<span class="k">by</span>${e.issued_by}` : '';
                         return `<li><span class="t">${clock(e.at_ts)}</span>
-                            <span class="act">${why(e.kind)}</span>${moved}${by}</li>`;
+                            <span class="tl-act">${why(e.kind)}</span>${moved}${by}</li>`;
                      }).join('')}</ul></details>`
                 : '';
 
@@ -4168,19 +4310,56 @@ reset ${reset.accounts} account(s) to eval1 and `
                   + `${pulled ? ` · ${pulled} order${pulled === 1 ? '' : 's'} pulled unfilled` : ''}`
                 : '';
 
+            /* **WHY THIS TRADE IS 0.01 LOTS AND LOST $2.56.** Every copy of
+               this signal was routed at a risk too small to be a position --
+               the account is ticking off the firm's minimum trading days, not
+               trading. Without saying so the row reads as the strategy losing
+               money, which is the one conclusion it cannot support: nothing
+               here was trying to win. Said as a band rather than as a per-leg
+               mark when it applies to the WHOLE trade, because then it is the
+               headline and the result underneath it is a footnote. */
+            const dayLegs = legs.filter(l => l.day_count).length;
+            const dayBand = dayLegs && dayLegs === copied
+                ? `<div class="day-banner"><strong>\ud83d\udcc5 A day-counter</strong>
+                     <span class="sep">·</span>routed at
+                     ${num(legs.find(l => l.day_count).computed_risk_pct, 3)}% risk, which
+                     can only buy the broker's minimum lot. This trade exists to put
+                     the account in the market on one more calendar day — the firm
+                     will not pass a phase without them — so its result is the
+                     spread, and it is not evidence about the strategy either way.</div>`
+                : '';
+
             return `<div class="detail-wrap">
                 <div class="trade-meta">${meta}</div>${events}
                 <div class="detail-head">the fleet's answer
                     <span class="head-note">${note}</span></div>
-                ${banner}
+                ${dayBand}${banner}
                 ${legs.length
                     ? `<div class="table-scroll"><table class="data-table fleet-table">
-                        <thead><tr>
+                        <!-- **FOURTEEN COLUMNS READ AS ONE WALL**, which is
+                             what made this table hard to scan however well
+                             each cell was formatted: seat and fill and closed
+                             are three different kinds of fact and nothing said
+                             so. The group row names the four questions the
+                             columns answer, so the eye lands in a region
+                             before it lands on a cell -- the same device the
+                             sub-table group row already used.
+                             NOTE: no backticks in here. An HTML comment inside
+                             a template literal is still inside the string, so
+                             one would end it and blank the whole page. -->
+                        <thead>
+                        <tr class="group">
+                          <th colspan="5">who, and what it was told</th>
+                          <th colspan="4">the position</th>
+                          <th colspan="3">the clock</th>
+                          <th colspan="2">the outcome</th>
+                        </tr>
+                        <tr>
                           <th class="lead">account</th><th>terminal</th><th>seat</th>
                           <th>verdict</th><th>why</th>
                           <th class="num">lots</th><th class="num">fill</th>
                           <th class="num">SL</th><th class="num">TP</th>
-                          <th>opened</th><th>closed</th>
+                          <th>opened</th><th>closed</th><th>held</th>
                           <th class="num">result</th><th class="num">R</th>
                         </tr></thead>
                         <tbody>${legs.map(l =>
@@ -4230,6 +4409,22 @@ reset ${reset.accounts} account(s) to eval1 and `
                   + `it promotes. The master's own TP still stands on every funded `
                   + `account.">TP✂</span>` : '';
 
+            /* **NOT A FAULT, WHICH IS WHY IT IS NOT RED.** `.leg-flag` is the
+               red chip that means something went wrong; a day-counter is the
+               operator doing exactly what they meant to. It needs a mark all
+               the same -- it is the whole explanation for a 0.01-lot position
+               that lost the spread -- so it gets the same chip shape in a
+               neutral colour, which is the house rule for "deliberate but
+               worth knowing" (see the UNSEATED badge on the fleet table). */
+            const dayFlag = leg.day_count
+                ? ` <span class="leg-flag day" title="A DAY-COUNTER. Routed at ${
+                      num(leg.computed_risk_pct, 3)}% risk — far too small to be a `
+                  + `position, so the terminal fills the broker's minimum lot. The `
+                  + `firm will not pass a phase until the account has traded on a `
+                  + `minimum number of distinct days, and this is how one of those `
+                  + `days is bought. Its result is the spread and it is not evidence `
+                  + `about the strategy.">\ud83d\udcc5 day</span>` : '';
+
             const head = `<td class="lead" title="${ticket}${worth}">
                     <span class="acct">a${leg.account_id}</span>
                     <span class="sub">${leg.label || leg.broker_login || ''}</span>
@@ -4239,7 +4434,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <td class="sub">${leg.phase || '—'}·${
                     leg.seat_index === null ? '—' : seatName(leg.seat_index)}</td>
                 <td>${verdict}</td>
-                <td class="sub" title="${leg.reason}">${why(leg.reason)}${trim}</td>`;
+                <td class="sub" title="${leg.reason}">${why(leg.reason)}${trim}${dayFlag}</td>`;
 
             if (!leg.execution_id) {
                 // Copied but never opened is a FAULT -- a terminal that was down,
@@ -4247,7 +4442,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 // resting account.
                 const fault = leg.decision === 'copy';
                 return `<tr class="${fault ? 'is-fault' : 'is-skip'}">${head}
-                    <td colspan="8" class="sub">${fault
+                    <td colspan="9" class="sub">${fault
                         ? '<span class="neg">Routed, but nothing opened</span> — the terminal '
                           + 'was down, or the broker refused the order.'
                         : 'Did not copy this trade.'}</td></tr>`;
@@ -4262,7 +4457,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             // this evaluation the trade just spent.
             const ofBase = (amount) => leg.starting_balance
                 ? (amount || 0) / leg.starting_balance * 100 : null;
-            let cls, closed, result, rmul;
+            let cls, closed, heldFor, result, rmul;
             if (leg.closed_at) {
                 cls = (leg.net_pnl || 0) >= 0 ? 'is-win' : 'is-loss';
                 // GROSS AND FEES GO IN THE TITLE, and only when there are fees.
@@ -4276,6 +4471,14 @@ reset ${reset.accounts} account(s) to eval1 and `
                         ? ' — inferred from telemetry; commission and swap unknown' : '');
                 closed = `<td class="sub" title="${detail}">${clock(leg.closed_at)}${
                     leg.close_source === 'inferred' ? ' <span class="neg">~</span>' : ''}</td>`;
+                /* OPEN TO CLOSE, on this LEG. Not the master's run: the slave
+                   enters when its own order fills, which on a limit is
+                   routinely seconds either side of the master and on a chased
+                   entry is a different trade entirely. The column that answers
+                   "how long was this account in the market" has to be measured
+                   on the account. */
+                heldFor = `<td class="sub hold">${held(leg.opened_at, leg.closed_at)
+                    || '<span class="unset">—</span>'}</td>`;
                 result = `<td class="num amt" title="${leg.starting_balance
                     ? 'against a ' + plainMoney(leg.starting_balance) + ' starting balance'
                     : 'this account has no starting balance on file'}">${
@@ -4288,6 +4491,16 @@ reset ${reset.accounts} account(s) to eval1 and `
                 closed = `<td class="sub">${leg.missing_since
                     ? `<span class="neg" title="last seen ${when(leg.last_seen_at)}">missing</span>`
                     : `<span class="pill open">open</span>`}</td>`;
+                /* **AN OPEN POSITION HAS NO HOLDING PERIOD YET**, so this is
+                   how long it has been open SO FAR and says so. Measured to
+                   the last telemetry rather than to `Date.now()`: the number
+                   would otherwise climb on every four-second poll of a
+                   terminal that has gone quiet, which is the one case where a
+                   moving figure is actively misleading. */
+                heldFor = `<td class="sub hold">${
+                    held(leg.opened_at, leg.last_seen_at)
+                        ? `${held(leg.opened_at, leg.last_seen_at)} <span class="hint">so far</span>`
+                        : '<span class="unset">—</span>'}</td>`;
                 result = `<td class="num amt" title="floating, last seen ${
                     when(leg.last_seen_at)}">${
                     withShare(pnl(leg.last_profit), ofBase(leg.last_profit), 2, true)}</td>`;
@@ -4300,7 +4513,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <td class="num">${px(leg.exec_sl)}</td>
                 <td class="num">${px(leg.exec_tp)}</td>
                 <td class="sub">${clock(leg.opened_at)}</td>
-                ${closed}${result}${rmul}</tr>`;
+                ${closed}${heldFor}${result}${rmul}</tr>`;
         }
 
         // Title and subtitle carry the identity of the trade, so the body below
@@ -4324,14 +4537,31 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('trade-modal-title').innerHTML =
                 `<span class="symbol-badge">${trade.symbol}</span> ${side}
                  <span style="color:var(--text-muted); font-weight:400">@</span>
-                 ${num(trade.price, 5)}${trade.stoplimit
-                    ? ` <span style="color:var(--text-muted); font-weight:400">→ limit</span> ${num(trade.stoplimit, 5)}`
+                 ${px(trade.price)}${trade.stoplimit
+                    ? ` <span style="color:var(--text-muted); font-weight:400">→ limit</span> ${px(trade.stoplimit)}`
                     : ''}`;
+            // HOW LONG IT RAN, beside what it made. The two belong
+            // together: a result with no duration cannot be compared with any
+            // other result. Measured master-side, from the signal arriving to
+            // its last recorded action, so it describes the TRADE rather than
+            // any one account's copy of it -- the per-leg figure is the
+            // `held` column in the table below.
+            const evs = trade.events || [];
+            const ran = evs.length ? held(trade.received_at,
+                                          evs[evs.length - 1].at_ts) : null;
+            const dayAll = (trade.totals || {}).day_count
+                && (trade.totals || {}).day_count === (trade.totals || {}).copied;
             document.getElementById('trade-modal-sub').innerHTML =
-                `${state}<span class="sep">·</span>trade <b>${trade.seq ?? '—'}</b>
+                `${state}${dayAll
+                    ? '<span class="pill day" title="Every copy of this signal was '
+                      + 'routed at a risk too small to be a position: it is here to '
+                      + "tick off one of the firm's minimum trading days.\">"
+                      + '\ud83d\udcc5 day-counter</span>'
+                    : ''}<span class="sep">·</span>trade <b>${trade.seq ?? '—'}</b>
                  <span class="sep">·</span>ticket <b>${trade.master_ticket || '—'}</b>
                  <span class="sep">·</span><b>${num(trade.master_volume, 2)}</b> master lots
                  <span class="sep">·</span>${when(trade.received_at)}
+                 ${ran ? `<span class="sep">·</span>held <b>${ran}</b>` : ''}
                  ${result ? `<span class="sep">·</span>${result}` : ''}`;
             document.getElementById('trade-modal-body').innerHTML = tradeDetail(trade);
         }
@@ -4437,6 +4667,38 @@ reset ${reset.accounts} account(s) to eval1 and `
             <div class="metric-title">${title}</div>
             <div class="metric-value">${value}</div>
             <div class="hint">${note || ''}</div></div>`;
+
+        /* **A SPEC SHEET, NOT A CARD GRID.** `fCard` is the shape for a
+           HEADLINE: 2.5rem of type, one figure, a line of prose. The
+           Economics tab had twenty of them, so `Mandate v1` was drawn at the
+           same weight as the bankroll and the page gave no clue which number
+           it wanted you to read. Most of what is there is reference -- a
+           setting you check weekly and a measurement you sanity-check against
+           it -- and the shape for reference is a row: label, value, and the
+           sentence saying what the value means.
+
+           Four of these replace eighteen cards and take about a quarter of
+           the height, and the comparison they exist for finally works: K and
+           the friction allowance that sizes it are two lines apart instead of
+           two cards apart in different strips.
+
+           `cls` colours the VALUE only -- `good` / `bad` / `warn` -- because
+           colouring the row would make a measurement look like an alert. */
+        const spec = (label, value, note, cls) => `<div class="spec">
+            <span class="spec-k">${label}</span>
+            <span class="spec-v${cls ? ' ' + cls : ''}">${value}</span>
+            ${note ? `<span class="spec-n">${note}</span>` : ''}</div>`;
+
+        /* The shell the spec rows sit in. The title is a `.panel-head` so it
+           matches every other titled panel on the page rather than inventing
+           a fifth heading treatment, and `foot` is the one line a card is
+           allowed to end on -- the verdict, or what is missing before the
+           figures above mean anything. */
+        const specCard = (title, hint, rows, foot) => `
+            <div class="panel-head"><span class="panel-title">${title}</span>
+              ${hint ? `<span class="hint">${hint}</span>` : ''}</div>
+            <div class="spec-list">${rows.filter(Boolean).join('')}</div>
+            ${foot ? `<div class="panel-foot">${foot}</div>` : ''}`;
 
         // `fNum` and `fSigned` live with the other shared formatters, above
         // every renderer -- see the note there.
@@ -4660,22 +4922,39 @@ reset ${reset.accounts} account(s) to eval1 and `
                 + payoutCard(L));
 
             // -- the instrument, on ECONOMICS ----------------------------------
-            document.getElementById('factory-ready').innerHTML =
-                  fCard('Hedge ratio', fNum(pol.hedge_ratio, 2),
-                        '1.0 = full cover; linear on both cost and cover')
-                /* PER POINT, WHICH IS THE WHOLE POINT. The second line was
+            const sampled = (r.pairs_observed ?? 0) >= (r.pairs_needed ?? 20);
+            const basisLoose = r.median_basis != null && r.basis_threshold != null
+                               && r.median_basis > r.basis_threshold;
+            document.getElementById('factory-ready').innerHTML = specCard(
+                '⚙ The instrument',
+                'how the hedge is set up',
+                [spec('Hedge ratio', fNum(pol.hedge_ratio, 2),
+                      '1.0 = full cover. Linear on both cost and cover, so a '
+                      + 'half ratio halves what a failure returns as well as '
+                      + 'what the cover costs to carry.'),
+                 /* PER POINT, WHICH IS THE WHOLE POINT. The second line was
                     "Hedge/Trade 215.10" -- K times a nominal risk per trade.
                     There is no nominal risk; a trade's cover is K times that
                     trade's OWN size, and what K promises is the full fall. */
-                + fCard('K — hedge $/1%', L ? fNum(L.k_per_percent) : '—',
-                        L ? `a -${fNum(L.max_loss_pct, 0)}% fall returns `
-                            + `${fNum(L.k_per_percent * L.max_loss_pct)}`
-                            + ' · frozen for this stage'
-                          : 'frozen when a challenge is bought')
-                + fCard('Pairs observed', `${r.pairs_observed ?? 0} / ${r.pairs_needed ?? 20}`,
-                        'fewer is not a sample')
-                + fCard('Median basis', `${fNum(r.median_basis, 0)} pts`,
-                        `threshold ${fNum(r.basis_threshold, 0)} — the number that decides everything`);
+                 spec('K — hedge $ per 1%', L ? fNum(L.k_per_percent) : '—',
+                      L ? `A -${fNum(L.max_loss_pct, 0)}% fall returns `
+                          + `${fNum(L.k_per_percent * L.max_loss_pct)}. Frozen for `
+                          + 'this stage: the agent applies it and never derives '
+                          + 'a size of its own.'
+                        : 'Frozen when a challenge is bought.'),
+                 spec('Pairs observed',
+                      `${r.pairs_observed ?? 0} / ${r.pairs_needed ?? 20}`,
+                      sampled
+                        ? 'Enough to believe the basis and latency figures beside '
+                          + 'this one.'
+                        : 'Fewer is not a sample — every measurement on this tab '
+                          + 'is provisional until this fills.',
+                      sampled ? 'good' : 'warn'),
+                 spec('Median basis', `${fNum(r.median_basis, 0)} pts`,
+                      `Threshold ${fNum(r.basis_threshold, 0)} — the number that `
+                      + 'decides everything. Past it the two legs are far enough '
+                      + 'apart that the cover stops covering.',
+                      basisLoose ? 'bad' : 'good')]);
 
             // -- live pairs ----------------------------------------------------
             const pairs = d.pairs || [];
@@ -4708,44 +4987,82 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-pairs-empty').textContent =
                 pairs.length ? '' : 'no live pairs';
 
-            // -- ledger & friction ---------------------------------------------
-            document.getElementById('factory-ledger').innerHTML = L ? (
-                  fCard('Friction allowance Λ', fNum(L.friction_allowance, 3),
-                        'subtracted from MLL% to size K, so a FAIL returns the sunk cost NET')
-                + fCard('λ execution', `${fNum(L.lambda_exec * 100, 2)}%`,
-                        'spread + slippage + commission, per round turn — measured, not configured')
-                + fCard('λ basis', `${fNum(L.lambda_basis * 100, 2)}%`,
-                        'entry slippage, folded into the same sizing')
-                /* The two lambdas above are a parts list. This is the bill:
-                   what settled stages actually failed to return, which
-                   includes the exit spread and the slippage neither lambda
-                   can see. It OVERRIDES them in the allowance once it exists,
-                   so it has to be readable next to them. */
-                + fCard('Measured shortfall',
-                        L.shortfall_samples
-                            ? `${fNum(L.shortfall * 100, 2)}%`
-                            : '—',
-                        L.shortfall_samples
-                            ? `what ${L.shortfall_samples} settled stage(s) `
-                              + `actually failed to return of what K promised `
-                              + `— the allowance is built from this`
-                            : 'no settled stage has measured it yet; '
-                              + 'the allowance comes from λ alone')
-                + fCard('This stage', `${L.stage_trades} trades`,
-                        `hedge P&L ${fNum(L.stage_hedge_pnl)} · friction ${fNum(L.friction_accrued)}`)
-                /* p50 AND p95. The average hid the thing that cost money:
-                   one 1,557ms fill cost more entry basis than the two trades
-                   either side of it combined, and the mean barely moved. */
-                + fCard('Latency p50', `${fNum(lat.p50_detect_ms, 0)} ms`,
-                        `detect · fill ${fNum(lat.p50_fill_ms, 0)} ms`
-                        + ` over ${lat.n ?? 0} pairs`)
-                + fCard('Latency p95', `${fNum(lat.p95_detect_ms, 0)} ms`,
-                        `detect · fill ${fNum(lat.p95_fill_ms, 0)} ms`
-                        + ` — the slow fills are what the basis pays for`)
-                + fCard('Mandate', `v${L.mandate_version}`,
-                        L.revoked ? 'REVOKED — the agent will not open new pairs'
-                                  : 'live; the agent sizes off this without asking')
-            ) : '';
+            // -- friction: what the cover costs to run -------------------------
+            /* **EIGHT CARDS THAT WERE TWO SUBJECTS.** The friction allowance
+               and its three inputs answer "what does the cover cost"; the
+               stage counter, the two latencies and the mandate answer "where
+               has this attempt got to". They shared a strip because they
+               shared a fetch, which is not a reason. Two panels now, side by
+               side, each a spec sheet of four rows. */
+            const noStage = (title, hint, why) => specCard(title, hint,
+                [`<div class="spec-empty">${why}</div>`]);
+            document.getElementById('factory-ledger').innerHTML = L ? specCard(
+                '\ud83d\udd2c Friction',
+                'what the cover actually costs to run',
+                [spec('Friction allowance Λ', fNum(L.friction_allowance, 3),
+                      'Subtracted from the max-loss percentage before K is sized, '
+                      + 'so a FAIL returns the sunk cost NET rather than gross. '
+                      + 'Everything below is an estimate of this one number.'),
+                 spec('λ execution', `${fNum(L.lambda_exec * 100, 2)}%`,
+                      'Spread, slippage and commission per round turn — measured '
+                      + 'from the fills, not configured.'),
+                 spec('λ basis', `${fNum(L.lambda_basis * 100, 2)}%`,
+                      'The gap between the two entry fills, folded into the same '
+                      + 'sizing.'),
+                 /* The two lambdas above are a parts list. This is the bill:
+                    what settled stages actually failed to return, which
+                    includes the exit spread and the slippage neither lambda
+                    can see. It OVERRIDES them in the allowance once it exists,
+                    so it has to be readable next to them. */
+                 spec('Measured shortfall',
+                      L.shortfall_samples ? `${fNum(L.shortfall * 100, 2)}%` : '—',
+                      L.shortfall_samples
+                        ? `What ${L.shortfall_samples} settled stage(s) actually `
+                          + 'failed to return of what K promised. The two λ above '
+                          + 'are a parts list and this is the bill — it includes '
+                          + 'the exit spread, which neither of them can see, so it '
+                          + 'OVERRIDES them in the allowance once it exists.'
+                        : 'No settled stage has measured it yet, so the allowance '
+                          + 'comes from λ alone.',
+                      L.shortfall_samples ? '' : 'warn')],
+                L.shortfall_samples
+                    ? `the allowance is the larger of the parts and the bill`
+                    : 'one settled stage is what turns the estimate into a '
+                      + 'measurement')
+              : noStage('\ud83d\udd2c Friction',
+                        'what the cover actually costs to run',
+                        'Nothing is on the line. The friction allowance is measured '
+                        + 'from the stage that is running and from the stages that '
+                        + 'have settled, so it reappears the moment a challenge is '
+                        + 'bought and K is frozen for it.');
+
+            // -- this attempt: where it has got to -----------------------------
+            document.getElementById('factory-stage').innerHTML = L ? specCard(
+                '\u23f1 This attempt',
+                'the stage running now, and how fast the cover lands',
+                [spec('Stage', `${L.stage_trades} trades`,
+                      `Hedge P&L ${fNum(L.stage_hedge_pnl)} · friction accrued `
+                      + `${fNum(L.friction_accrued)}.`),
+                 /* p50 AND p95. The average hid the thing that cost money:
+                    one 1,557ms fill cost more entry basis than the two trades
+                    either side of it combined, and the mean barely moved. */
+                 spec('Latency p50', `${fNum(lat.p50_detect_ms, 0)} ms`,
+                      `Detect. Fill ${fNum(lat.p50_fill_ms, 0)} ms, over `
+                      + `${lat.n ?? 0} pairs — the ordinary case.`),
+                 spec('Latency p95', `${fNum(lat.p95_detect_ms, 0)} ms`,
+                      `Detect. Fill ${fNum(lat.p95_fill_ms, 0)} ms. The average hid `
+                      + 'this: one slow fill costs more basis than the two trades '
+                      + 'either side of it together, and the mean barely moves.'),
+                 spec('Mandate', `v${L.mandate_version}`,
+                      L.revoked
+                        ? 'REVOKED — the agent will not open new pairs.'
+                        : 'Live. The agent sizes off this without asking.',
+                      L.revoked ? 'bad' : 'good')])
+              : noStage('\u23f1 This attempt',
+                        'the stage running now, and how fast the cover lands',
+                        'No attempt is running. Buy a challenge on the Now view and '
+                        + 'this fills with the stage counter, the fill latencies and '
+                        + 'the mandate the agent is sizing off.');
 
             // -- agents ----------------------------------------------------------
             const roles = d.roles || [];
@@ -4768,31 +5085,41 @@ reset ${reset.accounts} account(s) to eval1 and `
 
             // -- effectiveness -----------------------------------------------------
             const pct = v => `${fNum((v ?? 0) * 100, 1)}%`;
-            document.getElementById('factory-effectiveness').innerHTML =
-                  fCard('Settled lineages', eff.settled ?? 0,
-                        `${eff.graduated ?? 0} passed · ${eff.blown ?? 0} blown`)
-                + fCard('Pass rate', pct(eff.pass_rate),
-                        eff.break_even_pass_rate == null
-                            ? 'the break-even rate needs a lineage that PASSED '
-                              + 'to compare against — nothing has yet'
-                            : `break-even ${pct(eff.break_even_pass_rate)} — `
-                              + 'the hedge wins BELOW this')
-                + fCard('Net with hedge', fSigned(eff.net_hedged),
-                        `without it ${fNum(eff.net_unhedged)}`)
-                /* `insurance_cost` is unhedged MINUS hedged, so it is negative
-                   when the cover came out ahead -- and a card headed "cost"
-                   showing a positive number for that read as money lost. */
-                + fCard((eff.insurance_cost ?? 0) <= 0
-                            ? 'The insurance has SAVED' : 'Cost of the insurance',
-                        fNum(Math.abs(eff.insurance_cost ?? 0)),
-                        (eff.insurance_cost ?? 0) <= 0
-                            ? 'against never having hedged at all'
-                            : 'what the cover has cost so far');
-            document.getElementById('factory-verdict').innerHTML = `
-                <div class="panel-head">
-                    <span class="panel-title">📊 Verdict</span>
-                    <span class="hint">${eff.verdict || 'nothing settled yet'}</span>
-                </div>`;
+            /* **THE VERDICT IS THE ANSWER TO THIS PANEL, so it is this
+               panel's footer.** It was a card of its own under the grid --
+               one line of prose in a bordered box with nothing else in it,
+               reading as a sixth equal section rather than as the conclusion
+               of the four figures directly above it. */
+            const saved = (eff.insurance_cost ?? 0) <= 0;
+            document.getElementById('factory-effectiveness').innerHTML = specCard(
+                '⚖ Is the insurance worth it',
+                "against never having hedged, on this fleet's own rows",
+                [spec('Settled lineages', eff.settled ?? 0,
+                      `${eff.graduated ?? 0} passed · ${eff.blown ?? 0} blown. `
+                      + 'Nothing below means anything until this is more than a '
+                      + 'handful.'),
+                 spec('Pass rate', pct(eff.pass_rate),
+                      eff.break_even_pass_rate == null
+                        ? 'The break-even rate needs a lineage that PASSED to '
+                          + 'compare against, and nothing has yet.'
+                        : `Break-even ${pct(eff.break_even_pass_rate)} — the hedge `
+                          + 'wins BELOW this. Above it you are paying for cover on '
+                          + 'challenges you were going to pass anyway.'),
+                 spec('Net with hedge', fSigned(eff.net_hedged),
+                      `Without it ${fNum(eff.net_unhedged)} — the same rows, with `
+                      + 'every hedge leg taken back out.'),
+                 /* `insurance_cost` is unhedged MINUS hedged, so it is negative
+                    when the cover came out ahead -- and a card headed "cost"
+                    showing a positive number for that read as money lost. */
+                 spec(saved ? 'The insurance has SAVED' : 'Cost of the insurance',
+                      fNum(Math.abs(eff.insurance_cost ?? 0)),
+                      saved ? 'The difference between the two lines above, in your '
+                              + 'favour.'
+                            : 'What the cover has cost so far, against never having '
+                              + 'hedged at all.',
+                      saved ? 'good' : 'bad')],
+                `<span class="panel-title" style="font-size:.9rem">\ud83d\udcca Verdict</span>
+                 <span>${eff.verdict || 'nothing settled yet'}</span>`);
 
             // -- history ------------------------------------------------------
             /* `state.history` still carries the per-attempt totals, and the
@@ -5428,33 +5755,51 @@ reset ${reset.accounts} account(s) to eval1 and `
             /* THE THREE POTS. Spendable cash, float at the broker, and the prop
                accounts -- which are NOT here, because that money is the firm's
                until a payout clears. */
-            document.getElementById('hedge-money').innerHTML =
-                  fCard('Available', fNum(b.available, 2),
-                        'cash you can spend — ' + fNum(b.deposited, 2)
-                        + ' in, ' + fNum(b.fees_from_bankroll, 2) + ' of fees out')
-                + fCard('In hedge accounts', fNum(b.in_hedge_accounts, 2),
-                        'float at the broker, carrying the hedges')
-                /* THE SETTLED ATTEMPTS. A fee is paid the day a challenge is
-                   bought and earned back over the weeks after it, so the raw
-                   net reads as a loss for the whole of every attempt: with two
-                   settled at +1.87 between them and a third just purchased it
-                   said -598.13 and -33%, which is true and describes nothing
-                   anybody did. What is still in flight is named underneath. */
-                + fCard('Settled result', fSigned(b.net_settled ?? b.net),
-                        fSigned(b.hedge_pnl) + ' hedged against '
-                        + fNum((b.fees_paid ?? 0) - (b.committed ?? 0), 2)
-                        + ' of fees'
-                        + (b.roi_pct === null || b.roi_pct === undefined
-                           ? '' : ' · ' + fNum(b.roi_pct, 2) + '%')
-                        + (b.committed
-                           ? '<br><span class="warn">' + fNum(b.committed, 2)
-                             + ' sunk in ' + b.attempts_running + ' attempt'
-                             + (b.attempts_running === 1 ? '' : 's')
-                             + ' still running</span>'
-                           : ''))
-                + fCard('Total', fNum(b.total, 2),
-                        'spendable plus float — prop balances are the firm’s '
-                        + 'until a payout clears');
+            /* **FOUR CARDS BECOME ONE PANEL, AND THE FIGURES GET BIGGER
+               RATHER THAN SMALLER.** These are the one thing on the Economics
+               tab you act on today, so they keep headline type -- but they
+               are four readings of ONE quantity (where the money is), and
+               four separate boxes said they were four separate subjects.
+               Across one panel they share a baseline, so the eye adds them up
+               the way the arithmetic does: available plus float is total.
+
+               The sentences under each card move to the footer, because three
+               of the four needed no explanation at all and the fourth -- what
+               is still sunk in a running attempt -- is the only thing here
+               that changes what you would do. */
+            document.getElementById('hedge-money').innerHTML = `
+                <div class="panel-head">
+                  <span class="panel-title">💰 The bankroll</span>
+                  <span class="hint">what the factory has and what it has made
+                    — prop balances are the firm&#39;s until a payout clears</span>
+                </div>
+                <div class="money-row">${statRow(
+                    stat(fNum(b.available, 2), 'available'),
+                    stat(fNum(b.in_hedge_accounts, 2), 'at the broker'),
+                    /* THE SETTLED ATTEMPTS. A fee is paid the day a challenge
+                       is bought and earned back over the weeks after it, so
+                       the raw net reads as a loss for the whole of every
+                       attempt: with two settled at +1.87 between them and a
+                       third just purchased it said -598.13 and -33%, which is
+                       true and describes nothing anybody did. What is still
+                       in flight is named in the footer. */
+                    stat(fSigned(b.net_settled ?? b.net), 'settled result'),
+                    stat(fNum(b.total, 2), 'total'))}</div>
+                <div class="panel-foot money-foot">
+                  <span>cash in ${fNum(b.deposited, 2)} · fees out
+                    ${fNum(b.fees_from_bankroll, 2)} · float at the broker is
+                    carrying the hedges</span>
+                  <span>${fSigned(b.hedge_pnl)} hedged against
+                    ${fNum((b.fees_paid ?? 0) - (b.committed ?? 0), 2)} of settled fees${
+                      b.roi_pct === null || b.roi_pct === undefined
+                        ? '' : ' · ' + fNum(b.roi_pct, 2) + '%'}</span>
+                  ${b.committed
+                    ? `<span class="warn">${fNum(b.committed, 2)} sunk in
+                         ${b.attempts_running} attempt${
+                         b.attempts_running === 1 ? '' : 's'} still running — not
+                         in the settled figure above</span>`
+                    : ''}
+                </div>`;
 
             // -- the accounts ------------------------------------------------
             const rows = accounts.map(a => {

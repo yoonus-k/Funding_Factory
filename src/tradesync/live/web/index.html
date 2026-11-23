@@ -102,15 +102,25 @@
                 <div class="pulse-dot"></div>
                 Live Sync
             </div>
-            <!-- THE EMERGENCY STOP. Last in the row, so it owns the corner.
-                 Stopping is ONE CLICK and asks nothing: it is reversible, it
-                 never closes a position, and a confirmation dialog in front of
-                 an emergency stop is the dialog you are reading while the thing
-                 you are trying to stop carries on. Resuming is the direction
-                 that needs the question, and it gets one. -->
-            <button class="kill-switch" id="kill-switch" type="button"
-                    onclick="toggleHalt()">⏻ <span id="kill-switch-text">STOP</span></button>
         </div>
+        <!-- THE EMERGENCY STOP. Last in the row, so it owns the corner.
+             Stopping is ONE CLICK and asks nothing: it is reversible, it
+             never closes a position, and a confirmation dialog in front of
+             an emergency stop is the dialog you are reading while the thing
+             you are trying to stop carries on. Resuming is the direction
+             that needs the question, and it gets one.
+
+             A DIRECT CHILD OF THE HEADER, not a member of the status group,
+             and that is a layout decision rather than a tidy-up. On a desktop
+             the two read identically -- `.title-wrapper` takes the slack and
+             both groups sit at the right. On a phone the header wraps, and a
+             stop buried at the end of a six-item group that wraps wherever it
+             runs out of room landed on a line of its own, left-aligned, under
+             a clock. Out here it is a sibling of the title, so the phone rules
+             can put it on the first line where the thumb is, and the status
+             items wrap underneath it without carrying it along. -->
+        <button class="kill-switch" id="kill-switch" type="button"
+                onclick="toggleHalt()">⏻ <span id="kill-switch-text">STOP</span></button>
     </header>
 
     <!-- Drawn only while the fleet is stopped. Its whole job is to keep the
@@ -1246,41 +1256,44 @@
         <!-- ============== ECONOMICS: is the insurance worth it ============= -->
         <div class="sub-panel" id="fsub-economics">
 
-        <!-- FOUR QUESTIONS, EACH WITH A HEADING. This tab collected the
-             bankroll cards off the Hedge tab and the instrument cards off Now,
-             and nineteen cards in three unlabelled strips is a wall. The money
-             the factory HAS, the machine's settings, what friction costs, and
-             the verdict -- in that order, because the first is the one you can
-             act on. -->
-        <div class="section-title">💰 The bankroll
-            <span class="hint">what the factory has and what it has made —
-                prop balances are the firm's until a payout clears</span>
+        <!-- **TWENTY CARDS IN FIVE STRIPS IS A WALL, AND IT WAS THE SECOND
+             WALL THIS TAB HAS BEEN.** The last rebuild grouped them under four
+             headings, which fixed the ordering and left the density exactly
+             where it was: every figure in a box of its own, every box the same
+             size, so `Mandate v1` and `K 62.66` read as equally important and
+             nothing on the page said which number you were meant to look at.
+             A metric card is a shape for a HEADLINE -- 2.5rem of type and a
+             line of prose -- and these are mostly reference values you check
+             once a week.
+
+             So the page is five panels, and the shape inside them says what
+             kind of fact they hold. The bankroll keeps big figures because it
+             is money you act on. The other four are SPEC SHEETS: label, value,
+             and the sentence that says what the value means, in rows -- which
+             is the right shape for eight settings and a quarter of the height
+             eight cards took. The verdict stops being a panel of its own and
+             becomes the footer of the question it answers. -->
+
+        <!-- 1. THE MONEY. The one block on this tab you can act on today,
+                so it is the one block that keeps headline type. -->
+        <div class="glass-panel panel spec-card" id="hedge-money"></div>
+
+        <!-- 2 + 3. HOW THE COVER IS SET UP, and WHAT IT COSTS TO RUN. Side by
+                side because the second is the price of the first: K is sized
+                with the friction allowance subtracted from it, so reading
+                either one alone tells you half of the sizing. -->
+        <div class="econ-grid">
+            <div class="glass-panel panel spec-card" id="factory-ready"></div>
+            <div class="glass-panel panel spec-card" id="factory-ledger"></div>
         </div>
-        <div class="portfolio-grid" id="hedge-money" style="margin-bottom:1.5rem;"></div>
 
-        <div class="section-title">⚙ The instrument
-            <span class="hint">how the hedge is set up, and whether there is
-                enough of a sample to believe any of it yet</span>
+        <!-- 4 + 5. WHERE THIS ATTEMPT HAS GOT TO, and WHETHER THE WHOLE IDEA
+                IS WORKING. The first is one stage, the second is every stage
+                that has ever settled. -->
+        <div class="econ-grid">
+            <div class="glass-panel panel spec-card" id="factory-stage"></div>
+            <div class="glass-panel panel spec-card" id="factory-effectiveness"></div>
         </div>
-        <div class="portfolio-grid tight" id="factory-ready" style="margin-bottom:1.5rem;"></div>
-
-        <!-- Ledger and friction: K is frozen for the stage; lambda is measured
-             live and grosses K up so a FAIL still returns the sunk cost NET. -->
-        <div class="section-title">🔬 Friction and latency
-            <span class="hint">what the cover actually costs to run</span>
-        </div>
-        <div class="portfolio-grid" id="factory-ledger" style="margin-bottom:1.5rem;"></div>
-
-
-
-        <!-- Was the insurance worth it? Measured against the counterfactual of
-             not hedging at all, on this fleet's own rows. -->
-        <div class="section-title">⚖ Is the insurance worth it
-            <span class="hint">against the counterfactual of not hedging at
-                all, on this fleet's own rows</span>
-        </div>
-        <div class="portfolio-grid" id="factory-effectiveness" style="margin-bottom:1.5rem;"></div>
-        <div class="glass-panel panel" id="factory-verdict"></div>
 
         </div><!-- /fsub-economics -->
 

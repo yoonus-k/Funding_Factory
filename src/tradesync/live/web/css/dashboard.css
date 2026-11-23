@@ -268,9 +268,16 @@
         :root { --hdr-h:58px; }
         header {
             position:fixed; top:0; left:0; right:0; height:var(--hdr-h);
-            z-index:50; display:flex; justify-content:space-between;
-            align-items:center; margin:0; padding:0 1.5rem;
+            z-index:50; display:flex; align-items:center;
+            /* THREE CHILDREN NOW, NOT TWO -- the stop came out of the status
+               group so the phone can place it (see the note on the button).
+               `space-between` would have spread all three evenly and opened a
+               hole between the clock and STOP; the title taking the slack
+               keeps the right-hand pair exactly where it has always sat, at
+               the same 1.5rem apart the status group uses internally. */
+            gap:1.5rem; margin:0; padding:0 1.5rem;
         }
+        header > .title-wrapper { margin-right:auto; min-width:0; }
         header.glass-panel {
             background:var(--raise-1); border:0; border-radius:0;
             box-shadow:0 1px 0 var(--sheet-edge), 0 2px 14px rgba(0,0,0,.28);
@@ -1851,17 +1858,46 @@
             }
             .sidenav { top:0; }
             body { padding-top:1rem; }
+            /* **TWO ROWS, AND WHICH ITEM IS ON WHICH IS THE WHOLE FIX.**
+               The header wrapped as one flat run of eight items, so it broke
+               wherever it happened to run out of room: the title and the
+               operator chip on top, four status items under them, and STOP
+               stranded on a third line at the left margin -- the one control
+               that has to be findable, in the one place on the bar nothing
+               else was. Three lines of ragged left edges, and the emergency
+               stop reading as an afterthought.
+
+               Now the first row is identity and the control -- burger, title,
+               chip, and STOP pinned to the right where a thumb reaches -- and
+               the second is the status strip, which is all read-only and can
+               wrap as it likes without moving anything that matters. The
+               title scales with the viewport instead of being given a fixed
+               size per breakpoint, so the row stays one line down to a fold
+               rather than collapsing at whichever width the next step was
+               written for. */
             header {
-                flex-wrap:wrap; gap:.5rem .75rem; padding:.75rem .25rem;
-                margin-bottom:1.25rem;
+                flex-wrap:wrap; gap:.45rem .7rem; padding:.7rem .25rem;
+                margin-bottom:1.25rem; align-items:center;
             }
-            .title-wrapper h1 { font-size:1.15rem; }
-            /* The header wraps and its right-hand group did not, so a fourth
-               item in there pushed the BODY wide — the one failure this whole
-               block exists to prevent. The stop stays in the group rather than
-               being pulled out of it: an emergency control you have to scroll
-               to find is not one. */
-            .status-wrapper { flex-wrap:wrap; gap:.5rem .9rem; }
+            header > .title-wrapper {
+                order:1; flex:1 1 auto; min-width:0; margin-right:0;
+            }
+            header > .kill-switch { order:2; flex:0 0 auto; margin-left:auto; }
+            header > .status-wrapper { order:3; flex:1 1 100%; }
+            /* **`nowrap` ON A TITLE THAT NO LONGER HAS A FIXED WIDTH IS AN
+               OVERFLOW WAITING TO HAPPEN.** At desk width the bar has room
+               for it; here the title shares its line with a burger, an
+               operator chip and STOP, and an unbreakable 25-character string
+               that does not fit pushes the BODY wide -- which slides every
+               panel below off the left edge together, the one failure this
+               whole block exists to prevent. It scales with the viewport
+               first and is allowed to take a second line if that is still not
+               enough. */
+            .title-wrapper h1 { font-size:clamp(.95rem, 4.4vw, 1.15rem);
+                                white-space:normal; overflow-wrap:break-word;
+                                line-height:1.25; }
+            .title-wrapper { flex-wrap:wrap; min-width:0; }
+            .status-wrapper { flex-wrap:wrap; gap:.4rem .85rem; }
             .kill-switch { padding:.32rem .7rem; }
             .halt-band { margin:-.35rem 0 1rem; padding:.6rem .8rem; }
             /* 300px minimums do not fit, so auto-fit never folds them and they
@@ -1999,8 +2035,8 @@
            side by side stops being. */
         @media (max-width:430px) {
             body { padding:.7rem .55rem; }
-            .title-wrapper h1 { font-size:1rem; letter-spacing:-.01em; }
-            .status-wrapper { gap:.4rem .6rem; font-size:.8rem; }
+            .title-wrapper h1 { letter-spacing:-.01em; }
+            .status-wrapper { gap:.35rem .6rem; font-size:.8rem; }
             .metric-value { font-size:1.6rem; }
             .section-title { font-size:.98rem; }
             .glass-panel { padding:.85rem; border-radius:12px; }
@@ -2279,7 +2315,23 @@
         }
         .master-tl .t { color:var(--text-muted); margin-right:.55rem;
                         font-variant-numeric:tabular-nums; }
-        .master-tl .act { font-weight:600; margin-right:.5rem; }
+        /* **`.act` IS A 30x30 ICON BUTTON**, and the timeline was putting a
+           four-letter word in one. `open` and `close` came out as oversized
+           empty-looking pills with the text crammed inside -- which is also
+           why they read as buttons you were meant to press, on a log that has
+           nothing to press. This is the third time a word has been given this
+           class (see the two notes in the News and Alerts headings); the fix
+           here is to stop sharing the name at all rather than to override six
+           of its properties. A verb in a log is a LABEL. */
+        .master-tl .tl-act {
+            font-size:.68rem; font-weight:700; text-transform:uppercase;
+            letter-spacing:.08em; color:var(--text-main);
+            margin-right:.6rem;
+        }
+        /* The close is the end of the trade, so it is the one that is allowed
+           to carry a colour -- everything else in the log is the master
+           adjusting something that is still running. */
+        .master-tl li:last-child .tl-act { color:var(--ink-soft); }
         .master-tl .k { color:var(--text-muted); margin:0 .2rem 0 .5rem;
                         font-size:.75rem; text-transform:uppercase; letter-spacing:.5px; }
         .master-tl .v { font-variant-numeric:tabular-nums; }
@@ -2323,7 +2375,21 @@
            fault nobody sees. */
         .fleet-table tr.is-dupe td { background:rgba(255,23,68,.07); }
         .fleet-table tr.is-dupe:hover td { background:rgba(255,23,68,.11); }
+        /* FOUR REGIONS OVER FOURTEEN COLUMNS. Borrowed from `.sub-table`,
+           which solved the same problem, rather than restyled: a reader who
+           has learnt one of these tables has learnt both. */
+        .fleet-table tr.group th {
+            font-size:.66rem; text-transform:uppercase; letter-spacing:.09em;
+            color:var(--text-dim); font-weight:600;
+            border-bottom:none; padding-bottom:.1rem; text-align:left;
+        }
+        .fleet-table tr.group th.num { text-align:right; }
+        .fleet-table tr.group th + th { border-left:1px solid var(--ov-08); }
         .fleet-table .acct { font-weight:600; }
+        /* Durations are compared down the column -- which account was in
+           longest -- so they are lined up like the numbers they are. */
+        .fleet-table .hold { font-variant-numeric:tabular-nums;
+                             white-space:nowrap; }
         .fleet-table .sub { color:var(--text-muted); font-size:.78rem; }
         .fleet-table .amt { font-weight:600; }
         .fleet-table .rmul {
@@ -2334,7 +2400,34 @@
         .leg-flag {
             font-size:.68rem; padding:0 6px; border-radius:999px; color:var(--bad-bright);
             border:1px solid rgba(255,23,68,.5); background:rgba(255,23,68,.12);
+            white-space:nowrap;
         }
+        /* **RED MEANS SOMETHING WENT WRONG, AND NOTHING DID.** A day-counter
+           is the operator deliberately buying a trading day for the price of
+           the spread; it needs a mark because it is the entire explanation for
+           a 0.01-lot position that lost two dollars, but a red one would put
+           it in the same class as a duplicate entry. Same chip, neutral ink --
+           the rule the UNSEATED badge on the fleet table already follows. */
+        .leg-flag.day, .pill.day {
+            color:var(--text-dim); border-color:var(--ov-14);
+            background:var(--ov-05); font-weight:500;
+        }
+        .pill.day { white-space:nowrap; }
+        /* The same fact as a band, for when it describes the WHOLE trade
+           rather than one leg: then it is the headline and the result under it
+           is the footnote. Neutral for the same reason, and distinguishable
+           from `.dupe-banner` directly below it, which is red and means the
+           opposite kind of thing. */
+        .day-banner {
+            margin:.1rem 0 .6rem; padding:.55rem .75rem; border-radius:10px;
+            font-size:.8rem; color:var(--text-dim); line-height:1.5;
+            border:1px solid var(--ov-10); background:var(--ov-04);
+        }
+        .day-banner strong { color:var(--text-main); }
+        /* In a card hint. Dotted, because it is the one phrase there that
+           carries an explanation behind it. */
+        .day-note { border-bottom:1px dotted var(--ov-22); cursor:help;
+                    white-space:nowrap; }
         .dupe-banner {
             margin:.1rem 0 .6rem; padding:.5rem .7rem; border-radius:10px;
             font-size:.8rem; color:var(--bad-bright);
@@ -2549,6 +2642,14 @@
         .news-layout {
             display:grid; grid-template-columns:minmax(320px,26rem) minmax(0,1fr);
             gap:1rem;
+            /* THE GAP BETWEEN THE PAIR AND WHAT FOLLOWS IT. `gap` spaces the
+               two columns from each other and says nothing about the card
+               underneath, so the outbox sat flush against them -- three
+               panels with a seam between two of them and none below, which
+               reads as one tall card that has been cut rather than as three.
+               Every other stack on this page is spaced by the strip above it
+               (`.news-strip`); this one had nothing playing that part. */
+            margin-bottom:1.25rem;
             /* Stretch, not `start`. Two cards side by side with two different
                bottom edges read as one card and one leftover, and the row is
                meant to be a pair. The grid default does it; `align-items:start`
@@ -2612,15 +2713,42 @@
             border:1px solid var(--ov-12); font-size:.85rem;
         }
         .chan-field input[type=checkbox] { flex:0 0 auto; order:-1; }
-        .chan-line { display:flex; gap:.6rem; font-size:.86rem; }
-        .chan-line .k { flex:0 0 9rem; color:var(--text-dim); }
-        .chan-line .v { font-variant-numeric:tabular-nums; }
+        /* **A FLEX ITEM WILL NOT SHRINK BELOW ITS CONTENT'S MIN-CONTENT
+           WIDTH**, and an environment variable name is one unbreakable word.
+           `TRADESYNC_TELEGRAM_ACTIVITY_THREAD` is 34 characters with nothing
+           in it a browser is allowed to break at, so the value column refused
+           to be narrower than the word and ran straight out through the right
+           edge of the card -- over the Settings panel beside it. `min-width:0`
+           lets the column be narrower than its content and
+           `overflow-wrap:anywhere` gives the word somewhere to break. Both are
+           needed: the first alone just moves the overflow inside the box.
+           `align-items:baseline` is what keeps the label level with the first
+           line of a value that now takes two. */
+        .chan-line { display:flex; gap:.6rem; font-size:.86rem;
+                     align-items:baseline; }
+        /* 7rem, not 9: the longest key here is "dashboard link" and the
+           longest VALUE is a 34-character environment variable name, so every
+           pixel the label column does not need is a pixel that stops that
+           name having to break mid-word. Wrapping it is still allowed -- it
+           is the fallback that keeps the card whole -- but at this width and
+           this type size it no longer has to. */
+        .chan-line .k { flex:0 0 7rem; color:var(--text-dim); }
+        .chan-line .v { flex:1 1 auto; min-width:0; overflow-wrap:anywhere;
+                        font-variant-numeric:tabular-nums; }
+        /* The env var name belongs UNDER the verdict, not trailing it. Inline
+           it wrapped anyway -- there is no room for "set" plus 34 characters
+           on one line -- but it wrapped at the space and then had to break the
+           word itself to fit. A block puts the break where the reading already
+           wanted it and leaves the name whole. */
+        .chan-line .hint { display:block; margin-top:.1rem; font-size:.72rem;
+                           letter-spacing:-.01em; }
         .chan-state { font-size:.75rem; letter-spacing:.04em; text-transform:uppercase; }
         .chan-state.sent, .chan-state.edited { color:var(--good); }
         .chan-state.queued  { color:var(--warn); }
         .chan-state.failed  { color:var(--bad); }
         .chan-state.dropped { color:var(--ink-faint); }
-        .chan-key { font-family:var(--mono,monospace); font-size:.78rem; }
+        .chan-key { font-family:var(--mono,monospace); font-size:.78rem;
+                    overflow-wrap:anywhere; }
         /* `.act` is a fixed 30x30 ICON button and these two carry words, so
            they are `.btn.small`. The first cut used `.act` and the label
            overflowed its own pill -- which is the shape telling you the class
@@ -2679,11 +2807,103 @@
                   line-height:1.1; color:var(--text-main);
                   letter-spacing:-.015em; white-space:nowrap; }
         .stat-v.dim { color:var(--text-dim); font-weight:500; }
+        /* `.pos` / `.neg` are declared far earlier in this file, so at equal
+           specificity `.stat-v`'s own colour wins and a profit factor styled
+           green came out the same grey as everything else. Stated here, where
+           the later rule is the one that should hold. */
+        .stat-v.pos { color:var(--accent-green); }
+        .stat-v.neg { color:var(--accent-red); }
         .stat-k { font-size:.68rem; text-transform:uppercase;
                   letter-spacing:.05em; color:var(--text-dim);
                   white-space:nowrap; }
         .stat-sep { align-self:center; color:var(--text-dim); opacity:.28;
                     font-size:1.7rem; font-weight:200; margin-top:-.5rem; }
+
+        /* ---- THE SPEC SHEET ------------------------------------------------
+           **A CARD IS A SHAPE FOR A HEADLINE AND MOST FIGURES ARE NOT ONE.**
+           The Economics tab had twenty `.metric-card`s -- 2.5rem of type
+           each, one figure each, in five strips -- so the hedge ratio and the
+           bankroll were drawn at identical weight and the page never said
+           which number it wanted read. Most of what is there is reference: a
+           setting you check weekly, and the measurement you sanity-check it
+           against. The shape for reference is a ROW, and the rows belong in
+           one panel so the eye can run down them.
+
+           Three parts per row and each does a different job: the label says
+           what it is, the value is the only thing at figure weight, and the
+           note -- which is the part a card grid has nowhere to put -- says
+           what the value MEANS. The note sits under the label rather than
+           beside it so the values stay in one right-hand column and can be
+           compared down the panel.
+
+           Four of these replaced eighteen cards at about a quarter of the
+           height, and the comparison they exist for finally works: K and the
+           friction allowance that sizes it are two lines apart instead of two
+           cards apart in different strips. */
+        .spec-list { display:flex; flex-direction:column; padding:.35rem 1.1rem .4rem; }
+        .spec {
+            display:grid; grid-template-columns:minmax(0,1fr) auto;
+            gap:.1rem .9rem; align-items:baseline;
+            padding:.7rem 0; border-bottom:1px solid var(--ov-05);
+        }
+        .spec:last-child { border-bottom:0; }
+        .spec-k { font-size:.88rem; font-weight:500; color:var(--text-main); }
+        .spec-v {
+            font-size:1.2rem; font-weight:600; text-align:right;
+            color:var(--text-main); letter-spacing:-.01em;
+            font-variant-numeric:tabular-nums; white-space:nowrap;
+        }
+        /* The value is the only thing in the row allowed a verdict colour. A
+           coloured ROW would make a measurement read as an alert, and three
+           amber rows in a panel of four is how you stop seeing any of them. */
+        .spec-v.good { color:var(--good); }
+        .spec-v.warn { color:var(--warn); }
+        .spec-v.bad  { color:var(--bad-soft); }
+        /* Spans both columns, so a long sentence uses the panel's full width
+           instead of being squeezed into the label column beside a number. */
+        .spec-n {
+            grid-column:1 / -1; font-size:.76rem; line-height:1.5;
+            color:var(--text-muted); max-width:62ch;
+        }
+        /* `.panel` is `padding:0`, which is right for a panel that is only a
+           table; a spec sheet supplies its own gutters through `.spec-list`
+           and uses the house `.panel-head` / `.panel-foot` for the rest, so
+           there is one heading treatment on this page rather than five. */
+        .spec-card .panel-head { flex-wrap:wrap; }
+        .spec-card .panel-head .hint { flex:1 1 14rem; min-width:0; }
+        .spec-card .panel-foot { display:flex; flex-direction:column;
+                                 align-items:flex-start; gap:.3rem;
+                                 line-height:1.5; }
+
+        .spec-empty { padding:1.1rem 0 1.2rem; font-size:.82rem; line-height:1.55;
+                      color:var(--text-muted); max-width:62ch; }
+        /* **A `.glass-panel` DOES NOT COLLAPSE WHEN IT IS EMPTY** -- it draws
+           its border round the nothing, which is how a renderer that has not
+           run yet comes out as a bordered blank box. The two panels that have
+           a real empty state say so in words above; this catches the rest,
+           including `#hedge-money` before its own fetch has returned. */
+        .spec-card:empty { display:none; }
+
+        /* TWO PANELS TO A ROW, and one on a narrow screen. 380px is the width
+           at which a spec row still fits its value on the same line as its
+           label; below that `auto-fit` would otherwise keep two columns and
+           wrap every value onto a line of its own. */
+        .econ-grid {
+            display:grid; gap:1.1rem; margin-bottom:1.1rem;
+            grid-template-columns:repeat(auto-fit, minmax(380px, 1fr));
+        }
+        .econ-grid > .spec-card { display:flex; flex-direction:column; }
+        /* The rows take the slack so two panels of unequal length still end
+           on the same line -- the pair is meant to read as a pair. */
+        .econ-grid > .spec-card > .spec-list { flex:1 1 auto; }
+        #hedge-money { margin-bottom:1.1rem; }
+        /* The bankroll keeps headline figures, so it gets room to show them:
+           four stats across a full-width panel rather than four cards. */
+        .money-row { padding:1.1rem 1.25rem .4rem; }
+        .money-row .stat-row { margin:0; justify-content:space-between; }
+        .money-row .stat-v { font-size:clamp(1.4rem, 2.4vw, 2.3rem); }
+        .money-row .stat-k { font-size:.72rem; }
+        .money-foot .warn { color:var(--warn); }
 
         /* The one line a card keeps: what CHANGED, not what is true. */
         .card-call { font-size:.74rem; font-weight:600; text-transform:uppercase;
