@@ -391,7 +391,7 @@
         .pm-stop { padding:.7rem .9rem; border-top:1px solid var(--ov-07); }
         .pm-stop .kill-switch { width:100%; justify-content:center; }
         .pm-item {
-            width:100%; text-align:left; background:none; border:0; padding:0;
+            width:100%; text-align:start; background:none; border:0; padding:0;
             font-size:.82rem; color:var(--text-dim); cursor:pointer;
         }
         .pm-item:hover { color:var(--text-main); }
@@ -818,7 +818,7 @@
            in the tab row did nothing and the ⚙ sat tight against Economics.
            The News cards hit the identical trap; see the note on
            `.news-card .section-title .spacer`. */
-        .subtabbar .spacer { margin-left:auto; }
+        .subtabbar .spacer { margin-inline-start:auto; }
 
         /* Square, because it holds one glyph rather than a word. Shares
            `.lang-switch` so the two sit as a pair rather than as two
@@ -836,7 +836,7 @@
         .gate.shadow   .gate-words { color:var(--info); }
         .gate-head { font-size:.72rem; color:var(--text-dim); }
         .gate-chips { display:flex; flex-wrap:wrap; gap:.3rem .5rem;
-                      align-items:center; margin-left:auto; }
+                      align-items:center; margin-inline-start:auto; }
         .gate-chip { display:inline-flex; align-items:center; gap:.25rem;
                      font-size:.7rem; color:var(--ink-soft); letter-spacing:.01em;
                      padding:.12rem .4rem; border-radius:999px;
@@ -885,7 +885,7 @@
             padding:.9rem 1rem 1rem; border-radius:.75rem;
             background:var(--sheet); border:1px solid var(--sheet-edge);
             box-shadow:var(--shadow-pop); cursor:default;
-            text-align:left;
+            text-align:start;
         }
         .gate-card.open { display:block; }
 
@@ -898,7 +898,7 @@
         .gate-card-h .q { font-size:.76rem; color:var(--text-dim); }
         /* The count, at the far end: "all 21 checks clear" is the answer most
            of the time, and a number is a faster read than twenty green dots. */
-        .gate-card-h .tally { margin-left:auto; font-size:.72rem; font-weight:600;
+        .gate-card-h .tally { margin-inline-start:auto; font-size:.72rem; font-weight:600;
                               color:var(--ink-soft); white-space:nowrap; }
         .gate-card-h .tally.bad  { color:var(--bad-bright); }
         .gate-card-h .tally.warn { color:var(--warn-soft); }
@@ -937,7 +937,7 @@
         .gate-r .v { min-width:0; }
         /* `tabular-nums` so a column of figures lines up on the decimal point
            rather than wandering with the glyph widths. */
-        .gate-r .v { margin-left:auto; text-align:right; font-weight:600;
+        .gate-r .v { margin-inline-start:auto; text-align:end; font-weight:600;
                      color:var(--ink-strong); font-variant-numeric:tabular-nums; }
         .gate-r.bad  .v { color:var(--bad-bright); }
         .gate-r.warn .v { color:var(--warn-soft); }
@@ -1103,18 +1103,30 @@
            takes for it cannot disagree. */
         :root { --rail-w:216px; }
         :root.rail-collapsed { --rail-w:62px; }
+        /* **THE RAIL IS ON THE READING SIDE, AND `left:0` IS NOT THAT.**
+           `dir=rtl` flips the flow of everything in normal layout for free --
+           text, tables, flex rows -- and flips nothing that is positioned by
+           a physical offset. So in Arabic the whole page read right to left
+           while the navigation stayed pinned to the left edge with the body
+           inset away from it, which is the one arrangement neither language
+           uses. `inset-inline-start` is the same statement in logical terms:
+           the start edge, which is the left in English and the right in
+           Arabic. The body's inset and the rail's divider follow it, because
+           all three have to agree or the content lands under the rail. */
         .sidenav {
-            position:fixed; top:var(--hdr-h); left:0; bottom:0; width:var(--rail-w);
+            position:fixed; top:var(--hdr-h); inset-inline-start:0; bottom:0;
+            width:var(--rail-w);
             /* **`overflow:auto` CLIPS A FLYOUT**, and the flyouts are the
                point of the collapsed rail -- and of any non-open tab while it
                is expanded. Seven items never needed to scroll. */
             z-index:40; padding:1rem .6rem; overflow:visible;
-            background:var(--raise-1); border-right:1px solid var(--sheet-edge);
+            background:var(--raise-1);
+            border-inline-end:1px solid var(--sheet-edge);
             display:flex; flex-direction:column; gap:.15rem;
             transition:width .18s ease;
         }
-        body { padding-left:calc(var(--rail-w) + 2rem);
-               transition:padding-left .18s ease; }
+        body { padding-inline-start:calc(var(--rail-w) + 2rem);
+               transition:padding-inline-start .18s ease; }
 
         .rail-open-btn {
             display:none; background:transparent; border:0; cursor:pointer;
@@ -1146,7 +1158,7 @@
            the page read as seven stacked boxes once they were a column. What
            marks the open one is a tint and a weight, not an outline. */
         .tabbar .tab {
-            width:100%; text-align:left; display:flex; align-items:center;
+            width:100%; text-align:start; display:flex; align-items:center;
             gap:.65rem; background:transparent; border:0; border-radius:9px;
             padding:.55rem .6rem; font-size:.9rem; color:var(--text-dim);
             white-space:nowrap; position:relative;
@@ -1159,7 +1171,7 @@
             background:var(--ov-08); color:var(--text-main); font-weight:600;
         }
         .tabbar .tab.active::before {
-            content:""; position:absolute; left:0; top:22%; bottom:22%;
+            content:""; position:absolute; inset-inline-start:0; top:22%; bottom:22%;
             width:3px; border-radius:0 3px 3px 0; background:var(--accent-blue, #5e81f4);
         }
 
@@ -1182,8 +1194,10 @@
            rail is expanded, and every other one floats beside its icon. */
         :root:not(.rail-collapsed) .side-sub.is-open-tab {
             display:flex; position:static; min-width:0;
-            margin:.1rem 0 .3rem .5rem; padding:0 0 0 .55rem;
-            background:none; border:0; border-left:1px solid var(--ov-12);
+            margin:.1rem 0 .3rem; margin-inline-start:.5rem;
+            padding:0; padding-inline-start:.55rem;
+            background:none; border:0;
+            border-inline-start:1px solid var(--ov-12);
             border-radius:0; box-shadow:none;
         }
         /* **A TOUCHSCREEN HAS NO HOVER**, and a hover rule that still
@@ -1202,7 +1216,9 @@
            is open, and they would drift. */
         .side-sub {
             display:none; flex-direction:column; gap:.1rem;
-            position:absolute; left:100%; margin:0 0 0 .5rem;
+            /* Beside the rail, on whichever side the rail is not. */
+            position:absolute; inset-inline-start:100%;
+            margin:0; margin-inline-start:.5rem;
             min-width:168px; padding:.35rem; border-radius:10px;
             background:var(--raise-1); border:1px solid var(--sheet-edge);
             box-shadow:var(--shadow-pop); z-index:60;
@@ -1215,7 +1231,7 @@
            pointer is always over one or the other. */
         .side-sub::before {
             content:""; position:absolute; top:0; bottom:0;
-            right:100%; width:.75rem;
+            inset-inline-end:100%; width:.75rem;
         }
         /* A nested menu sits in the flow with no gap in front of it, and is
            static -- so this would be measured against `.tabbar` too. */
@@ -1229,7 +1245,7 @@
         .side-sub button {
             display:flex; align-items:center; justify-content:space-between;
             gap:.5rem;
-            background:transparent; border:0; cursor:pointer; text-align:left;
+            background:transparent; border:0; cursor:pointer; text-align:start;
             color:var(--text-dim); font:inherit; font-size:.82rem;
             padding:.33rem .5rem; border-radius:7px; line-height:1.3;
             white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
@@ -1366,7 +1382,7 @@
             color:var(--text,var(--ink-bright)); font-weight:600;
             font-variant-numeric:tabular-nums;
         }
-        .jstage .jout { text-align:right; white-space:nowrap; }
+        .jstage .jout { text-align:end; white-space:nowrap; }
         .jnote {
             color:var(--text-dim); font-size:.78rem; padding:.5rem .2rem 0;
             border-top:1px solid var(--ov-06);
@@ -1386,7 +1402,7 @@
             width:5.2rem; flex:none; font-size:.82rem; font-weight:600;
         }
         .funnel-reached {
-            width:2.6rem; flex:none; text-align:right; font-size:.82rem;
+            width:2.6rem; flex:none; text-align:end; font-size:.82rem;
             font-variant-numeric:tabular-nums; color:var(--text-dim,var(--text-dim));
         }
         .funnel-track { flex:1; min-width:0; }
@@ -1403,11 +1419,11 @@
         .funnel-blown   { background:rgba(229,85,110,.30); color:var(--bad-pale); }
         .funnel-onit    { background:rgba(94,129,244,.30); color:var(--info-on-tint); }
         .funnel-rate {
-            width:4.2rem; flex:none; text-align:right; font-size:.82rem;
+            width:4.2rem; flex:none; text-align:end; font-size:.82rem;
             font-variant-numeric:tabular-nums;
         }
         .funnel-money {
-            width:6.5rem; flex:none; text-align:right; font-size:.82rem;
+            width:6.5rem; flex:none; text-align:end; font-size:.82rem;
             font-variant-numeric:tabular-nums; color:var(--text-dim,var(--text-dim));
         }
         .funnel-key { display:flex; gap:1rem; flex-wrap:wrap; }
@@ -1427,7 +1443,7 @@
            escapes `.table-scroll` on the charts that are not in a dialog. */
         .vg-tip {
             position:fixed; z-index:99; pointer-events:none; display:none;
-            direction:ltr; text-align:left;
+            direction:ltr; text-align:start;
             background:rgba(14,18,26,.97);
             border:1px solid var(--ov-14); border-radius:8px;
             padding:.45rem .6rem; font-size:.78rem; line-height:1.45;
@@ -1445,7 +1461,7 @@
         .table-scroll { overflow-x:auto; }        /* wide tables scroll, the page never does */
         .data-table { width:100%; border-collapse:collapse; font-size:.85rem; }
         .data-table th {
-            text-align:left; padding:.55rem .6rem; color:var(--text-dim,var(--text-dim));
+            text-align:start; padding:.55rem .6rem; color:var(--text-dim,var(--text-dim));
             font-weight:500; border-bottom:1px solid var(--ov-10);
             white-space:nowrap;
         }
@@ -1454,7 +1470,7 @@
             white-space:nowrap;
         }
         .data-table tr:hover td { background:var(--ov-03); }
-        .data-table .num { text-align:right; font-variant-numeric:tabular-nums; }
+        .data-table .num { text-align:end; font-variant-numeric:tabular-nums; }
         /* The two distances point opposite ways -- one is what you are climbing
            to, the other what you are falling toward -- and they used to render
            identically as `+8,295` / `+11,705`, two positive numbers meaning
@@ -1615,7 +1631,7 @@
         .alert-row.info { border-left-color:var(--info); background:rgba(74,158,255,.07); }
         .alert-kind { font-weight:600; }
         .toast {
-            position:fixed; right:1.25rem; bottom:1.25rem; z-index:99;
+            position:fixed; inset-inline-end:1.25rem; bottom:1.25rem; z-index:99;
             padding:.8rem 1.1rem; border-radius:10px; font-size:.85rem; max-width:420px;
             background:rgba(20,24,33,.96); border:1px solid var(--ov-16);
             box-shadow:0 8px 30px rgba(0,0,0,.5);
@@ -1643,7 +1659,7 @@
             padding:.85rem 1.1rem; border-bottom:1px solid var(--panel-border);
         }
         .panel-title { font-size:1.05rem; font-weight:600; }
-        .panel-head .spacer { margin-left:auto; }
+        .panel-head .spacer { margin-inline-start:auto; }
 
         .chips { display:flex; gap:.4rem; flex-wrap:wrap; }
         .chip {
@@ -1677,7 +1693,7 @@
         html[dir="rtl"] .money-value,
         html[dir="rtl"] .flow-value,
         html[dir="rtl"] input[type="number"] {
-            direction:ltr; text-align:right;
+            direction:ltr; text-align:end;
         }
         html[dir="rtl"] .metric-value,
         html[dir="rtl"] .money-value { text-align:start; }
@@ -1691,6 +1707,9 @@
         /* A few hard-coded sides. */
         html[dir="rtl"] .data-table .num .hint { margin-left:0; margin-right:.35rem; }
         html[dir="rtl"] .ghost-key-note { margin-left:0; margin-right:.3rem; }
+        /* PHYSICAL, and deliberately so: this rule exists INSIDE an RTL
+           selector to force one side, so restating it logically would
+           resolve to the opposite one and undo the override. */
         html[dir="rtl"] .act-menu-head .where { text-align:right; }
         html[dir="ltr"] .ar-only, html[dir="rtl"] .en-only { display:none; }
         /* A CHIP THAT CAN GO AMBER. Pairwise overlap is the number this whole
@@ -1873,7 +1892,7 @@
         .act-menu-item {
             display:flex; align-items:baseline; gap:.55rem; width:100%;
             background:none; border:0; border-radius:7px; cursor:pointer;
-            padding:.42rem .6rem; text-align:left; color:var(--text-main);
+            padding:.42rem .6rem; text-align:start; color:var(--text-main);
             font-family:inherit; font-size:.84rem; line-height:1.3;
         }
         .act-menu-item .ico { flex:0 0 1.1rem; font-size:.92rem; }
@@ -2093,19 +2112,29 @@
                rather than respected: a drawer is already hidden, and a
                collapsed drawer would be a 62px strip of icons over the page. */
             .sidenav, :root.rail-collapsed .sidenav {
-                position:fixed; top:0; left:0; bottom:0;
+                position:fixed; top:0; inset-inline-start:0; bottom:0;
                 width:264px; max-width:82vw; padding:1rem .7rem;
                 overflow-y:auto; overflow-x:hidden;
                 background:var(--raise-1);
-                border-right:1px solid var(--sheet-edge);
+                border-inline-end:1px solid var(--sheet-edge);
+                /* **`translateX` IS PHYSICAL AND HAS NO LOGICAL FORM**, which
+                   is the one piece of this that cannot be written once. The
+                   drawer is parked off the START edge, so it slides out
+                   leftwards in English and rightwards in Arabic; the RTL
+                   sign is set below, beside the other handful of transforms
+                   that have to be mirrored by hand. */
                 transform:translateX(-101%); transition:transform .22s ease;
                 z-index:80;
+            }
+            html[dir="rtl"] .sidenav,
+            html[dir="rtl"] :root.rail-collapsed .sidenav {
+                transform:translateX(101%);
             }
             :root.rail-open .sidenav, :root.rail-open.rail-collapsed .sidenav {
                 transform:none;
             }
             .rail-scrim { display:block; }
-            body { padding-left:1rem; }
+            body { padding-inline-start:1rem; }
             .rail-toggle { display:none; }
             .rail-open-btn { display:inline-flex; }
             .tabbar, :root.rail-collapsed .tabbar { flex-direction:column; }
@@ -2116,8 +2145,10 @@
                collapse preference happens to be, and nothing floats. */
             .side-sub.is-open-tab, :root.rail-collapsed .side-sub.is-open-tab {
                 display:flex; position:static; min-width:0;
-                margin:.1rem 0 .3rem .5rem; padding:0 0 0 .55rem;
-                background:none; border:0; border-left:1px solid var(--ov-12);
+                margin:.1rem 0 .3rem; margin-inline-start:.5rem;
+                padding:0; padding-inline-start:.55rem;
+                background:none; border:0;
+                border-inline-start:1px solid var(--ov-12);
                 border-radius:0; box-shadow:none;
             }
             .side-sub.is-open-tab::before { content:none; }
@@ -2132,13 +2163,15 @@
             }
             .side-sub.is-expanded, :root.rail-collapsed .side-sub.is-expanded {
                 display:flex; position:static; min-width:0;
-                margin:.1rem 0 .3rem .5rem; padding:0 0 0 .55rem;
-                background:none; border:0; border-left:1px solid var(--ov-12);
+                margin:.1rem 0 .3rem; margin-inline-start:.5rem;
+                padding:0; padding-inline-start:.55rem;
+                background:none; border:0;
+                border-inline-start:1px solid var(--ov-12);
                 border-radius:0; box-shadow:none;
             }
             /* A parent says it has children, and whether they are showing. */
             .tabbar .tab[data-has-sub]::after {
-                content:"b8"; margin-left:auto; font-size:.72rem;
+                content:"b8"; margin-inline-start:auto; font-size:.72rem;
                 opacity:.55; padding-left:.4rem;
             }
             .tabbar .tab[data-has-sub][aria-expanded="true"]::after { content:"be"; }
@@ -2348,9 +2381,9 @@
             display:flex; gap:.6rem; align-items:center; flex-wrap:wrap;
             padding:.9rem 1.3rem; border-top:1px solid var(--panel-border);
         }
-        .modal-foot .spacer { margin-left:auto; }
+        .modal-foot .spacer { margin-inline-start:auto; }
         .modal-x {
-            margin-left:auto; background:none; border:none; color:var(--text-muted);
+            margin-inline-start:auto; background:none; border:none; color:var(--text-muted);
             font-size:1.3rem; line-height:1; cursor:pointer; padding:.1rem .3rem;
         }
         .modal-x:hover { color:var(--text-main); }
@@ -2511,18 +2544,19 @@
            tooltip, and a skip collapses to one spanning cell.
            =================================================================== */
         .detail-head .head-note {
-            float:right; text-transform:none; letter-spacing:0;
+            float:inline-end; text-transform:none; letter-spacing:0;
             font-size:.74rem; color:var(--text-muted);
         }
         /* What is left of the eight-field signal grid. */
         .trade-meta { font-size:.8rem; color:var(--text-muted); margin-bottom:.9rem; }
         .trade-meta .sep { opacity:.4; margin:0 .45rem; }
         .master-tl { list-style:none; font-size:.82rem; position:relative;
-                     margin:.2rem 0 .2rem .3rem; padding-left:1rem;
-                     border-left:1px solid var(--ov-10); }
+                     margin:.2rem 0; margin-inline-start:.3rem;
+                     padding-inline-start:1rem;
+                     border-inline-start:1px solid var(--ov-10); }
         .master-tl li { padding:.3rem 0; position:relative; }
         .master-tl li::before {
-            content:''; position:absolute; left:-1.31rem; top:.65rem;
+            content:''; position:absolute; inset-inline-start:-1.31rem; top:.65rem;
             width:7px; height:7px; border-radius:50%;
             background:var(--accent-blue); box-shadow:0 0 0 3px rgba(41,121,255,.16);
         }
@@ -2569,7 +2603,7 @@
         details.master-log[open] > summary::before { transform:rotate(90deg); }
         details.master-log > summary:hover { color:var(--text-main); }
         details.master-log .digest {
-            margin-left:auto; text-transform:none; letter-spacing:0;
+            margin-inline-start:auto; text-transform:none; letter-spacing:0;
             font-variant-numeric:tabular-nums;
         }
 
@@ -2594,9 +2628,9 @@
         .fleet-table tr.group th {
             font-size:.66rem; text-transform:uppercase; letter-spacing:.09em;
             color:var(--text-dim); font-weight:600;
-            border-bottom:none; padding-bottom:.1rem; text-align:left;
+            border-bottom:none; padding-bottom:.1rem; text-align:start;
         }
-        .fleet-table tr.group th.num { text-align:right; }
+        .fleet-table tr.group th.num { text-align:end; }
         .fleet-table tr.group th + th { border-left:1px solid var(--ov-08); }
         .fleet-table .acct { font-weight:600; }
         /* Durations are compared down the column -- which account was in
@@ -2970,12 +3004,12 @@
         /* The alerts heading made the identical mistake: `.act` is 30x30 with
            `padding:0`, so "clear all" wrapped inside its own pill. And
            `.section-title` is `display:flex`, where `float:right` does nothing
-           at all -- a flex item is pushed right with `margin-left:auto`.
+           at all -- a flex item is pushed right with `margin-inline-start:auto`.
            BY ID, not `.section-title > .btn`: the News and Channel cards put
            several buttons in a title and group them with a `.spacer`, so a
-           rule that gave every one of them `margin-left:auto` would push them
+           rule that gave every one of them `margin-inline-start:auto` would push them
            apart instead of right. */
-        #alerts-clear-all { white-space:nowrap; flex:0 0 auto; margin-left:auto; }
+        #alerts-clear-all { white-space:nowrap; flex:0 0 auto; margin-inline-start:auto; }
         /* The news checklists. Two columns on a desktop, one on a phone, and
            the whole row is a click target. */
         .check-grid { display:grid; gap:.25rem .9rem; margin-top:.4rem;
@@ -3062,7 +3096,7 @@
         .spec:last-child { border-bottom:0; }
         .spec-k { font-size:.88rem; font-weight:500; color:var(--text-main); }
         .spec-v {
-            font-size:1.2rem; font-weight:600; text-align:right;
+            font-size:1.2rem; font-weight:600; text-align:end;
             color:var(--text-main); letter-spacing:-.01em;
             font-variant-numeric:tabular-nums; white-space:nowrap;
         }
@@ -3128,7 +3162,7 @@
            the title row beside a pill, in the pill's own shape, they read as
            two more tags. A button on this page is square-cornered, has a
            surface, and lifts under the cursor. */
-        .card-btns { display:inline-flex; margin-left:auto; flex:0 0 auto;
+        .card-btns { display:inline-flex; margin-inline-start:auto; flex:0 0 auto;
                      border:1px solid var(--ov-12); border-radius:7px;
                      overflow:hidden; }
         .card-btn { appearance:none; border:0; cursor:pointer;
@@ -3163,7 +3197,7 @@
            as SHORT LINES joined by \n, so it reads as a list of facts rather
            than one paragraph. */
         .card-info {
-            position:relative; margin-left:auto; flex:0 0 auto;
+            position:relative; margin-inline-start:auto; flex:0 0 auto;
             width:17px; height:17px; border-radius:50%;
             display:inline-flex; align-items:center; justify-content:center;
             font-size:11px; font-weight:700; line-height:1; cursor:help;
@@ -3203,7 +3237,7 @@
             background:var(--raise-1); border:1px solid var(--sheet-edge);
             box-shadow:var(--shadow-pop);
             font-size:.76rem; font-weight:400; line-height:1.5;
-            letter-spacing:normal; text-transform:none; text-align:left;
+            letter-spacing:normal; text-transform:none; text-align:start;
             opacity:0; visibility:hidden; transform:translateY(-3px);
             transition:opacity .14s ease, transform .14s ease; z-index:80;
             pointer-events:none;
@@ -3322,7 +3356,7 @@
            card title here drew its button tight against the heading and the
            right half of the bar stayed empty. Both the News and Channel cards
            use this shape. */
-        .news-card .section-title .spacer { margin-left:auto; }
+        .news-card .section-title .spacer { margin-inline-start:auto; }
 
         /* The settings, as one read-only line under the countdown. The form is
            behind the ⚙, but a guard whose terms you can only see by opening a
@@ -3381,7 +3415,7 @@
         .news-table th:nth-child(5), .news-table td:nth-child(5),
         .news-table th:nth-child(6), .news-table td:nth-child(6) { width:6.5rem; }
         .news-table th:nth-child(7), .news-table td:nth-child(7) {
-            width:5rem; text-align:right; }
+            width:5rem; text-align:end; }
         /* The event name is the only column that may run long, so it is the one
            that takes the slack and the one allowed to wrap. */
         .news-table td:nth-child(4) { white-space:normal; }
