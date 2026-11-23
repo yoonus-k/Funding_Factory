@@ -2495,6 +2495,17 @@
                         <span class="hint">exactly as the terminal spells it,
                             spaces and all</span>
                     </label>
+                    <!-- **BESIDE THE LOGIN, BECAUSE IT IS PART OF THE SAME
+                         ANSWER.** It sat in a section of its own at the
+                         bottom of the form, under a heading that said "how it
+                         logs in" -- which is what login and server are too.
+                         Three fields, one question: which account does this
+                         terminal sign into. -->
+                    <label>Password<input name="password" id="terminal-pass"
+                           type="password" autocomplete="new-password">
+                        <span class="hint" id="terminal-pass-hint">Leave blank
+                            to keep the one already stored.</span>
+                    </label>
 
                     <p class="form-section">What it runs</p>
                     <label>Expert<input name="expert" id="terminal-expert"
@@ -2517,27 +2528,6 @@
                     <label>Period<input name="period" id="terminal-period"
                            value="H1"></label>
 
-                    <!-- **THE PASSWORD IS HERE AND NOT IN A SECOND DIALOG.**
-                         It was split out on the reasoning that it deserved
-                         its own ceremony, which just made configuring a
-                         terminal two dialogs and four extra clicks for one
-                         job. Everything on this form is "point this terminal
-                         at this account", and the password is part of that.
-
-                         Blank LEAVES THE STORED ONE ALONE, so re-configuring
-                         a working terminal never silently clears its
-                         credentials -- the same rule `mt5 writeini` keeps
-                         when it regenerates the file. -->
-                    <p class="form-section">How it logs in</p>
-                    <label>Password<input name="password" id="terminal-pass"
-                           type="password" autocomplete="new-password">
-                        <span class="hint" id="terminal-pass-hint">Leave blank
-                            to keep the one already stored. It goes into this
-                            terminal's own root-owned 0600 startup.ini so it
-                            can log itself in after a restart — MT5 only
-                            persists credentials on a clean exit, and an X
-                            server pulled out from under Wine is not one.</span>
-                    </label>
                 </div>
             </div>
             <div class="modal-foot">

@@ -2137,7 +2137,19 @@
            A MutationObserver rather than a hook in `showFactorySub`: the
            sub-tab is switched from several places and a mirror that is only
            refreshed from one of them is a mirror that goes stale. */
-        const SUB_OF = { guardrails: 'guardrails-subtabs', factory: 'factory-subtabs' };
+        /* **A SUB-TAB STRIP THAT IS NOT IN HERE IS INVISIBLE IN RAIL MODE,
+           AND THAT IS NOT OBVIOUS.** `.sidenav-on .subtabbar:not(:has(
+           .subtab-brand)) { display:none }` hides the strip itself, because
+           the rail is supposed to be showing a mirror of it -- so adding a
+           `subtabbar` to a panel and stopping there gives sub-tabs that
+           appear in the wide layout and vanish entirely in the rail, which
+           is how `terminals-subtabs` shipped. Registering it is the whole
+           fix; everything below builds itself from the real buttons. */
+        const SUB_OF = {
+            guardrails: 'guardrails-subtabs',
+            factory: 'factory-subtabs',
+            terminals: 'terminals-subtabs',
+        };
 
         function syncRailSubs() {
             const active = document.querySelector('.tabbar .tab.active');
