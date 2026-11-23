@@ -10,6 +10,10 @@
             document.getElementById('clock').innerHTML =
                 `${hm}<span class="secs">:${ss}</span>`
                 + `<span class="tz"> ${DISPLAY_TZ_LABEL}</span>`;
+            // In the menu there is room for all of it, so the seconds and the
+            // zone the bar drops on a phone are still one tap away.
+            const full = document.getElementById('pm-clock');
+            if (full) full.textContent = `${hm}:${ss} ${DISPLAY_TZ_LABEL}`;
         }, 1000);
 
         /* NUMBERS, FOR EVERY RENDERER ON THE PAGE.
@@ -474,6 +478,20 @@
             statusEl.innerHTML = '<div class="pulse-dot" style="background:var(' + colorVar +
                                  ');box-shadow:0 0 8px var(' + colorVar + ')"></div> ' + text;
             statusEl.style.color = 'var(' + colorVar + ')';
+            /* **THE CONNECTION HAD A WIDGET AND NOW IT HAS A COLOUR.** The
+               reading itself moved into the profile menu, which would have
+               hidden it -- a page that has quietly stopped updating is the one
+               thing on this bar you must not have to open something to learn.
+               So the dot on the button carries it: green answering, amber one
+               loop stale, red offline. Same source, same instant, no second
+               definition of "live". */
+            const dot = document.getElementById('profile-dot');
+            if (dot) {
+                dot.style.background = 'var(' + colorVar + ')';
+                dot.style.boxShadow = '0 0 7px var(' + colorVar + ')';
+            }
+            const button = document.getElementById('profile-btn');
+            if (button) button.dataset.sync = text;
         }
 
         function syncStatus(which, ok, why) {
@@ -1500,6 +1518,13 @@
 
             document.body.classList.toggle('fleet-halted', halted);
             button.classList.toggle('stopped', halted);
+            /* **THE STOP IS IN A MENU AND ITS RESULT MUST NOT BE.** Two taps
+               to reach the switch is the trade that was asked for; two taps to
+               find out the fleet is stopped is not a trade, it is a page that
+               looks like it is trading. The button that opens the menu goes
+               red and says so, and the band across the page is unchanged. */
+            const profile = document.getElementById('profile-btn');
+            if (profile) profile.classList.toggle('halted', halted);
             document.getElementById('kill-switch-text').textContent =
                 halted ? 'STOPPED' : 'STOP';
 
@@ -1525,6 +1550,56 @@
                 + '<span class="why">A halt is an entry gate — any position already'
                 + ' open is still in the market and still closes with the master.</span>';
         }
+
+        /* ================= THE PROFILE MENU =============================
+           A plain `hidden` toggle on an element that is already in the header,
+           not a body-level panel built in JS. The fleet table's `⋯` needs that
+           machinery because it lives inside a horizontal scroll box that would
+           clip it; the header clips nothing and never scrolls, so an absolutely
+           positioned child of it is the whole job. What it does share with the
+           other menu is the three ways out -- a click elsewhere, Escape, and
+           picking something -- because a menu that stays open after you have
+           used it is one you then have to dismiss.
+
+           **PICKING SOMETHING CLOSES IT, EXCEPT THE STOP.** Theme and language
+           are done the moment you press them. The stop is not: resuming opens a
+           confirmation dialog, and tearing the menu down from under a dialog
+           that is being opened is how a modal ends up with nothing behind it.
+           `renderKillSwitch` has already repainted the button by then. */
+        const profileBtn = document.getElementById('profile-btn');
+        const profileMenu = document.getElementById('profile-menu');
+
+        function setProfileMenu(open) {
+            profileMenu.hidden = !open;
+            profileBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+            profileBtn.classList.toggle('open', open);
+        }
+
+        profileBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            setProfileMenu(profileMenu.hidden);
+        });
+        profileMenu.addEventListener('click', (event) => {
+            // The stop keeps the menu open: see above.
+            if (event.target.closest('#kill-switch')) return;
+            if (event.target.closest('button')) setProfileMenu(false);
+        });
+        document.addEventListener('click', (event) => {
+            if (profileMenu.hidden) return;
+            if (!event.target.closest('.profile-wrap')) setProfileMenu(false);
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && !profileMenu.hidden) {
+                setProfileMenu(false);
+                profileBtn.focus();
+            }
+        });
+        // The host, once. It is how you tell two tabs apart when the operator
+        // id is unset, which is the ordinary single-fleet state. Guarded
+        // because the render harness has no location to read, and a line
+        // reading "undefined" is exactly what `checks/pagerender.js` refuses.
+        document.getElementById('pm-host').textContent =
+            (typeof location !== 'undefined' && location.host) || '';
 
         function toggleHalt() {
             if (haltBusy) return;
@@ -1868,6 +1943,10 @@
             // -- chrome ------------------------------------------------
             "Trade Sync Command Center": "مركز التحكم بمزامنة التداول",
             "Trade Sync": "مزامنة التداول",
+            // the profile menu
+            "this fleet": "هذا الأسطول", "Appearance": "المظهر",
+            "Language": "اللغة",
+            "🔑 Forget the dashboard key": "🔑 نسيان مفتاح اللوحة",
             "Live Sync": "متصل", "Offline": "غير متصل",
             "Control stale": "لوحة التحكم متأخرة", "Auth failed": "فشل التوثيق",
             "STOP": "إيقاف", "RESUME": "استئناف", "checking…": "جارٍ الفحص…",
@@ -7712,6 +7791,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
             chip.style.display = '';
             chip.textContent = name;
+            const whoRow = document.getElementById('pm-who');
+            if (whoRow) whoRow.textContent = name;
             const wanted = `[${name}] ${BASE_TITLE}`;
             if (document.title !== wanted) document.title = wanted;
         }

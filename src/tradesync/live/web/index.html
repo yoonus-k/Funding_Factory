@@ -69,8 +69,6 @@
                   title="Which operator's fleet this is. Set on the box with `fleetctl.py operator --id <slug>`."></span>
         </div>
         <div class="status-wrapper">
-            <!-- TWO LETTERS, NOT A DROPDOWN. There are two languages and the
-                 one you are not in is the only thing worth offering. -->
             <!-- WHAT TO DO NEXT, ON EVERY TAB.
                  The turnaround between attempts is four steps across three
                  systems and it lived in the operator's head. This is the one
@@ -79,7 +77,11 @@
                  the Factory tab is the one place you would have seen the
                  condition anyway, so a badge only live there is no badge.
                  Hover or focus it; keyboard-reachable because a pointer-only
-                 affordance for the one hint on the page is not a hint. -->
+                 affordance for the one hint on the page is not a hint.
+
+                 STAYS ON THE BAR. It is the only thing here that ANNOUNCES;
+                 everything else in this group was a setting or a status, and
+                 those are what moved into the menu. -->
             <div class="next-badge" id="next-badge" tabindex="0" role="button"
                  aria-describedby="next-pop"
                  aria-label="What to do next in the funding factory">
@@ -87,49 +89,106 @@
                 <span class="next-count" id="next-count" style="display:none"></span>
                 <div class="next-pop" id="next-pop" role="tooltip"></div>
             </div>
-            <!-- ONE BUTTON SHOWING THE THING YOU ARE NOT IN, the same rule
-                 as the language switch beside it: there are two themes and
-                 the one you are looking at needs no offering. -->
-            <button class="lang-switch theme-switch" id="theme-switch"
-                    type="button" aria-label="Switch between the dark and light
-                    theme"><span id="theme-glyph">☀</span></button>
-            <button class="lang-switch" id="lang-switch" type="button"
-                    title="Switch between English and Arabic">العربية</button>
             <!-- The zone is NAMED, because every other time on this page is now
                  converted into it and a converted timestamp you cannot audit is
                  worse than a raw one you can. -->
-            <span id="clock" title="All times on this page are shown in this zone. The record itself is stored in UTC.">00:00:00</span>
+            <span id="clock" title="All times on this page are shown in this zone. The record itself is stored in UTC.">00:00</span>
             <!-- The news badge. Hidden while the guard is clear, because a
                  permanent "all fine" is the fastest way to stop reading a
                  status line. It is separate from the halt indicator on purpose:
                  a halt is a decision somebody made and only they can undo, and a
                  news window lets go by itself. -->
             <span class="news-badge" id="news-badge" style="display:none"></span>
-            <div class="live-indicator" id="sync-status"
-                 title="Click to forget the stored API key and re-enter it"
-                 style="cursor:pointer" onclick="forgetKey()">
-                <div class="pulse-dot"></div>
-                Live Sync
+
+            <!-- ============ THE PROFILE MENU ============================
+                 **SIX THINGS ON A BAR IS FIVE TOO MANY WHEN FOUR OF THEM ARE
+                 TOUCHED ONCE A MONTH.** The theme, the language, the
+                 connection indicator and the stop each had a permanent seat
+                 in the corner, and on a phone they wrapped into a second row
+                 of controls nobody was looking at. They live behind one
+                 button now.
+
+                 THE DOT IS THE CONNECTION. That is the consolidation that
+                 earns this: "Live Sync" stops being a widget of its own and
+                 becomes the colour of the thing you already glance at, so the
+                 state is still on screen without costing a slot.
+
+                 THE STOP IS IN HERE TOO, which is a departure. The rule in
+                 CLAUDE.md is that an emergency control you have to go looking
+                 for is not one -- and it is now two taps rather than one. The
+                 operator asked for it explicitly and took that call. What
+                 compensates is that the BUTTON ITSELF goes red and reads
+                 STOPPED when the fleet is halted, so the state the stop
+                 produces is never hidden behind the thing that produced it;
+                 the halt band across the page is unchanged. -->
+            <div class="profile-wrap">
+                <button class="profile-btn" id="profile-btn" type="button"
+                        aria-expanded="false" aria-haspopup="true"
+                        aria-controls="profile-menu"
+                        title="This fleet, the connection, and the settings">
+                    <span class="profile-dot" id="profile-dot"></span>
+                    <!-- Keeps the id `renderOperator` writes: unset is the
+                         normal single-fleet state and it hides itself, which
+                         leaves a dot and a caret rather than a chip reading
+                         "unknown". -->
+                    <span class="profile-name" id="operator-chip" style="display:none"
+                          title="Which operator's fleet this is. Set on the box with `fleetctl.py operator --id <slug>`."></span>
+                    <span class="profile-caret" aria-hidden="true">▾</span>
+                </button>
+                <div class="profile-menu" id="profile-menu" hidden role="menu">
+                    <div class="pm-head">
+                        <span class="pm-who" id="pm-who">this fleet</span>
+                        <span class="pm-host" id="pm-host"></span>
+                    </div>
+                    <div class="pm-sec">
+                        <!-- Moved, not rebuilt: `setStatus` writes this element
+                             by id, so carrying the element itself keeps every
+                             caller working. It is a READING now rather than a
+                             control -- the key it used to forget on click has
+                             its own named row at the bottom, where it is
+                             findable instead of hidden on an element that did
+                             not look clickable. -->
+                        <div class="live-indicator" id="sync-status">
+                            <div class="pulse-dot"></div>
+                            Live Sync
+                        </div>
+                        <span class="pm-clock" id="pm-clock"></span>
+                    </div>
+                    <div class="pm-sec pm-control">
+                        <span class="pm-label">Appearance</span>
+                        <!-- ONE BUTTON SHOWING THE THING YOU ARE NOT IN, the
+                             same rule as the language switch beside it: there
+                             are two themes and the one you are looking at
+                             needs no offering. -->
+                        <button class="lang-switch theme-switch" id="theme-switch"
+                                type="button" aria-label="Switch between the dark and light
+                                theme"><span id="theme-glyph">☀</span></button>
+                    </div>
+                    <div class="pm-sec pm-control">
+                        <span class="pm-label">Language</span>
+                        <!-- TWO LETTERS, NOT A DROPDOWN. There are two languages
+                             and the one you are not in is the only thing worth
+                             offering. -->
+                        <button class="lang-switch" id="lang-switch" type="button"
+                                title="Switch between English and Arabic">العربية</button>
+                    </div>
+                    <div class="pm-sec pm-stop">
+                        <!-- Stopping is ONE CLICK and asks nothing: it is
+                             reversible, it never closes a position, and a
+                             confirmation dialog in front of an emergency stop
+                             is the dialog you are reading while the thing you
+                             are trying to stop carries on. Resuming is the
+                             direction that needs the question, and it gets one. -->
+                        <button class="kill-switch" id="kill-switch" type="button"
+                                onclick="toggleHalt()">⏻ <span id="kill-switch-text">STOP</span></button>
+                    </div>
+                    <div class="pm-sec">
+                        <button class="pm-item" id="pm-forget" type="button"
+                                onclick="forgetKey()">🔑 Forget the dashboard key</button>
+                    </div>
+                </div>
             </div>
         </div>
-        <!-- THE EMERGENCY STOP. Last in the row, so it owns the corner.
-             Stopping is ONE CLICK and asks nothing: it is reversible, it
-             never closes a position, and a confirmation dialog in front of
-             an emergency stop is the dialog you are reading while the thing
-             you are trying to stop carries on. Resuming is the direction
-             that needs the question, and it gets one.
-
-             A DIRECT CHILD OF THE HEADER, not a member of the status group,
-             and that is a layout decision rather than a tidy-up. On a desktop
-             the two read identically -- `.title-wrapper` takes the slack and
-             both groups sit at the right. On a phone the header wraps, and a
-             stop buried at the end of a six-item group that wraps wherever it
-             runs out of room landed on a line of its own, left-aligned, under
-             a clock. Out here it is a sibling of the title, so the phone rules
-             can put it on the first line where the thumb is, and the status
-             items wrap underneath it without carrying it along. -->
-        <button class="kill-switch" id="kill-switch" type="button"
-                onclick="toggleHalt()">⏻ <span id="kill-switch-text">STOP</span></button>
     </header>
 
     <!-- Drawn only while the fleet is stopped. Its whole job is to keep the
