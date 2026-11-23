@@ -287,6 +287,9 @@
         body { padding-top:calc(var(--hdr-h) + 1.5rem); }
         header .title-wrapper h1 { letter-spacing:-.02em; font-size:1.15rem;
                                    white-space:nowrap; }
+        /* The short name is drawn only where the long one does not fit; see
+           the note on the element and the phone block at the bottom. */
+        .title-wrapper h1 .t-short { display:none; }
 
         .title-wrapper h1 {
             font-size: 1.5rem;
@@ -1879,11 +1882,46 @@
                 flex-wrap:wrap; gap:.45rem .7rem; padding:.7rem .25rem;
                 margin-bottom:1.25rem; align-items:center;
             }
-            header > .title-wrapper {
-                order:1; flex:1 1 auto; min-width:0; margin-right:0;
+            /* **IT WAS STILL THREE LINES, AND THE GROUPING WAS WHY.**
+               `.title-wrapper` is ONE flex item carrying the burger, the
+               product name and the operator chip, so it is as wide as all
+               three -- wider than what is left once STOP has its corner --
+               and STOP wrapped onto a line of its own between the title and
+               the status strip. Shrinking the type did not help, because the
+               item that did not fit was never the title alone.
+
+               `display:contents` dissolves the group on a phone only, which
+               lets the four things be placed individually, and the one that
+               has to move is the OPERATOR CHIP. It is identity, not
+               navigation: beside the clock and the live indicator it sits
+               with the rest of "which fleet am I looking at", and the first
+               row is left to the two things you reach for -- the menu and
+               the stop. Two rows, at every width down to a fold. */
+            header > .title-wrapper { display:contents; }
+            header .rail-open-btn { order:1; }
+            /* **ROW 1 IS IDENTITY AND THE STOP; ROW 2 IS STATUS.** With the
+               short name all four fit: 34 + 85 + 60 + 88 and the gaps is
+               about 300 of a 373px screen, and still fits a 320px fold. The
+               status strip is given a full-width basis so it takes the second
+               row on its own rather than being pulled up behind them. */
+            .title-wrapper h1 .t-long  { display:none; }
+            .title-wrapper h1 .t-short { display:inline; }
+            /* **A WRAPPING FLEX CONTAINER BREAKS THE LINE RATHER THAN
+               SHRINKING AN ITEM**, so `flex-shrink` on the title bought
+               nothing: at 320px the four items came to 276 of 278 available
+               and the stop still went to a line of its own. An item with a
+               ZERO BASIS can never be the one that does not fit, which is
+               what pins all four to row 1 at any width; `max-content` then
+               caps how far it grows back, so the operator chip stays beside
+               the name instead of being flung to the far edge. */
+            header .title-wrapper h1 { order:2; flex:1 1 0; min-width:0;
+                                       max-width:max-content; }
+            header .operator-chip {
+                order:3; flex:0 1 auto; min-width:0; max-width:7rem;
+                overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
             }
-            header > .kill-switch { order:2; flex:0 0 auto; margin-left:auto; }
-            header > .status-wrapper { order:3; flex:1 1 100%; }
+            header > .kill-switch { order:4; flex:0 0 auto; margin-left:auto; }
+            header > .status-wrapper { order:5; flex:1 1 100%; }
             /* **`nowrap` ON A TITLE THAT NO LONGER HAS A FIXED WIDTH IS AN
                OVERFLOW WAITING TO HAPPEN.** At desk width the bar has room
                for it; here the title shares its line with a burger, an
@@ -1893,10 +1931,8 @@
                whole block exists to prevent. It scales with the viewport
                first and is allowed to take a second line if that is still not
                enough. */
-            .title-wrapper h1 { font-size:clamp(.95rem, 4.4vw, 1.15rem);
-                                white-space:normal; overflow-wrap:break-word;
-                                line-height:1.25; }
-            .title-wrapper { flex-wrap:wrap; min-width:0; }
+            .title-wrapper h1 { font-size:clamp(1rem, 4.4vw, 1.15rem);
+                                white-space:nowrap; line-height:1.25; }
             .status-wrapper { flex-wrap:wrap; gap:.4rem .85rem; }
             .kill-switch { padding:.32rem .7rem; }
             .halt-band { margin:-.35rem 0 1rem; padding:.6rem .8rem; }
@@ -2037,6 +2073,33 @@
             body { padding:.7rem .55rem; }
             .title-wrapper h1 { letter-spacing:-.01em; }
             .status-wrapper { gap:.35rem .6rem; font-size:.8rem; }
+            /* **A FOLD IS 320px AND THE FIRST ROW IS 14px OVER IT.** Burger,
+               name, operator chip and stop come to about 317 of a 303px
+               viewport, so the stop wrapped to a line of its own again -- the
+               exact failure the block above fixes at 390. The chip is the one
+               of the four that can give: it is a label, not a control, and
+               nobody reads their own operator id character by character. */
+            header { gap:.4rem .55rem; }
+            header .operator-chip { max-width:4.5rem; font-size:.6rem;
+                                    padding:.1rem .35rem; }
+            /* **THE SAFETY NET, NOT THE PLAN.** With a zero basis the title
+               can be squeezed instead of wrapping the row, and a squeezed
+               title with no overflow rule is one that disappears under the
+               chip beside it mid-word. The gradient goes with it: the fill is
+               transparent, so an ellipsis drawn in it would be invisible --
+               which is the whole reason this needs saying rather than just
+               adding `text-overflow`. */
+            .title-wrapper h1 { overflow:hidden; text-overflow:ellipsis;
+                                background:none; -webkit-text-fill-color:currentColor;
+                                color:var(--text-main); }
+            /* **THE ZONE NAME IS THE WIDEST THING ON THE SECOND ROW AND THE
+               LEAST USED.** "15:11:58 Riyadh" is 110px of a 390px screen,
+               and the zone does not change -- you learn it once. The seconds
+               go with it: a header clock is read to the minute, and the one
+               place a second matters (how long ago did that happen) is `ago`
+               on the row itself. Both stay in the element's own tooltip, and
+               every timestamp on the page is still converted the same way. */
+            #clock .tz, #clock .secs { display:none; }
             .metric-value { font-size:1.6rem; }
             .section-title { font-size:.98rem; }
             .glass-panel { padding:.85rem; border-radius:12px; }
@@ -2046,6 +2109,19 @@
             .data-table th, .data-table td { padding:.4rem .4rem;
                                              font-size:.78rem; }
             .modal-card { max-height:94vh; }
+        }
+
+        /* ---- A FOLD, CLOSED -----------------------------------------------
+           320px, and the first row wants 32 + 88 + 45 + 83 and three gaps.
+           It fits -- but with 17px to spare the title is the item that gives,
+           and a product name reading "Trade Syn..." looks broken in a way a
+           missing operator chip does not. The chip is a LABEL: it says which
+           fleet this browser is pointed at, which matters on a desk with two
+           tabs open and not at all on a phone you are holding. The title, the
+           menu and the stop are the three things that have to survive, and
+           here they do. */
+        @media (max-width:360px) {
+            header .operator-chip { display:none !important; }
         }
 
         /* ---- a pointer that cannot hover -------------------------------

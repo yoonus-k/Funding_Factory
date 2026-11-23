@@ -2,8 +2,14 @@
         // is what every timestamp below it gets compared against, so the two
         // have to be the same clock or the comparison is nonsense.
         setInterval(() => {
-            document.getElementById('clock').textContent =
-                `${fmtClock(new Date())} ${DISPLAY_TZ_LABEL}`;
+            // The seconds and the zone are in their own spans so the phone
+            // rules can drop them -- see `#clock .tz` in the stylesheet. They
+            // are the widest and least-read part of the second header row,
+            // and neither is information you go to the header for.
+            const [hm, ss] = (fmtClock(new Date()) || '--:--:--').split(/:(?=\d\d$)/);
+            document.getElementById('clock').innerHTML =
+                `${hm}<span class="secs">:${ss}</span>`
+                + `<span class="tz"> ${DISPLAY_TZ_LABEL}</span>`;
         }, 1000);
 
         /* NUMBERS, FOR EVERY RENDERER ON THE PAGE.
@@ -1861,6 +1867,7 @@
         const AR = {
             // -- chrome ------------------------------------------------
             "Trade Sync Command Center": "مركز التحكم بمزامنة التداول",
+            "Trade Sync": "مزامنة التداول",
             "Live Sync": "متصل", "Offline": "غير متصل",
             "Control stale": "لوحة التحكم متأخرة", "Auth failed": "فشل التوثيق",
             "STOP": "إيقاف", "RESUME": "استئناف", "checking…": "جارٍ الفحص…",

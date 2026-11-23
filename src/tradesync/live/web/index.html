@@ -42,7 +42,16 @@
                  opens. Hidden on a desktop, where the rail is always there. -->
             <button class="rail-open-btn" id="rail-open-btn" aria-expanded="false"
                     aria-controls="sidenav" aria-label="Open the menu">☰</button>
-            <h1>Trade Sync Command Center</h1>
+            <!-- **TWO SPELLINGS OF ONE NAME, AND THE PHONE PICKS THE SHORT
+                 ONE.** "Trade Sync Command Center" is 200px of a 373px
+                 screen, and it shares that row with a menu button, the
+                 operator chip and the emergency stop. Scaling the type down
+                 far enough to fit all four put it at 11px; letting it wrap
+                 made the header three lines again. A product gets to have a
+                 short name. Both are real text nodes, so the Arabic walk
+                 translates whichever one is being shown. -->
+            <h1><span class="t-long">Trade Sync Command Center</span><span
+                class="t-short">Trade Sync</span></h1>
             <!-- WHOSE FLEET THIS IS. In the TITLE group and not the status
                  group beside it, because that is the split those two groups
                  are: the right-hand one is state that moves and this never
