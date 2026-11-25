@@ -161,10 +161,44 @@ def terminal_configure(n: str, body: dict, actor: str = ACTOR):
     if not terminals.SAFE_SERVER.match(server):
         return {"ok": False, "error": f"not a usable server name: {server!r}"}
 
+    # **A ROLE SUPERSEDES THE TYPED EXPERT, AND THAT IS THE POINT.** The
+    # expert name, the preset filename and which identity key goes in it are
+    # three facts that have to agree, and typing them separately is how they
+    # stop agreeing -- an `Expert=Trade_S` with no preset reports as the
+    # source default `Slave_01`, which the router routes nothing to. With a
+    # role given, all three come out of `terminals.ROLES`, so they cannot
+    # disagree and a new role needs no change here.
+    #
+    # The free-text path stays for a terminal running something this table
+    # has never heard of; `role` is what the panel sends.
+    role = str(body.get("role") or "").strip()
+    if role and role not in terminals.ROLES:
+        return {"ok": False, "error": f"not a role: {role!r}"}
+    ident = slave_id
+    params = ""
+    if role:
+        spec = terminals.ROLES[role]
+        expert = spec["expert"] or ""
+        params = spec["preset"] or ""
+        if spec["id_key"] and not ident:
+            return {"ok": False,
+                    "error": f"a {role} needs its {spec['id_label']}"}
+        if not spec["id_key"]:
+            ident = ""
+
     steps = []
-    if slave_id:
-        got = terminals.run_action(str(n), ["preset", str(n), "--slave-id",
-                                            slave_id], "configure")
+    if ident:
+        spec = terminals.ROLES.get(role) if role else None
+        flag = (spec or {}).get("id_flag") or "--slave-id"
+        preset_args = ["preset", str(n), flag, ident]
+        if params:
+            preset_args += ["--name", params]
+        api_url, why = terminals._role_api_url(role) if role else ("", "")
+        if why:
+            return {"ok": False, "error": why}
+        if api_url:
+            preset_args += ["--api-url", api_url]
+        got = terminals.run_action(str(n), preset_args, "configure")
         steps.append({"step": "preset", **got})
         if not got["ok"]:
             # `mt5 preset` refuses a SLAVE_ID another terminal already uses,
@@ -175,17 +209,21 @@ def terminal_configure(n: str, body: dict, actor: str = ACTOR):
 
     args = ["writeini", str(n), "--login", login, "--server", server,
             "--symbol", symbol, "--period", period]
+    # No `--expert` means no `Expert=` line, which is a hedge terminal and is
+    # correct -- `writeini` defaults to it so the dangerous direction has to
+    # be asked for explicitly.
     if expert:
         args += ["--expert", expert]
-        if slave_id:
-            args += ["--params", "trade_slave.set"]
+        if ident:
+            args += ["--params", params or "trade_slave.set"]
     got = terminals.run_action(str(n), args, "configure")
     steps.append({"step": "writeini", **got})
 
     with get_db() as conn:
         safety.audit(conn, actor, "terminal_configure", "terminal", str(n),
                      after={"login": login, "server": server,
-                            "slave_id": slave_id, "expert": expert})
+                            "slave_id": ident, "expert": expert,
+                            "role": role or None})
         conn.commit()
 
     running = (_row(n) or {}).get("state") == "running"
@@ -223,6 +261,71 @@ def terminal_password(n: str, body: dict, actor: str = ACTOR):
             "error": None if result.get("ok")
             else (result.get("error") or "mt5 setpass failed"),
             "note": "It takes effect when the terminal next starts."}
+
+
+@router.get("/live/terminal-roles")
+def terminal_roles():
+    """The roles a terminal can be given, and what each one needs.
+
+    The page builds its selects from THIS rather than from a hardcoded list,
+    so a role added to `terminals.ROLES` appears in the dropdown, in the new-
+    terminal form and in the row menu without a line of browser code changing.
+    That is the whole reason the table exists in one place.
+    """
+    return {"roles": [
+        {"role": name,
+         "label": spec["label"],
+         "note": spec["note"],
+         "expert": spec["expert"],
+         "preset": spec["preset"],
+         "needs_ident": bool(spec["id_key"]),
+         "ident_label": spec["id_label"],
+         "ident_hint": spec["id_hint"],
+         "wants_key": spec["wants_key"]}
+        for name, spec in terminals.ROLES.items()]}
+
+
+@router.post("/control/terminals/{n}/role")
+def terminal_role(n: str, body: dict, actor: str = ACTOR):
+    """Change what a terminal IS.
+
+    **THE ROLE IS THE ACT, NOT A LABEL.** There is no role column to set:
+    being a slave *is* carrying `Trade_S` with a `SLAVE_ID`, and being a hedge
+    *is* carrying no expert at all. So this writes the preset and the ini, and
+    what `/live/terminals` reports afterwards is read back off those files --
+    which is why the panel can never claim a role the terminal does not have.
+
+    `preview: true` returns the plan and changes nothing. The dialog calls it
+    first, because "make MT5-2 a slave" is three file changes on a live
+    trading box and the operator should see them listed rather than trust a
+    word.
+
+    One transition needs `confirm: true`: attaching an expert to a terminal
+    that carries none. That is the 20 Nov 2026 incident -- a missing
+    `Expert=` on the hedge broker's terminal read as a fault and "fixed",
+    loading `Trade_S` beside the hedge agent's own positions, which the slave
+    EA's duplicate-guard adopts. It is allowed, because repurposing a box is
+    a real need, but it is never a side effect.
+    """
+    role = str(body.get("role") or "").strip()
+    ident = str(body.get("ident") or "").strip()
+
+    if bool(body.get("preview")):
+        return terminals.role_plan(str(n), role, ident)
+
+    result = terminals.set_role(str(n), role, ident,
+                                confirm=bool(body.get("confirm")))
+    if not result.get("ok"):
+        # A refusal that is only waiting for a confirmation is not a failure,
+        # and the page needs to tell those apart to know whether to re-ask.
+        return result
+
+    with get_db() as conn:
+        safety.audit(conn, actor, "terminal_role", "terminal", str(n),
+                     before={"role": result.get("from")},
+                     after={"role": role, "ident": ident})
+        conn.commit()
+    return result
 
 
 @router.post("/control/terminals/{n}/key")
@@ -294,8 +397,31 @@ def terminal_create(body: dict, actor: str = ACTOR):
         return {"ok": False, "error": "the new terminal must be a number"}
     if (terminals.DRIVE_C / f"MT5-{new}").exists():
         return {"ok": False, "error": f"MT5-{new} already exists"}
-    return _audited(new, ["clone", source, new], "create", actor,
-                    before={"source": source})
+
+    # **THE ROLE IS ASKED FOR AT BIRTH, AND THE DEFAULT IS "NO EA".** A clone
+    # is born with its source's identity stripped, so without this it is
+    # whatever the operator remembers to configure later -- and the thing
+    # people forget is the preset, which leaves the EA reporting as the source
+    # default `Slave_01` that the router has never heard of. Saying the role
+    # up front is the one moment it is obvious what this terminal is for.
+    #
+    # It is still born PARKED with no login, so the files cannot be written
+    # yet: `writeini` needs a login and a server. The role is recorded on the
+    # creation audit and the panel's next step is Configure, which carries the
+    # same select.
+    role = str(body.get("role") or "").strip()
+    if role and role not in terminals.ROLES:
+        return {"ok": False, "error": f"not a role: {role!r}"}
+
+    result = _audited(new, ["clone", source, new], "create", actor,
+                      before={"source": source, "role": role or None})
+    if result.get("ok") and role:
+        result["role_pending"] = role
+        result["note"] = (
+            f"MT5-{new} is created PARKED with no login, so it has no files "
+            f"to make it a {role} yet. Configure it with a login and a "
+            f"server, and set the role in the same dialog.")
+    return result
 
 
 @router.post("/control/terminals/{n}/delete")

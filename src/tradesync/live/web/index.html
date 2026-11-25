@@ -2555,6 +2555,46 @@
          terminal closes and then the old one is back. This writes the file
          the EA actually reads. "Sync from the server" in the row menu is the
          path to use; this one is for a key the server does not hold yet. -->
+    <!-- CHANGE WHAT A TERMINAL IS. The role is not a label: it is the expert,
+         the preset and the identity key in it, so this dialog previews the
+         actual file changes (from POST .../role with preview:true) before it
+         asks. One transition needs the checkbox ticked -- attaching an expert
+         to a terminal that carries none, which is the 20 Nov 2026 incident. -->
+    <dialog class="modal form-modal" id="dlg-terminal-roleset">
+        <form class="modal-card" id="form-terminal-roleset" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title" id="roleset-title">🎛 Role</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid grouped">
+                    <p class="form-section">What this terminal should be</p>
+                    <label>Role<select id="roleset-role"></select>
+                        <span class="hint" id="roleset-note"></span>
+                    </label>
+                    <label id="roleset-ident-row">
+                        <span id="roleset-ident-label">Node id</span>
+                        <input id="roleset-ident" placeholder="Slave_02">
+                        <span class="hint" id="roleset-ident-hint"></span>
+                    </label>
+
+                    <p class="form-section">What will be written</p>
+                    <ul class="hint" id="roleset-plan"></ul>
+                    <p class="hint" id="roleset-warning"></p>
+                    <label class="hint" id="roleset-confirm-row">
+                        <input type="checkbox" id="roleset-confirm">
+                        <span>I understand — make this change</span>
+                    </label>
+                    <span class="hint" id="roleset-latent"></span>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn primary" id="roleset-go">Apply role</button>
+            </div>
+        </form>
+    </dialog>
+
     <dialog class="modal form-modal" id="dlg-terminal-key">
         <form class="modal-card" id="form-terminal-key" method="dialog">
             <div class="modal-head">
@@ -2573,7 +2613,7 @@
                             — it copies the key across without it ever
                             reaching this browser.</span>
                     </label>
-                    <p class="form-note" id="terminal-key-latent"></p>
+                    <span class="hint" id="terminal-key-latent"></span>
                 </div>
             </div>
             <div class="modal-foot">
@@ -2612,20 +2652,26 @@
                     </label>
 
                     <p class="form-section">What it runs</p>
-                    <label>Expert<input name="expert" id="terminal-expert"
-                           placeholder="Trade_S">
-                        <span class="hint"><b>Leave this EMPTY for the hedge
-                            terminal.</b> The hedge side is Python driving MT5
-                            directly, so a terminal with no expert is correct
-                            there -- it was read as a fault once and "fixed",
-                            which attached the slave EA to the hedge broker</span>
+                    <!-- **THE ROLE DECIDES THE EXPERT, THE PRESET AND WHICH
+                         IDENTITY KEY GOES IN IT.** Those three have to agree,
+                         and typing them separately is how they stop agreeing:
+                         an Expert=Trade_S with no preset reports as the source
+                         default Slave_01, which the router routes nothing to,
+                         silently. The options come from /live/terminal-roles,
+                         so a role added on the server appears here with no
+                         change to this file. -->
+                    <label>Role<select name="role" id="terminal-role"></select>
+                        <span class="hint" id="terminal-role-hint"></span>
                     </label>
-                    <label>SLAVE_ID<input name="slave_id" id="terminal-slave"
-                           placeholder="Slave_02">
-                        <span class="hint">the EA's own id, and it must be
-                            unique on this box. A shared one has the router
-                            sending both terminals the same trades while their
-                            telemetry overwrites one node row</span>
+                    <label id="terminal-ident-row">
+                        <span id="terminal-ident-label">Node id</span>
+                        <input name="slave_id" id="terminal-slave"
+                               placeholder="Slave_02">
+                        <span class="hint" id="terminal-ident-hint">the EA's
+                            own id, and it must be unique on this box. A
+                            shared one has the router sending both terminals
+                            the same trades while their telemetry overwrites
+                            one node row</span>
                     </label>
                     <label>Symbol<input name="symbol" id="terminal-symbol"
                            value="XAUUSD"></label>
@@ -2660,6 +2706,13 @@
                     <label>Number<input name="n" id="terminal-new-n" required
                            inputmode="numeric" placeholder="6">
                         <span class="hint">it becomes MT5-&lt;number&gt;</span>
+                    </label>
+                    <!-- Asked at birth, because this is the one moment it is
+                         obvious what the terminal is for. It is born PARKED
+                         with no login, so the files cannot be written yet --
+                         the role carries into the Configure dialog. -->
+                    <label>Role<select name="role" id="terminal-new-role"></select>
+                        <span class="hint" id="terminal-new-role-hint"></span>
                     </label>
                     <label>Copy from<input name="source" id="terminal-new-src"
                            value="1">

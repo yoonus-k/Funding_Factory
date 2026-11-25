@@ -675,7 +675,8 @@ case "${1:-status}" in
   preset)
     # THE EA'S INPUTS, AS A FILE, WITH THE COLLISION GUARD THAT MATTERS.
     #
-    # usage: mt5 preset N --slave-id ID [--api-url URL] [--name FILE.set]
+    # usage: mt5 preset N (--slave-id ID | --master-id ID)
+    #                      [--api-url URL] [--name FILE.set]
     #
     # `startup.ini`'s `ExpertParameters` names one of these in MQL5\Presets,
     # and for a slave the only two inputs that have to be right per terminal
@@ -695,23 +696,29 @@ case "${1:-status}" in
     # pointed at the domain fails loudly rather than quietly -- but it still
     # fails, so the default is the one that works.
     n=${2:-}
-    [ -z "$n" ] && { echo "usage: mt5 preset N --slave-id ID" >&2; exit 2; }
+    [ -z "$n" ] && { echo "usage: mt5 preset N (--slave-id ID | --master-id ID)" >&2; exit 2; }
     shift 2
-    ps_id=""; ps_url="http://127.0.0.1:8080"; ps_name="trade_slave.set"
+    ps_id=""; ps_url="http://127.0.0.1:8080"; ps_name=""; ps_kind="slave"
     while [ $# -gt 0 ]; do
         case "$1" in
-            --slave-id) ps_id=${2:-}; shift 2 ;;
-            --api-url)  ps_url=${2:-}; shift 2 ;;
-            --name)     ps_name=${2:-}; shift 2 ;;
+            --slave-id)  ps_id=${2:-}; ps_kind="slave";  shift 2 ;;
+            --master-id) ps_id=${2:-}; ps_kind="master"; shift 2 ;;
+            --api-url)   ps_url=${2:-}; shift 2 ;;
+            --name)      ps_name=${2:-}; shift 2 ;;
             *) echo "preset: unknown argument $1" >&2; exit 2 ;;
         esac
     done
-    [ -z "$ps_id" ] && { echo "preset: --slave-id is required" >&2; exit 2; }
+    [ -z "$ps_id" ] && {
+        echo "preset: --slave-id or --master-id is required" >&2; exit 2; }
+    [ -z "$ps_name" ] && ps_name="trade_$ps_kind.set"
     dir="/root/.wine/drive_c/MT5-$n"
     [ -d "$dir" ] || { echo "MT5-$n  no terminal directory" >&2; exit 2; }
 
     for other in $ALL; do
         [ "$other" = "$n" ] && continue
+        # Slaves only: a SHARED SLAVE_ID is what breaks routing. A master id
+        # is never routed to, so it cannot collide in the way that matters.
+        [ "$ps_kind" = "slave" ] || continue
         od="/root/.wine/drive_c/MT5-$other/MQL5/Presets"
         [ -d "$od" ] || continue
         if grep -lx "SLAVE_ID=$ps_id" "$od"/*.set >/dev/null 2>&1; then
@@ -724,6 +731,31 @@ case "${1:-status}" in
 
     mkdir -p "$dir/MQL5/Presets"
     out="$dir/MQL5/Presets/$ps_name"
+    if [ "$ps_kind" = "master" ]; then
+        # **AN EXISTING MASTER_KEY IS PRESERVED.** Rewriting this file to
+        # change the master's id must not silently blank its key: the EA
+        # would start, attach, post, and be refused -- with the terminal
+        # looking perfectly healthy from every angle. The key is never an
+        # argument here (arguments are visible in `ps`); `mt5 setkey` puts it
+        # in on stdin.
+        old_key=""
+        [ -f "$out" ] && old_key=$(tr -d '\r' < "$out" | awk -F= \
+            '/^MASTER_KEY=/ { sub(/^MASTER_KEY=/, ""); print; exit }')
+        printf 'API_URL=%s\nMASTER_ID=%s\nMASTER_KEY=%s\n' \
+            "$ps_url" "$ps_id" "$old_key" > "$out"
+        chmod 600 "$out"
+        echo "MT5-$n  wrote MQL5\\Presets\\$ps_name  MASTER_ID=$ps_id  API_URL=$ps_url"
+        if [ -z "$old_key" ]; then
+            echo "MT5-$n  MASTER_KEY is EMPTY -- set it with:  mt5 setkey $n"
+            echo "MT5-$n  (or Sync from the server, on the terminals panel)"
+        else
+            echo "MT5-$n  kept the MASTER_KEY already in the file"
+        fi
+        echo "MT5-$n  point the ini at it:  mt5 writeini $n ... --params $ps_name"
+        echo "MT5-$n  a master is NOT bound to an account -- node bind refuses one"
+        exit 0
+    fi
+
     printf 'API_URL=%s\nSLAVE_ID=%s\n' "$ps_url" "$ps_id" > "$out"
     echo "MT5-$n  wrote MQL5\\Presets\\$ps_name  SLAVE_ID=$ps_id  API_URL=$ps_url"
     echo "MT5-$n  point the ini at it:  mt5 writeini $n ... --params $ps_name"

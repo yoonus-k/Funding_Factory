@@ -232,26 +232,16 @@ def snapshot(conn=None) -> dict:
         is_master_ea = bool(preset.get("MASTER_ID")) or \
             expert.replace("/", "\\").rsplit("\\", 1)[-1].endswith("_M")
 
-        # **THE ROLE IS DERIVED, NEVER STORED.** A column an operator can set
-        # independently of the files is a second list to keep in step -- the
-        # same reason `node_of()` reads the preset rather than a table here.
-        # A terminal IS what its expert and preset make it, so the panel
-        # reports that and an edit goes through `writeini`, which is the act
-        # that actually changes it.
+        # **THE ROLE IS READ OFF THE FILES, AND IT IS ALSO SETTABLE.** Those
+        # are not in tension: `set_role` changes the role by changing the
+        # files, so what the panel reports is always what the terminal will
+        # actually do on its next start. A role stored in a column beside the
+        # files would be a second list to keep in step -- the thing `node_of`
+        # avoids -- and it would let the panel claim "slave" about a terminal
+        # carrying no expert.
         #
-        # No expert at all is the HEDGE terminal and is correct: the hedge is
-        # Python driving MT5 over the `MetaTrader5` package, not an expert on
-        # a chart. Reading that as a fault once attached `Trade_S` to the
-        # hedge broker's terminal.
-        if is_master_ea:
-            role = "master"
-        elif not expert:
-            role = "hedge"
-        elif expert.replace("/", "\\").rsplit("\\", 1)[-1].endswith("_S") \
-                or slave_id:
-            role = "slave"
-        else:
-            role = "unknown"
+        # `ROLES` is the single source for both directions.
+        role = _derive_role(expert, preset, slave_id)
 
         # **DOES THE TERMINAL'S KEY STILL MATCH THE SERVER'S?** A rotation
         # that updates `tradesync.env` and not this preset leaves the master
@@ -400,6 +390,117 @@ def snapshot(conn=None) -> dict:
 
 #: A terminal id is `3` or `M`. Everything that reaches a shell is checked
 #: against this first -- these values become path components and arguments.
+# ---------------------------------------------------------------- roles
+#
+# **WHAT A TERMINAL IS, AS DATA.** A role is not a label stored beside the
+# terminal -- it is a shape its files take, and this table is the only place
+# that shape is written down. Both directions read it: `_derive_role` asks
+# which entry the files on disk match, and `set_role` makes the files match an
+# entry. One table, so the panel can never name a role the setter cannot
+# produce, and a FOURTH role is one dict entry rather than a new code path in
+# two places.
+#
+# `expert: None` is the hedge terminal and is a real role, not an absence.
+# The hedge is Python driving MT5 over the `MetaTrader5` package, so having no
+# expert IS its configuration -- see the 20 Nov 2026 incident in CLAUDE.md,
+# where a missing `Expert=` was read as a fault and "fixed".
+ROLES: dict[str, dict] = {
+    "slave": {
+        "label": "slave",
+        "note": "copies the master -- reaches the API on loopback",
+        "expert": "Trade_S",
+        "preset": "trade_slave.set",
+        "id_key": "SLAVE_ID",
+        "id_flag": "--slave-id",
+        "id_label": "node id",
+        "id_hint": "the id the router addresses this terminal by, e.g. "
+                   "Slave_FN_P2. It travels as X-Node-Id; an unknown one is "
+                   "routed nothing.",
+        "api_url": "loopback",
+        "wants_key": False,
+    },
+    "master": {
+        "label": "master",
+        "note": "the signal source -- posts over the public domain",
+        "expert": "Trade_M",
+        "preset": "trade_master.set",
+        "id_key": "MASTER_ID",
+        "id_flag": "--master-id",
+        "id_label": "master id",
+        "id_hint": "a name for the signal source, e.g. Master_01.",
+        "api_url": "domain",
+        "wants_key": True,
+    },
+    "hedge": {
+        "label": "hedge",
+        "note": "carries no expert, which is correct for a hedge",
+        "expert": None,
+        "preset": None,
+        "id_key": None,
+        "id_flag": None,
+        "id_label": None,
+        "id_hint": None,
+        "api_url": None,
+        "wants_key": False,
+    },
+}
+
+LOOPBACK_URL = "http://127.0.0.1:8080"
+
+
+def _role_api_url(role: str) -> tuple[str, str]:
+    """Resolve a role's API_URL, or say why it cannot be resolved.
+
+    A slave is LOOPBACK and deliberately not the domain: those endpoints
+    never leave the box and Caddy answers 403 from outside, so a slave
+    pointed at the domain fails -- loudly, but it still fails.
+
+    A master is off-box, so it needs the real domain. If nothing on the
+    server declares one, this REFUSES rather than guessing: a master with a
+    wrong API_URL starts, logs in, attaches, and posts nothing anywhere.
+    """
+    kind = ROLES.get(role, {}).get("api_url")
+    if kind == "loopback":
+        return LOOPBACK_URL, ""
+    if kind == "domain":
+        url = (os.environ.get("TRADESYNC_DASHBOARD_URL")
+               or os.environ.get("TRADESYNC_PUBLIC_URL") or "").strip()
+        if not url:
+            return "", ("this server does not declare its public domain "
+                        "(TRADESYNC_DASHBOARD_URL), and a master must post to "
+                        "the domain rather than to loopback")
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        return url.rstrip("/"), ""
+    return "", ""
+
+
+def _derive_role(expert: str, preset: dict, slave_id: str) -> str:
+    """Which ROLES entry do the files on disk match?
+
+    Decided from the data and never from the terminal's number: a box can put
+    its master anywhere, so `n == "M"` is a convention and not a fact.
+
+    The order matters. An identity key in the preset is the strongest signal,
+    because it is what the EA actually reports as. The expert's own filename
+    suffix is next. No expert at all is the hedge role.
+    """
+    base = expert.replace("/", "\\").rsplit("\\", 1)[-1]
+    stem = base[:-4] if base.lower().endswith(".ex5") else base
+    for name, spec in ROLES.items():
+        if spec["id_key"] and preset.get(spec["id_key"]):
+            return name
+    if not expert:
+        return "hedge"
+    for name, spec in ROLES.items():
+        want = spec["expert"]
+        if want and stem.endswith(want[-2:]):   # _S / _M
+            return name
+    if slave_id:
+        return "slave"
+    return "unknown"
+
+
 SAFE_N = re.compile(r"^(?:[0-9]{1,3}|M)$")
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
 #: A broker server name is the one field that legitimately holds spaces --
@@ -461,6 +562,144 @@ def set_password(n: str, password: str) -> dict:
         return {"ok": False, "error": "no password given"}
     # A trailing newline is what `read -r` waits for.
     return run_action(n, ["setpass", n], "setpass", stdin=password + "\n")
+
+
+def role_plan(n: str, role: str, ident: str = "") -> dict:
+    """What `set_role` WOULD write, without writing it.
+
+    The dialog shows this before it asks, because "make MT5-2 a slave" is
+    three file changes on a live trading box and the operator should see them
+    spelled out rather than trust a word. It also carries the warning for the
+    one transition that has already caused real damage here.
+    """
+    spec = ROLES.get(role)
+    if spec is None:
+        return {"ok": False, "error": f"not a role: {role!r}"}
+    row = next((r for r in snapshot()["terminals"] if r["n"] == str(n)), None)
+    if row is None:
+        return {"ok": False, "error": f"no such terminal: MT5-{n}"}
+
+    api_url, why = _role_api_url(role)
+    steps: list[str] = []
+    if spec["preset"]:
+        steps.append(f"write MQL5\\Presets\\{spec['preset']} with "
+                     f"{spec['id_key']}={ident or '<id>'} and API_URL={api_url}")
+        steps.append(f"point startup.ini at Expert={spec['expert']} and "
+                     f"ExpertParameters={spec['preset']}")
+    else:
+        steps.append("remove Expert= and ExpertParameters= from startup.ini, "
+                     "so the terminal attaches no expert at all")
+    if spec["wants_key"]:
+        steps.append("leave MASTER_KEY empty -- set it with "
+                     "“Sync from the server”, which never puts the "
+                     "key on a command line")
+
+    # **ATTACHING AN EA WHERE THERE WAS NONE IS THE DANGEROUS DIRECTION.**
+    # On 20 Nov 2026 a missing `Expert=` on the hedge broker's terminal was
+    # read as a fault and "fixed", which loaded `Trade_S` beside the hedge
+    # agent's own XAU positions -- and the slave EA's duplicate-guard ADOPTS
+    # positions it believes it opened. It is allowed, because an operator
+    # repurposing a box is a real need, but it is never a side effect: the
+    # dialog has to carry this sentence and the caller has to confirm it.
+    warning = ""
+    if row["role"] == "hedge" and spec["expert"]:
+        warning = (
+            f"MT5-{n} currently carries NO expert, which is how a hedge "
+            f"terminal is meant to look -- the hedge is Python driving MT5, "
+            f"not an EA on a chart. Attaching {spec['expert']} here is the "
+            f"exact change that broke this fleet on 20 Nov 2026: the slave "
+            f"EA's duplicate-guard adopts positions it believes it opened, "
+            f"and the hedge agent's own positions are sitting on this "
+            f"account. Only do this if this terminal is no longer hedging.")
+    elif row["role"] != "hedge" and not spec["expert"]:
+        warning = (
+            f"MT5-{n} will attach no expert at all and stop copying. Its "
+            f"account, its seat and its history are untouched -- but nothing "
+            f"will be traded on it until it is given a role again.")
+
+    return {"ok": True, "n": str(n), "from": row["role"], "to": role,
+            "steps": steps, "warning": warning,
+            "needs_ident": bool(spec["id_key"]),
+            "ident_label": spec["id_label"], "ident_hint": spec["id_hint"],
+            "ident_current": row.get("slave_id") or "",
+            "blocked": why, "running": row["state"] == "running"}
+
+
+def set_role(n: str, role: str, ident: str = "", confirm: bool = False) -> dict:
+    """Make a terminal's files match a role.
+
+    **THE ROLE IS THE ACT, NOT A LABEL.** There is no column to set: being a
+    slave IS carrying `Trade_S` with a `SLAVE_ID`, and being a hedge IS
+    carrying no expert. So this writes the preset and the ini, in that order
+    -- `writeini --params` has to name a file that already exists, or the EA
+    falls back to its source defaults and reports as `Slave_01`, which the
+    router has never heard of and routes nothing to, silently.
+
+    Everything it needs beyond the role comes off the terminal it is already:
+    the login, the server, the symbol and the period are preserved, because
+    changing what a terminal RUNS is not a reason to log it out.
+
+    Latent by design. A running terminal keeps the configuration it booted
+    with, so this takes effect on restart and the result says so.
+    """
+    if not SAFE_N.match(n):
+        return {"ok": False, "error": f"not a terminal id: {n!r}"}
+    plan = role_plan(n, role, ident)
+    if not plan.get("ok"):
+        return plan
+    if plan["blocked"]:
+        return {"ok": False, "error": plan["blocked"]}
+    if plan["warning"] and not confirm:
+        return {"ok": False, "needs_confirm": True,
+                "warning": plan["warning"], "plan": plan,
+                "error": "this change needs to be confirmed"}
+
+    spec = ROLES[role]
+    if spec["id_key"] and not ident:
+        return {"ok": False,
+                "error": f"a {role} needs its {spec['id_label']}"}
+    if ident and not SAFE_ID.match(ident):
+        return {"ok": False, "error": f"not a usable id: {ident!r}"}
+
+    row = next((r for r in snapshot()["terminals"] if r["n"] == str(n)), None)
+    login = (row or {}).get("login", "")
+    server = (row or {}).get("server", "")
+    if not login or not server:
+        return {"ok": False,
+                "error": f"MT5-{n} has no login yet -- configure it first, "
+                         f"because writing its startup.ini needs one"}
+    symbol = (row or {}).get("symbol") or "XAUUSD"
+    period = (row or {}).get("period") or "H1"
+    api_url, _ = _role_api_url(role)
+
+    steps = []
+    if spec["preset"]:
+        args = ["preset", str(n), spec["id_flag"], ident,
+                "--name", spec["preset"]]
+        if api_url:
+            args += ["--api-url", api_url]
+        got = run_action(str(n), args, "role")
+        steps.append({"step": "preset", **got})
+        if not got["ok"]:
+            # `mt5 preset` refuses an id another terminal already uses, and
+            # that refusal must stop the whole thing: writing the ini anyway
+            # would point this terminal at somebody else's node.
+            return {"ok": False, "steps": steps,
+                    "error": got.get("out") or got.get("error")}
+
+    args = ["writeini", str(n), "--login", login, "--server", server,
+            "--symbol", symbol, "--period", period]
+    if spec["expert"]:
+        args += ["--expert", spec["expert"], "--params", spec["preset"]]
+    got = run_action(str(n), args, "role")
+    steps.append({"step": "writeini", **got})
+
+    return {"ok": got["ok"], "steps": steps, "from": plan["from"],
+            "to": role, "latent": plan["running"],
+            "out": got.get("out", ""),
+            "note": ("This terminal is RUNNING and keeps the role it booted "
+                     "with until it is restarted."
+                     if plan["running"] else None)}
 
 
 def set_master_key(n: str, key: str = "", from_server: bool = False) -> dict:

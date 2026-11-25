@@ -1261,16 +1261,120 @@
            the rule the fleet table's menu already follows. Seven unlabelled
            glyphs read as seven equal actions when the first edits a field and
            the last deletes a directory. */
-        /* The role is DERIVED on the server from the expert and the preset,
-           never stored, so the panel cannot disagree with the files. No
-           expert at all is the hedge terminal and is CORRECT: the hedge is
-           Python driving MT5, not an expert on a chart. */
-        const ROLE_NOTE = {
-            master: 'the signal source — posts over the public domain',
-            slave:  'copies the master — reaches the API on loopback',
-            hedge:  'carries no expert, which is correct for a hedge',
-            unknown: 'an expert that is neither _M nor _S'
-        };
+        /* ---------------------------------------------------------- roles
+           THE ROLE TABLE COMES FROM THE SERVER, so a role added to
+           terminals.ROLES appears in all three selects -- new terminal,
+           configure, change role -- with nothing changed here. Hardcoding
+           the list in the browser is how a fourth role ends up half-added. */
+        let ROLE_SPECS = null;
+
+        async function roleSpecs() {
+            if (ROLE_SPECS) return ROLE_SPECS;
+            try {
+                const r = await fetch('/live/terminal-roles',
+                                      { headers: { 'X-API-Key': apiKey() } });
+                const d = await r.json();
+                ROLE_SPECS = d.roles || [];
+            } catch (e) {
+                ROLE_SPECS = [];
+            }
+            /* The table cell and the row menu read their tooltip from here,
+               so it is fed from the same source as the selects rather than
+               being a second copy of the same sentences. */
+            ROLE_SPECS.forEach(function (s) { ROLE_NOTE[s.role] = s.note; });
+            if (!ROLE_NOTE.unknown) {
+                ROLE_NOTE.unknown = 'an expert this server has no role for';
+            }
+            return ROLE_SPECS;
+        }
+
+        function roleSpec(name) {
+            return (ROLE_SPECS || []).find(function (s) { return s.role === name; });
+        }
+
+        const ROLE_NOTE = {};   /* filled from the server; see roleSpecs() */
+
+        function fillRoleSelect(sel, chosen) {
+            if (!sel) return;
+            sel.innerHTML = (ROLE_SPECS || []).map(function (s) {
+                return '<option value="' + escapeHtml(s.role) + '">'
+                     + escapeHtml(t(s.label)) + '</option>';
+            }).join('');
+            if (chosen) sel.value = chosen;
+        }
+
+        /* An identity field that does not apply is HIDDEN, not left enabled
+           and ignored -- a hedge terminal has no node id, and a box asking
+           for one implies it does. */
+        function syncRoleFields(role, labelEl, rowEl, hintEl, noteEl) {
+            const s = roleSpec(role);
+            if (noteEl) noteEl.textContent = s ? t(s.note) : '';
+            if (!rowEl) return;
+            const needs = !!(s && s.needs_ident);
+            rowEl.style.display = needs ? '' : 'none';
+            if (needs && labelEl) labelEl.textContent = t(s.ident_label || 'id');
+            if (needs && hintEl && s.ident_hint) hintEl.textContent = t(s.ident_hint);
+        }
+
+        async function openRoleSet(n) {
+            const row = terminalRow(n);
+            if (!row) return;
+            await roleSpecs();
+            document.getElementById('roleset-title').textContent =
+                '🎛 ' + t('Role') + ' — MT5-' + n;
+            const sel = document.getElementById('roleset-role');
+            fillRoleSelect(sel, row.role);
+            document.getElementById('roleset-ident').value = row.slave_id || '';
+            document.getElementById('form-terminal-roleset').dataset.n = n;
+            sel.onchange = function () { refreshRolePlan(n); };
+            document.getElementById('roleset-ident').oninput = function () {
+                document.getElementById('roleset-confirm').checked = false;
+            };
+            openModal('dlg-terminal-roleset');
+            refreshRolePlan(n);
+        }
+
+        /* THE PLAN IS THE SERVER'S, not re-derived here. "Make MT5-2 a slave"
+           is three file changes on a live trading box, and a second copy of
+           that reasoning in the browser would be free to disagree with the
+           one that actually runs. */
+        async function refreshRolePlan(n) {
+            const role = document.getElementById('roleset-role').value;
+            const ident = document.getElementById('roleset-ident').value.trim();
+            syncRoleFields(role,
+                document.getElementById('roleset-ident-label'),
+                document.getElementById('roleset-ident-row'),
+                document.getElementById('roleset-ident-hint'),
+                document.getElementById('roleset-note'));
+
+            const plan = await post('/control/terminals/' + n + '/role',
+                                    { role: role, ident: ident, preview: true });
+            const list = document.getElementById('roleset-plan');
+            const warn = document.getElementById('roleset-warning');
+            const crow = document.getElementById('roleset-confirm-row');
+            const go = document.getElementById('roleset-go');
+            const latent = document.getElementById('roleset-latent');
+            if (!plan || !plan.ok) {
+                list.innerHTML = '';
+                warn.textContent = (plan && (plan.error || plan.blocked)) || '';
+                crow.style.display = 'none';
+                go.disabled = true;
+                latent.textContent = '';
+                return;
+            }
+            list.innerHTML = (plan.steps || []).map(function (s) {
+                return '<li>' + escapeHtml(s) + '</li>';
+            }).join('');
+            warn.textContent = plan.warning ? '⚠ ' + plan.warning : '';
+            crow.style.display = plan.warning ? '' : 'none';
+            document.getElementById('dlg-terminal-roleset')
+                .classList.toggle('danger', !!plan.warning);
+            if (!plan.warning) document.getElementById('roleset-confirm').checked = false;
+            go.disabled = plan.from === plan.to && !plan.needs_ident;
+            latent.textContent = plan.running
+                ? t('This terminal is RUNNING and keeps the role it booted with until it is restarted.')
+                : '';
+        }
 
         async function terminalKeySync(n) {
             await postTerminalKey(n, { sync: true },
@@ -1318,7 +1422,8 @@
             const items = [];
             items.push({ group: 'What it is' });
             items.push({ label: 'Role',
-                         note: ROLE_NOTE[t.role] || 'cannot tell from the files',
+                         note: t.role + ' — '
+                             + (ROLE_NOTE[t.role] || 'cannot tell from the files'),
                          act: null });
             items.push({ label: 'Configure…',
                          note: t.login
@@ -1351,6 +1456,10 @@
                              act: function () { openTerminalKeyForm(n); } });
             }
             items.push({ group: 'What it runs' });
+            items.push({ label: 'Change its role…',
+                         note: (ROLE_NOTE[t.role] ? t.role : 'not set')
+                             + ' → slave / master / hedge',
+                         act: function () { openRoleSet(n); } });
             if (t.state === 'running') {
                 items.push({ label: 'Stop it and park it',
                              note: 'parking survives a reboot',
@@ -1478,7 +1587,10 @@
                 'Configure MT5-' + n;
             document.getElementById('terminal-login').value = t.login || '';
             document.getElementById('terminal-server').value = t.server || '';
-            document.getElementById('terminal-expert').value = t.expert || '';
+            /* There is no Expert box any more: the role decides the expert,
+               the preset and which identity key goes in it, because those
+               three have to agree and typing them separately is how they
+               stop agreeing. The select is seeded below. */
             document.getElementById('terminal-slave').value = t.slave_id || '';
             document.getElementById('terminal-symbol').value = t.symbol || 'XAUUSD';
             document.getElementById('terminal-period').value = t.period || 'H1';
@@ -1498,6 +1610,23 @@
                       + 'configuration it booted with, so what you write here '
                       + 'applies at the next restart and not now.'
                     : '';
+            /* Seeded from what the terminal IS, so opening Configure and
+               pressing save cannot silently change its role. The identity
+               field follows the role, because a hedge terminal has no node
+               id and a box asking for one implies it does. */
+            roleSpecs().then(function () {
+                const sel = document.getElementById('terminal-role');
+                fillRoleSelect(sel, t.role);
+                const sync = function () {
+                    syncRoleFields(sel.value,
+                        document.getElementById('terminal-ident-label'),
+                        document.getElementById('terminal-ident-row'),
+                        document.getElementById('terminal-ident-hint'),
+                        document.getElementById('terminal-role-hint'));
+                };
+                sel.onchange = sync;
+                sync();
+            });
             document.getElementById('form-terminal').dataset.n = n;
             openModal('dlg-terminal');
         }
@@ -1529,6 +1658,17 @@
                     ? 'It is created PARKED, with no login and no SLAVE_ID. '
                       + s.running + ' of ' + s.budget + ' terminals are running now.'
                     : '';
+                roleSpecs().then(function () {
+                    const sel = document.getElementById('terminal-new-role');
+                    fillRoleSelect(sel, 'slave');
+                    const hint = document.getElementById('terminal-new-role-hint');
+                    const sync = function () {
+                        const spec = roleSpec(sel.value);
+                        hint.textContent = spec ? t(spec.note) : '';
+                    };
+                    sel.onchange = sync;
+                    sync();
+                });
                 openModal('dlg-terminal-new');
             });
 
@@ -1553,6 +1693,33 @@
                 }
                 closeModal('dlg-terminal');
                 toast('MT5-' + n + ' configured', 'good');
+                if (result.note) toast(result.note, 'warn');
+                refreshTerminals(true);
+            });
+
+            const roleForm = document.getElementById('form-terminal-roleset');
+            if (roleForm) roleForm.addEventListener('submit', async function (event) {
+                event.preventDefault();
+                const n = roleForm.dataset.n;
+                const role = document.getElementById('roleset-role').value;
+                const ident = document.getElementById('roleset-ident').value.trim();
+                const confirmed = document.getElementById('roleset-confirm').checked;
+                const result = await post('/control/terminals/' + n + '/role',
+                    { role: role, ident: ident, confirm: confirmed });
+                if (!result) return;
+                if (!result.ok) {
+                    /* A refusal waiting only on the checkbox is not a failure:
+                       re-draw the plan so the warning and the box are there. */
+                    if (result.needs_confirm) {
+                        toast(t('Tick the box to confirm this change'), 'warn');
+                        refreshRolePlan(n);
+                        return;
+                    }
+                    toast(result.error || t('Could not change the role'), 'warn');
+                    return;
+                }
+                closeModal('dlg-terminal-roleset');
+                toast('MT5-' + n + ' → ' + role, 'good');
                 if (result.note) toast(result.note, 'warn');
                 refreshTerminals(true);
             });
