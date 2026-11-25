@@ -225,6 +225,49 @@ def terminal_password(n: str, body: dict, actor: str = ACTOR):
             "note": "It takes effect when the terminal next starts."}
 
 
+@router.post("/control/terminals/{n}/key")
+def terminal_key(n: str, body: dict, actor: str = ACTOR):
+    """Write a master terminal's `MASTER_KEY` into the preset the EA reads.
+
+    **`{"sync": true}` IS THE PATH THAT SHOULD BE USED**, and the panel makes
+    it the one-click option: the server copies its own `TRADESYNC_MASTER_KEY`
+    into the preset. The key never reaches the browser, never crosses the
+    wire, never sits in a form field and cannot be mistyped. `{"key": "..."}`
+    is the escape hatch for setting a value the server does not have yet.
+
+    Why this exists at all: MT5 rebuilds an expert's inputs from its `.set`
+    file every time it attaches, so a key typed into the running EA's input
+    box survives exactly until the terminal closes. Rotating the server key
+    and typing the new one into the box therefore LOOKS like it worked, right
+    up until the next restart puts the dead key back and every master post is
+    refused. The preset is the only place that makes it stick.
+
+    The value is not logged, not echoed, not returned and **not in the audit
+    payload** -- `safety.audit` feeds the Telegram channel, so a value in
+    `after` would be a value in a group chat. What is recorded is that a key
+    was set, on which terminal, by whom, and whether it came from the server
+    or was typed.
+
+    It does NOT restart the terminal. The EA only re-reads the preset when it
+    attaches, but restarting the master drops the signal feed for every slave
+    behind it, so that stays a separate, deliberate click.
+    """
+    from_server = bool(body.get("sync"))
+    result = terminals.set_master_key(
+        str(n), key=str(body.get("key") or ""), from_server=from_server)
+    ok = bool(result.get("ok"))
+    with get_db() as conn:
+        safety.audit(conn, actor, "terminal_key", "terminal", str(n),
+                     after={"set": ok,
+                            "source": "server" if from_server else "manual"})
+        conn.commit()
+    return {"ok": ok,
+            "error": None if ok
+            else (result.get("error") or "mt5 setkey failed"),
+            "note": "Written to the preset. Restart the terminal for the EA "
+                    "to pick it up."}
+
+
 @router.post("/control/terminals")
 def terminal_create(body: dict, actor: str = ACTOR):
     """Make a new terminal by cloning an existing one.

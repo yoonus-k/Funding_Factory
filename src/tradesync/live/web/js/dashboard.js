@@ -1186,6 +1186,20 @@
                       + escapeHtml(t.warnings.join(' · '))
                       + '">⚠ ' + t.warnings.length + '</span>'
                     : '<span class="pill good">ok</span>';
+                /* The role is derived server-side from the expert and the
+                   preset, so this cell can never disagree with the files. */
+                const roleCls = t.role === 'master' ? 'good'
+                    : t.role === 'unknown' ? 'bad' : 'muted';
+                /* A STALE MASTER KEY IS SILENT OTHERWISE. The terminal runs,
+                   the EA is attached, every post is refused, and typing the
+                   new key into the input box fixes it only until the next
+                   restart. This is the one place it shows. */
+                const keyPill = t.key_in_sync === false
+                    ? ' <span class="pill bad" title="The MASTER_KEY in this '
+                      + 'terminal\'s preset does not match the server. Its '
+                      + 'posts are refused. Use ⋯ → Sync from the server.'
+                      + '">key stale</span>'
+                    : '';
                 /* Spelled out on a terminal with no expert that is not the
                    master. A blank cell there invites exactly the "fix" that
                    attached the slave EA to the hedge broker. */
@@ -1198,6 +1212,9 @@
                     ? ' <span class="pill">' + escapeHtml(t.busy) + '…</span>' : '';
                 return '<tr>'
                     + '<td class="lead">MT5-' + escapeHtml(t.n) + '</td>'
+                    + '<td><span class="pill ' + roleCls + '" title="'
+                    + escapeHtml(ROLE_NOTE[t.role] || '')
+                    + '">' + escapeHtml(t.role || '—') + '</span>' + keyPill + '</td>'
                     + '<td><span class="pill ' + stateCls + '">' + escapeHtml(t.state)
                     + '</span>' + busy + '</td>'
                     + '<td>' + escapeHtml(name)
@@ -1244,17 +1261,95 @@
            the rule the fleet table's menu already follows. Seven unlabelled
            glyphs read as seven equal actions when the first edits a field and
            the last deletes a directory. */
+        /* The role is DERIVED on the server from the expert and the preset,
+           never stored, so the panel cannot disagree with the files. No
+           expert at all is the hedge terminal and is CORRECT: the hedge is
+           Python driving MT5, not an expert on a chart. */
+        const ROLE_NOTE = {
+            master: 'the signal source — posts over the public domain',
+            slave:  'copies the master — reaches the API on loopback',
+            hedge:  'carries no expert, which is correct for a hedge',
+            unknown: 'an expert that is neither _M nor _S'
+        };
+
+        async function terminalKeySync(n) {
+            await postTerminalKey(n, { sync: true },
+                'Master key copied from the server to MT5-' + n + '.');
+        }
+
+        function openTerminalKeyForm(n) {
+            const t = terminalRow(n);
+            if (!t) return;
+            document.getElementById('terminal-key-title').textContent =
+                '🔑 Master key for MT5-' + n;
+            /* Never prefilled. Nothing reads the stored key back, and a
+               dot-filled box would imply something could. */
+            document.getElementById('terminal-key-input').value = '';
+            document.getElementById('terminal-key-latent').textContent =
+                t.state === 'running'
+                    ? 'This terminal is RUNNING. The EA reads its inputs when '
+                      + 'it attaches, so this applies at the next restart and '
+                      + 'not now.'
+                    : '';
+            document.getElementById('form-terminal-key').dataset.n = n;
+            openModal('dlg-terminal-key');
+        }
+
+        async function postTerminalKey(n, body, okMsg) {
+            const result = await post('/control/terminals/' + n + '/key', body);
+            if (!result) return;
+            if (!result.ok) {
+                toast(result.error || 'Could not write the key', 'warn');
+                return;
+            }
+            toast(okMsg, 'good');
+            /* WRITE AND RESTART ARE SEPARATE ON PURPOSE. The EA only re-reads
+               its preset when it attaches, but restarting the master drops
+               the signal feed for every slave behind it, so the operator
+               chooses the moment. */
+            if (result.note) toast(result.note, 'warn');
+            refreshTerminals(true);
+        }
+
         function openTerminalMenu(button) {
             const n = button.dataset.term;
             const t = terminalRow(n);
             if (!t) return;
             const items = [];
             items.push({ group: 'What it is' });
+            items.push({ label: 'Role',
+                         note: ROLE_NOTE[t.role] || 'cannot tell from the files',
+                         act: null });
             items.push({ label: 'Configure…',
                          note: t.login
                              ? t.login + (t.has_password ? '' : ' · no password')
                              : 'no login yet',
                          act: function () { openTerminalForm(n); } });
+
+            /* THE MASTER KEY LIVES IN THE PRESET, NOT THE EA'S INPUT BOX.
+               MT5 rebuilds an expert's inputs from its .set every time it
+               attaches, so a key typed into the running EA is gone on the
+               next restart. Only a master terminal has one at all. */
+            if (t.role === 'master') {
+                items.push({ group: 'Master key' });
+                items.push({
+                    label: t.key_in_sync === false
+                        ? '⚠ Stale — does not match the server'
+                        : (t.key_in_sync === true ? '✓ Matches the server'
+                                                  : 'Cannot compare'),
+                    note: t.key_in_sync === false
+                        ? 'every post from this terminal is being refused'
+                        : (t.key_in_sync === true
+                            ? 'in ' + (t.params || 'the preset')
+                            : 'the server has no TRADESYNC_MASTER_KEY set'),
+                    act: null });
+                items.push({ label: 'Sync from the server',
+                             note: 'copies the key across — nothing to type',
+                             act: function () { terminalKeySync(n); } });
+                items.push({ label: 'Set it by hand…',
+                             note: 'only for a key the server does not have',
+                             act: function () { openTerminalKeyForm(n); } });
+            }
             items.push({ group: 'What it runs' });
             if (t.state === 'running') {
                 items.push({ label: 'Stop it and park it',
@@ -1460,6 +1555,19 @@
                 toast('MT5-' + n + ' configured', 'good');
                 if (result.note) toast(result.note, 'warn');
                 refreshTerminals(true);
+            });
+
+            const keyForm = document.getElementById('form-terminal-key');
+            if (keyForm) keyForm.addEventListener('submit', async function (event) {
+                event.preventDefault();
+                const n = keyForm.dataset.n;
+                const box = document.getElementById('terminal-key-input');
+                const key = box.value || '';
+                box.value = '';                       // out of the DOM first
+                if (!key) { toast('Nothing typed, nothing changed', 'warn'); return; }
+                closeModal('dlg-terminal-key');
+                await postTerminalKey(n, { key: key },
+                    'MT5-' + n + ' master key written');
             });
 
             const made = document.getElementById('form-terminal-new');

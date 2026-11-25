@@ -27,6 +27,7 @@ which pipes it to `mt5 setpass` on **stdin** for exactly that reason.
 
 from __future__ import annotations
 
+import hmac
 import os
 import re
 import subprocess
@@ -230,7 +231,53 @@ def snapshot(conn=None) -> dict:
         # ending `_M`, is what actually says which EA this is.
         is_master_ea = bool(preset.get("MASTER_ID")) or \
             expert.replace("/", "\\").rsplit("\\", 1)[-1].endswith("_M")
+
+        # **THE ROLE IS DERIVED, NEVER STORED.** A column an operator can set
+        # independently of the files is a second list to keep in step -- the
+        # same reason `node_of()` reads the preset rather than a table here.
+        # A terminal IS what its expert and preset make it, so the panel
+        # reports that and an edit goes through `writeini`, which is the act
+        # that actually changes it.
+        #
+        # No expert at all is the HEDGE terminal and is correct: the hedge is
+        # Python driving MT5 over the `MetaTrader5` package, not an expert on
+        # a chart. Reading that as a fault once attached `Trade_S` to the
+        # hedge broker's terminal.
         if is_master_ea:
+            role = "master"
+        elif not expert:
+            role = "hedge"
+        elif expert.replace("/", "\\").rsplit("\\", 1)[-1].endswith("_S") \
+                or slave_id:
+            role = "slave"
+        else:
+            role = "unknown"
+
+        # **DOES THE TERMINAL'S KEY STILL MATCH THE SERVER'S?** A rotation
+        # that updates `tradesync.env` and not this preset leaves the master
+        # posting a dead key -- and because the preset is only re-read when
+        # the EA attaches, typing the new one into the input box looks like
+        # it worked right up until the next restart puts the old one back.
+        # Only ever a BOOLEAN leaves this function; neither value does.
+        key_in_sync = None
+        if is_master_ea:
+            want = (os.environ.get("TRADESYNC_MASTER_KEY") or "").strip()
+            have = (preset.get("MASTER_KEY") or "").strip()
+            if want:
+                key_in_sync = hmac.compare_digest(have, want)
+                if not key_in_sync:
+                    warnings.append(
+                        "MASTER_KEY in " + (params or "the preset") +
+                        " does not match the server -- this terminal's posts "
+                        "are refused, and a restart puts the stale key back "
+                        "over anything typed into the EA's input box")
+
+        if is_master_ea:
+            if not expert:
+                warnings.append(
+                    "no Expert= line in startup.ini -- the EA is only "
+                    "surviving in the chart profile, and a launcher restart "
+                    "brings this terminal back with no expert at all")
             if params and preset_path is not None and not preset_path.is_file():
                 warnings.append(
                     f"ExpertParameters={params} does not exist on this "
@@ -299,6 +346,8 @@ def snapshot(conn=None) -> dict:
         out.append({
             "n": n,
             "is_master": n == "M",
+            "role": role,
+            "key_in_sync": key_in_sync,
             "state": ("running" if pid else
                       "parked" if n in parked else "stopped"),
             "pid": pid,
@@ -412,3 +461,39 @@ def set_password(n: str, password: str) -> dict:
         return {"ok": False, "error": "no password given"}
     # A trailing newline is what `read -r` waits for.
     return run_action(n, ["setpass", n], "setpass", stdin=password + "\n")
+
+
+def set_master_key(n: str, key: str = "", from_server: bool = False) -> dict:
+    """Write a master terminal's `MASTER_KEY` into its preset.
+
+    **ON STDIN, NEVER AS AN ARGUMENT**, for the reason `set_password` gives:
+    arguments are visible in `ps` to every process on the box.
+
+    `from_server=True` is the path worth using. The server copies its OWN
+    `TRADESYNC_MASTER_KEY` into the preset, so the key never reaches the
+    browser, never crosses the wire and never sits in a form field -- and it
+    cannot be mistyped. A key is only passed in when the operator is setting
+    one the server does not have yet.
+
+    Like the password, the value is not logged, not echoed, not returned, and
+    must be kept out of the caller's audit payload: `safety.audit` feeds the
+    Telegram channel.
+
+    It takes effect when the EA next ATTACHES, which means a restart. That is
+    deliberately not done here -- restarting the master drops the signal feed
+    for every slave downstream, and that is the operator's call.
+    """
+    if not SAFE_N.match(n):
+        return {"ok": False, "error": f"not a terminal id: {n!r}"}
+    if from_server:
+        key = (os.environ.get("TRADESYNC_MASTER_KEY") or "").strip()
+        if not key:
+            return {"ok": False,
+                    "error": "TRADESYNC_MASTER_KEY is not set on the server, "
+                             "so there is nothing to copy"}
+    key = (key or "").strip()
+    if not key:
+        return {"ok": False, "error": "no key given"}
+    if any(c.isspace() for c in key):
+        return {"ok": False, "error": "a key cannot contain whitespace"}
+    return run_action(n, ["setkey", n], "setkey", stdin=key + "\n")

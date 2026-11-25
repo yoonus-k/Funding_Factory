@@ -789,6 +789,48 @@ case "${1:-status}" in
     echo "MT5-$n  password stored; it will log itself in from now on"
     unset pw ;;
 
+  setkey)
+    # THE MASTER KEY IS TYPED HERE AND NOWHERE ELSE, for the same reason
+    # `setpass` exists: read without echo, never an argument (arguments are
+    # visible in `ps`), never a shell history entry.
+    #
+    # **IT GOES IN THE PRESET, NOT THE EA'S INPUT BOX.** MT5 rebuilds an
+    # expert's inputs from the `.set` named by `ExpertParameters=` every time
+    # it attaches, so a key typed into the running EA lasts exactly until the
+    # terminal closes and then the old one is back. That is a real incident:
+    # the key was rotated on the server, typed into the input box, and the
+    # next restart silently reverted it.
+    n=${2:-}
+    [ -z "$n" ] && { echo "usage: mt5 setkey N   (key on stdin)" >&2; exit 2; }
+    dir="/root/.wine/drive_c/MT5-$n"
+    ini="$dir/startup.ini"
+    [ -d "$dir" ] || { echo "MT5-$n  no such terminal" >&2; exit 2; }
+    # Which preset? The one startup.ini actually launches with, so this can
+    # never write a file the EA does not read.
+    params=""
+    [ -f "$ini" ] && params=$(tr -d '\r' < "$ini" | awk -F= \
+        '/^ExpertParameters=/ { sub(/^ExpertParameters=/, ""); print; exit }' "$ini")
+    [ -z "$params" ] && params="trade_master.set"
+    set_file="$dir/MQL5/Presets/$params"
+    [ -f "$set_file" ] || {
+        echo "MT5-$n  $params does not exist -- write it with 'mt5 preset' first" >&2
+        exit 2; }
+    grep -aqi '^MASTER_KEY=' "$set_file" || {
+        echo "MT5-$n  $params has no MASTER_KEY line -- this is not a master terminal" >&2
+        exit 2; }
+    printf 'Master key for MT5-%s: ' "$n" >&2
+    stty -echo 2>/dev/null; read -r mk; stty echo 2>/dev/null; echo >&2
+    [ -z "$mk" ] && { echo "nothing typed, nothing changed" >&2; exit 2; }
+    tmp=$(mktemp); chmod 600 "$tmp"
+    # Only the one line; everything else in the preset is left exactly as it
+    # was. The EA reads API_URL and MASTER_ID from here too.
+    awk -v mk="$mk" 'BEGIN{IGNORECASE=1} /^MASTER_KEY=/ { print "MASTER_KEY=" mk; next } { print }' \
+        "$set_file" > "$tmp" && mv "$tmp" "$set_file"
+    chmod 600 "$set_file"
+    echo "MT5-$n  master key written to $params"
+    echo "MT5-$n  RESTART the terminal for the EA to pick it up"
+    unset mk ;;
+
   savetemplate)
     # CAPTURE WHAT IS ON SCREEN NOW AS THIS TERMINAL'S TEMPLATE.
     # MT5 serialises a chart -- expert, inputs and all -- only when it
@@ -1037,6 +1079,7 @@ case "${1:-status}" in
     done ;;
   *) echo "usage: mt5 {start|stop|restart|label|ea|heal} [N...]" >&2
      echo "       mt5 status   |   mt5 setpass N   |   mt5 savetemplate N" >&2
+     echo "       mt5 setkey N   (master key, on stdin)" >&2
      echo "       mt5 writeini N --login L --server S [--symbol SYM]" >&2
      echo "                      [--period H1] [--expert Trade_S]" >&2
      echo "                      [--params trade_slave.set]  <- the EA's inputs;" >&2

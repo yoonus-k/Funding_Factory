@@ -751,6 +751,10 @@
         <table class="data-table" id="terminals-table">
             <thead><tr>
                 <th class="lead">terminal</th>
+                <!-- Derived on the server from the expert and the preset, so
+                     it cannot drift from the files. No expert at all is the
+                     hedge terminal and is CORRECT. -->
+                <th>role</th>
                 <th>state</th>
                 <th>account</th>
                 <th>login</th>
@@ -2545,6 +2549,40 @@
          exists -- without it the EA falls back to its SOURCE default
          SLAVE_ID, which the router has never heard of and therefore routes
          nothing, silently. -->
+    <!-- **THE MASTER KEY GOES IN THE PRESET, NOT THE EA'S INPUT BOX.** MT5
+         rebuilds an expert's inputs from its .set file every time it
+         attaches, so a key typed into the running EA lasts until the
+         terminal closes and then the old one is back. This writes the file
+         the EA actually reads. "Sync from the server" in the row menu is the
+         path to use; this one is for a key the server does not hold yet. -->
+    <dialog class="modal form-modal" id="dlg-terminal-key">
+        <form class="modal-card" id="form-terminal-key" method="dialog">
+            <div class="modal-head">
+                <span class="modal-title" id="terminal-key-title">🔑 Master key</span>
+                <button type="button" class="modal-x" data-close>✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-grid grouped">
+                    <p class="form-section">The key this terminal posts with</p>
+                    <label>Master key<input name="key" id="terminal-key-input"
+                           type="password" autocomplete="new-password"
+                           placeholder="paste the key">
+                        <span class="hint">Written to the preset the EA reads,
+                            in a root-owned 0600 file. Nothing reads it back.
+                            Prefer <b>Sync from the server</b> in the row menu
+                            — it copies the key across without it ever
+                            reaching this browser.</span>
+                    </label>
+                    <p class="form-note" id="terminal-key-latent"></p>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn" data-close>Cancel</button>
+                <button type="submit" class="btn primary">Write it</button>
+            </div>
+        </form>
+    </dialog>
+
     <dialog class="modal form-modal" id="dlg-terminal">
         <form class="modal-card" id="form-terminal" method="dialog">
             <div class="modal-head">
