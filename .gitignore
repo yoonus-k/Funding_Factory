@@ -83,3 +83,12 @@ compile.log
 # moment the .mq5 beside it changes" -- and two of them were tracked anyway.
 # `./build.sh` is how you get one.
 *.ex5
+
+# Secrets. `local.env` holds the VPS dashboard and master keys; the dated
+# backups a key rotation leaves behind hold the OLD ones, which are just as
+# much a secret. One of them was committed on 25 Nov 2026 and caught before
+# the push -- hence the explicit glob rather than trusting `*.env`.
+local.env
+local.env.bak.*
+*.env.bak.*
+tradesync.env
