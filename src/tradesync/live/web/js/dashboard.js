@@ -1481,9 +1481,16 @@
             showRowMenu(button, 'MT5-' + n, items);
         }
 
+        document.addEventListener('ui:floater', function (event) {
+            if (event.detail.source !== 'rowmenu') {
+                document.querySelectorAll('.row-menu').forEach(function (m) { m.remove(); });
+            }
+        });
+
         /* Fixed to <body>, because the table lives in an overflow-x container
            and an absolutely positioned child of a scroll box is clipped by it. */
         function showRowMenu(button, title, items) {
+            closeOtherFloaters('rowmenu');
             document.querySelectorAll('.row-menu').forEach(function (m) { m.remove(); });
             const menu = document.createElement('div');
             menu.className = 'row-menu';
@@ -1841,6 +1848,25 @@
            confirmation dialog, and tearing the menu down from under a dialog
            that is being opened is how a modal ends up with nothing behind it.
            `renderKillSwitch` has already repainted the button by then. */
+/* **ONE FLOATING LAYER AT A TIME, AND NOT ONE OF THEM MAY RELY ON A
+   `document` CLICK ALONE.** Every popover on this page dismisses itself
+   with its own `document.addEventListener('click', ...)`, and they do not
+   know about each other -- so the first one to call `stopPropagation()`
+   silently disables the dismissal of all the rest.
+
+   That is exactly what happened: `profile-btn` stops propagation to keep
+   its own menu open, so the gate card never heard the click that should
+   have shut it, stayed open, and -- sitting at z-index 2147483000 to
+   escape the glass panels' stacking contexts -- painted straight over the
+   menu on a phone. It read as a z-index fault and no z-index could have
+   fixed it: the card was supposed to be gone, not behind.
+
+   So a layer ANNOUNCES that it is opening and the others stand down. No
+   registry to keep in step, and a new popover joins by listening. */
+function closeOtherFloaters(source) {
+    document.dispatchEvent(new CustomEvent('ui:floater', { detail: { source } }));
+}
+
         const profileBtn = document.getElementById('profile-btn');
         const profileMenu = document.getElementById('profile-menu');
 
@@ -1852,7 +1878,12 @@
 
         profileBtn.addEventListener('click', (event) => {
             event.stopPropagation();
-            setProfileMenu(profileMenu.hidden);
+            const opening = profileMenu.hidden;
+            if (opening) closeOtherFloaters('profile');
+            setProfileMenu(opening);
+        });
+        document.addEventListener('ui:floater', (event) => {
+            if (event.detail.source !== 'profile') setProfileMenu(false);
         });
         profileMenu.addEventListener('click', (event) => {
             // The stop keeps the menu open: see above.
@@ -2993,11 +3024,16 @@
             actionMenuFor = null;
         }
 
+        document.addEventListener('ui:floater', (event) => {
+            if (event.detail.source !== 'actmenu') closeActionMenu();
+        });
+
         function toggleActionMenu(button) {
             const id = button.dataset.id;
             if (actionMenuFor === id) { closeActionMenu(); button.focus(); return; }
             const account = accountsCache.find(a => String(a.account_id) === String(id));
             if (!account) return;
+            closeOtherFloaters('actmenu');
             closeActionMenu();
             const menu = actionMenuEl();
             menu.innerHTML = buildActionMenu(account);
@@ -5400,6 +5436,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             card.dataset.portalled = '1';
 
             const place = () => {
+                closeOtherFloaters('gate');
                 const r = el.getBoundingClientRect();
                 card.style.visibility = 'hidden';
                 card.classList.add('open');
@@ -5432,6 +5469,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             });
             document.addEventListener('click', (e) => {
                 if (!el.contains(e.target) && !card.contains(e.target)) shut();
+            });
+            document.addEventListener('ui:floater', (e) => {
+                if (e.detail.source !== 'gate') shut();
             });
             /* Leaving the strip only shuts it if the pointer did not land on
                the card itself -- the card scrolls, so it has to be reachable. */
