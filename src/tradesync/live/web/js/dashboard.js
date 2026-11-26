@@ -1870,10 +1870,47 @@ function closeOtherFloaters(source) {
         const profileBtn = document.getElementById('profile-btn');
         const profileMenu = document.getElementById('profile-menu');
 
+        /* **PORTALLED TO `<body>`, BECAUSE NO z-index COULD EVER HAVE FIXED
+           THIS.** The menu was `position:absolute` inside `header`, and the
+           header is `position:fixed; z-index:50` -- a stacking context. A
+           z-index set inside one cannot climb out of it, so the menu's 120
+           only ordered it against its siblings and the whole header painted
+           at 50. Anything at the root above 50 covered it, and the gate card
+           is a body child at 2147483000. On a phone the header drops to
+           `z-index:auto`, which puts the menu below ordinary page content
+           too. It was raised to 120 once already and of course nothing
+           changed.
+           `.row-menu` and `.gate-card` both learned this and both portal to
+           the body. This is the third time, so it is the pattern now. */
+        function placeProfileMenu() {
+            if (profileMenu.hidden) return;
+            const r = profileBtn.getBoundingClientRect();
+            const rtl = document.documentElement.dir === 'rtl';
+            profileMenu.style.visibility = 'hidden';
+            const w = profileMenu.offsetWidth, h = profileMenu.offsetHeight;
+            // Aligned to the button's inline-end, then clamped to the
+            // viewport -- on a phone the button sits mid-row and a 264px
+            // panel hanging off it would run past the screen edge.
+            let left = rtl ? r.left : r.right - w;
+            left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+            let top = r.bottom + 8;
+            if (top + h > window.innerHeight - 8) {
+                top = Math.max(8, Math.min(r.top - h - 8,
+                                           window.innerHeight - h - 8));
+            }
+            profileMenu.style.left = Math.round(left) + 'px';
+            profileMenu.style.top = Math.round(top) + 'px';
+            profileMenu.style.visibility = '';
+        }
+
         function setProfileMenu(open) {
+            if (open && profileMenu.parentElement !== document.body) {
+                document.body.appendChild(profileMenu);
+            }
             profileMenu.hidden = !open;
             profileBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
             profileBtn.classList.toggle('open', open);
+            if (open) placeProfileMenu();
         }
 
         profileBtn.addEventListener('click', (event) => {
@@ -1882,6 +1919,10 @@ function closeOtherFloaters(source) {
             if (opening) closeOtherFloaters('profile');
             setProfileMenu(opening);
         });
+        // It is anchored to a button that moves, so it is re-placed rather
+        // than left floating beside where the button used to be.
+        window.addEventListener('resize', placeProfileMenu);
+        window.addEventListener('scroll', placeProfileMenu, true);
         document.addEventListener('ui:floater', (event) => {
             if (event.detail.source !== 'profile') setProfileMenu(false);
         });
@@ -1892,7 +1933,11 @@ function closeOtherFloaters(source) {
         });
         document.addEventListener('click', (event) => {
             if (profileMenu.hidden) return;
-            if (!event.target.closest('.profile-wrap')) setProfileMenu(false);
+            // `.profile-wrap` no longer contains the menu -- it is a body
+            // child now -- so without the second test every click INSIDE
+            // the menu would close it.
+            if (!event.target.closest('.profile-wrap')
+                && !profileMenu.contains(event.target)) setProfileMenu(false);
         });
         document.addEventListener('keydown', (event) => {
             if (event.key === 'Escape' && !profileMenu.hidden) {

@@ -349,8 +349,10 @@
                out behind them on a phone. 120 is the figure the other floating
                menu on this page already uses; below it the only things left are
                the toast and the tooltip, which is the right order. */
-            position:absolute; top:calc(100% + .5rem); z-index:120;
-            inset-inline-end:0; inset-inline-start:auto;
+            /* FIXED, and placed by `placeProfileMenu()`. It is a child of
+               <body> now, so there is no offset parent to hang off and the
+               header's stacking context can no longer bury it. */
+            position:fixed; z-index:120;
             min-width:min(16.5rem, calc(100vw - 1.1rem));
             max-width:min(21rem, calc(100vw - 1.1rem));
             max-height:calc(100vh - var(--hdr-h) - 1.5rem); overflow-y:auto;
