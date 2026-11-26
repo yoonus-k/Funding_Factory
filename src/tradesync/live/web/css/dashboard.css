@@ -1866,7 +1866,14 @@
             background:rgba(94,129,244,.26); border-color:rgba(94,129,244,.5);
         }
         .act-menu {
-            position:fixed; z-index:60; min-width:268px; max-width:320px;
+            /* **120, THE SAME LAYER AS `.row-menu`.** At 60 this opened
+               UNDERNEATH the mobile drawer (80), its scrim (79) and the
+               toast (99) -- so on a phone the menu was there, was taking
+               the taps, and could not be seen. The fleet table's row menu
+               has always been at 120 and never had the fault; two row
+               menus on two layers was the bug, so they are one number now
+               rather than two to keep in step. */
+            position:fixed; z-index:120; min-width:268px; max-width:320px;
             /* Opaque, unlike --panel-bg: this floats over a table, and a
                translucent panel with rows showing through is unreadable. */
             background:var(--raise-1); border:1px solid var(--ov-14);
