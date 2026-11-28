@@ -92,35 +92,51 @@ Trade count per account per day becomes a setting. It is currently implicit.
 
 ---
 
-## 4 · What "blocked" means, and why this is the question to get right
+## 4 · The queue — round robin, block and wait
 
-The obvious model is: no headroom → the account does not trade. **That model is
-wrong, and it would make the whole idea look far better than it is.**
+**Decided (29 Nov).** The accounts take turns. Account 1 trades, then 2, then
+3, then 1 again. Before a turn, the account's hedge requirement is checked
+against the float:
 
-The trader places what they place. The prop terminal is not gated by this
-system — there is no mechanism today that stands a prop account down, and
-building one means this system acting on the prop side, which it has never
-done. So a refusal does not prevent the trade. It produces an **unhedged**
-trade.
+```
+account 1's turn -> enough room?  yes -> it trades
+account 2's turn -> enough room?  NO  -> blocked, "not enough float", skipped
+account 3's turn -> enough room?  NO  -> blocked, skipped
+all three blocked -> advance the clock until a payout lands, or any open
+                     hedge takes a loss, and the room comes back
+```
 
-The simulator therefore models the refusal policy explicitly, and it is a
-first-class setting with three values:
+So a blocked account **does not trade**. It waits its turn again next round.
+That is the mechanism the whole idea rests on, and it is what the swimlane
+chart in §8 exists to show.
 
-| policy | what happens when headroom runs out | needs |
+### The one thing to be careful about
+
+A blocked account not trading is only true if **something can stop it
+trading.** In the simulator that is free — the account simply does not take
+its turn. Live it is not: the trader places what they place, and whether this
+system can hold an account back depends on how its trades arrive.
+
+- If the prop account is **fed by the copier**, the control plane already
+  gates it — `router.evaluate`, the routing lock, the seat. Blocking is a
+  capability that **exists**.
+- If it is **traded by hand on the terminal**, nothing here can stop it, and a
+  refusal produces an **unhedged** trade instead of a skipped one.
+
+**This has to be settled before Phase 2 of the build plan**, because the two
+cases have opposite consequences and the model is only honest about whichever
+one is true. It does not block the simulator: `block` is the default and the
+policy under study, and `naked` stays as a second arm precisely so the cost of
+being wrong about this can be measured rather than argued about.
+
+| policy | when the float is short | models |
 |---|---|---|
-| **naked** | the prop account trades anyway, with no hedge | nothing — this is today |
-| **stand down** | the prop account stops trading until headroom returns | a capability that does **not exist yet** |
-| **halt fleet** | every account stops | the kill switch, which does exist |
+| **block** (default) | the account waits its turn | the agreed design |
+| naked | it trades unhedged | what happens if blocking is not enforceable |
+| halt fleet | everything stops | the existing kill switch |
 
-**`naked` is the default**, because it is what the live system would actually
-do. Running the study on `stand down` without building that capability first
-would be measuring a system nobody has.
-
-A naked trade is tracked separately all the way through: naked-trade count,
-naked exposure in dollars, and whether any lineage died while naked — which is
-the case where the sunk cost is simply gone.
-
----
+A naked trade is counted separately throughout — count, dollars exposed, and
+whether a lineage died while naked, which is the case where the sunk is gone.
 
 ## 5 · The allocator
 
@@ -138,9 +154,10 @@ Four details, each from the build plan:
    `K × 3`. Pinning at stage entry over-reserves by up to 3× and manufactures
    starvation that would not happen.
 3. **Serving order is a setting**, because it is a real decision with a known
-   right answer worth demonstrating: `arrival` (FIFO), `closest-to-target`
-   (shortest remaining — releases soonest and triggers the payout that refills
-   the pool), or `largest-sunk-first`.
+   right answer worth demonstrating: `arrival` (FIFO), `round-robin` (the agreed
+   default: 1, 2, 3, 1, ...), `closest-to-target` (shortest remaining —
+   releases soonest and triggers the payout that refills the pool), or
+   `largest-sunk-first`.
 4. **`usable_equity` is equity less margin held**, not equity.
 
 ---
@@ -235,8 +252,8 @@ single-account engine are the same physics.
 | per-account firm | FN 1-Step ×3 | each row picks its own preset |
 | shared float | $4,000 | the worked example |
 | correlation | independent | different masters |
-| refusal policy | **naked** | what the live system would actually do |
-| serving order | closest-to-target | the policy worth demonstrating |
+| refusal policy | **block** | the agreed design: wait your turn |
+| serving order | round-robin | the agreed default; others for comparison |
 | payout lag (days) | 5 | the binding constraint |
 | trades per day | 2 | currently implicit |
 | daily excursion | measured range | drives liquidation |

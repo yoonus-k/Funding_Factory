@@ -1,0 +1,1765 @@
+<title>Hedge Factory Simulator</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: a control rail beside a stack of charts; stacks to one column on a phone. */
+:root{
+  --bg:#f3f3f0; --panel:#fcfcfb; --sunk:#eeeeea;
+  --ink:#0b0b0b; --ink2:#52514e; --ink3:#8a8880;
+  --line:#e0dfd9; --line2:#cfcec7;
+  --accent:#2a78d6;
+  --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a;
+  --good:#0ca30c; --warn:#fab219; --crit:#d03b3b;
+  --font:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0d0d0d; --panel:#1a1a19; --sunk:#131312;
+  --ink:#f0efec; --ink2:#c3c2b7; --ink3:#86857e;
+  --line:#2c2c2a; --line2:#3d3d3a;
+  --accent:#3987e5;
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70;
+  --good:#0ca30c; --warn:#fab219; --crit:#d03b3b;
+  color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#0d0d0d; --panel:#1a1a19; --sunk:#131312;
+  --ink:#f0efec; --ink2:#c3c2b7; --ink3:#86857e;
+  --line:#2c2c2a; --line2:#3d3d3a;
+  --accent:#3987e5;
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70;
+  --good:#0ca30c; --warn:#fab219; --crit:#d03b3b;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);
+  margin:0;line-height:1.5;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1400px;margin:0 auto;
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px));
+  padding-block:18px 32px}
+h1{font-size:1.3rem;font-weight:700;letter-spacing:-.02em;margin:0 0 .15rem;
+  text-wrap:balance}
+.sub{color:var(--ink2);font-size:.84rem;margin:0 0 .7rem;max-width:78ch;
+  line-height:1.45}
+
+/* THE TRANSPORT IS STICKY AND HORIZONTAL, and that is the whole fix: it used
+   to sit at the BOTTOM of the settings rail, so pressing Step meant
+   scrolling down to the button and back up to the chart it changed. A
+   control you have to travel to is a control you stop using. One row, above
+   the charts, pinned -- so the button and the thing it moves are on screen
+   together at every scroll position. */
+.tbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;
+  gap:10px;flex-wrap:wrap;
+  margin:0 0 14px;padding:9px 12px;border-radius:10px;
+  background:color-mix(in srgb,var(--panel) 92%,transparent);
+  border:1px solid var(--line);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.tbar .transport{flex:0 0 auto}
+.tbar .transport button{flex:0 0 auto;min-width:0;padding:.42rem .8rem}
+/* One line, and the full sentence stays reachable as a tooltip rather than
+   being allowed to grow the bar and undo the space this was meant to save. */
+.tnote{flex:1 1 220px;min-width:0;margin:0;font-size:.76rem;color:var(--ink2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:640px){.tnote{white-space:normal}}
+
+/* COLLAPSIBLE SETTINGS. Three always-open cards is most of the page height
+   on a laptop, and the charts are what the page is for. Each remembers its
+   own state, so the ones you actually use stay where you left them. */
+details.card{padding:0}
+details.card>summary{list-style:none;cursor:pointer;
+  display:flex;align-items:center;justify-content:space-between;gap:.5rem;
+  padding:12px 14px;border-radius:10px;
+  font-size:.66rem;font-weight:600;letter-spacing:.11em;
+  text-transform:uppercase;color:var(--ink3)}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary:hover{color:var(--ink2)}
+details.card>summary:focus-visible{outline:2px solid var(--accent);
+  outline-offset:-2px}
+details.card>summary .chev{transition:transform .15s;opacity:.65;
+  font-size:.8rem;letter-spacing:0}
+details.card[open]>summary .chev{transform:rotate(90deg)}
+details.card[open]>summary{padding-bottom:4px}
+.dbody{padding:0 14px 14px}
+.railfoot{margin:0;padding:0 2px;font-size:.72rem}
+.savebar{display:flex;gap:6px}
+.savebar button{flex:1 1 auto}
+.eyebrow{font-size:.66rem;font-weight:600;letter-spacing:.11em;
+  text-transform:uppercase;color:var(--ink3);margin:0 0 .55rem}
+.cols{display:grid;grid-template-columns:300px minmax(0,1fr);gap:18px;
+  align-items:start}
+@media (max-width:900px){.cols{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+  padding:16px}
+/* `top` is set from the bar's MEASURED height at runtime (see fitRail) --
+   both are sticky at the top of the same viewport, so a hardcoded offset
+   here would be a second copy of the bar's height, free to drift the
+   moment its padding changes or it wraps to two lines on a narrow window.
+   This value is only the pre-script fallback. */
+.rail{position:sticky;top:64px;display:grid;gap:14px}
+@media (max-width:900px){.rail{position:static}}
+.presets{display:grid;gap:6px}
+button{font:inherit;cursor:pointer;border-radius:7px;border:1px solid var(--line2);
+  background:var(--panel);color:var(--ink);padding:.5rem .7rem;font-size:.84rem;
+  transition:background .12s,border-color .12s}
+button:hover{border-color:var(--accent)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.on{background:var(--accent);border-color:var(--accent);color:#fff;
+  font-weight:600}
+.pbtn{text-align:left;display:flex;justify-content:space-between;gap:.5rem;
+  align-items:baseline}
+.pbtn em{font-style:normal;font-family:var(--mono);font-size:.72rem;opacity:.72}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:9px 11px}
+label{display:block;font-size:.7rem;color:var(--ink2);margin-bottom:.15rem;
+  font-weight:500}
+input[type=number],select{width:100%;font-family:var(--mono);font-size:.82rem;
+  padding:.33rem .45rem;border:1px solid var(--line2);border-radius:6px;
+  background:var(--bg);color:var(--ink);min-width:0}
+input:focus-visible,select:focus-visible{outline:2px solid var(--accent);
+  outline-offset:1px}
+.transport{display:flex;gap:6px;flex-wrap:wrap}
+.transport button{flex:1 1 auto;min-width:64px;text-align:center}
+/* Three groups, not eleven tiles: where the run is, what the firm sees,
+   and what the hedge owes. Identical bordered tiles made all eleven read
+   as equally important, and Phase is not doing the job Cover is. */
+.statbar{display:grid;grid-template-columns:minmax(132px,auto) 1.15fr 1.3fr;
+  gap:12px;margin-bottom:14px;align-items:stretch}
+@media (max-width:900px){.statbar{grid-template-columns:1fr}}
+.sgrp{padding:11px 14px 12px;display:flex;flex-direction:column}
+.sgrp .eyebrow{margin-bottom:.45rem}
+.shero{font-family:var(--mono);font-size:1.26rem;font-weight:600;
+  letter-spacing:-.01em;line-height:1.2}
+.ssub{font-family:var(--mono);font-size:.74rem;color:var(--ink2);
+  margin-top:.2rem;line-height:1.5}
+.srows{display:grid;grid-template-columns:repeat(auto-fit,minmax(124px,1fr));
+  gap:0 1.2rem}
+.srow{display:flex;justify-content:space-between;align-items:baseline;
+  gap:.6rem;padding:.14rem 0;border-bottom:1px solid var(--line)}
+.srow .k{font-size:.69rem;color:var(--ink3);white-space:nowrap}
+.srow .v{font-family:var(--mono);font-size:.85rem;font-weight:600;
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.srow .v.pos{color:var(--good)}
+.srow .v.neg{color:var(--crit)}
+.srow .v.warnv{color:var(--warn)}
+/* The cover tiles that sat here are gone. Cover is a SERIES, and the
+   Hedge account balance chart already draws it under its "Cover %"
+   toggle -- with every step of the run, not just the step the cursor is
+   on. Two readouts of one number is the thing drawn twice that reads as
+   two things, and the card's job is the money, not the ratio. */
+/* TOTAL CAPITAL -- the one number that says nothing has been lost yet.
+   Balance is what is still liquid, sunk is what has been consumed, and
+   their sum is everything this lineage is accounting for. Read against
+   "must return" it says in one glance whether the hedge is ahead or
+   behind, which the two figures apart do not. Full width and larger than
+   the rows under it, because it is the headline and they are its parts. */
+.stot{display:flex;justify-content:space-between;align-items:baseline;
+  gap:.6rem;flex-wrap:wrap;background:var(--sunk);border-radius:7px;
+  padding:.42rem .6rem .48rem;margin-bottom:.5rem}
+.stot .k{font-size:.6rem;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--ink3);font-weight:600}
+.stot .v{font-family:var(--mono);font-size:1.1rem;font-weight:700;
+  font-variant-numeric:tabular-nums;line-height:1.25}
+.stot .v.pos{color:var(--good)}
+.stot .sub{flex:1 1 100%;font-family:var(--mono);font-size:.66rem;
+  color:var(--ink3)}
+.charts{display:grid;gap:14px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:760px){.row2{grid-template-columns:1fr}}
+.chead{display:flex;justify-content:space-between;align-items:baseline;
+  gap:.6rem;margin-bottom:.5rem;flex-wrap:wrap}
+.ctitle{font-size:.88rem;font-weight:600}
+.legend{display:flex;gap:.75rem;flex-wrap:wrap;font-size:.71rem;
+  color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:.3rem}
+.sw{width:11px;height:3px;border-radius:2px;display:inline-block}
+.sw.d{height:0;border-top:2px dashed currentColor;width:13px}
+canvas{display:block;width:100%;touch-action:none}
+.note{font-size:.74rem;color:var(--ink3);margin-top:.5rem;line-height:1.45}
+.mcstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
+  gap:0 1.3rem}
+.mcg{min-width:0}
+.mcg .eyebrow{margin:.35rem 0 .2rem}
+.chk input[type=number]{font-size:.76rem;padding:.2rem .3rem}
+table{border-collapse:collapse;width:100%;font-size:.78rem;
+  font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:.3rem .5rem;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+th{font-size:.66rem;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--ink3);font-weight:600}
+td.m{font-family:var(--mono)}
+.verdict{margin-top:.6rem;padding:.6rem .75rem;border-radius:8px;
+  background:var(--sunk);border:1px solid var(--line);font-size:.8rem}
+.verdict b{font-family:var(--mono)}
+.tbl-scroll{overflow-x:auto}
+.fld{display:flex;flex-direction:column;min-width:0}
+.flab{display:flex;justify-content:space-between;align-items:baseline;gap:.25rem}
+.mini{padding:0 .28rem;font-size:.58rem;line-height:1.55;border-radius:4px;
+  letter-spacing:.06em;text-transform:uppercase;color:var(--accent);
+  border-color:transparent;background:none;font-weight:700}
+.mini:hover{border-color:var(--accent)}
+.rec{font-size:.62rem;color:var(--ink3);font-family:var(--mono);
+  margin-top:.16rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rec.warn{color:var(--crit);font-weight:600}
+input.under{border-color:var(--crit)}
+#tip{position:fixed;z-index:40;pointer-events:none;background:var(--panel);
+  border:1px solid var(--line2);border-radius:9px;padding:.5rem .65rem;
+  font-size:.72rem;box-shadow:0 8px 28px rgba(0,0,0,.3);min-width:188px;
+  font-variant-numeric:tabular-nums}
+#tip .th{font-weight:700;font-size:.75rem;margin-bottom:.3rem;
+  line-height:1.3}
+#tip .ts{font-size:.62rem;color:var(--ink3);text-transform:uppercase;
+  letter-spacing:.07em;font-weight:600;margin-bottom:.35rem}
+#tip .tr{display:flex;justify-content:space-between;gap:1.1rem;
+  font-family:var(--mono);color:var(--ink2);line-height:1.6}
+#tip .tr b{color:var(--ink);font-weight:600}
+.picks{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}
+.seg{display:inline-flex;border:1px solid var(--line2);border-radius:7px;
+  overflow:hidden}
+.seg button{border:0;border-radius:0;font-size:.73rem;padding:.28rem .58rem;
+  background:none}
+.seg button+button{border-left:1px solid var(--line2)}
+.seg button.on{background:var(--accent);border-color:var(--accent);
+  color:#fff;font-weight:600}
+.chk{display:inline-flex;align-items:center;gap:.3rem;font-size:.73rem;
+  color:var(--ink2);cursor:pointer;user-select:none}
+.chk input{accent-color:var(--accent);margin:0}
+.chk.off{opacity:.45}
+.phrow{display:flex;gap:6px;flex-wrap:wrap}
+.phcell{flex:1 1 60px;min-width:0;position:relative}
+.phcell input{padding-left:1.6rem}
+.phcell b{position:absolute;left:.42rem;top:50%;transform:translateY(-50%);
+  font-size:.6rem;font-weight:700;color:var(--ink3);pointer-events:none;
+  font-family:var(--mono)}
+.saverow{display:flex;gap:6px;margin-top:8px}
+.saverow input{flex:1 1 auto;font-size:.8rem}
+.pbtn .x{font-style:normal;color:var(--ink3);padding:0 .2rem;
+  border-radius:4px;font-size:.8rem}
+.pbtn .x:hover{color:var(--crit)}
+.foot{margin-top:28px;font-size:.76rem;color:var(--ink3);max-width:78ch}
+.foot code{font-family:var(--mono);font-size:.93em}
+</style>
+
+<div class="wrap">
+  <h1>Hedge Factory Simulator</h1>
+  <p class="sub">Watch a prop account and its hedge run side by side. The
+    question the page answers: when the firm's max loss <em>trails the
+    peak</em> instead of sitting still, does the hedge still return what was
+    sunk into it?</p>
+
+  <div class="tbar">
+    <div class="transport">
+      <button id="bRun" class="on">Run</button>
+      <button id="bPlay">Play</button>
+      <button id="bStep">Step</button>
+      <button id="bNew">New seed</button>
+      <button id="bReset">Defaults</button>
+    </div>
+    <p class="tnote" id="runNote">A lineage buys challenges until one reaches
+      funded and clears its sunk cost. A death at any stage is a failed
+      attempt: the hedge hands the money back and the next challenge begins.</p>
+  </div>
+
+  <div class="cols">
+    <div class="rail">
+      <details class="card" id="pFirm" open>
+        <summary>Firm<span class="chev">›</span></summary>
+        <div class="dbody">
+        <div class="presets" id="presets"></div>
+        <div class="saverow">
+          <input type="text" id="pname" placeholder="name this setup"
+                 maxlength="28" autocomplete="off">
+          <button type="button" id="bSave">Save</button>
+        </div>
+        <p class="note" id="pnote">Dial in any firm's rules, then save them
+          as your own profile.</p>
+        </div>
+      </details>
+
+      <details class="card" id="pRules">
+        <summary>Account &amp; rules<span class="chev">›</span></summary>
+        <div class="dbody">
+        <div class="grid2">
+          <div><label for="size">Size $</label><input type="number" id="size" step="1000"></div>
+          <div><label for="fee">Fee $</label><input type="number" id="fee" step="1"></div>
+          <div><label for="mll">Max loss %</label><input type="number" id="mll" step="0.5"></div>
+          <div><label for="split">Split %</label><input type="number" id="split" step="1"></div>
+          <div class="fld" style="grid-column:1/-1">
+            <div class="flab"><label>Evaluation phases — target %</label>
+              <span><button type="button" class="mini" id="phDel">−</button>
+              <button type="button" class="mini" id="phAdd">+ phase</button></span>
+            </div>
+            <div class="phrow" id="phases"></div>
+            <div class="rec" id="recPh">…</div></div>
+          <div class="fld"><div class="flab">
+            <label for="cons">Consistency %</label></div>
+            <input type="number" id="cons" step="5">
+            <div class="rec">0 = no rule</div></div>
+          <div class="fld"><div class="flab">
+            <label for="dpct">Daily cap %</label>
+            <button type="button" class="mini" data-auto="dpct">auto</button></div>
+            <input type="number" id="dpct" step="5">
+            <div class="rec" id="recD">…</div></div>
+          <div class="fld" style="grid-column:1/-1">
+            <div class="flab"><label for="wd">Funded target %</label>
+            <button type="button" class="mini" data-auto="wd">auto</button></div>
+            <input type="number" id="wd" step="0.1">
+            <div class="rec" id="recWd">…</div></div>
+          <div><label for="dd">Drawdown</label><select id="dd">
+            <option value="static">Static</option>
+            <option value="trailing">Trailing</option></select></div>
+          <div><label for="reset">Resets on</label><select id="reset">
+            <option value="1">Phase + payout</option>
+            <option value="0">Never</option></select></div>
+          <div style="grid-column:1/-1"><label for="rebuy">On any failure</label>
+            <select id="rebuy">
+            <option value="1">Rebuy, keep going until graduated</option>
+            <option value="0">Stop at the first failure</option></select></div>
+        </div>
+        </div>
+      </details>
+
+      <details class="card" id="pTrade">
+        <summary>Trading &amp; hedge<span class="chev">›</span></summary>
+        <div class="dbody">
+        <div class="grid2">
+          <div><label for="erisk">Eval risk %</label><input type="number" id="erisk" step="0.25"></div>
+          <div><label for="rr">Reward : risk</label><input type="number" id="rr" step="0.25"></div>
+          <div><label for="frisk">Funded risk %</label><input type="number" id="frisk" step="0.25"></div>
+          <div><label for="sh">Friction %</label><input type="number" id="sh" step="0.01"></div>
+          <div class="fld"><div class="flab"><label for="float">Float $</label>
+            <button type="button" class="mini" data-auto="float">auto</button></div>
+            <input type="number" id="float" step="50">
+            <div class="rec" id="recFloat">…</div></div>
+          <div><label for="seed">Seed</label><input type="number" id="seed" step="1"></div>
+        </div>
+        </div>
+      </details>
+
+      <!-- Bottom of the settings, because that is where you are when you
+           finish changing them. Save commits what is on screen to the
+           profile that is selected; Reset puts that one profile back. -->
+      <div class="savebar">
+        <button type="button" id="bSaveProfile" class="on">Save settings</button>
+        <button type="button" id="bResetProfile">Reset</button>
+      </div>
+      <p class="note railfoot" id="saveNote">Settings are kept in this browser.</p>
+    </div>
+
+    <div>
+      <div class="statbar">
+        <div class="card sgrp">
+          <p class="eyebrow">Where the run is</p>
+          <div class="shero" id="sPhase">—</div>
+          <div class="ssub" id="sWhere"></div>
+        </div>
+        <div class="card sgrp">
+          <p class="eyebrow">Prop account · what the firm sees</p>
+          <div class="srows" id="sProp"></div>
+        </div>
+        <div class="card sgrp">
+          <p class="eyebrow">Hedge · what it owes and whether it is covered</p>
+          <div class="stot" id="sTotal"></div>
+          <div class="srows" id="sHedge"></div>
+        </div>
+      </div>
+
+      <div class="charts">
+        <div class="card">
+          <div class="chead">
+            <span class="ctitle">Prop account</span>
+            <span class="legend">
+              <span><i class="sw" style="background:var(--s1)"></i>balance</span>
+              <span style="color:var(--ink3)"><i class="sw d"></i>running peak</span>
+              <span style="color:var(--crit)"><i class="sw" style="background:var(--crit)"></i>fail line</span>
+              <span style="color:var(--good)"><i class="sw" style="background:var(--good)"></i>target</span>
+            </span>
+          </div>
+          <canvas id="cProp" height="260"></canvas>
+          <div class="legend" style="margin-top:.5rem">
+            <span style="color:var(--ink3)">transitions</span>
+            <span style="color:var(--good)"><i class="sw" style="background:var(--good)"></i>eval passed</span>
+            <span style="color:var(--s1)"><i class="sw" style="background:var(--s1)"></i>payout, sunk cleared</span>
+            <span style="color:var(--warn)"><i class="sw" style="background:var(--warn)"></i>payout, still short</span>
+            <span style="color:var(--crit)"><i class="sw" style="background:var(--crit)"></i>account dead</span>
+          </div>
+          <p class="note" id="propNote"></p>
+        </div>
+
+        <div class="card">
+          <div class="chead">
+            <span class="ctitle" id="hedgeTitle">Hedge account</span>
+            <div class="picks">
+              <div class="seg" id="measure">
+                <button type="button" data-m="bal" class="on">Balance $</button>
+                <button type="button" data-m="k">K $ per 1%</button>
+                <button type="button" data-m="cov">Cover %</button>
+              </div>
+              <label class="chk" id="lblR"><input type="checkbox" id="shR" checked>
+                <i class="sw" style="background:var(--s1)"></i>ratcheted</label>
+              <label class="chk" id="lblS"><input type="checkbox" id="shS" checked>
+                <i class="sw" style="background:var(--s2)"></i>static K</label>
+            </div>
+          </div>
+          <canvas id="cHedge" height="250"></canvas>
+          <p class="note" id="hedgeNote"></p>
+        </div>
+
+        <div class="card">
+          <div class="chead">
+            <span class="ctitle">Monte Carlo</span>
+            <div class="picks">
+              <label class="chk">lineages
+                <input type="number" id="mcN" value="2000" step="500"
+                       min="100" max="20000" style="width:76px"></label>
+              <label class="chk">paths drawn
+                <input type="number" id="mcPaths" value="100" step="25"
+                       min="1" max="500" style="width:66px"></label>
+              <button type="button" id="bMC">Run</button>
+            </div>
+          </div>
+          <div class="mcstats" id="mcStats">
+            <p class="note">Not run yet. Every figure below comes from the
+              settings on the left, so change one and run it again.</p>
+          </div>
+          <div class="verdict" id="mcVerdict" hidden></div>
+          <div class="row2" style="margin-top:14px">
+            <div>
+              <div class="chead"><span class="ctitle">Hedge balance — every
+                lineage</span></div>
+              <canvas id="cSpag" height="240"></canvas>
+              <p class="note">One faint line per lineage, the pointwise
+                median in bold. Lines ending ABOVE the dashed float+fee are
+                graduations; lines ending ON it are deaths that handed the
+                money back.</p>
+            </div>
+            <div>
+              <div class="chead"><span class="ctitle">How far each challenge
+                got</span></div>
+              <canvas id="cFunnel" height="240"></canvas>
+              <p class="note">Per CHALLENGE bought, not per lineage — so
+                these are the firm's own pass rates.</p>
+            </div>
+          </div>
+          <div class="row2" style="margin-top:14px">
+            <div>
+              <div class="chead"><span class="ctitle">Float drawn
+                down</span></div>
+              <canvas id="cHist" height="210"></canvas>
+              <p class="note">Over lineages that graduated. Size the float to
+                the right tail, never the median.</p>
+            </div>
+            <div>
+              <div class="chead"><span class="ctitle">Challenges needed to
+                graduate</span></div>
+              <canvas id="cAtt" height="210"></canvas>
+              <p class="note">How many times the lineage had to rebuy before
+                one of them cleared its sunk cost.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="tip" hidden></div>
+
+  <p class="foot"><b>How the hedge is sized.</b>
+    <code>K = (float + fee − hedge balance) / (room × c)</code>, where
+    <code>room = prop − (peak − MLL)</code> and <code>c = 1 − friction</code>.
+    At a new peak <code>room == MLL</code>, so this is the familiar
+    <code>K = sunk / (MLL% × c)</code>; on a monotone fall it returns the same
+    K, so nothing churns; it differs only after chop, sizing up by exactly the
+    friction bled. Trades are drawn at fair odds — the simulated trader has
+    <b>zero edge</b>, which is the floor the structure delivers on its own and
+    the exact point at which the hedge is EV-neutral.</p>
+</div>
+
+<script>
+(function(){
+"use strict";
+const $=id=>document.getElementById(id);
+const CSS=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmt$=v=>(v<0?"−$":"$")+Math.abs(Math.round(v)).toLocaleString("en-US");
+const fmtP=(v,d)=>v.toFixed(d===undefined?2:d)+"%";
+
+/* ---------- presets ------------------------------------------------- */
+const PRESETS={
+  ftmo:{name:"FTMO 1-Step",tag:"1 phase · trailing",size:100000,fee:527,
+        mll:10,phases:"10",split:90,wd:4,dd:"trailing",reset:1,erisk:2.5,
+        rr:1.333,frisk:1.5,sh:4.24,float:1750,cons:50,dpct:50},
+  fn1:{name:"FN Stellar 1-Step",tag:"1 phase · static",size:100000,fee:600,
+       mll:6,phases:"10",split:80,wd:3.5,dd:"static",reset:1,erisk:2.5,
+       rr:2,frisk:2,sh:4.24,float:2600,cons:0,dpct:50},
+  fn2:{name:"FN Stellar 2-Step",tag:"2 phases · static",size:100000,fee:600,
+       mll:10,phases:"8,5",split:80,wd:2.7,dd:"static",reset:1,erisk:3,
+       rr:2,frisk:2,sh:4.24,float:1950,cons:0,dpct:50},
+  fp2:{name:"FundingPips 2-Step",tag:"2 phases · static",size:100000,fee:466,
+       mll:6,phases:"6,6",split:80,wd:3,dd:"static",reset:1,erisk:2,
+       rr:2,frisk:1.5,sh:4.24,float:1600,cons:0,dpct:50}
+};
+const FIELDS=["size","fee","mll","split","cons","dpct","wd","erisk","rr",
+              "frisk","sh","float"];
+const ALLF=FIELDS.concat(["dd","reset","seed","rebuy"]);
+let active="ftmo";
+let PHASES=[10];            // evaluation phase targets, in order
+let CUSTOM={};              // firm profiles the user saved
+/* **SETTINGS ARE KEPT PER PROFILE, AND THIS IS THE BUG THAT FIXES.**
+   They used to live in ONE flat bag of field values shared by every
+   firm, while `loadPreset` overwrote every field from the preset's
+   hardcoded constants on each switch. So editing FTMO's fee, clicking
+   FN Stellar and clicking back gave you FTMO's shipped fee again -- the
+   edit was not merely forgotten, the single bag had already been
+   overwritten with FN Stellar's numbers, so it was gone for good.
+   Keyed by profile, an edit belongs to the firm it was made on. */
+let OVER={};                // {profileKey:{field:value, _ph:"10,5"}}
+
+/* ---------- settings persistence ------------------------------------- */
+const SKEY="hedgesim.v2";
+/* **THE PANELS REMEMBER THEMSELVES, SEPARATELY FROM THE SETTINGS.** Which
+   cards you keep open is a property of how you work, not of the scenario
+   under test, so "Defaults" resets the numbers and must NOT fold the page
+   back up underneath you. Different key, never cleared with the model. */
+const PKEY="hedgesim.panels";
+function wirePanels(){
+  let open={};
+  try{open=JSON.parse(localStorage.getItem(PKEY)||"{}")||{};}catch(e){open={};}
+  document.querySelectorAll("details.card").forEach(function(d){
+    if(Object.prototype.hasOwnProperty.call(open,d.id)) d.open=!!open[d.id];
+    d.addEventListener("toggle",function(){
+      let cur={};
+      try{cur=JSON.parse(localStorage.getItem(PKEY)||"{}")||{};}catch(e){cur={};}
+      cur[d.id]=d.open;
+      try{localStorage.setItem(PKEY,JSON.stringify(cur));}catch(e){}
+    });
+  });
+}
+
+/* **THE RAIL IS STICKY TOO, SO IT HAS TO STOP BELOW THE BAR.** Both pin to
+   the top of the same viewport; at top:0 the rail's first card scrolls
+   underneath the transport and its top row is simply hidden. Measured
+   rather than assumed, and re-measured on resize, because the bar wraps to
+   two rows on a narrow window and a fixed offset would be wrong there in
+   the direction that hides things. */
+function fitRail(){
+  const bar=document.querySelector(".tbar"), rail=document.querySelector(".rail");
+  if(!bar||!rail) return;
+  if(getComputedStyle(rail).position!=="sticky"){rail.style.top="";return;}
+  rail.style.top=(Math.round(bar.getBoundingClientRect().height)+10)+"px";
+}
+addEventListener("resize",fitRail);   // bumped: v1 could hold a stale tiny target
+function captureOver(){
+  const o=Object.fromEntries(ALLF.map(f=>[f,$(f).value]));
+  o._ph=PHASES.join(",");
+  return o;
+}
+/* Called wherever a setting changes, so switching profiles can never
+   lose work. The explicit button does the same thing on demand -- which
+   is not redundant: `change` does not fire for a field that has been
+   typed into and not yet left, and that is exactly the moment someone
+   reaches for Save. */
+function rememberCurrent(){ OVER[active]=captureOver(); saveSettings(); }
+function saveSettings(){
+  try{localStorage.setItem(SKEY,JSON.stringify(
+    {a:active,c:CUSTOM,o:OVER}));}catch(e){}
+}
+/* Writes NO fields: it only restores which profile is active and what
+   each profile has saved. `loadPreset` then lays the preset down and the
+   overrides on top, which is the one place that order is decided. */
+function restoreSettings(){
+  try{
+    const s=JSON.parse(localStorage.getItem(SKEY)||"null");
+    if(!s)return false;
+    if(s.c&&typeof s.c==="object")CUSTOM=s.c;
+    if(s.o&&typeof s.o==="object")OVER=s.o;
+    if(s.a&&(PRESETS[s.a]||CUSTOM[s.a]))active=s.a;
+    // Carry a pre-per-profile save over rather than dropping it: the one
+    // global bag belonged to whichever profile was active when it was
+    // written, so that is where it goes.
+    if(s.v&&s.a&&!OVER[s.a])OVER[s.a]=Object.assign({},s.v,{_ph:s.ph||""});
+    return !!OVER[active];
+  }catch(e){return false;}
+}
+function allFirms(){return Object.assign({},PRESETS,CUSTOM);}
+function clearSettings(){try{localStorage.removeItem(SKEY);}catch(e){}}
+
+function paintPresets(){
+  const host=$("presets"); host.innerHTML="";
+  for(const [k,p] of Object.entries(allFirms())){
+    const b=document.createElement("button");
+    b.className="pbtn"+(k===active?" on":"");
+    b.type="button";
+    b.innerHTML="<span>"+p.name+"</span><em>"+(p.tag||"custom")+"</em>";
+    b.onclick=()=>pickPreset(k);
+    if(CUSTOM[k]){
+      const x=document.createElement("em");
+      x.className="x"; x.textContent="×";
+      x.title="delete this profile";
+      x.onclick=ev=>{ev.stopPropagation();delete CUSTOM[k];
+        if(active===k)active="ftmo";
+        saveSettings();pickPreset(active);
+        $("pnote").textContent="Profile deleted.";};
+      b.appendChild(x);
+    }
+    host.appendChild(b);
+  }
+}
+function loadPreset(k){
+  const p=allFirms()[k]; if(!p)return;
+  FIELDS.forEach(f=>{if(p[f]!==undefined)$(f).value=p[f];});
+  $("dd").value=p.dd; $("reset").value=String(p.reset);
+  setPhases(p.phases!==undefined?p.phases:"10");
+  // ...then whatever this profile has saved, on top of its shipped rules.
+  const ov=OVER[k];
+  if(ov){
+    ALLF.forEach(f=>{if(ov[f]!==undefined&&ov[f]!=="")$(f).value=ov[f];});
+    if(ov._ph)setPhases(ov._ph);
+  }
+}
+/* Back to the shipped rules for THIS profile only. Necessary the moment
+   edits stick: without it the only way out of a bad number is Defaults,
+   which wipes every profile. */
+function resetProfile(){
+  delete OVER[active];
+  loadPreset(active); paintRec(); applyRec(); rememberCurrent();
+  refresh();
+  const nm=(allFirms()[active]||{}).name||active;
+  $("saveNote").textContent="“"+nm+"” is back to its shipped rules.";
+}
+function saveProfile(){
+  const nm=($("pname").value||"").trim();
+  if(!nm){$("pnote").textContent="Give the profile a name first.";return;}
+  const key="u_"+nm.toLowerCase().replace(/[^a-z0-9]+/g,"_");
+  const p={name:nm,tag:PHASES.length+" phase"+(PHASES.length>1?"s":"")+
+    " · "+$("dd").value,phases:PHASES.join(","),
+    dd:$("dd").value,reset:+$("reset").value};
+  FIELDS.forEach(f=>p[f]=parseFloat($(f).value)||0);
+  CUSTOM[key]=p; active=key; $("pname").value="";
+  saveSettings(); paintPresets();
+  $("pnote").textContent='Saved “'+nm+'”. It is kept in this '+
+    "browser; the × on its row deletes it.";
+}
+function pickPreset(k){
+  active=k;loadPreset(k);paintRec();
+  // Only reach for the recommendation when this profile has nothing of
+  // its own. Running it over restored values would undo the restore.
+  if(!CUSTOM[k]&&!OVER[k])applyRec();
+  paintPresets();refresh();saveSettings();
+}
+function applyRec(){
+  $("wd").value=REC.target.toFixed(2);
+  $("float").value=REC.float;
+}
+/* ---------- evaluation phases ---------------------------------------- */
+function paintPhases(){
+  const host=$("phases"); host.innerHTML="";
+  PHASES.forEach((v,i)=>{
+    const d=document.createElement("div");
+    d.className="phcell";
+    d.innerHTML="<b>P"+(i+1)+"</b>";
+    const inp=document.createElement("input");
+    inp.type="number"; inp.step="0.5"; inp.value=v; inp.id="ph"+i;
+    inp.setAttribute("aria-label","phase "+(i+1)+" target %");
+    inp.addEventListener("change",()=>{
+      PHASES[i]=parseFloat(inp.value)||0; rememberCurrent(); refresh();
+    });
+    d.appendChild(inp); host.appendChild(d);
+  });
+  $("phDel").disabled=PHASES.length<=1;
+}
+function setPhases(str){
+  const a=String(str).split(",").map(v=>parseFloat(v)).filter(v=>v>0);
+  PHASES=a.length?a:[10];
+  paintPhases();
+}
+
+function cfg(){
+  const o={};
+  FIELDS.forEach(f=>o[f]=parseFloat($(f).value)||0);
+  o.phases=PHASES.slice();
+  o.target=PHASES[0];
+  o.dd=$("dd").value; o.reset=$("reset").value==="1";
+  o.rebuy=$("rebuy").value==="1";
+  o.seed=parseInt($("seed").value,10)||1;
+  o.c=1-o.sh/100;
+  return o;
+}
+
+/* ---------- the funded target, solved --------------------------------
+   It is circular: the payout has to clear the sunk, the hedge cost of
+   climbing to it scales with K, and K is set by that same sunk. Under a
+   STATIC rule the cost is linear in the target (K x w) and it closes in
+   one line; under a TRAILING rule the climb ratchets, so the cost
+   compounds over w/(win size) peak steps and there is no closed form.
+   Bisection handles both, and it is re-solved from the ACTUAL sunk at
+   the moment of funding - which is path-dependent, so two runs of the
+   same settings can land on different targets.                         */
+function solveWd(sunk,o){
+  if(sunk<=0)return Math.max(0.25,o.mll*0.1);
+  const gross=w=>o.size*w/100*o.split/100;
+  const win=Math.max(0.05,o.frisk*o.rr);
+  const cost=w=>o.dd==="trailing"
+    ? sunk*(Math.pow(1+win/(o.mll*o.c),Math.max(1,w/win))-1)
+    : sunk/(o.mll*o.c)*w;
+  // **WHAT THE TARGET IS FOR: BREAK EVEN, PLUS ONE FEE.** The job of the
+  // first payout is to get the account out of the factory owing nothing --
+  // clear every dollar sunk into the lineage -- and to leave the price of
+  // the next challenge behind. Not to make money: the funded account IS
+  // the asset, and every extra percent asked for is more trades taken in
+  // front of a fail line that trails the peak.
+  //
+  // This replaces a flat 6% padding above break-even, which was a margin
+  // with no argument behind it. One fee is a number with a reason.
+  const want=sunk+Math.max(0,o.fee||0);
+  let lo=0.01,hi=o.mll*0.9;
+  if(gross(hi)-cost(hi)<want)return {w:hi,sunkOnly:hi,consFloor:0,
+    why:"sunk",capped:true};               // unreachable; take the cap
+  for(let i=0;i<70;i++){
+    const m=(lo+hi)/2;
+    if(gross(m)-cost(m)>=want)hi=m;else lo=m;
+  }
+  // Floor it: a nearly-cleared sunk solves to a target of a few basis
+  // points, which is not a trade anyone places - and it trips the
+  // "target already reached" guard below.
+  let w=Math.max(o.mll*0.05,Math.min(o.mll*0.9,hi));
+  // THE CONSISTENCY FLOOR. A day cannot be split, so one funded win is
+  // the smallest possible Best Day. If that win is more than cons% of
+  // the withdrawal, the Best Day ALWAYS breaches and you are forced to
+  // keep trading past the target you picked. So the withdrawal has a
+  // hard minimum of  win / (cons/100)  - the same arithmetic as FTMO's
+  // "a $6,000 best day needs $12,000 of total profit".
+  const sunkOnly=Math.min(o.mll*0.9,w);
+  let consFloor=0;
+  if(o.cons>0){
+    const win=Math.max(0.01,o.frisk*o.rr);
+    // **A DAILY CAP AT OR UNDER THE CONSISTENCY LIMIT REMOVES THIS FLOOR
+    // ENTIRELY.** The day is closed at cap% of the phase target, so the
+    // Best Day is cap% of the total whatever the target is -- and funded
+    // risk and R:R stop being able to move the funded target at all,
+    // which is correct: they describe how the account trades, not how
+    // much has to be withdrawn to pay back the fee.
+    //
+    // The floor comes back when there is no cap, or when the cap is set
+    // LOOSER than the rule it exists to respect -- then a day really can
+    // reach a full win and the withdrawal has to carry it.
+    const capHolds=o.dpct>0&&o.dpct<=o.cons+1e-9;
+    if(!capHolds){
+      consFloor=win/(o.cons/100);
+      w=Math.max(w,consFloor);
+    }
+  }
+  w=Math.min(o.mll*0.9,w);
+  // **WHICH RULE SET THIS NUMBER IS THE USEFUL PART.** The two floors come
+  // from unrelated places -- one is the hedge arithmetic, the other is the
+  // firm's consistency rule -- and they differ by a factor of 2.5 at the
+  // shipped FTMO settings. Reporting only the total made a consistency-
+  // driven 6% read as though the sunk needed 6%, which is the one reading
+  // that makes the recommendation look broken.
+  return {w:w, sunkOnly:sunkOnly, consFloor:consFloor,
+          why:(consFloor>sunkOnly+0.005 ? "cons" : "sunk"),
+          capped:(w>=o.mll*0.9-1e-9)};
+}
+
+/* ---------- RNG ------------------------------------------------------ */
+function rng(seed){let s=seed>>>0||1;return()=>{s^=s<<13;s>>>=0;s^=s>>17;
+  s^=s<<5;s>>>=0;return s/4294967296;};}
+
+/* ---------- the model ------------------------------------------------
+   One lineage. Two hedges are run over the SAME trade path:
+     ratchet - re-sized every close by the rule in the footnote
+     static  - K fixed at the open, never re-sized
+   so the two curves are directly comparable.                           */
+const MAX_ATTEMPTS=40;   // so one unlucky lineage cannot run forever
+/* ---------- the engine, as a steppable account -----------------------
+
+   **ONE SET OF PHYSICS, DRIVEN TWO WAYS.** Everything below used to live
+   inside `simulate()` as closure variables over a `while` loop, which is
+   the right shape for one account and the wrong one for a fleet: a shared
+   hedge float means the accounts have to be stepped in lockstep, each one
+   consulting a balance the others are also moving, and a closed loop
+   cannot be interleaved with anything.
+
+   So the state is an object and the loop body is a function. `simulate()`
+   is kept as the thin wrapper it now is, and it must stay byte-identical
+   -- it is the validated reference the fleet mode is checked against, and
+   a fleet of one that disagrees with it is a bug in the driver. */
+
+function Kof(A,bal,room){
+  return room<=1e-9?0:Math.max(0,(A.cap-bal))/(room*A.o.c);
+}
+function fail(A){ return A.o.dd==="trailing"?A.peak-A.o.mll:-A.o.mll; }
+function room(A){ return A.prop-fail(A); }
+function dayLedger(A){ return A.dayList.concat([A.dayPnl]); }
+function bestDay(A){ return Math.max(0,...dayLedger(A)); }
+function consPct(A){
+  const tot=dayLedger(A).reduce((a,b)=>a+b,0), best=bestDay(A);
+  if(tot<=1e-9||best<=0)return 0;
+  return Math.min(999,100*best/tot);
+}
+function reqTotal(A){ return A.o.cons>0?bestDay(A)/(A.o.cons/100):0; }
+
+function push(A,kind,label){
+  A.ev.push({kind,label,t:A.trades,prop:A.prop,peak:A.peak,
+    fail:fail(A),room:room(A),phase:A.phase,
+    pi:A.phase==="eval"?A.pIdx:-1,nph:A.o.phases.length,
+    tgt:A.phase==="eval"?A.o.phases[Math.min(A.pIdx,A.o.phases.length-1)]:A.wdUse,
+    attempt:A.attempt,day:A.day,cons:consPct(A),days:A.dayList.length+1,
+    hR:A.hR,hS:A.hS,kR:A.kR,kS:A.kS,
+    sunkR:Math.max(0,A.cap-A.hR),sunkS:Math.max(0,A.cap-A.hS),
+    coverR:(A.hR+room(A)*A.kR*A.o.c)/A.cap,
+    coverS:(A.hS+room(A)*A.kS*A.o.c)/A.cap});
+  A.usedR=Math.max(A.usedR,A.o.float-A.hR);
+  A.peakSunk=Math.max(A.peakSunk,A.cap-A.hR);
+}
+
+function newAccount(o,seed){
+  const A={o,rand:rng(seed===undefined?o.seed:seed),cap:o.float+o.fee,ev:[]};
+  A.hR=o.float; A.hS=o.float;
+  A.kR=0; A.kS=o.fee/(o.mll*o.c);
+  A.prop=0; A.peak=0; A.phase="eval"; A.pIdx=0; A.attempt=1;
+  A.withdrawals=0; A.day=1; A.dayLoss=0;
+  A.graduated=false; A.alive=true; A.cash=-o.fee; A.usedR=0;
+  A.guard=0; A.trades=0;
+  A.totDays=1; A.peakSunk=0; A.maxPh=0; A.everFunded=false;
+  A.phasePass=[]; A.payouts=0;
+  A.wdUse=o.wd; A.ending="";
+  A.dayPnl=0; A.dayList=[];
+  A.kR=Kof(A,A.hR,o.mll);          // needs A.cap, so after the object exists
+  push(A,"open","buy account, open hedge");
+  return A;
+}
+
+/* One iteration of what used to be the while body.
+   "go"   -> carry on (the old `continue`, and the ordinary fall-through)
+   "stop" -> this account is finished (the old `break`) */
+function stepAccount(A){
+    const risk=A.phase==="eval"?A.o.erisk:A.o.frisk;
+    const tgtBase=A.phase==="eval"?A.o.phases[A.pIdx]:A.wdUse;
+    // consistency raises the bar rather than failing you
+    const tgt=Math.max(tgtBase,reqTotal(A));
+    const r=room(A);
+    if(r<=1e-9){                                   // hit the fail line
+      push(A,"dead","hit the "+(A.o.dd==="trailing"?"trailing ":"")+"fail line");
+      // A DEATH ENDS AN ATTEMPT, NOT THE LINEAGE - and that is true of a
+      // FUNDED death too. The hedge has just handed the sunk back, so the
+      // float is whole; the factory buys another challenge and carries on.
+      // Only graduation stops the run.
+      if(A.o.rebuy&&A.attempt<MAX_ATTEMPTS){
+        const wasFunded=A.phase==="funded";
+        A.attempt++;A.phase="eval";A.pIdx=0;A.wdUse=A.o.wd;
+        A.prop=0;A.peak=0;A.day=1;A.dayLoss=0;A.dayList=[];A.dayPnl=0;
+        A.hR=A.o.float; A.hS=A.o.float; A.cash-=A.o.fee;
+        A.kR=Kof(A,A.hR,A.o.mll); A.kS=A.o.fee/(A.o.mll*A.o.c);
+        push(A,"rebuy","attempt "+A.attempt+" — "+(wasFunded
+          ? "the funded account died, so back to a new challenge"
+          : "new challenge")+" from phase 1, hedge re-opened");
+        return "go";
+      }
+      A.ending=A.o.rebuy?"gave up after "+A.attempt+" attempts"
+             :(A.phase==="eval"?"failed the eval":"died funded");
+      A.alive=false;return "stop";
+    }
+    if(tgt-A.prop<=1e-6){ A.ending="stalled at the target"; A.alive=false; return "stop"; }
+    const stake=Math.min(risk,r);
+    const up=Math.min(stake*A.o.rr,tgt-A.prop);
+    if(up<=1e-6){ A.ending="stalled - no room to trade"; A.alive=false; return "stop"; }
+    // THE DAILY TARGET IS WHAT ENDS A WINNING DAY, AND IT CLOSES THE TRADE
+    // AT THE CAP RATHER THAN LETTING THE WIN LAND WHOLE. This used to roll
+    // the day and then take the full win on the new one, on the reasoning
+    // that "a day cannot be split" -- which confused the DAY with the
+    // TRADE. A trader respecting a daily limit takes the trade off at the
+    // limit; that is an ordinary early exit, not a split day.
+    //
+    // It is the difference between a cap that works and one that does not.
+    // Letting a 3% win land under a 2% cap makes the Best Day a raw win,
+    // so consistency then has to be bought with a bigger WITHDRAWAL --
+    // which is how funded risk and R:R ended up setting the funded target,
+    // a number neither of them should touch. With the trade closed at the
+    // cap the Best Day is cap% of the target by construction, and the
+    // target is free to be just big enough to clear the sunk.
+    //
+    // **THE ODDS ARE RE-STRUCK AT THE NEARER TARGET.** Truncating the
+    // payoff while keeping the old win probability would quietly make
+    // every capped trade EV-negative. A closer take profit is hit more
+    // often, and `stake/(stake+take)` is exactly that -- so the trader
+    // still has zero edge, which is the floor this whole page measures.
+    // EACH PHASE NEEDS ITS OWN DAILY TARGET. The eval climbs 10% and the
+    // funded account 2-4%, so one cap cannot serve both: an eval-sized
+    // cap never rolls the day in the funded phase, every win lands on the
+    // same day, and the Best Day grows faster than the total - the
+    // required total then runs away and the account grinds to its death.
+    // The cap is a share of THIS phase's own target, so it is right for a
+    // 10% eval, a 5% second phase and a 4% withdrawal without anyone
+    // having to keep three numbers in step by hand.
+    const dcap=(A.o.cons>0&&A.o.dpct>0)?tgtBase*A.o.dpct/100:Infinity;
+    let take=up;
+    if(dcap<Infinity){
+      // No useful room left today, so start a fresh day before trading.
+      if(A.dayPnl>0&&dcap-A.dayPnl<up*0.05){
+        A.dayList.push(A.dayPnl);A.dayPnl=0;A.day++;A.totDays++;A.dayLoss=0;
+      }
+      take=Math.min(up,Math.max(0,dcap-A.dayPnl));
+      if(take<=1e-9)take=Math.min(up,dcap);
+    }
+    A.trades++;
+    const win=A.rand()<stake/(stake+take);
+    if(win){
+      A.hR-=A.kR*take; A.hS-=A.kS*take; A.prop+=take;
+      A.dayLoss=Math.max(0,A.dayLoss-take); A.dayPnl+=take;
+    }else{
+      A.hR+=A.kR*stake*A.o.c; A.hS+=A.kS*stake*A.o.c; A.prop-=stake; A.dayLoss+=stake;
+      A.dayPnl-=stake;
+      // the daily allowance is spent, so the day is over
+      if(A.dayLoss>=risk){A.dayList.push(A.dayPnl);A.dayPnl=0;A.day++;A.totDays++;
+        A.dayLoss=0;}
+    }
+    const newPeak=A.prop>A.peak+1e-9;
+    if(newPeak)A.peak=A.prop;
+    A.kR=Kof(A,A.hR,room(A));                              // the ratchet
+    push(A,win?(newPeak?"peak":"win"):"loss",
+         (win?"win +":"loss ")+(win?take.toFixed(2)+"%"+
+           (take<up-1e-9?" (closed at the daily cap)":""):"−"+stake.toFixed(2)+"%")
+         +(newPeak?"  → new peak, hedge re-sized":""));
+
+    // 2bp of slack on the PROFIT target, so a rounding residue does not
+    // show up as a phantom final trade - but NONE on the consistency
+    // leg, where settling 0.02% short puts best/net back over the limit.
+    if(A.prop>=tgtBase-0.02&&(A.o.cons<=0||A.prop>=reqTotal(A)-1e-9)){
+      if(A.phase==="eval"){
+        const cAt=consPct(A), nDays=A.dayList.length+1, over=A.prop-tgtBase;
+        const done=A.pIdx>=A.o.phases.length-1, justDid=A.pIdx+1;
+        const sunkNow=Math.max(0,A.cap-A.hR);
+        const note=(A.o.cons>0?"  · consistency "+cAt.toFixed(0)+"% over "+
+          nDays+" day"+(nDays>1?"s":"")+" ✓"+(over>0.05
+            ? "  (made "+(tgtBase+over).toFixed(2)+"% not "+
+              tgtBase.toFixed(2)+"% — consistency)":""):"");
+        A.phasePass.push(justDid-1);          // 0-based index of the A.phase cleared
+        if(done){A.phase="funded";A.everFunded=true;}
+        else {A.pIdx++;A.maxPh=Math.max(A.maxPh,A.pIdx);}
+        A.prop=0;A.peak=0;A.day=1;A.totDays++;A.dayLoss=0;A.dayList=[];A.dayPnl=0;
+        if(A.o.reset){A.kR=Kof(A,A.hR,A.o.mll);}
+        push(A,done?"pass":"phase", done
+          ? "ALL PHASES PASSED — "+fmt$(sunkNow)+" sunk, funded target "+
+            A.wdUse.toFixed(2)+"%"+note
+          : "PHASE "+justDid+" OF "+A.o.phases.length+" PASSED — "+
+            fmt$(sunkNow)+" sunk carried into phase "+(justDid+1)+
+            " (target "+A.o.phases[A.pIdx].toFixed(2)+"%)"+note);
+        // the phase has just been reset, so the pushed row would carry the
+        // NEXT phase's fresh 0% - put back what this one actually ended on
+        A.ev[A.ev.length-1].cons=cAt; A.ev[A.ev.length-1].days=nDays;
+        A.ev[A.ev.length-1].over=Math.max(0,over);
+      }else{
+        const gross=A.o.size*A.wdUse/100*A.o.split/100;
+        const cW=consPct(A), dW=A.dayList.length+1;
+        A.hR+=gross;A.hS+=gross;A.cash+=gross;A.withdrawals++;A.payouts++;
+        A.prop=0;A.peak=0;A.day=1;A.totDays++;A.dayLoss=0;A.dayList=[];A.dayPnl=0;
+        A.kR=Kof(A,A.hR,A.o.mll);
+        const done=A.hR>=A.cap;
+        if(done&&!A.graduated)A.graduated=true;
+        push(A,"withdraw","payout "+A.withdrawals+"  +"+fmt$(gross)+
+             (A.o.cons>0?"  · consistency "+cW.toFixed(0)+"% over "+dW+
+               " day"+(dW>1?"s":"")+(cW>A.o.cons?"  ⚠ OVER":" ✓"):"")+
+             (done?"  — SUNK CLEARED, GRADUATED":"  — "+
+              fmt$(A.cap-A.hR)+" still sunk"));
+        A.ev[A.ev.length-1].cons=cW; A.ev[A.ev.length-1].days=dW;
+        if(A.graduated){A.ending="graduated";A.alive=false;return "stop";}
+      }
+    }
+  return "go";
+}
+
+function accountResult(A){
+  if(!A.ending)A.ending="stalled — consistency could not be satisfied";
+  return {ev:A.ev,cap:A.cap,graduated:A.graduated,withdrawals:A.withdrawals,
+          attempts:A.attempt,cash:A.cash,usedR:A.usedR,wdUse:A.wdUse,
+          ending:A.ending,totDays:A.totDays,peakSunk:A.peakSunk,maxPh:A.maxPh,
+          everFunded:A.everFunded,phasePass:A.phasePass,payouts:A.payouts,
+          minCoverR:Math.min(...A.ev.map(e=>e.coverR)),
+          minCoverS:Math.min(...A.ev.map(e=>e.coverS))};
+}
+
+function simulate(o){
+  const A=newAccount(o);
+  while(A.alive&&A.guard++<4000){
+    if(stepAccount(A)==="stop")break;
+  }
+  return accountResult(A);
+}
+
+/* ---------- canvas chart helper -------------------------------------- */
+function setup(cv){
+  // The CSS height comes from the element's own height attribute, read ONCE.
+  // Reading cv.height here instead fed the backing-store size (already
+  // multiplied by the device pixel ratio) back in on every redraw, so the
+  // canvas grew by a factor of dpr on every hover frame.
+  if(!cv.dataset.cssh)cv.dataset.cssh=cv.getAttribute("height")||"220";
+  const r=window.devicePixelRatio||1, h=+cv.dataset.cssh, w=cv.clientWidth;
+  cv.style.height=h+"px";
+  const bw=Math.round(w*r), bh=Math.round(h*r);
+  if(cv.width!==bw)cv.width=bw;
+  if(cv.height!==bh)cv.height=bh;
+  const x=cv.getContext("2d"); x.setTransform(r,0,0,r,0,0);
+  x.clearRect(0,0,w,h); return {x,w,h};
+}
+function nice(lo,hi){
+  // 5 divisions, not 4 - at 4 a span of 23 snapped to a step of 10 and
+  // the plot wasted half its height on empty margin.
+  if(hi-lo<1e-9){hi=lo+1;}
+  const span=hi-lo, step=Math.pow(10,Math.floor(Math.log10(span/5)));
+  const m=[1,2,2.5,5,10].find(k=>span/5<=step*k)||10;
+  const s=step*m;
+  return {lo:Math.floor(lo/s)*s,hi:Math.ceil(hi/s)*s,step:s};
+}
+function axes(x,w,h,P,sc,fmtY,ticksX,label){
+  const ink3=CSS("--ink3"), line=CSS("--line");
+  x.font='500 10px '+CSS("--mono");
+  x.strokeStyle=line; x.lineWidth=1;
+  for(let v=sc.lo;v<=sc.hi+1e-9;v+=sc.step){
+    const py=sc.y(v);
+    x.beginPath();x.moveTo(P.l,py+.5);x.lineTo(w-P.r,py+.5);x.stroke();
+    x.fillStyle=ink3;x.textAlign="right";x.textBaseline="middle";
+    x.fillText(fmtY(v),P.l-7,py);
+  }
+  x.fillStyle=ink3;x.textAlign="center";x.textBaseline="top";
+  (ticksX||[]).forEach(t=>{
+    x.strokeStyle=line;
+    x.beginPath();x.moveTo(t.x+.5,h-P.b);x.lineTo(t.x+.5,h-P.b+4);x.stroke();
+    x.fillText(t.t,t.x,h-P.b+7);
+  });
+  if(label){x.textAlign="left";x.fillText(label,P.l,h-P.b+20);}
+}
+// Both charts share one padding and one x mapping, so a column on the prop
+// chart is the same trade as the column below it on the hedge chart.
+const PAD={l:62,r:16,t:12,b:34};
+function xmap(all,w){
+  return i=>PAD.l+(all.length<2?0:i/(all.length-1))*(w-PAD.l-PAD.r);
+}
+function xTicks(all,X,w){
+  const want=Math.max(2,Math.min(9,Math.floor((w-PAD.l-PAD.r)/95)));
+  const out=[],seen=new Set();
+  for(let j=0;j<want;j++){
+    const i=Math.round(j*(all.length-1)/(want-1)), lab=String(all[i].t);
+    if(seen.has(lab))continue;
+    seen.add(lab);out.push({t:lab,x:X(i)});
+  }
+  return out;
+}
+function scaleY(lo,hi,P,h){
+  const f=v=>P.t+(hi-v)/(hi-lo)*(h-P.t-P.b);
+  f.lo=lo;f.hi=hi;f.y=f;return f;
+}
+function line(x,pts,color,width,dash){
+  if(pts.length<2)return;
+  x.save();x.strokeStyle=color;x.lineWidth=width||2;
+  x.lineJoin="round";x.lineCap="round";
+  if(dash)x.setLineDash(dash);
+  x.beginPath();pts.forEach((p,i)=>i?x.lineTo(p[0],p[1]):x.moveTo(p[0],p[1]));
+  x.stroke();x.restore();
+}
+function tag(x,px,py,text,color,align){
+  x.save();x.font='600 10px '+CSS("--mono");
+  const wTxt=x.measureText(text).width, pad=4;
+  let tx=align==="left"?px:px-wTxt-pad*2;
+  x.fillStyle=CSS("--panel");x.globalAlpha=.85;
+  x.fillRect(tx,py-7,wTxt+pad*2,14);x.globalAlpha=1;
+  x.fillStyle=color;x.textAlign="left";x.textBaseline="middle";
+  x.fillText(text,tx+pad,py);x.restore();
+}
+
+/* ---------- draw ------------------------------------------------------ */
+let SIM=null, CUR=0, timer=null, MC=null;
+
+function drawProp(){
+  const cv=$("cProp"),{x,w,h}=setup(cv);
+  const P=PAD, ev=SIM.ev.slice(0,CUR+1), o=cfg();
+  const all=SIM.ev;
+  const lo=Math.min(-o.mll-1,...all.map(e=>Math.min(e.prop,e.fail)))-.5;
+  const hi=Math.max(...all.map(e=>Math.max(e.peak,e.tgt)))+1;
+  const n=nice(lo,hi), sc=scaleY(n.lo,n.hi,P,h);
+  const X=xmap(all,w);
+  axes(x,w,h,P,{lo:n.lo,hi:n.hi,step:n.step,y:sc},v=>v.toFixed(0)+"%",
+       xTicks(all,X,w),"trade #");
+
+  // Transitions, coloured by what happened. ONE marker per moment: a
+  // death and the rebuy on the next step are the same event to the eye,
+  // so only the death is drawn - marking both doubled every line.
+  x.save();
+  all.forEach((e,i)=>{
+    if(!EVK[e.kind]||!EVK[e.kind].mark)return;
+    const c=evColor(e.kind,e);
+    x.strokeStyle=c;x.lineWidth=1.5;x.setLineDash([3,4]);
+    x.globalAlpha=i<=CUR?.42:.15;
+    x.beginPath();x.moveTo(X(i)+.5,P.t+6);x.lineTo(X(i)+.5,h-P.b);x.stroke();
+    x.globalAlpha=i<=CUR?1:.32;
+    x.setLineDash([]);x.fillStyle=c;x.fillRect(X(i)-3,P.t,6,4);
+  });
+  x.restore();
+
+  // The target STEPS: 8% in phase 1, 5% in phase 2, the withdrawal when
+  // funded. Drawing one flat line would be a different product.
+  x.save();x.strokeStyle=CSS("--good");x.lineWidth=1.5;x.setLineDash([5,4]);
+  x.beginPath();
+  all.forEach((e,i)=>{
+    if(i)x.lineTo(X(i),sc(all[i-1].tgt));
+    x.lineTo(X(i),sc(e.tgt));
+  });
+  x.stroke();x.restore();
+  if(ev.length){
+    const lt=ev[ev.length-1].tgt;
+    tag(x,w-P.r,sc(lt),"target "+lt.toFixed(2)+"%",CSS("--good"));
+  }
+
+  if(ev.length){
+    line(x,ev.map((e,i)=>[X(i),sc(e.peak)]),CSS("--ink3"),1.5,[4,3]);
+    line(x,ev.map((e,i)=>[X(i),sc(e.fail)]),CSS("--crit"),2);
+    line(x,ev.map((e,i)=>[X(i),sc(e.prop)]),CSS("--s1"),2.5);
+    const last=ev[ev.length-1], lx=X(ev.length-1);
+    tag(x,lx-2,sc(last.fail),"fail "+last.fail.toFixed(1)+"%",CSS("--crit"));
+    x.fillStyle=CSS("--s1");x.beginPath();
+    x.arc(lx,sc(last.prop),4,0,7);x.fill();
+    x.strokeStyle=CSS("--panel");x.lineWidth=2;x.stroke();
+    crosshair(x,lx,P,h);
+  }
+  const e=SIM.ev[CUR];
+  $("propNote").textContent=
+    (o.dd==="trailing"
+      ? "The fail line is a staircase: it climbs with every new peak and never comes back down — until a phase pass or a payout resets it."
+      : "The fail line is flat. Where the account has been makes no difference to where it dies.")
+    +"  Step "+(CUR+1)+" of "+SIM.ev.length+" — "+e.label+".";
+}
+
+/* ---------- the hedge panel -------------------------------------------
+   One frame, one y-axis, three measures you switch between. Overlaying
+   all three on shared axes would be a triple-axis chart, and dollars,
+   dollars-per-percent and a percentage have no common scale - two lines
+   measured differently cannot be compared by eye. Ratcheted and static
+   DO share units, so those two overlay honestly, and the checkboxes let
+   you drop either one.                                                 */
+let MEAS="bal";
+const MEASURES={
+  bal:{title:"Hedge account balance",
+    fy:v=>"$"+Math.round(v).toLocaleString("en-US"),
+    R:e=>e.hR, S:e=>e.hS,
+    ref:()=>SIM.cap, refLabel:()=>"float+fee "+fmt$(SIM.cap),
+    note:"What is really in the hedge account. The dashed line is "+
+      "float + fee — exactly what a death has to hand back."},
+  k:{title:"K — hedge $ per 1% of prop move",
+    fy:v=>"$"+v.toFixed(0), R:e=>e.kR, S:e=>e.kS, step:true,
+    floorZero:true,
+    note:"The position size. A static hedge never re-sizes; the ratchet "+
+      "steps up at every new peak, and that is what holds cover at 100%."},
+  cov:{title:"Cover — would a fall to the fail line return float + fee?",
+    fy:v=>v.toFixed(0)+"%", R:e=>e.coverR*100, S:e=>e.coverS*100,
+    liveR:e=>e.sunkR>0.5, liveS:e=>e.sunkS>0.5,
+    ref:()=>100, refLabel:()=>"100% — whole", danger:true,
+    note:"The whole test. Anything under 100% is money the hedge cannot "+
+      "give back. Each line stops where its sunk clears and the hedge "+
+      "comes off."}
+};
+function drawHedge(){
+  const cv=$("cHedge"),{x,w,h}=setup(cv);
+  const P=PAD, all=SIM.ev, ev=all.slice(0,CUR+1), M=MEASURES[MEAS];
+  const onR=$("shR").checked, onS=$("shS").checked;
+  $("hedgeTitle").textContent=M.title;
+  $("hedgeNote").textContent=M.note;
+  const pick=[];
+  all.forEach(e=>{
+    if(onR&&(!M.liveR||M.liveR(e)))pick.push(M.R(e));
+    if(onS&&(!M.liveS||M.liveS(e)))pick.push(M.S(e));
+  });
+  if(M.ref)pick.push(M.ref());
+  if(M.floorZero)pick.push(0);
+  if(!pick.length)pick.push(0,1);
+  const n=nice(Math.min(...pick),Math.max(...pick));
+  const sc=scaleY(n.lo,n.hi,P,h), X=xmap(all,w);
+  if(M.danger&&M.ref){                       // tint everything under 100%
+    const y=sc(M.ref());
+    x.save();x.fillStyle=CSS("--crit");x.globalAlpha=.07;
+    x.fillRect(P.l,y,w-P.l-P.r,Math.max(0,(h-P.b)-y));x.restore();
+  }
+  axes(x,w,h,P,{...n,y:sc},M.fy,xTicks(all,X,w),"trade #");
+  // the same transition markers, so the columns read across both charts
+  x.save();
+  all.forEach((e,i)=>{
+    if(!EVK[e.kind]||!EVK[e.kind].mark)return;
+    x.strokeStyle=evColor(e.kind,e);x.lineWidth=1.5;x.setLineDash([3,4]);
+    x.globalAlpha=i<=CUR?.3:.12;
+    x.beginPath();x.moveTo(X(i)+.5,P.t);x.lineTo(X(i)+.5,h-P.b);x.stroke();
+  });
+  x.restore();
+  if(M.ref){
+    const y=sc(M.ref());
+    x.save();x.strokeStyle=CSS("--ink3");x.lineWidth=1.5;x.setLineDash([5,4]);
+    x.beginPath();x.moveTo(P.l,y+.5);x.lineTo(w-P.r,y+.5);x.stroke();
+    x.restore();
+    tag(x,w-P.r,y,M.refLabel(),CSS("--ink2"));
+  }
+  const pts=(get,live)=>{
+    const p=[];
+    ev.forEach((e,i)=>{
+      if(live&&!live(e))return;
+      if(M.step&&p.length)p.push([X(i),p[p.length-1][1]]);
+      p.push([X(i),sc(get(e))]);
+    });
+    return p;
+  };
+  if(onS)line(x,pts(M.S,M.liveS),CSS("--s2"),2);
+  if(onR)line(x,pts(M.R,M.liveR),CSS("--s1"),2.5);
+  if(ev.length)crosshair(x,X(ev.length-1),P,h);
+}
+
+function drawTiles(){
+  const e=SIM.ev[CUR], o=cfg();
+  const row=(k,v,cls)=>'<div class="srow"><span class="k">'+k+
+    '</span><span class="v '+(cls||"")+'">'+v+"</span></div>";
+
+  $("sPhase").textContent=e.phase==="eval"
+    ? (e.nph>1?"Phase "+(e.pi+1)+"/"+e.nph:"Eval")
+    : "Funded";
+  $("sWhere").innerHTML="attempt "+e.attempt+" · trade "+e.t+" · day "+
+    e.days+"<br>step "+(CUR+1)+" of "+SIM.ev.length+
+    "<br>target "+e.tgt.toFixed(2)+"%";
+
+  // Consistency is NOT a breach when it is over - FTMO makes you keep
+  // trading until it comes back under - so it reads amber, not red.
+  const consOver=o.cons>0&&e.cons>o.cons;
+  $("sProp").innerHTML=
+    row("balance",fmtP(e.prop),e.prop>0?"pos":(e.prop<0?"neg":""))+
+    row("peak",fmtP(e.peak))+
+    row("fail line",fmtP(e.fail),"neg")+
+    row("room left",fmtP(e.room))+
+    row("consistency",o.cons>0?(e.cons?e.cons.toFixed(0)+"%":"—"):"n/a",
+        consOver?"warnv":(o.cons>0&&e.cons?"pos":""))+
+    row("days traded",String(e.days));
+
+  // Everything the lineage is accounting for: still liquid + already
+   // spent. Green once it is at or above what has to be returned.
+  const tot=e.hR+e.sunkR, whole=tot>=SIM.cap-0.5;
+  $("sTotal").innerHTML=
+    '<div class="k">total capital</div><div class="v'+(whole?" pos":"")+
+    '">'+fmt$(tot)+'</div>'+
+    '<div class="sub">'+fmt$(e.hR)+' still in the account + '+
+    fmt$(e.sunkR)+' sunk'+(whole?"":" · "+fmt$(SIM.cap-tot)+" short")+
+    '</div>';
+
+  $("sHedge").innerHTML=
+    row("sunk",fmt$(e.sunkR))+
+    row("K per 1%","$"+e.kR.toFixed(2))+
+    row("balance",fmt$(e.hR))+
+    row("must return",fmt$(SIM.cap));
+
+}
+
+function crosshair(x,px,P,h){
+  x.save();x.strokeStyle=CSS("--ink3");x.globalAlpha=.35;x.lineWidth=1;
+  x.setLineDash([2,3]);
+  x.beginPath();x.moveTo(px+.5,P.t);x.lineTo(px+.5,h-P.b);x.stroke();
+  x.restore();
+}
+function drawAll(){drawTiles();drawProp();drawHedge();}
+
+/* ---------- recommendations -------------------------------------------
+   Both are derived from the CURRENT settings, not from the last run, so
+   they move the moment anything changes. The float one is honest only as
+   a tail figure, so it comes from a quick Monte Carlo rather than a
+   closed form - random paths take more peak steps than the average.
+   Note the sunk never depends on the float: S starts at the fee whatever
+   the float is, so the probe can use any float and the answer holds.   */
+let REC={target:0,float:0,sunk:0,why:"sunk",sunkOnly:0,consFloor:0};
+function recommend(){
+  const o=cfg(), q=(a,p)=>
+    a.length?a[Math.min(a.length-1,Math.floor(p*(a.length-1)))]:0;
+  const probe={...o,float:50000};
+  const sunks=[];
+  for(let i=0;i<400;i++){
+    const p=simulate({...probe,seed:o.seed+i*104729}).ev.find(
+      e=>e.kind==="pass");
+    if(p)sunks.push(p.sunkR);
+  }
+  sunks.sort((a,b)=>a-b);
+  const sunk90=q(sunks,.9);
+  const sol=sunk90?solveWd(sunk90,o)
+    :{w:Math.max(0.25,o.mll*0.1),sunkOnly:Math.max(0.25,o.mll*0.1),
+      consFloor:0,why:"sunk",capped:false};
+  const tgt=sol.w;
+  const used=[];
+  for(let i=0;i<400;i++){
+    const r=simulate({...probe,wd:tgt,seed:o.seed+i*104729});
+    if(r.graduated)used.push(r.usedR);
+  }
+  used.sort((a,b)=>a-b);
+  return {target:tgt,sunk:sunk90,float:Math.ceil(q(used,.99)/50)*50,
+          why:sol.why,sunkOnly:sol.sunkOnly,consFloor:sol.consFloor,
+          capped:sol.capped};
+}
+
+
+function paintRec(){
+  REC=recommend();
+  const o=cfg();
+  const wd=parseFloat($("wd").value)||0, fl=parseFloat($("float").value)||0;
+  // A day cannot be split, so if ONE win already exceeds the allowed
+  // share of the target, no amount of operator discipline complies.
+  // Phase summary.
+  $("recPh").textContent=PHASES.length===1
+    ? "single phase · "+PHASES[0].toFixed(2)+"% to pass"
+    : PHASES.length+" phases · "+PHASES.map(v=>v.toFixed(2)+"%").join(" then ")+
+      " · a failure at any phase restarts at phase 1";
+
+  // The daily cap is a share of EACH phase's own target, so one number
+  // serves a 10% eval, a 5% second phase and a 4% withdrawal. A day
+  // cannot be split, so if one win is bigger than that phase's cap the
+  // Best Day is oversized whatever the operator does.
+  const rd=$("recD"), dp=parseFloat($("dpct").value)||0;
+  if(o.cons<=0){
+    rd.textContent="no consistency rule — not used";
+    rd.classList.remove("warn"); $("dpct").classList.remove("under");
+  }else{
+    const legs=PHASES.map((t,i)=>({n:"P"+(i+1),t,win:o.erisk*o.rr}))
+      .concat([{n:"funded",t:wd,win:o.frisk*o.rr}]);
+      const over=legs.filter(L=>L.win>L.t*dp/100+1e-9);
+    rd.textContent="% of each phase target · "+
+      legs.map(L=>L.n+" "+(L.t*dp/100).toFixed(2)+"%").join(" · ")+
+      (over.length?"  — ONE WIN TOO BIG IN "+over.map(L=>L.n).join(", "):" ✓");
+    rd.classList.toggle("warn",over.length>0||dp>o.cons+1e-9);
+    $("dpct").classList.toggle("under",dp>o.cons+1e-9);
+    rd.title=over.length
+      ? "In "+over.map(L=>L.n).join(", ")+" a single win is larger than "+
+        dp+"% of that phase's target, and a day cannot be split. The Best "+
+        "Day will always breach, so you will be forced to trade past the "+
+        "target. Cut the risk there or raise that target."
+      : "Each day is capped at this share of the phase it is in. At or "+
+        "below the consistency limit, the Best Day can never force an "+
+        "overshoot.";
+  }
+  const uW=wd<REC.target-0.005, uF=fl<REC.float;
+  // Name the binding rule. "clears $1,558 sunk" under a 6.00% that the
+  // sunk had no part in setting is not a shorter explanation, it is a
+  // wrong one.
+  $("recWd").textContent = REC.why==="cons"
+    ? "rec. "+REC.target.toFixed(2)+"% — forced by the "+o.cons+
+      "% consistency rule, not by the sunk. One "+
+      (o.frisk*o.rr).toFixed(2)+"% win is a whole day, and a day may not "+
+      "exceed "+o.cons+"% of the profit you withdraw. Clearing "+
+      fmt$(REC.sunk)+" on its own would need only "+
+      REC.sunkOnly.toFixed(2)+"% — lower the funded risk to lower this."
+    : "rec. "+REC.target.toFixed(2)+"% · clears "+fmt$(REC.sunk)+
+      " sunk on payout 1 and leaves "+fmt$(o.fee)+" — the next fee";
+  $("recWd").title=REC.consFloor
+    ? "sunk-clearing needs "+REC.sunkOnly.toFixed(2)+
+      "% · consistency needs "+REC.consFloor.toFixed(2)+
+      "% · the recommendation is the larger of the two"
+    : "";
+  $("recFloat").textContent="rec. "+fmt$(REC.float)+" · 99th pct";
+  $("recWd").classList.toggle("warn",uW);
+  $("recFloat").classList.toggle("warn",uF);
+  $("wd").classList.toggle("under",uW);
+  $("float").classList.toggle("under",uF);
+  $("wd").title=uW?(REC.why==="cons"
+    ? "Below the recommendation - the consistency rule will force the "+
+      "account to keep trading past this target, so it is not the target "+
+      "it will actually withdraw at."
+    : "Below the recommendation - the first payout will not clear the "+
+      "sunk, so the account has to survive another cycle."):"";
+  $("float").title=uF?"Below the recommendation - the float can run dry "+
+    "before the hedge has been repaid.":"";
+}
+function refresh(){paintRec();run();}
+
+/* ---------- Monte Carlo ----------------------------------------------
+   Two populations, answering different questions. Per LINEAGE: did the
+   factory ever get a risk-free funded account out, how many challenges
+   did it burn, how long did it take. Per CHALLENGE: the firm's own pass
+   rates, which is what you hold against a firm's published numbers.   */
+const Q=(a,p)=>a.length?a[Math.min(a.length-1,Math.floor(p*(a.length-1)))]:0;
+function runMC(){
+  const base=cfg();
+  const N=Math.max(100,Math.min(20000,parseInt($("mcN").value,10)||2000));
+  const keep=Math.min(500,N), nph=base.phases.length;
+  const paths=[],atts=[],trades=[],days=[],used=[],minR=[],minS=[],cash=[],
+        pkSunk=[],gAtt=[];
+  let grad=0,everF=0,chal=0,pays=0;
+  const cleared=new Array(nph).fill(0);
+  for(let i=0;i<N;i++){
+    const r=simulate({...base,seed:base.seed+i*7919});
+    if(i<keep)paths.push(r.ev.map(e=>e.hR));
+    if(r.graduated){grad++;used.push(r.usedR);gAtt.push(r.attempts);}
+    if(r.everFunded)everF++;
+    chal+=r.attempts; pays+=r.payouts;
+    r.phasePass.forEach(k=>{if(cleared[k]!==undefined)cleared[k]++;});
+    atts.push(r.attempts); trades.push(r.ev[r.ev.length-1].t);
+    days.push(r.totDays); minR.push(r.minCoverR); minS.push(r.minCoverS);
+    cash.push(r.cash); pkSunk.push(r.peakSunk);
+  }
+  [used,atts,trades,days,minR,minS,cash,pkSunk,gAtt]
+    .forEach(a=>a.sort((x,y)=>x-y));
+  const mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
+  MC={N,keep,paths,nph,grad,chal,pays,cleared,used,atts,trades,days,
+      minR,minS,cash,pkSunk,gAtt,phases:base.phases.slice(),
+      p50:Q(used,.5),p95:Q(used,.95),p99:Q(used,.99),
+      max:used[used.length-1]||0,covR:Q(minR,0),covS:Q(minS,0),
+      cashMean:mean(cash),cap:base.float+base.fee};
+
+  const g=(t,rows)=>'<div class="mcg"><p class="eyebrow">'+t+"</p>"+
+    rows.map(r=>'<div class="srow"><span class="k">'+r[0]+
+      '</span><span class="v '+(r[2]||"")+'">'+r[1]+"</span></div>").join("")+
+    "</div>";
+  const phaseRows=base.phases.map((t,k)=>
+    ["cleared phase "+(k+1)+" ("+t.toFixed(2)+"%)",
+     (100*cleared[k]/Math.max(1,chal)).toFixed(1)+"%"]);
+  $("mcStats").innerHTML=
+    g("Outcome · per lineage",[
+      ["lineages",N.toLocaleString("en-US")],
+      ["graduated",(100*grad/N).toFixed(1)+"%",grad===N?"pos":""],
+      ["hit the "+MAX_ATTEMPTS+"-challenge cap",
+        (100*(N-grad)/N).toFixed(1)+"%",N-grad?"warnv":""],
+      ["challenges · med / p90",Q(gAtt,.5)+" / "+Q(gAtt,.9)],
+      ["net cash · mean",fmt$(MC.cashMean),MC.cashMean>0?"pos":"neg"]])+
+    g("Progress · per challenge",phaseRows.concat([
+      ["reached funded",(100*everF/Math.max(1,chal)).toFixed(1)+"%"],
+      ["payouts taken",pays.toLocaleString("en-US")]]))+
+    g("Time to graduate",[
+      ["trades · med / p90",Q(trades,.5)+" / "+Q(trades,.9)],
+      ["trading days · med / p90",Q(days,.5)+" / "+Q(days,.9)],
+      ["peak sunk · med / p99",fmt$(Q(pkSunk,.5))+" / "+fmt$(Q(pkSunk,.99))]])+
+    g("Float needed",[
+      ["median",fmt$(MC.p50)],["95th",fmt$(MC.p95)],
+      ["99th",fmt$(MC.p99),"warnv"],["worst seen",fmt$(MC.max)]])+
+    g("Cover · worst of all",[
+      ["ratcheted",(MC.covR*100).toFixed(1)+"%",
+        MC.covR>=0.9995?"pos":"neg"],
+      ["static K",(MC.covS*100).toFixed(1)+"%",
+        MC.covS>=0.9995?"pos":"neg"],
+      ["static K · median",(Q(minS,.5)*100).toFixed(1)+"%"]]);
+
+  const vd=$("mcVerdict");vd.hidden=false;
+  vd.innerHTML="Worst cover anywhere in "+N.toLocaleString("en-US")+
+    " lineages — ratcheted <b>"+(MC.covR*100).toFixed(1)+
+    "%</b>, static <b>"+(MC.covS*100).toFixed(1)+"%</b>. "+(MC.covS<0.9995
+      ? "A static hedge leaves money on the table here; the ratchet does not."
+      : "Both hold under this drawdown rule — the ratchet costs nothing and "+
+        "only earns its keep when the fail line trails.");
+  drawMC();
+}
+function drawMC(){drawSpag();drawFunnel();drawHist();drawAtt();}
+
+/* ---------- Monte Carlo charts --------------------------------------- */
+function empty(cv,msg){
+  const {x,w,h}=setup(cv);
+  x.fillStyle=CSS("--ink3");x.font='500 12px '+CSS("--font");
+  x.textAlign="center";x.textBaseline="middle";x.fillText(msg,w/2,h/2);
+  return null;
+}
+function drawSpag(){
+  const cv=$("cSpag");
+  if(!MC||!MC.paths.length)return empty(cv,"Run the Monte Carlo to fill this");
+  const {x,w,h}=setup(cv);
+  const P={l:62,r:16,t:12,b:30};
+  const want=Math.max(1,Math.min(MC.keep,
+    parseInt($("mcPaths").value,10)||100));
+  const show=MC.paths.slice(0,want);
+  const len=Math.max(...show.map(p=>p.length));
+  const vals=show.flat().concat([MC.cap,0]);
+  const n=nice(Math.min(...vals),Math.max(...vals));
+  const sc=scaleY(n.lo,n.hi,P,h);
+  const X=i=>P.l+(len<2?0:i/(len-1))*(w-P.l-P.r);
+  const ticks=[0,.25,.5,.75,1].map(f=>({t:String(Math.round(f*(len-1))),
+    x:P.l+f*(w-P.l-P.r)}));
+  axes(x,w,h,P,{...n,y:sc},v=>"$"+Math.round(v).toLocaleString("en-US"),
+       ticks,"step");
+  // the cloud: faint, so density reads as shade
+  x.save();
+  x.globalAlpha=Math.max(.05,Math.min(.4,14/show.length));
+  x.strokeStyle=CSS("--s1");x.lineWidth=1;
+  show.forEach(p=>{
+    x.beginPath();
+    p.forEach((v,i)=>i?x.lineTo(X(i),sc(v)):x.moveTo(X(i),sc(v)));
+    x.stroke();
+  });
+  x.restore();
+  // pointwise median over the paths still running at that step
+  const med=[];
+  for(let i=0;i<len;i++){
+    const col=show.filter(p=>i<p.length).map(p=>p[i]).sort((a,b)=>a-b);
+    if(col.length<Math.max(3,show.length*0.05))break;
+    med.push([X(i),sc(col[col.length>>1])]);
+  }
+  line(x,med,CSS("--s2"),2.5);
+  x.save();x.strokeStyle=CSS("--ink3");x.lineWidth=1.5;x.setLineDash([5,4]);
+  x.beginPath();x.moveTo(P.l,sc(MC.cap)+.5);x.lineTo(w-P.r,sc(MC.cap)+.5);
+  x.stroke();x.restore();
+  tag(x,w-P.r,sc(MC.cap),"float+fee "+fmt$(MC.cap),CSS("--ink2"));
+  if(med.length)tag(x,med[med.length-1][0]+2,med[med.length-1][1],
+                    "median",CSS("--s2"),"left");
+  x.fillStyle=CSS("--ink3");x.font='500 10px '+CSS("--mono");
+  x.textAlign="left";x.textBaseline="top";
+  x.fillText(show.length+" of "+MC.N+" lineages",P.l,P.t);
+}
+function drawFunnel(){
+  const cv=$("cFunnel");
+  if(!MC)return empty(cv,"Run the Monte Carlo to fill this");
+  const {x,w,h}=setup(cv);
+  const P={l:132,r:58,t:14,b:14};
+  const rows=MC.phases.map((t,k)=>
+    ["cleared P"+(k+1)+"  "+t.toFixed(1)+"%",MC.cleared[k]])
+    .concat([["graduated",MC.grad]]);
+  const base=Math.max(MC.chal,1);
+  const bw=w-P.l-P.r, bh=(h-P.t-P.b)/rows.length, pad=Math.min(9,bh*0.3);
+  x.font='500 11px '+CSS("--font");
+  rows.forEach((r,i)=>{
+    const y=P.t+i*bh, frac=Math.min(1,r[1]/base);
+    x.fillStyle=CSS("--sunk");
+    x.fillRect(P.l,y+pad/2,bw,bh-pad);
+    x.fillStyle=i===rows.length-1?CSS("--good"):CSS("--s1");
+    x.fillRect(P.l,y+pad/2,Math.max(2,bw*frac),bh-pad);
+    x.fillStyle=CSS("--ink2");x.textAlign="right";x.textBaseline="middle";
+    x.fillText(r[0],P.l-9,y+bh/2);
+    x.font='600 11px '+CSS("--mono");
+    x.fillStyle=CSS("--ink");x.textAlign="left";
+    x.fillText((100*frac).toFixed(1)+"%",P.l+bw+7,y+bh/2);
+    x.font='500 11px '+CSS("--font");
+  });
+  x.fillStyle=CSS("--ink3");x.font='500 10px '+CSS("--mono");
+  x.textAlign="left";x.textBaseline="top";
+  x.fillText("of "+MC.chal.toLocaleString("en-US")+" challenges bought",
+             P.l,h-P.b-2);
+}
+function drawAtt(){
+  const cv=$("cAtt");
+  if(!MC||!MC.gAtt.length)return empty(cv,"Run the Monte Carlo to fill this");
+  const {x,w,h}=setup(cv);
+  const P={l:46,r:14,t:12,b:28};
+  const hi=Math.min(MAX_ATTEMPTS,Math.max(1,MC.gAtt[MC.gAtt.length-1]));
+  const B=Math.min(hi,20), bins=new Array(B).fill(0);
+  MC.gAtt.forEach(v=>bins[Math.min(B-1,v-1)]++);
+  const n=nice(0,Math.max(...bins)), sc=scaleY(n.lo,n.hi,P,h);
+  const bwPx=(w-P.l-P.r)/B;
+  const ticks=[];
+  for(let i=0;i<B;i++)
+    if(B<=10||i%Math.ceil(B/8)===0)
+      ticks.push({t:String(i+1)+(i===B-1&&hi>B?"+":""),
+                  x:P.l+(i+.5)*bwPx});
+  axes(x,w,h,P,{...n,y:sc},v=>v.toFixed(0),ticks,"challenges");
+  bins.forEach((v,i)=>{
+    const bx=P.l+i*bwPx, by=sc(v);
+    if((h-P.b)-by<=0)return;
+    x.fillStyle=i===0?CSS("--good"):CSS("--s1");
+    x.fillRect(bx+1,by,Math.max(1,bwPx-2),(h-P.b)-by);
+  });
+  x.fillStyle=CSS("--ink3");x.font='500 10px '+CSS("--mono");
+  x.textAlign="left";x.textBaseline="top";
+  x.fillText("median "+Q(MC.gAtt,.5)+" · p90 "+Q(MC.gAtt,.9),P.l,P.t);
+}
+function drawHist(){
+  const cv=$("cHist");
+  if(!MC||!MC.used.length)
+    return empty(cv,"Run the Monte Carlo to fill this");
+  const {x,w,h}=setup(cv);
+  const P={l:46,r:14,t:12,b:28};
+  const lo=0,hi=Math.max(MC.max,1),B=26,bw=(hi-lo)/B;
+  const bins=new Array(B).fill(0);
+  MC.used.forEach(v=>bins[Math.min(B-1,Math.floor((v-lo)/bw))]++);
+  const n=nice(0,Math.max(...bins)), sc=scaleY(n.lo,n.hi,P,h);
+  const ticks=[0,.5,1].map(f=>({t:"$"+Math.round(lo+f*(hi-lo)).toLocaleString("en-US"),
+    x:P.l+f*(w-P.l-P.r)}));
+  axes(x,w,h,P,{...n,y:sc},v=>v.toFixed(0),ticks);
+  const gap=2, bwPx=(w-P.l-P.r)/B;
+  bins.forEach((v,i)=>{
+    const bx=P.l+i*bwPx, by=sc(v), bh=(h-P.b)-by;
+    if(bh<=0)return;
+    x.fillStyle=CSS("--s1");
+    const r=Math.min(4,bwPx/3);
+    x.beginPath();
+    x.moveTo(bx+gap/2,h-P.b);x.lineTo(bx+gap/2,by+r);
+    x.quadraticCurveTo(bx+gap/2,by,bx+gap/2+r,by);
+    x.lineTo(bx+bwPx-gap/2-r,by);
+    x.quadraticCurveTo(bx+bwPx-gap/2,by,bx+bwPx-gap/2,by+r);
+    x.lineTo(bx+bwPx-gap/2,h-P.b);x.closePath();x.fill();
+  });
+  [["p95",CSS("--s2"),"95th"],["p99",CSS("--crit"),"99th"]].forEach(([k,c,lab])=>{
+    const px=P.l+(MC[k]-lo)/(hi-lo)*(w-P.l-P.r);
+    x.save();x.strokeStyle=c;x.lineWidth=1.5;x.setLineDash([4,3]);
+    x.beginPath();x.moveTo(px,P.t);x.lineTo(px,h-P.b);x.stroke();x.restore();
+    tag(x,px+2,P.t+8,lab+" "+fmt$(MC[k]),c,"left");
+  });
+}
+
+/* ---------- transport ------------------------------------------------- */
+const EVK={open:{t:"Opened",mark:0},win:{t:"Win",mark:0},
+  loss:{t:"Loss",mark:0},peak:{t:"New peak",mark:0},
+  pass:{t:"All phases passed",mark:1},phase:{t:"Phase passed",mark:1},
+  rebuy:{t:"Eval failed - rebuy",mark:0},
+  dead:{t:"Account dead",mark:1},withdraw:{t:"Payout",mark:1}};
+function evColor(k,e){
+  if(k==="pass")return CSS("--good");
+  if(k==="phase")return CSS("--s3");
+  if(k==="withdraw")                      // amber if it did not clear
+    return (e&&e.sunkR>0.5)?CSS("--warn"):CSS("--s1");
+  if(k==="dead"||k==="rebuy")return CSS("--crit");
+  if(k==="peak")return CSS("--s2");
+  return CSS("--ink");
+}
+function run(){
+  stop();
+  const o=cfg();
+  SIM=simulate(o);
+  CUR=SIM.ev.length-1;
+  const how=SIM.ending==="graduated"
+    ? "GRADUATED on payout "+SIM.withdrawals+" — sunk recovered, hedge off, "+
+      "float released."
+    : SIM.ending==="died funded"
+      ? "Died funded, before the sunk cleared. The hedge handed back "+
+        fmt$(SIM.cap)+" — float and fee, whole."
+      : SIM.ending==="failed the eval"
+        ? "Failed the eval. The hedge handed back float and fee."
+        : /^gave up/.test(SIM.ending)
+          ? "Never graduated — "+SIM.ending+". Every one of them handed the "+
+            "money back, so the cost was time, not cash."
+          : "Stopped: "+SIM.ending+".";
+  const short=REC.target&&o.wd<REC.target-0.005;
+  $("runNote").textContent=how+"  "+SIM.attempts+" attempt"+
+    (SIM.attempts>1?"s":"")+", "+SIM.ev.length+" events, "+SIM.withdrawals+
+    " payout"+(SIM.withdrawals===1?"":"s")+", target "+
+    SIM.wdUse.toFixed(2)+"%. Float drawn down "+fmt$(SIM.usedR)+"."+
+    (short?"  ⚠ The target is under the recommended "+
+      REC.target.toFixed(2)+"%, "+(REC.why==="cons"
+        ? "which the "+o.cons+"% consistency rule sets: one win is a whole "+
+          "day and cannot be more than "+o.cons+"% of what you withdraw, so "+
+          "the account is forced to keep trading past this target."
+        : "so a payout does not clear the sunk and the account has to keep "+
+          "trading for another one - that is why there is more than one.")
+      :"");
+  // The bar is one line and clips, so the whole sentence lives in the
+  // tooltip. Clipping text with no way to read it is just losing it.
+  $("runNote").title=$("runNote").textContent;
+  rememberCurrent();
+  drawAll();
+}
+function stop(){if(timer){clearInterval(timer);timer=null;$("bPlay").textContent="Play";}}
+$("bRun").onclick=run;
+$("bStep").onclick=()=>{stop();CUR=(CUR+1)%SIM.ev.length;drawAll();};
+$("bNew").onclick=()=>{$("seed").value=Math.floor(Math.random()*99999);run();};
+$("bReset").onclick=()=>{clearSettings();OVER={};CUSTOM={};
+  loadPreset(active);$("seed").value=7;
+  $("rebuy").value="1";paintRec();applyRec();
+  paintPresets();refresh();saveSettings();
+  $("saveNote").textContent="Every profile is back to its shipped rules.";};
+document.querySelectorAll(".mini[data-auto]").forEach(b=>{
+  b.onclick=()=>{
+    const f=b.dataset.auto;
+    $(f).value=f==="wd"?REC.target.toFixed(2)
+            :f==="dpct"?(parseFloat($("cons").value)||50)
+            :REC.float;
+    saveSettings();refresh();
+  };
+});
+$("bPlay").onclick=()=>{
+  if(timer){stop();return;}
+  if(CUR>=SIM.ev.length-1)CUR=0;
+  $("bPlay").textContent="Pause";
+  timer=setInterval(()=>{
+    if(CUR>=SIM.ev.length-1){stop();return;}
+    CUR++;drawAll();
+  },140);
+};
+$("bMC").onclick=()=>{const b=$("bMC");b.textContent="Running…";
+  setTimeout(()=>{runMC();b.textContent="Run";},16);};
+$("mcPaths").addEventListener("change",()=>{if(MC)drawSpag();});
+let rfT;
+ALLF.forEach(f=>$(f).addEventListener("change",()=>{
+  clearTimeout(rfT);rfT=setTimeout(refresh,60);}));
+
+function showTip(e,evt){
+  const t=$("tip"), k=EVK[e.kind]||{t:e.kind};
+  const rows=[["prop",fmtP(e.prop)],["peak",fmtP(e.peak)],
+    ["fail line",fmtP(e.fail)],["room",fmtP(e.room)],
+    ["best day",e.cons?e.cons.toFixed(0)+"% of net, over "+e.days+"d":"—"],
+    ["sunk S",fmt$(e.sunkR)],["K /1%","$"+e.kR.toFixed(2)],
+    ["hedge",fmt$(e.hR)],
+    ["cover",e.sunkR<=0.5?"cleared":(e.coverR*100).toFixed(1)+"%"]];
+  t.innerHTML='<div class="ts">trade '+e.t+" · step "+(CUR+1)+" of "+
+    SIM.ev.length+" · "+
+    (e.phase==="eval"?"eval #"+e.attempt:"funded")+"</div>"+
+    '<div class="th" style="color:'+evColor(e.kind,e)+'">'+k.t+"</div>"+
+    '<div class="tr" style="margin-bottom:.3rem"><span>'+e.label+
+    "</span></div>"+
+    rows.map(r=>'<div class="tr"><span>'+r[0]+"</span><b>"+r[1]+
+      "</b></div>").join("");
+  t.hidden=false;
+  const w=t.offsetWidth,h=t.offsetHeight;
+  let px=evt.clientX+16,py=evt.clientY+16;
+  if(px+w>innerWidth-8)px=evt.clientX-w-16;
+  if(py+h>innerHeight-8)py=Math.max(8,evt.clientY-h-16);
+  t.style.left=px+"px";t.style.top=py+"px";
+}
+$("measure").querySelectorAll("button").forEach(b=>{
+  b.onclick=()=>{
+    MEAS=b.dataset.m;
+    $("measure").querySelectorAll("button").forEach(o=>
+      o.classList.toggle("on",o===b));
+    drawHedge();
+  };
+});
+["shR","shS"].forEach(id=>$(id).addEventListener("change",()=>{
+  $("lblR").classList.toggle("off",!$("shR").checked);
+  $("lblS").classList.toggle("off",!$("shS").checked);
+  drawHedge();
+}));
+let hovRaf=0;
+["cProp","cHedge"].forEach(id=>{
+  const cv=$(id);
+  cv.addEventListener("pointermove",e=>{
+    if(!SIM)return;
+    const r=cv.getBoundingClientRect();
+    const f=Math.max(0,Math.min(1,
+      (e.clientX-r.left-PAD.l)/(r.width-PAD.l-PAD.r)));
+    const i=Math.round(f*(SIM.ev.length-1));
+    stop();
+    if(i!==CUR){
+      CUR=i;
+      if(!hovRaf)hovRaf=requestAnimationFrame(()=>{hovRaf=0;drawAll();});
+    }
+    showTip(SIM.ev[CUR],e);
+  });
+  cv.addEventListener("pointerleave",()=>{$("tip").hidden=true;});
+});
+
+let rt;
+addEventListener("resize",()=>{clearTimeout(rt);rt=setTimeout(()=>{
+  if(SIM){drawAll();drawMC();}},140);});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{
+  if(SIM){drawAll();drawMC();}});
+
+$("phAdd").onclick=()=>{PHASES.push(5);paintPhases();rememberCurrent();
+  refresh();};
+$("phDel").onclick=()=>{if(PHASES.length>1){PHASES.pop();paintPhases();
+  rememberCurrent();refresh();}};
+$("bSave").onclick=saveProfile;
+/* Settings already save themselves on every change, but `change` does not
+   fire for a field typed into and not yet left -- which is exactly when
+   someone reaches for Save. So this reads the boxes as they stand, commits
+   them, and says which profile got them. */
+$("bSaveProfile").onclick=()=>{
+  rememberCurrent(); refresh();
+  const nm=(allFirms()[active]||{}).name||active;
+  $("saveNote").textContent="Saved to “"+nm+
+    "”. These numbers come back whenever you pick it.";
+};
+$("bResetProfile").onclick=resetProfile;
+$("pname").addEventListener("keydown",e=>{
+  if(e.key==="Enter"){e.preventDefault();saveProfile();}});
+
+$("seed").value=7;
+const had=restoreSettings();   // sets active / CUSTOM / OVER, writes no field
+loadPreset(active);            // shipped rules, then this profile's own
+paintRec();
+if(!had)applyRec();
+$("saveNote").textContent=had
+  ? "Restored your last settings from this browser. “Defaults” clears them."
+  : "Target and float start at the recommendation. Change either and it "+
+    "sticks; “auto” puts the recommendation back.";
+wirePanels();fitRail();
+paintPresets();refresh();drawMC();
+})();
+</script>
