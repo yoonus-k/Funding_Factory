@@ -340,6 +340,55 @@ input.under{border-color:var(--crit)}
       <!-- Bottom of the settings, because that is where you are when you
            finish changing them. Save commits what is on screen to the
            profile that is selected; Reset puts that one profile back. -->
+      <details class="card" id="pFleet">
+        <summary>Fleet &mdash; many on one float<span class="chev">&rsaquo;</span></summary>
+        <div class="dbody">
+        <p class="note" style="margin-top:0">Several prop accounts hedged on
+          <b>one</b> float. They take turns: 1, 2, 3, 1&hellip; An account
+          whose turn comes up with too little float is <b>blocked</b> and
+          waits. The firm and trading settings above apply to every one.</p>
+        <div class="grid2">
+          <div><label for="fn">Accounts</label>
+            <input type="number" id="fn" value="3" min="1" max="8" step="1"></div>
+          <div><label for="ffloat">Shared float $</label>
+            <input type="number" id="ffloat" value="6000" step="500"></div>
+          <div><label for="flag">Payout lag (days)</label>
+            <input type="number" id="flag" value="5" step="1"></div>
+          <div><label for="ftpd">Trades / day each</label>
+            <input type="number" id="ftpd" value="2" step="1"></div>
+          <div><label for="fmargin">Margin floor $</label>
+            <input type="number" id="fmargin" value="0" step="100"></div>
+          <div><label for="fsafety">Reserve &times;</label>
+            <input type="number" id="fsafety" value="1" step="0.1"></div>
+          <div><label for="fdays">Max days</label>
+            <input type="number" id="fdays" value="900" step="50"></div>
+          <div><label for="fseed">Seed</label>
+            <input type="number" id="fseed" value="7" step="1"></div>
+          <div style="grid-column:1/-1">
+            <label for="fpolicy">When the float is short</label>
+            <select id="fpolicy">
+              <option value="block">Block &mdash; the account waits its turn</option>
+              <option value="naked">Trade anyway, unhedged</option>
+            </select>
+            <div class="rec">Blocking only works live if something can hold
+              the prop account back.</div></div>
+          <!-- The WRONG version, kept so the failure can be shown rather
+               than asserted. See invariant I3. -->
+          <label class="hint" style="grid-column:1/-1">
+            <input type="checkbox" id="fkshared">
+            size K from the shared balance (wrong &mdash; over-covers)</label>
+        </div>
+        <div class="savebar" style="margin-top:.6rem">
+          <button type="button" id="bFleet" class="on">Run fleet</button>
+          <button type="button" id="bFleetMC">Monte Carlo</button>
+        </div>
+        <div class="grid2" style="margin-top:.5rem">
+          <div><label for="fmcN">MC fleets</label>
+            <input type="number" id="fmcN" value="600" step="100"></div>
+        </div>
+        </div>
+      </details>
+
       <div class="savebar">
         <button type="button" id="bSaveProfile" class="on">Save settings</button>
         <button type="button" id="bResetProfile">Reset</button>
@@ -366,6 +415,34 @@ input.under{border-color:var(--crit)}
       </div>
 
       <div class="charts">
+        <div class="card" id="fleetCard">
+          <div class="chead">
+            <span class="ctitle">The fleet &mdash; many lineages, one float</span>
+            <span class="legend">
+              <span><i class="sw" style="background:#3987e5"></i>evaluation</span>
+              <span><i class="sw" style="background:#199e70"></i>funded</span>
+              <span><i class="sw" style="background:#d9a21b"></i>blocked</span>
+              <span><i class="sw" style="background:#d95926"></i>unhedged</span>
+              <span><i class="sw" style="background:#e05252"></i>liquidated</span></span>
+          </div>
+          <div class="srows" id="flHead" style="margin-bottom:.4rem"></div>
+          <div class="srows" id="flRows"></div>
+          <canvas id="cLanes" height="140"></canvas>
+          <p class="cnote">One row per lineage, one cell per day. Amber is an
+            account whose turn came up with too little float to cover what it
+            still has to climb &mdash; it waits, and trades again when a
+            payout lands or another lineage's loss pays the hedge.</p>
+          <canvas id="cFloat" height="210"></canvas>
+          <p class="cnote">The shared float (blue) against what is already
+            committed to the live lineages (amber). The gap between the blue
+            line and the margin floor is the whole risk: a liquidation closes
+            every hedge at once and takes every lineage's sunk with it.</p>
+          <div class="chead" style="margin-top:.7rem">
+            <span class="ctitle">Monte Carlo &mdash; is sharing worth it?</span>
+          </div>
+          <div id="flMC"></div>
+        </div>
+
         <div class="card">
           <div class="chead">
             <span class="ctitle">Prop account</span>
@@ -501,7 +578,9 @@ const PRESETS={
 };
 const FIELDS=["size","fee","mll","split","cons","dpct","wd","erisk","rr",
               "frisk","sh","float"];
-const ALLF=FIELDS.concat(["dd","reset","seed","rebuy"]);
+const ALLF=FIELDS.concat(["dd","reset","seed","rebuy",
+  "fn","ffloat","flag","ftpd","fmargin","fsafety","fdays","fseed",
+  "fmcN","fpolicy"]);
 let active="ftmo";
 let PHASES=[10];            // evaluation phase targets, in order
 let CUSTOM={};              // firm profiles the user saved
@@ -786,7 +865,27 @@ const MAX_ATTEMPTS=40;   // so one unlucky lineage cannot run forever
    a fleet of one that disagrees with it is a bug in the driver. */
 
 function Kof(A,bal,room){
-  return room<=1e-9?0:Math.max(0,(A.cap-bal))/(room*A.o.c);
+  if(room<=1e-9)return 0;
+  /* **COVER IS SIZED PER LINEAGE, NEVER FROM THE SHARED BALANCE.** With one
+     account `cap - balance` IS that account's sunk, so the two are the same
+     number and the original form is right. Sharing a float breaks that: the
+     shared balance carries every lineage's sunk at once, so sizing from it
+     makes this account's cover depend on the others' outcomes -- and the
+     first time it over-covers, a max loss returns MORE than was sunk, which
+     makes failing the challenge profitable. Invariant I3.
+     `kFromShared` is the wrong version, kept so it can be SHOWN. */
+  if(A.F){
+    const sunk=A.F.C.kFromShared?Math.max(0,A.F.sunkAll()):Math.max(0,A.sunk);
+    return sunk/(room*A.o.c);
+  }
+  return Math.max(0,(A.cap-bal))/(room*A.o.c);
+}
+/* Hedge P&L in one place: the account's own mirror, its lineage sunk, and
+   the shared float when there is one. Signed -- negative is the hedge
+   losing, which is what happens when the prop account WINS. */
+function hedgeApply(A,d){
+  A.hR+=d; A.sunk-=d;
+  if(A.F){A.F.bal+=d; A.F.hedgePnl+=d;}
 }
 function fail(A){ return A.o.dd==="trailing"?A.peak-A.o.mll:-A.o.mll; }
 function room(A){ return A.prop-fail(A); }
@@ -825,6 +924,9 @@ function newAccount(o,seed){
   A.phasePass=[]; A.payouts=0;
   A.wdUse=o.wd; A.ending="";
   A.dayPnl=0; A.dayList=[];
+  // The lineage's own sunk. In single-account mode it mirrors `cap - hR`
+  // exactly and nothing reads it; the fleet sizes K from it.
+  A.sunk=o.fee;
   A.kR=Kof(A,A.hR,o.mll);          // needs A.cap, so after the object exists
   push(A,"open","buy account, open hedge");
   return A;
@@ -849,6 +951,14 @@ function stepAccount(A){
         const wasFunded=A.phase==="funded";
         A.attempt++;A.phase="eval";A.pIdx=0;A.wdUse=A.o.wd;
         A.prop=0;A.peak=0;A.day=1;A.dayLoss=0;A.dayList=[];A.dayPnl=0;
+        /* **A REBUY IS A FEE, AND THE FLEET PAYS IT OUT OF THE FLOAT.**
+           Single-account mode books it to `cash` only, because there the
+           float is restored wholesale on the next line and the fee is
+           accounted for in `cap`. Sharing a float makes that wrong in the
+           dangerous direction: without this the fleet buys every retry
+           for nothing and the study reports a capital requirement that
+           does not exist. The lineage's sunk restarts at one fee. */
+        if(A.F){A.F.bal-=A.o.fee; A.F.feesPaid+=A.o.fee; A.sunk=A.o.fee;}
         A.hR=A.o.float; A.hS=A.o.float; A.cash-=A.o.fee;
         A.kR=Kof(A,A.hR,A.o.mll); A.kS=A.o.fee/(A.o.mll*A.o.c);
         push(A,"rebuy","attempt "+A.attempt+" — "+(wasFunded
@@ -896,7 +1006,9 @@ function stepAccount(A){
     let take=up;
     if(dcap<Infinity){
       // No useful room left today, so start a fresh day before trading.
-      if(A.dayPnl>0&&dcap-A.dayPnl<up*0.05){
+      // A fleet owns the clock: one fleet day is one account day, or the
+      // payout lag -- which is counted in days -- would mean nothing.
+      if(!A.F&&A.dayPnl>0&&dcap-A.dayPnl<up*0.05){
         A.dayList.push(A.dayPnl);A.dayPnl=0;A.day++;A.totDays++;A.dayLoss=0;
       }
       take=Math.min(up,Math.max(0,dcap-A.dayPnl));
@@ -905,14 +1017,14 @@ function stepAccount(A){
     A.trades++;
     const win=A.rand()<stake/(stake+take);
     if(win){
-      A.hR-=A.kR*take; A.hS-=A.kS*take; A.prop+=take;
+      hedgeApply(A,-A.kR*take); A.hS-=A.kS*take; A.prop+=take;
       A.dayLoss=Math.max(0,A.dayLoss-take); A.dayPnl+=take;
     }else{
-      A.hR+=A.kR*stake*A.o.c; A.hS+=A.kS*stake*A.o.c; A.prop-=stake; A.dayLoss+=stake;
+      hedgeApply(A,A.kR*stake*A.o.c); A.hS+=A.kS*stake*A.o.c; A.prop-=stake; A.dayLoss+=stake;
       A.dayPnl-=stake;
       // the daily allowance is spent, so the day is over
-      if(A.dayLoss>=risk){A.dayList.push(A.dayPnl);A.dayPnl=0;A.day++;A.totDays++;
-        A.dayLoss=0;}
+      if(!A.F&&A.dayLoss>=risk){A.dayList.push(A.dayPnl);A.dayPnl=0;A.day++;
+        A.totDays++;A.dayLoss=0;}
     }
     const newPeak=A.prop>A.peak+1e-9;
     if(newPeak)A.peak=A.prop;
@@ -952,10 +1064,18 @@ function stepAccount(A){
       }else{
         const gross=A.o.size*A.wdUse/100*A.o.split/100;
         const cW=consPct(A), dW=A.dayList.length+1;
-        A.hR+=gross;A.hS+=gross;A.cash+=gross;A.withdrawals++;A.payouts++;
+        A.hS+=gross;A.cash+=gross;A.withdrawals++;A.payouts++;
+        if(A.F){
+          // **THE MONEY DOES NOT ARRIVE WHEN IT IS EARNED.** The hedge has
+          // already paid out; the payout that repays it clears a payout
+          // cycle later, and that gap is the whole liquidity problem.
+          A.F.pending.push({day:A.F.day+A.F.C.payoutLag,amt:gross,fid:A.fid});
+          fev(A.F,"request",A.label+" payout requested "+fmt$(gross)+
+              " — lands day "+(A.F.day+A.F.C.payoutLag));
+        }else{ A.hR+=gross; }
         A.prop=0;A.peak=0;A.day=1;A.totDays++;A.dayLoss=0;A.dayList=[];A.dayPnl=0;
         A.kR=Kof(A,A.hR,A.o.mll);
-        const done=A.hR>=A.cap;
+        const done=A.F?false:A.hR>=A.cap;
         if(done&&!A.graduated)A.graduated=true;
         push(A,"withdraw","payout "+A.withdrawals+"  +"+fmt$(gross)+
              (A.o.cons>0?"  · consistency "+cW.toFixed(0)+"% over "+dW+
@@ -986,6 +1106,174 @@ function simulate(o){
   }
   return accountResult(A);
 }
+
+/* ================= THE FLEET: N lineages, one hedge float =============
+
+   The whole point of the exercise. One Exness account carries the hedges
+   for several prop challenges at once, and the question is whether the
+   float survives -- not whether the strategy makes money, which is
+   already known to be EV-neutral by construction.
+
+   The money model, which is the part worth being exact about:
+
+     a prop account WINNING makes the hedge LOSE      -> float falls
+     a prop account LOSING  makes the hedge WIN       -> float rises
+     a payout arrives `payoutLag` days after it is earned
+
+   So accounts do not consume the float, they BORROW it: one lineage's
+   bad week pays for another's hedge. That is the idle capacity the idea
+   is built on, and the danger is the mirror of it -- every lineage
+   winning at once drains the float while the payouts that repay it are
+   still days away. Liquidity, not solvency. */
+
+function fev(F,kind,label){
+  F.ev.push({kind,label,day:F.day,bal:F.bal,
+             committed:F.accts.reduce((s,a)=>s+(a.live?reservation(a):0),0)});
+}
+
+function remainingPct(A){
+  const tgtBase=A.phase==="eval"?A.o.phases[A.pIdx]:A.wdUse;
+  return Math.max(0,Math.max(tgtBase,reqTotal(A))-A.prop);
+}
+/* **THE RESERVATION DECAYS, AND THAT IS NOT AN OPTIMISATION.** What this
+   account still needs from the float is K x the distance it has LEFT to
+   run, not K x its whole target. Pinning it at stage entry over-reserves
+   by up to the whole target and manufactures a queue that would not
+   otherwise form. */
+function reservation(A){
+  return Math.max(0,A.kR*remainingPct(A)*A.F.C.safety);
+}
+function dcapOf(A){
+  const tgtBase=A.phase==="eval"?A.o.phases[A.pIdx]:A.wdUse;
+  return (A.o.cons>0&&A.o.dpct>0)?tgtBase*A.o.dpct/100:Infinity;
+}
+function capSpent(A){
+  const d=dcapOf(A);
+  return d<Infinity&&A.dayPnl>=d-1e-9;
+}
+
+function newFleet(C){
+  const F={C,day:1,bal:C.float,ev:[],pending:[],turn:0,hist:[],hedgePnl:0,
+           liquidated:false,done:false,ending:"",
+           graduated:0,died:0,nakedTrades:0,blockedTurns:0,idleDays:0,
+           feesPaid:0,payoutsIn:0};
+  // Guarded: Kof() can reach this while newFleet is still building accts.
+  F.sunkAll=()=>(F.accts||[]).reduce((s,a)=>s+Math.max(0,a.sunk),0);
+  F.accts=C.accounts.map((o,i)=>{
+    const A=newAccount(o,C.seed+i*104729);
+    A.F=F; A.fid=i; A.label="A"+(i+1);
+    A.live=true; A.blocked=false; A.blockedTurns=0; A.naked=0;
+    A.outcome=""; A.lane=[];
+    // The fee is spent out of the shared float, which is what makes a
+    // fleet cost more to START than a single account does.
+    F.bal-=o.fee; F.feesPaid+=o.fee;
+    A.sunk=o.fee;
+    A.kR=Kof(A,A.hR,o.mll);      // re-derive: A.F was not set in newAccount
+    return A;
+  });
+  fev(F,"open","fleet opened \u2014 "+F.accts.length+" lineage(s), float "+
+      fmt$(F.bal)+" after "+fmt$(F.feesPaid)+" of fees");
+  return F;
+}
+
+function creditPending(F){
+  for(let i=F.pending.length-1;i>=0;i--){
+    if(F.pending[i].day>F.day)continue;
+    const p=F.pending.splice(i,1)[0], A=F.accts[p.fid];
+    F.bal+=p.amt; F.payoutsIn+=p.amt; A.sunk-=p.amt;
+    fev(F,"payout",A.label+" payout "+fmt$(p.amt)+" landed \u2014 float "+fmt$(F.bal));
+    if(A.sunk<=0.5&&A.live){
+      A.live=false; A.outcome="graduated"; F.graduated++;
+      fev(F,"grad",A.label+" GRADUATED \u2014 sunk cleared, hedge off");
+    }
+  }
+}
+
+function liquidate(F){
+  F.liquidated=true; F.done=true;
+  F.ending="LIQUIDATED on day "+F.day;
+  for(const A of F.accts)if(A.live){A.live=false;A.outcome="liquidated";}
+  fev(F,"liq","\u26a0 FLOAT LIQUIDATED \u2014 every hedge closed at once, every "+
+      "prop position naked, all sunk lost");
+}
+
+function stepFleetDay(F){
+  creditPending(F);
+  if(F.liquidated)return;
+  const live=()=>F.accts.filter(a=>a.live);
+  if(!live().length){F.done=true;F.ending=F.ending||"all lineages settled";return;}
+
+  let traded=0;
+  for(let round=0;round<F.C.tradesPerDay;round++){
+    const L=live();
+    if(!L.length)break;
+    for(let i=0;i<L.length;i++){
+      /* ROUND ROBIN: 1, 2, 3, 1, ... Each account gets its turn, checks
+         the float, and either trades or stands aside for this one. */
+      const A=L[(F.turn+i)%L.length];
+      if(!A.live||capSpent(A))continue;
+      const need=reservation(A), room=F.bal-F.C.marginFloor;
+      if(room<need){
+        A.blocked=true; A.blockedTurns++; F.blockedTurns++;
+        if(A.lane.length===0||A.lane[A.lane.length-1].s!=="blocked")
+          fev(F,"block",A.label+" blocked \u2014 needs "+fmt$(need)+
+              ", float has "+fmt$(Math.max(0,room)));
+        /* `naked` is the other arm: the trade happens with no hedge. It
+           is what the live system does today if nothing can hold the
+           prop account back. */
+        if(F.C.policy!=="naked")continue;
+        A.naked++; F.nakedTrades++;
+      }else A.blocked=false;
+
+      const r=stepAccount(A);
+      traded++;
+      if(F.bal<=F.C.marginFloor){liquidate(F);return;}
+      if(r==="stop"){
+        A.live=false;
+        A.outcome=A.graduated?"graduated":(A.ending||"settled");
+        if(A.graduated){F.graduated++;fev(F,"grad",A.label+" graduated");}
+        else{F.died++;fev(F,"dead",A.label+" settled \u2014 "+A.ending);}
+      }
+    }
+  }
+  if(traded===0)F.idleDays++;
+
+  // One fleet day is one account day.
+  for(const A of F.accts)if(A.live){
+    A.dayList.push(A.dayPnl);A.dayPnl=0;A.day++;A.totDays++;A.dayLoss=0;
+  }
+  snapshot(F);
+  F.day++;
+  F.turn=(F.turn+1)%Math.max(1,F.accts.length);
+}
+
+function snapshot(F){
+  F.hist.push({day:F.day,bal:F.bal,
+    committed:F.accts.reduce((s,a)=>s+(a.live?reservation(a):0),0),
+    sunk:F.sunkAll(),live:F.accts.filter(a=>a.live).length,
+    pending:F.pending.reduce((s,p)=>s+p.amt,0)});
+  for(const A of F.accts){
+    A.lane.push({day:F.day,s:!A.live?(A.outcome||"done")
+      :A.naked&&A.blocked?"naked":A.blocked?"blocked"
+      :A.phase==="funded"?"funded":"eval",
+      prop:A.prop,sunk:A.sunk,k:A.kR});
+  }
+}
+
+function simulateFleet(C){
+  const F=newFleet(C);
+  let guard=0;
+  while(!F.done&&F.day<=C.maxDays&&guard++<20000)stepFleetDay(F);
+  if(!F.ending)F.ending=F.day>C.maxDays?"ran out of calendar":"settled";
+  const minBal=Math.min(F.C.float,...F.hist.map(h=>h.bal));
+  return {F,ev:F.ev,hist:F.hist,accts:F.accts,
+          liquidated:F.liquidated,graduated:F.graduated,died:F.died,
+          days:F.day-1,ending:F.ending,bal:F.bal,minBal,
+          nakedTrades:F.nakedTrades,blockedTurns:F.blockedTurns,
+          idleDays:F.idleDays,feesPaid:F.feesPaid,payoutsIn:F.payoutsIn,
+          net:F.bal-C.float+F.pending.reduce((s,p)=>s+p.amt,0)};
+}
+
 
 /* ---------- canvas chart helper -------------------------------------- */
 function setup(cv){
@@ -1065,6 +1353,203 @@ function tag(x,px,py,text,color,align){
   x.fillRect(tx,py-7,wTxt+pad*2,14);x.globalAlpha=1;
   x.fillStyle=color;x.textAlign="left";x.textBaseline="middle";
   x.fillText(text,tx+pad,py);x.restore();
+}
+
+
+/* ================= FLEET MODE: state, charts, Monte Carlo ============ */
+let FL=null, FLMC=null;
+const LANE={eval:"#3987e5",funded:"#199e70",blocked:"#d9a21b",
+            naked:"#d95926",graduated:"#199e70",liquidated:"#e05252",
+            done:"#6b7280"};
+const LANE_LABEL={eval:"evaluation",funded:"funded",blocked:"blocked - no float",
+  naked:"trading UNHEDGED",graduated:"graduated",liquidated:"liquidated",
+  done:"settled"};
+
+function fleetCfg(){
+  const N=Math.max(1,Math.min(8,+$("fn").value||3));
+  const proto=cfg();
+  const accounts=[];
+  for(let i=0;i<N;i++)accounts.push({...proto,float:0,
+    seed:(+$("fseed").value||7)*100+i*13});
+  return {accounts,float:+$("ffloat").value||6000,
+    marginFloor:+$("fmargin").value||0,
+    payoutLag:+$("flag").value||5,
+    tradesPerDay:Math.max(1,+$("ftpd").value||2),
+    policy:$("fpolicy").value, safety:+$("fsafety").value||1,
+    maxDays:Math.max(30,+$("fdays").value||900),
+    seed:+$("fseed").value||7,
+    kFromShared:$("fkshared").checked};
+}
+
+function runFleet(){
+  FL=simulateFleet(fleetCfg());
+  paintFleet(); drawFleet();
+}
+
+function paintFleet(){
+  if(!FL)return;
+  const liq=FL.liquidated;
+  $("flHead").innerHTML=
+    '<div class="k">outcome</div><div class="v'+(liq?"":" pos")+'">'+
+    (liq?"LIQUIDATED":FL.graduated+" of "+FL.accts.length+" graduated")+'</div>'+
+    '<div class="sub">'+FL.days+' days · float '+fmt$(FL.bal)+
+    ' · low water '+fmt$(FL.minBal)+' · '+FL.blockedTurns+' blocked turn'+
+    (FL.blockedTurns===1?"":"s")+
+    (FL.nakedTrades?' · <b>'+FL.nakedTrades+' UNHEDGED trades</b>':'')+'</div>';
+  $("flRows").innerHTML=FL.accts.map(A=>{
+    const st=A.live?(A.blocked?"blocked":A.phase==="funded"?"funded":"eval")
+                   :(A.outcome||"done");
+    return '<div class="srow"><div class="k">'+A.label+' · '+
+      (LANE_LABEL[st]||st)+'</div><div class="v">'+fmt$(Math.max(0,A.sunk))+
+      ' sunk</div></div>';
+  }).join("");
+}
+
+/* THE SHARED FLOAT. The one chart that answers the question: does it
+   survive? The margin floor is drawn because the distance to it is the
+   whole risk, and the committed band says how much of what is left is
+   already spoken for. */
+function drawFloat(){
+  const cv=$("cFloat"); if(!cv||!FL||!FL.hist.length)return;
+  const {x,w,h}=setup(cv);
+  const H=FL.hist, X=i=>PAD.l+(H.length<2?0:i/(H.length-1))*(w-PAD.l-PAD.r);
+  const start=FL.F.C.float;
+  const vals=H.map(p=>p.bal).concat(H.map(p=>p.committed)).concat([0,start]);
+  const lo=Math.min(0,...vals), hi=Math.max(...vals)*1.08||1;
+  const sc=scaleY(lo,hi,PAD,h);
+  const ticks=[],want=Math.max(2,Math.min(8,Math.floor((w-PAD.l-PAD.r)/95)));
+  for(let j=0;j<want;j++){const i=Math.round(j*(H.length-1)/(want-1));
+    ticks.push({t:"d"+H[i].day,x:X(i)});}
+  axes(x,w,h,PAD,{lo,hi,step:(hi-lo)/4,y:sc},
+       v=>"$"+Math.round(v).toLocaleString(),ticks,"day");
+  const mf=FL.F.C.marginFloor;
+  if(mf>=lo&&mf<=hi){
+    line(x,[[PAD.l,sc(mf)],[w-PAD.r,sc(mf)]],CSS("--crit"),1.5,[5,4]);
+    tag(x,w-PAD.r,sc(mf),"margin floor",CSS("--crit"));
+  }
+  line(x,[[PAD.l,sc(start)],[w-PAD.r,sc(start)]],CSS("--ink3"),1,[3,4]);
+  tag(x,w-PAD.r,sc(start),"float in",CSS("--ink3"));
+  x.save();x.globalAlpha=.16;x.fillStyle=CSS("--warn");
+  x.beginPath();x.moveTo(X(0),sc(Math.max(lo,0)));
+  H.forEach((p,i)=>x.lineTo(X(i),sc(Math.min(hi,p.committed))));
+  x.lineTo(X(H.length-1),sc(Math.max(lo,0)));x.closePath();x.fill();x.restore();
+  line(x,H.map((p,i)=>[X(i),sc(p.committed)]),CSS("--warn"),1.5);
+  line(x,H.map((p,i)=>[X(i),sc(p.bal)]),CSS("--accent"),2.4);
+  const li=FL.ev.find(e=>e.kind==="liq");
+  if(li){const i=H.findIndex(p=>p.day>=li.day);
+    if(i>=0){x.save();x.strokeStyle=CSS("--crit");x.lineWidth=2;
+      x.setLineDash([4,3]);x.beginPath();
+      x.moveTo(X(i),PAD.t);x.lineTo(X(i),h-PAD.b);x.stroke();x.restore();}}
+}
+
+/* THE SWIMLANE. One row per lineage, one cell per day, coloured by what
+   that account was doing. This is the chart the whole idea lives or dies
+   on: either the accounts take turns and the float recycles, or they all
+   sit amber together and the queue never clears. */
+function drawLanes(){
+  const cv=$("cLanes"); if(!cv||!FL||!FL.accts.length)return;
+  const rows=FL.accts.length, rowH=Math.max(14,Math.min(30,Math.floor(150/rows)));
+  const hh=rows*(rowH+6)+34;
+  cv.setAttribute("height",String(hh)); cv.dataset.cssh=String(hh);
+  const {x,w,h}=setup(cv);
+  const days=Math.max(1,FL.accts[0].lane.length);
+  const L=PAD.l, R=w-PAD.r, cw=(R-L)/days;
+  x.font='500 10px '+CSS("--mono");
+  FL.accts.forEach((A,r)=>{
+    const y=10+r*(rowH+6);
+    x.fillStyle=CSS("--ink3");x.textAlign="right";x.textBaseline="middle";
+    x.fillText(A.label,L-8,y+rowH/2);
+    x.fillStyle=CSS("--sunk");x.fillRect(L,y,R-L,rowH);
+    A.lane.forEach((c,i)=>{
+      x.fillStyle=LANE[c.s]||"#555";
+      x.fillRect(L+i*cw,y,Math.max(1,cw-0.4),rowH);
+    });
+  });
+  x.fillStyle=CSS("--ink3");x.textAlign="center";x.textBaseline="top";
+  const want=Math.max(2,Math.min(8,Math.floor((R-L)/95)));
+  for(let j=0;j<want;j++){
+    const i=Math.round(j*(days-1)/(want-1));
+    const d=FL.accts[0].lane[i]?FL.accts[0].lane[i].day:i;
+    x.fillText("d"+d,L+i*cw+cw/2,h-18);
+  }
+}
+
+function drawFleet(){ drawFloat(); drawLanes(); }
+
+/* ---- Monte Carlo over fleets, and the comparison that decides it ---- */
+function runFleetMC(){
+  const n=Math.max(50,Math.min(4000,+$("fmcN").value||600));
+  const base=fleetCfg();
+  const g=[],dd=[],mb=[],bl=[];
+  let liq=0,naked=0;
+  for(let s=1;s<=n;s++){
+    const accounts=base.accounts.map((a,i)=>({...a,seed:s*100+i*13}));
+    const r=simulateFleet({...base,accounts,seed:s});
+    if(r.liquidated)liq++;
+    g.push(r.graduated);dd.push(r.days);mb.push(r.minBal);bl.push(r.blockedTurns);
+    naked+=r.nakedTrades;
+  }
+  const per=base.float/base.accounts.length;
+  let sepG=0,sepL=0;
+  for(let s=1;s<=n;s++){
+    for(let i=0;i<base.accounts.length;i++){
+      const r=simulateFleet({...base,accounts:[{...base.accounts[i],
+        seed:s*100+i*13}],float:per,seed:s*7+i});
+      if(r.liquidated)sepL++; sepG+=r.graduated;
+    }
+  }
+  const med=a=>{a=a.slice().sort((p,q)=>p-q);return a[a.length>>1];};
+  const avg=a=>a.reduce((p,q)=>p+q,0)/a.length;
+  const k=base.float/1000;
+  FLMC={n,liq:liq/n,grad:avg(g),days:med(dd),minb:med(mb),
+        naked:naked/n,blocked:med(bl),per:avg(g)/k,
+        sepGrad:sepG/n,sepPer:(sepG/n)/k,
+        sepLiq:sepL/(n*base.accounts.length),each:per};
+  paintFleetMC();
+}
+
+function paintFleetMC(){
+  const el=$("flMC"); if(!el)return;
+  if(!FLMC){el.innerHTML='<p class="note">Not run yet. Every figure comes '+
+    'from the settings on the left.</p>';return;}
+  const m=FLMC;
+  /* **SPLITTING THE SAME MONEY CAN LEAVE EACH FLOAT TOO THIN TO RUN AT
+     ALL**, and that is a result, not a divide-by-zero. $6,000 across three
+     separate floats is $2,000 each, which cannot cover one lineage's climb
+     -- every account blocks for ever and nothing graduates. Printing
+     `471944444x` there was the ratio of a real number to nothing. */
+  const sepDead=m.sepPer<0.005;
+  const better=sepDead?null:m.per/m.sepPer;
+  const row=(k,v,cls)=>'<div class="srow"><div class="k">'+k+
+    '</div><div class="v'+(cls?" "+cls:"")+'">'+v+'</div></div>';
+  el.innerHTML='<div class="srows">'+
+    row("fleets simulated",m.n.toLocaleString())+
+    row("P(liquidation)",(100*m.liq).toFixed(2)+"%",m.liq>0.001?"neg":"pos")+
+    row("graduations / fleet",m.grad.toFixed(2))+
+    row("median days",m.days)+
+    row("median low water",fmt$(m.minb))+
+    row("blocked turns (median)",m.blocked)+
+    (m.naked?row("unhedged trades / fleet",m.naked.toFixed(1),"neg"):"")+
+    '</div><div class="srows" style="margin-top:.55rem">'+
+    row("SHARED · grads per $1k",m.per.toFixed(3),"pos")+
+    row("SEPARATE · "+fmt$(m.each)+" each",
+        sepDead?"cannot run":m.sepPer.toFixed(3),sepDead?"neg":"")+
+    row("sharing is",sepDead?"the only option":better.toFixed(2)+"×",
+        sepDead||better>1.05?"pos":"neg")+
+    '</div><p class="note">'+(sepDead
+      ? "Split three ways this float is "+fmt$(m.each)+" per account, which "+
+        "is too thin to carry even one lineage to its target — every "+
+        "account blocks and nothing graduates. Sharing is not merely better "+
+        "here, it is the difference between working and not. Raise the float "+
+        "until the separate arm runs, and compare there too."
+      : better>1.05
+      ? "Sharing carries more accounts per dollar here — but read it "+
+        "against P(liquidation), which separate floats do not have at all: "+
+        "a liquidation takes EVERY lineage's sunk at the same instant."
+      : "At this float sharing buys nothing: the same money in separate "+
+        "floats carries as many accounts and cannot liquidate. The gain "+
+        "exists only while you are willing to carry liquidation risk.")+
+    '</p>';
 }
 
 /* ---------- draw ------------------------------------------------------ */
@@ -1727,7 +2212,8 @@ let hovRaf=0;
 
 let rt;
 addEventListener("resize",()=>{clearTimeout(rt);rt=setTimeout(()=>{
-  if(SIM){drawAll();drawMC();}},140);});
+  if(SIM){drawAll();drawMC();}
+  if(FL)drawFleet();},140);});
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{
   if(SIM){drawAll();drawMC();}});
 
@@ -1740,6 +2226,14 @@ $("bSave").onclick=saveProfile;
    fire for a field typed into and not yet left -- which is exactly when
    someone reaches for Save. So this reads the boxes as they stand, commits
    them, and says which profile got them. */
+$("bFleet").onclick=runFleet;
+$("bFleetMC").onclick=runFleetMC;
+/* The fleet settings ride the same per-profile store as everything else,
+   so a firm keeps the fleet it was dialled in with. */
+["fn","ffloat","flag","ftpd","fmargin","fsafety","fdays","fseed","fmcN"]
+  .forEach(f=>$(f).addEventListener("change",()=>{rememberCurrent();runFleet();}));
+["fpolicy","fkshared"].forEach(f=>
+  $(f).addEventListener("change",()=>{rememberCurrent();runFleet();}));
 $("bSaveProfile").onclick=()=>{
   rememberCurrent(); refresh();
   const nm=(allFirms()[active]||{}).name||active;
@@ -1760,6 +2254,10 @@ $("saveNote").textContent=had
   : "Target and float start at the recommendation. Change either and it "+
     "sticks; “auto” puts the recommendation back.";
 wirePanels();fitRail();
+// Two frames: one for layout, one for the fonts to settle. setup() reads
+// clientWidth, and a canvas sized before its card has been laid out gets a
+// narrow backing store that CSS then magnifies.
+requestAnimationFrame(()=>requestAnimationFrame(runFleet));
 paintPresets();refresh();drawMC();
 })();
 </script>
