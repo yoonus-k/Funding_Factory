@@ -2729,6 +2729,9 @@ function refresh(){paintRec();runFleet();run();}
    did it burn, how long did it take. Per CHALLENGE: the firm's own pass
    rates, which is what you hold against a firm's published numbers.   */
 const Q=(a,p)=>a.length?a[Math.min(a.length-1,Math.floor(p*(a.length-1)))]:0;
+/* What the first hedge arm IS, in the policy currently selected. Two places
+   print it and they must not drift apart. */
+function ARM(o){return o.kpol==="trade"?"re-struck each close":"frozen per stage";}
 function runMC(){
   const base=cfg();
   const N=Math.max(100,Math.min(20000,parseInt($("mcN").value,10)||2000));
@@ -2795,19 +2798,41 @@ function runMC(){
       ["median",fmt$(MC.p50)],["95th",fmt$(MC.p95)],
       ["99th",fmt$(MC.p99),"warnv"],["worst seen",fmt$(MC.max)]])+
     g("Cover · worst of all",[
-      ["ratcheted",(MC.covR*100).toFixed(1)+"%",
+      [ARM(base),(MC.covR*100).toFixed(1)+"%",
         MC.covR>=0.9995?"pos":"neg"],
       ["static K",(MC.covS*100).toFixed(1)+"%",
         MC.covS>=0.9995?"pos":"neg"],
       ["static K · median",(Q(minS,.5)*100).toFixed(1)+"%"]]);
 
+  /* **THE VERDICT USED TO ASSUME THE FIRST ARM ALWAYS COVERED IN FULL.**
+     That was true of the ratchet by construction -- K is re-struck on the
+     current sunk, so a max loss returns it exactly -- and it is NOT true of
+     the live rule, where K is struck at the start of the stage and a climb
+     leaves the bleed uncovered. Printing "the ratchet does not leave money
+     on the table" beside a measured 79.1% is the page contradicting its own
+     number, so the sentence now reads off the policy in force. */
   const vd=$("mcVerdict");vd.hidden=false;
+  const shortfall=1-MC.covR;
   vd.innerHTML="Worst cover anywhere in "+N.toLocaleString("en-US")+
-    " lineages — ratcheted <b>"+(MC.covR*100).toFixed(1)+
-    "%</b>, static <b>"+(MC.covS*100).toFixed(1)+"%</b>. "+(MC.covS<0.9995
-      ? "A static hedge leaves money on the table here; the ratchet does not."
-      : "Both hold under this drawdown rule — the ratchet costs nothing and "+
-        "only earns its keep when the fail line trails.");
+    " lineages — "+ARM(base)+" <b>"+(MC.covR*100).toFixed(1)+
+    "%</b>, static <b>"+(MC.covS*100).toFixed(1)+"%</b>. "+(
+    base.kpol==="trade"
+      ? (MC.covS<0.9995
+         ? "Re-striking every close returns the sunk by construction; a "+
+           "static hedge does not, and the gap is what the churn buys."
+         : "Both hold under this drawdown rule — re-striking costs nothing "+
+           "and only earns its keep when the fail line trails.")
+      : (shortfall>0.0005
+         ? "<b>A stage-frozen K does not return the whole sunk</b>, and that "+
+           "is the live rule, not a defect: K is struck on the sunk at the "+
+           "START of the stage, so a challenge that climbs before it dies "+
+           "leaves the climb's bleed uncovered — up to "+
+           (shortfall*100).toFixed(1)+"% of it here. That money has to walk "+
+           "into the next challenge as carried-in sunk; it must never be "+
+           "fixed by re-striking K mid-stage, which is the −$76,717 bug the "+
+           "live hedger's own header warns about."
+         : "Nothing climbed far enough before dying for the frozen K to go "+
+           "stale, so cover held in full on every lineage here."));
   drawMC();
 }
 function drawMC(){drawSpag();drawFunnel();drawHist();drawAtt();}
