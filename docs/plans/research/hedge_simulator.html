@@ -213,6 +213,17 @@ td.m{font-family:var(--mono)}
 .rec{font-size:.62rem;color:var(--ink3);font-family:var(--mono);
   margin-top:.16rem;line-height:1.45}
 .rec.warn{color:var(--crit);font-weight:600}
+/* The two recommended targets: each is a button, because reading a number
+   you then have to retype is a worse answer than one you can press. */
+.recpick{display:inline-flex;align-items:baseline;gap:.3rem;cursor:pointer;
+  background:var(--panel);border:1px solid var(--line);border-radius:5px;
+  padding:.12rem .36rem;margin:.18rem .3rem .05rem 0;font-family:var(--mono);
+  color:var(--ink2);font-size:.62rem}
+.recpick:hover{border-color:var(--s1);color:var(--ink)}
+.recpick.on{border-color:var(--s1);color:var(--ink);background:var(--line2)}
+.recpick b{font-weight:700;font-size:.68rem}
+.recpick i{font-style:normal;color:var(--ink3)}
+.rec .recwhy{display:block;margin:0 0 .26rem}
 input.under{border-color:var(--crit)}
 #tip{position:fixed;z-index:40;pointer-events:none;background:var(--panel);
   border:1px solid var(--line2);border-radius:9px;padding:.5rem .65rem;
@@ -851,7 +862,14 @@ function cfg(){
    the moment of funding - which is path-dependent, so two runs of the
    same settings can land on different targets.                         */
 function solveWd(sunk,o){
-  if(sunk<=0)return Math.max(0.25,o.mll*0.1);
+  /* **TWO TARGETS, NOT ONE, BECAUSE THEY ANSWER DIFFERENT QUESTIONS.**
+     Break even clears the sunk and stops; self-funding also leaves the
+     price of the next challenge behind. Only one used to be solved and
+     the other was never computed, so the page could say "4.74%" without
+     being able to say what 3.52% would have bought. */
+  const floorW=Math.max(0.25,o.mll*0.1);
+  if(sunk<=0)return {w:floorW,breakEven:floorW,sunkOnly:floorW,
+                     consFloor:0,why:"sunk",capped:false};
   const gross=w=>o.size*w/100*o.split/100;
   const win=Math.max(0.05,o.frisk*o.rr);
   const cost=w=>o.dd==="trailing"
@@ -866,18 +884,27 @@ function solveWd(sunk,o){
   //
   // This replaces a flat 6% padding above break-even, which was a margin
   // with no argument behind it. One fee is a number with a reason.
+  const cap=o.mll*0.9;
+  /* One bisection, run twice. `null` means the cap cannot reach it. */
+  const solve=want=>{
+    if(gross(cap)-cost(cap)<want)return null;
+    let lo=0.01,hi=cap;
+    for(let i=0;i<70;i++){
+      const m=(lo+hi)/2;
+      if(gross(m)-cost(m)>=want)hi=m;else lo=m;
+    }
+    return hi;
+  };
   const want=sunk+Math.max(0,o.fee||0);
-  let lo=0.01,hi=o.mll*0.9;
-  if(gross(hi)-cost(hi)<want)return {w:hi,sunkOnly:hi,consFloor:0,
-    why:"sunk",capped:true};               // unreachable; take the cap
-  for(let i=0;i<70;i++){
-    const m=(lo+hi)/2;
-    if(gross(m)-cost(m)>=want)hi=m;else lo=m;
-  }
+  const rawFee=solve(want), rawBE=solve(sunk);
+  if(rawFee===null)return {w:cap,breakEven:Math.min(cap,rawBE===null?cap:rawBE),
+    sunkOnly:cap,consFloor:0,why:"sunk",capped:true};
+  const hi=rawFee;
   // Floor it: a nearly-cleared sunk solves to a target of a few basis
   // points, which is not a trade anyone places - and it trips the
   // "target already reached" guard below.
   let w=Math.max(o.mll*0.05,Math.min(o.mll*0.9,hi));
+  let bE=Math.max(o.mll*0.05,Math.min(o.mll*0.9,rawBE===null?hi:rawBE));
   // THE CONSISTENCY FLOOR. A day cannot be split, so one funded win is
   // the smallest possible Best Day. If that win is more than cons% of
   // the withdrawal, the Best Day ALWAYS breaches and you are forced to
@@ -901,7 +928,10 @@ function solveWd(sunk,o){
     const capHolds=o.dpct>0&&o.dpct<=o.cons+1e-9;
     if(!capHolds){
       consFloor=win/(o.cons/100);
-      w=Math.max(w,consFloor);
+      /* The floor is the firm's rule and binds on ANY target, so it
+         lifts break-even too -- otherwise the page would offer a
+         break-even number the consistency rule forbids. */
+      w=Math.max(w,consFloor); bE=Math.max(bE,consFloor);
     }
   }
   w=Math.min(o.mll*0.9,w);
@@ -911,7 +941,8 @@ function solveWd(sunk,o){
   // shipped FTMO settings. Reporting only the total made a consistency-
   // driven 6% read as though the sunk needed 6%, which is the one reading
   // that makes the recommendation look broken.
-  return {w:w, sunkOnly:sunkOnly, consFloor:consFloor,
+  return {w:w, breakEven:Math.min(o.mll*0.9,bE),
+          sunkOnly:sunkOnly, consFloor:consFloor,
           why:(consFloor>sunkOnly+0.005 ? "cons" : "sunk"),
           capped:(w>=o.mll*0.9-1e-9)};
 }
@@ -2282,7 +2313,8 @@ function recommend(){
   sunks.sort((a,b)=>a-b);
   const sunk90=q(sunks,.9);
   const sol=sunk90?solveWd(sunk90,o)
-    :{w:Math.max(0.25,o.mll*0.1),sunkOnly:Math.max(0.25,o.mll*0.1),
+    :{w:Math.max(0.25,o.mll*0.1),breakEven:Math.max(0.25,o.mll*0.1),
+      sunkOnly:Math.max(0.25,o.mll*0.1),
       consFloor:0,why:"sunk",capped:false};
   const tgt=sol.w;
   const used=[];
@@ -2291,7 +2323,8 @@ function recommend(){
     if(r.graduated)used.push(r.usedR);
   }
   used.sort((a,b)=>a-b);
-  return {target:tgt,sunk:sunk90,float:Math.ceil(q(used,.99)/50)*50,
+  return {target:tgt,breakEven:sol.breakEven,sunk:sunk90,
+          float:Math.ceil(q(used,.99)/50)*50,
           why:sol.why,sunkOnly:sol.sunkOnly,consFloor:sol.consFloor,
           capped:sol.capped};
 }
@@ -2335,19 +2368,37 @@ function paintRec(){
         "below the consistency limit, the Best Day can never force an "+
         "overshoot.";
   }
-  const uW=wd<REC.target-0.005, uF=fl<REC.float;
+  /* **THE WARNING IS FOR BELOW BREAK EVEN, NOT BELOW SELF-FUNDING.**
+     The page offers break-even as one of two recommended targets, so
+     painting it red the moment it is chosen was the page arguing with
+     its own suggestion. Between the two numbers is a deliberate choice:
+     the sunk clears, the next challenge is not paid for. Below the
+     lower one is the only case where the first payout genuinely does
+     not get the lineage out. */
+  const uW=wd<REC.breakEven-0.005, uF=fl<REC.float;
   // Name the binding rule. "clears $1,558 sunk" under a 6.00% that the
   // sunk had no part in setting is not a shorter explanation, it is a
   // wrong one.
-  $("recWd").textContent = REC.why==="cons"
-    ? "rec. "+REC.target.toFixed(2)+"% — forced by the "+o.cons+
-      "% consistency rule, not by the sunk. One "+
-      (o.frisk*o.rr).toFixed(2)+"% win is a whole day, and a day may not "+
-      "exceed "+o.cons+"% of the profit you withdraw. Clearing "+
-      fmt$(REC.sunk)+" on its own would need only "+
-      REC.sunkOnly.toFixed(2)+"% — lower the funded risk to lower this."
-    : "rec. "+REC.target.toFixed(2)+"% · clears "+fmt$(REC.sunk)+
-      " sunk on payout 1 and leaves "+fmt$(o.fee)+" — the next fee";
+  /* **BOTH TARGETS, SIDE BY SIDE, EACH ONE A BUTTON.** They answer
+     different questions and the page offered only the second, so "why
+     4.74 and not 3.5" had no answer anywhere on screen. Pressing either
+     one puts it in the box. */
+  const same=Math.abs(REC.breakEven-REC.target)<0.005;
+  const pick=(v,ttl,sub)=>'<button type="button" class="recpick'+
+    (Math.abs(wd-v)<0.005?" on":"")+'" data-wd="'+v.toFixed(2)+'">'+
+    '<b>'+v.toFixed(2)+'%</b><i>'+ttl+'</i></button>'+
+    '<span class="recwhy">'+sub+'</span>';
+  $("recWd").innerHTML = REC.why==="cons"
+    ? '<span class="recwhy">Forced by the '+o.cons+'% consistency rule, '+
+      'not by the sunk. One '+(o.frisk*o.rr).toFixed(2)+'% win is a whole '+
+      'day, and a day may not exceed '+o.cons+'% of the profit you '+
+      'withdraw — lower the funded risk to lower this.</span>'+
+      pick(REC.target,"consistency floor","clearing "+fmt$(REC.sunk)+
+           " alone would need only "+REC.sunkOnly.toFixed(2)+"%")
+    : pick(REC.breakEven,"break even",
+           "clears the "+fmt$(REC.sunk)+" sunk on payout 1, and stops there")+
+      (same?"":pick(REC.target,"+ next fee",
+           "clears it AND leaves "+fmt$(o.fee)+" to buy the next challenge"));
   $("recWd").title=REC.consFloor
     ? "sunk-clearing needs "+REC.sunkOnly.toFixed(2)+
       "% · consistency needs "+REC.consFloor.toFixed(2)+
@@ -2359,11 +2410,15 @@ function paintRec(){
   $("wd").classList.toggle("under",uW);
   $("float").classList.toggle("under",uF);
   $("wd").title=uW?(REC.why==="cons"
-    ? "Below the recommendation - the consistency rule will force the "+
-      "account to keep trading past this target, so it is not the target "+
-      "it will actually withdraw at."
-    : "Below the recommendation - the first payout will not clear the "+
-      "sunk, so the account has to survive another cycle."):"";
+    ? "Below break even - the consistency rule will force the account to "+
+      "keep trading past this target, so it is not the target it will "+
+      "actually withdraw at."
+    : "Below break even - the first payout will not clear the sunk, so "+
+      "the account has to survive another cycle to get out.")
+    :(wd<REC.target-0.005
+      ? "Between the two recommendations: the first payout clears the "+
+        "sunk but leaves nothing towards the next challenge."
+      :"");
   $("float").title=uF?"Below the recommendation - the float can run dry "+
     "before the hedge has been repaid.":"";
 }
@@ -2631,18 +2686,22 @@ function run(){
           ? "Never graduated — "+SIM.ending+". Every one of them handed the "+
             "money back, so the cost was time, not cash."
           : "Stopped: "+SIM.ending+".";
-  const short=REC.target&&o.wd<REC.target-0.005;
+  const short=REC.breakEven&&o.wd<REC.breakEven-0.005;
+  const lean=!short&&REC.target&&o.wd<REC.target-0.005;
   $("runNote").textContent=how+"  "+SIM.attempts+" attempt"+
     (SIM.attempts>1?"s":"")+", "+SIM.ev.length+" events, "+SIM.withdrawals+
     " payout"+(SIM.withdrawals===1?"":"s")+", target "+
     SIM.wdUse.toFixed(2)+"%. Float drawn down "+fmt$(SIM.usedR)+"."+
-    (short?"  ⚠ The target is under the recommended "+
-      REC.target.toFixed(2)+"%, "+(REC.why==="cons"
+    (short?"  ⚠ The target is under break even, "+
+      REC.breakEven.toFixed(2)+"%, "+(REC.why==="cons"
         ? "which the "+o.cons+"% consistency rule sets: one win is a whole "+
           "day and cannot be more than "+o.cons+"% of what you withdraw, so "+
           "the account is forced to keep trading past this target."
         : "so a payout does not clear the sunk and the account has to keep "+
           "trading for another one - that is why there is more than one.")
+      :lean?"  Break even at "+REC.breakEven.toFixed(2)+"%: the payout "+
+        "clears the sunk and leaves nothing towards the next challenge, "+
+        "which needs "+REC.target.toFixed(2)+"%."
       :"");
   // The bar is one line and clips, so the whole sentence lives in the
   // tooltip. Clipping text with no way to read it is just losing it.
@@ -2822,6 +2881,14 @@ $("phAdd").onclick=()=>{PHASES.push(5);paintPhases();rememberCurrent();
   refresh();};
 $("phDel").onclick=()=>{if(PHASES.length>1){PHASES.pop();paintPhases();
   rememberCurrent();refresh();}};
+/* One delegated handler for both chips: put the number in the box and
+   let the ordinary change path do the rest, so it saves to the profile
+   and redraws exactly as typing it would. */
+$("recWd").addEventListener("click",e=>{
+  const b=e.target.closest("[data-wd]"); if(!b)return;
+  const f=$("wd"); f.value=(+b.dataset.wd).toFixed(2);
+  f.dispatchEvent(new Event("change",{bubbles:true}));
+});
 $("bSave").onclick=saveProfile;
 /* Settings already save themselves on every change, but `change` does not
    fire for a field typed into and not yet left -- which is exactly when
