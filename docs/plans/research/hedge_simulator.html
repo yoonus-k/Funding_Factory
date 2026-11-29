@@ -365,6 +365,14 @@ input.under{border-color:var(--crit)}
           <div><label for="fseed">Seed</label>
             <input type="number" id="fseed" value="7" step="1"></div>
           <div style="grid-column:1/-1">
+            <label for="freserve">Reserve before a trade</label>
+            <select id="freserve">
+              <option value="trade">Its next move &mdash; what one hedge costs</option>
+              <option value="climb">Everything still to climb</option>
+            </select>
+            <div class="rec">&ldquo;Everything still to climb&rdquo; can
+              deadlock: more float can make it worse.</div></div>
+          <div style="grid-column:1/-1">
             <label for="fpolicy">When the float is short</label>
             <select id="fpolicy">
               <option value="block">Block &mdash; the account waits its turn</option>
@@ -588,7 +596,7 @@ const FIELDS=["size","fee","mll","split","cons","dpct","wd","erisk","rr",
               "frisk","sh","float"];
 const ALLF=FIELDS.concat(["dd","reset","seed","rebuy",
   "fn","ffloat","flag","ftpd","fmargin","fsafety","fdays","fseed",
-  "fmcN","fpolicy"]);
+  "fmcN","fpolicy","freserve"]);
 let active="ftmo";
 let PHASES=[10];            // evaluation phase targets, in order
 let CUSTOM={};              // firm profiles the user saved
@@ -1143,13 +1151,41 @@ function remainingPct(A){
   const tgtBase=A.phase==="eval"?A.o.phases[A.pIdx]:A.wdUse;
   return Math.max(0,Math.max(tgtBase,reqTotal(A))-A.prop);
 }
-/* **THE RESERVATION DECAYS, AND THAT IS NOT AN OPTIMISATION.** What this
-   account still needs from the float is K x the distance it has LEFT to
-   run, not K x its whole target. Pinning it at stage entry over-reserves
-   by up to the whole target and manufactures a queue that would not
-   otherwise form. */
+/* **WHAT HAS TO BE RESERVED BEFORE A TRADE, AND THE CHOICE DEADLOCKS.**
+   Two defensible answers, and they are not close:
+
+     trade  K x the next move. What one hedge order can actually cost.
+     climb  K x everything still to climb. Only start what you can finish.
+
+   `climb` was the only behaviour and it can FREEZE THE FLEET. Measured at
+   seed 37954: float $5,000 graduates all three in 59 days, and float
+   $5,400 -- MORE money -- deadlocks with 5,270 blocked turns and nothing
+   graduated. With the larger float every lineage gets further up its
+   climb before blocking, so each one ends up owing a reservation bigger
+   than the float, none can afford even one trade, and the losses that
+   would have refilled the float never happen. Capital made it worse,
+   which is the signature of a rule that is wrong rather than merely
+   strict.
+
+   `trade` is the default because it is the real constraint: a hedge order
+   is placed per trade, and an account that runs out of float mid-climb
+   simply waits -- it has lost nothing, and the cover it already bought
+   still stands. `climb` is kept because "only start what you can finish"
+   is a real policy, and being able to watch it seize up is worth more
+   than a paragraph saying it might. */
+function nextMove(A){
+  const risk=A.phase==="eval"?A.o.erisk:A.o.frisk;
+  const tgtBase=A.phase==="eval"?A.o.phases[A.pIdx]:A.wdUse;
+  const tgt=Math.max(tgtBase,reqTotal(A));
+  const stake=Math.min(risk,room(A));
+  const up=Math.min(stake*A.o.rr,tgt-A.prop);
+  const d=dcapOf(A);
+  const take=d<Infinity?Math.min(up,Math.max(0,d-A.dayPnl)):up;
+  return Math.max(0,take>1e-9?take:up);
+}
 function reservation(A){
-  return Math.max(0,A.kR*remainingPct(A)*A.F.C.safety);
+  const span=A.F.C.reserve==="climb"?remainingPct(A):nextMove(A);
+  return Math.max(0,A.kR*span*A.F.C.safety);
 }
 function dcapOf(A){
   const tgtBase=A.phase==="eval"?A.o.phases[A.pIdx]:A.wdUse;
@@ -1256,7 +1292,27 @@ function stepFleetDay(F){
       }
     }
   }
-  if(traded===0)F.idleDays++;
+  /* **A FROZEN FLEET IS A RESULT, NOT A LONG RUN.** Every live lineage
+     blocked with no payout in flight is absorbing: nothing can pay the
+     hedge, so nothing can unblock, so it stays that way until the calendar
+     runs out. Reporting that as "ran out of calendar" after 900 days hides
+     what happened -- it deadlocked on day 7 and spun for 893 more. Two
+     consecutive days, because one can be a daily cap rather than a
+     shortage. */
+  if(traded===0){
+    F.idleDays++;
+    if(!F.pending.length){
+      F.frozen=(F.frozen||0)+1;
+      if(F.frozen>=2){
+        F.done=true;
+        F.ending="DEADLOCKED on day "+F.day+" — every lineage blocked "+
+                 "and no payout due, so nothing can refill the float";
+        fev(F,"frozen",F.ending);
+        snapshot(F); F.day++;
+        return;
+      }
+    }
+  }else F.frozen=0;
 
   // One fleet day is one account day.
   for(const A of F.accts)if(A.live){
@@ -1402,6 +1458,7 @@ function fleetCfg(){
     payoutLag:+$("flag").value||5,
     tradesPerDay:Math.max(1,+$("ftpd").value||2),
     policy:$("fpolicy").value, safety:+$("fsafety").value||1,
+    reserve:$("freserve")?$("freserve").value:"trade",
     maxDays:Math.max(30,+$("fdays").value||900),
     seed:+$("fseed").value||7,
     kFromShared:$("fkshared").checked};
@@ -2300,7 +2357,7 @@ $("bFleetMC").onclick=runFleetMC;
    so a firm keeps the fleet it was dialled in with. */
 ["fn","ffloat","flag","ftpd","fmargin","fsafety","fdays","fseed","fmcN"]
   .forEach(f=>$(f).addEventListener("change",()=>{rememberCurrent();runFleet();}));
-["fpolicy","fkshared"].forEach(f=>
+["fpolicy","fkshared","freserve"].forEach(f=>
   $(f).addEventListener("change",()=>{rememberCurrent();runFleet();}));
 $("bSaveProfile").onclick=()=>{
   rememberCurrent(); refresh();
