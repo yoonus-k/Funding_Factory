@@ -5383,6 +5383,89 @@ def test_the_fee_and_the_sunk_cost_are_two_numbers():
           again["expected_fail_gain"], 2_400.0)
 
 
+def test_a_stage_pass_lifts_the_target_lock():
+    """**A PASS IS EXACTLY WHAT THE TARGET LOCK WAS WAITING FOR.**
+
+    `safety.check_limits` locks an account the moment it makes its stage target,
+    so the pass cannot be traded away, and `control.promote` lifts that lock
+    when the firm's verdict is recorded. `factory.advance` is the factory's own
+    promotion path and it listed everything else a promotion does -- new phase,
+    books reset, a transition row, fresh credentials -- while omitting that one
+    line.
+
+    Measured on the live box: account 2 locked at its eval2 target on 18 Nov,
+    advanced eval2 -> funded on 29 Nov 11:50, and the next order placed -- a
+    XAUUSD buy limit at 23:24 -- came back `skip / account_locked`. It would
+    have skipped every order after it for good, because nothing can heal it:
+    `check_limits` exempts funded accounts from this lock so it is never
+    re-examined, and `router.evaluate` measures the lock against the NEW
+    stage's headroom, which is a distance still TO a target, so the clearance
+    it compares against is negative and no trade of any size can pass.
+    """
+    print()
+    print("A stage pass lifts the eval target lock")
+    conn = fresh()
+    acct = open_one(conn)
+    safety.lock_account(conn, acct, safety.TARGET_LOCK_REASON, "safety")
+    locked = lambda: conn.execute(
+        "SELECT routing_locked, routing_lock_reason FROM prop_account "
+        " WHERE account_id=?", (acct,)).fetchone()
+    check("locked when the target is made", locked()["routing_lock_reason"],
+          safety.TARGET_LOCK_REASON)
+    r = factory.advance(conn, {"outcome": "passed"}, actor="check")
+    assert r["ok"], r
+    check("advance says it lifted the lock", r["unlocked"], True)
+    check("routing_locked cleared", locked()["routing_locked"], 0)
+    check("reason cleared", locked()["routing_lock_reason"], None)
+
+    # ...and ANY OTHER lock survives, exactly as in `control.promote`: a
+    # breached fail line is about something else, and clearing it here would be
+    # `advance` answering a question it was not asked.
+    safety.lock_account(conn, acct, "fail line breached", "safety")
+    r = factory.advance(conn, {"outcome": "passed"}, actor="check")
+    assert r["ok"], r
+    check("a fail-line lock is left alone", locked()["routing_lock_reason"],
+          "fail line breached")
+    check("and advance says so", r["unlocked"], False)
+
+
+def test_a_funded_account_cannot_keep_an_eval_target_lock():
+    """The net under the fix above, for the next path that forgets.
+
+    `check_limits` already decides that funded accounts are exempt from this
+    lock -- `at_target` is gated on `phase != "funded"` -- so enforcing that
+    decision on the way out cannot misfire, and it turns an open-ended silence
+    into one five-second tick.
+    """
+    print()
+    print("A funded account cannot keep an eval target lock")
+    conn = fresh()
+    acct = open_one(conn)
+    for _ in range(2):                      # eval1 -> eval2 -> funded
+        assert factory.advance(conn, {"outcome": "passed"}, actor="check")["ok"]
+    row = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                       (acct,)).fetchone()
+    check("it is funded", row["phase"], "funded")
+    # whatever put it there, it is carrying the lock now
+    safety.lock_account(conn, acct, safety.TARGET_LOCK_REASON, "safety")
+    # The router passes ONE joined row as both account and firm, because
+    # `headroom` reads firm columns (`drawdown_is_trailing`) off whatever it is
+    # handed -- an account row alone raises IndexError. Called the way
+    # production calls it.
+    joined = conn.execute("SELECT a.*, f.* FROM prop_account a "
+                          " JOIN firm f USING (firm_id) WHERE a.account_id=?",
+                          (acct,)).fetchone()
+    safety.check_limits(conn, acct, joined, joined,
+                        fleet.headroom(joined, joined))
+    after = conn.execute("SELECT routing_locked, routing_lock_reason "
+                         "FROM prop_account WHERE account_id=?",
+                         (acct,)).fetchone()
+    check("the stale lock is lifted", after["routing_locked"], 0)
+    check("and it is announced", conn.execute(
+        "SELECT count(*) c FROM alert WHERE kind='stale_target_lock' "
+        " AND cleared_at IS NULL").fetchone()["c"], 1)
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -5397,6 +5480,8 @@ def main() -> int:
     test_delete_refuses_to_erase_money()
     test_the_mirror_needs_no_stop()
     test_each_phase_has_its_own_fail_line()
+    test_a_stage_pass_lifts_the_target_lock()
+    test_a_funded_account_cannot_keep_an_eval_target_lock()
     test_moving_the_rollover_hour_forgives_nothing()
     test_the_funnel_counts_what_the_list_shows()
     test_erasing_a_lineage_keeps_the_money_it_made()

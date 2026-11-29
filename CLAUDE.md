@@ -1401,6 +1401,55 @@ resuming trading there risks a pass already earned. **Funded accounts are exempt
 "target" is `funded_lock_pct`, a thing claimed repeatedly rather than a level cleared once, so
 locking on it would stop every profitable funded account permanently.
 
+**AND THERE ARE TWO PROMOTION PATHS, SO "`promote` LIFTS THE LOCK" WAS HALF A RULE.**
+`factory.advance` is the factory's own pass, deliberately not `control.promote` — a factory
+lineage is unseated by design, so promoting it through the router would refuse for want of a
+seat and demand a fleet policy it has no use for. It listed everything else a promotion does
+(new phase, books reset to the stage's start, a transition row, fresh credentials) and omitted
+the unlock. Measured: account 2 locked at its eval2 target on 18 Nov, advanced eval2 → funded
+on 29 Nov at 11:50, and the next order placed — a XAUUSD buy limit at 23:24 — came back
+`skip / account_locked`. **Every order after it would have, for good**, and the two reasons it
+cannot heal itself are worth knowing because they are both load-bearing elsewhere: `check_limits`
+gates `at_target` on `phase != "funded"`, so nothing re-examines the lock once the account is
+funded; and `router.evaluate` does not refuse a target lock outright but asks whether a full
+loss could give the pass back, comparing `risk_amount` against `above_target = -room["target"]`
+— which, on books that have just been reset to a *new* stage, is the distance still **to** the
+next target, so the clearance is negative and no trade of any size can satisfy it. The account
+reads bound, online and healthy on every screen and is silent.
+
+So `factory.advance` now clears it on the same terms `promote` does — only
+`TARGET_LOCK_REASON`, never a fail-line or an operator's lock — and clears the
+`target_reached` alert **keyed by the stage being LEFT**, since `check_limits` only ever tries
+the key for the phase the account is on now and it is never on that one again. Under both of
+them sits the net: `check_limits` lifts a `TARGET_LOCK_REASON` found on a **funded** account and
+raises `stale_target_lock` saying a trade may have been missed. That rule cannot misfire, because
+"funded accounts are exempt from this lock" is already decided five lines above it — and the
+narrow branch beside it stays narrow on purpose, since a genuinely-at-target account whose
+floating P&L dips back under the line must keep its lock. `checks/factorycheck.py` asserts the
+pass lifts it, that a fail-line lock survives the same pass, and that a funded account cannot
+keep one.
+
+**A DATABASE IS CREATED ONLY WHERE SOMEBODY NAMED IT.** `db.py` has always documented the
+fallback as a trap — systemd hands the service `TRADESYNC_DB` out of `tradesync.env`, a CLI
+typed over SSH inherits nothing, lands on the path beside the module and *creates* it — and
+answered it with a line on stderr. A warning is not enough, and the fix above is how that was
+proved: `venv/bin/python -m tradesync.live.fleetctl unlock --account 2` printed the warning,
+then buried it under **nineteen lines of `[schema] migrated to v2 … v20`** — the migrator
+cheerfully building the phantom database the warning was about — and reported `account 2
+unlocked`. Nothing was unlocked. An `unlock` down that path costs a minute; `cash_add`,
+`promote`, `account_close` or `system_reset` is a confident report about money that never
+moved. `_connect` now **refuses to create** the file when `TRADESYNC_DB` is unset. The rule is
+about creation, not about the path: an explicitly named file may be created, because that is a
+deployment building a new box, while an unset one may only be *opened* — a missing file there
+means this process is pointed somewhere nobody else reads. The developer convenience is intact
+(in a checkout `storage/live/tradesync.db` already exists), and it lives in `_connect` rather
+than at import so the `checks/` that build their own tempfile connections and import this
+module only for `now()` and `init_risk()` are untouched. **On the control host use the wrapper**,
+which sources the env file and runs the package properly: `tradesync fleetctl <command>`. Note
+the bare script path fails outright anyway — `python tradesync/live/fleetctl.py` puts the
+script's own directory on `sys.path`, not the package root, and dies on
+`ModuleNotFoundError: No module named 'tradesync'`.
+
 **AN ALERT THAT CANNOT BE CLEARED IS AN ALERT YOU LEARN TO SCROLL PAST — live schema v13
 adds `prop_account.recon_baseline`.** `safety.expected_balance` is built from the trade
 record (`starting_balance` + every close we logged) precisely so that comparing it to the

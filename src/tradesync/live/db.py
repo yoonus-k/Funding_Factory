@@ -142,6 +142,40 @@ _local = threading.local()
 
 
 def _connect() -> sqlite3.Connection:
+    # **A WARNING WAS NOT ENOUGH, AND THIS IS THE PROOF.** The comment above
+    # predicted "silently creates a second database" and answered it with a
+    # line on stderr. On 2026-11-29 a `fleetctl unlock` typed over SSH with no
+    # env did exactly that: the warning scrolled past under NINETEEN lines of
+    # `[schema] migrated to v2 ... v20` -- the migrator cheerfully building the
+    # phantom database the warning was about -- and the command then reported
+    # success. Nothing was unlocked. An `unlock` that writes to the wrong file
+    # is a wasted minute; `cash_add`, `promote`, `account_close` or
+    # `system_reset` down the same path is a confident report about money that
+    # did not move.
+    #
+    # So the rule is about CREATION, not about the path. An explicitly named
+    # `TRADESYNC_DB` may be created -- that is a deployment making a new box.
+    # An UNSET one landing on the fallback may only be OPENED: a file that is
+    # not there means this process is pointed at a database nobody else uses,
+    # and the one thing it must not do is bring it into existence. The
+    # developer convenience survives untouched, because in a checkout
+    # `storage/live/tradesync.db` is already there.
+    #
+    # It lives in `_connect` rather than at import so that `checks/` -- which
+    # build their own tempfile connections and merely import this module for
+    # `now()` and `init_risk()` -- are unaffected.
+    if not _ENV_DB and not Path(DB_PATH).exists():
+        raise SystemExit(os.linesep.join([
+            f"[db] REFUSING to create {DB_PATH}.",
+            "      TRADESYNC_DB is unset, so this is the fallback path, and "
+            "the file does not exist -- which means this",
+            "      process is about to invent a database nobody else reads.",
+            "      On the control host use the wrapper, which sources "
+            "tradesync.env:",
+            "          tradesync fleetctl <command> [args...]",
+            "      Elsewhere, name the file: "
+            "TRADESYNC_DB=/path/to/tradesync.db",
+        ]))
     conn = sqlite3.connect(DB_PATH, check_same_thread=False,
                            timeout=BUSY_TIMEOUT_MS / 1000.0)
     conn.row_factory = sqlite3.Row

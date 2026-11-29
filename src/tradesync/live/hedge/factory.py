@@ -864,14 +864,54 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # would be five seconds of the old stage's answer on screen.
     payout_target = refresh_payout_target(conn, int(account_id))
 
+    # **THE PASS IS EXACTLY WHAT THE TARGET LOCK WAS WAITING FOR, AND THIS
+    # FUNCTION USED TO LEAVE IT ON.** `safety.check_limits` locks an account
+    # the moment it makes its stage target -- routing stops so the pass cannot
+    # be traded away -- and `control.promote` lifts that lock at the end,
+    # because recording the pass IS the thing it was holding out for. This is
+    # the factory's own promotion path and it listed everything else a
+    # promotion does (new phase, books reset, a transition row, fresh
+    # credentials) while omitting that one line.
+    #
+    # Measured: account 2 locked at its eval2 target on 18 Nov, advanced
+    # eval2 -> funded on 29 Nov at 11:50, and the first order placed
+    # afterwards -- a XAUUSD buy limit at 23:24 -- was skipped
+    # `account_locked`. It would have skipped every order after it, forever,
+    # and here is why it cannot heal:
+    #
+    #   * `check_limits` gates the target lock on `phase != "funded"`, so a
+    #     funded account is exempt and nothing re-evaluates the stale lock;
+    #   * `router.evaluate` does not refuse a target lock outright, it asks
+    #     whether a full loss could give the pass back -- `above_target =
+    #     -room["target"]`. The books have been reset to the new stage, so
+    #     that figure is the distance still TO the next target, negative.
+    #     Negative clearance fails for any size, so no trade can ever pass.
+    #
+    # Any OTHER lock survives, exactly as in `control.promote`: a breached
+    # fail line or an operator's own lock is about something else, and
+    # clearing it here would be this function answering a question it was not
+    # asked.
+    unlocked = False
+    held = conn.execute("SELECT routing_lock_reason FROM prop_account "
+                        " WHERE account_id=?", (account_id,)).fetchone()
+    if held is not None and held["routing_lock_reason"] == safety.TARGET_LOCK_REASON:
+        unlocked = safety.unlock_account(conn, int(account_id), actor)
+    # Keyed by the stage being LEFT. `check_limits` only ever tries the key
+    # for the phase the account is on NOW, and it is never on this one again,
+    # so an alert left here could not be taken down by anything. The
+    # unsuffixed name goes too, for rows written before the suffix existed.
+    safety.clear_alert(conn, f"{safety.TARGET_REACHED}:{account_id}")
+    safety.clear_alert(conn, f"{safety.TARGET_REACHED}:{account_id}:{stage}")
+
     safety.audit(conn, actor, "factory.advance", "prop_account", account_id,
                  after={"from": stage, "to": nxt,
                         "sunk_cost": settled["sunk_cost"],
                         "booked_pass_cost": settled["booked_pass_cost"],
-                        "k_per_percent": started["k_per_percent"]})
+                        "k_per_percent": started["k_per_percent"],
+                        "unlocked": unlocked})
     return {"ok": True, "account_id": account_id, "outcome": "passed",
             "from": stage, "to": nxt, "payout_target_pct": payout_target,
-            **settled, **started}
+            "unlocked": unlocked, **settled, **started}
 
 
 def refresh_payout_target(conn: sqlite3.Connection,

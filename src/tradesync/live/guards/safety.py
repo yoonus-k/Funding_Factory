@@ -48,6 +48,9 @@ NODE_STALE = "node_stale"
 POSITION_MISMATCH = "position_mismatch"
 #: A ladder seat held by an account that is never going to trade again.
 DEAD_SEAT = "dead_seat"
+#: An eval target lock still on an account that has since reached funded, where
+#: it can only ever refuse trades. Raised by whichever tick lifts it.
+STALE_TARGET_LOCK = "stale_target_lock"
 
 # The exact reason string written onto `prop_account.routing_lock_reason` when
 # an evaluation reaches its target. It is matched, not just displayed --
@@ -755,6 +758,38 @@ def check_limits(conn: sqlite3.Connection, account_id: int, account, firm,
         # position can still drag the balance back under the line after routing
         # has stopped, and withdrawing the alert there would leave an account
         # that is not trading with nothing on the page saying why.
+        clear_alert(conn, f"{TARGET_REACHED}:{account_id}")
+        clear_alert(conn, f"{TARGET_REACHED}:{account_id}:{account['phase']}")
+    elif account["phase"] == "funded":
+        # **A TARGET LOCK ON A FUNDED ACCOUNT IS ALWAYS STALE, AND NOTHING
+        # USED TO NOTICE.** The branch above is deliberately narrow -- a
+        # genuinely-at-target account whose floating P&L dips back under the
+        # line must keep its lock -- which left exactly one gap: a lock earned
+        # at an eval stage and carried into funded by a promotion path that
+        # forgot to lift it. `at_target` is gated on `phase != "funded"` a few
+        # lines up, so from here on nothing re-examines it; `router.evaluate`
+        # measures the lock against the NEW stage's headroom, which is a
+        # distance still to go, so its clearance is negative and no trade of
+        # any size can satisfy it. The account is bound, online, healthy on
+        # every screen, and silent forever.
+        #
+        # `factory.advance` was the path that forgot, and it is fixed at
+        # source. This is the net under it: the rule "funded accounts are
+        # exempt from this lock" is already decided above, so enforcing it
+        # here cannot misfire, and it makes the next forgetful path a
+        # five-second outage instead of an open-ended one.
+        if unlock_account(conn, account_id, "safety"):
+            raise_alert(
+                conn, STALE_TARGET_LOCK, "warn",
+                f"account {account_id} was still carrying the eval target lock "
+                f"after reaching funded, so nothing was being routed to it. The "
+                f"lock has been lifted automatically -- funded accounts are "
+                f"exempt from it, because the funded 'target' is a payout lock "
+                f"claimed repeatedly rather than a level cleared once. Check "
+                f"whether a trade was missed.",
+                dedupe_key=f"{STALE_TARGET_LOCK}:{account_id}",
+                account_id=account_id, once=True,
+                detail={"phase": account["phase"], "headroom": headroom})
         clear_alert(conn, f"{TARGET_REACHED}:{account_id}")
         clear_alert(conn, f"{TARGET_REACHED}:{account_id}:{account['phase']}")
 
