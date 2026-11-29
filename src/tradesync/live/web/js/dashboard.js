@@ -3528,16 +3528,68 @@ function closeOtherFloaters(source) {
             openModal('dlg-bind');
         }
 
+        /* Delegated: the buttons are rebuilt by `renderPickers` on every open,
+           so a listener bound to them would be lost on the next render. */
+        document.addEventListener('click', async (event) => {
+            const btn = event.target.closest('[data-forget]');
+            if (!btn) return;
+            const node = btn.dataset.forget;
+            const plan = await getJSON(
+                `/control/nodes/${encodeURIComponent(node)}/forget`);
+            if (!plan || plan.ok === false) {
+                toast((plan && plan.error) || 'could not read the plan', 'warn');
+                return;
+            }
+            const kept = (plan.keeps || [])
+                .map(k => `${k.rows} ${k.table}`).join(', ');
+            const ok = await confirmDialog(`Forget ${node}?`,
+                `Removes ${plan.rows_removed} row(s) of registration.
+`
+                + `KEPT: ${kept || 'nothing'}.
+
+`
+                + `It comes back by itself if that EA ever syncs again.`,
+                'Forget it');
+            if (!ok) return;
+            const done = await post(
+                `/control/nodes/${encodeURIComponent(node)}/forget`, {});
+            if (done && done.ok !== false) {
+                toast(`${node} forgotten`, 'good');
+                renderPickers(); refreshFleet(true);
+            } else if (done) {
+                toast(done.error || 'refused', 'warn');
+            }
+        });
+
         document.getElementById('form-bind').addEventListener('submit', async (event) => {
             event.preventDefault();
             const node = new FormData(event.target).get('node_id');
-            const result = await post(`/control/nodes/${node}/bind`,
-                                      { account_id: Number(bindAccountId) });
-            if (result) {
+            let result = await post(`/control/nodes/${node}/bind`,
+                                    { account_id: Number(bindAccountId) });
+            /* **A PASS LEAVES THE OLD TERMINAL HOLDING THE ACCOUNT**, so the
+               ordinary case for this dialog is MOVING a binding, and the
+               dialog had no way to do it: bind refused because the account
+               was taken, and forget refused because the node was bound.
+               A dead end with the fleet pointing at a terminal that is not
+               running. `force` moves it -- and `fleet.bind_node` now clears
+               the previous holder, so forcing can no longer leave two
+               terminals on one account. */
+            if (result && result.ok === false && result.needs_force) {
+                const move = await confirmDialog(
+                    `Account ${bindAccountId} is on ${result.bound_to}`,
+                    `Move it to ${node}? ${result.bound_to} keeps its trades `
+                    + `and telemetry, and stops being this account's terminal.`,
+                    'Move it');
+                if (!move) return;
+                result = await post(`/control/nodes/${node}/bind`,
+                                    { account_id: Number(bindAccountId), force: true });
+            }
+            if (result && result.ok !== false) {
                 toast(`${node} → account ${result.account_id}: backfilled `
                       + `${result.executions_backfilled} execution(s)`, 'good');
                 closeModal('dlg-bind');
                 refreshFleet(true);
+                renderPickers();
             }
         });
 
@@ -3753,11 +3805,30 @@ function closeOtherFloaters(source) {
             // whose only outcome is a refusal.
             if (!isOpen('dlg-bind')) {
                 const nodeSelect = document.getElementById('node-select');
-                const nodeOptions = (nodes.nodes || []).filter(n => n.role === 'slave')
+                const slaves = (nodes.nodes || []).filter(n => n.role === 'slave');
+                const nodeOptions = slaves
                     .map(n => `<option value="${n.node_id}">${n.node_id} (${n.status})`
                               + `${n.account_id ? ' → account ' + n.account_id : ' — unbound'}</option>`).join('')
                     || '<option value="" disabled>no slave terminal has synced yet</option>';
                 if (nodeSelect.innerHTML !== nodeOptions) nodeSelect.innerHTML = nodeOptions;
+
+                /* **A TERMINAL THAT IS GONE HAS TO BE REMOVABLE FROM HERE.**
+                   Every id an EA ever sent leaves a row, so a renamed
+                   terminal or a replaced account leaves a dead slave behind
+                   for ever -- and the ✕ existed only on the MASTER panel, so
+                   the fleet's own list could not be tidied at all. Offered on
+                   a node that is not online and holds no account: a live one
+                   re-registers on its next sync, and a bound one is a
+                   decision, not housekeeping. */
+                const dead = slaves.filter(n => n.status !== 'online' && !n.account_id);
+                const box = document.getElementById('bind-stale');
+                if (box) box.innerHTML = dead.length
+                    ? '<p class="hint">Terminals that have stopped reporting and '
+                      + 'hold no account:</p>' + dead.map(n =>
+                        `<button type="button" class="linkbtn" data-forget="${escapeHtml(n.node_id)}"
+                                 title="Forget ${escapeHtml(n.node_id)} — its trades and telemetry stay"
+                        >✕ ${escapeHtml(n.node_id)}</button>`).join(' ')
+                    : '';
             }
         }
 

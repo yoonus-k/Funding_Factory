@@ -201,6 +201,24 @@ def bind_node(conn: sqlite3.Connection, node_id: str, account_id: int) -> dict:
                 "an account whose fills nothing is mirroring. Point the prop "
                 "agent at this account's terminal first.")
 
+    # **ONE ACCOUNT, ONE TERMINAL -- AND A FORCED BIND HAS TO *MOVE* THE
+    # BINDING, NOT ADD A SECOND ONE.** `control.node_bind` refuses a second
+    # terminal unless forced, on the grounds that two terminals on one
+    # account double every trade. Forcing skipped that check and then called
+    # this, which only ever wrote the NEW row -- so the escape hatch produced
+    # exactly the state the guard exists to prevent, silently, and the fleet
+    # table showed one account bound twice.
+    #
+    # Measured on 29 Nov 2026: a passed account was re-bound to its new
+    # terminal with `force`, and both the live node and the dead one it
+    # replaced came back holding account 2.
+    #
+    # The clear belongs HERE rather than in the caller because this is the
+    # one function every path reaches -- the API, the CLI, the rehearsal and
+    # the wiring all come through it, and a rule kept beside the write cannot
+    # be walked around by a caller that forgot it.
+    conn.execute("UPDATE node SET account_id=NULL "
+                 "WHERE account_id=? AND node_id<>?", (account_id, node_id))
     conn.execute("UPDATE node SET account_id=? WHERE node_id=?", (account_id, node_id))
     executions = conn.execute(
         "UPDATE execution SET account_id=? WHERE slave_id=? AND account_id IS NULL",
