@@ -1685,21 +1685,22 @@
         button.chip:focus-visible { outline:2px solid var(--accent-blue);
                                     outline-offset:2px; }
 
-        /* The settings' own pickers: checkboxes wearing the same shape, so
-           the thing you tick in the dialog looks like the thing you press on
-           the card. */
-        .chip-pick { grid-column:1 / -1; display:flex; gap:.3rem;
-                     flex-wrap:wrap; margin:.1rem 0 .4rem; }
-        .chip-opt { display:inline-flex; align-items:center; gap:.3rem;
-                    background:var(--ov-05); border:1px solid var(--ov-10);
-                    border-radius:999px; padding:.2rem .6rem; font-size:.75rem;
-                    color:var(--text-muted); cursor:pointer; }
-        .chip-opt:hover { border-color:var(--ov-16); }
-        .chip-opt em { font-style:normal; opacity:.6; font-size:.68rem; }
-        .chip-opt:has(input:checked) { background:rgba(94,129,244,.22);
-                                       border-color:rgba(94,129,244,.55);
-                                       color:var(--text-main); }
-        .chip-opt input { margin:0; }
+        /* The settings' pickers. **NOT a bespoke pill.** The first version
+           was one, and `.form-grid label { flex-direction:column }` -- which
+           is 0-1-1 against a single class -- stacked the box above the name
+           above the count and rounded the result into a blob.
+           `label.check` is the dialog's own checkbox and already handles
+           that; all this adds is arranging them in columns. */
+        .form-grid .pick-grid {
+            grid-column:1 / -1; display:grid; gap:.25rem .9rem;
+            grid-template-columns:repeat(auto-fill, minmax(8.5rem, 1fr));
+            margin:.15rem 0 .5rem;
+        }
+        .form-grid .pick-grid label.check { font-size:.78rem; gap:.1rem .45rem; }
+        .form-grid .pick-grid em {
+            font-style:normal; color:var(--text-dim); opacity:.7;
+            font-size:.72rem; margin-inline-start:.3rem;
+        }
 
         /* ---- bilingual -------------------------------------------------
            The switch, and what changes under it. Arabic is written

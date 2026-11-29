@@ -8181,33 +8181,36 @@ reset ${reset.accounts} account(s) to eval1 and `
                             in eight weeks. Blank guards every instrument.</span></label>
 
                     <div class="form-section">...and a second rule, added to it</div>
-                    <p class="hint" style="margin:0 0 .5rem">
-                        The flag above is <b>FTMO's</b> judgement. FundedNext draws
-                        the line elsewhere: for gold it restricts <b>high impact
-                        USD, AUD and CAD</b> whether or not FTMO flagged that
-                        minute. Tick those here and they black out <i>as well</i> —
-                        this only ever adds events, it never removes one the firm
-                        already flagged.</p>
-                    <div class="chip-pick" id="news-impact-pick">
+                    <label class="wide">Impact
+                        <div class="pick-grid">
                         ${["high","medium","low"].map(k => `
-                          <label class="chip-opt"><input type="checkbox"
+                          <label class="check"><input type="checkbox"
                             class="news-impact" value="${k}"
                             ${(s.impacts||[]).includes(k) ? 'checked' : ''}>
-                            <span>${k}</span></label>`).join("")}
-                    </div>
-                    <div class="chip-pick" id="news-ccy-pick">
+                            <span>${t(k)}</span></label>`).join("")}
+                        </div>
+                        <span class="hint">The flag above is <b>FTMO's</b>.
+                            FundedNext restricts <b>high impact USD, AUD and
+                            CAD</b> for gold whether or not FTMO flagged that
+                            minute. Ticking here blacks those out <i>as
+                            well</i> — it only ever adds, never removes one the
+                            firm already flagged. Nothing ticked = off, which
+                            is how every fleet runs today.</span></label>
+                    <label class="wide">...on these currencies
+                        <div class="pick-grid">
                         ${(state.options && state.options.currencies || []).map(c => `
-                          <label class="chip-opt"><input type="checkbox"
+                          <label class="check"><input type="checkbox"
                             class="news-ccy" value="${escapeHtml(c.currency)}"
                             ${(s.impact_currencies||[]).includes(c.currency.toLowerCase())
                                ? 'checked' : ''}>
-                            <span>${escapeHtml(c.currency)}</span>
-                            <em>${c.high}h</em></label>`).join("")
+                            <span>${escapeHtml(c.currency)}<em>${c.high} high</em></span>
+                          </label>`).join("")
                           || '<span class="hint">No calendar yet — refresh it first.</span>'}
-                    </div>
-                    <span class="hint">No impact ticked = this rule is off, which is
-                        how every fleet runs today. No currency ticked = every
-                        currency on the feed.</span>
+                        </div>
+                        <span class="hint">The count is how many <b>high impact</b>
+                            events that currency has on the feed right now, so you
+                            can see whether ticking it would stop anything. None
+                            ticked = every currency.</span></label>
 
                     ${stale}
                 </div>`;
