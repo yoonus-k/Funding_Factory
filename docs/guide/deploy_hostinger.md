@@ -3,7 +3,7 @@
 The runbook for putting `tradesync.live.api:app` on a Hostinger KVM box. It is the
 Hostinger-specific wrapper around [`tradesync/live/deploy.sh`](../../src/tradesync/live/deploy.sh);
 the API's own reference is [`tradesync/live/README.md`](../../src/tradesync/live/README.md) and the
-staging plan is [`docs/plans/production_plan.md`](../plans/production_plan.md).
+staging plan is [`docs/plans/copier/production_plan.md`](../plans/production_plan.md).
 
 Target: **Ubuntu 24.04, SSH already working, root access.**
 

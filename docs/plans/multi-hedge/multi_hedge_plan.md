@@ -203,7 +203,7 @@ One trader, several MT5 boxes. **No conflict with the firm rule** that two
 traders may not share a device or IP, because this is one trader's own fleet
 outgrowing one VPS.
 
-The design already exists in [profiles_plan.md](profiles_plan.md): the
+The design already exists in [profiles_plan.md](../scaling/profiles_plan.md): the
 **signal relay**, a durable HTTP tee that publishes once to N subscribers,
 with a per-box FIFO queue so a box that is *down* cannot stall a live one —
 `SendHTTPPost` retries 3× with a 5s timeout, so posting serially would let a

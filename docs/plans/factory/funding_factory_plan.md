@@ -5,11 +5,11 @@
 > for the reasoning, not as a to-do list, and the **[DECIDE]** markers were all
 > answered by building it. For what it does now — the architecture, the money
 > model with measured figures, and the invariants — read
-> [`docs/guide/funding_factory_reference.md`](../guide/funding_factory_reference.md).
-> For the buttons, [`factory_operating_guide.md`](../guide/factory_operating_guide.md).
+> [`docs/guide/funding_factory_reference.md`](../../guide/funding_factory_reference.md).
+> For the buttons, [`factory_operating_guide.md`](../../guide/factory_operating_guide.md).
 
 > **Status: DRAFT v4, for review.** Open decisions are marked **[DECIDE]**.
-> Companion to `docs/plans/production_plan.md`, same conventions.
+> Companion to `docs/plans/copier/production_plan.md`, same conventions.
 >
 > v4: **one Python package for both hosts.** No execution EA. Deployment, prop-firm
 > policy and entry mode all remain configuration.

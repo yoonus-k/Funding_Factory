@@ -408,5 +408,5 @@ on it. Run it before touching any of the code it names. See
 | **deploying the control plane** | [`docs/guide/deploy_hostinger.md`](docs/guide/deploy_hostinger.md) |
 | **the copier, end to end** | [`src/tradesync/live/README.md`](src/tradesync/live/README.md) |
 | **the simulator's model** | [`docs/guide/simulator_guide.md`](docs/guide/simulator_guide.md) |
-| **design rationale** | [`docs/plans/funding_factory_plan.md`](docs/plans/funding_factory_plan.md) |
+| **design rationale** | [`docs/plans/factory/funding_factory_plan.md`](docs/plans/factory/funding_factory_plan.md) |
 | **the specification** | `docs/reference/revolving_door_strategy_2026.pdf` — when it and the code disagree, the guide wins |

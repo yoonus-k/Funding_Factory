@@ -1114,7 +1114,7 @@ def cmd_operators(_args) -> int:
         print("\n  No combined overlap figure: each operator trades their own "
               "signals, so\n  there are no cross-fleet pairs to measure. The "
               "fleets are independent by\n  construction -- which is the point "
-              "(docs/plans/profile_layer_plan.md section 4).")
+              "(docs/plans/scaling/profile_layer_plan.md section 4).")
     return 0
 
 

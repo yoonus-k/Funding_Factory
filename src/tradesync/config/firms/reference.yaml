@@ -31,7 +31,7 @@ funded_fail_pct: 9.0            # guide: 6.0
 funded_profit_split_pct: 80.0   # guide: 100.0 (its figures are gross)
 
 # --- Rules the live system found and the model was missing -------------------
-# Phase 6 of docs/plans/production_plan.md. All three are OFF here, so every figure in
+# Phase 6 of docs/plans/copier/production_plan.md. All three are OFF here, so every figure in
 # CLAUDE.md still reproduces; fill them in from your firm's actual terms and the
 # engine starts applying them. `python fleetctl.py firm list` prints
 # what the live side has for each firm.

@@ -47,7 +47,7 @@ decorrelation; the factory manufactures funded accounts to put on it.
 | deploy it, and operate it day to day | [tradesync/live/README.md](../../src/tradesync/live/README.md) — setup Steps 0–7, then *Running it day to day* |
 | understand the hedge factory, its money and its invariants | [docs/guide/funding_factory_reference.md](funding_factory_reference.md) — verified against the live box |
 | press its buttons | `Prop_Hedge/docs/guide/factory_operating_guide.md`, in the agent's repo |
-| know why it is built this way | [docs/plans/production_plan.md](../plans/production_plan.md) — the design record, 6 phases, 18 tables |
+| know why it is built this way | [docs/plans/copier/production_plan.md](../plans/production_plan.md) — the design record, 6 phases, 18 tables |
 | draw the real fleet | the dashboard's **💾 Runs → 📡 Live fleet** — same charts, via `tradesync/store/live.py` |
 | simulate *yourself* instead of an archetype | `python ops/calibrate_live.py --write` |
 

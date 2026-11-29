@@ -7,7 +7,7 @@
 # **NO BOX HOLDS THIS FILE.** It lives wherever you do the looking. A box that
 # knows the other boxes is a box that can reach them, and a server-to-server
 # path between two traders' deployments is the one thing this architecture is
-# deliberately without -- see docs/plans/profiles_plan.md, which refuses "box A
+# deliberately without -- see docs/plans/scaling/profiles_plan.md, which refuses "box A
 # forwards to box B" for the same reason.
 #
 # **AND THERE IS NO KEY IN HERE.** The reading is done from pulled snapshots on

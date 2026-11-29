@@ -45,7 +45,7 @@ fill it in -- nothing in it is secret:
 
     cp {example} {name}
 
-See docs/plans/profile_layer_plan.md section 2.1."""
+See docs/plans/scaling/profile_layer_plan.md section 2.1."""
 
 
 def path() -> Path | None:

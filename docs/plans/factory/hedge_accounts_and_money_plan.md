@@ -6,7 +6,7 @@
 > expense and *only* that — the "pay it from the float" path of §3 was removed
 > outright (`c9cf72d`), because the operator pays a prop firm by card and
 > nothing happens at the hedge broker. Current state:
-> [`funding_factory_reference.md`](../guide/funding_factory_reference.md) §2.
+> [`funding_factory_reference.md`](../../guide/funding_factory_reference.md) §2.
 
 Plan for review. Six requirements, one of which is a real design decision
 rather than a feature, so it gets answered here before any code.

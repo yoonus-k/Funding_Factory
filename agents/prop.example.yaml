@@ -4,7 +4,7 @@
 # Passwords are NOT here and never will be: they live in your user
 # environment, which is where config.py reads them from. The logins and the
 # control URL are this OPERATOR's, so they ship empty -- see
-# docs/plans/profile_layer_plan.md section 2.1.
+# docs/plans/scaling/profile_layer_plan.md section 2.1.
 role: prop
 node_id: prop-pc-1
 control_url: ""         # https://<your control host>, or http://127.0.0.1:8080 on the VPS

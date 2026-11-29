@@ -8,7 +8,7 @@ Colour assignments here are not decorative. Each palette does one job:
   DIVERGING blue <-> red + grey -- correlation (has polarity, so it diverges around 0)
 
 All were validated against the Streamlit dark surface (#0E1117) with the palette
-validator; see docs/plans/visualization_plan.md for the recorded results. Re-run it
+validator; see docs/plans/simulator/visualization_plan.md for the recorded results. Re-run it
 before changing any hex.
 
 This module is imported by BOTH `tradesync.viz.charts` (Plotly) and

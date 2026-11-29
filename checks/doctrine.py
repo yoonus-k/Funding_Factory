@@ -271,7 +271,7 @@ check("the revolving door actually decorrelates the fleet", rd_overlap < copy_ov
 
 
 section("6. THE FIRM RULES THE LIVE SYSTEM FOUND")
-# Phase 6 of docs/plans/production_plan.md. Three real rules the model was missing.
+# Phase 6 of docs/plans/copier/production_plan.md. Three real rules the model was missing.
 # They ship OFF so every figure above still reproduces, and this asserts both
 # halves of that: off by default, and biting when switched on.
 #

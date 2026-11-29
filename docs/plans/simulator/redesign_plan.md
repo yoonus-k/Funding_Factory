@@ -17,9 +17,9 @@ Q1 remains the one that matters: the guide's own numbers (30 locks *and*
 +$14,760) do not reconcile at $3,000 a lock under any split, so §5's payout
 comparison is reported and not asserted.
 
-**Source of truth:** [revolving_door_strategy_2026.pdf](../reference/revolving_door_strategy_2026.pdf) (8 pages), the rotation-calendar image, and the hand sketch of the three-band grid.
+**Source of truth:** [revolving_door_strategy_2026.pdf](../../reference/revolving_door_strategy_2026.pdf) (8 pages), the rotation-calendar image, and the hand sketch of the three-band grid.
 
-This supersedes [visualization_plan.md](visualization_plan.md) and the tier-grid section of [platform_plan.md](platform_plan.md).
+This supersedes [visualization_plan.md](visualization_plan.md) and the tier-grid section of [platform_plan.md](../copier/platform_plan.md).
 
 ---
 

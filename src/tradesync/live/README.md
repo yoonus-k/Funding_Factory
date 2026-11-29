@@ -19,7 +19,7 @@
 10. [Log Code Reference](#log-code-reference)
 11. [Troubleshooting](#troubleshooting)
 
-> **Status: all six phases of [../docs/plans/production_plan.md](../docs/plans/production_plan.md) are
+> **Status: all six phases of [../docs/plans/copier/production_plan.md](../docs/plans/copier/production_plan.md) are
 > implemented.** The control centre is behind one dashboard key and the two `/admin` endpoints that
 > could wipe or dump the database are gone; there is a durable, append-only trade record
 > with real closed-trade P&L; accounts, firms and terminals have names; the **fleet

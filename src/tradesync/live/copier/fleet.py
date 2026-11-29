@@ -1,6 +1,6 @@
 """Firms, accounts and nodes: who is who.
 
-Phase 2 of docs/plans/production_plan.md. Until now the system knew `Slv_3` and
+Phase 2 of docs/plans/copier/production_plan.md. Until now the system knew `Slv_3` and
 nothing else -- not which firm it belonged to, not which login, not which rules
 applied, not what the evaluation cost. **You cannot route to accounts you cannot
 name**, so this is what Phase 3's fleet manager is built on.

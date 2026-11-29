@@ -1,6 +1,6 @@
 """Reconciliation, alerts, locks and the audit trail.
 
-Phase 4 of docs/plans/production_plan.md. The system stops trusting its own arithmetic.
+Phase 4 of docs/plans/copier/production_plan.md. The system stops trusting its own arithmetic.
 
 **The broker is truth.** Every `/slaves/sync` already carries the broker's own
 answer -- its balance and its open positions -- so every sync is a reconciliation

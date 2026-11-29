@@ -82,7 +82,7 @@ agents, start at `README.md` and `docs/guide/factory_operating_guide.md`.
 
 A Monte Carlo simulator for the "the reference architecture" prop-firm account architecture. It does **not** replay market data — trade outcomes are drawn from a regime-conditioned probability model. The research question is whether the *structure* (staged evaluations → funded fleet → profit locking → fee recycling) can extract payouts even from a trader with weak or negative personal expectancy.
 
-**The specification is [docs/reference/revolving_door_strategy_2026.pdf](docs/) — the field guide.** Everything in `tradesync/config/` traces to a page of it, and `checks/doctrine.py` measures the model against its published numbers. When the guide and this codebase disagree, the guide wins and the code is wrong. [docs/plans/redesign_plan.md](docs/plans/redesign_plan.md) records the audit that produced the current design; [docs/guide/simulator_guide.md](docs/guide/simulator_guide.md) has the model rationale (its §4/§5/§9 predate the buffered pipeline and are stale).
+**The specification is [docs/reference/revolving_door_strategy_2026.pdf](docs/) — the field guide.** Everything in `tradesync/config/` traces to a page of it, and `checks/doctrine.py` measures the model against its published numbers. When the guide and this codebase disagree, the guide wins and the code is wrong. [docs/plans/simulator/redesign_plan.md](docs/plans/simulator/redesign_plan.md) records the audit that produced the current design; [docs/guide/simulator_guide.md](docs/guide/simulator_guide.md) has the model rationale (its §4/§5/§9 predate the buffered pipeline and are stale).
 
 ## Layout
 
@@ -571,7 +571,7 @@ tenant column and no `profile_id`: the fleets cannot share a machine, therefore
 not a process or a database either, and the multi-tenant design that would have
 scoped ~230 queries is retired unbuilt. Two deployments already have the
 separation the rule demands, and `push.ps1 -VpsHost -Domain` already takes both.
-[docs/plans/profiles_plan.md](docs/plans/profiles_plan.md) records it, including why the
+[docs/plans/scaling/profiles_plan.md](docs/plans/scaling/profiles_plan.md) records it, including why the
 master's fan-out to two boxes is a per-box FIFO queue rather than a second
 blocking call: `SendHTTPPost` retries 3× with a 5s timeout and a 1s sleep, so a
 box that is *down* blocks the EA for 17 seconds, and posting serially would let a
@@ -582,7 +582,7 @@ one hard rule is that **the slaves never touch it**: a relay that decided who
 copies would be `router.evaluate` reimplemented. All planned, none built.
 
 The data comes from `src/tradesync/live/tradesync.db` — the trade copier, whose build-out
-is [docs/plans/production_plan.md](docs/plans/production_plan.md). **Deploying it is
+is [docs/plans/copier/production_plan.md](docs/plans/copier/production_plan.md). **Deploying it is
 `tradesync/live/push.ps1` (Windows side: pack, upload, verify) driving
 `tradesync/live/deploy.sh` (server side: venv, systemd, Caddy, ufw, backups), with the
 VPS runbook in [docs/guide/deploy_hostinger.md](docs/guide/deploy_hostinger.md).** Both halves

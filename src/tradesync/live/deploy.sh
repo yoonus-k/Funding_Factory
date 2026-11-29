@@ -13,7 +13,7 @@
 # package, one copy of the seating rules, and the control centre can draw the
 # real rotation calendar because the chart code is on the box.
 #
-# Phase 0 of docs/plans/production_plan.md. What changed from the first version:
+# Phase 0 of docs/plans/copier/production_plan.md. What changed from the first version:
 #
 #   * The API requires a key on every endpoint.
 #   * With DOMAIN set, Caddy terminates TLS and uvicorn binds to localhost

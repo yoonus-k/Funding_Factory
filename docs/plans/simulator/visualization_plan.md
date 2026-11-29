@@ -10,7 +10,7 @@ This document is a plan only. Nothing here is implemented yet.
 
 > **Historical — superseded.** Kept for the diagnosis in §1 and the colour system in §3, both
 > of which still hold. Two things in it are now wrong: the lead chart is the tier grid in
-> [platform_plan.md](platform_plan.md) §2, not the fleet timeline of §4/L2; and **`stream_offset`
+> [platform_plan.md](../copier/platform_plan.md) §2, not the fleet timeline of §4/L2; and **`stream_offset`
 > no longer exists** (§1.5, §4/L4). Per-account offsets into the trade stream let one trader
 > win a trade on one account and lose it on another at the same moment. Every account live on
 > a step now takes that step's trade, so there is no "market window per account" to draw —

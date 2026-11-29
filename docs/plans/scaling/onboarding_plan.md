@@ -11,7 +11,7 @@
 > | **2** seed | `fleetctl bootstrap` — idempotent, policy first, opens no lineage |
 > | **3** terminals | `mt5 writeini` (no `Expert=` unless asked) and `mt5 install-ea` |
 > | **4** the wizard | `onboard.py` — nine stages, `--dry-run` / `--doctor` / `--resume` |
-> | **5** one runbook | [`docs/guide/install.md`](../guide/install.md); the three old guides become reference |
+> | **5** one runbook | [`docs/guide/install.md`](../../guide/install.md); the three old guides become reference |
 >
 > The sections below are the design and the reasoning, kept as written. Where
 > the implementation departed from them it is noted inline — §5's step 7 is the

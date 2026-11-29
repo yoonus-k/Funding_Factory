@@ -1,6 +1,6 @@
 """Trade Sync Engine API.
 
-Phase 0 of docs/plans/production_plan.md -- "stop the bleeding": the two `/admin`
+Phase 0 of docs/plans/copier/production_plan.md -- "stop the bleeding": the two `/admin`
 endpoints that could wipe or leak the database are gone, SQLite runs in WAL with
 a busy timeout (db.py), and the risk state survives a restart.
 

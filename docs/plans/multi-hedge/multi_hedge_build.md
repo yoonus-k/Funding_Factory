@@ -246,7 +246,7 @@ One prop role process per prop account, each with its own terminal, its own
 binds once and accepts from N peers, each identifying itself.
 
 This is also item 5 of the backlog, and it is the same work. The relay design
-in [profiles_plan.md](profiles_plan.md) already covers the ordering and
+in [profiles_plan.md](../scaling/profiles_plan.md) already covers the ordering and
 back-pressure rules; its one hard rule — the slaves never touch it — applies
 unchanged.
 
@@ -334,7 +334,7 @@ must never drift in. Per-lineage K, always, and the shared float constrains
 - **No sharing of a hedge position between lineages.** One prop fill, one hedge
   order, one pair row. The shared thing is the *account*, not the position.
 - **No second trader.** Unchanged firm rule; see
-  [profiles_plan.md](profiles_plan.md).
+  [profiles_plan.md](../scaling/profiles_plan.md).
 - **No change to how the ladder's own funded accounts work.** They are not
   hedged and must stay out of `mandates()`, exactly as the `hedge_ledger` join
   keeps them out today.

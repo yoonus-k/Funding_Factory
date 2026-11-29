@@ -1,6 +1,6 @@
 """Schema definition and ordered migrations.
 
-Phase 1 of docs/plans/production_plan.md -- durability. Before this, the backend kept
+Phase 1 of docs/plans/copier/production_plan.md -- durability. Before this, the backend kept
 only *currently open* positions: `/slaves/sync` deleted every row for a slave and
 rewrote it from the terminal's report. When a trade closed, its row vanished. So
 there was no P&L history, no fill archive, no audit trail, and therefore no live
@@ -1103,7 +1103,7 @@ V19 = [
 # ---------------------------------------------------------------------------
 # v20 -- the Funding Factory. Sequential hedged challenges upstream of the
 # ladder: one account at a time, hedged so a failure costs ~$0, graduating to a
-# funded seat on its first payout. See Prop_Hedge/docs/plans/funding_factory_plan.md.
+# funded seat on its first payout. See Prop_Hedge/docs/plans/factory/funding_factory_plan.md.
 # ---------------------------------------------------------------------------
 
 # One row per lineage. `sunk_cost` and `k_per_percent` are the model; everything
@@ -2324,7 +2324,7 @@ V44 = [
 # That gap had a cost worth recording: the obvious way past a ceiling you
 # cannot see is to stop being one trader, and the route that suggests --
 # accounts opened in somebody else's name but traded as your own -- is the one
-# docs/plans/profile_layer_plan.md section 2.1 rejects. A ceiling that is
+# docs/plans/scaling/profile_layer_plan.md section 2.1 rejects. A ceiling that is
 # visible is managed; one that is invisible gets evaded.
 #
 # **NULL MEANS NO CEILING AND THEREFORE NO WARNING.** Not 0, which would read
