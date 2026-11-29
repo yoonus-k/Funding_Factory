@@ -1142,6 +1142,8 @@ function simulate(o){
    winning at once drains the float while the payouts that repay it are
    still days away. Liquidity, not solvency. */
 
+const esc=s=>String(s).replace(/[&<>"]/g,
+  c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function fev(F,kind,label){
   F.ev.push({kind,label,day:F.day,bal:F.bal,
              committed:F.accts.reduce((s,a)=>s+(a.live?reservation(a):0),0)});
@@ -1332,7 +1334,12 @@ function snapshot(F){
     A.lane.push({day:F.day,s:!A.live?(A.outcome||"done")
       :A.naked&&A.blocked?"naked":A.blocked?"blocked"
       :A.phase==="funded"?"funded":"eval",
-      prop:A.prop,sunk:A.sunk,k:A.kR});
+      prop:A.prop,sunk:A.sunk,k:A.kR,
+      // What it was reaching for and what that cost -- a blocked cell is
+      // only readable next to the number it was short of.
+      need:A.live?reservation(A):0,
+      phase:A.phase,attempt:A.attempt,trades:A.trades,
+      tgt:A.phase==="eval"?A.o.phases[Math.min(A.pIdx,A.o.phases.length-1)]:A.wdUse});
   }
 }
 
@@ -1472,9 +1479,14 @@ function runFleet(){
 function paintFleet(){
   if(!FL)return;
   const liq=FL.liquidated;
+  const froze=/DEADLOCK/i.test(FL.ending||"");
+  const bad=liq||froze;
   $("flHead").innerHTML=
-    '<div class="k">outcome</div><div class="v'+(liq?"":" pos")+'">'+
-    (liq?"LIQUIDATED":FL.graduated+" of "+FL.accts.length+" graduated")+'</div>'+
+    '<div class="k">outcome</div><div class="v'+(bad?"":" pos")+'">'+
+    (liq?"LIQUIDATED":froze?"DEADLOCKED"
+       :FL.graduated+" of "+FL.accts.length+" graduated")+'</div>'+
+    (bad?'<div class="sub" style="color:var(--crit)">'+
+         esc(FL.ending)+'</div>':'')+
     '<div class="sub">'+FL.days+' days · float '+fmt$(FL.bal)+
     ' · low water '+fmt$(FL.minBal)+' · '+FL.blockedTurns+' blocked turn'+
     (FL.blockedTurns===1?"":"s")+
@@ -2331,6 +2343,74 @@ let hovRaf=0;
       if(!hovRaf)hovRaf=requestAnimationFrame(()=>{hovRaf=0;drawAll();});
     }
     showTip(SIM.ev[CUR],e);
+  });
+  cv.addEventListener("pointerleave",()=>{$("tip").hidden=true;});
+});
+
+/* ---- hover: what every lineage was doing on one day -----------------
+
+   **ONE TOOLTIP FOR THE WHOLE FLEET, NOT ONE PER ROW.** The question this
+   chart exists to answer is never "what was A2 doing on day 9" on its own
+   -- it is "A2 is amber on day 9, so what were the other two doing with
+   the float?". A per-row tooltip would make the reader hold three hovers
+   in their head to answer it. One column, every row, plus the float and
+   what was already committed against it. */
+function fleetDayAt(clientX,cv){
+  if(!FL||!FL.accts.length)return -1;
+  const r=cv.getBoundingClientRect();
+  const days=FL.accts[0].lane.length;
+  const f=(clientX-r.left-PAD.l)/(r.width-PAD.l-PAD.r);
+  return Math.max(0,Math.min(days-1,Math.floor(f*days)));
+}
+
+function showFleetTip(i,evt){
+  if(!FL||i<0)return;
+  const t=$("tip"), h=FL.hist[i];
+  const day=FL.accts[0].lane[i]?FL.accts[0].lane[i].day:i+1;
+  const head='<div class="ts">day '+day+" of "+FL.accts[0].lane.length+
+    '</div><div class="th">float '+fmt$(h?h.bal:0)+'</div>'+
+    '<div class="tr"><span>committed</span><b>'+fmt$(h?h.committed:0)+
+    '</b></div>'+
+    '<div class="tr"><span>free</span><b>'+
+    fmt$((h?h.bal:0)-(h?h.committed:0))+'</b></div>'+
+    (h&&h.pending>0?'<div class="tr"><span>payouts in flight</span><b>'+
+      fmt$(h.pending)+'</b></div>':'');
+  const rows=FL.accts.map(A=>{
+    const c=A.lane[i];
+    if(!c)return "";
+    const col=LANE[c.s]||"#888";
+    const what=LANE_LABEL[c.s]||c.s;
+    /* A blocked cell is only readable beside the number it fell short of,
+       so the shortfall is spelled out rather than left to be worked out
+       from two other figures. */
+    const short=(c.s==="blocked"&&h)
+      ? "  — needs "+fmt$(c.need)+", free "+
+        fmt$(Math.max(0,h.bal-h.committed))
+      : "";
+    const where=c.s==="blocked"||c.s==="eval"||c.s==="funded"||c.s==="naked"
+      ? "  "+(c.phase==="eval"?"eval":"funded")+" "+c.prop.toFixed(2)+
+        "% of "+c.tgt.toFixed(2)+"%"
+      : "";
+    return '<div class="tr"><span style="color:'+col+'">■ '+A.label+
+      "</span><b>"+what+"</b></div>"+
+      '<div class="tr" style="opacity:.72"><span>'+where+short+
+      "</span><b>sunk "+fmt$(Math.max(0,c.sunk))+"</b></div>";
+  }).join("");
+  t.innerHTML=head+'<div style="margin-top:.35rem">'+rows+"</div>";
+  t.hidden=false;
+  const w=t.offsetWidth, hh=t.offsetHeight;
+  let px=evt.clientX+14, py=evt.clientY+14;
+  if(px+w>innerWidth-8)px=evt.clientX-w-14;
+  if(py+hh>innerHeight-8)py=Math.max(8,evt.clientY-hh-14);
+  t.style.left=px+"px"; t.style.top=py+"px";
+}
+
+["cLanes","cFloat"].forEach(id=>{
+  const cv=$(id);
+  if(!cv)return;
+  cv.addEventListener("pointermove",e=>{
+    const i=fleetDayAt(e.clientX,cv);
+    if(i>=0)showFleetTip(i,e);
   });
   cv.addEventListener("pointerleave",()=>{$("tip").hidden=true;});
 });
