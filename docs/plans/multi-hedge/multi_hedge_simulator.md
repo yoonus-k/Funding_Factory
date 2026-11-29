@@ -61,6 +61,30 @@ K_i         per lineage   sunk_i / (MLL_i × c)          <- cover
 balance     shared        float + Σ all hedge P&L       <- whether, and margin
 ```
 
+**Two rules on what goes in each of those, both of which were wrong once and
+both of which are Invariant I3 in disguise:**
+
+- **A FEE NEVER DEBITS `balance`.** It is a bankroll expense, always — the
+  live rule, and the only way "float" means the same thing here as it does in
+  single-account mode. The fleet used to take it from the shared float, which
+  on three lineages put **$1,800 of a $6,000 "float" into a pot that was never
+  hedge cover**. The money is still counted (`feesPaid`), and the hedge still
+  pays the fee back when the challenge blows — which is the entire reason
+  `sunk_i` starts at one fee. A REBUY fee does debit the float, because the
+  death has just credited it, so one failed attempt is float-neutral.
+- **`sunk_i` DROPS WHEN A PAYOUT IS REQUESTED, NOT WHEN IT LANDS.** The
+  instant the firm owes the money it is no longer at risk; it arrives whatever
+  the prop account does next. Holding it in `sunk_i` until the cash cleared
+  struck K against money already won — measured at **six times the cover
+  needed** on a lineage taking a second withdrawal before the first had
+  cleared. What is genuinely late is the CASH, and that stays late: the float
+  sees nothing until the payout clears, which is the liquidity problem this
+  whole study exists to measure.
+
+The test that holds both honest: **a one-lineage fleet and the single-account
+model must want the same float.** They agree to the dollar at the median, p90
+and p99 over 3,000 runs each.
+
 **`K_i` never reads the shared balance.** This is invariant I3 from the build
 plan, and the simulator is where it gets proven rather than asserted.
 
@@ -259,7 +283,7 @@ single-account engine are the same physics.
 |---|---|---|
 | accounts | 3 | the configuration under discussion |
 | per-account firm | FN 1-Step ×3 | each row picks its own preset |
-| shared float | $4,000 | the worked example |
+| shared float | $6,000 | three FN 1-Step lineages, measured: all three graduate, no liquidations |
 | correlation | independent | different masters |
 | refusal policy | **block** | the agreed design: wait your turn |
 | serving order | round-robin | the agreed default; others for comparison |

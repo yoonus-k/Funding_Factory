@@ -616,19 +616,36 @@ const fmt$=v=>(v<0?"−$":"$")+Math.abs(Math.round(v)).toLocaleString("en-US");
 const fmtP=(v,d)=>v.toFixed(d===undefined?2:d)+"%";
 
 /* ---------- presets ------------------------------------------------- */
+/* **EVERY SHIPPED FLOAT IS THE 99TH PERCENTILE OF ITS OWN PRODUCT'S HEDGE
+   DRAWDOWN**, measured over 3,000 lineages at that preset's own settings and
+   rounded up to $50 -- the same quantity the AUTO button recommends. They
+   used to be hand-set and three of the four were wrong:
+
+     FTMO 1-Step        $1,750 -> $2,300   p99 was $2,256
+     FN Stellar 1-Step  $2,600             p99 $2,545, already right
+     FN Stellar 2-Step  $1,950 -> $2,000   p99 was $1,965
+     FundingPips 2-Step $1,600 -> $3,200   p99 $3,197, and the MEDIAN was
+                                           $2,686 -- the shipped float did
+                                           not cover half its own runs
+
+   FundingPips is the lesson: the smallest fee ($466) and the largest float
+   need, because **EVERY PHASE PASS RESETS THE ROOM AND RE-STRIKES K UPWARD**.
+   Two 6% phases plus a 3% withdrawal is 15% of mandatory climb paid at three
+   successively larger K's, against FN 1-Step's 13.5% paid at two. The fee
+   barely matters; the number of resets does. */
 const PRESETS={
   ftmo:{name:"FTMO 1-Step",tag:"1 phase · trailing",size:100000,fee:527,
         mll:10,phases:"10",split:90,wd:4,dd:"trailing",reset:1,erisk:2.5,
-        rr:1.333,frisk:1.5,sh:4.24,float:1750,cons:50,dpct:50},
+        rr:1.333,frisk:1.5,sh:4.24,float:2300,cons:50,dpct:50},
   fn1:{name:"FN Stellar 1-Step",tag:"1 phase · static",size:100000,fee:600,
        mll:6,phases:"10",split:80,wd:3.5,dd:"static",reset:1,erisk:2.5,
        rr:2,frisk:2,sh:4.24,float:2600,cons:0,dpct:50},
   fn2:{name:"FN Stellar 2-Step",tag:"2 phases · static",size:100000,fee:600,
        mll:10,phases:"8,5",split:80,wd:2.7,dd:"static",reset:1,erisk:3,
-       rr:2,frisk:2,sh:4.24,float:1950,cons:0,dpct:50},
+       rr:2,frisk:2,sh:4.24,float:2000,cons:0,dpct:50},
   fp2:{name:"FundingPips 2-Step",tag:"2 phases · static",size:100000,fee:466,
        mll:6,phases:"6,6",split:80,wd:3,dd:"static",reset:1,erisk:2,
-       rr:2,frisk:1.5,sh:4.24,float:1600,cons:0,dpct:50}
+       rr:2,frisk:1.5,sh:4.24,float:3200,cons:0,dpct:50}
 };
 const FIELDS=["size","fee","mll","split","cons","dpct","wd","erisk","rr",
               "frisk","sh","float"];
@@ -1141,18 +1158,38 @@ function stepAccount(A){
           // already paid out; the payout that repays it clears a payout
           // cycle later, and that gap is the whole liquidity problem.
           A.F.pending.push({day:A.F.day+A.F.C.payoutLag,amt:gross,fid:A.fid});
+          /* **THE RISK RETIRES WHEN THE PAYOUT IS REQUESTED; ONLY THE CASH
+             IS LATE -- AND THIS IS INVARIANT I3 IN A SECOND PLACE.** `sunk`
+             is what the hedge is sized to recover, and the moment the firm
+             owes you the payout that money is no longer at risk: it arrives
+             whatever the prop account does next. Leaving it in `sunk` until
+             the cash landed struck K against money already won.
+
+             Measured, one FN1 lineage, 4,000 fleets: 2,673 took a second
+             withdrawal before the first had cleared. In the worst (seed
+             557) `sunk` read $3,332 when $2,800 of it was a payout in
+             flight, so K went to $579.92 where the honest figure is $92.59
+             -- SIX TIMES the cover needed -- and the next 3.5% climb cost
+             $2,030 instead of $325. That lineage asked the float for
+             $4,762 against a true need near $2,700.
+
+             Over-cover is always the dangerous direction and always the
+             same error: the hedge returns the sunk AND the payout still
+             lands, so blowing the account pays better than keeping it.
+             `creditPending` now moves cash only. */
+          A.sunk-=gross;
           fev(A.F,"request",A.label+" payout requested "+fmt$(gross)+
               " — lands day "+(A.F.day+A.F.C.payoutLag));
         }else{ A.hR+=gross; }
         A.prop=0;A.peak=0;A.day=1;A.totDays++;A.dayLoss=0;A.dayList=[];A.dayPnl=0;
         A.kR=Kof(A,A.hR,A.o.mll);
-        const done=A.F?false:A.hR>=A.cap;
+        const done=A.F?(A.sunk<=0.5):(A.hR>=A.cap);
         if(done&&!A.graduated)A.graduated=true;
         push(A,"withdraw","payout "+A.withdrawals+"  +"+fmt$(gross)+
              (A.o.cons>0?"  · consistency "+cW.toFixed(0)+"% over "+dW+
                " day"+(dW>1?"s":"")+(cW>A.o.cons?"  ⚠ OVER":" ✓"):"")+
              (done?"  — SUNK CLEARED, GRADUATED":"  — "+
-              fmt$(A.cap-A.hR)+" still sunk"));
+              fmt$(A.F?Math.max(0,A.sunk):A.cap-A.hR)+" still sunk"));
         A.ev[A.ev.length-1].cons=cW; A.ev[A.ev.length-1].days=dW;
         if(A.graduated){A.ending="graduated";A.alive=false;return "stop";}
       }
@@ -1271,15 +1308,31 @@ function newFleet(C){
     A.bank=C.shared===false?F.banks[i]:F.banks[0];
     A.live=true; A.blocked=false; A.blockedTurns=0; A.naked=0;
     A.outcome=""; A.lane=[];
-    // The fee is spent out of the shared float, which is what makes a
-    // fleet cost more to START than a single account does.
-    bankAdd(F,A,-o.fee); F.feesPaid+=o.fee;
+    /* **THE FEE IS A BANKROLL EXPENSE AND NEVER TOUCHES THE FLOAT.**
+       It used to be debited here, which made "Float $" mean the hedge
+       account in single-account mode and the hedge account PLUS the fee
+       pot in fleet mode -- one input box, two meanings, and the fleet's
+       float requirement overstated by one fee per lineage before a trade
+       had been placed. On a three-lineage fleet that is $1,800 of a
+       $6,000 "float" that was never hedge cover at all.
+
+       The money still exists and is still counted: `feesPaid` is the
+       bankroll side, and the hedge pays the fee BACK into the float when
+       the challenge blows -- which is the whole point of sizing K off a
+       sunk that starts at one fee. The rebuy in `stepAccount` then debits
+       the fee again, because by then the death has just credited it, so
+       one failed attempt is float-neutral and costs exactly one fee of
+       bankroll. That is also precisely what single-account mode does
+       (`hR = o.float`, `cash -= fee`), which is what makes a one-lineage
+       fleet and a single account finally measure the same thing. */
+    F.feesPaid+=o.fee;
     A.sunk=o.fee;
     A.kR=Kof(A,A.hR,o.mll);      // re-derive: A.F was not set in newAccount
     return A;
   });
   fev(F,"open","fleet opened \u2014 "+F.accts.length+" lineage(s), float "+
-      fmt$(F.bal)+" after "+fmt$(F.feesPaid)+" of fees");
+      fmt$(F.bal)+" of hedge cover, plus "+fmt$(F.feesPaid)+
+      " of fees from the bankroll");
   return F;
 }
 
@@ -1287,13 +1340,15 @@ function creditPending(F){
   for(let i=F.pending.length-1;i>=0;i--){
     if(F.pending[i].day>F.day)continue;
     const p=F.pending.splice(i,1)[0], A=F.accts[p.fid];
-    bankAdd(F,A,p.amt); F.payoutsIn+=p.amt; A.sunk-=p.amt;
+    /* **CASH ONLY.** `A.sunk` came down when the payout was REQUESTED --
+       see the withdraw branch of `stepAccount`. Taking it off again here
+       would retire the same money twice and drive `sunk` negative, which
+       is a hedge sized to pay you for failing. What is genuinely late is
+       the MONEY, and that is this line: the float does not see a cent
+       until the payout clears, which is the whole liquidity problem the
+       fleet study exists to measure. */
+    bankAdd(F,A,p.amt); F.payoutsIn+=p.amt;
     fev(F,"payout",A.label+" payout "+fmt$(p.amt)+" landed \u2014 float "+fmt$(F.bal));
-    if(A.sunk<=0.5&&A.live){
-      A.live=false; A.outcome="graduated"; A.graduated=true;
-      A.ending=A.ending||"graduated"; F.graduated++;
-      fev(F,"grad",A.label+" GRADUATED \u2014 sunk cleared, hedge off");
-    }
   }
 }
 
@@ -1321,7 +1376,11 @@ function stepFleetDay(F){
   creditPending(F);
   if(F.liquidated)return;
   const live=()=>F.accts.filter(a=>a.live);
-  if(!live().length){
+  /* **A FLEET IS NOT FINISHED WHILE IT IS STILL OWED MONEY.** Graduation
+     now happens when the payout is REQUESTED, so the last lineage can
+     settle days before its cash lands; stopping there ended the float
+     curve at its trough and drew the recovery as if it never happened. */
+  if(!live().length&&!F.pending.length){
     // **TAKE THE LAST SNAPSHOT BEFORE LEAVING.** Returning here without one
     // left every lane ending on the day BEFORE the run finished, so the
     // final cell showed the account still trading -- blue or green -- while
@@ -1448,7 +1507,14 @@ function simulateFleet(C){
           days:F.day-1,ending:F.ending,bal:F.bal,minBal,
           nakedTrades:F.nakedTrades,blockedTurns:F.blockedTurns,
           idleDays:F.idleDays,feesPaid:F.feesPaid,payoutsIn:F.payoutsIn,
-          net:F.bal-C.float+F.pending.reduce((s,p)=>s+p.amt,0)};
+          /* **THE OPENING FEES ARE NOT IN THE FLOAT ANY MORE, SO THEY
+             HAVE TO COME OFF HERE.** Each lineage's first fee is a
+             bankroll expense and never debits `F.bal`. A REBUY fee does
+             debit it -- by then the death has credited the fee back -- so
+             that one is already inside `F.bal` and must not be counted
+             twice. */
+          net:F.bal-C.float+F.pending.reduce((s,p)=>s+p.amt,0)
+              -C.accounts.reduce((s,a)=>s+a.fee,0)};
 }
 
 

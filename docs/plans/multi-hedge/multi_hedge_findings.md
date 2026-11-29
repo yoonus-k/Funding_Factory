@@ -5,81 +5,117 @@ below is reproducible in the simulator's **Fleet** panel — the settings that
 produced each one are named, and the page recomputes them on any change.
 
 Product throughout: **FN Stellar 1-Step, $100k, fee $600, MLL 6%, split 80%**,
-3 accounts, round-robin, block-and-wait, 5-day payout lag, 2 trades per
-account per day.
+3 accounts, round-robin, block-and-wait, 5-day payout lag, and **2 trades a
+day across the whole fleet** — the trader has one screen, not three.
+**"Float" below always means hedge cover alone**; evaluation fees are a
+bankroll line and never debit it.
 
 ---
 
-## CORRECTED 29 Nov — the first version of this had two broken inputs
+## CORRECTED 30 Nov — the float was carrying money that was never hedge cover
 
-The numbers below replace an earlier set that said *"sized so it can never
-liquidate, sharing a float buys nothing."* **That conclusion was wrong**, and
-it was wrong because of two modelling faults, not because the arithmetic
-changed:
+**Every figure in the two tables below moved**, and the direction is the same
+each time: the fleet needs LESS float than this document used to say. Two
+faults, both in what the float was being asked to hold:
+
+1. **The fleet paid its evaluation fees out of the float.** A fee is a
+   bankroll expense and never touches the hedge account — that is the live
+   rule, and single-account mode had always followed it. The fleet did not, so
+   "Float $" meant the hedge account in one mode and the hedge account **plus
+   the fee pot** in the other. On three lineages that is **$1,800 of a $6,000
+   float that was never hedge cover at all**.
+2. **A payout still in flight was counted as money at risk.** `K = sunk /
+   (room × c)`, and `sunk` was only reduced when the cash *landed*, a payout
+   cycle after the firm already owed it. So a lineage taking a second
+   withdrawal before the first cleared was hedged against money it had already
+   won. Measured over 4,000 fleets, **2,673 did exactly that**; in the worst
+   (seed 557) `sunk` read $3,332 when $2,800 of it was in flight, K went to
+   **$579.92 against an honest $92.59 — six times the cover needed** — and the
+   next climb cost $2,030 instead of $325. That one lineage asked the float
+   for **$4,762 against a true need near $2,700**.
+
+The second is **Invariant I3 in a second place**, and the same error as sizing
+K from the shared balance: over-cover means the hedge returns the sunk *and*
+the payout still lands, so blowing the account pays better than keeping it.
+`sunk` now falls when the payout is **requested**; only the cash is late,
+which is still modelled and is still the liquidity problem.
+
+**The test that proves it:** a one-lineage fleet and the single-account model
+must want the same float. They now agree to the dollar — median $2,108 both,
+p90 $2,224 both, p99 $2,396 vs $2,399 over 3,000 runs each. Before the fix the
+fleet wanted one whole fee more.
+
+> This supersedes the 29 Nov correction below it, which fixed `tradesPerDay`
+> being per-account and a rigged separate-float arm. Those fixes stand; these
+> are on top of them.
+
+## The 29 Nov correction, still in force
 
 1. **`tradesPerDay` was per ACCOUNT, not per fleet.** Three lineages took six
    trades a day between them instead of two. Everything downstream moved three
-   times too fast: accounts reached funded sooner, the float drained sooner,
-   and a deadlock on "day 7" was really day 15.
+   times too fast.
 2. **The separate-float arm was given three times the trader.** It ran N
    independent one-account fleets, each with the full `tradesPerDay` to
-   itself. So the thing being compared against the fleet was trading 6 a day
-   while the fleet traded 2 — the comparison measured trader time, not
-   capital, and it flattered the separate arm.
+   itself, so it was measuring trader time rather than capital.
 
-Both are fixed. The fleet now shares **one queue** — `1, 2, 3, 1, 2, 3`,
-continuous across days — and the separate arm is the *same fleet, same queue,
-same days*, differing only in whether a lineage may draw on another's money.
+The fleet shares **one queue** — `1, 2, 3, 1, 2, 3`, continuous across days —
+and the separate arm is the *same fleet, same queue, same days*, differing
+only in whether a lineage may draw on another's money.
 
 ## The headline
 
 **Sharing wins decisively while capital is scarce, and converges to parity
 once each lineage could afford a float of its own.**
 
-| float | shared: grads · P(liq) · per $1k | separate: grads · P(liq) · per $1k |
+| float | shared: grads / P(liq) / per $1k | separate: grads / P(liq) / per $1k |
 |---|---|---|
-| $6,000 | **2.66** · 3.7% · 0.444 | **0.00** · 0.0% · 0.000 |
-| $7,000 | **2.98** · 0.3% · 0.425 | **0.00** · 0.0% · 0.000 |
-| $8,000 | **3.00** · 0.0% · 0.375 | 1.67 · 0.0% · 0.209 |
-| $9,000 | 3.00 · 0.0% · 0.333 | 2.84 · 0.0% · 0.316 |
-| $12,000 | 3.00 · 0.0% · 0.250 | 3.00 · 0.0% · 0.250 |
+| $3,000 | **2.47** / 7.1% / 0.822 | **0.00** / 0.0% / 0.000 |
+| $4,000 | **2.90** / 5.7% / 0.726 | **0.00** / 0.0% / 0.000 |
+| $5,000 | **2.99** / 0.3% / 0.599 | **0.00** / 0.0% / 0.000 |
+| $6,000 | **3.00** / 0.0% / 0.500 | **0.00** / 0.0% / 0.000 |
+| $7,000 | **3.00** / 0.1% / 0.428 | **2.74** / 10.1% / 0.392 |
+| $9,000 | 3.00 / 0.0% / 0.333 | 3.00 / 0.0% / 0.333 |
+| $12,000 | 3.00 / 0.0% / 0.250 | 3.00 / 0.0% / 0.250 |
 
-700 fleets per cell.
+700 fleets per cell. Float is **hedge cover only**; the $1,800 of fees is a
+separate bankroll line.
 
-Read the first two rows. Split three ways, $6,000 is $2,000 a lineage and
-$7,000 is $2,333 — **neither can carry one FN 1-Step account to its target at
-all.** Every slice deadlocks and nothing graduates. The same money in one pool
-graduates 2.66 and 2.98.
+**$6,000 shared carries all three with zero liquidations. Separate, the same
+job needs $9,000.** That is a **33% capital saving** for the pool, and it is
+the whole case for sharing.
 
-**$8,000 is the figure to know.** Shared, it graduates all three with **zero**
-liquidations. Separate, the same $8,000 manages 1.67. That is a **1.8×**
-capital advantage at no extra risk, which is the opposite of what the first
-version of this document said.
+Below that, the separate arm does not merely do worse — it does **nothing**.
+Split three ways, $6,000 is $2,000 a lineage, and a standalone FN 1-Step
+lineage cannot be carried on $2,000 under any draw: measured over 6,000
+single-account runs the **luckiest one still bled $2,063**, because the
+account must climb 13.5% (10% to pass, 3.5% to withdraw) and the hedge pays K
+for every point of it. The floor is arithmetic, not luck.
 
-The two arms converge at **$12,000** — $4,000 a lineage, the point at which
-each could stand on its own. Above that, sharing earns nothing and the extra
-complexity is unpaid for.
+The two arms converge at **$9,000 — $3,000 a lineage**, which is just above
+the standalone p99 of $2,548. Above it, sharing earns nothing.
 
 > **So the decision rule is a threshold, not a preference.** Below roughly
-> $4,000 per lineage, one pool is not better — it is the only arrangement that
+> $3,000 per lineage, one pool is not better — it is the only arrangement that
 > works. At or above it, run them separately and keep the blast radius small.
 
 ## Your worked example, measured
 
-The $4,000-for-three case from the meeting **starves**:
+The $4,000-for-three case from the meeting now **almost works**, where before
+these fixes it starved:
 
-| N | float | graduations | blocked turns | days |
-|---|---|---|---|---|
-| 3 | $4,000 | 0.82 | **5,357** | 900 (ran out of calendar) |
-| 3 | $6,000 | 2.86 | 22 | 45 |
-| 3 | $9,000 | 2.99 | 1 | 41 |
+| float | graduations | blocked turns | days |
+|---|---|---|---|
+| $2,000 | 0.69 | 7 | 19 |
+| $3,000 | 2.40 | 7 | 45 |
+| $4,000 | 2.90 | 2 | 50 |
+| $5,000 | **3.00** | 0 | 51 |
+| $6,000 | 3.00 | 0 | 51 |
+| $9,000 | 3.00 | 0 | 51 |
 
-$4,000 is enough to *start* three lineages and not enough to carry them: the
-first reaches funded, takes its reservation, and the other two block — then
-the payout that would free them is five days away, and in the meantime nothing
-else is generating the losses that refill the float. The queue never clears.
-**$6,000 is the working figure for three**, and it is 50% more than the
-example assumed.
+400 fleets per row. $4,000 gets 2.90 of three and carries a 5.7% liquidation
+rate; **$5,000 is where it stops failing and $6,000 is where it stops
+liquidating.** Against a standalone requirement of about $2,400 each, three on
+one float need roughly **$2,000 each**.
 
 ---
 
@@ -90,8 +126,10 @@ shared balance instead of per lineage — so the failure can be shown:
 
 | | graduations | blocked turns / fleet |
 |---|---|---|
-| K per lineage (correct) | **2.87** | 176 |
-| K from the shared balance | **0.59** | 4,344 |
+| K per lineage (correct) | **3.00** | 0 |
+| K from the shared balance | **0.61** | 20 |
+
+At $6,000 over 400 fleets.
 
 And the failure is worse than the throughput suggests. Sizing from the shared
 balance makes K a function of *every* lineage's sunk, so K inflates, which
