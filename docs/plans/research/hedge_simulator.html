@@ -170,7 +170,13 @@ input:focus-visible,select:focus-visible{outline:2px solid var(--accent);
 .stot .v.pos{color:var(--good)}
 .stot .sub{flex:1 1 100%;font-family:var(--mono);font-size:.66rem;
   color:var(--ink3)}
+/* The tab strip reuses .seg so it cannot drift from the other segmented
+   controls on the page; it only needs to sit on its own line. */
+.seg.tabs{display:flex;width:100%;margin:0 0 14px}
+.seg.tabs button{flex:1 1 0;font-size:.78rem;padding:.46rem .6rem;
+  white-space:nowrap}
 .charts{display:grid;gap:14px}
+.charts[hidden]{display:none}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 @media (max-width:760px){.row2{grid-template-columns:1fr}}
 .chead{display:flex;justify-content:space-between;align-items:baseline;
@@ -448,7 +454,17 @@ input.under{border-color:var(--crit)}
         </div>
       </div>
 
-      <div class="charts">
+      <!-- **ONE VIEW AT A TIME.** Four full-width cards stacked meant four
+           screens of scrolling to put two numbers beside each other, and the
+           three stat cards above scrolled away with them. The tabs stay put;
+           only the pane under them changes. -->
+      <div class="seg tabs" id="tabs" role="tablist">
+        <button type="button" role="tab" data-tab="fleet" class="on">The fleet</button>
+        <button type="button" role="tab" data-tab="lineage">One lineage</button>
+        <button type="button" role="tab" data-tab="mc">Monte Carlo</button>
+      </div>
+
+      <div class="charts" data-pane="fleet">
         <div class="card" id="fleetCard">
           <div class="chead">
             <span class="ctitle">The fleet &mdash; many lineages, one float</span>
@@ -463,13 +479,6 @@ input.under{border-color:var(--crit)}
           </div>
           <div class="srows" id="flHead" style="margin-bottom:.4rem"></div>
           <div class="srows" id="flRows"></div>
-          <!-- **THE TWO CHARTS BELOW BELONG TO WHICHEVER LINEAGE IS PICKED
-               HERE.** Without this the page showed a fleet of three and then,
-               underneath, a fourth account nobody had asked for -- a separate
-               single-account run that answered the same controls and shared
-               none of the float. One of these is always on. -->
-          <div class="savebar" id="flPick" style="margin:.5rem 0 .2rem"></div>
-          <p class="cnote" id="flPickNote" style="margin-top:0"></p>
           <canvas id="cLanes" height="140"></canvas>
           <p class="cnote">One row per lineage, one cell per day.
             <b>Amber</b> is an account whose turn came up with too little
@@ -482,37 +491,20 @@ input.under{border-color:var(--crit)}
             committed to the live lineages (amber). The gap between the blue
             line and the margin floor is the whole risk: a liquidation closes
             every hedge at once and takes every lineage's sunk with it.</p>
-          <div class="chead" style="margin-top:.7rem">
-            <span class="ctitle">Monte Carlo &mdash; is sharing worth it?</span>
-            <span class="legend">
-              <span><i class="sw" style="background:var(--s1)"></i>one
-                shared float</span>
-              <span><i class="sw" style="background:var(--s2)"></i>split, one
-                per lineage</span>
-            </span>
-          </div>
-          <div id="flMC"></div>
-          <div class="row2" style="margin-top:14px">
-            <div>
-              <div class="chead"><span class="ctitle">How many of the
-                <span id="flN">3</span> graduate</span></div>
-              <canvas id="cFlDist" height="200"></canvas>
-              <p class="cnote">Every fleet's outcome, not just the average.
-                The bar at <b>0</b> is the one that decides it: a fleet that
-                took the fees and handed back nothing.</p>
-            </div>
-            <div>
-              <div class="chead"><span class="ctitle">&hellip; and at every
-                other float</span></div>
-              <canvas id="cFlSweep" height="200"></canvas>
-              <p class="cnote">The same fleet, the same seeds, the same
-                queue &mdash; only the money changes. Where the two lines
-                meet, sharing has stopped buying anything. Each point is
-                <span id="flSwN">200</span> fleets.</p>
-            </div>
-          </div>
         </div>
 
+      </div>
+
+      <div class="charts" data-pane="lineage" hidden>
+        <div class="card">
+          <!-- **THE TWO CHARTS BELOW BELONG TO WHICHEVER LINEAGE IS PICKED
+               HERE.** Without this the page showed a fleet of three and then,
+               underneath, a fourth account nobody had asked for -- a separate
+               single-account run that answered the same controls and shared
+               none of the float. One of these is always on. -->
+          <div class="savebar" id="flPick" style="margin:.5rem 0 .2rem"></div>
+          <p class="cnote" id="flPickNote" style="margin-top:0"></p>
+        </div>
         <div class="card">
           <div class="chead">
             <span class="ctitle" id="propTitle">Prop account</span>
@@ -553,9 +545,52 @@ input.under{border-color:var(--crit)}
           <p class="note" id="hedgeNote"></p>
         </div>
 
+      </div>
+
+      <div class="charts" data-pane="mc" hidden>
+        <!-- **TWO MONTE CARLOS, AND THEY STAY TWO.** They do not measure the
+             same thing and an average of them would mean nothing: the one
+             above samples FLEETS and answers "does sharing a float work, and
+             from what float"; the one below samples LINEAGES and answers
+             "what does one account cost and return". Merging them would hide
+             which unit a number is per. Putting them on one tab, named by
+             their unit, is the part that was missing. -->
+        <div class="card">
+          <div class="chead" style="margin-top:.7rem">
+            <span class="ctitle">Per FLEET &mdash; is sharing worth it?</span>
+            <span class="legend">
+              <span><i class="sw" style="background:var(--s1)"></i>one
+                shared float</span>
+              <span><i class="sw" style="background:var(--s2)"></i>split, one
+                per lineage</span>
+            </span>
+          </div>
+          <div id="flMC"></div>
+          <div id="flDead"></div>
+          <div class="row2" style="margin-top:14px">
+            <div>
+              <div class="chead"><span class="ctitle">How many of the
+                <span id="flN">3</span> graduate</span></div>
+              <canvas id="cFlDist" height="200"></canvas>
+              <p class="cnote">Every fleet's outcome, not just the average.
+                The bar at <b>0</b> is the one that decides it: a fleet that
+                took the fees and handed back nothing.</p>
+            </div>
+            <div>
+              <div class="chead"><span class="ctitle">&hellip; and at every
+                other float</span></div>
+              <canvas id="cFlSweep" height="200"></canvas>
+              <p class="cnote">The same fleet, the same seeds, the same
+                queue &mdash; only the money changes. Where the two lines
+                meet, sharing has stopped buying anything. Each point is
+                <span id="flSwN">200</span> fleets.</p>
+            </div>
+          </div>
+        </div>
+
         <div class="card">
           <div class="chead">
-            <span class="ctitle">Monte Carlo</span>
+            <span class="ctitle">Per LINEAGE &mdash; what one account does</span>
             <div class="picks">
               <label class="chk">lineages
                 <input type="number" id="mcN" value="2000" step="500"
@@ -1828,10 +1863,10 @@ function paintPick(){
 }
 
 function drawFleet(){ drawFloat(); drawLanes(); paintPick();
-  // The two Monte Carlo canvases ride along: they say "run it"
-  // until there is something to draw, and they have to survive a
-  // resize like every other canvas on the page.
-  drawFleetMC(); }
+  /* The fleet MC canvases live on another tab now, so they are redrawn by
+     `showTab` when that tab is opened rather than from here -- drawing a
+     hidden canvas is what produces a magnified one. */
+  if(TAB==="mc")drawFleetMC(); }
 
 /* ---- Monte Carlo over fleets, and the comparison that decides it ---- */
 
@@ -1843,6 +1878,14 @@ function mcArm(base,n,float,shared){
   const dist=new Array(N+1).fill(0);
   let g=0,liq=0,dead=0,naked=0;
   const days=[],mb=[],bl=[];
+  /* **A DEADLOCK IS NOT ONE EVENT.** At a thin float it means nothing ever
+     got going -- a total loss. At a fat one it means the lineages that
+     banked have left and the last one is stuck behind a K that has
+     ratcheted past what the pot can cover, which is why the rate CLIMBS
+     with capital while the outcome improves. One percentage cannot say
+     which you are looking at, so the breakdown is by how many had already
+     graduated when the fleet froze. */
+  const dl=[], dlBy=new Array(N+1).fill(0);
   for(let s=1;s<=n;s++){
     const accounts=base.accounts.map((a,i)=>({...a,seed:s*100+i*13}));
     const r=simulateFleet({...base,accounts,float,seed:s,shared});
@@ -1856,12 +1899,21 @@ function mcArm(base,n,float,shared){
     if(shared===false){
       if(r.accts.some(A=>A.outcome==="liquidated"))liq++;
     }else if(r.liquidated)liq++;
-    if(/DEADLOCK/i.test(r.ending||""))dead++;
+    if(/DEADLOCK/i.test(r.ending||"")){
+      dead++; dlBy[r.graduated]++;
+      const alive=r.accts.filter(A=>A.live);
+      // what the CHEAPEST blocked lineage was short of -- the honest
+      // "another $X and it would have carried on" figure.
+      const short=alive.length
+        ? Math.min(...alive.map(A=>reservation(A)-A.bank.bal)) : 0;
+      dl.push({grads:r.graduated,day:r.days,bal:r.F.bal,
+               stuck:alive.length,short:Math.max(0,short)});
+    }
     days.push(r.days); mb.push(r.minBal); bl.push(r.blockedTurns);
     naked+=r.nakedTrades;
   }
   return {n,N,float,grad:g/n,dist,liq:liq/n,dead:dead/n,naked:naked/n,
-          days,mb,bl};
+          days,mb,bl,dl,dlBy,deadN:dead};
 }
 
 function runFleetMC(){
@@ -1921,7 +1973,7 @@ function fleetMC(done){
             sh:st.sh,sp:st.sp,sweep:st.sweep,swN,
             per:st.sh.grad/k, sepPer:st.sp.grad/k,
             days:med(st.sh.days),minb:med(st.sh.mb),blocked:med(st.sh.bl)};
-      paintFleetMC(); drawFleetMC();
+      paintFleetMC(); paintDead(); drawFleetMC();
       if(done)done();
       return;
     }
@@ -1939,7 +1991,7 @@ function fleetMC(done){
             sh:st.sh,sp:st.sp,sweep:[],swN,
             per:st.sh.grad/k, sepPer:st.sp.grad/k,
             days:med(st.sh.days),minb:med(st.sh.mb),blocked:med(st.sh.bl)};
-      paintFleetMC();
+      paintFleetMC(); paintDead();
       const el=$("flMC");
       if(el&&el.scrollIntoView)
         el.scrollIntoView({behavior:"smooth",block:"center"});
@@ -2023,6 +2075,74 @@ function paintFleetMC(){
       : " The two curves have not met anywhere in the range swept, so "+
         "sharing is still paying for itself at every float tried.")+
     '</p>';
+}
+
+/* **THE DEADLOCK READOUT.** A single "P(deadlock) 13.50%" is the least
+   useful true thing this page can print: it is two different endings
+   sharing a word, and the rate rises with the float because of it. This
+   says which ending, when, and how far short the money was. */
+function paintDead(){
+  const el=$("flDead"); if(!el)return;
+  if(!FLMC||!FLMC.sh.dl){el.innerHTML="";return;}
+  const m=FLMC, D=m.sh.dl, n=m.sh.n;
+  if(!D.length){
+    el.innerHTML='<p class="cnote" style="margin-top:.5rem">'+
+      '<b>No deadlocks.</b> Every one of the '+n.toLocaleString("en-US")+
+      ' fleets either graduated its lineages or liquidated \u2014 none froze '+
+      'with the queue blocked and no payout on the way.</p>';
+    return;
+  }
+  const med=a=>{a=a.slice().sort((x,y)=>x-y);return a[a.length>>1];};
+  const pc=v=>(100*v/n).toFixed(2)+"%";
+  const row=(k,v,cls)=>'<div class="srow"><div class="k">'+k+
+    '</div><div class="v'+(cls?" "+cls:"")+'">'+v+'</div></div>';
+  /* The split that matters: nothing banked is a total loss, everything
+     but the last is a fleet that mostly worked. */
+  const lost=m.sh.dlBy[0]||0, late=D.length-lost;
+  let by="";
+  for(let k=0;k<m.sh.dlBy.length;k++){
+    const c=m.sh.dlBy[k]; if(!c)continue;
+    by+=row("\u2026with "+k+" of "+m.N+" already banked",
+            c+" fleet"+(c===1?"":"s")+" \u00b7 "+pc(c),
+            k===0?"neg":k===m.N?"pos":"");
+  }
+  el.innerHTML=
+    '<div class="chead" style="margin-top:.8rem">'+
+    '<span class="ctitle">Deadlock \u2014 the queue froze and no payout was '+
+    'due</span></div>'+
+    '<div class="srows wide">'+
+      row("fleets that deadlocked",D.length+" of "+n.toLocaleString("en-US")+
+          " \u00b7 "+pc(D.length),D.length?"neg":"pos")+
+      row("median day it froze","d"+med(D.map(x=>x.day)))+
+      row("median float left",fmt$(med(D.map(x=>x.bal))))+
+      row("lineages still blocked (median)",med(D.map(x=>x.stuck)))+
+      row("shortfall of the cheapest one",fmt$(med(D.map(x=>x.short))),"neg")+
+    '</div>'+
+    '<div class="srows wide" style="margin-top:.5rem">'+by+'</div>'+
+    /* **SAY ONLY WHAT HAPPENED.** Printing "0 froze with lineages already
+       graduated" is a sentence about nothing, and it was burying the one
+       branch that did occur. */
+    '<p class="cnote">'+
+    (lost&&late
+      ? 'A deadlock is <b>two different endings wearing one word</b>, which '+
+        'is why the rate can CLIMB as you add float while the outcome '+
+        'improves. <b>'+lost+'</b> froze having banked nothing \u2014 the '+
+        'float never got the fleet going, which is a total loss \u2014 and '+
+        '<b>'+late+'</b> froze with lineages already graduated and the '+
+        'stragglers stuck behind a K that has ratcheted past what the pot '+
+        'can cover. '
+      : lost
+      ? 'Every one of these froze <b>having banked nothing</b>: the float '+
+        'was never enough to get the fleet going, so each is a total loss '+
+        'of the fees. This is the thin-float ending, and more float is the '+
+        'answer to it. '
+      : 'None of these froze empty-handed \u2014 every one had already '+
+        '<b>banked at least one graduation</b> and stuck on the '+
+        'stragglers, whose K has ratcheted past what the pot can cover. '+
+        'This is the ending that gets MORE common as you add float, '+
+        'because more fleets survive long enough to reach it. ')+
+    'The shortfall above is the honest \u201canother '+
+    fmt$(med(D.map(x=>x.short)))+' and it would have carried on\u201d.</p>';
 }
 
 /* ---------- the two fleet Monte Carlo charts ------------------------- */
@@ -2889,6 +3009,41 @@ $("recWd").addEventListener("click",e=>{
   const f=$("wd"); f.value=(+b.dataset.wd).toFixed(2);
   f.dispatchEvent(new Event("change",{bubbles:true}));
 });
+/* ---------- the tabs -------------------------------------------------
+   **A HIDDEN CANVAS HAS NO WIDTH, so everything on a pane has to be drawn
+   AFTER it is shown, never before.** `setup()` reads `clientWidth`, which
+   is 0 inside `[hidden]`; drawing there gives a 1px backing store that CSS
+   then stretches across the card -- the same magnification bug the double
+   rAF at start-up exists to avoid. So switching a tab shows it first and
+   redraws on the next frame. */
+let TAB=null;
+function showTab(name){
+  if(!name)name="fleet";
+  TAB=name;
+  document.querySelectorAll("[data-pane]").forEach(el=>{
+    el.hidden = el.dataset.pane!==name;
+  });
+  document.querySelectorAll("#tabs [data-tab]").forEach(b=>{
+    b.classList.toggle("on", b.dataset.tab===name);
+  });
+  try{ localStorage.setItem("hf.tab", name); }catch(e){}
+  /* **FORCE THE LAYOUT, THEN DRAW SYNCHRONOUSLY -- NOT ON A FRAME.** The
+     first version scheduled the redraw with a double `requestAnimationFrame`,
+     copying the start-up code. That is right at start-up and wrong here: a
+     browser does not run animation frames in a tab that is not being
+     painted, so switching panes with the window in the background left the
+     canvases at their 300px HTML default and they stayed that way until
+     something else happened to move. Reading `offsetWidth` flushes the
+     layout the moment `hidden` comes off, which is all the draw needs. */
+  void document.body.offsetWidth;
+  if(name==="fleet"){ if(FL)drawFleet(); }
+  else if(name==="lineage"){ if(SIM)drawAll(); }
+  else if(name==="mc"){ drawFleetMC(); drawMC(); }
+}
+$("tabs").addEventListener("click",e=>{
+  const b=e.target.closest("[data-tab]"); if(b)showTab(b.dataset.tab);
+});
+
 $("bSave").onclick=saveProfile;
 /* Settings already save themselves on every change, but `change` does not
    fire for a field typed into and not yet left -- which is exactly when
@@ -2927,5 +3082,8 @@ wirePanels();fitRail();
 // narrow backing store that CSS then magnifies.
 requestAnimationFrame(()=>requestAnimationFrame(runFleet));
 paintPresets();refresh();drawMC();
+/* Last, so every pane has been through one draw with its real width
+   before the ones that are not the active tab get hidden. */
+showTab((()=>{try{return localStorage.getItem("hf.tab");}catch(e){return null;}})());
 })();
 </script>
