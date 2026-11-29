@@ -141,6 +141,23 @@ input:focus-visible,select:focus-visible{outline:2px solid var(--accent);
    longest pairs -- "fleets simulated / 600 each way" -- overran into the
    column beside them, and eight rows of it read as one smeared line. */
 .srows.wide{grid-template-columns:repeat(auto-fit,minmax(214px,1fr))}
+/* **A LABEL THAT REFUSES TO WRAP OVERLAPS THE COLUMN BESIDE IT**, and
+   widening the column only moves the width at which that happens -- at
+   1,000 fleets "8 of 1,000 · 0.80%" ran straight through "median day it
+   froze". The value keeps `nowrap`, because a figure broken across two
+   lines is unreadable; the LABEL is allowed to wrap, so a long pair costs
+   a second line instead of eating its neighbour. `align-items:start`
+   keeps the two sides level once one of them is two lines tall. */
+.srows.wide .srow{align-items:start}
+.srows.wide .k{white-space:normal}
+/* **auto-FILL, NOT auto-FIT, WHERE THE ROW COUNT IS DATA.** The deadlock
+   breakdown has one row per outcome that actually occurred, so it is often
+   a single row -- and `auto-fit` collapses the empty tracks and stretches
+   that row the full width of the card, leaving its value marooned at the
+   far edge. `auto-fill` keeps the tracks, so one row sits in one column
+   exactly like the rows above it. With enough rows to fill the tracks the
+   two behave identically, which is why only this block needs it. */
+.srows.fill{grid-template-columns:repeat(auto-fill,minmax(214px,1fr))}
 .srow{display:flex;justify-content:space-between;align-items:baseline;
   gap:.6rem;padding:.14rem 0;border-bottom:1px solid var(--line)}
 .srow .k{font-size:.69rem;color:var(--ink3);white-space:nowrap}
@@ -418,13 +435,15 @@ input.under{border-color:var(--crit)}
             <input type="checkbox" id="fkshared">
             size K from the shared balance (wrong &mdash; over-covers)</label>
         </div>
+        <!-- **THE MONTE CARLO BUTTON AND ITS SAMPLE SIZE LIVE ON THE CARD
+             THEY FILL**, beside the per-LINEAGE run that already worked that
+             way. A control in the rail and its output three screens down is
+             the press that reads as doing nothing -- which is exactly how
+             this one was reported. "Run fleet" stays here: it re-rolls the
+             single fleet drawn on the Fleet tab, and every setting in this
+             panel already re-runs it on change. -->
         <div class="savebar" style="margin-top:.6rem">
           <button type="button" id="bFleet" class="on">Run fleet</button>
-          <button type="button" id="bFleetMC">Monte Carlo</button>
-        </div>
-        <div class="grid2" style="margin-top:.5rem">
-          <div><label for="fmcN">MC fleets</label>
-            <input type="number" id="fmcN" value="600" step="100"></div>
         </div>
         </div>
       </details>
@@ -461,7 +480,8 @@ input.under{border-color:var(--crit)}
       <div class="seg tabs" id="tabs" role="tablist">
         <button type="button" role="tab" data-tab="fleet" class="on">The fleet</button>
         <button type="button" role="tab" data-tab="lineage">One lineage</button>
-        <button type="button" role="tab" data-tab="mc">Monte Carlo</button>
+        <button type="button" role="tab" data-tab="mcfleet">MC &middot; fleets</button>
+        <button type="button" role="tab" data-tab="mclineage">MC &middot; lineages</button>
       </div>
 
       <div class="charts" data-pane="fleet">
@@ -547,17 +567,25 @@ input.under{border-color:var(--crit)}
 
       </div>
 
-      <div class="charts" data-pane="mc" hidden>
-        <!-- **TWO MONTE CARLOS, AND THEY STAY TWO.** They do not measure the
-             same thing and an average of them would mean nothing: the one
-             above samples FLEETS and answers "does sharing a float work, and
-             from what float"; the one below samples LINEAGES and answers
-             "what does one account cost and return". Merging them would hide
-             which unit a number is per. Putting them on one tab, named by
-             their unit, is the part that was missing. -->
+      <!-- **TWO MONTE CARLOS, AND THEY STAY TWO, ON TWO TABS.** They do not
+           measure the same thing and an average of them would mean nothing:
+           one samples FLEETS and answers "does sharing a float work, and from
+           what float", the other samples LINEAGES and answers "what does one
+           account cost and return". Merging them would hide which unit a
+           number is per -- so the unit is in the tab's own name, and each
+           runs on its own button without waiting for the other. -->
+      <div class="charts" data-pane="mcfleet" hidden>
         <div class="card">
           <div class="chead" style="margin-top:.7rem">
             <span class="ctitle">Per FLEET &mdash; is sharing worth it?</span>
+            <div class="picks">
+              <label class="chk">fleets
+                <input type="number" id="fmcN" value="600" step="100"
+                       min="50" max="4000" style="width:76px"></label>
+              <button type="button" id="bFleetMC">Run</button>
+            </div>
+          </div>
+          <div class="chead" style="margin-top:-.2rem">
             <span class="legend">
               <span><i class="sw" style="background:var(--s1)"></i>one
                 shared float</span>
@@ -588,6 +616,9 @@ input.under{border-color:var(--crit)}
           </div>
         </div>
 
+      </div>
+
+      <div class="charts" data-pane="mclineage" hidden>
         <div class="card">
           <div class="chead">
             <span class="ctitle">Per LINEAGE &mdash; what one account does</span>
@@ -1866,7 +1897,7 @@ function drawFleet(){ drawFloat(); drawLanes(); paintPick();
   /* The fleet MC canvases live on another tab now, so they are redrawn by
      `showTab` when that tab is opened rather than from here -- drawing a
      hidden canvas is what produces a magnified one. */
-  if(TAB==="mc")drawFleetMC(); }
+  if(TAB==="mcfleet")drawFleetMC(); }
 
 /* ---- Monte Carlo over fleets, and the comparison that decides it ---- */
 
@@ -2102,23 +2133,23 @@ function paintDead(){
   let by="";
   for(let k=0;k<m.sh.dlBy.length;k++){
     const c=m.sh.dlBy[k]; if(!c)continue;
-    by+=row("\u2026with "+k+" of "+m.N+" already banked",
-            c+" fleet"+(c===1?"":"s")+" \u00b7 "+pc(c),
+    by+=row("\u2026with "+k+" of "+m.N+" banked", c+" \u00b7 "+pc(c),
             k===0?"neg":k===m.N?"pos":"");
   }
   el.innerHTML=
     '<div class="chead" style="margin-top:.8rem">'+
     '<span class="ctitle">Deadlock \u2014 the queue froze and no payout was '+
-    'due</span></div>'+
+    'due</span><span class="legend">of '+n.toLocaleString("en-US")+
+    ' fleets</span></div>'+
     '<div class="srows wide">'+
-      row("fleets that deadlocked",D.length+" of "+n.toLocaleString("en-US")+
-          " \u00b7 "+pc(D.length),D.length?"neg":"pos")+
+      row("fleets deadlocked",D.length+" \u00b7 "+pc(D.length),
+          D.length?"neg":"pos")+
       row("median day it froze","d"+med(D.map(x=>x.day)))+
       row("median float left",fmt$(med(D.map(x=>x.bal))))+
-      row("lineages still blocked (median)",med(D.map(x=>x.stuck)))+
-      row("shortfall of the cheapest one",fmt$(med(D.map(x=>x.short))),"neg")+
+      row("still blocked (median)",med(D.map(x=>x.stuck)))+
+      row("shortfall to unblock",fmt$(med(D.map(x=>x.short))),"neg")+
     '</div>'+
-    '<div class="srows wide" style="margin-top:.5rem">'+by+'</div>'+
+    '<div class="srows wide fill" style="margin-top:.5rem">'+by+'</div>'+
     /* **SAY ONLY WHAT HAPPENED.** Printing "0 froze with lineages already
        graduated" is a sentence about nothing, and it was burying the one
        branch that did occur. */
@@ -3038,7 +3069,8 @@ function showTab(name){
   void document.body.offsetWidth;
   if(name==="fleet"){ if(FL)drawFleet(); }
   else if(name==="lineage"){ if(SIM)drawAll(); }
-  else if(name==="mc"){ drawFleetMC(); drawMC(); }
+  else if(name==="mcfleet"){ drawFleetMC(); }
+  else if(name==="mclineage"){ drawMC(); }
 }
 $("tabs").addEventListener("click",e=>{
   const b=e.target.closest("[data-tab]"); if(b)showTab(b.dataset.tab);
@@ -3053,8 +3085,13 @@ $("bFleet").onclick=runFleet;
 $("bFleetMC").onclick=runFleetMC;
 /* The fleet settings ride the same per-profile store as everything else,
    so a firm keeps the fleet it was dialled in with. */
-["fn","ffloat","flag","ftpd","fmargin","fsafety","fdays","fseed","fmcN"]
+["fn","ffloat","flag","ftpd","fmargin","fsafety","fdays","fseed"]
   .forEach(f=>$(f).addEventListener("change",()=>{rememberCurrent();runFleet();}));
+/* **THE SAMPLE SIZE IS NOT A MODEL SETTING.** It was in the list above, so
+   typing a new fleet count re-ran the single fleet on the Fleet tab -- a
+   different chart, on a different tab, for a number that only decides how
+   many times the Monte Carlo loops. It is still remembered per profile. */
+$("fmcN").addEventListener("change",rememberCurrent);
 ["fpolicy","fkshared","freserve"].forEach(f=>
   $(f).addEventListener("change",()=>{rememberCurrent();runFleet();}));
 $("bSaveProfile").onclick=()=>{
