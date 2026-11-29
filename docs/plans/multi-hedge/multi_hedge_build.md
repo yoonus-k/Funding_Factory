@@ -314,6 +314,41 @@ be shown failing on a deliberately broken fixture before it is trusted.
 | **I6** | Every `hedge_position` row's `account_id` matches the lineage its `stage_id` belongs to | F3 |
 | **I7** | A refusal raises an alert at `critical` and names the account | F7 |
 | **I8** | The sum of per-lineage sunk equals the float's own drawdown, ± recorded exec cost | reconciliation; catches everything above late but catches it |
+| **I9** | A new lineage's `sunk_cost` opens at `fee + carried_in`, where `carried_in` is whatever the previous one did not recover | added 30 Nov; see below |
+| **I10** | Every cost projection charges the bleed `K × span × (1 + friction)`, never `K × span` | added 30 Nov; see below |
+
+**I9 and I10 are the two the simulator got wrong**, and both only bite once
+I5 is enforced — which is why they were invisible while the research page was
+re-striking K every close.
+
+**I9 — a frozen K does not return the whole sunk.** K is struck on the sunk at
+the START of a stage. If the account then climbs, the hedge bleeds and the
+sunk grows, but K does not; a blow-up therefore returns the figure K was
+struck on and the climb's bleed is gone. Measured on the simulator across
+~50,000 deaths: **$44.66 a death on FN Stellar 1-Step and $324.67 on FTMO
+1-Step**, whose fail line trails — room does not grow as the account climbs,
+so a frozen K goes stale seven times faster. The money has to walk into the
+next lineage as `carried_in` or every subsequent K is struck against a sunk
+that is genuinely larger than recorded. `hedge_ledger.carried_in` already
+exists and `_resolve_stake` already reads it; what this invariant adds is that
+`factory.advance`'s `blown` branch must **compute and hand it on**, which it
+does not do today — it closes the lineage and the remainder is dropped.
+
+> **Do NOT fix I9 by re-striking K.** That is the -$76,717 bug in `hedger.py`'s
+> own header, and I5 forbids it. The remainder belongs in the NEXT stage's
+> starting sunk, which is a stage boundary and therefore allowed.
+
+**I10 — friction is paid on both legs.** `hedger.payout_plan` already has
+this right and says so in words: per 1% the account climbs, "the hedge costs
+you `K × (1 + friction)` ← 100%, it is your float". Nothing else in the
+system repeats it, and the allocator formula in
+[multi_hedge_simulator.md](multi_hedge_simulator.md) §5 is written
+`reservation_i = K_i × (target_i − current_i) × safety` — with `safety`
+documented as coming "from the friction tail". **That is one multiplier doing
+two unrelated jobs**: covering the excursion and covering the friction. Size
+them separately, or a safety factor tuned for one silently absorbs the other.
+Charging the bleed gross moved the simulator's p99 float by **+26% on FN
+Stellar 1-Step and +43% on FTMO 1-Step** on its own.
 
 **I3 is the one to be most careful about.** On a shared float the temptation is
 to size against the shared balance; doing so makes cover depend on other

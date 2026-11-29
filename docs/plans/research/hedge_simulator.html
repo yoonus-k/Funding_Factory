@@ -373,6 +373,23 @@ input.under{border-color:var(--crit)}
           <div><label for="rr">Reward : risk</label><input type="number" id="rr" step="0.25"></div>
           <div><label for="frisk">Funded risk %</label><input type="number" id="frisk" step="0.25"></div>
           <div><label for="sh">Friction %</label><input type="number" id="sh" step="0.01"></div>
+          <!-- **THE LIVE SYSTEM FREEZES K PER STAGE AND THIS PAGE USED TO
+               RE-STRIKE IT EVERY CLOSE.** `hedger.py` is explicit that K
+               "must NEVER be re-derived from the hedge's own realised P&L
+               mid-stage: doing that makes the hedge re-size upward to chase
+               losses it just took, which compounded ~1.31x per cycle in the
+               first build and produced a -$76,717 insurance cost", and the
+               multi-hedge build plan carries it as invariant I5. Every
+               headline on this page -- the recommended float, the
+               recommended target, the fleet study -- was measured on the
+               one policy the live box forbids. `stage` is now the default
+               and `trade` is kept so the difference can be SEEN rather
+               than described. -->
+          <div style="grid-column:1/-1"><label for="kpol">Hedge re-sized</label>
+            <select id="kpol">
+            <option value="stage">At a stage boundary (live rule)</option>
+            <option value="trade">After every close (re-strikes on its own P&amp;L)</option>
+            </select></div>
           <div class="fld"><div class="flab"><label for="float">Float $</label>
             <button type="button" class="mini" data-auto="float">auto</button></div>
             <input type="number" id="float" step="50">
@@ -400,7 +417,12 @@ input.under{border-color:var(--crit)}
           <div><label for="fn">Accounts</label>
             <input type="number" id="fn" value="3" min="1" max="8" step="1"></div>
           <div><label for="ffloat">Shared float $</label>
-            <input type="number" id="ffloat" value="6000" step="500"></div>
+            <!-- Re-measured on the corrected engine: 3 FN Stellar 1-Step
+                 lineages, 400 fleets per point. $8,000 deadlocks 0.0% of
+                 fleets and $6,000 deadlocks 1.8%, against $4,700 EACH --
+                 $14,100 -- if the floats are separate. The sharing case
+                 survives the corrections; it is the size that moved. -->
+            <input type="number" id="ffloat" value="8000" step="500"></div>
           <div><label for="flag">Payout lag (days)</label>
             <input type="number" id="flag" value="5" step="1"></div>
           <div><label for="ftpd">Trades / day (fleet)</label>
@@ -715,23 +737,51 @@ const fmtP=(v,d)=>v.toFixed(d===undefined?2:d)+"%";
    Two 6% phases plus a 3% withdrawal is 15% of mandatory climb paid at three
    successively larger K's, against FN 1-Step's 13.5% paid at two. The fee
    barely matters; the number of resets does. */
+/* **THE FIRM RULES ARE THE FIRM'S; `wd` AND `float` ARE THIS PAGE'S OWN
+   ANSWERS, AND BOTH WERE SOLVED ON A MODEL THAT UNDERCHARGED THE HEDGE.**
+   Re-solved at 2,500 lineages per product once the bleed began paying
+   friction and K stopped re-striking on its own realised P&L:
+
+     product   target          float drawn (p99)   payouts
+     FTMO 1    4.00 -> 4.38%   2,300 ->  7,750     1
+     FN 1      3.50 -> 5.40%   2,600 ->  7,600     1   target CAPPED
+     FN 2      2.70 -> 4.43%   2,000 ->  5,600     1
+     FP 2      3.00 -> 5.40%   3,200 -> 21,650     2   target CAPPED
+
+   Every shipped float was a third to a sixth of what its own product
+   needs, and two of the four cannot clear their sunk plus one fee inside
+   90% of the funded max loss at all -- which is a finding about the
+   PRODUCT, not a number to tune, and is why `capped` is reported rather
+   than silently applied. FundingPips 2-Step is the extreme case and the
+   figure is the least stable of the four: a capped target means one
+   payout does not clear the lineage, so the p99 is set by a two-payout
+   tail and moves a few thousand between sample sets.
+
+   **THIS FLOAT IS THE NO-REFILL BOUND, DELIBERATELY.** Single-account
+   mode has no calendar, so it cannot know whether the first payout lands
+   before the second climb starts; it reports what the lineage draws if it
+   never does. The fleet study is where the payout lag is actually
+   modelled, and there the shared float DOES get refilled -- which is why
+   3 FN Stellar lineages clear on $8,000 between them while one alone
+   draws $7,600 at p99. The two numbers answer different questions and
+   both are on the page. */
 const PRESETS={
   ftmo:{name:"FTMO 1-Step",tag:"1 phase · trailing",size:100000,fee:527,
-        mll:10,phases:"10",split:90,wd:4,dd:"trailing",reset:1,erisk:2.5,
-        rr:1.333,frisk:1.5,sh:4.24,float:2300,cons:50,dpct:50},
+        mll:10,phases:"10",split:90,wd:4.38,dd:"trailing",reset:1,erisk:2.5,
+        rr:1.333,frisk:1.5,sh:4.24,float:7750,cons:50,dpct:50},
   fn1:{name:"FN Stellar 1-Step",tag:"1 phase · static",size:100000,fee:600,
-       mll:6,phases:"10",split:80,wd:3.5,dd:"static",reset:1,erisk:2.5,
-       rr:2,frisk:2,sh:4.24,float:2600,cons:0,dpct:50},
+       mll:6,phases:"10",split:80,wd:5.4,dd:"static",reset:1,erisk:2.5,
+       rr:2,frisk:2,sh:4.24,float:7600,cons:0,dpct:50},
   fn2:{name:"FN Stellar 2-Step",tag:"2 phases · static",size:100000,fee:600,
-       mll:10,phases:"8,5",split:80,wd:2.7,dd:"static",reset:1,erisk:3,
-       rr:2,frisk:2,sh:4.24,float:2000,cons:0,dpct:50},
+       mll:10,phases:"8,5",split:80,wd:4.43,dd:"static",reset:1,erisk:3,
+       rr:2,frisk:2,sh:4.24,float:5600,cons:0,dpct:50},
   fp2:{name:"FundingPips 2-Step",tag:"2 phases · static",size:100000,fee:466,
-       mll:6,phases:"6,6",split:80,wd:3,dd:"static",reset:1,erisk:2,
-       rr:2,frisk:1.5,sh:4.24,float:3200,cons:0,dpct:50}
+       mll:6,phases:"6,6",split:80,wd:5.4,dd:"static",reset:1,erisk:2,
+       rr:2,frisk:1.5,sh:4.24,float:21650,cons:0,dpct:50}
 };
 const FIELDS=["size","fee","mll","split","cons","dpct","wd","erisk","rr",
               "frisk","sh","float"];
-const ALLF=FIELDS.concat(["dd","reset","seed","rebuy",
+const ALLF=FIELDS.concat(["dd","reset","seed","rebuy","kpol",
   "fn","ffloat","flag","ftpd","fmargin","fsafety","fdays","fseed",
   "fmcN","fpolicy","freserve"]);
 let active="ftmo";
@@ -913,6 +963,7 @@ function cfg(){
   o.target=PHASES[0];
   o.dd=$("dd").value; o.reset=$("reset").value==="1";
   o.rebuy=$("rebuy").value==="1";
+  o.kpol=$("kpol").value||"stage";
   o.seed=parseInt($("seed").value,10)||1;
   o.c=1-o.sh/100;
   return o;
@@ -926,7 +977,11 @@ function cfg(){
    compounds over w/(win size) peak steps and there is no closed form.
    Bisection handles both, and it is re-solved from the ACTUAL sunk at
    the moment of funding - which is path-dependent, so two runs of the
-   same settings can land on different targets.                         */
+   same settings can land on different targets.
+
+   NOTE it is the RECOMMENDER's solver and nothing else: `simulate()` runs
+   the figure in the Funded target box, never a re-solve. The sentence
+   above described a path-dependence the engine does not have.          */
 function solveWd(sunk,o){
   /* **TWO TARGETS, NOT ONE, BECAUSE THEY ANSWER DIFFERENT QUESTIONS.**
      Break even clears the sunk and stops; self-funding also leaves the
@@ -1066,6 +1121,15 @@ function hedgeApply(A,d){
    lineage may draw on another's money. */
 function bankAdd(F,A,d){
   A.bank.bal+=d;
+  /* **THE FLOAT'S LOW POINT HAPPENS BETWEEN SNAPSHOTS.** `F.hist` is
+     written once a day, after every trade of that day has settled, so a
+     trough reached on the first trade and refilled by the second was
+     never recorded -- and the page reported the day-end figure as "the
+     lowest the float got". Measured over 400 three-lineage fleets the
+     true low was below the reported one in 122 of them, by a mean of
+     $268 and a worst of $593. Sizing a float off that is sizing it off
+     a number that is optimistic by construction. */
+  F.trueLow=Math.min(F.trueLow==null?F.C.float:F.trueLow,A.bank.bal);
   F.bal=F.C.shared===false
     ? F.banks.reduce((s,b)=>s+b.bal,0)
     : F.banks[0].bal;
@@ -1098,7 +1162,20 @@ function push(A,kind,label){
     sunkR:Math.max(0,A.cap-A.hR),sunkS:Math.max(0,A.cap-A.hS),
     coverR:(A.hR+room(A)*A.kR*A.o.c)/A.cap,
     coverS:(A.hS+room(A)*A.kS*A.o.c)/A.cap});
-  A.usedR=Math.max(A.usedR,A.o.float-A.hR);
+  /* **THE FLOAT FIGURE MUST NOT SPEND A PAYOUT THAT HAS NOT ARRIVED.**
+     Single-account mode has no clock, so it credits a payout into the
+     hedge account the instant it is earned -- and `usedR` is a running
+     max, so a lineage that climbs AGAIN after a payout measured its
+     second climb from a refilled account. The fleet does not do that:
+     there the payout goes to the shared float and lands `payoutLag` days
+     later, which is the whole liquidity problem this page exists to
+     measure. The two modes therefore disagreed, and only in the tail --
+     median matched to the dollar while p99 split $4,192 against $7,322,
+     because a one-payout lineage has nothing to disagree about.
+     Excluding the refill makes the single-account number the conservative
+     one and makes a one-lineage fleet measure what one account measures,
+     which is the keystone check on the whole fleet driver. */
+  A.usedR=Math.max(A.usedR,A.o.float-A.hR+(A.payIn||0));
   A.peakSunk=Math.max(A.peakSunk,A.cap-A.hR);
 }
 
@@ -1108,10 +1185,10 @@ function newAccount(o,seed){
   A.kR=0; A.kS=o.fee/(o.mll*o.c);
   A.prop=0; A.peak=0; A.phase="eval"; A.pIdx=0; A.attempt=1;
   A.withdrawals=0; A.day=1; A.dayLoss=0;
-  A.graduated=false; A.alive=true; A.cash=-o.fee; A.usedR=0;
+  A.graduated=false; A.alive=true; A.usedR=0;
   A.guard=0; A.trades=0;
   A.totDays=1; A.peakSunk=0; A.maxPh=0; A.everFunded=false;
-  A.phasePass=[]; A.payouts=0;
+  A.phasePass=[]; A.payouts=0; A.grossOut=0; A.payIn=0;
   A.wdUse=o.wd; A.ending="";
   A.dayPnl=0; A.dayList=[];
   // The lineage's own sunk. In single-account mode it mirrors `cap - hR`
@@ -1126,6 +1203,11 @@ function newAccount(o,seed){
    "go"   -> carry on (the old `continue`, and the ordinary fall-through)
    "stop" -> this account is finished (the old `break`) */
 function stepAccount(A){
+    /* Consumed HERE, not down at the trade: every branch below this line
+       can return without placing one -- the fail line, a rebuy, both
+       stalls -- and a flag left set would run the next affordable trade
+       unhedged. One turn granted naked is one trade naked. */
+    const nk=A.nakedNow===true; A.nakedNow=false;
     const risk=A.phase==="eval"?A.o.erisk:A.o.frisk;
     const tgtBase=A.phase==="eval"?A.o.phases[A.pIdx]:A.wdUse;
     // consistency raises the bar rather than failing you
@@ -1148,7 +1230,21 @@ function stepAccount(A){
            dangerous direction: without this the fleet buys every retry
            for nothing and the study reports a capital requirement that
            does not exist. The lineage's sunk restarts at one fee. */
-        if(A.F){bankAdd(A.F,A,-A.o.fee); A.F.feesPaid+=A.o.fee; A.sunk=A.o.fee;}
+        /* **THE NEW CHALLENGE WALKS IN OWING WHATEVER THE LAST ONE DID
+           NOT PAY BACK, AND THIS LINE USED TO FORGIVE IT.** `A.sunk=fee`
+           was true while K re-struck every close: the hedge then returned
+           the sunk to the cent at the fail line, so a death really did
+           leave nothing owed. Under the live rule K is frozen for the
+           stage, so a challenge that CLIMBED before it died recovers only
+           the sunk K was struck on and the climb's bleed is simply gone --
+           measured at $44.66 a death on FN Stellar 1-Step and $324.67 on
+           FTMO 1-Step, whose fail line trails. Hard-assigning one fee here
+           threw that away, under-sizing every K in the next challenge
+           against money genuinely still owed.
+           This is `hedge_ledger.carried_in` live, and it is why that
+           column exists: "what this lineage walked in owing". */
+        if(A.F){bankAdd(A.F,A,-A.o.fee); A.F.feesPaid+=A.o.fee;
+                A.sunk=A.o.fee+Math.max(0,A.sunk);}
         /* **A BLOWN CHALLENGE IS FREE, AND THIS LINE USED TO CHARGE FOR
            IT TWICE.** The hedge has just refunded the whole sunk -- the
            fee included, which is the entire reason `sunk` starts at one
@@ -1223,12 +1319,36 @@ function stepAccount(A){
       if(take<=1e-9)take=Math.min(up,dcap);
     }
     A.trades++;
+    /* **A NAKED TRADE PLACED THE WHOLE HEDGE ANYWAY.** The `naked` policy
+       exists to price the open question the build plan says must be
+       settled before Phase 2 -- whether this system can actually hold a
+       prop account back -- and the documented behaviour is "it trades
+       unhedged". The implementation placed the full hedge and simply
+       overdrew the float: measured on a 3-lineage fleet at a $900 float
+       it ran the hedge account to -$1,031 and liquidated 300 of 300
+       runs. A hedge account cannot hold a negative balance, so the arm
+       was reporting an accounting impossibility rather than the cost of
+       being wrong. No hedge order means the prop move is UNCOVERED: the
+       sunk does not grow on a win and is not recovered on a loss, so the
+       shortfall turns up at the fail line, which is where it belongs. */
     const win=A.rand()<stake/(stake+take);
     if(win){
-      hedgeApply(A,-A.kR*take); A.hS-=A.kS*take; A.prop+=take;
+      /* **THE BLEED PAID NO FRICTION, AND THE LIVE SYSTEM SAYS IT DOES.**
+         `hedger.payout_plan` states the three terms per 1% the account
+         climbs: you receive `base/100 x split`, and "the hedge costs you
+         K x (1 + friction) <- 100%, it is your float". Friction was
+         applied only to the RECOVERY leg here (`K x stake x c` on a
+         loss), so every dollar of the mandatory climb was charged at the
+         gross rate -- optimism in the one direction that costs money.
+         Measured over 2,000 FN1 lineages this alone moved the p99 float
+         from $2,888 to $3,628. */
+      if(!nk){hedgeApply(A,-A.kR*take*(2-A.o.c));
+              A.hS-=A.kS*take*(2-A.o.c);}
+      A.prop+=take;
       A.dayLoss=Math.max(0,A.dayLoss-take); A.dayPnl+=take;
     }else{
-      hedgeApply(A,A.kR*stake*A.o.c); A.hS+=A.kS*stake*A.o.c; A.prop-=stake; A.dayLoss+=stake;
+      if(!nk){hedgeApply(A,A.kR*stake*A.o.c); A.hS+=A.kS*stake*A.o.c;}
+      A.prop-=stake; A.dayLoss+=stake;
       A.dayPnl-=stake;
       // the daily allowance is spent, so the day is over
       if(!A.F&&A.dayLoss>=risk){A.dayList.push(A.dayPnl);A.dayPnl=0;A.day++;
@@ -1236,7 +1356,10 @@ function stepAccount(A){
     }
     const newPeak=A.prop>A.peak+1e-9;
     if(newPeak)A.peak=A.prop;
-    A.kR=Kof(A,A.hR,room(A));                              // the ratchet
+    /* **K MOVES AT A STAGE BOUNDARY, NOT AFTER A TRADE.** The boundaries
+       are the only other places that call `Kof`: the open, a rebuy, a
+       phase pass and a payout -- which is exactly `start_stage` live. */
+    if(A.o.kpol==="trade")A.kR=Kof(A,A.hR,room(A));
     push(A,win?(newPeak?"peak":"win"):"loss",
          (win?"win +":"loss ")+(win?take.toFixed(2)+"%"+
            (take<up-1e-9?" (closed at the daily cap)":""):"−"+stake.toFixed(2)+"%")
@@ -1272,7 +1395,7 @@ function stepAccount(A){
       }else{
         const gross=A.o.size*A.wdUse/100*A.o.split/100;
         const cW=consPct(A), dW=A.dayList.length+1;
-        A.hS+=gross;A.cash+=gross;A.withdrawals++;A.payouts++;
+        A.hS+=gross;A.withdrawals++;A.payouts++;A.grossOut+=gross;
         if(A.F){
           // **THE MONEY DOES NOT ARRIVE WHEN IT IS EARNED.** The hedge has
           // already paid out; the payout that repays it clears a payout
@@ -1300,7 +1423,7 @@ function stepAccount(A){
           A.sunk-=gross;
           fev(A.F,"request",A.label+" payout requested "+fmt$(gross)+
               " — lands day "+(A.F.day+A.F.C.payoutLag));
-        }else{ A.hR+=gross; }
+        }else{ A.hR+=gross; A.payIn=(A.payIn||0)+gross; }
         A.prop=0;A.peak=0;A.day=1;A.totDays++;A.dayLoss=0;A.dayList=[];A.dayPnl=0;
         A.kR=Kof(A,A.hR,A.o.mll);
         const done=A.F?(A.sunk<=0.5):(A.hR>=A.cap);
@@ -1319,8 +1442,27 @@ function stepAccount(A){
 
 function accountResult(A){
   if(!A.ending)A.ending="stalled — consistency could not be satisfied";
+  /* **THE RESULT HAS TO CARRY THE HEDGE, AND `cash` NEVER DID.** It was
+     `-fee + every gross payout`, which credited the payout a second time
+     -- single-account mode also pays it into the hedge account, where it
+     is what clears the sunk -- and never debited one cent of the bleed.
+     So the headline "net cash" on the lineage Monte Carlo read $3,192 per
+     FN1 lineage where the honest figure is $666, and it came back
+     IDENTICAL under every hedge policy, friction and float, because the
+     only moving parts in it were the fee and the payout size.
+
+     The money is all in one place in this model: the payout lands in the
+     hedge account, so the hedge account's gain over the float it started
+     with IS the gross result, and one fee of bankroll is the only thing
+     that left. A rebuy's fee is already inside `hR` -- it is paid out of
+     the refund the death just made -- so `fee` here is the first one and
+     the only one. In a fleet the payout goes to the shared float instead,
+     so that case is stated separately rather than silently sharing a
+     formula with a different meaning. */
+  const net=(A.F?A.grossOut:0)+A.hR-A.o.float-A.o.fee;
   return {ev:A.ev,cap:A.cap,graduated:A.graduated,withdrawals:A.withdrawals,
-          attempts:A.attempt,cash:A.cash,usedR:A.usedR,wdUse:A.wdUse,
+          attempts:A.attempt,cash:net,net:net,grossOut:A.grossOut,
+          usedR:A.usedR,wdUse:A.wdUse,
           ending:A.ending,totDays:A.totDays,peakSunk:A.peakSunk,maxPh:A.maxPh,
           everFunded:A.everFunded,phasePass:A.phasePass,payouts:A.payouts,
           minCoverR:Math.min(...A.ev.map(e=>e.coverR)),
@@ -1550,7 +1692,7 @@ function stepFleetDay(F){
            is what the live system does today if nothing can hold the
            prop account back. */
         if(F.C.policy!=="naked")continue;
-        A.naked++; F.nakedTrades++;
+        A.naked++; F.nakedTrades++; A.nakedNow=true;
       }
       // It takes the slot, and the queue moves past it.
       F.turn=(idx+1)%L.length;
@@ -1621,7 +1763,8 @@ function simulateFleet(C){
   let guard=0;
   while(!F.done&&F.day<=C.maxDays&&guard++<20000)stepFleetDay(F);
   if(!F.ending)F.ending=F.day>C.maxDays?"ran out of calendar":"settled";
-  const minBal=Math.min(F.C.float,...F.hist.map(h=>h.bal));
+  const minBal=Math.min(F.C.float,F.trueLow==null?F.C.float:F.trueLow,
+                        ...F.hist.map(h=>h.bal));
   return {F,ev:F.ev,hist:F.hist,accts:F.accts,
           liquidated:F.liquidated,graduated:F.graduated,died:F.died,
           days:F.day-1,ending:F.ending,bal:F.bal,minBal,
@@ -2591,7 +2734,7 @@ function runMC(){
   const N=Math.max(100,Math.min(20000,parseInt($("mcN").value,10)||2000));
   const keep=Math.min(500,N), nph=base.phases.length;
   const paths=[],atts=[],trades=[],days=[],used=[],minR=[],minS=[],cash=[],
-        pkSunk=[],gAtt=[];
+        pkSunk=[],gAtt=[],grossA=[];
   let grad=0,everF=0,chal=0,pays=0;
   const cleared=new Array(nph).fill(0);
   for(let i=0;i<N;i++){
@@ -2603,16 +2746,24 @@ function runMC(){
     r.phasePass.forEach(k=>{if(cleared[k]!==undefined)cleared[k]++;});
     atts.push(r.attempts); trades.push(r.ev[r.ev.length-1].t);
     days.push(r.totDays); minR.push(r.minCoverR); minS.push(r.minCoverS);
-    cash.push(r.cash); pkSunk.push(r.peakSunk);
+    cash.push(r.net); grossA.push(r.grossOut); pkSunk.push(r.peakSunk);
   }
-  [used,atts,trades,days,minR,minS,cash,pkSunk,gAtt]
+  [used,atts,trades,days,minR,minS,cash,pkSunk,gAtt,grossA]
     .forEach(a=>a.sort((x,y)=>x-y));
   const mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
   MC={N,keep,paths,nph,grad,chal,pays,cleared,used,atts,trades,days,
-      minR,minS,cash,pkSunk,gAtt,phases:base.phases.slice(),
+      minR,minS,cash,pkSunk,gAtt,grossA,phases:base.phases.slice(),
       p50:Q(used,.5),p95:Q(used,.95),p99:Q(used,.99),
       max:used[used.length-1]||0,covR:Q(minR,0),covS:Q(minS,0),
-      cashMean:mean(cash),cap:base.float+base.fee};
+      /* **THE THREE TERMS HAVE TO ADD UP OR THEY ARE DECORATION.** The
+         hedge's cost is what is left when the payouts have paid the fee
+         and the net -- NOT `used`, which is the peak the float was drawn
+         to and is a different quantity (it ignores a payout that has not
+         landed, deliberately; see `usedR`). Using the peak here left the
+         rows $60 short of each other on the shipped FTMO settings. */
+      cashMean:mean(cash),grossMean:mean(grossA),
+      hedgeMean:mean(grossA)-base.fee-mean(cash),
+      cap:base.float+base.fee};
 
   const g=(t,rows)=>'<div class="mcg"><p class="eyebrow">'+t+"</p>"+
     rows.map(r=>'<div class="srow"><span class="k">'+r[0]+
@@ -2628,7 +2779,11 @@ function runMC(){
       ["hit the "+MAX_ATTEMPTS+"-challenge cap",
         (100*(N-grad)/N).toFixed(1)+"%",N-grad?"warnv":""],
       ["challenges · med / p90",Q(gAtt,.5)+" / "+Q(gAtt,.9)],
-      ["net cash · mean",fmt$(MC.cashMean),MC.cashMean>0?"pos":"neg"]])+
+      ["payouts taken in · mean",fmt$(MC.grossMean)],
+      ["hedge cost · mean",fmt$(MC.hedgeMean),"neg"],
+      ["fee",fmt$(base.fee),"neg"],
+      ["NET per lineage · mean",fmt$(MC.cashMean),
+        MC.cashMean>0?"pos":"neg"]])+
     g("Progress · per challenge",phaseRows.concat([
       ["reached funded",(100*everF/Math.max(1,chal)).toFixed(1)+"%"],
       ["payouts taken",pays.toLocaleString("en-US")]]))+

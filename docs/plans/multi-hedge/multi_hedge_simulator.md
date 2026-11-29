@@ -16,6 +16,63 @@ in §4.
 
 ---
 
+## 0 · CORRECTED 30 Nov — what the sweep found
+
+A full logic sweep of the built page against the LIVE code, on the standing
+instruction to treat it as real money. Six defects, four fixed, two left as
+named gaps. Numbers and reproductions are in
+[multi_hedge_findings.md](multi_hedge_findings.md); what belongs here is what
+it means for the plan.
+
+**Fixed in the page:**
+
+1. **K was re-struck after every close** — the one thing `hedger.py` forbids
+   and this plan's own **I5** rules out. It is now a setting, defaulting to
+   the live rule. Every figure this document's findings ever quoted had been
+   measured on a policy the live box will not run.
+2. **The bleed paid no friction**, where `hedger.payout_plan` charges
+   `K × (1 + friction)`. See **I10** in the build plan.
+3. **A rebuy forgave the unrecovered sunk.** See **I9**.
+4. **The lineage result ignored the hedge entirely.** `net cash` on the
+   per-lineage Monte Carlo was `-fee + payouts` — it credited the payout a
+   second time and never debited a cent of bleed, so it read **$3,192 per FN
+   Stellar lineage where the honest figure is $666**, and came back identical
+   under every policy, friction and float. The one number that says whether
+   the business works was the one number that could not move. It is now
+   printed as its three terms, which is why it cannot hide again: a net with
+   no gross and no cost beside it is unauditable by construction.
+5. **The `naked` arm placed the full hedge anyway** and overdrew the float
+   into negative balance. It is the arm that prices §4's open question, so it
+   was answering the most important question in this plan with an accounting
+   impossibility.
+6. **The float's low-water mark was a day-end sample** of an intra-day series.
+
+**Still missing, and both are things this document already asked for:**
+
+- **§7's correlation arm.** Only `independent` exists. Patched in by hand to
+  measure it: decorrelation is worth **about half the float**. That makes it
+  the single highest-leverage assumption in the design and the one with no
+  readout.
+- **§6's excursion model.** Still absent, so liquidation can only happen by
+  the float being *spent*, never by an adverse move against the open book.
+  Every P(liq) on the page is a floor.
+
+**And one thing neither document says, which the sweep made obvious.** §4 and
+§7 are not independent assumptions — they pull in opposite directions:
+
+| | blocking works? | decorrelated? |
+|---|---|---|
+| copier-fed, one master | **yes** — `router.evaluate` gates it | **no** — every account takes the same trade |
+| hand-traded, several masters | **no** — a refusal becomes a naked trade | **yes** — the design's own premise |
+
+The configuration this plan assumes — blocked accounts wait, AND the accounts
+are decorrelated because they follow different masters — **is not on that
+table.** Getting both needs a third thing: a gate on the prop side that works
+without the copier owning the signal. That is a build decision and it is not
+in any plan yet.
+
+---
+
 ## 1 · One engine, two modes — not two simulators
 
 The existing page keeps its single-account mode **unchanged**: it is the
@@ -183,6 +240,13 @@ Four details, each from the build plan:
 
 1. **Reserve the path, not the endpoint.** Margin binds on floating P&L, so the
    reservation covers the maximum excursion, not the target.
+   **`safety` must not also be the friction allowance** — see I10. As written
+   it is documented twice, here as the excursion cover and in §9 as coming
+   "from the friction tail", and one multiplier cannot be tuned for both: a
+   factor sized for the excursion silently absorbs the friction, and the day
+   someone widens one the other moves with it. Charge the friction in the
+   bleed term, where `hedger.payout_plan` already charges it, and leave
+   `safety` to mean excursion alone.
 2. **Recompute every day.** An account 1% from a 3% target needs `K × 1`, not
    `K × 3`. Pinning at stage entry over-reserves by up to 3× and manufactures
    starvation that would not happen.

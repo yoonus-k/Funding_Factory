@@ -12,7 +12,125 @@ bankroll line and never debit it.
 
 ---
 
-## CORRECTED 30 Nov — the float was carrying money that was never hedge cover
+## CORRECTED 30 Nov, second pass — the hedge was charged too little, twice
+
+**Every number in this document moved again, and this time the direction is
+the opposite one: the fleet needs MORE float than it used to say — about
+double.** The previous correction took money OUT of the float that was never
+cover; this one puts cost back IN that the hedge was never charged. Both were
+real and they are independent.
+
+Four faults, and the first two are the ones that matter:
+
+1. **K was re-struck after every close, which is the one thing the live
+   system forbids.** `hedger.py` is explicit — K "must NEVER be re-derived
+   from the hedge's own realised P&L mid-stage: doing that makes the hedge
+   re-size upward to chase losses it just took, which compounded ~1.31x per
+   cycle in the first build and produced a -$76,717 insurance cost" — and
+   this build plan carries it as **invariant I5**. The simulator's headline
+   arm did exactly that, so the recommended float, the recommended target
+   and this whole document were measured on a policy the live box will not
+   run. `Hedge re-sized` is now a setting and **`At a stage boundary (live
+   rule)` is the default**; the old behaviour is kept as the second option
+   so the difference can be seen rather than described.
+
+   The consequence is not subtle. Under the ratchet the hedge returns the
+   sunk **to the cent** at the fail line, which is why this page used to say
+   a blown challenge is free. Under the live rule K was struck on the sunk at
+   the *start* of the stage, so a challenge that CLIMBED before it died
+   recovers that and the climb's bleed is simply gone:
+
+   | product | unrecovered sunk, mean per death |
+   |---|---|
+   | FN Stellar 1-Step | **$44.66** |
+   | FN Stellar 2-Step | $37.89 |
+   | FundingPips 2-Step | $44.63 |
+   | **FTMO 1-Step (trailing)** | **$324.67** |
+
+   FTMO is seven times the others because its fail line trails: room does not
+   grow as the account climbs, so a frozen K goes stale much faster. At ~2.9
+   deaths per graduating lineage that is roughly **$950 of real money per
+   FTMO lineage that the old model reported as exactly zero**.
+
+2. **The bleed paid no friction.** `hedger.payout_plan` states the three
+   terms per 1% the account climbs: you receive `base/100 x split`, and
+   **"the hedge costs you K x (1 + friction) <- 100%, it is your float"**.
+   The simulator applied friction only to the RECOVERY leg, so every dollar
+   of the mandatory climb — the dominant cost in the whole model — was
+   charged at the gross rate. On FN Stellar 1-Step this one line moved the
+   p99 float from $2,888 to $3,628.
+
+3. **A rebuy forgave whatever the last challenge did not pay back.**
+   `A.sunk = fee` was true while the ratchet guaranteed a full refund. Once K
+   freezes it is not, so the next challenge's K was struck against money
+   still genuinely owed. This is `hedge_ledger.carried_in` live, and it is
+   why that column exists.
+
+4. **The float's low-water mark was a day-end sample of an intra-day
+   series.** Over 400 fleets the true low was below the reported one in 122
+   of them, by a mean of $268 and a worst of $593.
+
+**The keystone check holds again, and harder than before.** A one-lineage
+fleet and the single-account model are now **identical on all 800 seeds under
+both K policies** — not close, identical — which is what caught fault 3: it
+was the only thing that made the two disagree.
+
+### The headline, re-measured
+
+FN Stellar 1-Step, 3 lineages, funded target 5.40%, 2 trades a day across the
+fleet, 5-day payout lag, block-and-wait, 600 fleets per row.
+
+| float | shared: grads / deadlock / P(liq) | separate: grads / P(liq) |
+|---|---|---|
+| $4,000 | 1.80 / 31.0% / 12.3% | 0.00 / 5.3% |
+| $6,000 | 2.92 / 1.8% / 1.3% | 0.00 / 0.2% |
+| **$8,000** | **2.99 / 0.0% / 0.5%** | 0.00 / 4.3% |
+| $10,000 | 3.00 / 0.0% / 0.0% | 2.21 / 7.7% |
+| $12,000 | 3.00 / 0.0% / 0.0% | 2.80 / 4.0% |
+| **$16,000** | 3.00 / 0.0% / 0.0% | **2.99 / 0.0%** |
+| $20,000 | 3.00 / 0.0% / 0.0% | 3.00 / 0.2% |
+
+**Shared $8,000 against separate $16,000 — sharing still halves the capital,
+and that is the finding that survived both corrections.** What moved is the
+size: this table used to read $6,000 against $9,000.
+
+Note the separate arm's liquidation rate is **not monotonic** (5.3% at
+$4,000, 0.2% at $6,000, 4.3% at $8,000, 7.7% at $10,000). It is the same
+shape as the deadlock non-monotonicity below and for the same reason: a
+thinner float kills a lineage before it can climb far enough to be
+expensive. More capital buys a longer rope.
+
+### And the single-lineage numbers, per product
+
+Target solved for break-even plus one fee; float is the p99 draw over 2,500
+lineages. `CAP` means the solver wanted more than 90% of the funded max loss
+and was clamped — a finding about the product, not a number to tune.
+
+| product | target was -> is | float was -> is | payouts | net / lineage |
+|---|---|---|---|---|
+| FTMO 1-Step | 4.00 -> 4.38% | 2,300 -> **7,750** | 1 | $1,698 |
+| FN Stellar 1-Step | 3.50 -> 5.40% `CAP` | 2,600 -> **7,600** | 1 | $819 |
+| FN Stellar 2-Step | 2.70 -> 4.43% | 2,000 -> **5,600** | 1 | $763 |
+| FundingPips 2-Step | 3.00 -> 5.40% `CAP` | 3,200 -> **21,650** | 2 | $1,835 |
+
+**Every shipped float was a third to a sixth of what its own product needs**,
+and two of the four cannot clear their sunk plus one fee inside 90% of the
+funded max loss at all. FundingPips 2-Step is the extreme: a capped target
+means one payout does not clear the lineage, so the p99 is set by a
+two-payout tail and is the least stable figure here.
+
+This float is the **no-refill bound**, deliberately. Single-account mode has
+no calendar, so it cannot know whether the first payout lands before the
+second climb starts; it reports what the lineage draws if it never does. The
+fleet is where the payout lag is modelled, and there the shared float *does*
+get refilled — which is why 3 lineages clear on $8,000 between them while one
+alone draws $7,600 at p99. Two questions, two numbers, both on the page.
+
+> This supersedes the first 30 Nov correction below for every FIGURE. Its two
+> fixes stand — the fee is still a bankroll line, a payout in flight is still
+> not at risk — and these are on top of them.
+
+## CORRECTED 30 Nov, first pass — the float was carrying money that was never hedge cover
 
 **Every figure in the two tables below moved**, and the direction is the same
 each time: the fleet needs LESS float than this document used to say. Two
@@ -63,6 +181,12 @@ and the separate arm is the *same fleet, same queue, same days*, differing
 only in whether a lineage may draw on another's money.
 
 ## The headline
+
+> **Superseded 30 Nov (second pass).** The table in this section and the two
+> below it were measured with K re-struck every close and no friction on the
+> bleed. The *shape* of every one of them still holds — that is what they were
+> written to show — but the dollar figures are roughly half what they should
+> be. Use the re-measured tables at the top of this document.
 
 **Sharing wins decisively while capital is scarce, and converges to parity
 once each lineage could afford a float of its own.**
@@ -157,6 +281,31 @@ Stated plainly, because a model's gaps decide what its numbers are worth.
 - **One firm per fleet.** The panel applies the chosen firm to every account.
   Mixed-firm fleets are the agreed live configuration and are not yet
   modelled.
+- **No correlation arm, and this is the biggest one.** The build plan is
+  explicit that the accounts are "deliberately decorrelated — different firms,
+  different masters", and the simulator draws independently, so the default
+  matches the design intent. What the plan also asks for and the simulator
+  does NOT have is the arm that prices being *wrong* about it: `identical`
+  (one master, every account copying it), which is "the configuration in
+  which multi-hedge saves nothing and concentrates everything".
+
+  **Measured by patching it in by hand**, one shared win draw per trade with
+  every live lineage taking every trade — FN Stellar 1-Step, 3 lineages, 400
+  fleets a point:
+
+  | float | independent (shipped) | copier-fed, identical draws |
+  |---|---|---|
+  | $4,000 | 2.42 grads / 16.8% deadlock | 0.00 grads / **100% deadlock** |
+  | $6,000 | **3.00 / 0.0%** | 2.34 / 22.0% |
+  | $8,000 | 3.00 / 0.0% | 2.98 / 0.5% |
+  | $10,000 | 3.00 / 0.0% | **3.00 / 0.0%** |
+
+  On the pre-correction engine that is **$6,000 becoming $10,000 for the same
+  outcome**; with the two cost corrections on top it is $6,000 becoming
+  **$12,000** (55.3% deadlock at $6,000, clean at $12,000). So
+  **decorrelation is worth roughly half the float**, which is the sharpest
+  statement of why the plan calls it load-bearing rather than incidental —
+  and it is a number nobody can read off the page today.
 - **Blocking is assumed to work.** See below.
 
 ---
@@ -177,6 +326,25 @@ If it is the second, every number above is optimistic: the `naked` arm is the
 one that applies, and blocked turns become unhedged trades. The simulator
 carries that arm so the difference can be measured rather than argued, but the
 answer has to come from the live system.
+
+> **The `naked` arm did not work, and was fixed on 30 Nov.** It placed the
+> full hedge anyway and simply overdrew the float — measured at a $900 float
+> on three lineages it ran the hedge account to **-$1,031 and liquidated 300
+> of 300 runs**, which is an accounting impossibility rather than the cost of
+> being wrong. A hedge account cannot hold a negative balance. It now places
+> **no hedge order**, so the prop move is uncovered and the shortfall turns up
+> at the fail line where it belongs: unrecovered sunk per death goes from
+> $44.66 (hedged, frozen K) to **$625.30**. Any earlier reading of this arm
+> should be discarded.
+>
+> **And note the two answers are not independent of the correlation gap
+> above.** Copier-fed is the case in which blocking *works*; hand-traded is
+> the case in which it does not. The configuration that needs the least float
+> is the one where you can hold accounts back AND they are decorrelated —
+> which means different masters, which means they are not copier-fed, which
+> means blocking is exactly what you cannot do. **That tension is the real
+> decision in front of the build**, and neither the plan nor the simulator
+> states it yet.
 
 ---
 
