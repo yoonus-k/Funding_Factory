@@ -1671,6 +1671,36 @@
         }
         .chip strong { color:var(--text-main); font-weight:600; }
 
+        /* A FILTER SET, so a chip has an ON state. Used as a button in the
+           calendar header; `aria-pressed` is not set because each one is a
+           plain toggle whose state is carried by the fill, and a screen
+           reader gets the same from the checkbox form below. */
+        .chip-row { display:inline-flex; gap:.3rem; flex-wrap:wrap; }
+        button.chip { cursor:pointer; font:inherit; font-size:.75rem;
+                      transition:background .12s, border-color .12s, color .12s; }
+        button.chip:hover { border-color:var(--ov-16); color:var(--text-main); }
+        button.chip.on { background:rgba(94,129,244,.22);
+                         border-color:rgba(94,129,244,.55);
+                         color:var(--text-main); font-weight:600; }
+        button.chip:focus-visible { outline:2px solid var(--accent-blue);
+                                    outline-offset:2px; }
+
+        /* The settings' own pickers: checkboxes wearing the same shape, so
+           the thing you tick in the dialog looks like the thing you press on
+           the card. */
+        .chip-pick { grid-column:1 / -1; display:flex; gap:.3rem;
+                     flex-wrap:wrap; margin:.1rem 0 .4rem; }
+        .chip-opt { display:inline-flex; align-items:center; gap:.3rem;
+                    background:var(--ov-05); border:1px solid var(--ov-10);
+                    border-radius:999px; padding:.2rem .6rem; font-size:.75rem;
+                    color:var(--text-muted); cursor:pointer; }
+        .chip-opt:hover { border-color:var(--ov-16); }
+        .chip-opt em { font-style:normal; opacity:.6; font-size:.68rem; }
+        .chip-opt:has(input:checked) { background:rgba(94,129,244,.22);
+                                       border-color:rgba(94,129,244,.55);
+                                       color:var(--text-main); }
+        .chip-opt input { margin:0; }
+
         /* ---- bilingual -------------------------------------------------
            The switch, and what changes under it. Arabic is written
            right-to-left, so the whole page flips via `dir` on <html> rather

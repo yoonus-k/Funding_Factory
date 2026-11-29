@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 45
+SCHEMA_VERSION = 46
 
 
 class SchemaVersionError(RuntimeError):
@@ -966,6 +966,12 @@ CREATE TABLE IF NOT EXISTS news_event (
     at_utc       TEXT    NOT NULL,
     title        TEXT    NOT NULL,
     instrument   TEXT    NOT NULL,
+    -- The currency that moves the event, split out of the tag above: the feed
+    -- writes either a bare currency ("CAD") or a basket whose first token is
+    -- the one that matters ("USD + US Indices + XAUUSD + DXY"). It is a
+    -- SPLIT, not a new fact, which is why v46 could backfill it exactly -- and
+    -- it is the column FundedNext's own `country` field maps straight onto.
+    currency     TEXT    NOT NULL DEFAULT '',
     impact       TEXT    NOT NULL,
     restriction  INTEGER NOT NULL DEFAULT 0,
     event_type   TEXT    NOT NULL DEFAULT 'normal',
@@ -2331,6 +2337,45 @@ V45 = [
     "ALTER TABLE firm ADD COLUMN max_funded_capital REAL",
 ]
 
+V46 = [
+    # **A FIRM'S RESTRICTION FLAG IS NOT EVERY FIRM'S RULE.**
+    #
+    # The calendar comes from FTMO, and `restriction` is FTMO's own judgement:
+    # applied by TIME, so it sweeps up the small releases sharing a minute with
+    # a big one. That is why there has never been an impact floor here -- a
+    # floor would throw exactly those away.
+    #
+    # FundedNext draws the line somewhere else. For gold it treats HIGH impact
+    # USD, AUD and CAD as restricted whether or not FTMO flagged the minute,
+    # and an account held to that rule on a calendar filtered to FTMO's is
+    # trading a release its own firm forbids.
+    #
+    # So this is ADDITIVE, never a floor: an event blacks out if the firm
+    # flagged it (unchanged) OR its impact and currency are both selected.
+    # Both default empty, which is exactly today's behaviour, so no existing
+    # fleet changes until somebody chooses.
+    "ALTER TABLE fleet_policy ADD COLUMN news_impacts TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE fleet_policy ADD COLUMN news_impact_currencies TEXT NOT NULL "
+    "DEFAULT '[]'",
+
+    # **THE CURRENCY WAS ALWAYS THERE, FOLDED INTO THE INSTRUMENT TAG.** The
+    # feed writes either a bare currency ("CAD") or a basket whose first token
+    # is the currency that moves it ("USD + US Indices + XAUUSD + DXY"). So
+    # this is a split, not a new fact, and it backfills exactly -- which also
+    # makes it the column FundedNext's own `country` field maps onto if that
+    # feed is ever ingested beside this one.
+    "ALTER TABLE news_event ADD COLUMN currency TEXT NOT NULL DEFAULT ''",
+    """UPDATE news_event
+          SET currency = TRIM(
+                CASE WHEN INSTR(instrument, ' + ') > 0
+                     THEN SUBSTR(instrument, 1, INSTR(instrument, ' + ') - 1)
+                     ELSE instrument END)
+        WHERE currency = ''""",
+    "CREATE INDEX IF NOT EXISTS news_event_currency "
+    "ON news_event (currency, impact)",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2376,6 +2421,7 @@ MIGRATIONS: dict[int, list[str]] = {
     43: V43,
     44: V44,
     45: V45,
+    46: V46,
 }
 
 

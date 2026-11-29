@@ -90,6 +90,18 @@ DEFAULTS: dict[str, object] = {
     # cover.
     "news_restricted_only": 1,
     "news_instruments": '["USD + US Indices + XAUUSD + DXY"]',
+    # **A SECOND RULE, ADDED TO THE FIRST -- NEVER A FLOOR ON IT.** The note
+    # above still holds for FTMO's flag and nothing about it changes. What it
+    # does not cover is a firm that draws the line somewhere else: FundedNext
+    # treats HIGH impact USD, AUD and CAD as restricted for gold whether or
+    # not FTMO flagged that minute, and an account held to that rule needs
+    # those blacked out too.
+    #
+    # So an event blacks out if the firm flagged it OR its impact and currency
+    # are both selected here. Empty is off, which is exactly the behaviour
+    # every existing fleet already has.
+    "news_impacts": "[]",
+    "news_impact_currencies": "[]",
     "news_calendar_max_age_minutes": 180,
 }
 
@@ -143,6 +155,19 @@ def settings(policy) -> dict:
         # A malformed filter must not read as "no filter", which would black out
         # on every currency on the calendar. Fall back to the shipped list.
         out["instruments"] = json.loads(str(DEFAULTS["news_instruments"]))
+    # **THESE TWO FAIL THE OTHER WAY, AND DELIBERATELY.** A broken
+    # `news_instruments` falling back to "no filter" would black out on every
+    # currency -- safe. These two ADD blackouts, so unreadable JSON falls back
+    # to EMPTY: a corrupt setting must not invent a rule the operator never
+    # chose and start withdrawing live instructions under it.
+    for key, field in (("impacts", "news_impacts"),
+                       ("impact_currencies", "news_impact_currencies")):
+        try:
+            parsed = json.loads(out[field] or "[]")
+            out[key] = [str(x).strip().lower() for x in parsed
+                        if str(x).strip()] if isinstance(parsed, list) else []
+        except (TypeError, ValueError):
+            out[key] = []
     return out
 
 
@@ -182,12 +207,56 @@ def _selected(conn: sqlite3.Connection, cfg: dict,
         if row["source"] == SOURCE_MANUAL:
             keep.append(row)
             continue
-        if cfg["news_restricted_only"] and not row["restriction"]:
-            continue
-        if cfg["instruments"] and row["instrument"] not in cfg["instruments"]:
-            continue
-        keep.append(row)
+        if _blacks_out(row, cfg):
+            keep.append(row)
     return keep
+
+
+def _blacks_out(row, cfg: dict) -> bool:
+    """Does this feed event stop the fleet? **Either rule is enough.**
+
+    The two are independent and are OR-ed, which is the whole point:
+
+    * **the firm's flag** -- `restriction` on an instrument tag this fleet
+      trades. FTMO applies it by TIME, so it already carries the small
+      releases sharing a minute with a big one.
+    * **impact and currency** -- what the operator chose, for a firm whose
+      rule FTMO's flag does not describe. FundedNext restricts HIGH impact
+      USD/AUD/CAD for gold regardless of the minute.
+
+    Making the second a FLOOR on the first instead would throw away the quiet
+    releases riding alongside a big one, which is the case the window merge
+    exists for. Added, it can only ever black out more.
+    """
+    restricted = (not cfg["news_restricted_only"]) or bool(row["restriction"])
+    tagged = (not cfg["instruments"]) or row["instrument"] in cfg["instruments"]
+    if restricted and tagged:
+        return True
+    if not cfg["impacts"]:
+        return False
+    if str(row["impact"] or "").strip().lower() not in cfg["impacts"]:
+        return False
+    # No currency chosen means every currency, the same way an empty
+    # instrument list means every instrument.
+    if not cfg["impact_currencies"]:
+        return True
+    return _currency_of(row) in cfg["impact_currencies"]
+
+
+def _currency_of(row) -> str:
+    """The currency a row belongs to, lower-cased.
+
+    `news_event.currency` is filled on ingest and backfilled by v46, but a row
+    written before it -- or by a caller passing a plain dict -- still has to
+    answer, so the tag is split the same way the migration split it.
+    """
+    try:
+        value = row["currency"]
+    except (KeyError, IndexError, TypeError):
+        value = None
+    if not value:
+        value = str((row["instrument"] if row["instrument"] else "")).split(" + ")[0]
+    return str(value or "").strip().lower()
 
 
 def merge(events, lead_minutes: int, tail_minutes: int) -> list[dict]:
@@ -366,7 +435,9 @@ class Guard:
             # place for a malformed filter to read as "no filter", which blacks
             # out on every currency on the calendar.
             "settings": {**{k: self.cfg[k] for k in DEFAULTS},
-                         "instruments": self.cfg["instruments"]},
+                         "instruments": self.cfg["instruments"],
+                         "impacts": self.cfg["impacts"],
+                         "impact_currencies": self.cfg["impact_currencies"]},
             "as_of": _iso(self.at),
         }
 
@@ -565,26 +636,41 @@ def calendar_options(conn: sqlite3.Connection) -> dict:
     adding it would matter.
     """
     rows = conn.execute("""
-        SELECT instrument, impact, COUNT(*) n, SUM(restriction) restricted
+        SELECT instrument, impact, currency, COUNT(*) n,
+               SUM(restriction) restricted
           FROM news_event
          WHERE withdrawn_at IS NULL AND event_type <> 'all-day'
-         GROUP BY instrument, impact
+         GROUP BY instrument, impact, currency
     """).fetchall()
     instruments: dict[str, dict] = {}
     impacts: dict[str, int] = {}
+    currencies: dict[str, dict] = {}
     for r in rows:
+        n, restricted = int(r["n"] or 0), int(r["restricted"] or 0)
         name = str(r["instrument"] or "")
         slot = instruments.setdefault(name, {"instrument": name, "events": 0,
                                              "restricted": 0})
-        slot["events"] += int(r["n"] or 0)
-        slot["restricted"] += int(r["restricted"] or 0)
+        slot["events"] += n
+        slot["restricted"] += restricted
         impacts[str(r["impact"] or "")] = impacts.get(
-            str(r["impact"] or ""), 0) + int(r["n"] or 0)
+            str(r["impact"] or ""), 0) + n
+        # **COUNTED PER IMPACT, because that is the question being asked.**
+        # "USD, 412 events" does not tell you whether selecting high-impact
+        # USD would stop anything; "USD, 31 high" does.
+        cur = str(r["currency"] or "").strip().upper()
+        if cur:
+            c = currencies.setdefault(cur, {"currency": cur, "events": 0,
+                                            "restricted": 0, "high": 0})
+            c["events"] += n
+            c["restricted"] += restricted
+            if str(r["impact"] or "").strip().lower() == "high":
+                c["high"] += n
     return {
         "instruments": sorted(instruments.values(),
                               key=lambda x: -x["events"]),
         "impacts": [{"impact": k, "events": v} for k, v in
                     sorted(impacts.items(), key=lambda x: -x[1])],
+        "currencies": sorted(currencies.values(), key=lambda x: -x["events"]),
     }
 
 
@@ -868,7 +954,12 @@ def ingest(conn: sqlite3.Connection, items: list[dict],
     for item in items:
         at = _parse(item.get("date"))
         title = str(item.get("title") or "").strip()
-        instrument = str(item.get("instrument") or "").strip()
+        # FTMO tags an instrument basket; FundedNext names the currency and
+        # calls it `country`. Either is the thing the natural key needs, so a
+        # feed that carries only the second is ingestable rather than silently
+        # dropped -- every row of it failed this line before.
+        instrument = str(item.get("instrument") or item.get("country")
+                         or "").strip()
         if at is None or not title or not instrument:
             continue
         key = (source, _iso(at), title, instrument)
@@ -876,26 +967,33 @@ def ingest(conn: sqlite3.Connection, items: list[dict],
         row = conn.execute(
             "SELECT news_id FROM news_event WHERE source=? AND at_utc=? "
             "AND title=? AND instrument=?", key).fetchone()
+        # **THE CURRENCY IS A SPLIT OF THE TAG, NOT A NEW FACT.** The feed
+        # writes a bare currency ("CAD") or a basket whose first token is the
+        # currency that moves it ("USD + US Indices + XAUUSD + DXY"). A feed
+        # that names it outright -- FundedNext calls it `country` -- is taken
+        # as given instead.
+        currency = str(item.get("currency") or item.get("country")
+                       or instrument.split(" + ")[0] or "").strip()
         values = (
             str(item.get("impact") or "low"),
             1 if item.get("restriction") else 0,
             str(item.get("eventType") or "normal"),
             item.get("forecast"), item.get("previous"), item.get("actual"),
-            item.get("articleLink"),
+            item.get("articleLink"), currency,
         )
         if row is None:
             conn.execute("""
                 INSERT INTO news_event (source, at_utc, title, instrument, impact,
                     restriction, event_type, forecast, previous, actual,
-                    article_url, first_seen, last_seen)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    article_url, currency, first_seen, last_seen)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (*key, *values, stamp, stamp))
             added += 1
         else:
             conn.execute("""
                 UPDATE news_event SET impact=?, restriction=?, event_type=?,
                        forecast=?, previous=?, actual=?, article_url=?,
-                       last_seen=?, withdrawn_at=NULL
+                       currency=?, last_seen=?, withdrawn_at=NULL
                  WHERE news_id=?
             """, (*values, stamp, row["news_id"]))
             updated += 1

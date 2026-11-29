@@ -1668,7 +1668,11 @@ def news_list(conn: sqlite3.Connection, days: int = news.FEED_MAX_DAYS) -> dict:
     """The calendar the tab draws, plus where the fleet stands against it."""
     policy = router.current_policy(conn)
     guard = news.guard(conn, policy)
-    return _ok(state=guard.describe(),
+    # The currency list is carried so the settings can be CHECKBOXES built
+    # from what the calendar actually holds, rather than a text field somebody
+    # has to spell a currency code into correctly.
+    return _ok(state={**guard.describe(),
+                      "options": news.calendar_options(conn)},
                events=news.upcoming(conn, policy, days),
                recent=_news_withdrawals(conn))
 

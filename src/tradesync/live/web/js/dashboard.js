@@ -8180,6 +8180,35 @@ reset ${reset.accounts} account(s) to eval1 and `
                             CPI, the FOMC statement and the minutes, about ten events
                             in eight weeks. Blank guards every instrument.</span></label>
 
+                    <div class="form-section">...and a second rule, added to it</div>
+                    <p class="hint" style="margin:0 0 .5rem">
+                        The flag above is <b>FTMO's</b> judgement. FundedNext draws
+                        the line elsewhere: for gold it restricts <b>high impact
+                        USD, AUD and CAD</b> whether or not FTMO flagged that
+                        minute. Tick those here and they black out <i>as well</i> —
+                        this only ever adds events, it never removes one the firm
+                        already flagged.</p>
+                    <div class="chip-pick" id="news-impact-pick">
+                        ${["high","medium","low"].map(k => `
+                          <label class="chip-opt"><input type="checkbox"
+                            class="news-impact" value="${k}"
+                            ${(s.impacts||[]).includes(k) ? 'checked' : ''}>
+                            <span>${k}</span></label>`).join("")}
+                    </div>
+                    <div class="chip-pick" id="news-ccy-pick">
+                        ${(state.options && state.options.currencies || []).map(c => `
+                          <label class="chip-opt"><input type="checkbox"
+                            class="news-ccy" value="${escapeHtml(c.currency)}"
+                            ${(s.impact_currencies||[]).includes(c.currency.toLowerCase())
+                               ? 'checked' : ''}>
+                            <span>${escapeHtml(c.currency)}</span>
+                            <em>${c.high}h</em></label>`).join("")
+                          || '<span class="hint">No calendar yet — refresh it first.</span>'}
+                    </div>
+                    <span class="hint">No impact ticked = this rule is off, which is
+                        how every fleet runs today. No currency ticked = every
+                        currency on the feed.</span>
+
                     ${stale}
                 </div>`;
         }
@@ -8207,6 +8236,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                         <span><b>${s.news_block_tail_minutes}m</b> after → back to normal</span>
                         <span>${s.news_restricted_only ? 'restricted events' : 'every event'} on
                             <b>${(s.instruments || []).join(', ') || 'every instrument'}</b></span>
+                        ${(s.impacts || []).length ? `<span>+ <b>${
+                            s.impacts.join('/')}</b> impact on <b>${
+                            (s.impact_currencies || []).length
+                              ? s.impact_currencies.join(', ').toUpperCase()
+                              : 'every currency'}</b></span>` : ''}
                     </div>
                 </div>`;
         }
@@ -8222,6 +8256,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                 news_block_tail_minutes: Number(document.getElementById('news-tail').value),
                 news_flatten_lead_minutes: Number(document.getElementById('news-flatlead').value),
                 news_instruments: text ? text.split(';').map(s => s.trim()).filter(Boolean) : [],
+                news_impacts: [...document.querySelectorAll('.news-impact:checked')]
+                                .map(e => e.value),
+                news_impact_currencies:
+                    [...document.querySelectorAll('.news-ccy:checked')].map(e => e.value),
             };
             const result = await post('/control/policy', { settings });
             if (result) {
@@ -8241,10 +8279,48 @@ reset ${reset.accounts} account(s) to eval1 and `
             openModal('dlg-news');
         };
 
-        // Which slice of the calendar the table is showing. A plain flag rather
-        // than a stored setting: it is a way of looking, not a decision about
-        // what the fleet does, and the poller re-renders every four seconds.
-        let newsShowAll = false;
+        /* WHICH SLICE OF THE CALENDAR THE TABLE SHOWS. Plain flags rather than
+           stored settings: this is a way of LOOKING, not a decision about what
+           the fleet does, and the poller re-renders every four seconds.
+
+           It was one boolean -- restricted, or all 600 events. That is the
+           wrong shape now there is a second rule: "show me restricted AND high
+           impact this week" is the actual question, and neither end of a
+           toggle answers it. `newsFilter` holds the set that is on; empty
+           means everything. */
+        let newsFilter = new Set(["restricted"]);
+        const NEWS_SLICES = [
+            {k:"restricted", label:"restricted"},
+            {k:"high",       label:"high"},
+            {k:"medium",     label:"medium"},
+            {k:"low",        label:"low"},
+        ];
+        function newsRowMatches(e) {
+            if (!newsFilter.size) return true;
+            if (e.source === 'manual') return true;        // always the operator's
+            const imp = String(e.impact || '').toLowerCase();
+            for (const k of newsFilter) {
+                if (k === 'restricted' && (e.restriction || e.blacks_out)) return true;
+                if (k === imp) return true;
+            }
+            return false;
+        }
+        function renderNewsFilter() {
+            const box = document.getElementById('news-filter');
+            if (!box) return;
+            box.innerHTML = NEWS_SLICES.map(s =>
+                `<button type="button" class="chip${newsFilter.has(s.k) ? ' on' : ''}"
+                         data-slice="${s.k}">${t(s.label)}</button>`).join('')
+                + `<button type="button" class="chip${newsFilter.size ? '' : ' on'}"
+                           data-slice="__all">${t('everything')}</button>`;
+            box.querySelectorAll('.chip').forEach(b => b.onclick = () => {
+                const k = b.dataset.slice;
+                if (k === '__all') newsFilter.clear();
+                else if (newsFilter.has(k)) newsFilter.delete(k);
+                else newsFilter.add(k);
+                renderNews();
+            });
+        }
 
         // The last state the tab drew. The settings dialog renders from THIS
         // rather than fetching its own, so the form can never disagree with the
@@ -8277,13 +8353,12 @@ reset ${reset.accounts} account(s) to eval1 and `
             // away: "the calendar showed nothing and the market moved" is a
             // question you can only answer by looking at what was filtered out.
             const all = view.events || [];
-            const rows = newsShowAll ? all
-                : all.filter(e => e.restriction || e.blacks_out || e.source === 'manual');
-            document.getElementById('news-scope').textContent = newsShowAll
-                ? `all ${all.length} events on the feed`
-                : `${rows.length} restricted of ${all.length} on the feed`;
-            document.getElementById('btn-news-scope').textContent = newsShowAll
-                ? 'restricted only' : 'show everything';
+            const rows = all.filter(newsRowMatches);
+            renderNewsFilter();
+            const picked = [...newsFilter];
+            document.getElementById('news-scope').textContent = picked.length
+                ? `${rows.length} ${picked.join(' + ')} of ${all.length} on the feed`
+                : `all ${all.length} events on the feed`;
 
             document.getElementById('news-tbody').innerHTML = rows.length ? rows.map(e => {
                 const mark = e.blacks_out ? '⛔' : (e.ignored ? '🔕' : '');
@@ -8354,11 +8429,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (result) { toast('blackout lifted', 'good'); renderNews(); }
             }
         });
-
-        document.getElementById('btn-news-scope').onclick = () => {
-            newsShowAll = !newsShowAll;
-            renderNews();
-        };
 
         document.getElementById('btn-news-refresh').onclick = async () => {
             const result = await post('/control/news/refresh', {});

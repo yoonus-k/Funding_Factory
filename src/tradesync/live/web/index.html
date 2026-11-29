@@ -500,7 +500,10 @@
                 <div class="section-title">📅 The calendar
                     <span class="hint" id="news-scope"></span>
                     <span class="spacer"></span>
-                    <button class="btn small" id="btn-news-scope">show everything</button>
+                    <!-- A filter SET, not a toggle. "restricted and high
+                         impact this week" is the question actually asked, and
+                         neither end of a two-state switch answers it. -->
+                    <span class="chip-row" id="news-filter"></span>
                     <button class="icon-btn plus" id="btn-news-blackout"
                             title="Black the fleet out over a window nobody published">＋</button>
                 </div>
