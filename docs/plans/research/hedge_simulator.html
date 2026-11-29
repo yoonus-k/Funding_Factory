@@ -205,8 +205,13 @@ td.m{font-family:var(--mono)}
   letter-spacing:.06em;text-transform:uppercase;color:var(--accent);
   border-color:transparent;background:none;font-weight:700}
 .mini:hover{border-color:var(--accent)}
+/* **THE RECOMMENDATION EXPLAINS ITSELF, AND THIS USED TO HIDE THE
+   EXPLANATION.** `nowrap` + ellipsis clipped the caption at the rail's
+   width, so "rec. 4.74% - clears $1,750 sunk on payout 1 and leaves $600,
+   the next fee" was read as "rec. 4.74%" with the reason cut off -- which
+   is the half that answers why it is not 3.5%. It wraps now. */
 .rec{font-size:.62rem;color:var(--ink3);font-family:var(--mono);
-  margin-top:.16rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  margin-top:.16rem;line-height:1.45}
 .rec.warn{color:var(--crit);font-weight:600}
 input.under{border-color:var(--crit)}
 #tip{position:fixed;z-index:40;pointer-events:none;background:var(--panel);
@@ -1047,7 +1052,25 @@ function stepAccount(A){
            for nothing and the study reports a capital requirement that
            does not exist. The lineage's sunk restarts at one fee. */
         if(A.F){bankAdd(A.F,A,-A.o.fee); A.F.feesPaid+=A.o.fee; A.sunk=A.o.fee;}
-        A.hR=A.o.float; A.hS=A.o.float; A.cash-=A.o.fee;
+        /* **A BLOWN CHALLENGE IS FREE, AND THIS LINE USED TO CHARGE FOR
+           IT TWICE.** The hedge has just refunded the whole sunk -- the
+           fee included, which is the entire reason `sunk` starts at one
+           fee -- so at the fail line the account holds `float + fee`.
+           Resetting it to `float` DISCARDED that refund, and `cash` was
+           then debited a second fee on top. Measured on seed 42, one
+           blown eval then a clean run: the true result is +$103 and the
+           model's own numbers gave -$497, short by exactly one fee.
+
+           Paying the new fee out of the refund is both correct and what
+           actually happens: the money is sitting in the hedge account.
+           Note it lands on the SAME hR as the reset did whenever the
+           refund is exactly one fee, which `checks` confirms it always
+           is at the fail line -- so `usedR`, `peakSunk` and every float
+           figure on the page are untouched by this. What changes is
+           `cash`, which is now the honest bankroll flow: ONE fee out,
+           whatever the number of attempts, because every failure pays
+           for the next challenge itself. */
+        A.hR-=A.o.fee; A.hS-=A.o.fee;
         A.kR=Kof(A,A.hR,A.o.mll); A.kS=A.o.fee/(A.o.mll*A.o.c);
         push(A,"rebuy","attempt "+A.attempt+" — "+(wasFunded
           ? "the funded account died, so back to a new challenge"
