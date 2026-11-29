@@ -1,3 +1,4 @@
+<meta charset="utf-8">
 <title>Hedge Factory Simulator</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -135,6 +136,11 @@ input:focus-visible,select:focus-visible{outline:2px solid var(--accent);
   margin-top:.2rem;line-height:1.5}
 .srows{display:grid;grid-template-columns:repeat(auto-fit,minmax(124px,1fr));
   gap:0 1.2rem}
+/* **A ROW WHOSE KEY AND VALUE BOTH REFUSE TO WRAP NEEDS A COLUMN WIDE
+   ENOUGH FOR BOTH.** At 124px in the wide fleet card the Monte Carlo's
+   longest pairs -- "fleets simulated / 600 each way" -- overran into the
+   column beside them, and eight rows of it read as one smeared line. */
+.srows.wide{grid-template-columns:repeat(auto-fit,minmax(214px,1fr))}
 .srow{display:flex;justify-content:space-between;align-items:baseline;
   gap:.6rem;padding:.14rem 0;border-bottom:1px solid var(--line)}
 .srow .k{font-size:.69rem;color:var(--ink3);white-space:nowrap}
@@ -462,8 +468,33 @@ input.under{border-color:var(--crit)}
             every hedge at once and takes every lineage's sunk with it.</p>
           <div class="chead" style="margin-top:.7rem">
             <span class="ctitle">Monte Carlo &mdash; is sharing worth it?</span>
+            <span class="legend">
+              <span><i class="sw" style="background:var(--s1)"></i>one
+                shared float</span>
+              <span><i class="sw" style="background:var(--s2)"></i>split, one
+                per lineage</span>
+            </span>
           </div>
           <div id="flMC"></div>
+          <div class="row2" style="margin-top:14px">
+            <div>
+              <div class="chead"><span class="ctitle">How many of the
+                <span id="flN">3</span> graduate</span></div>
+              <canvas id="cFlDist" height="200"></canvas>
+              <p class="cnote">Every fleet's outcome, not just the average.
+                The bar at <b>0</b> is the one that decides it: a fleet that
+                took the fees and handed back nothing.</p>
+            </div>
+            <div>
+              <div class="chead"><span class="ctitle">&hellip; and at every
+                other float</span></div>
+              <canvas id="cFlSweep" height="200"></canvas>
+              <p class="cnote">The same fleet, the same seeds, the same
+                queue &mdash; only the money changes. Where the two lines
+                meet, sharing has stopped buying anything. Each point is
+                <span id="flSwN">200</span> fleets.</p>
+            </div>
+          </div>
         </div>
 
         <div class="card">
@@ -1552,6 +1583,7 @@ function fleetCfg(){
 
 function runFleet(){
   FL=simulateFleet(fleetCfg());
+  const fn=$("flN"); if(fn)fn.textContent=FL.accts.length;
   paintFleet(); drawFleet();
 }
 
@@ -1675,43 +1707,125 @@ function paintPick(){
     : "Hedge account";
 }
 
-function drawFleet(){ drawFloat(); drawLanes(); paintPick(); }
+function drawFleet(){ drawFloat(); drawLanes(); paintPick();
+  // The two Monte Carlo canvases ride along: they say "run it"
+  // until there is something to draw, and they have to survive a
+  // resize like every other canvas on the page.
+  drawFleetMC(); }
 
 /* ---- Monte Carlo over fleets, and the comparison that decides it ---- */
-function runFleetMC(){
-  const n=Math.max(50,Math.min(4000,+$("fmcN").value||600));
-  const base=fleetCfg();
-  const g=[],dd=[],mb=[],bl=[];
-  let liq=0,naked=0;
+
+/* **ONE ARM OF THE COMPARISON**: n fleets at one float, shared or split.
+   The seeds come from the fleet index, so arm A's fleet 7 IS arm B's
+   fleet 7 -- a paired comparison, not two draws from the same urn. */
+function mcArm(base,n,float,shared){
+  const N=base.accounts.length;
+  const dist=new Array(N+1).fill(0);
+  let g=0,liq=0,dead=0,naked=0;
+  const days=[],mb=[],bl=[];
   for(let s=1;s<=n;s++){
     const accounts=base.accounts.map((a,i)=>({...a,seed:s*100+i*13}));
-    const r=simulateFleet({...base,accounts,seed:s});
-    if(r.liquidated)liq++;
-    g.push(r.graduated);dd.push(r.days);mb.push(r.minBal);bl.push(r.blockedTurns);
+    const r=simulateFleet({...base,accounts,float,seed:s,shared});
+    g+=r.graduated; dist[r.graduated]++;
+    /* **A SHARED FLOAT LIQUIDATES ONCE; SEPARATE FLOATS LIQUIDATE ONE
+       LINEAGE AT A TIME**, so `r.liquidated` is never set in the split
+       arm and counting it there returns a flat zero. Ask each arm the
+       question it can answer -- did this fleet lose money to a float
+       emptying -- or the shared side appears to carry a risk the other
+       does not have, when in fact it was measured with the wrong test. */
+    if(shared===false){
+      if(r.accts.some(A=>A.outcome==="liquidated"))liq++;
+    }else if(r.liquidated)liq++;
+    if(/DEADLOCK/i.test(r.ending||""))dead++;
+    days.push(r.days); mb.push(r.minBal); bl.push(r.blockedTurns);
     naked+=r.nakedTrades;
   }
-  /* **THE SAME FLEET, THE SAME QUEUE, THE SAME DAYS -- ONLY THE MONEY
-     DIFFERS.** This used to run N separate one-account fleets, each with
-     the full `tradesPerDay` to itself, so three of them traded three
-     times as much as the fleet they were being compared against. It was
-     measuring trader time, not capital. */
-  const per=base.float/base.accounts.length;
-  let sepG=0,sepL=0;
-  for(let s=1;s<=n;s++){
-    const accounts=base.accounts.map((a,i)=>({...a,seed:s*100+i*13}));
-    const r=simulateFleet({...base,accounts,seed:s,shared:false});
-    if(r.liquidated)sepL++;
-    sepL+=r.accts.filter(A=>A.outcome==="liquidated").length;
-    sepG+=r.graduated;
+  return {n,N,float,grad:g/n,dist,liq:liq/n,dead:dead/n,naked:naked/n,
+          days,mb,bl};
+}
+
+function runFleetMC(){
+  const b=$("bFleetMC");
+  const lab=b.dataset.lab||(b.dataset.lab=b.textContent);
+  /* **THE PRESS HAS TO BE VISIBLE BEFORE THE WORK STARTS.** This ran
+     thousands of fleets synchronously and then painted a block of text
+     two screens below the button that was pressed, so the honest report
+     was "nothing happened" -- and it was right: nothing happened
+     anywhere anyone was looking. Two frames, one to lay the busy state
+     out and one to paint it, before the main thread is taken. */
+  b.disabled=true; b.textContent="running…";
+  requestAnimationFrame(()=>requestAnimationFrame(
+    ()=>fleetMC(()=>{b.disabled=false; b.textContent=lab;})));
+}
+
+function fleetMC(done){
+  const n=Math.max(50,Math.min(4000,+$("fmcN").value||600));
+  const base=fleetCfg();
+  /* **THE SWEEP IS DELIBERATELY COARSER THAN THE HEADLINE.** The shape is
+     the finding and a shape does not need the headline's sample size;
+     paying for it would double a wait that is already the longest thing
+     on this page. */
+  const pts=9, swN=Math.max(40,Math.min(n,200));
+  const st={sweep:[]};
+  /* **ONE FLOAT IS ONE POINT ON A CURVE AND THE POINT IS NOT THE
+     ANSWER.** At $6,000 sharing is the only thing that works at all; by
+     $12,000 it is worth nothing. A single ratio cannot say which of
+     those two worlds you are in, so the sweep runs every time. */
+  const jobs=[
+    ()=>{st.sh=mcArm(base,n,base.float,true);},
+    /* **THE SAME FLEET, THE SAME QUEUE, THE SAME DAYS -- ONLY THE MONEY
+       DIFFERS.** This used to run N separate one-account fleets, each
+       with the full `tradesPerDay` to itself, so three of them traded
+       three times as much as the fleet they were being compared
+       against. It was measuring trader time, not capital. */
+    ()=>{st.sp=mcArm(base,n,base.float,false);}
+  ];
+  for(let i=0;i<pts;i++){
+    const f=base.float*(0.4+i*1.8/(pts-1));
+    jobs.push(()=>st.sweep.push({float:f,
+      shared:mcArm(base,swN,f,true).grad,
+      sep:mcArm(base,swN,f,false).grad}));
   }
-  const med=a=>{a=a.slice().sort((p,q)=>p-q);return a[a.length>>1];};
-  const avg=a=>a.reduce((p,q)=>p+q,0)/a.length;
-  const k=base.float/1000;
-  FLMC={n,liq:liq/n,grad:avg(g),days:med(dd),minb:med(mb),
-        naked:naked/n,blocked:med(bl),per:avg(g)/k,
-        sepGrad:sepG/n,sepPer:(sepG/n)/k,
-        sepLiq:sepL/(n*base.accounts.length),each:per};
-  paintFleetMC();
+  /* **ONE CHUNK PER FRAME.** Run as one block this takes about twelve
+     seconds on the shipped profile, and a browser cannot paint inside
+     it -- so the busy state the button sets never appears and the press
+     reads as dead, which is exactly the complaint this came from. A
+     frame between chunks costs nothing and buys a counter that moves. */
+  let i=0;
+  (function next(){
+    if(i>=jobs.length){
+      const med=a=>{a=a.slice().sort((p,q)=>p-q);return a[a.length>>1];};
+      const k=base.float/1000;
+      FLMC={n,N:base.accounts.length,float:base.float,
+            each:base.float/base.accounts.length,
+            sh:st.sh,sp:st.sp,sweep:st.sweep,swN,
+            per:st.sh.grad/k, sepPer:st.sp.grad/k,
+            days:med(st.sh.days),minb:med(st.sh.mb),blocked:med(st.sh.bl)};
+      paintFleetMC(); drawFleetMC();
+      if(done)done();
+      return;
+    }
+    jobs[i++]();
+    if(done)$("bFleetMC").textContent=i+" / "+jobs.length;
+    /* **THE HEADLINE IS READY LONG BEFORE THE SWEEP IS.** Both arms are
+       in after two chunks, about three seconds; the nine sweep points
+       are another ten. Holding the numbers back until the chart beside
+       them is ready is ten seconds of staring at the old answer. */
+    if(i===2){
+      const k=base.float/1000;
+      const med=a=>{a=a.slice().sort((p,q)=>p-q);return a[a.length>>1];};
+      FLMC={n,N:base.accounts.length,float:base.float,
+            each:base.float/base.accounts.length,
+            sh:st.sh,sp:st.sp,sweep:[],swN,
+            per:st.sh.grad/k, sepPer:st.sp.grad/k,
+            days:med(st.sh.days),minb:med(st.sh.mb),blocked:med(st.sh.bl)};
+      paintFleetMC();
+      const el=$("flMC");
+      if(el&&el.scrollIntoView)
+        el.scrollIntoView({behavior:"smooth",block:"center"});
+    }
+    requestAnimationFrame(next);
+  })();
 }
 
 function paintFleetMC(){
@@ -1728,34 +1842,142 @@ function paintFleetMC(){
   const better=sepDead?null:m.per/m.sepPer;
   const row=(k,v,cls)=>'<div class="srow"><div class="k">'+k+
     '</div><div class="v'+(cls?" "+cls:"")+'">'+v+'</div></div>';
-  el.innerHTML='<div class="srows">'+
-    row("fleets simulated",m.n.toLocaleString())+
-    row("P(liquidation)",(100*m.liq).toFixed(2)+"%",m.liq>0.001?"neg":"pos")+
-    row("graduations / fleet",m.grad.toFixed(2))+
+  const pc=v=>(100*v).toFixed(2)+"%";
+  /* Where the two curves meet is the whole recommendation, so it is read
+     off the sweep rather than left to the eye. **ONLY WHERE THE SHARED
+     ARM IS ACTUALLY RUNNING**: at the thin end both curves sit on zero,
+     and `sep >= shared` is true there in the uninteresting way -- it
+     reported "the two meet at $2,400" about a float at which nothing
+     works at all. */
+  const cross=m.sweep.filter(p=>p.shared>0.25)
+                     .find(p=>p.sep>=p.shared-0.02);
+  const sw=$("flSwN"); if(sw)sw.textContent=m.swN;
+  el.innerHTML='<div class="srows wide">'+
+    row("fleets simulated",m.n.toLocaleString("en-US")+" each way")+
+    row("P(liquidation)",pc(m.sh.liq),m.sh.liq>0.001?"neg":"pos")+
+    /* **DEADLOCK IS TWO DIFFERENT EVENTS WEARING ONE WORD, and the rate
+       rises with the float because of it.** Measured over 400 fleets:
+       at $6,000 fifteen of sixteen deadlocks had graduated NOTHING --
+       the float was too thin to get going. At $13,200 all thirty-five
+       had already banked TWO of three, and froze on the last lineage,
+       whose K had ratcheted past what the pot could cover. More money
+       means more fleets survive long enough to reach that state, so the
+       count climbs with capital while the outcome improves. Printing
+       only the deadlock rate made more float look worse. The line that
+       answers the real question is the one under it. */
+    row("P(deadlock)",pc(m.sh.dead),m.sh.dead>0.001?"neg":"pos")+
+    row("P(nothing graduates)",pc(m.sh.dist[0]/m.sh.n),
+        m.sh.dist[0]?"neg":"pos")+
+    row("graduations / fleet",m.sh.grad.toFixed(2)+" of "+m.N)+
     row("median days",m.days)+
     row("median low water",fmt$(m.minb))+
     row("blocked turns (median)",m.blocked)+
-    (m.naked?row("unhedged trades / fleet",m.naked.toFixed(1),"neg"):"")+
-    '</div><div class="srows" style="margin-top:.55rem">'+
+    (m.sh.naked?row("unhedged trades / fleet",m.sh.naked.toFixed(1),"neg"):"")+
+    '</div><div class="srows wide" style="margin-top:.55rem">'+
     row("SHARED · grads per $1k",m.per.toFixed(3),"pos")+
     row("SEPARATE · "+fmt$(m.each)+" each",
         sepDead?"cannot run":m.sepPer.toFixed(3),sepDead?"neg":"")+
+    row("SEPARATE · P(a float dies)",pc(m.sp.liq),
+        m.sp.liq>0.001?"neg":"")+
     row("sharing is",sepDead?"the only option":better.toFixed(2)+"×",
         sepDead||better>1.05?"pos":"neg")+
     '</div><p class="note">'+(sepDead
-      ? "Split three ways this float is "+fmt$(m.each)+" per account, which "+
-        "is too thin to carry even one lineage to its target — every "+
-        "account blocks and nothing graduates. Sharing is not merely better "+
-        "here, it is the difference between working and not. Raise the float "+
-        "until the separate arm runs, and compare there too."
+      ? "Split "+m.N+" ways this float is "+fmt$(m.each)+" per account, "+
+        "which is too thin to carry even one lineage to its target — "+
+        "every account blocks and nothing graduates. Sharing is not merely "+
+        "better here, it is the difference between working and not."
       : better>1.05
       ? "Sharing carries more accounts per dollar here — but read it "+
-        "against P(liquidation), which separate floats do not have at all: "+
-        "a liquidation takes EVERY lineage's sunk at the same instant."
+        "against P(liquidation), which separate floats do not have in the "+
+        "same form: one shared float emptying takes EVERY lineage's sunk "+
+        "at the same instant."
       : "At this float sharing buys nothing: the same money in separate "+
-        "floats carries as many accounts and cannot liquidate. The gain "+
-        "exists only while you are willing to carry liquidation risk.")+
+        "floats carries as many accounts and cannot take the whole fleet "+
+        "down at once. The gain exists only while you are willing to "+
+        "carry that risk.")+
+    (cross
+      ? " The curve on the right says the two meet at about "+
+        fmt$(Math.round(cross.float/100)*100)+" — "+
+        fmt$(Math.round(cross.float/m.N/100)*100)+" a lineage. Below that, "+
+        "share; above it, the question is only how much risk you want."
+      : " The two curves have not met anywhere in the range swept, so "+
+        "sharing is still paying for itself at every float tried.")+
     '</p>';
+}
+
+/* ---------- the two fleet Monte Carlo charts ------------------------- */
+function drawFleetMC(){ drawFlDist(); drawFlSweep(); }
+
+/* **THE AVERAGE HIDES THE ONLY OUTCOME THAT MATTERS.** "2.66 graduations
+   per fleet" is the same number whether every fleet lands two or three,
+   or a third of them return nothing at all for the fees. The bar at 0 is
+   the question. */
+function drawFlDist(){
+  const cv=$("cFlDist"); if(!cv)return;
+  if(!FLMC)return empty(cv,"Run the Monte Carlo to fill this");
+  const {x,w,h}=setup(cv);
+  const P={l:46,r:14,t:14,b:30};
+  const cats=FLMC.N+1;
+  const sh=FLMC.sh.dist.map(v=>100*v/FLMC.sh.n);
+  const sp=FLMC.sp.dist.map(v=>100*v/FLMC.sp.n);
+  const n=nice(0,Math.max(1,...sh,...sp)), sc=scaleY(n.lo,n.hi,P,h);
+  const cw=(w-P.l-P.r)/cats, ticks=[];
+  for(let i=0;i<cats;i++)ticks.push({t:String(i),x:P.l+(i+.5)*cw});
+  axes(x,w,h,P,{...n,y:sc},v=>v.toFixed(0)+"%",ticks,"graduated");
+  const gap=Math.min(10,cw*0.26), bw=Math.max(1,(cw-gap)/2-1);
+  for(let i=0;i<cats;i++){
+    [[sh[i],CSS("--s1"),0],[sp[i],CSS("--s2"),1]].forEach(p=>{
+      const by=sc(p[0]); if((h-P.b)-by<=0.5)return;
+      x.fillStyle=p[1];
+      x.fillRect(P.l+i*cw+gap/2+p[2]*(bw+2),by,bw,(h-P.b)-by);
+    });
+  }
+  x.fillStyle=CSS("--ink3");x.font='500 10px '+CSS("--mono");
+  x.textAlign="left";x.textBaseline="top";
+  x.fillText(FLMC.n.toLocaleString("en-US")+" fleets each way",P.l,P.t);
+}
+
+/* **THE SWEEP IS THE RECOMMENDATION; THE RATIO ABOVE IT IS ONE POINT ON
+   IT.** Same fleet, same seeds, same queue, same days -- the float is
+   the only thing that moves. */
+function drawFlSweep(){
+  const cv=$("cFlSweep"); if(!cv)return;
+  if(!FLMC)return empty(cv,"Run the Monte Carlo to fill this");
+  const {x,w,h}=setup(cv);
+  // The right margin carries the last x tick's LABEL, not just the line:
+  // at 16px "$13,200" was centred 16px from the edge and lost its last
+  // digit to the canvas boundary.
+  const P={l:46,r:36,t:14,b:30};
+  const S=FLMC.sweep;
+  const lo=S[0].float, hi=S[S.length-1].float, span=hi-lo||1;
+  const n=nice(0,Math.max(FLMC.N,...S.map(p=>Math.max(p.shared,p.sep))));
+  const sc=scaleY(n.lo,n.hi,P,h);
+  const X=f=>P.l+(f-lo)/span*(w-P.l-P.r);
+  const ticks=[0,1/3,2/3,1].map(f=>({t:fmt$(lo+f*span),
+                                     x:P.l+f*(w-P.l-P.r)}));
+  axes(x,w,h,P,{...n,y:sc},v=>v.toFixed(1),ticks,"shared float");
+  // The ceiling: nothing can graduate more lineages than the fleet has.
+  x.save();x.strokeStyle=CSS("--line");x.lineWidth=1.5;x.setLineDash([3,4]);
+  x.beginPath();x.moveTo(P.l,sc(FLMC.N)+.5);x.lineTo(w-P.r,sc(FLMC.N)+.5);
+  x.stroke();x.restore();
+  line(x,S.map(p=>[X(p.float),sc(p.shared)]),CSS("--s1"),2.5);
+  line(x,S.map(p=>[X(p.float),sc(p.sep)]),CSS("--s2"),2.5);
+  S.forEach(p=>{
+    [[p.shared,CSS("--s1")],[p.sep,CSS("--s2")]].forEach(q=>{
+      x.fillStyle=q[1];x.beginPath();
+      x.arc(X(p.float),sc(q[0]),2.6,0,Math.PI*2);x.fill();
+    });
+  });
+  const cx=X(FLMC.float);
+  if(cx>=P.l&&cx<=w-P.r){
+    x.save();x.strokeStyle=CSS("--ink3");x.lineWidth=1.5;x.setLineDash([4,4]);
+    x.beginPath();x.moveTo(cx+.5,P.t);x.lineTo(cx+.5,h-P.b);x.stroke();
+    x.restore();
+    tag(x,cx-3,P.t+7,"you are here",CSS("--ink2"));
+  }
+  // The sample size used to be printed here, at top left, which is
+  // exactly where the "you are here" tag lands whenever the current
+  // float sits near the middle of the sweep. It is in the note instead.
 }
 
 /* ---------- draw ------------------------------------------------------ */
