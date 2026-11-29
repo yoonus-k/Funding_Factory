@@ -919,7 +919,14 @@ function push(A,kind,label){
     fail:fail(A),room:room(A),phase:A.phase,
     pi:A.phase==="eval"?A.pIdx:-1,nph:A.o.phases.length,
     tgt:A.phase==="eval"?A.o.phases[Math.min(A.pIdx,A.o.phases.length-1)]:A.wdUse,
-    attempt:A.attempt,day:A.day,cons:consPct(A),days:A.dayList.length+1,
+    attempt:A.attempt,
+    /* **THE FLEET'S CLOCK WHEN THERE IS ONE.** `A.day` restarts at 1 on
+       every phase pass and every rebuy -- it is a per-phase counter, which
+       is right for the consistency rule and wrong for an axis. In a fleet
+       the day has to be the FLEET day or "d5" on this chart means a
+       different moment from "d5" on the swimlane directly above it.
+       Single-account mode is untouched: no fleet, same value as before. */
+    day:A.F?A.F.day:A.day,cons:consPct(A),days:A.dayList.length+1,
     hR:A.hR,hS:A.hS,kR:A.kR,kS:A.kS,
     sunkR:Math.max(0,A.cap-A.hR),sunkS:Math.max(0,A.cap-A.hS),
     coverR:(A.hR+room(A)*A.kR*A.o.c)/A.cap,
@@ -1406,11 +1413,17 @@ const PAD={l:62,r:16,t:12,b:34};
 function xmap(all,w){
   return i=>PAD.l+(all.length<2?0:i/(all.length-1))*(w-PAD.l-PAD.r);
 }
+/* **THE TRADE NUMBER ALONE CANNOT SAY WHICH DAY IT WAS**, and with several
+   trades to a day that is the question people actually have: the fleet's
+   whole mechanism -- the queue, the daily cap, the payout lag -- is counted
+   in DAYS, while this axis counts trades. Reading one against the other
+   meant counting cells. Both now sit on the tick. */
 function xTicks(all,X,w){
-  const want=Math.max(2,Math.min(9,Math.floor((w-PAD.l-PAD.r)/95)));
+  const want=Math.max(2,Math.min(9,Math.floor((w-PAD.l-PAD.r)/110)));
   const out=[],seen=new Set();
   for(let j=0;j<want;j++){
-    const i=Math.round(j*(all.length-1)/(want-1)), lab=String(all[i].t);
+    const i=Math.round(j*(all.length-1)/(want-1)), e=all[i];
+    const lab=String(e.t)+(e.day?" · d"+e.day:"");
     if(seen.has(lab))continue;
     seen.add(lab);out.push({t:lab,x:X(i)});
   }
@@ -1689,7 +1702,7 @@ function drawProp(){
   const n=nice(lo,hi), sc=scaleY(n.lo,n.hi,P,h);
   const X=xmap(all,w);
   axes(x,w,h,P,{lo:n.lo,hi:n.hi,step:n.step,y:sc},v=>v.toFixed(0)+"%",
-       xTicks(all,X,w),"trade #");
+       xTicks(all,X,w),"trade · day");
 
   // Transitions, coloured by what happened. ONE marker per moment: a
   // death and the rebuy on the next step are the same event to the eye,
@@ -1788,7 +1801,7 @@ function drawHedge(){
     x.save();x.fillStyle=CSS("--crit");x.globalAlpha=.07;
     x.fillRect(P.l,y,w-P.l-P.r,Math.max(0,(h-P.b)-y));x.restore();
   }
-  axes(x,w,h,P,{...n,y:sc},M.fy,xTicks(all,X,w),"trade #");
+  axes(x,w,h,P,{...n,y:sc},M.fy,xTicks(all,X,w),"trade · day");
   // the same transition markers, so the columns read across both charts
   x.save();
   all.forEach((e,i)=>{
