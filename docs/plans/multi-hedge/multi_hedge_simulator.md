@@ -92,7 +92,16 @@ Trade count per account per day becomes a setting. It is currently implicit.
 
 ---
 
-## 4 · The queue — round robin, block and wait
+## 4 · The queue — ONE queue for the fleet, round robin, block and wait
+
+> **Corrected 29 Nov.** This was first built as `tradesPerDay` **per
+> account** — three lineages taking six trades a day between them. It is a
+> property of the TRADER: one person, one session, a fixed number of trades,
+> shared out. The pointer is continuous and does not reset at a day boundary,
+> so with 3 lineages and 2 trades a day it runs `d1: A1 A2 · d2: A3 A1 ·
+> d3: A2 A3`, and one lineage sits out each day **by rotation, not by
+> shortage** — which is why the swimlane now has a separate `waiting` colour.
+
 
 **Decided (29 Nov).** The accounts take turns. Account 1 trades, then 2, then
 3, then 1 again. Before a turn, the account's hedge requirement is checked

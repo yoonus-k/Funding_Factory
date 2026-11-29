@@ -10,55 +10,59 @@ account per day.
 
 ---
 
-## The headline, and it is not the one the idea was pitched on
+## CORRECTED 29 Nov — the first version of this had two broken inputs
 
-**Sized so it can never liquidate, sharing a float buys nothing at all.**
+The numbers below replace an earlier set that said *"sized so it can never
+liquidate, sharing a float buys nothing."* **That conclusion was wrong**, and
+it was wrong because of two modelling faults, not because the arithmetic
+changed:
 
-| 3 accounts, shared float | graduations | P(liquidation) | grads per $1k |
-|---|---|---|---|
-| $6,000 | 2.88 | **1.47%** | **0.480** |
-| $7,000 | 2.98 | 0.73% | 0.425 |
-| $9,000 | 2.99 | 0.27% | 0.332 |
-| $11,000 | 3.00 | 0.07% | 0.272 |
-| **$12,000** | **3.00** | **0.00%** | **0.250** |
-| $14,000 | 2.99 | 0.00% | 0.214 |
-| **3 × separate $4,000** | **3.00** | **0.00%** | **0.250** |
+1. **`tradesPerDay` was per ACCOUNT, not per fleet.** Three lineages took six
+   trades a day between them instead of two. Everything downstream moved three
+   times too fast: accounts reached funded sooner, the float drained sooner,
+   and a deadlock on "day 7" was really day 15.
+2. **The separate-float arm was given three times the trader.** It ran N
+   independent one-account fleets, each with the full `tradesPerDay` to
+   itself. So the thing being compared against the fleet was trading 6 a day
+   while the fleet traded 2 — the comparison measured trader time, not
+   capital, and it flattered the separate arm.
 
-1,500 fleets per row.
+Both are fixed. The fleet now shares **one queue** — `1, 2, 3, 1, 2, 3`,
+continuous across days — and the separate arm is the *same fleet, same queue,
+same days*, differing only in whether a lineage may draw on another's money.
 
-Read the last two rows together. At the float where the shared fleet stops
-liquidating — **$12,000** — it delivers **0.250 graduations per $1,000**, which
-is *exactly* what the same $12,000 delivers as three separate $4,000 floats,
-and the separate arrangement cannot liquidate at all.
+## The headline
 
-**The entire capital gain lives in the region where you accept liquidation
-risk.** At $6,000 sharing is 1.92× more efficient — and carries a 1.47% chance
-per fleet of losing every lineage's sunk at the same instant.
+**Sharing wins decisively while capital is scarce, and converges to parity
+once each lineage could afford a float of its own.**
 
-That matters because the build plan already fixed the policy: **"survive the
-worst case, always."** Under that policy, on these numbers, multi-hedge is
-strictly more complexity for identical throughput. The honest conclusion is
-not "don't do it" — it is **the decision is a risk appetite decision and
-nothing else**, and it should be made with this table in front of you rather
-than on the intuition that a shared float must be more efficient.
+| float | shared: grads · P(liq) · per $1k | separate: grads · P(liq) · per $1k |
+|---|---|---|
+| $6,000 | **2.66** · 3.7% · 0.444 | **0.00** · 0.0% · 0.000 |
+| $7,000 | **2.98** · 0.3% · 0.425 | **0.00** · 0.0% · 0.000 |
+| $8,000 | **3.00** · 0.0% · 0.375 | 1.67 · 0.0% · 0.209 |
+| $9,000 | 3.00 · 0.0% · 0.333 | 2.84 · 0.0% · 0.316 |
+| $12,000 | 3.00 · 0.0% · 0.250 | 3.00 · 0.0% · 0.250 |
 
-### Where sharing genuinely wins
+700 fleets per cell.
 
-Splitting a *small* total is the case where sharing is not merely better but
-necessary. $6,000 across three separate floats is $2,000 each — and $2,000
-cannot carry one FN 1-Step lineage to its target at all:
+Read the first two rows. Split three ways, $6,000 is $2,000 a lineage and
+$7,000 is $2,333 — **neither can carry one FN 1-Step account to its target at
+all.** Every slice deadlocks and nothing graduates. The same money in one pool
+graduates 2.66 and 2.98.
 
-```
-N=1, float $2,000   0 graduations   1,794 blocked turns   never finishes
-N=1, float $4,000   1.00 graduation      7 blocked turns   24 days
-```
+**$8,000 is the figure to know.** Shared, it graduates all three with **zero**
+liquidations. Separate, the same $8,000 manages 1.67. That is a **1.8×**
+capital advantage at no extra risk, which is the opposite of what the first
+version of this document said.
 
-So below roughly $4,000 per account, separate floats simply do not run, and
-one shared float is the only arrangement that works. The crossover is the
-number to know: **sharing wins while capital is scarce and stops winning once
-it is not.**
+The two arms converge at **$12,000** — $4,000 a lineage, the point at which
+each could stand on its own. Above that, sharing earns nothing and the extra
+complexity is unpaid for.
 
----
+> **So the decision rule is a threshold, not a preference.** Below roughly
+> $4,000 per lineage, one pool is not better — it is the only arrangement that
+> works. At or above it, run them separately and keep the blast radius small.
 
 ## Your worked example, measured
 

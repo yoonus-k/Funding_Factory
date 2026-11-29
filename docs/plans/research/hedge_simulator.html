@@ -344,9 +344,13 @@ input.under{border-color:var(--crit)}
         <summary>Fleet &mdash; many on one float<span class="chev">&rsaquo;</span></summary>
         <div class="dbody">
         <p class="note" style="margin-top:0">Several prop accounts hedged on
-          <b>one</b> float. They take turns: 1, 2, 3, 1&hellip; An account
-          whose turn comes up with too little float is <b>blocked</b> and
-          waits. The firm and trading settings above apply to every one.</p>
+          <b>one</b> float, sharing <b>one queue</b>. The fleet takes the
+          number of trades below <i>in total</i> each day, handed out
+          1,&nbsp;2,&nbsp;3,&nbsp;1&hellip; and the queue carries on across
+          days &mdash; so with 3 accounts and 2 trades a day, one sits out
+          each day by rotation. An account whose turn comes up with too
+          little float is <b>blocked</b> and the slot passes to the next.
+          The firm and trading settings above apply to every one.</p>
         <div class="grid2">
           <div><label for="fn">Accounts</label>
             <input type="number" id="fn" value="3" min="1" max="8" step="1"></div>
@@ -354,7 +358,7 @@ input.under{border-color:var(--crit)}
             <input type="number" id="ffloat" value="6000" step="500"></div>
           <div><label for="flag">Payout lag (days)</label>
             <input type="number" id="flag" value="5" step="1"></div>
-          <div><label for="ftpd">Trades / day each</label>
+          <div><label for="ftpd">Trades / day (fleet)</label>
             <input type="number" id="ftpd" value="2" step="1"></div>
           <div><label for="fmargin">Margin floor $</label>
             <input type="number" id="fmargin" value="0" step="100"></div>
@@ -430,6 +434,7 @@ input.under{border-color:var(--crit)}
               <span><i class="sw" style="background:#3987e5"></i>evaluation</span>
               <span><i class="sw" style="background:#199e70"></i>funded</span>
               <span><i class="sw" style="background:#d9a21b"></i>blocked</span>
+              <span><i class="sw" style="background:#2f3744"></i>waiting its turn</span>
               <span><i class="sw" style="background:#d95926"></i>unhedged</span>
               <span><i class="sw" style="background:#8fd4b8"></i>graduated</span>
               <span><i class="sw" style="background:#e05252"></i>liquidated</span></span>
@@ -444,10 +449,12 @@ input.under{border-color:var(--crit)}
           <div class="savebar" id="flPick" style="margin:.5rem 0 .2rem"></div>
           <p class="cnote" id="flPickNote" style="margin-top:0"></p>
           <canvas id="cLanes" height="140"></canvas>
-          <p class="cnote">One row per lineage, one cell per day. Amber is an
-            account whose turn came up with too little float to cover what it
-            still has to climb &mdash; it waits, and trades again when a
-            payout lands or another lineage's loss pays the hedge.</p>
+          <p class="cnote">One row per lineage, one cell per day.
+            <b>Amber</b> is an account whose turn came up with too little
+            float &mdash; it waits, and trades again when a payout lands or
+            another lineage's loss pays the hedge. <b>Dark</b> is an account
+            whose turn simply did not come up that day, which is the ordinary
+            rotation and not a shortage.</p>
           <canvas id="cFloat" height="210"></canvas>
           <p class="cnote">The shared float (blue) against what is already
             committed to the live lineages (amber). The gap between the blue
@@ -901,7 +908,17 @@ function Kof(A,bal,room){
    losing, which is what happens when the prop account WINS. */
 function hedgeApply(A,d){
   A.hR+=d; A.sunk-=d;
-  if(A.F){A.F.bal+=d; A.F.hedgePnl+=d;}
+  if(A.F){bankAdd(A.F,A,d); A.F.hedgePnl+=d;}
+}
+/* **SHARING IS A PROPERTY OF THE MONEY, NOT OF THE QUEUE.** Comparing a
+   shared float with separate ones has to hold everything else equal --
+   same queue, same trades a day, same seeds -- and vary only whether a
+   lineage may draw on another's money. */
+function bankAdd(F,A,d){
+  A.bank.bal+=d;
+  F.bal=F.C.shared===false
+    ? F.banks.reduce((s,b)=>s+b.bal,0)
+    : F.banks[0].bal;
 }
 function fail(A){ return A.o.dd==="trailing"?A.peak-A.o.mll:-A.o.mll; }
 function room(A){ return A.prop-fail(A); }
@@ -981,7 +998,7 @@ function stepAccount(A){
            dangerous direction: without this the fleet buys every retry
            for nothing and the study reports a capital requirement that
            does not exist. The lineage's sunk restarts at one fee. */
-        if(A.F){A.F.bal-=A.o.fee; A.F.feesPaid+=A.o.fee; A.sunk=A.o.fee;}
+        if(A.F){bankAdd(A.F,A,-A.o.fee); A.F.feesPaid+=A.o.fee; A.sunk=A.o.fee;}
         A.hR=A.o.float; A.hS=A.o.float; A.cash-=A.o.fee;
         A.kR=Kof(A,A.hR,A.o.mll); A.kS=A.o.fee/(A.o.mll*A.o.c);
         push(A,"rebuy","attempt "+A.attempt+" — "+(wasFunded
@@ -1212,14 +1229,20 @@ function newFleet(C){
            feesPaid:0,payoutsIn:0};
   // Guarded: Kof() can reach this while newFleet is still building accts.
   F.sunkAll=()=>(F.accts||[]).reduce((s,a)=>s+Math.max(0,a.sunk),0);
+  const N=Math.max(1,C.accounts.length);
+  // One bank shared, or one each holding an equal slice of the same money.
+  F.banks=C.shared===false
+    ? C.accounts.map(()=>({bal:C.float/N}))
+    : [{bal:C.float}];
   F.accts=C.accounts.map((o,i)=>{
     const A=newAccount(o,C.seed+i*104729);
     A.F=F; A.fid=i; A.label="A"+(i+1);
+    A.bank=C.shared===false?F.banks[i]:F.banks[0];
     A.live=true; A.blocked=false; A.blockedTurns=0; A.naked=0;
     A.outcome=""; A.lane=[];
     // The fee is spent out of the shared float, which is what makes a
     // fleet cost more to START than a single account does.
-    F.bal-=o.fee; F.feesPaid+=o.fee;
+    bankAdd(F,A,-o.fee); F.feesPaid+=o.fee;
     A.sunk=o.fee;
     A.kR=Kof(A,A.hR,o.mll);      // re-derive: A.F was not set in newAccount
     return A;
@@ -1233,7 +1256,7 @@ function creditPending(F){
   for(let i=F.pending.length-1;i>=0;i--){
     if(F.pending[i].day>F.day)continue;
     const p=F.pending.splice(i,1)[0], A=F.accts[p.fid];
-    F.bal+=p.amt; F.payoutsIn+=p.amt; A.sunk-=p.amt;
+    bankAdd(F,A,p.amt); F.payoutsIn+=p.amt; A.sunk-=p.amt;
     fev(F,"payout",A.label+" payout "+fmt$(p.amt)+" landed \u2014 float "+fmt$(F.bal));
     if(A.sunk<=0.5&&A.live){
       A.live=false; A.outcome="graduated"; A.graduated=true;
@@ -1243,7 +1266,18 @@ function creditPending(F){
   }
 }
 
-function liquidate(F){
+function liquidate(F,who){
+  /* **SEPARATE FLOATS FAIL SEPARATELY, AND THAT IS THE WHOLE POINT OF
+     THEM.** One shared float emptying closes every hedge at once; one of
+     N private floats emptying takes its own lineage and leaves the rest
+     untouched. Collapsing the two would hand the shared arm the one
+     advantage it does not have. */
+  if(F.C.shared===false&&who){
+    who.live=false; who.outcome="liquidated"; F.died++;
+    fev(F,"liq","⚠ "+who.label+"'s float liquidated — its hedge "+
+        "closed, its prop position naked, its sunk lost");
+    return;
+  }
   F.liquidated=true; F.done=true;
   F.ending="LIQUIDATED on day "+F.day;
   for(const A of F.accts)if(A.live){A.live=false;A.outcome="liquidated";}
@@ -1260,54 +1294,72 @@ function stepFleetDay(F){
     // **TAKE THE LAST SNAPSHOT BEFORE LEAVING.** Returning here without one
     // left every lane ending on the day BEFORE the run finished, so the
     // final cell showed the account still trading -- blue or green -- while
-    // the row above it said "graduated". Measured: 422 of 1,200 lineages
-    // disagreed with their own outcome, and the last account to finish was
-    // always one of them.
+    // the row above it said "graduated".
     F.done=true;F.ending=F.ending||"all lineages settled";
     snapshot(F); F.day++;
     return;
   }
 
+  // A fresh day: nobody is blocked until their turn actually comes up, and
+  // nobody has traded yet. Both are per-day facts and the swimlane reads
+  // them, so they cannot carry over.
+  for(const A of F.accts){A.blocked=false;A.tradedToday=false;}
+
+  /* **THE FLEET TAKES `tradesPerDay` TRADES A DAY, NOT EACH ACCOUNT.**
+     This was the other way round and it is the core of the thing: with
+     three lineages and two trades a day, the day's two trades go to the
+     next two accounts IN THE QUEUE -- A1 and A2 today, A3 and A1
+     tomorrow, A2 and A3 the day after. One trader, one screen, a fixed
+     number of trades in a session, shared out.
+
+     Per-account was six trades a day across three lineages. Everything
+     downstream was wrong by that factor: accounts reached funded three
+     times too fast, the float drained three times too fast, and seed
+     37954 "deadlocked on day 7" when day 7 had barely happened.
+
+     `F.turn` is therefore a pointer that NEVER resets at a day boundary.
+     It is the queue position, and the queue is continuous. */
   let traded=0;
-  for(let round=0;round<F.C.tradesPerDay;round++){
-    const L=live();
-    if(!L.length)break;
-    for(let i=0;i<L.length;i++){
-      /* ROUND ROBIN: 1, 2, 3, 1, ... Each account gets its turn, checks
-         the float, and either trades or stands aside for this one. */
-      const A=L[(F.turn+i)%L.length];
+  for(let slot=0; slot<F.C.tradesPerDay; slot++){
+    const L=F.accts;
+    let took=false;
+    // Walk the queue from wherever it stands. A lineage that cannot take
+    // the slot hands it to the next one -- that is the whole rule the
+    // operator described: 1 tries, else 2, else 3, else the day is over.
+    for(let probe=0; probe<L.length; probe++){
+      const idx=(F.turn+probe)%L.length;
+      const A=L[idx];
       if(!A.live||capSpent(A))continue;
-      const need=reservation(A), room=F.bal-F.C.marginFloor;
+      const need=reservation(A), room=A.bank.bal-F.C.marginFloor;
       if(room<need){
         A.blocked=true; A.blockedTurns++; F.blockedTurns++;
         if(A.lane.length===0||A.lane[A.lane.length-1].s!=="blocked")
-          fev(F,"block",A.label+" blocked \u2014 needs "+fmt$(need)+
+          fev(F,"block",A.label+" blocked — needs "+fmt$(need)+
               ", float has "+fmt$(Math.max(0,room)));
         /* `naked` is the other arm: the trade happens with no hedge. It
            is what the live system does today if nothing can hold the
            prop account back. */
         if(F.C.policy!=="naked")continue;
         A.naked++; F.nakedTrades++;
-      }else A.blocked=false;
-
+      }
+      // It takes the slot, and the queue moves past it.
+      F.turn=(idx+1)%L.length;
+      A.tradedToday=true;
       const r=stepAccount(A);
-      traded++;
-      if(F.bal<=F.C.marginFloor){liquidate(F);return;}
+      traded++; took=true;
+      if(A.bank.bal<=F.C.marginFloor){liquidate(F,A);return;}
       if(r==="stop"){
         A.live=false;
         A.outcome=A.graduated?"graduated":(A.ending||"settled");
         if(A.graduated){F.graduated++;fev(F,"grad",A.label+" graduated");}
-        else{F.died++;fev(F,"dead",A.label+" settled \u2014 "+A.ending);}
+        else{F.died++;fev(F,"dead",A.label+" settled — "+A.ending);}
       }
+      break;
     }
+    // Nobody in the whole queue could take this slot, so none of the
+    // day's remaining slots can be taken either.
+    if(!took)break;
   }
-  /* **A FROZEN FLEET IS A RESULT, NOT A LONG RUN.** Every live lineage
-     blocked with no payout in flight is absorbing: nothing can pay the
-     hedge, so nothing can unblock, so it stays that way until the calendar
-     runs out. Reporting that as "ran out of calendar" after 900 days hides
-     what happened -- it deadlocked on day 7 and spun for 893 more. Two
-     consecutive days, because one can be a daily cap rather than a
-     shortage. */
   if(traded===0){
     F.idleDays++;
     if(!F.pending.length){
@@ -1329,7 +1381,6 @@ function stepFleetDay(F){
   }
   snapshot(F);
   F.day++;
-  F.turn=(F.turn+1)%Math.max(1,F.accts.length);
 }
 
 function snapshot(F){
@@ -1340,6 +1391,11 @@ function snapshot(F){
   for(const A of F.accts){
     A.lane.push({day:F.day,s:!A.live?(A.outcome||"done")
       :A.naked&&A.blocked?"naked":A.blocked?"blocked"
+      /* **NOT GETTING A TURN IS NOT BEING BLOCKED.** With three lineages
+         and two trades a day one of them sits out every day, by design.
+         Colouring that amber would make the ordinary rotation look like
+         a float shortage -- which is the one thing this chart is for. */
+      :!A.tradedToday?"waiting"
       :A.phase==="funded"?"funded":"eval",
       prop:A.prop,sunk:A.sunk,k:A.kR,
       // What it was reaching for and what that cost -- a blocked cell is
@@ -1469,9 +1525,11 @@ let FL=null, FLMC=null;
    and the active ones keep full strength. Same rule the rotation calendar
    uses for READY and SKIP. */
 const LANE={eval:"#3987e5",funded:"#199e70",blocked:"#d9a21b",
+            waiting:"#2f3744",
             naked:"#d95926",graduated:"#8fd4b8",liquidated:"#e05252",
             done:"#9aa3af",settled:"#9aa3af"};
 const LANE_LABEL={eval:"evaluation",funded:"funded",blocked:"blocked - no float",
+  waiting:"waiting its turn",
   naked:"trading UNHEDGED",graduated:"graduated",liquidated:"liquidated",
   done:"settled"};
 
@@ -1632,14 +1690,19 @@ function runFleetMC(){
     g.push(r.graduated);dd.push(r.days);mb.push(r.minBal);bl.push(r.blockedTurns);
     naked+=r.nakedTrades;
   }
+  /* **THE SAME FLEET, THE SAME QUEUE, THE SAME DAYS -- ONLY THE MONEY
+     DIFFERS.** This used to run N separate one-account fleets, each with
+     the full `tradesPerDay` to itself, so three of them traded three
+     times as much as the fleet they were being compared against. It was
+     measuring trader time, not capital. */
   const per=base.float/base.accounts.length;
   let sepG=0,sepL=0;
   for(let s=1;s<=n;s++){
-    for(let i=0;i<base.accounts.length;i++){
-      const r=simulateFleet({...base,accounts:[{...base.accounts[i],
-        seed:s*100+i*13}],float:per,seed:s*7+i});
-      if(r.liquidated)sepL++; sepG+=r.graduated;
-    }
+    const accounts=base.accounts.map((a,i)=>({...a,seed:s*100+i*13}));
+    const r=simulateFleet({...base,accounts,seed:s,shared:false});
+    if(r.liquidated)sepL++;
+    sepL+=r.accts.filter(A=>A.outcome==="liquidated").length;
+    sepG+=r.graduated;
   }
   const med=a=>{a=a.slice().sort((p,q)=>p-q);return a[a.length>>1];};
   const avg=a=>a.reduce((p,q)=>p+q,0)/a.length;
