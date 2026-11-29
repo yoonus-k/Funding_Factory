@@ -1399,17 +1399,20 @@ function axes(x,w,h,P,sc,fmtY,ticksX,label){
     x.fillStyle=ink3;x.textAlign="right";x.textBaseline="middle";
     x.fillText(fmtY(v),P.l-7,py);
   }
-  x.fillStyle=ink3;x.textAlign="center";x.textBaseline="top";
+  x.textAlign="center";x.textBaseline="top";
+  const ink2=CSS("--ink2");
   (ticksX||[]).forEach(t=>{
     x.strokeStyle=line;
     x.beginPath();x.moveTo(t.x+.5,h-P.b);x.lineTo(t.x+.5,h-P.b+4);x.stroke();
-    x.fillText(t.t,t.x,h-P.b+7);
+    x.fillStyle=ink2; x.fillText(t.t,t.x,h-P.b+7);
+    if(t.sub){x.fillStyle=ink3;x.fillText(t.sub,t.x,h-P.b+19);}
   });
-  if(label){x.textAlign="left";x.fillText(label,P.l,h-P.b+20);}
+  if(label){x.fillStyle=ink3;x.textAlign="left";
+            x.fillText(label,P.l,h-P.b+19);}
 }
 // Both charts share one padding and one x mapping, so a column on the prop
 // chart is the same trade as the column below it on the hedge chart.
-const PAD={l:62,r:16,t:12,b:34};
+const PAD={l:62,r:16,t:12,b:40};
 function xmap(all,w){
   return i=>PAD.l+(all.length<2?0:i/(all.length-1))*(w-PAD.l-PAD.r);
 }
@@ -1423,9 +1426,14 @@ function xTicks(all,X,w){
   const out=[],seen=new Set();
   for(let j=0;j<want;j++){
     const i=Math.round(j*(all.length-1)/(want-1)), e=all[i];
-    const lab=String(e.t)+(e.day?" · d"+e.day:"");
-    if(seen.has(lab))continue;
-    seen.add(lab);out.push({t:lab,x:X(i)});
+    const lab=String(e.t);
+    const key=lab+"|"+(e.day||0);
+    if(seen.has(key))continue;
+    /* Two ROWS, not one crowded label: the trade number is the axis and
+       the day is what it fell on. Separate tones rather than separate
+       hues -- every hue on this page already names a series, and a fourth
+       one on the axis would read as data. */
+    seen.add(key);out.push({t:lab,sub:e.day?"d"+e.day:"",x:X(i)});
   }
   return out;
 }
@@ -1587,8 +1595,7 @@ function paintPick(){
   host.innerHTML=FL.accts.map((A,i)=>
     '<button type="button" class="'+(FLPICK===i?"on":"")+'" data-pick="'+i+'">'
     +A.label+'</button>').join("")
-    +'<button type="button" class="'+(FLPICK==null?"on":"")+
-     '" data-pick="">on its own</button>';
+
   host.querySelectorAll("[data-pick]").forEach(b=>{
     b.onclick=()=>{
       const v=b.dataset.pick;
@@ -1601,9 +1608,7 @@ function paintPick(){
     ? "The two charts below are <b>"+A.label+"</b> — its own prop curve, "+
       "and its own share of the hedge. The shared float is the chart above: "+
       "this lineage never had a float of its own."
-    : "The two charts below are a <b>single account on its own float</b>, "+
-      "not part of the fleet — the reference the fleet is measured "+
-      "against. Pick a lineage to see its journey instead.";
+    : "";
   const pt=$("propTitle");
   if(pt)pt.textContent=A?("Prop account — "+A.label):"Prop account";
   const ht=$("hedgeTitle");
@@ -1702,7 +1707,7 @@ function drawProp(){
   const n=nice(lo,hi), sc=scaleY(n.lo,n.hi,P,h);
   const X=xmap(all,w);
   axes(x,w,h,P,{lo:n.lo,hi:n.hi,step:n.step,y:sc},v=>v.toFixed(0)+"%",
-       xTicks(all,X,w),"trade · day");
+       xTicks(all,X,w),"trade");
 
   // Transitions, coloured by what happened. ONE marker per moment: a
   // death and the rebuy on the next step are the same event to the eye,
@@ -1801,7 +1806,7 @@ function drawHedge(){
     x.save();x.fillStyle=CSS("--crit");x.globalAlpha=.07;
     x.fillRect(P.l,y,w-P.l-P.r,Math.max(0,(h-P.b)-y));x.restore();
   }
-  axes(x,w,h,P,{...n,y:sc},M.fy,xTicks(all,X,w),"trade · day");
+  axes(x,w,h,P,{...n,y:sc},M.fy,xTicks(all,X,w),"trade");
   // the same transition markers, so the columns read across both charts
   x.save();
   all.forEach((e,i)=>{
@@ -2228,7 +2233,11 @@ function evColor(k,e){
   if(k==="peak")return CSS("--s2");
   return CSS("--ink");
 }
-let FLPICK=null;          // which fleet lineage the charts below show
+/* Always a lineage, never "nothing". The card is about the fleet, so the
+   charts under it belong to one of its members; the standalone run that
+   used to sit here was a fourth account on a float of its own, answering
+   the same controls and sharing none of the money. */
+let FLPICK=0;
 function run(){
   stop();
   const o=cfg();
