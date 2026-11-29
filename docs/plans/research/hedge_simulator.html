@@ -423,10 +423,18 @@ input.under{border-color:var(--crit)}
               <span><i class="sw" style="background:#199e70"></i>funded</span>
               <span><i class="sw" style="background:#d9a21b"></i>blocked</span>
               <span><i class="sw" style="background:#d95926"></i>unhedged</span>
+              <span><i class="sw" style="background:#8fd4b8"></i>graduated</span>
               <span><i class="sw" style="background:#e05252"></i>liquidated</span></span>
           </div>
           <div class="srows" id="flHead" style="margin-bottom:.4rem"></div>
           <div class="srows" id="flRows"></div>
+          <!-- **THE TWO CHARTS BELOW BELONG TO WHICHEVER LINEAGE IS PICKED
+               HERE.** Without this the page showed a fleet of three and then,
+               underneath, a fourth account nobody had asked for -- a separate
+               single-account run that answered the same controls and shared
+               none of the float. One of these is always on. -->
+          <div class="savebar" id="flPick" style="margin:.5rem 0 .2rem"></div>
+          <p class="cnote" id="flPickNote" style="margin-top:0"></p>
           <canvas id="cLanes" height="140"></canvas>
           <p class="cnote">One row per lineage, one cell per day. Amber is an
             account whose turn came up with too little float to cover what it
@@ -445,7 +453,7 @@ input.under{border-color:var(--crit)}
 
         <div class="card">
           <div class="chead">
-            <span class="ctitle">Prop account</span>
+            <span class="ctitle" id="propTitle">Prop account</span>
             <span class="legend">
               <span><i class="sw" style="background:var(--s1)"></i>balance</span>
               <span style="color:var(--ink3)"><i class="sw d"></i>running peak</span>
@@ -1183,7 +1191,8 @@ function creditPending(F){
     F.bal+=p.amt; F.payoutsIn+=p.amt; A.sunk-=p.amt;
     fev(F,"payout",A.label+" payout "+fmt$(p.amt)+" landed \u2014 float "+fmt$(F.bal));
     if(A.sunk<=0.5&&A.live){
-      A.live=false; A.outcome="graduated"; F.graduated++;
+      A.live=false; A.outcome="graduated"; A.graduated=true;
+      A.ending=A.ending||"graduated"; F.graduated++;
       fev(F,"grad",A.label+" GRADUATED \u2014 sunk cleared, hedge off");
     }
   }
@@ -1193,6 +1202,7 @@ function liquidate(F){
   F.liquidated=true; F.done=true;
   F.ending="LIQUIDATED on day "+F.day;
   for(const A of F.accts)if(A.live){A.live=false;A.outcome="liquidated";}
+  snapshot(F); F.day++;
   fev(F,"liq","\u26a0 FLOAT LIQUIDATED \u2014 every hedge closed at once, every "+
       "prop position naked, all sunk lost");
 }
@@ -1201,7 +1211,17 @@ function stepFleetDay(F){
   creditPending(F);
   if(F.liquidated)return;
   const live=()=>F.accts.filter(a=>a.live);
-  if(!live().length){F.done=true;F.ending=F.ending||"all lineages settled";return;}
+  if(!live().length){
+    // **TAKE THE LAST SNAPSHOT BEFORE LEAVING.** Returning here without one
+    // left every lane ending on the day BEFORE the run finished, so the
+    // final cell showed the account still trading -- blue or green -- while
+    // the row above it said "graduated". Measured: 422 of 1,200 lineages
+    // disagreed with their own outcome, and the last account to finish was
+    // always one of them.
+    F.done=true;F.ending=F.ending||"all lineages settled";
+    snapshot(F); F.day++;
+    return;
+  }
 
   let traded=0;
   for(let round=0;round<F.C.tradesPerDay;round++){
@@ -1358,9 +1378,15 @@ function tag(x,px,py,text,color,align){
 
 /* ================= FLEET MODE: state, charts, Monte Carlo ============ */
 let FL=null, FLMC=null;
+/* **A FINISHED ACCOUNT MUST NOT LOOK LIKE A TRADING ONE.** `graduated` was
+   the same green as `funded`, so a long green run said nothing about whether
+   the lineage was still working or had been done for a fortnight. Terminal
+   states are PALE -- they recede, because nothing is happening in them --
+   and the active ones keep full strength. Same rule the rotation calendar
+   uses for READY and SKIP. */
 const LANE={eval:"#3987e5",funded:"#199e70",blocked:"#d9a21b",
-            naked:"#d95926",graduated:"#199e70",liquidated:"#e05252",
-            done:"#6b7280"};
+            naked:"#d95926",graduated:"#8fd4b8",liquidated:"#e05252",
+            done:"#9aa3af",settled:"#9aa3af"};
 const LANE_LABEL={eval:"evaluation",funded:"funded",blocked:"blocked - no float",
   naked:"trading UNHEDGED",graduated:"graduated",liquidated:"liquidated",
   done:"settled"};
@@ -1474,7 +1500,37 @@ function drawLanes(){
   }
 }
 
-function drawFleet(){ drawFloat(); drawLanes(); }
+function paintPick(){
+  const host=$("flPick"); if(!host||!FL)return;
+  host.innerHTML=FL.accts.map((A,i)=>
+    '<button type="button" class="'+(FLPICK===i?"on":"")+'" data-pick="'+i+'">'
+    +A.label+'</button>').join("")
+    +'<button type="button" class="'+(FLPICK==null?"on":"")+
+     '" data-pick="">on its own</button>';
+  host.querySelectorAll("[data-pick]").forEach(b=>{
+    b.onclick=()=>{
+      const v=b.dataset.pick;
+      FLPICK=v===""?null:+v;
+      paintPick(); run();
+    };
+  });
+  const A=FLPICK!=null?FL.accts[FLPICK]:null;
+  $("flPickNote").innerHTML=A
+    ? "The two charts below are <b>"+A.label+"</b> — its own prop curve, "+
+      "and its own share of the hedge. The shared float is the chart above: "+
+      "this lineage never had a float of its own."
+    : "The two charts below are a <b>single account on its own float</b>, "+
+      "not part of the fleet — the reference the fleet is measured "+
+      "against. Pick a lineage to see its journey instead.";
+  const pt=$("propTitle");
+  if(pt)pt.textContent=A?("Prop account — "+A.label):"Prop account";
+  const ht=$("hedgeTitle");
+  if(ht)ht.textContent=A
+    ? ("Hedge — "+A.label+"'s share")
+    : "Hedge account";
+}
+
+function drawFleet(){ drawFloat(); drawLanes(); paintPick(); }
 
 /* ---- Monte Carlo over fleets, and the comparison that decides it ---- */
 function runFleetMC(){
@@ -1850,7 +1906,12 @@ function paintRec(){
   $("float").title=uF?"Below the recommendation - the float can run dry "+
     "before the hedge has been repaid.":"";
 }
-function refresh(){paintRec();run();}
+/* **THE FLEET IS NOT A SEPARATE SIMULATION AND MUST NOT BEHAVE LIKE ONE.**
+   It used to re-run only when one of its own fields changed, so picking a
+   different firm or pressing New seed left it showing the previous firm's
+   result -- the page displayed two unrelated runs side by side and only one
+   of them answered the controls. */
+function refresh(){paintRec();runFleet();run();}
 
 /* ---------- Monte Carlo ----------------------------------------------
    Two populations, answering different questions. Per LINEAGE: did the
@@ -2085,10 +2146,13 @@ function evColor(k,e){
   if(k==="peak")return CSS("--s2");
   return CSS("--ink");
 }
+let FLPICK=null;          // which fleet lineage the charts below show
 function run(){
   stop();
   const o=cfg();
-  SIM=simulate(o);
+  SIM=(FLPICK!=null&&FL&&FL.accts[FLPICK])
+    ? accountResult(FL.accts[FLPICK])
+    : simulate(o);
   CUR=SIM.ev.length-1;
   const how=SIM.ending==="graduated"
     ? "GRADUATED on payout "+SIM.withdrawals+" — sunk recovered, hedge off, "+
@@ -2124,7 +2188,11 @@ function run(){
 function stop(){if(timer){clearInterval(timer);timer=null;$("bPlay").textContent="Play";}}
 $("bRun").onclick=run;
 $("bStep").onclick=()=>{stop();CUR=(CUR+1)%SIM.ev.length;drawAll();};
-$("bNew").onclick=()=>{$("seed").value=Math.floor(Math.random()*99999);run();};
+$("bNew").onclick=()=>{
+  const s=Math.floor(Math.random()*99999);
+  $("seed").value=s; $("fseed").value=s;      // one press, one new world
+  refresh();
+};
 $("bReset").onclick=()=>{clearSettings();OVER={};CUSTOM={};
   loadPreset(active);$("seed").value=7;
   $("rebuy").value="1";paintRec();applyRec();
