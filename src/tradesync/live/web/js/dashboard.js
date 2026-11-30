@@ -5292,14 +5292,24 @@ reset ${reset.accounts} account(s) to eval1 and `
             const sunk = L ? Number(L.sunk_cost || 0) : 0;
             const back = L ? Number(L.recovered_if_it_fails_now || 0) : 0;
             const covered = sunk > 0 ? back / sunk : 0;
-            const coverTone = covered >= 0.97 ? null
+            /* **A BAND ABOVE AS WELL AS BELOW.** `>= 0.97 ? null` had no
+               ceiling, so 125% drew GREEN -- and over-cover is F4: a max
+               loss paying back more than was sunk makes failing the
+               challenge the outcome worth having, which `hedger.py` names
+               as the one direction this system must never drift in. Under
+               is a shortfall and over is an incentive inversion; a card
+               that congratulates you for both is no use for either. */
+            const coverTone = covered > 1.03 ? 'danger'
+                            : covered >= 0.97 ? null
                             : (covered >= 0.85 ? 'warn' : 'danger');
 
             document.getElementById('factory-header').innerHTML = !L ? '' : (
                 `<div class="glass-panel metric-card${coverTone ? ' tone-' + coverTone : ''}">
                     <div class="metric-title">Sunk &amp; cover
                         ${info([
-                            ['sunk', 'the fee + what each passed stage cost the hedge'],
+                            ['sunk', 'the fee + what each passed stage cost the hedge'
+                                     + (L.sunk_cost != null
+                                        ? ' \u2014 ' + fNum(L.sunk_cost) : '')],
                             ['banked', fNum(L.recovered_banked)],
                             (L.recovered_unrealised
                                 ? ['still open', fNum(L.recovered_unrealised)] : null),
@@ -5315,10 +5325,38 @@ reset ${reset.accounts} account(s) to eval1 and `
                         stat(fNum(sunk), 'sunk'),
                         stat(fNum(back), 'recovered'),
                         stat(fNum(L.net_if_it_fails_now), 'net if it fails',
-                             (L.net_if_it_fails_now || 0) >= -0.005 ? 'good' : 'bad'))}
+                             /* Zero is the target and BOTH sides of it are
+                                wrong -- see the tone above. A comfortable
+                                positive here means a max loss pays more
+                                than was sunk. */
+                             (L.net_if_it_fails_now || 0) > 0.03 * (sunk || 1)
+                                 ? 'bad'
+                                 : ((L.net_if_it_fails_now || 0) >= -0.005
+                                    ? 'good' : 'bad')))}
                     <div class="daily-bar bar-${coverTone || 'good'}"><span
                         style="width:${(Math.min(1, Math.max(0, covered)) * 100).toFixed(1)}%"></span><b>${
                         (covered * 100).toFixed(0)}% covered</b></div>
+                    <!-- **THE SUM THE READER DOES IN THEIR HEAD, WRITTEN
+                         DOWN.** K and the distance to the line are both on
+                         this card, so K times distance is one multiplication
+                         away -- and on a lineage whose hedge has been
+                         bleeding up a climb it does NOT equal the RECOVERED
+                         box, which nets off what the stage has already
+                         paid. A figure the reader can derive and cannot
+                         find is a figure they conclude the page got wrong,
+                         so both are stated with the relationship between
+                         them spelled out. -->
+                    <div class="hint" style="margin-top:.55rem; line-height:1.5">
+                        ${fNum(L.k_per_percent)} &times; ${fNum(L.to_max_loss_pct, 2)}%
+                        still to fall = <b>${fNum(L.gain_on_remaining_fall)}</b>
+                        the hedge gains from here${
+                            Math.abs(L.recovered_banked || 0) < 0.005 ? ''
+                            : ', less ' + fNum(Math.abs(L.recovered_banked))
+                              + ' this stage has already '
+                              + ((L.recovered_banked || 0) < 0 ? 'bled' : 'banked')
+                              + ' \u2192 ' + fNum(L.recovered_if_it_fails_now)
+                              + ' recovered'}
+                    </div>
                   </div>`
                 + payoutCard(L));
 

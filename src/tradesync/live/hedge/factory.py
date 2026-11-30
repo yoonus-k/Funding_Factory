@@ -5336,6 +5336,28 @@ def state(conn: sqlite3.Connection) -> dict:
         except Exception:
             unrealised = 0.0          # a card must never break the payload
 
+        # **RECOVERED IS THE WHOLE FALL, NOT THE REMAINDER OF IT**, and
+        # that is `banked` plus `to_come`. Attempt two at this card moved
+        # `banked` out to the other side of the minus sign instead -- so
+        # RECOVERED would have read `K x to_max_loss`, the figure an
+        # operator computes in their head (98.29 x 12.487% = 1,188 on
+        # account 2) and the one they asked for. It is a true number and it
+        # is the wrong denominator to divide by.
+        #
+        # Measured on account 35, 4 Nov, 8.99% down against a 9% line: the
+        # hedge had already banked 1,146.76 of a 1,167.88 stake. Against
+        # `sunk` that reads 1,161.26 / 1,167.88 = **99.4% covered**. Against
+        # a stake netted of what the hedge has returned it reads 14.50 /
+        # 21.12 = **68.7%** -- the same net to the cent, and a percentage
+        # that is pure noise, because the denominator has collapsed to
+        # nothing and one more cent of bleed divides by zero. A card has to
+        # hold up at the moment it matters, and that moment is the one where
+        # the account is about to die.
+        #
+        # So the arithmetic stays and the READING is fixed instead: the
+        # gross figure is printed on the card in its own right, next to the
+        # net one, because the operator's mental sum deserves to be on the
+        # screen rather than contradicted by it.
         recovered_now = banked + unrealised + to_come
         # What was actually PAID, which is not the same as what has been sunk:
         # sunk also carries the friction each passed stage really cost. The edit
@@ -5396,6 +5418,15 @@ def state(conn: sqlite3.Connection) -> dict:
             # exact once funded. See `hedger.payout_plan`.
             "payout": plan,
             "recovered_if_it_fails_now": recovered_now,
+            # **THE GROSS GAIN ON THE FALL THAT IS LEFT**, which is the sum
+            # an operator does in their head off the two figures already on
+            # the card -- K times the distance to the line. It is NOT the
+            # recovery (that is this plus what the stage has already banked,
+            # which while the prop climbs is negative) and it is NOT the
+            # denominator, for the reason above. It is printed because a
+            # number the reader can derive and cannot find is a number they
+            # assume the page got wrong.
+            "gain_on_remaining_fall": round(to_come, 2),
             # THE THREE LEGS, because a figure nobody can take apart is a
             # figure nobody argues with -- and this one was wrong for months
             # while being quoted to the cent.
@@ -6366,10 +6397,18 @@ def _journey_spec(events: list[dict]) -> dict | None:
     The x is the merged event counter from `journey_curve`, so the two series
     are aligned by construction rather than by matching timestamps.
 
-    Both series are STEP lines, for the reason `_equity_spec` gives: a
-    balance holds a value and then jumps, and a smooth curve through those
-    points invents levels the account never held. `monotone` would also
-    overshoot every corner.
+    **SMOOTHED WITH `monotone`, WHICH IS SAFE, AND `basis` WOULD NOT BE.**
+    `_equity_spec` draws its balance as a step and says a smooth curve
+    invents levels the account never held. That is right for a BALANCE, a
+    quantity that genuinely holds and then jumps -- and the note beside it
+    that `monotone` "overshoots every corner" is the one part that is not:
+    monotone cubic interpolation is shape-preserving by construction and
+    cannot leave the interval between two neighbouring points. `basis` and
+    `cardinal` are the ones that overshoot, and neither is used here.
+
+    So this chart reads a journey rather than a ledger, and every real
+    reading is still drawn as its own point on top of the line -- the curve
+    is the shape, the dots are the data.
 
     The interval selection lives on a unit spec and not the layer root -- a
     param declared up there is not applied to the layers' own scales and the
@@ -6457,16 +6496,35 @@ def _journey_spec(events: list[dict]) -> dict | None:
              "mark": {"type": "rule", "color": "rgba(255,255,255,.16)",
                       "strokeWidth": 1},
              "encoding": {"tooltip": tip}},
-            {"mark": {"type": "line", "color": prop_c, "strokeWidth": 2,
-                      "interpolate": "step-after",
+            # **A PASS IS NOT A FALL, AND THE LINE DREW IT AS ONE.**
+            # The prop is measured from each stage's OWN base, because
+            # passing resets the balance -- so account 2's eval2 ends at
+            # +5.07% and its funded stage opens at 0.00%, and a single
+            # connected line drops five points straight down on the day the
+            # account SUCCEEDED. The worst reading a chart can offer: the
+            # best thing that happened to this lineage drawn exactly like
+            # the thing that kills one.
+            #
+            # `detail` on the stage splits it into one line per stage, so
+            # there is no segment between them to misread. The stage rules
+            # already mark where the break is. Same lesson as
+            # `raw_balance_after` in the simulator's calendar -- "the cell
+            # that earned the pass must show the number that earned it" --
+            # and as `_phase_reset_is_not_a_loss` in the daily guard.
+            {"mark": {"type": "line", "color": prop_c, "strokeWidth": 2.5,
+                      "interpolate": "monotone",
                       "strokeJoin": "round", "strokeCap": "round"},
              "params": [{"name": "span",
                          "select": {"type": "interval",
                                     "encodings": ["x"]},
                          "bind": "scales"}],
-             "encoding": {"y": y_p}},
-            {"mark": {"type": "line", "color": hedge_c, "strokeWidth": 2,
-                      "interpolate": "step-after",
+             "encoding": {"y": y_p,
+                          "detail": {"field": "stage", "type": "nominal"}}},
+            # The hedge is ONE line across the whole lineage, deliberately:
+            # its money does not reset at a stage boundary, it accumulates,
+            # which is the asymmetry the two series exist to show.
+            {"mark": {"type": "line", "color": hedge_c, "strokeWidth": 2.5,
+                      "interpolate": "monotone",
                       "strokeJoin": "round", "strokeCap": "round"},
              "encoding": {"y": y_h}},
             {"transform": [{"filter": "datum.kind === 'prop'"}],
