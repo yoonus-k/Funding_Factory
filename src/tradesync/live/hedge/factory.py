@@ -107,6 +107,22 @@ def active_lineage(conn: sqlite3.Connection) -> sqlite3.Row | None:
          ORDER BY a.account_id DESC LIMIT 1""").fetchone()
 
 
+def _effective_target(plan: dict | None, p) -> float:
+    """The climb this account is actually working toward, in points.
+
+    The firm's `funded_lock_pct` unless this lineage has a payout target of
+    its own, which every funded one in the factory does -- see
+    `hedger.payout_plan` and `factory.refresh_payout_target`. An EVALUATION
+    has no payout target and falls through to the firm's figure, which for it
+    is the real one.
+    """
+    if plan:
+        tgt = plan.get("target_pct")
+        if tgt is not None and float(tgt) > 0:
+            return float(tgt)
+    return float(p.target_points)
+
+
 def _resolve_stake(body: dict, fee: float) -> tuple[float, float]:
     """`(sunk, carried_in)` from whatever the caller spelled it as.
 
@@ -793,10 +809,60 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                      "WHERE account_id=? AND retired_at IS NULL",
                      (now(), now(), account_id))
         net = _lineage_net(conn, int(account_id))
+        # **A FROZEN K DOES NOT RETURN THE WHOLE SUNK, AND THIS USED TO DROP
+        # THE REMAINDER ON THE FLOOR.** K is struck on the sunk cost at the
+        # START of a stage and never re-derived mid-stage -- that rule is the
+        # -$76,717 lesson in `hedger.py`'s own header and it is not negotiable.
+        # The consequence nobody had followed through: an account that CLIMBED
+        # before it died bled the hedge on the way up, so the sunk it owes is
+        # larger than the one K was sized against, and the blow-up returns the
+        # smaller figure. The difference is real money and it is gone.
+        #
+        # Measured here, on this box. Account 1, 17 Nov: sunk 600.00, the hedge
+        # returned 562.18 net, and this very function recorded
+        # `net_result: -37.82`. Ninety-four seconds later account 2 was opened
+        # with `carried_in: 0.0`. The system MEASURED the shortfall, wrote it
+        # to the audit log, and then opened the successor as though it had
+        # never happened -- so every K on account 2 since has been struck
+        # against a sunk cost that is $37.82 short of the truth.
+        #
+        # **It is raised, not applied.** `carried_in` is what the next lineage
+        # walks in owing and `_resolve_stake` already takes it; what was
+        # missing was anyone being told the number. Defaulting it silently
+        # would be this function deciding on the operator's behalf -- the
+        # mistake `keep_cash` and `reseat` were both fixed for, where a caller
+        # that said nothing was taken to have asked. So the figure is named,
+        # alerted and left for the hand that types the next purchase.
+        shortfall = round(max(0.0, -float(net or 0.0)), 2)
+        if shortfall > 0.005:
+            safety.raise_alert(
+                conn, "lineage_shortfall", "warn",
+                f"account {account_id} blew owing {shortfall:,.2f} the hedge "
+                f"did not return — carry it into the next lineage",
+                dedupe_key=f"lineage_shortfall:{account_id}",
+                # **NOT FILED UNDER THE DEAD ACCOUNT.** Settling a lineage
+                # closes every condition that belonged to it, which is right:
+                # a breach or a refusal on a corpse is nothing to act on. This
+                # one is the opposite -- it is money the NEXT lineage must walk
+                # in owing, so it has to outlive the one that lost it. The
+                # account is named in the summary and in the key instead.
+                account_id=None,
+                detail={"unrecovered": shortfall, "stage": stage,
+                        "sunk_cost": settled.get("sunk_cost"),
+                        "net_result": net,
+                        "note": "K is frozen for a stage, so a challenge that "
+                                "climbed before it died returns only what K "
+                                "was struck on. Open the next lineage with "
+                                f"carried_in = {shortfall:,.2f} or this is a "
+                                "real loss recorded nowhere."},
+                once=True)
         safety.audit(conn, actor, "factory.blown", "prop_account", account_id,
-                     after={"stage": stage, "net_result": net, **settled})
+                     after={"stage": stage, "net_result": net,
+                            "unrecovered": shortfall, **settled})
         return {"ok": True, "account_id": account_id, "outcome": "blown",
-                "stage": stage, "net_result": net, **settled}
+                "stage": stage, "net_result": net,
+                "unrecovered": shortfall,
+                "carry_into_next": shortfall, **settled}
 
     nxt = STAGE_NEXT.get(stage)
     if nxt is None:
@@ -5132,6 +5198,11 @@ def state(conn: sqlite3.Connection) -> dict:
         banked = (float(led["stage_hedge_pnl"] or 0.0)
                   - float(led["friction_accrued"] or 0.0)) if led else 0.0
 
+        # Once, into a name: the payload reads it twice now and
+        # `payout_plan` walks the ledger, so calling it twice would be two
+        # queries and two chances to disagree with itself.
+        plan = hedger.payout_plan(conn, int(account["account_id"]), pol)
+
         # **AND WHAT IS OPEN RIGHT NOW, WHICH IS NEITHER OF THE ABOVE.**
         #
         # `drawdown_points` is measured on `fleet.the_mark`, which takes the
@@ -5188,7 +5259,31 @@ def state(conn: sqlite3.Connection) -> dict:
             "starting_balance": start,
             "balance": float(account["balance"] or 0), "equity": equity,
             "drawdown_pct": drawdown_points,
-            "to_target_pct": max(0.0, p.target_points + drawdown_points),
+            # **THE DISTANCE TO THE TARGET THE ACCOUNT IS ACTUALLY HELD TO.**
+            # `p.target_points` is the FIRM's number -- `funded_lock_pct`,
+            # the same 5% for every funded lineage whatever it cost to get
+            # there. What a funded account in this factory is working toward
+            # is its own payout target: the climb at which taking the payout
+            # clears the lineage, tracked off its own sunk cost by
+            # `refresh_payout_target`, and the figure the payout button books
+            # against.
+            #
+            # Measured on this box: account 2 was up 2.487% against a 2.31%
+            # payout target -- it had passed -- and this field read 2.513%,
+            # because 5.0 - 2.487 is what the firm's lock says. So
+            # `hitTarget` stayed false, the card never said TARGET REACHED,
+            # and `next_step` never glowed the payout button. **The operator
+            # cleared the bar in the morning and the page did not mention
+            # it.** Of everything wrong with that pairing this was the
+            # expensive half: the bar being drawn at 50% is a cosmetic lie,
+            # not being told the money is ready to take is a real one.
+            #
+            # Fixed HERE rather than in the renderer, on this file's own
+            # rule: the badge, the glow and the sentence all read this one
+            # field, and a light computed from one column while the sentence
+            # beside it is computed from another is a fault this repository
+            # has shipped more than once.
+            "to_target_pct": max(0.0, _effective_target(plan, p) + drawdown_points),
             "to_max_loss_pct": remaining,
             "sunk_cost": sunk, "carried_in": carried, "k_per_percent": k,
             # NO `hedge_per_trade`, `risk_pct_points`, `rr` OR
@@ -5204,7 +5299,7 @@ def state(conn: sqlite3.Connection) -> dict:
             # ledger it is computed off. A projection before the funded stage
             # -- it books the open stage the way `close_stage` would -- and
             # exact once funded. See `hedger.payout_plan`.
-            "payout": hedger.payout_plan(conn, int(account["account_id"]), pol),
+            "payout": plan,
             "recovered_if_it_fails_now": recovered_now,
             # THE THREE LEGS, because a figure nobody can take apart is a
             # figure nobody argues with -- and this one was wrong for months

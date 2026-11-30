@@ -5186,8 +5186,27 @@ reset ${reset.accounts} account(s) to eval1 and `
                line instead -- a losing account showing an empty progress bar
                reads as "nothing is happening", which is the one moment that
                is untrue. */
+            /* **THE BAR MEASURED THE FIRM'S LOCK, NOT THIS LINEAGE'S
+               PAYOUT.** `target_pct` is `StageParams.target_points`, which on
+               a funded account is the firm's `funded_lock_pct` -- the same 5%
+               for every lineage whatever it cost to get there. What this
+               account is actually held to is `payout_plan.target_pct`, the
+               figure `refresh_payout_target` tracks off its own sunk cost,
+               and it is what the triangle button books against. Measured
+               live: a funded account up 2,487 on a 2.31% payout target drew
+               the bar at 50%, because 2,487 is half of the firm's 5,000. It
+               is 108% of the 2,310 that actually decides anything.
+
+               Read from `payout_plan` and nowhere else: the card computing a
+               second answer out of two other numbers is the drift this file
+               keeps paying for. */
             const start = L ? Number(L.starting_balance || 0) : 0;
-            const targetPx = L ? start * (1 + (L.target_pct || 0) / 100) : 0;
+            const payTgt = (L && L.payout && L.payout.target_pct !== null
+                            && L.payout.target_pct !== undefined)
+                         ? Number(L.payout.target_pct) : null;
+            const tgtPct = (payTgt !== null && payTgt > 0)
+                         ? payTgt : (L ? Number(L.target_pct || 0) : 0);
+            const targetPx = L ? start * (1 + tgtPct / 100) : 0;
             const failPx = L ? start * (1 - (L.max_loss_pct || 0) / 100) : 0;
             const eq = L ? Number(L.equity || 0) : 0;
             const up = eq - start;
@@ -5210,7 +5229,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                              : null),
                             ['firm', L.firm_id],
                             ['opened at', fNum(start, 0)],
-                            ['target', `+${fNum(L.target_pct, 1)}%  \u00b7  ${fNum(targetPx, 0)}`, 'good'],
+                            ['target', `+${fNum(tgtPct, 2)}%  \u00b7  ${fNum(targetPx, 0)}`
+                                + (payTgt !== null && payTgt > 0
+                                   ? ` \u2014 this lineage's own payout target${
+                                       L.payout.tracking ? ', tracked off its sunk cost'
+                                                         : ', set by hand'
+                                     }; the firm's lock is ${fNum(L.target_pct, 1)}%`
+                                   : ''), 'good'],
                             ['fail line', `-${fNum(L.max_loss_pct, 2)}%  \u00b7  ${fNum(failPx, 0)}`, 'bad'],
                             ['to target', `${fNum(L.to_target_pct, 2)}%`],
                             ['to max loss', `${fNum(L.to_max_loss_pct, 2)}%`],
@@ -5225,9 +5250,16 @@ reset ${reset.accounts} account(s) to eval1 and `
                         stat(fNum(eq, 0), 'equity'),
                         stat((up >= 0 ? '+' : '') + fNum(up, 0), 'since the start',
                              up >= 0 ? 'good' : 'bad'))}
+                    <!-- **PAST THE TARGET IS NOT 100%.** A payout target is
+                         a floor -- the point at which taking the payout
+                         clears the lineage -- not a ceiling, and on a funded
+                         account every percent past it is real money at the
+                         split. Clamping the label at 100 hid the one thing
+                         the operator is waiting to see. The FILL still
+                         clamps, because a bar cannot be more than full. -->
                     <div class="daily-bar${barTone ? ' bar-' + barTone : ''}"><span
                         style="width:${(Math.min(1, Math.max(0, barPct)) * 100).toFixed(1)}%"></span><b>${
-                        (Math.min(1, Math.max(0, barPct)) * 100).toFixed(0)}%</b></div>
+                        (Math.max(0, barPct) * 100).toFixed(0)}%</b></div>
                     <!-- The call to action is in the tooltip with the rest of
                          the card's words; the card's tone and the glowing
                          button in the panel header are what carry it here. -->
@@ -5731,15 +5763,36 @@ reset ${reset.accounts} account(s) to eval1 and `
                 return;
             }
 
+            /* **THE CARD PRINTED TWO DIFFERENT QUANTITIES AS ONE NUMBER.**
+               "ROOM LEFT" is `mark - floor`, which includes the cushion a
+               banked gain puts above a floor fixed when the day opened. The
+               bar beside it was `1 - worst/allowance`, which does not. On a
+               day up 2,487.16 against a 5,000 allowance the card read
+               "7,487.16" and "84% left" side by side, and each was right
+               about something different: 7,487.16 IS 150% of the allowance,
+               and 84% was how much of the grant was still there at the
+               day's worst point.
+
+               The percentage is now the SAME quantity as the dollars beside
+               it, so the two cannot disagree, and it is deliberately NOT
+               clamped at 100 -- a banked gain really is extra room, which is
+               the entire point of a floor that does not move.
+
+               The worst point is not lost. It still sets the TONE, because a
+               day that dipped to its last 10% and recovered must not read
+               calm just because it is green now; it is still in the tooltip
+               and in the `worst today` row; and a breach is decided on the
+               server from that figure, never from this bar. */
+            const allowance = Number(q.allowance || 0);
             const used = Math.max(0, Math.min(1, q.used_share || 0));
-            const worstUsed = q.allowance
-                ? Math.max(0, Math.min(1, (q.worst_lost || 0) / q.allowance)) : 0;
-            /* What is LEFT, off the worst point rather than the current one:
-               a day that dipped and recovered has already spent that room as
-               far as the firm is concerned. */
-            const roomLeft = Math.max(0, 1 - Math.max(used, worstUsed));
-            const roomTone = roomLeft <= 0.15 ? 'bar-danger'
-                           : roomLeft <= 0.40 ? 'bar-warn' : 'bar-good';
+            const worstLeft = allowance
+                ? Math.max(0, 1 - (q.worst_lost || 0) / allowance) : 0;
+            const roomLeft = allowance
+                ? Math.max(0, Number(q.left || 0)) / allowance : 0;
+            const worstUsed = 1 - worstLeft;
+            const tightest = Math.min(roomLeft, worstLeft);
+            const roomTone = tightest <= 0.15 ? 'bar-danger'
+                           : tightest <= 0.40 ? 'bar-warn' : 'bar-good';
             /* TODAY'S LINE IS NOT ALWAYS THE FIRM'S PERCENTAGE. The floor sits
                `allowance` below where the day OPENED and does not move, so a
                day that has banked a closed gain has that much further to fall:
@@ -5803,9 +5856,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                      with every loss, and it changes colour on the way down
                      rather than on the way up. Measured on the WORST point of
                      the day, because that is the figure the firm judges. -->
+                <!-- The FILL is clamped at full, because a bar cannot be
+                     more than full; the LABEL is not, because the room can. -->
                 <div class="daily-bar ${roomTone}"
-                     title="${(roomLeft * 100).toFixed(0)}% of today's allowance still there; worst point spent ${(worstUsed * 100).toFixed(0)}%">
-                    <span style="width:${(roomLeft * 100).toFixed(1)}%"></span>
+                     title="${fNum(q.left, 2)} above a floor fixed at ${fNum(q.floor, 2)} when the day opened, which is ${(roomLeft * 100).toFixed(0)}% of the firm's ${fNum(allowance, 0)} allowance. At its worst today the day still had ${(worstLeft * 100).toFixed(0)}% of that allowance.">
+                    <span style="width:${(Math.min(1, roomLeft) * 100).toFixed(1)}%"></span>
                     <b>${(roomLeft * 100).toFixed(0)}% left</b>
                 </div>
                 <!-- The allowance, the floor and the worst point moved to the

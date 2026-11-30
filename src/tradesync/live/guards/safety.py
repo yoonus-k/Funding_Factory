@@ -421,13 +421,64 @@ def expected_balance(conn: sqlite3.Connection, account_id: int) -> float | None:
         (account_id,)).fetchone()
     if row is None or row["starting_balance"] is None:
         return None
+    since = _books_reset_at(conn, account_id)
     realised = conn.execute("""
         SELECT COALESCE(SUM(c.net_pnl), 0.0)
           FROM execution e JOIN execution_close c USING (execution_id)
          WHERE e.account_id = ?
-    """, (account_id,)).fetchone()[0]
+           AND (? IS NULL OR c.closed_at > ?)
+    """, (account_id, since, since)).fetchone()[0]
     return (float(row["starting_balance"]) + float(realised or 0.0)
             + float(row["recon_baseline"] or 0.0))
+
+
+def _books_reset_at(conn: sqlite3.Connection, account_id: int) -> str | None:
+    """When this account's books were last reset to a fresh base, or None.
+
+    **A PASS RESETS THE BALANCE AND THE SUM ABOVE DID NOT KNOW IT.**
+    `starting_balance` moves to the new level's base when a phase is cleared --
+    live the firm issues an entirely new set of broker books at that figure --
+    while `SUM(every close)` went on carrying every trade the account ever
+    closed. So the moment any account passed anything, our number stood exactly
+    its accumulated profit above the broker's, for ever, and no later sync
+    could close it.
+
+    Measured on account 2: funded on 29 Nov, five closes before the pass
+    summing 5,066.45 and one after it worth 2,487.16. `recon_drift` read ours
+    107,553.61 against a broker 102,487.16 -- a delta of 5,066.45 to the cent,
+    ten times the tolerance -- and had been raised 2,154 times, cleared by hand
+    four times, and come straight back on every one.
+
+    **That is worse than a wrong number, it is a blinded guard.** `recon_drift`
+    exists to catch a close never recorded, a trade placed by hand, an EA
+    sizing wrong; none of them are visible underneath a permanent one. This is
+    the same lesson `recon_baseline` was added for in v13 and the same remedy
+    does NOT apply: a baseline is for a gap that can never close, and this one
+    is arithmetic we already hold.
+
+    `store/live.py` has solved this for the balance chart since the day it was
+    written -- `RESET_TO` maps the three resetting reasons to the level whose
+    base they reset to. The asymmetry between that function and this one was
+    the whole defect.
+
+    Two kinds of reset, and both are recorded:
+      * `phase_transition` -- clearing a level. `balance_at` on account 2's row
+        reads 105,066.45, which is the figure this function exists to discard.
+      * `payout_request` -- a funded lock pays the profit out and the balance
+        returns to its base. The account keeps its seat, so there is no
+        transition row to read it off.
+
+    Returns the later of the two, or None when the account has never reset, in
+    which case the caller sums everything exactly as before.
+    """
+    stamps = [r[0] for r in conn.execute(
+        "SELECT MAX(at_ts) FROM phase_transition WHERE account_id=?",
+        (account_id,))]
+    stamps += [r[0] for r in conn.execute(
+        "SELECT MAX(requested_at) FROM payout_request WHERE account_id=?",
+        (account_id,))]
+    real = [s for s in stamps if s]
+    return max(real) if real else None
 
 
 def reconcile(conn: sqlite3.Connection, account_id: int, node_id: str,

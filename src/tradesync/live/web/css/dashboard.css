@@ -1624,11 +1624,30 @@
                       border:1px solid rgba(154,164,178,.30); }
 
         .chart-wrap { padding:1rem; overflow-x:auto; }
+        /* **THE DETAIL ATE THE BUTTONS.** This is a flex row whose fourth
+           child is up to 160 characters of raw alert JSON. Nothing declared a
+           basis, so that span kept its full intrinsic width and the two
+           buttons after it were shrunk to their minimum -- which for
+           "checkmark known" is the width of the checkmark, with the word
+           wrapped underneath and outside the button box. A recon_drift row
+           carries the longest detail in the system, so the one alert with an
+           operator answer was the one whose answer you could not read.
+
+           The detail is the only part that may shrink, and it ellipsises
+           rather than wrapping; the buttons never do. `align-items:center`
+           because a button has no meaningful baseline to share with text. */
         .alert-row {
-            display:flex; gap:1rem; align-items:baseline; padding:.7rem 1rem;
+            display:flex; gap:1rem; align-items:center; padding:.7rem 1rem;
             border-left:3px solid var(--accent-red,var(--bad)); margin-bottom:.5rem;
             background:rgba(239,83,80,.07); border-radius:0 8px 8px 0;
         }
+        .alert-row > .hint:last-of-type {
+            flex:1 1 0; min-width:0; overflow:hidden;
+            text-overflow:ellipsis; white-space:nowrap;
+        }
+        .alert-row > .alert-kind,
+        .alert-row > span:not(.hint) { flex:0 0 auto; }
+        .alert-row > .act { flex:0 0 auto; white-space:nowrap; }
         .alert-row.warn { border-left-color:var(--warn); background:rgba(255,179,0,.07); }
         .alert-row.info { border-left-color:var(--info); background:rgba(74,158,255,.07); }
         .alert-kind { font-weight:600; }
@@ -1810,11 +1829,26 @@
            chip, so "close" and "delete" are the only things on the row that
            look like a decision. */
         .row-actions { white-space:nowrap; }
+        /* **A FIXED 30px SQUARE, AND THREE OF THESE BUTTONS CARRY A WORD.**
+           `width:30px; padding:0` is right for a single glyph and wrong for
+           every labelled one: the box stays 30px, the label does not fit, and
+           it wraps out of the button. On screen that is a tick in a box with
+           the word "known" sitting underneath it, outside the border -- and
+           `known` is the only operator answer the alerts panel offers, so the
+           one actionable control on it was the one that looked broken.
+           `send` and `close hedge` on the pairs table had it too.
+
+           `min-width` keeps a bare glyph a perfect square (border-box, so the
+           padding eats into the 30 rather than adding to it) while letting a
+           labelled one grow to its text. `nowrap` and `flex:0 0 auto` stop a
+           flex row shrinking it back again -- which the alerts row did, since
+           its neighbour is 160 characters of raw alert JSON. */
         .act {
             background:var(--ov-05); border:1px solid var(--ov-10);
-            color:var(--text-main); width:30px; height:30px; border-radius:8px;
-            cursor:pointer; font-size:.9rem; line-height:1; padding:0;
+            color:var(--text-main); min-width:30px; height:30px; border-radius:8px;
+            cursor:pointer; font-size:.9rem; line-height:1; padding:0 .45rem;
             display:inline-flex; align-items:center; justify-content:center;
+            gap:.3rem; white-space:nowrap; flex:0 0 auto;
             vertical-align:middle; margin-right:.25rem;
             transition:background .13s ease, border-color .13s ease, transform .13s ease;
         }

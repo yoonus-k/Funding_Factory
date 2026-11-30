@@ -4155,9 +4155,25 @@ def test_an_alert_does_not_outlive_its_condition():
 
     settled = factory.advance(conn, {"outcome": "blown"}, actor="check")
     check("the lineage settles", settled.get("ok"), True)
+    # `lineage_shortfall` is the ONE condition that deliberately outlives the
+    # account, so it is excluded here and asserted on its own below. Settling
+    # clears what belonged to the lineage -- a breach or a refusal on a corpse
+    # is nothing to act on -- but what the hedge failed to return is money the
+    # NEXT lineage has to walk in owing, and clearing it with the account is
+    # exactly how $37.82 went missing on this box on 17 Nov.
     check("...and the closed account has no open condition left",
-          [k for k in open_keys() if k.endswith(f":{aid}")
+          [k for k in open_keys()
+           if (k.endswith(f":{aid}") and not k.startswith("lineage_shortfall:"))
            or k == "hedge_refused:779"], [])
+    shortfall = [a for a in safety.open_alerts(conn)
+                 if a["kind"] == "lineage_shortfall"]
+    net = float(settled.get("net_result") or 0.0)
+    check("a lineage that settled short says so, and survives the settlement",
+          bool(shortfall), net < -0.005)
+    if shortfall:
+        check("...naming what the next lineage must carry in",
+              round(json.loads(shortfall[0]["detail"])["unrecovered"], 2),
+              round(-net, 2))
     check("...so health is not permanently degraded",
           [a for a in safety.open_alerts(conn, "critical")
            if a["account_id"] == aid], [])
