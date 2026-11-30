@@ -413,6 +413,16 @@ input.under{border-color:var(--crit)}
           each day by rotation. An account whose turn comes up with too
           little float is <b>blocked</b> and the slot passes to the next.
           The firm and trading settings above apply to every one.</p>
+        <!-- **THE FLOAT THAT CLEARS DEADLOCK IS NOT THE FLOAT THAT SURVIVES
+             A MARGIN CALL**, and the shipped default is the first of those.
+             Measured, 3 FN Stellar 1-Step lineages, 400 fleets a point. -->
+        <p class="hint">At the shipped settings, 3 lineages:
+          <b>$8,000</b> is where deadlock stops — but that is with trades
+          handed out one at a time and no excursion. <b>$12,000</b> also
+          survives a 1% daily move against the book and half the trades
+          going to every lineage at once; <b>$16,000</b> survives all of
+          them going to every lineage. Separate floats need <b>$16,000</b>
+          to do what $8,000 does shared.</p>
         <div class="grid2">
           <div><label for="fn">Accounts</label>
             <input type="number" id="fn" value="3" min="1" max="8" step="1"></div>
@@ -427,6 +437,26 @@ input.under{border-color:var(--crit)}
             <input type="number" id="flag" value="5" step="1"></div>
           <div><label for="ftpd">Trades / day (fleet)</label>
             <input type="number" id="ftpd" value="2" step="1"></div>
+          <!-- **THE DESIGN'S SAFETY ARGUMENT IS DECORRELATION, AND THERE
+               WAS NO WAY TO TEST IT.** The build plan says the lineages are
+               "deliberately decorrelated -- different firms, different
+               masters"; this is the share of trades that instead reach
+               every lineage at once, which is what happens the moment they
+               are fed by one master through the copier. 0 is the shipped
+               design, 100 is the case it is protecting you from. -->
+          <!-- **THE ONLY IRREVERSIBLE EVENT IN THE MODEL, AND IT COULD NOT
+               HAPPEN.** The mean DAILY adverse move of the instrument
+               against the whole open hedge book, drawn from an exponential.
+               0 turns it off, which is what every figure on this page was
+               measured at before 30 Nov -- so every P(liquidation) quoted
+               anywhere is a FLOOR. Set it from your own session range: this
+               number is a property of the instrument and the broker's
+               leverage, not something this page can guess for you. -->
+          <div><label for="fexc">Daily excursion %</label>
+            <input type="number" id="fexc" value="0" step="0.25" min="0"></div>
+          <div><label for="fcorr">Copied to all %</label>
+            <input type="number" id="fcorr" value="0" step="10"
+                   min="0" max="100"></div>
           <div><label for="fmargin">Margin floor $</label>
             <input type="number" id="fmargin" value="0" step="100"></div>
           <div><label for="fsafety">Reserve &times;</label>
@@ -782,7 +812,7 @@ const PRESETS={
 const FIELDS=["size","fee","mll","split","cons","dpct","wd","erisk","rr",
               "frisk","sh","float"];
 const ALLF=FIELDS.concat(["dd","reset","seed","rebuy","kpol",
-  "fn","ffloat","flag","ftpd","fmargin","fsafety","fdays","fseed",
+  "fn","ffloat","flag","ftpd","fcorr","fexc","fmargin","fsafety","fdays","fseed",
   "fmcN","fpolicy","freserve"]);
 let active="ftmo";
 let PHASES=[10];            // evaluation phase targets, in order
@@ -1331,7 +1361,11 @@ function stepAccount(A){
        being wrong. No hedge order means the prop move is UNCOVERED: the
        sunk does not grow on a win and is not recovered on a loss, so the
        shortfall turns up at the fail line, which is where it belongs. */
-    const win=A.rand()<stake/(stake+take);
+    /* A broadcast slot hands every lineage the SAME uniform; each still
+       tests it against its own threshold, because each has its own distance
+       left to climb. Off a broadcast, `F.tick` is null and nothing changes. */
+    const u=(A.F&&A.F.tick!=null)?A.F.tick:A.rand();
+    const win=u<stake/(stake+take);
     if(win){
       /* **THE BLEED PAID NO FRICTION, AND THE LIVE SYSTEM SAYS IT DOES.**
          `hedger.payout_plan` states the three terms per 1% the account
@@ -1554,6 +1588,7 @@ function capSpent(A){
 
 function newFleet(C){
   const F={C,day:1,bal:C.float,ev:[],pending:[],turn:0,hist:[],hedgePnl:0,
+           tick:null,rand:rng((C.seed>>>0)^0x9e3779b9),
            liquidated:false,done:false,ending:"",
            graduated:0,died:0,nakedTrades:0,blockedTurns:0,idleDays:0,
            feesPaid:0,payoutsIn:0};
@@ -1634,6 +1669,39 @@ function liquidate(F,who){
       "prop position naked, all sunk lost");
 }
 
+/* **ONE LINEAGE TAKES ONE TRADE.** Lifted out of the slot loop when the
+   broadcast arm arrived: two copies of "check the float, maybe go naked,
+   step the account, see what it did" is two places for the blocking rule to
+   drift, and blocking is the rule the whole study rests on.
+     ""     it could not take the slot (dead, capped out, or blocked)
+     "took" it traded
+     "liq"  the float is gone; the day is over and the caller must return */
+function takeSlot(F,A){
+  if(!A.live||capSpent(A))return "";
+  const need=reservation(A), room=A.bank.bal-F.C.marginFloor;
+  if(room<need){
+    A.blocked=true; A.blockedTurns++; F.blockedTurns++;
+    if(A.lane.length===0||A.lane[A.lane.length-1].s!=="blocked")
+      fev(F,"block",A.label+" blocked — needs "+fmt$(need)+
+          ", float has "+fmt$(Math.max(0,room)));
+    /* `naked` is the other arm: the trade happens with no hedge. It
+       is what the live system does today if nothing can hold the
+       prop account back. */
+    if(F.C.policy!=="naked")return "";
+    A.naked++; F.nakedTrades++; A.nakedNow=true;
+  }
+  A.tradedToday=true;
+  const r=stepAccount(A);
+  if(A.bank.bal<=F.C.marginFloor){liquidate(F,A);return "liq";}
+  if(r==="stop"){
+    A.live=false;
+    A.outcome=A.graduated?"graduated":(A.ending||"settled");
+    if(A.graduated){F.graduated++;fev(F,"grad",A.label+" graduated");}
+    else{F.died++;fev(F,"dead",A.label+" settled — "+A.ending);}
+  }
+  return "took";
+}
+
 function stepFleetDay(F){
   creditPending(F);
   if(F.liquidated)return;
@@ -1675,38 +1743,47 @@ function stepFleetDay(F){
   for(let slot=0; slot<F.C.tradesPerDay; slot++){
     const L=F.accts;
     let took=false;
-    // Walk the queue from wherever it stands. A lineage that cannot take
-    // the slot hands it to the next one -- that is the whole rule the
-    // operator described: 1 tries, else 2, else 3, else the day is over.
-    for(let probe=0; probe<L.length; probe++){
-      const idx=(F.turn+probe)%L.length;
-      const A=L[idx];
-      if(!A.live||capSpent(A))continue;
-      const need=reservation(A), room=A.bank.bal-F.C.marginFloor;
-      if(room<need){
-        A.blocked=true; A.blockedTurns++; F.blockedTurns++;
-        if(A.lane.length===0||A.lane[A.lane.length-1].s!=="blocked")
-          fev(F,"block",A.label+" blocked — needs "+fmt$(need)+
-              ", float has "+fmt$(Math.max(0,room)));
-        /* `naked` is the other arm: the trade happens with no hedge. It
-           is what the live system does today if nothing can hold the
-           prop account back. */
-        if(F.C.policy!=="naked")continue;
-        A.naked++; F.nakedTrades++; A.nakedNow=true;
+    /* **ONE MASTER, OR ONE SCREEN -- AND THE FLOAT CARES ENORMOUSLY WHICH.**
+       `corr` is the share of the trader's trades that reach EVERY lineage at
+       once instead of the next one in the queue. It is the simulator plan's
+       §7 arm and it was the largest thing missing from this page: the build
+       plan's safety argument is that the accounts are "deliberately
+       decorrelated -- different firms, different masters", and until now
+       there was no way to ask what being wrong about that costs.
+
+       At 0 it is the round robin and nothing changes -- `F.rand` is a
+       stream of its own, so the accounts' own draws are untouched and the
+       independent arm is bit-for-bit what it always was. At 1 it is one
+       master copied by the whole fleet, which is the configuration in which
+       multi-hedge saves nothing and concentrates everything.
+
+       The shared draw is ONE uniform tested against each lineage's own
+       win threshold, not one verdict pasted onto all of them: the market
+       move is the same, the distance each account still has to climb is
+       not, so they share a direction rather than an outcome. */
+    const bcast=(F.C.corr>0)&&(F.rand()<F.C.corr);
+    if(bcast){
+      F.tick=F.rand();
+      for(let idx=0; idx<L.length; idx++){
+        const r=takeSlot(F,L[idx]);
+        if(r==="liq"){F.tick=null;return;}
+        if(r==="took"){traded++;took=true;}
       }
-      // It takes the slot, and the queue moves past it.
-      F.turn=(idx+1)%L.length;
-      A.tradedToday=true;
-      const r=stepAccount(A);
-      traded++; took=true;
-      if(A.bank.bal<=F.C.marginFloor){liquidate(F,A);return;}
-      if(r==="stop"){
-        A.live=false;
-        A.outcome=A.graduated?"graduated":(A.ending||"settled");
-        if(A.graduated){F.graduated++;fev(F,"grad",A.label+" graduated");}
-        else{F.died++;fev(F,"dead",A.label+" settled — "+A.ending);}
+      F.tick=null;
+    }else{
+      // Walk the queue from wherever it stands. A lineage that cannot take
+      // the slot hands it to the next one -- that is the whole rule the
+      // operator described: 1 tries, else 2, else 3, else the day is over.
+      for(let probe=0; probe<L.length; probe++){
+        const idx=(F.turn+probe)%L.length;
+        const r=takeSlot(F,L[idx]);
+        if(r==="liq")return;
+        if(r==="")continue;
+        // It took the slot, and the queue moves past it.
+        F.turn=(idx+1)%L.length;
+        traded++; took=true;
+        break;
       }
-      break;
     }
     // Nobody in the whole queue could take this slot, so none of the
     // day's remaining slots can be taken either.
@@ -1726,6 +1803,56 @@ function stepFleetDay(F){
       }
     }
   }else F.frozen=0;
+
+  /* **MARGIN BINDS ON FLOATING P&L, AND UNTIL NOW NOTHING HERE COULD SEE
+     IT.** A trade in this model resolves win-or-lose with no path, so the
+     only route to liquidation was the float being SPENT down to the floor --
+     never an adverse move against the open hedges. The simulator plan called
+     this out in advance: "Without it the model cannot produce a liquidation
+     at all and would report that the float is always safe", and it duly did.
+
+     The honest version is the simple one the plan asked for: once a day, one
+     adverse excursion of the instrument, applied to the whole open book at
+     once. `K` is already dollars per 1% of prop balance, so the book's
+     floating loss is `ΣK × x` and no contract specs are needed -- the same
+     reason `router.trimmed_tp` can do its arithmetic server-side.
+
+     **Exponential, not normal**, because the tail is the only part of this
+     distribution that liquidates anything and a normal has none worth the
+     name. One parameter, which is the mean move.
+
+     **It is floating, so it does NOT debit the float.** The hedge is not
+     closed; the excursion only asks whether the account survives being that
+     far offside. A margin call is the one irreversible event in the model
+     and this is the only thing that can cause one.
+
+     **At `corr` below 1 this is the conservative reading**, deliberately:
+     lineages following different masters would not all be offside at the
+     same instant, but sizing a float off the optimistic version of a margin
+     call is not a thing to do with real money. */
+  if(F.C.exc>0&&!F.done){
+    const x=-Math.log(1-F.rand())*F.C.exc;
+    F.excMax=Math.max(F.excMax||0,x);
+    for(const A of F.accts){
+      if(!A.live)continue;
+      const bk=A.bank;
+      if(bk._day===F.day)continue;        // one test per hedge account per day
+      bk._day=F.day;
+      const open=F.accts.reduce((s,a)=>
+        s+((a.live&&a.bank===bk)?a.kR:0),0);
+      if(open<=0)continue;
+      const flt=open*x;
+      F.worstFloat=Math.max(F.worstFloat||0,flt);
+      if(bk.bal-flt<=F.C.marginFloor){
+        F.excursion=x;
+        fev(F,"liq","⚠ the instrument moved "+x.toFixed(2)+"% against the "+
+            "book — "+fmt$(open)+" of K is "+fmt$(flt)+" of floating loss "+
+            "against "+fmt$(bk.bal)+" of float");
+        liquidate(F,F.C.shared===false?A:null);
+        if(F.done)return;
+      }
+    }
+  }
 
   // One fleet day is one account day.
   for(const A of F.accts)if(A.live){
@@ -1768,6 +1895,8 @@ function simulateFleet(C){
   return {F,ev:F.ev,hist:F.hist,accts:F.accts,
           liquidated:F.liquidated,graduated:F.graduated,died:F.died,
           days:F.day-1,ending:F.ending,bal:F.bal,minBal,
+          excMax:F.excMax||0,worstFloat:F.worstFloat||0,
+          excursion:F.excursion||0,
           nakedTrades:F.nakedTrades,blockedTurns:F.blockedTurns,
           idleDays:F.idleDays,feesPaid:F.feesPaid,payoutsIn:F.payoutsIn,
           /* **THE OPENING FEES ARE NOT IN THE FLOAT ANY MORE, SO THEY
@@ -1903,6 +2032,8 @@ function fleetCfg(){
     marginFloor:+$("fmargin").value||0,
     payoutLag:+$("flag").value||5,
     tradesPerDay:Math.max(1,+$("ftpd").value||2),
+    corr:Math.max(0,Math.min(1,(+$("fcorr").value||0)/100)),
+    exc:Math.max(0,+$("fexc").value||0),
     policy:$("fpolicy").value, safety:+$("fsafety").value||1,
     reserve:$("freserve")?$("freserve").value:"trade",
     maxDays:Math.max(30,+$("fdays").value||900),
@@ -3265,7 +3396,8 @@ $("bFleet").onclick=runFleet;
 $("bFleetMC").onclick=runFleetMC;
 /* The fleet settings ride the same per-profile store as everything else,
    so a firm keeps the fleet it was dialled in with. */
-["fn","ffloat","flag","ftpd","fmargin","fsafety","fdays","fseed"]
+["fn","ffloat","flag","ftpd","fcorr","fexc","fmargin","fsafety","fdays",
+ "fseed"]
   .forEach(f=>$(f).addEventListener("change",()=>{rememberCurrent();runFleet();}));
 /* **THE SAMPLE SIZE IS NOT A MODEL SETTING.** It was in the list above, so
    typing a new fleet count re-ran the single fleet on the Fleet tab -- a
