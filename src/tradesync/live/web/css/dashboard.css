@@ -1843,6 +1843,15 @@
            labelled one grow to its text. `nowrap` and `flex:0 0 auto` stop a
            flex row shrinking it back again -- which the alerts row did, since
            its neighbour is 160 characters of raw alert JSON. */
+        /* A ROW THAT OPENS SOMETHING SAYS SO. Twelve numeric columns give
+           no hint that the row is a door, and a click target nobody can see
+           is a feature nobody finds. The hover is the whole affordance --
+           deliberately quieter than a button, because the row is still
+           primarily a row of figures to read. */
+        .rowlink { cursor:pointer; transition:background .13s ease; }
+        .rowlink:hover { background:var(--ov-05); }
+        .rowlink:focus-visible { outline:2px solid var(--accent-green); outline-offset:-2px; }
+
         .act {
             background:var(--ov-05); border:1px solid var(--ov-10);
             color:var(--text-main); min-width:30px; height:30px; border-radius:8px;

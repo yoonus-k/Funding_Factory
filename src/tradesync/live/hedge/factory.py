@@ -6188,6 +6188,350 @@ def _day_ticks(events: list[dict]) -> list[dict]:
     return ticks
 
 
+def _stage_login(conn: sqlite3.Connection, account_id: int,
+                 opened_at: str, closed_at: str | None) -> str | None:
+    """Which broker login this stage was actually played on.
+
+    **A PASS ISSUES A NEW SET OF BOOKS, AND ONLY `account_id` SURVIVES IT.**
+    `prop_account.broker_login` holds the CURRENT login, so on a lineage that
+    has passed anything it names the latest books and nothing names the
+    earlier ones. Measured here: account 2's eval2 was played on login
+    14391326 with 3,300 readings behind it, and `prop_account` has only
+    14433037, the funded books. Reading the curve off the account row would
+    have drawn the funded stage three times and the evaluation never.
+
+    Nothing records a login per stage -- `hedge_stage` has no such column --
+    so it is resolved from the readings themselves: the prop login reporting
+    inside this stage's own window is the one that played it. That is sound
+    because a prop role watches exactly one account at a time (see
+    `prop_hedge/roles/prop.py` -- a diff across two accounts emitted ELEVEN
+    fabricated fills, which is why the rule exists), so two logins cannot be
+    live in one window.
+
+    The busiest login in the window, not merely a present one: the first
+    readings of a new set of books can overlap the last of the old by a
+    heartbeat or two while the terminal is being swapped.
+    """
+    row = conn.execute("""
+        SELECT broker_login, COUNT(*) n FROM agent_equity
+         WHERE role='prop' AND at_ts >= ?
+           AND (? IS NULL OR at_ts <= ?)
+         GROUP BY broker_login ORDER BY n DESC LIMIT 1
+    """, (opened_at, closed_at, closed_at)).fetchone()
+    return row["broker_login"] if row else None
+
+
+def journey_curve(conn: sqlite3.Connection, account_id: int) -> dict:
+    """One lineage's whole life: the prop's climb and the hedge's cost.
+
+    **THE TWO CURVES SHARE ONE X AND IT IS AN EVENT COUNTER, NOT A CLOCK.**
+    `_chart_events` established why for a single series -- a weekend with no
+    trades is not two days of flat line, it is nothing. It cannot simply be
+    applied twice here: event 5 on the prop is not event 5 on the hedge, so
+    two independent counters would draw two curves that LOOK aligned and are
+    not, which on a chart whose entire purpose is "when the prop did this,
+    the hedge did that" is the one failure that matters. The series is the
+    ordered UNION of both sides' events, and every row carries both levels,
+    carried forward, so each step line is continuous across the other's
+    events.
+
+    What goes on it:
+
+      * the prop, as a PERCENT of the stage it is in -- and measured from
+        each stage's own base, because a pass resets the balance. A funded
+        account carrying its evaluation's percentage would read as 248% of a
+        target it had not been set yet, which is the bug `store/live.py`'s
+        `RESET_TO` exists to avoid on the ladder's own curve.
+      * the hedge, in DOLLARS, cumulative for this lineage, net of what it
+        cost to run (`realised_pnl - exec_cost`, the convention
+        `fleet.bankroll` and `hedge_position` already share).
+      * the stage boundaries, as marks on both.
+
+    A prop reading is kept only where the BALANCE MOVED. 5,496 readings
+    across this lineage are an open position breathing at five-second
+    intervals; the dozen that moved are the trades.
+    """
+    stages = conn.execute("""
+        SELECT stage_id, stage, seq, outcome, prop_balance_in,
+               prop_balance_out, opened_at, closed_at
+          FROM hedge_stage WHERE account_id=? ORDER BY seq, stage_id
+    """, (account_id,)).fetchall()
+    if not stages:
+        return {"ok": False, "reason": "this lineage has no recorded stages",
+                "events": [], "spec": None}
+
+    raw: list[dict] = []
+    for s in stages:
+        base = float(s["prop_balance_in"] or 0.0)
+        if base <= 0:
+            continue
+        login = _stage_login(conn, account_id, s["opened_at"], s["closed_at"])
+        if login is None:
+            continue
+        rows = conn.execute("""
+            SELECT at_ts, balance FROM agent_equity
+             WHERE role='prop' AND broker_login IS ? AND at_ts >= ?
+               AND (? IS NULL OR at_ts <= ?)
+             ORDER BY id
+        """, (login, s["opened_at"], s["closed_at"], s["closed_at"])).fetchall()
+        last = None
+        for r in rows:
+            bal = float(r["balance"] or 0.0)
+            if bal <= 0:
+                continue
+            # Only the moves. A cent, not an epsilon -- the same threshold
+            # `safety._record_reconciliation` uses, and for the same reason:
+            # a balance arrives already rounded to the broker's precision.
+            if last is not None and abs(bal - last) < 0.005:
+                continue
+            raw.append({"at": r["at_ts"], "kind": "prop",
+                        "prop_pct": round((bal - base) / base * 100.0, 4),
+                        "prop_balance": round(bal, 2), "stage": s["stage"],
+                        "what": ("stage opened" if last is None else
+                                 ("prop won" if bal > last else "prop lost")),
+                        "delta": None if last is None else round(bal - last, 2)})
+            last = bal
+        raw.append({"at": s["opened_at"], "kind": "stage",
+                    "stage": s["stage"], "prop_pct": 0.0,
+                    "prop_balance": round(base, 2), "delta": None,
+                    "what": s["stage"] + " opened"})
+        if s["closed_at"]:
+            raw.append({"at": s["closed_at"], "kind": "stage",
+                        "stage": s["stage"], "delta": None,
+                        "what": s["stage"] + " " + str(s["outcome"] or "closed")})
+
+    # The hedge, cumulative and NET. `realised_pnl` is the broker's position
+    # profit and excludes commission, so `exec_cost` comes off here -- the
+    # same pairing `_lineage_net` and `_hedge_account_row` both use.
+    run = 0.0
+    for h in conn.execute("""
+        SELECT closed_at, realised_pnl, exec_cost, symbol, prop_ticket
+          FROM hedge_position
+         WHERE account_id=? AND state='closed' AND closed_at IS NOT NULL
+         ORDER BY closed_at, prop_ticket
+    """, (account_id,)).fetchall():
+        d = float(h["realised_pnl"] or 0.0) - float(h["exec_cost"] or 0.0)
+        run += d
+        raw.append({"at": h["closed_at"], "kind": "hedge",
+                    "hedge_d": round(run, 2), "delta": round(d, 2),
+                    "what": ("hedge gained" if d >= 0 else "hedge bled"),
+                    "symbol": h["symbol"]})
+
+    if not raw:
+        return {"ok": False, "reason": "nothing recorded for this lineage yet",
+                "events": [], "spec": None}
+
+    raw.sort(key=lambda e: (str(e["at"]), e["kind"] != "stage"))
+
+    # **BOTH LEVELS ON EVERY ROW.** A step line with a null in it stops, and
+    # the hedge has six events against the prop's dozens -- so each series
+    # carries its last known value across the other's events. Nulls before a
+    # series has started are left as nulls on purpose: a hedge drawn at 0
+    # before its first pair claims a measurement that had not been made.
+    events, pp, hd, stage = [], None, None, None
+    for i, e in enumerate(raw):
+        if e.get("prop_pct") is not None:
+            pp = e["prop_pct"]
+        if e.get("hedge_d") is not None:
+            hd = e["hedge_d"]
+        if e.get("stage"):
+            stage = e["stage"]
+        events.append({**e, "i": i, "prop_pct": pp, "hedge_d": hd,
+                       "stage": stage,
+                       "at": db.local_stamp(e["at"], seconds=True)
+                                .replace(" ", "T")})
+
+    return {"ok": True, "account_id": account_id, "events": events,
+            "stages": [dict(s) for s in stages],
+            "spec": _journey_spec(events)}
+
+
+def _journey_spec(events: list[dict]) -> dict | None:
+    """The prop and the hedge over one timeline, as a Vega-Lite spec.
+
+    **A DUAL AXIS, WHICH IS A DELIBERATE DEPARTURE.** Percent on the left for
+    the prop, dollars on the right for the hedge. Two y-scales are normally
+    the wrong answer -- they can be slid against each other until any two
+    lines appear to agree -- so this ships with the three guards that make
+    one honest, and none of them is optional:
+
+      1. **Both zeros are on the same gridline.** `_zero_aligned` derives the
+         two domains so zero sits at the same fraction of the plot height on
+         each, and it EXPANDS the looser scale rather than clipping either.
+      2. **Each axis is coloured to its series**, so which line reads which
+         scale is never a guess.
+      3. **The domains are derived every render** from the data in hand, so
+         they cannot be hand-tuned to tell a story.
+
+    The x is the merged event counter from `journey_curve`, so the two series
+    are aligned by construction rather than by matching timestamps.
+
+    Both series are STEP lines, for the reason `_equity_spec` gives: a
+    balance holds a value and then jumps, and a smooth curve through those
+    points invents levels the account never held. `monotone` would also
+    overshoot every corner.
+
+    The interval selection lives on a unit spec and not the layer root -- a
+    param declared up there is not applied to the layers' own scales and the
+    chart renders static with no error to say why.
+    """
+    if not events:
+        return None
+    ticks = _day_ticks(events)
+
+    grid = "rgba(255,255,255,.05)"
+    dim = "#8a93a3"
+    # The two series' identities. Everything else on this chart is ink.
+    prop_c = "#5e81f4"
+    hedge_c = "#e2a03f"
+
+    pp = [e["prop_pct"] for e in events if e.get("prop_pct") is not None]
+    hd = [e["hedge_d"] for e in events if e.get("hedge_d") is not None]
+    if not pp:
+        return None
+    hd = hd or [0.0]
+    dom_p, dom_h = _zero_aligned(min(pp), max(pp), min(hd), max(hd))
+
+    label_expr = ""
+    if ticks:
+        label_expr = (json.dumps([t["label"] for t in ticks])
+                      + "[indexof(" + json.dumps([t["i"] for t in ticks])
+                      + ", datum.value)]")
+    x = {"field": "i", "type": "quantitative", "title": None,
+         "scale": {"zero": False, "nice": False, "padding": 18},
+         "axis": {"labelColor": dim, "titleColor": dim,
+                  "gridColor": grid, "domainColor": "transparent",
+                  "tickColor": "transparent", "labelFontSize": 11}}
+    if ticks:
+        x["axis"]["values"] = [t["i"] for t in ticks]
+        x["axis"]["labelExpr"] = label_expr
+    else:
+        x["axis"]["labels"] = False
+
+    def yaxis(colour, title, fmt, orient, domain):
+        return {"type": "quantitative", "title": title,
+                "scale": {"zero": False, "nice": False, "domain": domain},
+                "axis": {"orient": orient, "labelColor": colour,
+                         "titleColor": colour, "titleFontSize": 11,
+                         "gridColor": grid if orient == "left" else None,
+                         "grid": orient == "left",
+                         "domainColor": "transparent",
+                         "tickColor": "transparent",
+                         "labelFontSize": 11, "format": fmt, "tickCount": 5}}
+
+    y_p = {"field": "prop_pct",
+           **yaxis(prop_c, "prop  %", "+.2f", "left", dom_p)}
+    y_h = {"field": "hedge_d",
+           **yaxis(hedge_c, "hedge  $", "+,.0f", "right", dom_h)}
+
+    tip = [{"field": "what", "type": "nominal", "title": "what"},
+           {"field": "stage", "type": "nominal", "title": "stage"},
+           {"field": "delta", "type": "quantitative", "title": "move",
+            "format": "+,.2f"},
+           {"field": "prop_pct", "type": "quantitative", "title": "prop",
+            "format": "+.2f"},
+           {"field": "hedge_d", "type": "quantitative", "title": "hedge $",
+            "format": "+,.2f"},
+           {"field": "at", "type": "temporal", "title": "when",
+            "format": "%a %d %b %H:%M"}]
+
+    return {
+        "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+        "background": "transparent", "width": "container", "height": 320,
+        "padding": {"top": 10, "right": 8, "bottom": 4, "left": 4},
+        "data": {"values": events},
+        "encoding": {"x": x},
+        # THE ZERO BOTH AXES SHARE, drawn once. `_zero_aligned` guarantees
+        # the two scales put their zero on this same line, so one rule says
+        # it for both -- and a reference line needs `"x": None` explicitly
+        # or Vega inherits the top-level x FIELD and draws one VERTICAL rule
+        # per row. That is the white hatching `_equity_spec` had to fix.
+        "layer": [
+            {"mark": {"type": "rule", "color": "rgba(255,255,255,.22)",
+                      "strokeDash": [3, 4], "strokeWidth": 1},
+             "encoding": {"y": {"datum": 0, "type": "quantitative",
+                                "scale": y_p["scale"], "axis": None},
+                          "x": None}},
+            # Stage boundaries, behind both series.
+            {"transform": [{"filter": "datum.kind === 'stage'"}],
+             "mark": {"type": "rule", "color": "rgba(255,255,255,.16)",
+                      "strokeWidth": 1},
+             "encoding": {"tooltip": tip}},
+            {"mark": {"type": "line", "color": prop_c, "strokeWidth": 2,
+                      "interpolate": "step-after",
+                      "strokeJoin": "round", "strokeCap": "round"},
+             "params": [{"name": "span",
+                         "select": {"type": "interval",
+                                    "encodings": ["x"]},
+                         "bind": "scales"}],
+             "encoding": {"y": y_p}},
+            {"mark": {"type": "line", "color": hedge_c, "strokeWidth": 2,
+                      "interpolate": "step-after",
+                      "strokeJoin": "round", "strokeCap": "round"},
+             "encoding": {"y": y_h}},
+            {"transform": [{"filter": "datum.kind === 'prop'"}],
+             "mark": {"type": "point", "filled": True, "size": 46,
+                      "color": prop_c, "stroke": "#0d1117",
+                      "strokeWidth": 1.2},
+             "encoding": {"y": y_p, "tooltip": tip}},
+            {"transform": [{"filter": "datum.kind === 'hedge'"}],
+             "mark": {"type": "point", "filled": True, "size": 46,
+                      "color": hedge_c, "stroke": "#0d1117",
+                      "strokeWidth": 1.2},
+             "encoding": {"y": y_h, "tooltip": tip}},
+        ],
+        # Two scales, declared. Without this Vega merges them and the
+        # dollars and the percent share one domain, which is the chart
+        # silently becoming nonsense rather than failing.
+        "resolve": {"scale": {"y": "independent"},
+                    "axis": {"y": "independent"}},
+    }
+
+
+def _zero_aligned(lo_a: float, hi_a: float, lo_b: float,
+                  hi_b: float) -> tuple[list, list]:
+    """Two domains, each symmetric about zero, so their zeros coincide.
+
+    **THE GUARD THAT MAKES A DUAL AXIS HONEST.** Two y-scales can be slid
+    against each other until any two series appear to agree or to diverge,
+    which is why one axis is the house rule, and why this chart -- which
+    departs from it deliberately, percent for the prop against dollars for
+    the hedge -- has to pin the one thing that could otherwise be fiddled.
+    Each domain is `[-m, +m]` on its own largest excursion, so zero is the
+    centre line of both and the reader can trust a crossing.
+
+    **SYMMETRIC RATHER THAN TIGHT, AND THAT IS THE SECOND ATTEMPT.** The
+    first version took the fraction of the height below zero that each
+    series needed and used the larger -- tighter, and it collapsed on the
+    commonest shape this chart has. Account 1 is the case: the prop fell to
+    -9.93% and never rose, the hedge gained to +562.18 and never fell, so
+    one series wanted zero at the very top and the other at the very bottom.
+    The fraction came out at exactly 1.0, the fit then allowed the hedge no
+    room ABOVE zero at all, and a domain of [-1e-9, +1e-9] silently put a
+    562-dollar line off the top of the plot. A guard that hides data to keep
+    its promise is worse than no guard, and clamping the fraction away from
+    the ends only trades the clipping for squashing the same line into 5% of
+    the height.
+
+    A series living wholly on one side therefore uses half the plot. That is
+    the honest cost of a shared zero, and it is the right trade here: both
+    quantities genuinely can go either way, and a prop that is down while
+    its hedge is up is the shape the reader is looking for.
+
+    Derived on every render from the data in hand, so the scales cannot be
+    chosen to tell a story.
+    """
+    span_a = max(abs(lo_a), abs(hi_a))
+    span_b = max(abs(lo_b), abs(hi_b))
+    # A lineage that has not moved yet still needs a drawable axis.
+    span_a = span_a if span_a > 1e-9 else 1.0
+    span_b = span_b if span_b > 1e-9 else 1.0
+    pad_a = span_a * 0.08
+    pad_b = span_b * 0.08
+    return ([round(-span_a - pad_a, 4), round(span_a + pad_a, 4)],
+            [round(-span_b - pad_b, 4), round(span_b + pad_b, 4)])
+
+
 def _equity_spec(points: list[dict],
                  movements: list[dict] | None = None) -> dict | None:
     """The hedge account's history, as a Vega-Lite spec built here.

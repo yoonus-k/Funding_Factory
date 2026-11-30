@@ -1149,6 +1149,36 @@
              The reconciliation verdict does NOT move: it is the `drift`
              column, coloured, on the row itself. "Do the books agree with the
              broker" should not cost a click. -->
+        <!-- THE JOURNEY OF ONE LINEAGE. Clicking a stage row opens it.
+             A dual axis, which is the one on this page and a deliberate
+             departure from the house rule: percent for the prop on the
+             left, dollars for the hedge on the right. See
+             `factory._journey_spec` for the three guards that make it
+             honest -- the shared zero is the load-bearing one. -->
+        <dialog class="modal trade" id="dlg-journey">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="modal-title" id="journey-modal-title">The journey</div>
+                    <div class="modal-sub" id="journey-modal-sub"></div>
+                </div>
+                <button type="button" class="modal-x" data-close>&#10005;</button>
+            </div>
+            <div class="modal-body">
+                <div class="glass-panel panel">
+                    <div class="panel-head">
+                        <span class="panel-title">&#128200; prop vs hedge</span>
+                        <span class="hint">prop % on the left, hedge $ on the right, and zero on the same line for both so a crossing can be trusted. One step per event, not one point per reading. Drag to pan, scroll to zoom.</span>
+                    </div>
+                    <div class="panel-body">
+                        <div id="journey-curve" style="width:100%"></div>
+                        <div class="hint" id="journey-curve-empty"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        </dialog>
+
         <dialog class="modal trade" id="dlg-hedge">
         <div class="modal-card">
             <div class="modal-head">
@@ -2460,17 +2490,7 @@
                            name="opening_balance">
                 </label>
                 <label>Hedge losses already taken on this account
-                    <span class="hint"><b>Blank carries whatever the last dead
-                        lineage did not pay back</b> — a frozen K returns the
-                        sunk it was struck on, so a challenge that climbed
-                        before it died leaves a shortfall, and that money has
-                        to walk into this stake or every K here is struck
-                        light. Type <b>0</b> to write it off instead; blank and
-                        0 mean opposite things. Also fill it in when the
-                        account played earlier phases whose hedge losses are
-                        NOT on this system's books: read them off the float's
-                        statement and round DOWN. The fee does not go here; it
-                        is added for you.</span>
+                    <span class="hint">Blank carries whatever the last dead lineage did not pay back — a frozen K returns the sunk it was struck on, so a challenge that climbed before it died leaves a shortfall, and that money has to walk into this stake or every K here is struck light. Type 0 to write it off instead; blank and 0 mean opposite things. Also fill it in when the account played earlier phases whose hedge losses are NOT on this system’s books: read them off the float’s statement and round DOWN. The fee does not go here; it is added for you.</span>
                     <input type="number" step="any" id="buy-carried"
                            name="carried_in" placeholder="0.00">
                 </label>

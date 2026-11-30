@@ -6799,6 +6799,64 @@ reset ${reset.accounts} account(s) to eval1 and `
            `hedgePick` SURVIVES the close: the 20s refresh still fetches that
            account's detail, so reopening is instant and the Fund / Withdraw
            buttons keep acting on the row you last looked at. */
+        /* ---- the journey of one lineage ---------------------------------
+
+           Everything here is the lesson the hedge curve beside it already
+           paid for. `vegaEmbed` tears the container down and rebuilds it,
+           so it runs once per spec and not once per poll; and a chart
+           cannot be drawn into a dialog that is shut -- Vega measures a
+           zero-width box, caches that, and the panel is then blank when the
+           dialog is finally opened. So the stamp is cleared on open and the
+           first VISIBLE render always draws. */
+        let journeyOpen = false;
+        let journeyCurveStamp = null;
+
+        async function openJourney(accountId) {
+            const box = document.getElementById('journey-curve');
+            const empty = document.getElementById('journey-curve-empty');
+            document.getElementById('journey-modal-title').textContent =
+                'Account ' + accountId + ' — the journey';
+            document.getElementById('journey-modal-sub').textContent = '';
+            box.innerHTML = '';
+            empty.textContent = 'loading…';
+            journeyCurveStamp = null;
+            journeyOpen = true;
+            openModal('dlg-journey');
+
+            let d = null;
+            try { d = await getJSON('/factory/journey/' + accountId); }
+            catch (e) { empty.textContent = 'could not load: ' + e; return; }
+            if (!d || !d.ok || !d.spec) {
+                empty.textContent = (d && d.reason)
+                    ? d.reason
+                    : 'nothing recorded for this lineage yet';
+                return;
+            }
+            const st = (d.stages || []).map(s => s.stage + ' ' + (s.outcome || ''));
+            document.getElementById('journey-modal-sub').textContent =
+                st.join('  ·  ') + '  ·  ' + (d.events || []).length + ' events';
+            if (typeof vegaEmbed === 'undefined') {
+                empty.textContent = 'chart library unavailable (offline?)';
+                return;
+            }
+            empty.textContent = '';
+            journeyCurveStamp = JSON.stringify(d.spec);
+            await vegaEmbed('#journey-curve', d.spec,
+                            { actions: false, renderer: 'canvas',
+                              tooltip: chartTooltip('#journey-curve') });
+        }
+
+        document.getElementById('journey-stages')
+            .addEventListener('click', (e) => {
+                const tr = e.target.closest('[data-journey]');
+                if (tr) openJourney(Number(tr.dataset.journey));
+            });
+
+        dlg('dlg-journey').addEventListener('close', () => {
+            journeyOpen = false;
+            journeyCurveStamp = null;
+        });
+
         dlg('dlg-hedge').addEventListener('close', () => {
             hedgeOpen = false;
             // The canvas inside a shut dialog is measured at zero on the next
@@ -7074,7 +7132,14 @@ reset ${reset.accounts} account(s) to eval1 and `
                                  // Same instant: `seq` is the only thing that
                                  // can still order two stages of one attempt.
                                  : (y[1].seq || 0) - (x[1].seq || 0)));
-            document.getElementById('journey-stages').innerHTML = rows.map(([a, s]) => '<tr>'
+            /* CLICK A STAGE, SEE THE LIFE IT BELONGS TO. The row already
+               names the account; what it cannot show in twelve numeric
+               columns is the SHAPE -- when the prop climbed and what the
+               hedge was doing while it did. `data-journey` carries the
+               account, not the stage: a stage is a window onto one lineage's
+               life and the chart draws the whole of it, with the boundaries
+               marked. */
+            document.getElementById('journey-stages').innerHTML = rows.map(([a, s]) => '<tr class="rowlink" data-journey="' + a.account_id + '" title="open this lineage\u2019s journey">'
                 + '<td class="num lead">' + a.account_id + '</td>'
                 + '<td>' + s.stage + '</td>'
                 + '<td>' + jPill(s.outcome) + '</td>'

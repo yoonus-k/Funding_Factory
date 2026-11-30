@@ -184,6 +184,19 @@ def journey(limit: int = 40):
         return factory.journey(conn, limit=limit)
 
 
+@router.get("/factory/journey/{account_id}", dependencies=[DASHBOARD])
+def journey_curve(account_id: int):
+    """One lineage's prop climb and hedge cost over a shared timeline.
+
+    Its own endpoint rather than a field on `/factory/journey`: that one is
+    the aggregate across every attempt and is polled, and a per-lineage
+    event series on it would make the list page pay for a chart nobody has
+    opened yet.
+    """
+    with get_db() as conn:
+        return factory.journey_curve(conn, int(account_id))
+
+
 @router.post("/factory/lineage/preview", dependencies=[DASHBOARD])
 def lineage_preview(body: dict):
     """What buying this would freeze. Writes nothing.
