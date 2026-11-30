@@ -1299,6 +1299,92 @@ CARRIED_IN_SQL = """
 """
 
 
+def outstanding_carry(conn: sqlite3.Connection) -> dict:
+    """**WHAT THE CHAIN HAS SPENT AND NOT RECOVERED, STILL UNCARRIED.**
+
+    A frozen K does not return the whole sunk, and that is by design rather
+    than by accident: K is struck on the sunk at the START of a stage and I5
+    forbids re-deriving it mid-stage -- the -$76,717 lesson in this module's
+    own header. So a challenge that CLIMBED before it died bled the hedge on
+    the way up, the sunk it owes grew, and the blow-up returns only the figure
+    K was struck on. The difference is real money.
+
+    **It is not missing from the books.** The loss is `hedge_position`
+    realised P&L and `fleet.bankroll`'s `net` has always counted it. What it
+    was missing from is the NEXT lineage's `sunk_cost` -- so the successor's K
+    was struck as though the chain had broken even, the hedge was under-sized,
+    and `payout_plan`'s break-even said the chain was square while it was
+    still short. Measured on this box: account 1 blew in eval2 on 17 Nov
+    owing 37.82, and account 2 was opened ninety-four seconds later with
+    `carried_in: 0.0`.
+
+    **Derived, never stored, and that is what makes double-carrying
+    impossible.**
+
+        outstanding = SUM(every closed lineage's shortfall)
+                    - SUM(every lineage's carried_in)
+
+    A flag saying "this one has been carried" would be a second source of
+    truth that can disagree with the figure it guards; subtracting what has
+    already been handed on cannot. It reaches 0 exactly when every dollar the
+    chain failed to recover sits in some successor's stake, and it is
+    self-correcting if a carry is later edited -- which `edit_lineage` allows.
+
+    The shortfall expression is `_lineage_net` negated, spelled the same way
+    here as in `factory._lineage_net` and `factory.journey`, because three
+    spellings of "net" is how the number an operator reads as the answer stops
+    being it. A lineage that GRADUATED owing money counts too: `graduate`
+    retires the hedge on the reasoning that the lineage has paid for itself,
+    and a negative net is the case where it has not -- which is invariant I11
+    seen from the bookkeeping end.
+    """
+    row = conn.execute("""
+        SELECT COALESCE(SUM(MAX(0, short)), 0) AS shortfall FROM (
+            SELECT (SELECT COALESCE(SUM(ABS(amount)),0) FROM cash_flow c
+                     WHERE c.account_id=a.account_id AND c.kind='eval_fee')
+                 + """ + CARRIED_IN_SQL.format(acct="a.account_id") + """
+                 + (SELECT COALESCE(SUM(exec_cost),0) FROM hedge_position h
+                     WHERE h.account_id=a.account_id)
+                 - (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position h
+                     WHERE h.account_id=a.account_id)
+                 - (SELECT COALESCE(SUM(amount),0) FROM cash_flow c
+                     WHERE c.account_id=a.account_id AND c.kind='payout')
+                   AS short
+              FROM prop_account a JOIN hedge_ledger l USING (account_id)
+             WHERE a.closed_at IS NOT NULL)""").fetchone()
+    spent = round(float(row["shortfall"] or 0.0), 2)
+    carried = round(float(conn.execute(
+        "SELECT COALESCE(SUM(carried_in), 0) FROM hedge_ledger"
+    ).fetchone()[0] or 0.0), 2)
+    amount = round(max(0.0, spent - carried), 2)
+
+    # WHICH lineages, so the purchase dialog can say where the figure came
+    # from. A number with no provenance on the one form that can invert this
+    # model's incentive is a number the operator is right not to trust.
+    rows = conn.execute("""
+        SELECT a.account_id, a.label, a.close_reason, a.closed_at,
+               (SELECT COALESCE(SUM(ABS(amount)),0) FROM cash_flow c
+                 WHERE c.account_id=a.account_id AND c.kind='eval_fee')
+             + """ + CARRIED_IN_SQL.format(acct="a.account_id") + """
+             + (SELECT COALESCE(SUM(exec_cost),0) FROM hedge_position h
+                 WHERE h.account_id=a.account_id)
+             - (SELECT COALESCE(SUM(realised_pnl),0) FROM hedge_position h
+                 WHERE h.account_id=a.account_id)
+             - (SELECT COALESCE(SUM(amount),0) FROM cash_flow c
+                 WHERE c.account_id=a.account_id AND c.kind='payout')
+               AS short
+          FROM prop_account a JOIN hedge_ledger l USING (account_id)
+         WHERE a.closed_at IS NOT NULL
+         ORDER BY a.closed_at DESC""").fetchall()
+    sources = [{"account_id": int(r["account_id"]),
+                "label": r["label"], "close_reason": r["close_reason"],
+                "closed_at": r["closed_at"],
+                "unrecovered": round(float(r["short"]), 2)}
+               for r in rows if float(r["short"] or 0.0) > 0.005]
+    return {"amount": amount, "unrecovered_total": spent,
+            "already_carried": carried, "sources": sources}
+
+
 def set_carried_in(conn: sqlite3.Connection, account_id: int,
                    amount: float) -> float:
     """Record what this lineage walked in owing. Once, at open.

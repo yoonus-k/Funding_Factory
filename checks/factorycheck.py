@@ -97,8 +97,19 @@ def fresh(**policy) -> sqlite3.Connection:
     return conn
 
 
-def open_one(conn) -> int:
-    r = factory.open_lineage(conn, {"firm_id": "wb"}, actor="check")
+def open_one(conn, **extra) -> int:
+    """Buy a challenge. `**extra` goes straight into the body.
+
+    **A PURCHASE THAT NAMES NO STAKE NOW CARRIES THE CHAIN'S SHORTFALL**
+    (`factory._carry_default`), which is the whole of I9 -- so a check that
+    wants a lineage opened on its fee ALONE has to say so, with
+    `carried_in=0`. That is not a workaround: a test measuring the friction
+    estimator must not also be measuring the carry, or neither figure is
+    attributable when it moves.
+    """
+    body = {"firm_id": "wb"}
+    body.update(extra)
+    r = factory.open_lineage(conn, body, actor="check")
     assert r["ok"], r
     return int(r["account_id"])
 
@@ -202,6 +213,91 @@ def test_failing_costs_nothing():
         r = factory.advance(conn, {"outcome": "blown"}, actor="check")
         assert r["ok"], r
         check(f"{label}: lineage net", r["net_result"], 0.0)
+
+
+def test_an_unrecovered_shortfall_walks_into_the_next_lineage():
+    print("\n2b. what a frozen K did not return is carried, not dropped (I9)")
+    conn = fresh()
+    first = open_one(conn)
+    led = hedger.read_ledger(conn, first)
+    sunk = float(led["sunk_cost"])
+
+    # **A FROZEN K DOES NOT RETURN THE WHOLE SUNK.** K is struck on the sunk
+    # at the start of the stage and I5 forbids re-deriving it mid-stage, so a
+    # challenge that climbed before it died bled the hedge on the way up and
+    # the blow-up returns only the figure K was struck on. Live, account 1
+    # came back 37.82 short of 600. Reproduced by settling the fail at less
+    # than the sunk rather than at it, which is what friction does.
+    short = 37.82
+    hedge_settled(conn, first, sunk - short)
+    r = factory.advance(conn, {"outcome": "blown"}, actor="check")
+    assert r["ok"], r
+    check("the blow-up is short", r["net_result"], -short)
+    check("and it says so", r["unrecovered"], short)
+
+    # Derived, so nothing had to remember to write it down.
+    carry = hedger.outstanding_carry(conn)
+    check("outstanding carry", carry["amount"], short)
+    assert [s["account_id"] for s in carry["sources"]] == [first], carry
+
+    # **THE WHOLE POINT: a purchase that names nothing now carries it.** This
+    # is the line that was wrong live -- account 2 opened at `carried_in: 0.0`
+    # ninety-four seconds after account 1 died owing 37.82.
+    second = open_one(conn)
+    led2 = hedger.read_ledger(conn, second)
+    check("successor carried_in", led2["carried_in"], short)
+    check("successor sunk", led2["sunk_cost"], 600.0 + short)
+
+    # K is struck on the larger stake, which is the money part: under-sized
+    # cover is safe for I3 and still leaves the chain short at the payout.
+    allow = float(led2["friction_allowance"])
+    k_fresh = 600.0 / (10.0 - allow)
+    k_true = (600.0 + short) / (10.0 - allow)
+    assert float(led2["k_per_percent"]) > k_fresh, led2["k_per_percent"]
+    check("K on the true stake", led2["k_per_percent"], k_true, tol=0.01)
+
+    # **AND I3 STILL HOLDS, WHICH IS THE ONE THING THAT COULD MAKE THIS
+    # CHANGE DANGEROUS.** "Hedge gain at exactly MLL% equals sunk -- NEVER
+    # more", because over-cover means failing the challenge pays better than
+    # passing it, and `hedger.py` names that the one direction this system
+    # must not drift in. The carry raises the gain, so the question is whether
+    # it raises it past the stake: it does not, because it raised the stake by
+    # the same amount. Gain and sunk move together or this check fails.
+    gain = float(led2["k_per_percent"]) * 10.0
+    check("a max loss returns the TRUE stake", gain, 600.0 + short, tol=0.01)
+    assert gain <= float(led2["sunk_cost"]) + 0.01, (
+        "the carry over-covered: failing would pay more than was sunk")
+
+    # And the chain is square, so the figure is not offered twice.
+    check("nothing left to carry",
+          hedger.outstanding_carry(conn)["amount"], 0.0)
+
+
+def test_a_shortfall_can_be_written_off_but_only_on_purpose():
+    print("\n2c. an explicit zero writes the shortfall off; silence does not")
+    conn = fresh()
+    first = open_one(conn)
+    sunk = float(hedger.read_ledger(conn, first)["sunk_cost"])
+    hedge_settled(conn, first, sunk - 40.0)
+    assert factory.advance(conn, {"outcome": "blown"}, actor="check")["ok"]
+
+    # **SILENCE AND ZERO MEAN OPPOSITE THINGS HERE**, which is the same rule
+    # `keep_cash` and `reseat` were each fixed for -- asserted in both
+    # directions, so the default cannot quietly become the destructive answer
+    # again. Silence carrying the money is covered by the check above; this
+    # one is the operator declining to chase it.
+    r = factory.open_lineage(conn, {"firm_id": "wb", "carried_in": 0},
+                             actor="check")
+    assert r["ok"], r
+    led = hedger.read_ledger(conn, int(r["account_id"]))
+    check("explicit 0 is honoured", led["carried_in"], 0.0)
+    check("so the stake is the fee alone", led["sunk_cost"], 600.0)
+
+    # Written off, not forgotten: the chain still knows it is down 40, so the
+    # figure is still offered to the NEXT purchase rather than vanishing. A
+    # write-off is the operator declining to chase it on THIS lineage, not
+    # the books agreeing it never happened.
+    check("still outstanding", hedger.outstanding_carry(conn)["amount"], 40.0)
 
 
 def test_full_journey():
@@ -4040,7 +4136,12 @@ def test_k_learns_what_the_hedge_actually_paid():
     # And the next attempt is sized to cover it. a = phi x MLL = 0.6 points,
     # so K = 600/(10 - 0.6) = 63.83 -- and 63.83 x 10 x 0.94 = 600.00, which
     # is the whole point: a full max-loss returns the sunk cost exactly.
-    second = open_one(conn)
+    # `carried_in=0` isolates the estimator: this lineage opens on its fee
+    # alone, so `k1` prices the measured friction RATE and nothing else. With
+    # the carry left to default it would also be covering account `acct`'s
+    # 36.00 of unrecovered sunk and 63.83 would read 67.66 -- a true figure
+    # answering a different question.
+    second = open_one(conn, carried_in=0)
     led2 = hedger.read_ledger(conn, second)
     k1 = float(led2["k_per_percent"])
     check("the next K covers it", k1, 600.0 / (10.0 - 0.6), tol=0.01)
@@ -4059,7 +4160,7 @@ def test_k_learns_what_the_hedge_actually_paid():
           hedger.Friction.load(conn).shortfall, before, tol=1e-9)
 
     # -- and a stage that barely moved is not a measurement ----------------
-    third = open_one(conn)
+    third = open_one(conn, carried_in=0)
     k2 = float(hedger.read_ledger(conn, third)["k_per_percent"])
     before = hedger.Friction.load(conn).shortfall
     _blow_a_stage(conn, third, lost_pct=0.2, recovered=k2 * 0.2 * 0.5)
@@ -5486,6 +5587,10 @@ def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
     test_failing_costs_nothing()
+    test_an_unrecovered_shortfall_walks_into_the_next_lineage()
+    test_a_shortfall_can_be_written_off_but_only_on_purpose()
+    test_an_unrecovered_shortfall_walks_into_the_next_lineage()
+    test_a_shortfall_can_be_written_off_but_only_on_purpose()
     test_full_journey()
     test_sequential_only()
     test_k_is_frozen_inside_a_stage()

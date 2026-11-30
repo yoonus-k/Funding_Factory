@@ -123,7 +123,8 @@ def _effective_target(plan: dict | None, p) -> float:
     return float(p.target_points)
 
 
-def _resolve_stake(body: dict, fee: float) -> tuple[float, float]:
+def _resolve_stake(conn: sqlite3.Connection, body: dict,
+                   fee: float) -> tuple[float, float]:
     """`(sunk, carried_in)` from whatever the caller spelled it as.
 
     **THE FORM ASKS FOR THE PART IT CANNOT KNOW, not the total.** It used to
@@ -143,13 +144,67 @@ def _resolve_stake(body: dict, fee: float) -> tuple[float, float]:
     """
     carried = body.get("carried_in")
     if carried not in (None, ""):
+        # An EXPLICIT figure, including an explicit 0, which is the operator
+        # writing the shortfall off. `not in (None, "")` is what keeps those
+        # two apart, and it has to: silence and zero mean opposite things
+        # here, exactly as they do for `keep_cash` and `reseat`.
         carried = abs(float(carried))
         return fee + carried, carried
     sunk = body.get("sunk_cost")
-    if sunk in (None, ""):
+    if sunk not in (None, ""):
+        sunk = abs(float(sunk))
+        return sunk, max(0.0, sunk - fee)
+
+    # **SILENCE USED TO MEAN ZERO, AND ZERO WAS WRONG.** A frozen K does not
+    # return the whole sunk (I5, and `hedger.outstanding_carry` has the
+    # arithmetic), so a chain that has buried a challenge is owed money its
+    # successor must recover before `payout_plan` can honestly call the chain
+    # square. It was dropped: account 1 blew owing 37.82 and account 2 opened
+    # ninety-four seconds later at `carried_in: 0.0`, so every K on it was
+    # struck 4% light and its break-even read 1.3007% against a true 1.3623%.
+    #
+    # **The default is to carry, and that is the direction the repo's own rule
+    # points.** `keep_cash` and `reseat` were both fixed because a caller that
+    # said nothing was taken to have asked for the destructive outcome; here
+    # the destructive outcome is the ZERO -- it silently writes off real money
+    # and under-sizes the hedge. Under-cover is the safe direction for I3, so
+    # nothing is put at risk by defaulting the other way; what is at risk is
+    # the operator believing a target has cleared a chain that it has not.
+    #
+    # A write-off stays one keystroke away: pass `carried_in: 0`.
+    return _carry_default(conn, fee)
+
+
+def _carry_default(conn: sqlite3.Connection, fee: float) -> tuple[float, float]:
+    """`(sunk, carried_in)` for a purchase that named neither.
+
+    Wrapped so `open_preview` and `open_lineage` cannot drift, and so a
+    failure to read the chain degrades to the OLD behaviour rather than
+    refusing a purchase. A buy that cannot happen because the carry lookup
+    broke would be this fix costing more than the bug: the fee is a real
+    charge on a card and the operator is standing at the dialog.
+
+    **The fallback ALERTS rather than passing quietly.** Opening at the fee
+    alone is precisely the defect this function exists to end, so a silent
+    retreat to it would reinstate the bug under a `try`. This module has no
+    logger and should not grow one for a line nobody reads; an alert is the
+    surface the operator already watches.
+    """
+    try:
+        carry = max(0.0, round(float(
+            hedger.outstanding_carry(conn)["amount"]), 2))
+    except Exception as exc:
+        safety.raise_alert(
+            conn, "carry_lookup_failed", "warn",
+            "could not work out what the previous lineage left owing - this "
+            "purchase opened at its fee alone, so check carried-in by hand",
+            dedupe_key="carry_lookup_failed",
+            detail={"error": repr(exc), "fee": fee,
+                    "note": "hedger.outstanding_carry raised. The stake may "
+                            "be short by whatever the last blow-up did not "
+                            "recover; `edit_lineage` corrects it."})
         return fee, 0.0
-    sunk = abs(float(sunk))
-    return sunk, max(0.0, sunk - fee)
+    return fee + carry, carry
 
 
 def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
@@ -243,7 +298,7 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # Left at the 600 default instead, K would be a quarter of what it should
     # be, a blow-up would return 638, and the system would report a lineage
     # that settled at zero while 1,762 of it did not come back.
-    sunk, carried = _resolve_stake(body, fee)
+    sunk, carried = _resolve_stake(conn, body, fee)
 
     # **THERE IS NO SECOND ANSWER TO "WHAT PAID FOR THIS".** A prop firm is
     # paid by card, out of your own money. The hedge float is money sitting at
@@ -329,6 +384,29 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # `hedger.effectiveness` -- because it is the only component of the stake
     # with no row of its own anywhere else.
     hedger.set_carried_in(conn, account_id, carried)
+
+    # **THE ALERT DOES NOT OUTLIVE ITS CONDITION.** `advance` raises
+    # `lineage_shortfall:<id>` naming money a dead lineage did not recover,
+    # and the whole of what it asks for is that the figure walk into the next
+    # purchase. It just has. Leaving the alert up would teach the operator to
+    # scroll past an alert that is already answered, which is the lesson
+    # `recon_drift` cost 2,154 repeats to learn.
+    #
+    # Keyed by the SOURCE lineage, not this one, and cleared only when the
+    # chain is square -- a partial carry leaves it standing, because it is
+    # still true. `outstanding_carry` is re-read AFTER the write for exactly
+    # that reason: the question is what is left, not what was taken.
+    if carried > 0.005:
+        try:
+            left = hedger.outstanding_carry(conn)
+            if float(left["amount"]) <= 0.005:
+                for src in left.get("sources") or []:
+                    safety.clear_alert(
+                        conn, f"lineage_shortfall:{src['account_id']}")
+        except Exception:
+            # The carry is recorded; a stale alert is cosmetic beside it.
+            pass
+
     safety.audit(conn, actor, "factory.open_lineage", "prop_account", account_id,
                  after={"fee": fee, "sunk_cost": sunk, "carried_in": carried,
                         "phase": stage,
@@ -376,7 +454,7 @@ def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
         start = abs(float(given))
     opening = body.get("opening_balance")
     opening = start if opening in (None, "") else abs(float(opening))
-    sunk, carried = _resolve_stake(body, fee)
+    sunk, carried = _resolve_stake(conn, body, fee)
 
     q = hedger.quote(conn, firm, stage, sunk_cost=sunk,
                      start_balance=start, entry_balance=opening)
@@ -404,6 +482,20 @@ def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
     # that form that can quietly invert the model's incentive.
     claimed = round(carried, 2)
 
+    # **WHERE THAT NUMBER CAME FROM, because the dialog pre-fills it now.**
+    # `_resolve_stake` defaults carried-in to whatever the chain has spent and
+    # not recovered, which is right and is also a figure appearing in a box
+    # the operator did not type -- and this is the one field on the form that
+    # can invert the model's incentive. So the preview carries the derivation
+    # beside it: the total, what has already been handed on, and which dead
+    # lineages it is owed by. A pre-filled number with no provenance is a
+    # number the operator is right to distrust and wrong to accept.
+    try:
+        chain = hedger.outstanding_carry(conn)
+    except Exception as exc:
+        chain = {"amount": 0.0, "unrecovered_total": 0.0,
+                 "already_carried": 0.0, "sources": [], "error": repr(exc)}
+
     # And what a lineage may NOT open at. Reported rather than refused,
     # because a preview whose job is to explain cannot answer "no" and stop
     # there -- the dialog disables the button and shows this.
@@ -429,6 +521,9 @@ def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
         bankroll=bank.get("available"),
         blocked=blocked,
         claimed_over_fee=claimed, carried_in=claimed,
+        carry_available=float(chain.get("amount") or 0.0),
+        carry_sources=chain.get("sources") or [],
+        carry_already=float(chain.get("already_carried") or 0.0),
         capacity_lots=float(cap["lots"]),
         capacity_action=str(cap["action"]),
         prop_lots_affordable=(float(cap["lots"]) / lots) if lots > 0 else None,

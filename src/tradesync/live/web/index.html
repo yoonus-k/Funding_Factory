@@ -2460,12 +2460,17 @@
                            name="opening_balance">
                 </label>
                 <label>Hedge losses already taken on this account
-                    <span class="hint">leave blank for a challenge you are
-                        buying now — there are none yet. Fill it in only when
-                        the account played earlier phases whose hedge losses
-                        are NOT on this system's books: read them off the
-                        float's statement and round DOWN. The fee does not go
-                        here; it is added for you.</span>
+                    <span class="hint"><b>Blank carries whatever the last dead
+                        lineage did not pay back</b> — a frozen K returns the
+                        sunk it was struck on, so a challenge that climbed
+                        before it died leaves a shortfall, and that money has
+                        to walk into this stake or every K here is struck
+                        light. Type <b>0</b> to write it off instead; blank and
+                        0 mean opposite things. Also fill it in when the
+                        account played earlier phases whose hedge losses are
+                        NOT on this system's books: read them off the float's
+                        statement and round DOWN. The fee does not go here; it
+                        is added for you.</span>
                     <input type="number" step="any" id="buy-carried"
                            name="carried_in" placeholder="0.00">
                 </label>
