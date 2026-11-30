@@ -905,7 +905,38 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
             stage=excluded.stage, sunk_cost=excluded.sunk_cost,
             k_per_percent=excluded.k_per_percent,
             friction_allowance=excluded.friction_allowance,
-            friction_accrued=0, stage_hedge_pnl=0, stage_trades=0,
+            -- **A RE-FREEZE IS NOT A NEW STAGE, AND THIS RESET COULD NOT
+            -- TELL THEM APART.** Zeroing the stage counters is right at a
+            -- real boundary: a new stage has accrued nothing yet. It is
+            -- wrong for the OTHER caller. `edit_lineage` re-freezes the
+            -- SAME stage to correct a mis-typed fee or carried-in, and this
+            -- line threw away everything the stage had measured so far.
+            --
+            -- Measured on this box, 1 Dec 2026. Account 2 was funded and
+            -- mid-climb with three settled pairs behind it:
+            -- `stage_hedge_pnl` -244.76, `friction_accrued` 0.98. A
+            -- carried-in correction of 37.82 -- bookkeeping, not a stage
+            -- change -- reset all three to zero. The money was not lost
+            -- (`hedge_stage` keeps its own row and still read -244.762) but
+            -- the ledger's copy is what the Sunk & cover card reads, so
+            -- `recovered_banked` went to 0.00 and the card jumped from
+            -- -9.04 net and 98% covered to **+236.70 and 125% covered** --
+            -- which is F4's own signature, over-cover, reported on a
+            -- lineage that was in fact correctly covered. An edit that
+            -- changes no position made the one card the design is checked
+            -- against say the thing it exists to detect.
+            --
+            -- `hedge_ledger.x` is the row as it stands, `excluded.x` the one
+            -- proposed, and SQLite evaluates every right-hand side against
+            -- the OLD row -- so comparing the two stage names here is the
+            -- pre-update stage against the incoming one, which is exactly
+            -- the question "is this a boundary or a correction?".
+            friction_accrued=CASE WHEN hedge_ledger.stage=excluded.stage
+                                  THEN hedge_ledger.friction_accrued ELSE 0 END,
+            stage_hedge_pnl=CASE WHEN hedge_ledger.stage=excluded.stage
+                                 THEN hedge_ledger.stage_hedge_pnl ELSE 0 END,
+            stage_trades=CASE WHEN hedge_ledger.stage=excluded.stage
+                              THEN hedge_ledger.stage_trades ELSE 0 END,
             lambda_exec=excluded.lambda_exec,
             lambda_basis=excluded.lambda_basis,
             friction_state=excluded.friction_state,

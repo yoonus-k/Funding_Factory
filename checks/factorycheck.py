@@ -300,6 +300,48 @@ def test_a_shortfall_can_be_written_off_but_only_on_purpose():
     check("still outstanding", hedger.outstanding_carry(conn)["amount"], 40.0)
 
 
+def test_a_refreeze_keeps_what_the_stage_has_already_measured():
+    print("\n2d. correcting the stake does not erase the stage's own record")
+    conn = fresh()
+    acct = open_one(conn)
+
+    # Three settled round turns on the OPEN stage, the way production
+    # records them: the ledger accumulates `stage_hedge_pnl` gross and
+    # `friction_accrued` separately.
+    for pnl, cost in ((-120.0, 0.31), (-80.0, 0.33), (-44.76, 0.34)):
+        hedge_settled(conn, acct, pnl, cost)
+    led = hedger.read_ledger(conn, acct)
+    check("the stage has measured its bleed", led["stage_hedge_pnl"], -244.76)
+    check("...and what it cost to run", led["friction_accrued"], 0.98)
+    check("...over three round turns", led["stage_trades"], 3)
+
+    # **A CARRIED-IN CORRECTION IS BOOKKEEPING, NOT A STAGE BOUNDARY.** It
+    # re-freezes K on a corrected stake, which I5 permits because the INPUT
+    # was wrong and not because the hedge lost money. What it must not do is
+    # throw away what the stage has already measured. It did: the upsert
+    # zeroed all three, `recovered_banked` went to 0.00, and the Sunk & cover
+    # card reported 125% covered -- F4's own signature -- on a lineage that
+    # was correctly covered. Measured on account 2, 1 Dec 2026.
+    r = factory.edit_lineage(conn, {"account_id": acct, "carried_in": 37.82},
+                             actor="check")
+    assert r["ok"], r
+    led2 = hedger.read_ledger(conn, acct)
+    check("the correction landed", led2["carried_in"], 37.82)
+    check("...and K was re-struck on it", led2["sunk_cost"], 637.82)
+    check("the bleed SURVIVES the correction",
+          led2["stage_hedge_pnl"], -244.76)
+    check("...so does its cost", led2["friction_accrued"], 0.98)
+    check("...and so does the count", led2["stage_trades"], 3)
+
+    # And a REAL boundary still clears them, or the next stage opens
+    # carrying the last one's bill.
+    hedger.start_stage(conn, acct, stage="funded")
+    led3 = hedger.read_ledger(conn, acct)
+    check("a real stage boundary still resets", led3["stage_hedge_pnl"], 0.0)
+    check("...both counters", led3["friction_accrued"], 0.0)
+    check("...and the trade count", led3["stage_trades"], 0)
+
+
 def test_full_journey():
     print("\n3. a full journey settles at the workbook figure")
     conn = fresh()
@@ -5589,8 +5631,7 @@ def main() -> int:
     test_failing_costs_nothing()
     test_an_unrecovered_shortfall_walks_into_the_next_lineage()
     test_a_shortfall_can_be_written_off_but_only_on_purpose()
-    test_an_unrecovered_shortfall_walks_into_the_next_lineage()
-    test_a_shortfall_can_be_written_off_but_only_on_purpose()
+    test_a_refreeze_keeps_what_the_stage_has_already_measured()
     test_full_journey()
     test_sequential_only()
     test_k_is_frozen_inside_a_stage()
