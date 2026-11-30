@@ -70,6 +70,33 @@ Four faults, and the first two are the ones that matter:
    series.** Over 400 fleets the true low was below the reported one in 122
    of them, by a mean of $268 and a worst of $593.
 
+5. **"A day" meant two different things in the two modes**, and the default
+   preset is the only one that cares. Single-account mode had no notion of
+   how many trades fit in a session — a day ended only when the daily profit
+   cap filled or one losing trade spent the allowance — while the fleet had a
+   fixed trade budget and no early stop at all. With no consistency rule that
+   is invisible, because nothing economic reads the day. FTMO 1-Step has a
+   50% rule, and the keystone check failed on it in **396 of 400 runs**: 260
+   trades over 10 challenges against 35 over 4, seven times the trading, on
+   the preset the page opens with.
+
+   Three faults underneath, each found by chasing the next divergence rather
+   than reasoning about it: the two modes closed the day on different tests;
+   a **rebuy was eating a trading slot** in the fleet, because `stepAccount`
+   had no way to tell a trade from a bookkeeping step; and single mode closed
+   the day lazily on the way into the next trade while the fleet closed it at
+   the end of the session — one event apart, which is exactly where a death
+   lands.
+
+   A day now ends the same way in both: the trade budget is spent, or the
+   profit cap leaves no useful room, or the daily loss allowance is gone.
+   Single-account mode gained a `Trades / day` setting to say so. The
+   keystone holds at **every** trade rate tested (1, 2, 3, 4, 5, 8) for all
+   four products under both K policies, and the three `cons: 0` products are
+   bit-identical to before — the proof that the day model is economically
+   inert without a consistency rule. FTMO moved: target 4.38 → 4.40%, float
+   $7,750 → $7,450.
+
 **The keystone check holds again, and harder than before.** A one-lineage
 fleet and the single-account model are now **identical on all 800 seeds under
 both K policies** — not close, identical — which is what caught fault 3: it

@@ -316,6 +316,7 @@ be shown failing on a deliberately broken fixture before it is trusted.
 | **I8** | The sum of per-lineage sunk equals the float's own drawdown, ± recorded exec cost | reconciliation; catches everything above late but catches it |
 | **I9** | A new lineage's `sunk_cost` opens at `fee + carried_in`, where `carried_in` is whatever the previous one did not recover | added 30 Nov; see below |
 | **I10** | Every cost projection charges the bleed `K × span × (1 + friction)`, never `K × span` | added 30 Nov; see below |
+| **I11** | `graduate` retires the hedge only when the lineage's sunk is actually CLEARED, not merely because a payout was taken | added 30 Nov; see below |
 
 **I9 and I10 are the two the simulator got wrong**, and both only bite once
 I5 is enforced — which is why they were invisible while the research page was
@@ -337,6 +338,35 @@ does not do today — it closes the lineage and the remainder is dropped.
 > **Do NOT fix I9 by re-striking K.** That is the -$76,717 bug in `hedger.py`'s
 > own header, and I5 forbids it. The remainder belongs in the NEXT stage's
 > starting sunk, which is a stage boundary and therefore allowed.
+
+**I11 — "it has paid for itself" is an assumption, and one product breaks
+it.** `factory.graduate` says so in its own docstring — *"Take the first
+payout. The account leaves the factory for the ladder. It has paid for
+itself, so hedging it is over"* — and then retires the ledger, zeroes K and
+revokes the mandate unconditionally. That is sound exactly when one payout
+clears the sunk, which is what the payout target is solved for. It is not
+always true, because the target is **capped at 90% of the funded max loss**
+and a lineage owing more than that cap can return cannot clear itself in one
+go.
+
+Measured over 2,000 lineages per product, sunk still outstanding at the
+moment the FIRST payout is taken:
+
+| product | lineages needing a 2nd payout | still owed at payout 1 (mean / p90) |
+|---|---|---|
+| FTMO 1-Step | 9.6% | $93 / $0 |
+| FN Stellar 1-Step | 9.1% | $40 / $0 |
+| FN Stellar 2-Step | 3.4% | $17 / $0 |
+| **FundingPips 2-Step** | **69.1%** | **$475 / $1,163** |
+
+On FundingPips the common case is the broken one: the account leaves the
+factory **unhedged while still owing**, and every figure the simulator
+reports for that product assumes the hedge is still on for the second
+payout. Two ways out, and it is a decision rather than a bug fix: refuse to
+graduate while `sunk_cost > 0` and keep hedging to the next payout (what the
+simulator models), or accept the remainder as a loss and say so out loud.
+Silently doing the second while the research page models the first is the
+one option that must not happen.
 
 **I10 — friction is paid on both legs.** `hedger.payout_plan` already has
 this right and says so in words: per 1% the account climbs, "the hedge costs
