@@ -47,15 +47,20 @@ it means for the plan.
    impossibility.
 6. **The float's low-water mark was a day-end sample** of an intra-day series.
 
-**Still missing, and both are things this document already asked for:**
+**Both remaining gaps were then built, the same day:**
 
-- **§7's correlation arm.** Only `independent` exists. Patched in by hand to
-  measure it: decorrelation is worth **about half the float**. That makes it
-  the single highest-leverage assumption in the design and the one with no
-  readout.
-- **§6's excursion model.** Still absent, so liquidation can only happen by
-  the float being *spent*, never by an adverse move against the open book.
-  Every P(liq) on the page is a floor.
+- **§7's correlation arm** is `Copied to all %`. Decorrelation is worth
+  **exactly double the float** — $8,000 against $16,000 for 3 lineages —
+  which makes it the single highest-leverage assumption in the design.
+- **§6's excursion model** is `Daily excursion %`. It defaults to 0, so
+  every P(liq) measured before it is still a floor, and the float that
+  clears deadlock turns out **not** to be the float that survives a margin
+  call: at $8,000 a 1% mean daily move against the book takes the
+  margin-call rate from 0.8% to 4.0%.
+
+Neither changes a number measured before it, by construction — both are off
+at their defaults and the independent, no-excursion arm was verified
+bit-identical across the full fleet sweep after the refactor.
 
 **And one thing neither document says, which the sweep made obvious.** §4 and
 §7 are not independent assumptions — they pull in opposite directions:

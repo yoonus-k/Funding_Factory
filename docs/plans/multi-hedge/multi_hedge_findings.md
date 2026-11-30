@@ -270,18 +270,53 @@ pays better than passing it.
 
 Stated plainly, because a model's gaps decide what its numbers are worth.
 
-- **No intra-trade excursion.** A trade resolves win-or-lose with no path, so
-  the only route to liquidation here is the float being *spent* down to the
-  floor — not an adverse move against open hedges. Real margin binds on
-  floating P&L, which this cannot see, so **every P(liquidation) above is a
-  floor, not an estimate**. The real figure is higher.
+- ~~**No intra-trade excursion.**~~ **Built 30 Nov** — `Daily excursion %`.
+  Once a day the instrument moves against the whole open book, drawn from an
+  exponential (the tail is the only part that liquidates anything). `K` is
+  already dollars per 1% of prop balance, so the floating loss is `ΣK × x`
+  and no contract specs are needed. It is *floating*: the hedge is not
+  closed and the float is not debited, it only asks whether the account
+  survives being that far offside.
+
+  **It defaults to 0**, so every figure in this document still stands as
+  written — and every P(liquidation) in them is still a floor. The default
+  stays 0 because the number is a property of the instrument and the
+  broker's leverage; guessing it would be the kind of invented input this
+  page exists to avoid. Set it from your own session range.
+
+  | float | x=0% | x=0.25% | x=0.5% | x=1% | x=2% |
+  |---|---|---|---|---|---|
+  | $8,000 | 0.8% | 1.5% | 2.3% | **4.0%** | **15.5%** |
+  | $12,000 | 0.0% | 0.0% | 0.0% | 0.0% | 0.8% |
+
+  **The float that clears deadlock is not the float that survives a margin
+  call.** At $8,000 a 1% mean daily move takes the margin-call rate from
+  0.8% to 4.0%; one step up it is gone.
 - **No cross-broker netting.** Each lineage's hedge is accounted independently;
   nothing offsets. For same-symbol-opposite-direction fleets this understates
   capacity.
 - **One firm per fleet.** The panel applies the chosen firm to every account.
   Mixed-firm fleets are the agreed live configuration and are not yet
   modelled.
-- **No correlation arm, and this is the biggest one.** The build plan is
+- ~~**No correlation arm.**~~ **Built 30 Nov** — `Copied to all %`, the
+  share of the trader's trades that reach every lineage at once instead of
+  the next one in the queue. The shared draw is one uniform tested against
+  each lineage's *own* win threshold, not one verdict pasted onto all of
+  them: same market move, different distances still to climb. Defaults to 0,
+  which is the round robin and is bit-identical to every figure above.
+
+  | float | c=0% | c=25% | c=50% | c=75% | c=100% |
+  |---|---|---|---|---|---|
+  | $6,000 | 2.5% | 13.8% | 24.3% | 30.3% | 77.3% |
+  | $8,000 | **0.8%** | 2.0% | 3.5% | 4.8% | 33.0% |
+  | $12,000 | 0.0% | 0.0% | 0.5% | 0.3% | 1.8% |
+  | $16,000 | 0.0% | 0.0% | 0.0% | 0.0% | **0.0%** |
+
+  **Decorrelation is worth exactly double the float** — $8,000 against
+  $16,000 — and a quarter of the trades being broadcast already triples the
+  failure rate at $8,000. The original note, which stands:
+
+  **~~No correlation arm, and this is the biggest one.~~** The build plan is
   explicit that the accounts are "deliberately decorrelated — different firms,
   different masters", and the simulator draws independently, so the default
   matches the design intent. What the plan also asks for and the simulator
