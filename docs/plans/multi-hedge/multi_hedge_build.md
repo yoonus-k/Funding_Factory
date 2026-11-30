@@ -380,6 +380,41 @@ them separately, or a safety factor tuned for one silently absorbs the other.
 Charging the bleed gross moved the simulator's p99 float by **+26% on FN
 Stellar 1-Step and +43% on FTMO 1-Step** on its own.
 
+### What the simulator assumes, and what the box must therefore do
+
+Added 30 Nov, after a sweep that compared the research page against this
+repository's live code line by line. **Every row is something the page's
+numbers depend on.** Four were found wrong in the page and fixed there; the
+rest are live-side obligations, and a box that does not honour one of them
+will not reproduce any figure the page reports.
+
+| # | the page assumes | where that lives live | state |
+|---|---|---|---|
+| 1 | K is frozen for a stage and re-struck only at a boundary | `hedger.start_stage`, **I5** | ✅ both |
+| 2 | the bleed costs `K × span × (1 + friction)` | `payout_plan` has it; the allocator does not | ⚠️ **I10** |
+| 3 | a blown lineage hands its unrecovered sunk to the next | `hedge_ledger.carried_in`, unset by `advance` | ⚠️ **I9** |
+| 4 | hedging stops only when the sunk is clear | `graduate` stops at payout 1 | ⚠️ **I11** |
+| 5 | the fee never debits the float | enforced live; was wrong on the page | ✅ both |
+| 6 | a payout retires the risk when REQUESTED, cash later | enforced live; was wrong on the page | ✅ both |
+| 7 | cover is sized per lineage, never off the shared pot | **I3** | ✅ both |
+| 8 | a blocked lineage does not trade | true only if copier-fed — see §4 of the simulator plan | ❓ **undecided** |
+| 9 | the lineages are decorrelated | different firms, different masters | ❓ costs 2× float if wrong |
+| 10 | a trading day holds `tpd` trades, ending early on the cap or the loss allowance | nothing live counts this | ❌ **not modelled live** |
+| 11 | no minimum trading days | every firm here has one | ❌ **not in the page** |
+| 12 | the daily loss line is monitoring only, never a kill | matches live today | ✅ both |
+| 13 | nothing else gates a trade | the news guard, the daily floor and the fleet cap all do | ❌ **not in the page** |
+
+Rows 11 and 13 both push the same way and neither is modelled: they **reduce
+the trades actually placed per day**, which stretches every lineage over more
+calendar days, which pushes every payout further behind its payout lag. The
+page's liquidity numbers are therefore optimistic on elapsed time even where
+they are right on money. Neither is hard to add — `tpd` is now a setting, so
+both are a multiplier on it — but until they are, read `days` as a floor.
+
+Row 10 is the inverse and is a live-side gap: the page now has one definition
+of a trading day and the box has none, so there is nothing on the live side to
+compare the consistency rule against.
+
 **I3 is the one to be most careful about.** On a shared float the temptation is
 to size against the shared balance; doing so makes cover depend on other
 accounts' outcomes, and the first time it over-covers, a max loss pays out more
