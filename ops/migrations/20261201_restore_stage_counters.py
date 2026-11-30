@@ -40,7 +40,16 @@ import argparse
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# The repo checkout keeps the package under `src/`; the VPS unpacks it at
+# /opt/tradesync with no `src`. Try both and let the import decide, rather
+# than assuming a depth -- running this from /tmp on the box raised
+# IndexError on `parents[2]` before the first line of work.
+_here = Path(__file__).resolve()
+for _cand in (*(p / "src" for p in _here.parents), *_here.parents,
+              Path.cwd() / "src", Path.cwd()):
+    if (_cand / "tradesync" / "live" / "db.py").exists():
+        sys.path.insert(0, str(_cand))
+        break
 
 from tradesync.live import db  # noqa: E402
 
@@ -52,7 +61,7 @@ def main() -> int:
     ap.add_argument("--dry", action="store_true", help="the default")
     args = ap.parse_args()
 
-    with db.connect() as conn:
+    with db.get_db() as conn:
         # The OPEN stage of every lineage with a ledger, and what that
         # stage's own row says it has measured. `hedge_stage.hedge_pnl` is
         # GROSS and `exec_cost` is separate -- the same convention the
