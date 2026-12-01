@@ -59,6 +59,29 @@ STALE_TARGET_LOCK = "stale_target_lock"
 # in three places would be three places to disagree, so it is one constant.
 TARGET_LOCK_REASON = "profit target reached -- waiting on the firm's pass"
 
+#: And the same discipline for the opposite condition. Written onto
+#: `routing_lock_reason` when the hedge agent REFUSES to mirror a prop trade.
+#:
+#: **A REFUSAL MEANS A PROP POSITION IS RUNNING NAKED**, and until now that
+#: was announced and nothing more -- the alert is critical, and a critical
+#: nobody is in front of is a sentence written to an empty room. The next
+#: trade down the same broken path is naked too, and the one after that.
+#:
+#: Holding the account back is this system acting on the PROP side, which it
+#: had never done and which was left open in the multi-hedge plan as a
+#: decision rather than a default. The decision is taken: hold it.
+#:
+#: **It is an ENTRY gate and never an exit** -- the third time that line is
+#: written in this repository, after the signal TTL and the pending-order
+#: race. The factory cannot and must not close a prop position; the lock
+#: stops the account being offered anything NEW. A position already open
+#: stays open and is still the operator's to deal with.
+#:
+#: Matched like the target lock so the page can tell this apart from a
+#: fail-line lock, and so `lock_account`'s existing refusal to overwrite an
+#: existing lock keeps a breach's own reason on the row.
+REFUSAL_LOCK_REASON = "hedge refused -- the next trade would be naked too"
+
 
 def _parse(stamp: str | None) -> datetime | None:
     """Timestamps are stored as naive UTC ISO strings (see db.now)."""

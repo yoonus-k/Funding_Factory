@@ -2083,13 +2083,46 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                         ON CONFLICT(account_id, prop_ticket) DO UPDATE SET
                             state='refused', note=excluded.note""",
                      (ticket, account_id, ev.get("reason"), now()))
-        # Critical, not a warning: a refusal means a prop trade is running
-        # UNHEDGED, which is a real exposure the operator has to know about.
+        # **AND THE ACCOUNT IS HELD BACK**, which is this system acting on
+        # the prop side for the first time. The multi-hedge plan left it
+        # open -- "it would make a refusal safe instead of merely loud, but
+        # it means this system acting on the prop side, which it has never
+        # done. Needs a decision, not a default." The decision is taken.
+        #
+        # The argument for it: a refusal is not about one trade. Whatever
+        # refused the mirror -- margin, the gate, a dead terminal, a basis
+        # blowout -- is still true for the next one, so announcing it and
+        # doing nothing means the second naked position arrives by the same
+        # path as the first, and the third. A critical alert is a sentence
+        # written to an empty room if nobody is in front of the screen.
+        #
+        # **It is an ENTRY gate and never an exit.** The position already
+        # open stays open: the factory cannot close a prop position, which
+        # is the compliance boundary and is structural rather than a
+        # promise. This stops the account being offered anything NEW.
+        #
+        # `lock_account` returns early on an already-locked account, so a
+        # fail-line breach keeps its own reason on the row rather than
+        # being relabelled by whatever happened next.
+        #
+        # Lifting it is deliberate and has three doors already -- the 🔓 on
+        # the fleet row, `POST /control/accounts/{id}/unlock`, and
+        # `fleetctl unlock`. Nothing lifts it automatically: the condition
+        # is "the hedge side is broken", and that is a human's call to say
+        # is over, not a timer's.
+        if account_id:
+            safety.lock_account(conn, int(account_id),
+                                safety.REFUSAL_LOCK_REASON, actor="factory")
         safety.raise_alert(
             conn, "hedge_refused", "critical",
-            f"hedge refused for prop ticket {ticket}",
+            f"hedge refused for prop ticket {ticket} -- account "
+            f"{account_id} held back, so nothing new is routed to it until "
+            f"you release it. The position already open is unaffected and "
+            f"is yours to deal with.",
             f"hedge_refused:{ticket}", account_id=account_id,
-            detail={"reason": ev.get("reason")})
+            detail={"reason": ev.get("reason"),
+                    "held_back": bool(account_id),
+                    "lock_reason": safety.REFUSAL_LOCK_REASON})
 
     elif kind == "PROP_SNAPSHOT" and account_id:
         bal, eq = ev.get("balance"), ev.get("equity")
@@ -5145,6 +5178,21 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
              "agrees.",
              tab="factory")
 
+    # ---- 1b. THE ACCOUNT IS HELD BACK AFTER A REFUSAL -------------------
+    #
+    # Ranked with the readings rather than with the settlement steps: it is
+    # not something to DO to the attempt, it is a state the attempt is in
+    # that nothing else on the card would say. A locked account looks
+    # exactly like a quiet one.
+    if lineage and lineage.get("routing_lock_reason") == safety.REFUSAL_LOCK_REASON:
+        step("refusal_hold", "now", "Held back after a refused hedge",
+             "The hedge agent refused to mirror a prop trade, so account "
+             + str(lineage["account_id"]) + " was held back -- whatever "
+             "refused that mirror is still true for the next trade. Find it "
+             "on the gate, fix it, then release the account. Any position "
+             "already open is untouched and is yours to deal with.",
+             tab="factory")
+
     # ---- 2. THE ATTEMPT IS OVER, ONE WAY OR THE OTHER --------------------
     if lineage:
         to_fail = float(lineage.get("to_max_loss_pct") or 0.0)
@@ -5599,6 +5647,12 @@ def state(conn: sqlite3.Connection) -> dict:
             "account_id": account["account_id"], "firm_id": account["firm_id"],
             "label": account["label"], "stage": account["phase"],
             "status": account["status"],
+            # **WHY NOTHING IS BEING ROUTED TO IT**, which no other figure
+            # on this card can say. A held-back account and a quiet one
+            # look identical. Matched against `safety.REFUSAL_LOCK_REASON`
+            # and `TARGET_LOCK_REASON` rather than substring-searched, so
+            # the opposite meanings -- a fault and a win -- stay apart.
+            "routing_lock_reason": account["routing_lock_reason"],
             "broker_login": account["broker_login"],
             "broker_server": account["broker_server"],
             "fee_paid": fee_paid,
