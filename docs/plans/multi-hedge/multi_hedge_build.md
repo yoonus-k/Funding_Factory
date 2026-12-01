@@ -254,6 +254,47 @@ unchanged.
 
 ## Part 4 · The order, and why it cannot be reordered
 
+## Build status — 1 Dec 2026
+
+Read this before the phases below: most of the CODE in them is now written,
+and what remains of Phases 0 to 2 is operational rather than a build.
+
+| | | |
+|---|---|---|
+| **Phase 0** | composite key `(account_id, prop_ticket)` | ✅ schema **v47** |
+| | the grep check | ✅ `factorycheck` |
+| | attribution columns | ✅ already present |
+| | a check per Part 5 invariant | ✅ **10 of 11** — I2 needed the allocator and now has it |
+| | daily reconciliation, clean for two weeks | ⏳ job + `tradesync-recon.timer` **built** (v48); **the fortnight is running** |
+| **Phase 1** | `mandates()` returns the set | ✅ `hedger.mandates` / `open_lineages` |
+| | the allocator computes and records | ✅ `factory.allocation`, `hedge_allocation` (v49) |
+| | the dashboard draws it | ✅ **⚖ The float, shared** |
+| | it must agree with what the system did | ⏳ **observe it** |
+| **Phase 2** | throw the gate switch | ✅ `allocator_enforce`, default off |
+| | lift "one challenge at a time" | ✅ `max_lineages`, default 1 |
+| | add the second lineage | ⏳ operational |
+| | both cross a stage boundary | ⏳ operational |
+| **Phase 3** | N firms — F1 reachable | ✅ keyed; F3 now **refuses** rather than guessing |
+| | symbols / netting | ❌ open (A3) |
+
+**Three gates remain and none of them is code**: fourteen clean
+reconciliations, the allocator agreeing with reality, and two lineages each
+clearing a stage. They are in that order for the reasons Part 4 gives.
+
+**The settings that gate it all**, on the Factory policy form:
+
+```
+max_lineages          1     how many challenges may be hedged at once
+allocator_enforce     0     shadow; 1 blocks a lineage that does not fit
+reservation_excursion 1.5   the path, not the endpoint
+```
+
+A second lineage needs all three of: the limit raised, the allocator
+enforcing, and a float that is not already over-committed. `open_lineage`
+checks them in that order and says which one refused.
+
+---
+
 ### Phase 0 — harden what exists  *(no new capability)*
 
 1. Composite key migration (3.1) + the grep check.
