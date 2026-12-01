@@ -1742,6 +1742,13 @@ def cmd_factory_recon(args) -> int:
     with get_db() as conn:
         _ensure(conn)
         out = factory.record_reconciliation(conn, actor=args.actor)
+        # **`get_db` ROLLS BACK WHAT IT IS NOT TOLD TO KEEP**, by design --
+        # a handler that raises mid-write must not carry its statements
+        # into the next request on that thread. The first run of this
+        # command printed "streak 1 clean day" and stored nothing, which
+        # is the worst shape the mistake can take: a gate that reads
+        # satisfied and is counting from zero.
+        conn.commit()
 
     print("\nLEDGER RECONCILIATION  " + out["day"])
     for c in out["detail"]:
