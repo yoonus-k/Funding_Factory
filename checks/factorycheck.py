@@ -5855,6 +5855,57 @@ def test_the_ledger_is_recomputable_from_the_pair_rows() -> None:
     conn.close()
 
 
+def test_no_module_defines_the_same_name_twice() -> None:
+    """**THE LATER `def` WINS, SILENTLY, AND TAKES THE EARLIER ONE'S
+    CALLERS WITH IT.**
+
+    Written 1 Dec 2026, an hour after it cost the live box its whole
+    heartbeat. `factory.py` gained a one-argument `_age_seconds(stamp)`
+    for the allocator while a two-argument `_age_seconds(stamp, against)`
+    already existed further down the same file. Python bound the later
+    one, every allocator call passed a single argument, and `_apply_event`
+    raised `missing 1 required positional argument` on EVERY
+    PROP_SNAPSHOT -- one every five seconds, each a critical alert into
+    the channel, for ninety seconds. The daily check, the naked check,
+    the hedge gate, the payout-target refresh and the float check all
+    ride on that one branch and all of them stopped.
+
+    A second one was found by the same scan in `hedger.py`: a `_col` that
+    shadowed an existing `_col` and quietly dropped `TypeError` from its
+    except clause, so a None row would have raised where it used to
+    return the default. That one had not bitten yet.
+
+    Neither is a typo a reviewer would catch -- both names were chosen
+    because they described the job, which is exactly why the name was
+    already taken. Python does not warn, no linter here was running, and
+    the only symptom is at the call site of whichever definition lost.
+
+    Module level only. A method on a class, or a closure inside a
+    function, is scoped and a duplicate there is a different question.
+    """
+    print("\n  -- no module defines the same name twice --")
+    import ast as _ast
+    root = pathlib.Path(__file__).resolve().parents[1] / "src" / "tradesync"
+    clashes = []
+    for path in sorted(root.rglob("*.py")):
+        try:
+            tree = _ast.parse(path.read_text(encoding="utf-8"))
+        except SyntaxError:
+            continue                      # a parse error is another check's job
+        seen: dict[str, int] = {}
+        for node in tree.body:
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef,
+                                 _ast.ClassDef)):
+                if node.name in seen:
+                    clashes.append(f"{path.name}: {node.name} defined at line "
+                                   f"{seen[node.name]} and again at "
+                                   f"{node.lineno}")
+                seen[node.name] = node.lineno
+    for c in clashes:
+        print(f"    {c}")
+    check("every module-level name is defined once", clashes, [])
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -5894,6 +5945,7 @@ def main() -> int:
     test_a_pair_is_keyed_by_its_lineage_as_well_as_its_ticket()
     test_no_path_looks_a_pair_up_by_ticket_alone()
     test_the_ledger_is_recomputable_from_the_pair_rows()
+    test_no_module_defines_the_same_name_twice()
     test_the_bankroll_is_the_hedge_account_and_nobody_types_it()
     test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broker()
     test_an_open_positions_commission_is_not_drift()

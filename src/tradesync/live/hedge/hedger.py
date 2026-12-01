@@ -1222,17 +1222,6 @@ def mandates(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
-def _col(row, name, default=None):
-    """A column a row may predate. `sqlite3.Row` raises on a name its SELECT
-    did not carry, which is the right behaviour for a typo and the wrong one
-    for a ledger written before a migration."""
-    try:
-        v = row[name]
-    except (IndexError, KeyError):
-        return default
-    return default if v is None else v
-
-
 def mandate(conn: sqlite3.Connection,
             account_id: int | None = None) -> dict | None:
     """What the hedge agent is authorised to do right now.
@@ -1356,8 +1345,8 @@ def mandate(conn: sqlite3.Connection,
         # also HOLDS THE PROP ACCOUNT BACK, which stops the exposure at
         # the only point this host actually controls. The flag is what
         # lets the agent stop one step earlier once it understands it.
-        "blocked": bool(_col(led, "blocked_at")),
-        "blocked_reason": _col(led, "blocked_reason") or "",
+        "blocked": bool(_col(led, "blocked_at", None)),
+        "blocked_reason": _col(led, "blocked_reason", "") or "",
         # Agent-side knobs ride along, so there is one place to change them.
         "execute": bool(pol["execute"]),
         "require_confirm": bool(pol["require_confirm"]),

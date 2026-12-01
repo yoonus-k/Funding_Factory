@@ -8124,6 +8124,10 @@ reset ${reset.accounts} account(s) to eval1 and `
             set('fp-symbols', pol.symbol_map);
             set('fp-basis', pol.basis_alert_points);
             set('fp-ready', pol.basis_ready_points);
+            set('fp-maxlineages', pol.max_lineages);
+            set('fp-excursion', pol.reservation_excursion);
+            document.getElementById('fp-enforce').value =
+                pol.allocator_enforce ? '1' : '0';
             set('fp-maxlots', pol.max_hedge_lots);
             set('fp-floattarget', pol.hedge_float_target);
             set('fp-deadmargin', pol.lineage_dead_margin_pct);
@@ -8158,8 +8162,16 @@ reset ${reset.accounts} account(s) to eval1 and `
             const body = {};
             // Blank = unchanged. Zero is a real setting for several of these, so
             // an empty box must not be read as one.
+            /* **A SELECT, NOT A NUMBER BOX**, and collected separately
+               because the loop below treats an empty box as "unchanged" --
+               which is right for a number and wrong for a switch, where
+               `0` is a real value and the one that turns it off. */
+            body.allocator_enforce =
+                document.getElementById('fp-enforce').value === '1' ? 1 : 0;
             [['fp-ratio', 'hedge_ratio'], ['fp-basis', 'basis_alert_points'],
              ['fp-ready', 'basis_ready_points'],
+             ['fp-maxlineages', 'max_lineages'],
+             ['fp-excursion', 'reservation_excursion'],
              ['fp-maxlots', 'max_hedge_lots'], ['fp-deadman', 'deadman_seconds'],
              ['fp-alpha', 'friction_alpha'], ['fp-ttl', 'mandate_ttl_seconds'],
              ['fp-refresh', 'mandate_refresh_seconds'],
