@@ -6849,11 +6849,12 @@ reset ${reset.accounts} account(s) to eval1 and `
         let journeyOpen = false;
         let journeyCurveStamp = null;
 
-        async function openJourney(accountId) {
+        async function openJourney(accountId, onlyStage) {
             const host = document.getElementById('journey-panels');
             const empty = document.getElementById('journey-curve-empty');
             document.getElementById('journey-modal-title').textContent =
-                'Account ' + accountId + ' \u2014 the journey';
+                'Account ' + accountId + (onlyStage ? ' \u00b7 ' + onlyStage : '')
+                + ' \u2014 the journey';
             document.getElementById('journey-modal-sub').textContent = '';
             host.innerHTML = '';
             empty.textContent = 'loading\u2026';
@@ -6863,14 +6864,30 @@ reset ${reset.accounts} account(s) to eval1 and `
             let d = null;
             try { d = await getJSON('/factory/journey/' + accountId); }
             catch (e) { empty.textContent = 'could not load: ' + e; return; }
-            const panels = (d && d.panels) || [];
+            /* **THE ROW THAT WAS CLICKED, AND NOTHING ELSE.** Every row
+               of `Every stage, flat` IS one stage, so opening it on the
+               whole lineage answers a question nobody asked and buries the
+               one they did under a stage they were not looking at. A pass
+               issues new books, so two stages are two different broker
+               accounts with two different bases -- there is no reading that
+               spans them, and nothing is lost by showing one at a time.
+
+               The filter falls back to the whole lineage if the stage is
+               not found, rather than drawing an empty dialog: a row whose
+               stage has no recorded events is a gap in the record, and
+               showing what there IS beats showing nothing. */
+            let panels = (d && d.panels) || [];
+            if (onlyStage) {
+                const one = panels.filter(p => p.stage === onlyStage);
+                if (one.length) panels = one;
+            }
             if (!d || !d.ok || !panels.length) {
                 empty.textContent = (d && d.reason)
                     ? d.reason : 'nothing recorded for this lineage yet';
                 return;
             }
             document.getElementById('journey-modal-sub').textContent =
-                panels.length + ' stage(s) \u00b7 each one its own set of books';
+                panels.map(p => p.stage + ' ' + (p.outcome || '')).join('  \u00b7  ');
             if (typeof vegaEmbed === 'undefined') {
                 empty.textContent = 'chart library unavailable (offline?)';
                 return;
@@ -6910,7 +6927,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         document.getElementById('journey-stages')
             .addEventListener('click', (e) => {
                 const tr = e.target.closest('[data-journey]');
-                if (tr) openJourney(Number(tr.dataset.journey));
+                if (tr) openJourney(Number(tr.dataset.journey), tr.dataset.stage);
             });
 
         dlg('dlg-journey').addEventListener('close', () => {
@@ -7200,7 +7217,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                account, not the stage: a stage is a window onto one lineage's
                life and the chart draws the whole of it, with the boundaries
                marked. */
-            document.getElementById('journey-stages').innerHTML = rows.map(([a, s]) => '<tr class="rowlink" data-journey="' + a.account_id + '" title="open this lineage\u2019s journey">'
+            document.getElementById('journey-stages').innerHTML = rows.map(([a, s]) => '<tr class="rowlink" data-journey="' + a.account_id + '" data-stage="' + escapeHtml(s.stage) + '" title="open this stage\u2019s chart">'
                 + '<td class="num lead">' + a.account_id + '</td>'
                 + '<td>' + s.stage + '</td>'
                 + '<td>' + jPill(s.outcome) + '</td>'
