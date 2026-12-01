@@ -90,7 +90,7 @@ class App(tk.Tk):
         self.terminals: list[str] = []
 
         self.v = {k: tk.StringVar() for k in (
-            "control", "key", "lineage", "symbol", "p_symbol",
+            "control", "key", "lineage", "symbol", "p_symbol", "p_node",
             "p_path", "p_login", "p_pass", "p_server",
             "h_path", "h_login", "h_pass", "h_server")}
         self.v["control"].set(sys_.DEFAULT_CONTROL)
@@ -674,7 +674,7 @@ class App(tk.Tk):
     #: form -- the control host, the key, the hedge -- is the machine's
     #: and is shared by all of them.
     SLOT_FIELDS = ("p_path", "p_login", "p_pass", "p_server", "p_symbol",
-                   "lineage")
+                   "lineage", "p_node")
 
     def _stash_slot(self) -> None:
         """Remember what is in the boxes before leaving this account."""
@@ -841,6 +841,22 @@ class App(tk.Tk):
             self.fields[key] = Field(c.body, caption, self.v[key], secret=secret,
                                      width=24 if key.endswith("login") else 0)
             self.fields[key].pack(fill="x", pady=(0, GAP))
+        if prop:
+            # **THE NAME THIS ACCOUNT REPORTS UNDER**, editable here
+            # because it was only ever editable by hand in the YAML --
+            # and the day it mattered, two machines were both calling
+            # themselves `prop-pc-1` and appeared as ONE row on the
+            # dashboard taking turns.
+            self.fields["p_node"] = Field(
+                c.body, "Agent name", self.v["p_node"], width=28,
+                hint=("what this account calls itself on the dashboard's "
+                      "Agents table. It must be unique across every machine "
+                      "— two roles sharing a name are one row taking turns, "
+                      "and the login you see is whichever reported last. "
+                      "Leave it empty for the default, which has this "
+                      "machine's name in it."))
+            self.fields["p_node"].pack(fill="x", pady=(0, GAP))
+
         sym_key = "p_symbol" if prop else "symbol"
         self.fields[sym_key] = Field(
             c.body, "Symbol", self.v[sym_key], width=18,

@@ -384,6 +384,14 @@ def run_hedge(cfg) -> int:
             "mandate_why_not": m.why_not,
             "k_per_percent": m.k_per_percent,
             "lots_per_prop_lot": m.lots_per_prop_lot,
+            # **EVERY LINEAGE THIS ROLE CAN SIZE, not just the one
+            # `current` happens to be.** The hedge role is the fan-in and
+            # legitimately holds a mandate per lineage; reporting only
+            # `mandate_lineage_id` made the control host compare one of
+            # them against "the newest" and call a healthy agent wrong.
+            "mandate_lineages": {
+                lid: round(float(m.k_per_percent or 0.0), 4)
+                for lid, m in (mandates.live() or {}).items()},
             "symbol_map": dict(role.symbol_map or {}),
             "max_hedge_lots": role.max_hedge_lots,
         }

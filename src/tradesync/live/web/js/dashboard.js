@@ -5654,6 +5654,15 @@ reset ${reset.accounts} account(s) to eval1 and `
                         + 'the mandate the agent is sizing off.');
 
             // -- agents ----------------------------------------------------------
+            // **A STALE ROW HAD NO WAY OFF THIS PAGE.** Every id an agent
+            // has ever sent leaves a row, so a renamed node, a rehearsal or
+            // a machine that moved sits here for ever beside the live ones
+            // -- and saying which roles are healthy is this table's whole
+            // job. node_forget has existed since the copier and the
+            // Terminals page has offered it for as long; this table never
+            // did. Offered only on a node that is NOT online, because
+            // register_node upserts on every sync and the row would be back
+            // within a poll.
             const roles = d.roles || [];
             document.getElementById('factory-roles').innerHTML = roles.length
                 ? roles.map(n => `<tr>
@@ -5669,8 +5678,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td class="num">${n.poll_interval_ms ?? '—'} ms</td>
                     <td class="num ${n.outbox_unsent ? 'bad' : ''}">${n.outbox_unsent ?? 0}</td>
                     <td class="hint">${fmtWhen(n.last_ping) || n.last_ping || '—'}</td>
+                    <td>${n.status === 'online' ? ''
+                        : `<button type="button" class="linkbtn" data-forget="${escapeHtml(n.node_id)}"
+                                   title="Forget ${escapeHtml(n.node_id)} — its trades and telemetry stay"
+                           >✕</button>`}</td>
                   </tr>`).join('')
-                : '<tr><td colspan="11" class="hint">no agent has reported yet</td></tr>';
+                : '<tr><td colspan="12" class="hint">no agent has reported yet</td></tr>';
 
             // -- effectiveness -----------------------------------------------------
             const pct = v => `${fNum((v ?? 0) * 100, 1)}%`;

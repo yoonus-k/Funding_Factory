@@ -5006,8 +5006,53 @@ def preflight(conn: sqlite3.Connection) -> dict:
                                 "restart unless this persists",
               value=short)
 
-        # The one that would have caught it: is the agent's K the LIVE one?
-        live = hedger.mandate(conn)
+        # **DOES THE AGENT HOLD A CORRECT MANDATE FOR EVERY OPEN
+        # LINEAGE?** -- which is the question once there is more than
+        # one, and is not the question this check used to ask.
+        #
+        # It compared the agent's single `mandate_lineage_id` against
+        # "the newest open lineage" and went red whenever they differed.
+        # For a hedge role serving two lineages that is permanent and
+        # meaningless: it holds a mandate for BOTH, `current` is simply
+        # whichever it last asked about, and the newest is an arbitrary
+        # one of the two. The operator's board sat BLOCKED on
+        # "L1 vs L2" with nothing wrong.
+        #
+        # An agent that does not report the set is an older one, and
+        # falls through to the single comparison below unchanged.
+        reported = hf.get("mandate_lineages")
+        if isinstance(reported, dict) and reported:
+            want = {str(m["lineage_id"]): float(m["k_per_percent"] or 0.0)
+                    for m in hedger.mandates(conn)}
+            missing = [lid for lid in want if lid not in reported]
+            wrong = [lid for lid, k in want.items()
+                     if lid in reported
+                     and abs(float(reported[lid]) - k) > 0.01]
+            if missing or wrong:
+                bits = []
+                if missing:
+                    bits.append("holds no mandate for lineage "
+                                + ", ".join(sorted(missing)))
+                if wrong:
+                    bits.append("; ".join(
+                        f"lineage {lid} at K {float(reported[lid]):.2f} against "
+                        f"the live K {want[lid]:.2f}" for lid in sorted(wrong)))
+                check("mandate lineage", "mandate lineage", False,
+                      " and ".join(bits),
+                      "the agent re-asks every refresh, so a mismatch that "
+                      "outlives one interval means it is not running - "
+                      "restart it. Over-hedging is the dangerous direction: "
+                      "a full max-loss then pays out MORE than the sunk "
+                      "cost, which makes failing the challenge profitable",
+                      value=f"{len(missing) + len(wrong)} of {len(want)} wrong")
+            else:
+                check("mandate lineage", "mandate lineage", True,
+                      f"the agent holds the live K for all {len(want)} open "
+                      f"lineage(s){as_of}", "",
+                      value=f"{len(want)} agreed")
+            live = None
+        else:
+            live = hedger.mandate(conn)
         if live and held:
             k_live = float(live.get("k_per_percent") or 0.0)
             agrees = (str(live.get("lineage_id")) == held

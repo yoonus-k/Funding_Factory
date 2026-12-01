@@ -885,7 +885,7 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
     # cannot tell from one written before the setting existed.
     prop_pass_env = prop_password_env(slot)
     prop_config(slot).write_text(
-        HEAD + f"role: prop\nnode_id: {keep_p.get('node_id') or prop_node_id(slot)}\n"
+        HEAD + f"role: prop\nnode_id: {(v.get('p_node') or '').strip() or keep_p.get('node_id') or prop_node_id(slot)}\n"
         + common + tail(keep_p) + prop_direct +
         f"watch_symbol: {prop_sym}\nstarting_balance: 100000\nmax_loss_pct: 0.10\n"
         + _terminal_block("p", v, keep_p, prop_pass_env), encoding="utf-8")
@@ -931,11 +931,19 @@ def read_configs(slot: int = 1) -> dict:
             elif line.startswith("require_confirm:"):
                 out["confirm"] = line.split(":", 1)[1].strip() == "true"
 
-    for which, cfg in (("p", AGENTS / "prop.yaml"), ("h", AGENTS / "hedge.yaml")):
+    # **THIS SLOT'S FILE, not slot 1's.** It read `prop.yaml` by name, so
+    # every account past the first fell back to the first one's terminal,
+    # login and server whenever its own remembered values were empty.
+    for which, cfg in (("p", prop_config(slot)), ("h", AGENTS / "hedge.yaml")):
         if not cfg.exists():
             continue
         for line in cfg.read_text(encoding="utf-8").splitlines():
             line = line.strip()
+            if which == "p" and line.startswith("node_id:"):
+                # The name this account reports under, so the box shows
+                # what is in force rather than an empty field that would
+                # read as "there isn't one".
+                out["values"]["p_node"] = line.split(":", 1)[1].strip()
             for key, var in (("terminal_path:", f"{which}_path"),
                              ("login:", f"{which}_login"),
                              ("server:", f"{which}_server")):
