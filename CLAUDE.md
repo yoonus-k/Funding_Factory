@@ -2055,6 +2055,91 @@ the two disagree and never agree.
 
 ---
 
+## Multi-hedge: several prop accounts on one float
+
+Built 1 Dec 2026. **It ships OFF**, and the code below is correct at the
+shipped settings; what is left of the plan is operational, not code. The four
+planning documents are in `docs/plans/multi-hedge/`, and
+`multi_hedge_build.md` carries a build-status table at the top.
+
+**Three settings decide everything**, on the Factory policy form:
+
+```
+max_lineages          1     how many challenges may be hedged at once
+allocator_enforce     0     shadow; 1 blocks a lineage that does not fit
+reservation_excursion 1.5   the reservation covers the PATH, not the endpoint
+```
+
+A second lineage needs all three of: the limit raised, the allocator
+enforcing, and a float that is not already over-committed. `open_lineage`
+checks them in that order and says which one refused.
+
+**The allocator** (`factory.allocation`) is `K x span x excursion x (1 +
+friction)` per lineage, summed. Four rules, each a way to get it wrong: the
+span is what is LEFT to climb and is recomputed every heartbeat (pinning it
+over-reserves 3x and starves the queue, which is F7); `usable_equity` is the
+broker's own FREE MARGIN, never `order_calc_margin`, which is blind to this
+broker's news cap; the friction is each lineage's own measured allowance,
+charged gross (I10); and **an unknown float reads `over`**, so enforcement
+refuses on missing data rather than assuming safety.
+
+**The keyspace was the dangerous part and is done.** `hedge_position` is keyed
+`(account_id, prop_ticket)` since **v47** — two firms' brokers number tickets
+from their own counters, and under the old global key the second pair
+overwrote the first, leaving one real hedge with no row and a funded account
+reading as covered while naked. The owner column stays NULLABLE on purpose:
+`delete_lineage` blanks it to keep a pair whose attempt was erased, and
+`effectiveness` counts that money. Every lookup carries `account_id` and
+compares with `IS`, not `=`; `checks/factorycheck.py` greps for one that does
+not. `factory._pair_account` is the ONE path allowed to turn a bare ticket
+into a lineage and refuses an ambiguous one.
+
+**Agent side.** `hedger.mandates()` serves the set at `GET /factory/mandates`;
+`MandateCache` keys one mandate per lineage and `for_lineage` returns **None
+rather than falling back** — the fallback is the guess that makes F3 a
+plausible, wrong K. `__main__.handle` swaps `role.mandate` per event in a
+`finally`. **`lineage_id: auto` stands the role down once two lineages are
+open**: it means "follow whatever is open", which is one answer for one
+challenge and a coin toss for two. Pin every prop role.
+`PairGuard.sweep` keeps a live set PER LINEAGE — one shared set meant two prop
+roles would take turns CLOSING each other's hedges, because a pair absent from
+the live set reads as abandoned.
+
+**Reconciliation is the gate.** `factory.ledger_reconciliation` recomputes I1,
+I5, I6 and I8 from the pair rows and `tradesync-recon.timer` runs it at 22:10
+UTC, one verdict per day in `factory_recon` (**v48**). Phase 1 may not begin
+until `readiness.recon_clean_days` reaches 14, and a MISSING day breaks the
+streak as a drifting one does. **I8 must net off `runon_pnl`**: the stage books
+the MIRROR and the pair row books the position, so a hedge left on its own
+brackets differs by exactly that.
+
+**The phase count is a property of the FIRM, not of the system.** A one-step
+firm leaves `eval_p2_target_pct` empty (stored 0) and its ladder is eval1 ->
+funded. `hedger.firm_phase_next` is the one place that decides;
+`schema.PHASES` / `PHASE_NEXT` are the vocabulary's default chain. **Do NOT
+fake a one-step firm with a zero-target eval2**: `start_stage` re-strikes K at
+every boundary, so a phantom stage re-strikes it twice against a sunk cost
+including a stage that never traded, the journey draws an empty panel, and
+`effectiveness` books a free pass into the pass rate. See
+`docs/plans/multi-hedge/phase_count_audit.md`.
+
+**A refused hedge holds the prop account back** (`safety.REFUSAL_LOCK_REASON`,
+decided 1 Dec). Whatever refused the mirror is still true for the next trade,
+so announcing it and doing nothing means the second naked position arrives by
+the same path. **It is an ENTRY gate and never an exit** — the third time that
+line has had to be written here, after the signal TTL and the pending-order
+race. Nothing lifts it automatically.
+
+**Rehearsing it.** `docs/guide/local_multi_machine_test.md` and
+`agents/test/README.md`: `desktop\Test Dashboard (new DB).bat` serves a new
+empty database on port 8082 with its own key, and `desktop\Test Agents.bat`
+runs the agents from `agents/test/*.yaml`. One MT5 **installation** per
+account, not just one login -- `mt5.initialize(login=...)` SWITCHES the
+terminal's account, so two agents on one path log each other out and it reads
+as a flaky connection.
+
+---
+
 ## Known path debt
 
 - **Streamlit version pin.** The installed Streamlit is 1.44.1, where `st.dataframe`/`st.plotly_chart` take `width` as an **integer pixel count**. Passing `width='stretch'` (1.49+ syntax) raises `TypeError: 'str' object cannot be interpreted as an integer`. Use `use_container_width=True` on this version.

@@ -66,9 +66,31 @@ class TerminalConfig:
 class Config:
     role: str = "prop"                      # prop | hedge
     node_id: str = ""
-    # Blank, or "auto", means FOLLOW THE ACTIVE LINEAGE. That is the default
-    # because the factory runs exactly one challenge at a time -- `open_lineage`
-    # refuses while one is live -- so "the active lineage" is never ambiguous,
+    # Blank, or "auto", means FOLLOW THE ACTIVE LINEAGE.
+    #
+    # **THAT IS NO LONGER ALWAYS AN ANSWER.** It was, while the factory ran
+    # exactly one challenge at a time -- `open_lineage` refused a second --
+    # and "the active lineage" could not be ambiguous. That refusal is now
+    # the `max_lineages` setting, so the day it is raised there can be two,
+    # and "whatever is open" becomes a coin toss whose wrong side sizes the
+    # hedge from another account's K.
+    #
+    # So `mandate.acquire` REFUSES on `auto` once more than one lineage is
+    # open: it stands the role down and names the fix rather than picking.
+    # Pin every role that shares a host with another, which is every role in
+    # a multi-account deployment.
+    #
+    # It stays the default because with one lineage it is still the right
+    # answer and the safer one -- see the paragraph below for what a stale
+    # pin costs. The rule turns on exactly when it starts to matter.
+    #
+    # (Historical: this comment used to say "the control host already binds
+    # every incoming event to it, ignoring what the agent stamped". That is
+    # also no longer true -- `_resolve_lineage` refuses an unattributable
+    # claim once two lineages are open rather than filing it under the
+    # active one, which is invariant F3.)
+    #
+    # The original reasoning, still correct for one lineage:
     # and the control host already binds every incoming event to it
     # (`factory._apply_event` calls `_active_id`, ignoring what the agent
     # stamped). A number here pins this host to one lineage for ever, and when

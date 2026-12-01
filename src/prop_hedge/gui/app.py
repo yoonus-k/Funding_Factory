@@ -446,14 +446,37 @@ class App(tk.Tk):
                                 "detail": url}])
 
         def go() -> dict:
+            # **AND HOW MANY LINEAGES ARE OPEN.** `auto` means "follow
+            # whatever is open", which the agent now REFUSES once there is
+            # more than one -- it cannot choose, and choosing wrong sizes
+            # the hedge from another account's K. Asking here is what lets
+            # this page say so before the agent is started, rather than
+            # leaving the operator to read a stand-down in the log.
             return {"health": sys_.api(url, key, "/health"),
-                    "mandate": sys_.api(url, key, "/factory/mandate")}
+                    "mandate": sys_.api(url, key, "/factory/mandate"),
+                    "mandates": sys_.api(url, key, "/factory/mandates")}
 
         self.work(go, self._show_control, busy="testing the control host…")
 
     def _show_control(self, r: dict) -> None:
         h, m = r.get("health") or {}, r.get("mandate") or {}
         rows = []
+        # An older control host has no `/factory/mandates` and answers 404,
+        # so an unreadable count is "one" -- which is what it has always
+        # been, and keeps this page working against one.
+        every = (r.get("mandates") or {}).get("mandates")
+        open_count = len(every) if isinstance(every, list) else 1
+        pinned = (self.v["lineage"].get() or "").strip().lower()
+        if open_count > 1 and pinned in ("", "auto"):
+            rows.append({
+                "state": "bad", "label": "lineage",
+                "detail": f"{open_count} lineages are open and this host is "
+                          f"not pinned to one",
+                "fix": "set the Lineage id below to the account THIS terminal "
+                       "trades. `auto` cannot choose between two, and the "
+                       "agent stands down rather than guessing -- a fill "
+                       "stamped with the wrong lineage is hedged from "
+                       "another account's K."})
         if h.get("status"):
             good = h["status"] == "ok"
             rows.append({"state": "ok" if good else "warn", "label": "host",
