@@ -1,0 +1,34 @@
+# ===================================================================
+# REHEARSAL hedge role -- a REAL MT5 terminal on a DEMO account.
+#
+# ONE of these, however many prop accounts there are. It serves every
+# open lineage and pulls the whole set from GET /factory/mandates.
+# ===================================================================
+role: hedge
+node_id: test-hedge
+control_url: http://127.0.0.1:8082
+dashboard_key_env: PH_TEST_KEY
+bus: http
+poll_interval_ms: 250
+
+# NO lineage_id, deliberately. This role is the fan-in: it holds one
+# mandate PER lineage and sizes each fill from the one that fill belongs
+# to. A fill it has no mandate for is not handled at all.
+
+state_dir: .\storage\test\agent-hedge
+log_level: INFO
+
+# Prop spelling : hedge spelling. Both sides as the brokers write them.
+symbol_map: XAUUSDm:XAUUSDr
+
+# **START WITH execute: false.** The agent then computes and reports
+# every hedge without sending one. Watch a full prop trade through the
+# page first -- the pair, the lineage, the K -- and only then turn it on.
+execute: false
+require_confirm: false
+
+terminal:
+  terminal_path: C:\MT5-hedge\terminal64.exe
+  login: 00000000
+  server: Exness-MT5Trial
+  password_env: PH_TEST_HEDGE_PASSWORD

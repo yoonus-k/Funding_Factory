@@ -11,26 +11,29 @@ last.
 
 ---
 
-## 0 · You do not need four broker accounts
+## 0 · Demo accounts, real terminals
 
-`terminal.kind: fake` runs a **simulated terminal in the agent process** --
-the same one that has backed this repository's 394 agent tests since the
-roles were written, reachable from a config file since 1 Dec 2026.
+This rehearsal runs the system **exactly as it runs live** — real MT5
+terminals, real connections, real orders — on **demo** accounts. The only
+things isolated are the database (`storage\test\tradesync.db`) and the port
+(8082), so nothing here can reach the live record or the VPS.
 
-```yaml
-terminal:
-  kind: fake          # no path, no login, no broker
-```
+Two launchers do the work:
 
-**What it proves is the half that actually breaks**: the bus across two
-machines, the lineage attribution, one mandate per account, the pair guard,
-the allocator, the page. **What it cannot prove** is fills, spread, margin
-and swap -- so it is a *wiring* rehearsal and never a trading one. The agent
-says `TERMINAL IS SIMULATED` on every start for that reason: a rehearsal
-mistaken for a live run is worse than no rehearsal.
+| | |
+|---|---|
+| `desktop\Test Dashboard (new DB).bat` | the control host, new empty DB, port 8082 |
+| `desktop\Test Agents.bat` | the agents, from `agents\test\*.yaml` |
 
-Do the whole run below with `kind: fake` first. Only swap in real terminals
-once the wiring is proven, and then one at a time.
+**`agents\test\README.md` is the one to read first.** The fact that will
+cost you an evening otherwise: `mt5.initialize(login=...)` **switches the
+terminal's account**, so every agent needs its **own MT5 installation**, not
+just its own login. Two agents on one `terminal_path` log each other out,
+repeatedly, and it looks like a flaky connection.
+
+**Start with `execute: false`** on the hedge config — it ships that way. The
+agent computes and reports every hedge without sending one. Watch a full prop
+trade arrive on the page first, then turn it on.
 
 ## 0b · What must be true before you start
 
@@ -110,8 +113,10 @@ bus:
   kind: http
   base_url: http://<pc-ip>:8080
 terminal:
-  kind: fake                    # swap to mt5 + a path once wiring is proven
-  login: 12345678               # a LABEL while kind is fake, not a login
+  terminal_path: C:\MT5-prop-1\terminal64.exe
+  login: 12345678               # the DEMO account
+  server: Exness-MT5Trial
+  password_env: PH_TEST_PROP_1_PASSWORD
 ```
 
 ```powershell
@@ -140,8 +145,10 @@ bus:
   kind: http
   base_url: http://<pc-ip>:8080
 terminal:
-  kind: fake
+  terminal_path: C:\MT5-hedge\terminal64.exe
   login: 87654321
+  server: Exness-MT5Trial
+  password_env: PH_TEST_HEDGE_PASSWORD
 ```
 
 It needs **no `lineage_id`**, and that is the design: it serves all of them.

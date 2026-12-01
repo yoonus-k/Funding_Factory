@@ -1,0 +1,37 @@
+# ===================================================================
+# REHEARSAL prop role #1 -- a REAL MT5 terminal on a DEMO account.
+#
+# One of these per prop account. Each pins its OWN lineage_id, and each
+# needs its OWN terminal installation -- see agents/test/README.md.
+# ===================================================================
+role: prop
+node_id: test-prop-1
+control_url: http://127.0.0.1:8082
+dashboard_key_env: PH_TEST_KEY
+bus: http
+poll_interval_ms: 250
+
+# THE ACCOUNT ID the test dashboard gave you when you bought this
+# challenge. NOT `auto`: with two lineages open `auto` cannot choose,
+# and the agent now refuses rather than guessing -- a fill stamped with
+# the wrong lineage is hedged from another account's K.
+lineage_id: "1"
+
+state_dir: .\storage\test\agent-prop-1
+log_level: INFO
+
+# The symbol as THIS broker spells it. Exness standard demo is XAUUSDm;
+# a raw account is XAUUSDr. Get it from Market Watch, exactly.
+watch_symbol: XAUUSDm
+starting_balance: 100000
+max_loss_pct: 0.10
+
+terminal:
+  # ITS OWN INSTALLATION. Two agents sharing one terminal path will log
+  # each other out: mt5.initialize(login=...) SWITCHES the terminal's
+  # account, it does not merely authenticate this process.
+  terminal_path: C:\MT5-prop-1\terminal64.exe
+  login: 00000000
+  server: Exness-MT5Trial
+  # The NAME of an environment variable, never the password itself.
+  password_env: PH_TEST_PROP_1_PASSWORD
