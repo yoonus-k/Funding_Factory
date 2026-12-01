@@ -503,7 +503,23 @@ cost of every lineage goes with it.
 
 ## Open, and to be settled before Phase 2
 
-- **The symbol mix** (A3). Still undecided; the study models all three.
+- ~~**The symbol mix** (A3)~~ **DECIDED 1 Dec 2026: a mix is allowed.**
+  The operator's answer is that the lineages may trade different symbols, so
+  the design may NOT assume netting. That is the conservative branch of A3's
+  three and it costs float: with different symbols the hedges do not offset,
+  the broker's margin is the full sum rather than the net, and what is bought
+  instead is uncorrelated P&L.
+
+  **The allocator already assumes this and needs no change** -- it SUMS the
+  per-lineage reservations, which is exactly the no-netting case. Had the
+  answer been "same symbol, both directions", summing would have over-reserved
+  and the figure would have had to come down.
+
+  The consequence to carry into Phase 2: size the float against the measured
+  excursion arm (1.45% mean, 3.47% worst), not the zero-excursion baseline,
+  and do not expect a margin saving from the shared account. Its gain is the
+  shared float and the diversification, which was always the weaker of the
+  three cases.
 - **How many accounts per hedge.** An output of the study, not an input.
 - **The safety multiplier in `reservation()`.** Must come from the measured
   friction *tail*, not the 4.24% mean — the mean is what a buffer is for on an
