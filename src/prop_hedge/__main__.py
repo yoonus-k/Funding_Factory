@@ -29,6 +29,34 @@ from prop_hedge.core.supervisor import Supervisor
 log = logging.getLogger("prop_hedge")
 
 
+def _terminal(cfg, label: str):
+    """The terminal this role talks to: the real one, or a simulated one.
+
+    **ONE PLACE, because two would eventually disagree** about which
+    config fields a simulated terminal ignores -- and the field it most
+    matters about is `login`, which on a real terminal SWITCHES THE
+    ACCOUNT and on a fake one is a label.
+
+    `kind: fake` is for rehearsing the wiring: the bus, the lineage
+    attribution, one mandate per account, the pair guard, the page. It
+    cannot rehearse fills, spread, margin or swap, so nothing it reports
+    is a trading result. It is loud about being fake for that reason --
+    a rehearsal mistaken for a live run is worse than no rehearsal.
+    """
+    if (getattr(cfg.terminal, "kind", "mt5") or "mt5").lower() == "fake":
+        from prop_hedge.mt5.fakes import FakeSession
+        log.warning("TERMINAL IS SIMULATED (terminal.kind: fake) - no broker "
+                    "is reached and no order is real. Wiring only.")
+        return FakeSession(label=label,
+                           login=int(cfg.terminal.login or 9999),
+                           balance=float(getattr(cfg, "starting_balance", 0)
+                                         or 100000.0))
+    return Mt5Session(
+        terminal_path=cfg.terminal.terminal_path, login=cfg.terminal.login,
+        password=cfg.terminal.password, server=cfg.terminal.server,
+        label=label, attach_only=cfg.terminal.attach_only)
+
+
 def build_bus(cfg, store: Store):
     if cfg.bus == "local":
         from .bus.base import LocalBus
@@ -54,10 +82,7 @@ def run_prop(cfg) -> int:
 
     # ReadOnly is not decoration: every write path raises in-process before it
     # can reach a broker. The factory never sends an order to a prop account.
-    session = ReadOnly(Mt5Session(
-        terminal_path=cfg.terminal.terminal_path, login=cfg.terminal.login,
-        password=cfg.terminal.password, server=cfg.terminal.server,
-        label="prop", attach_only=cfg.terminal.attach_only))
+    session = ReadOnly(_terminal(cfg, "prop"))
 
     role = PropRole(session=session, lineage_id=(cfg.pinned_lineage() or ""),
                     symbol=cfg.watch_symbol,
@@ -174,10 +199,7 @@ def run_hedge(cfg) -> int:
     mandates = MandateCache(store, ttl_seconds=cfg.mandate_ttl_seconds,
                             refresh_seconds=cfg.mandate_refresh_seconds)
 
-    session = Mt5Session(
-        terminal_path=cfg.terminal.terminal_path, login=cfg.terminal.login,
-        password=cfg.terminal.password, server=cfg.terminal.server,
-        label="hedge", attach_only=cfg.terminal.attach_only)
+    session = _terminal(cfg, "hedge")
 
     role = HedgeRole(session=session, store=store, mandate=mandates.current,
                      symbol_map=cfg.symbol_map,

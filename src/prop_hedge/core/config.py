@@ -22,6 +22,22 @@ log = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class TerminalConfig:
+    #: **`mt5` OR `fake`, AND `fake` NEVER REACHES A BROKER.**
+    #:
+    #: A simulated terminal, in this process, with the same interface the
+    #: real one has -- `prop_hedge/mt5/fakes.py`, which has backed the test
+    #: suite since the roles were written and was reachable from nothing
+    #: else. Making it reachable from a config file is the difference
+    #: between "you can rehearse the multi-machine wiring" and "you can
+    #: rehearse it once you have four live broker accounts".
+    #:
+    #: What it proves is the half that actually breaks: the bus, the
+    #: lineage attribution, the mandate per account, the pair guard, the
+    #: dashboard. What it cannot prove is fills, spreads, margin and
+    #: swap -- so it is a wiring rehearsal and never a trading one, and
+    #: `execute` is forced off below whatever the config or the server
+    #: says.
+    kind: str = "mt5"
     terminal_path: str = ""
     login: int | None = None
     password_env: str = ""        # NAME of the env var, never the password
@@ -164,7 +180,12 @@ class Config:
             bad.append(f"role must be 'prop' or 'hedge', got {self.role!r}")
         if not self.node_id:
             bad.append("node_id is required - it is how the dashboard names this host")
-        if not self.terminal.terminal_path:
+        if self.terminal.kind not in ("mt5", "fake"):
+            bad.append(f"terminal.kind must be 'mt5' or 'fake', got "
+                       f"{self.terminal.kind!r}")
+        if self.terminal.kind == "mt5" and not self.terminal.terminal_path:
+            # A simulated terminal has no path, by definition. Demanding one
+            # would make the rehearsal config unwritable.
             bad.append("terminal.terminal_path is required")
         # Attaching without saying WHICH account is the dangerous half of
         # `attach_only`: the agent would adopt whatever the terminal happens to

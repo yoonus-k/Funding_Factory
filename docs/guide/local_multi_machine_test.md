@@ -11,7 +11,28 @@ last.
 
 ---
 
-## 0 · What must be true before you start
+## 0 · You do not need four broker accounts
+
+`terminal.kind: fake` runs a **simulated terminal in the agent process** --
+the same one that has backed this repository's 394 agent tests since the
+roles were written, reachable from a config file since 1 Dec 2026.
+
+```yaml
+terminal:
+  kind: fake          # no path, no login, no broker
+```
+
+**What it proves is the half that actually breaks**: the bus across two
+machines, the lineage attribution, one mandate per account, the pair guard,
+the allocator, the page. **What it cannot prove** is fills, spread, margin
+and swap -- so it is a *wiring* rehearsal and never a trading one. The agent
+says `TERMINAL IS SIMULATED` on every start for that reason: a rehearsal
+mistaken for a live run is worse than no rehearsal.
+
+Do the whole run below with `kind: fake` first. Only swap in real terminals
+once the wiring is proven, and then one at a time.
+
+## 0b · What must be true before you start
 
 - `max_lineages` is **1** by default. Everything below works at 1, and one
   lineage is the right way to do the first run — if the wire does not work
