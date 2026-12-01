@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 46
+SCHEMA_VERSION = 47
 
 
 class SchemaVersionError(RuntimeError):
@@ -1151,7 +1151,22 @@ CREATE TABLE IF NOT EXISTS hedge_ledger (
 # whether the hedge is working at all.
 HEDGE_POSITION_DDL = """
 CREATE TABLE IF NOT EXISTS hedge_position (
-    prop_ticket   INTEGER PRIMARY KEY,
+    -- **COMPOSITE, AND THAT IS THE WHOLE POINT (multi-hedge Phase 0, 3.1).**
+    -- `prop_ticket` was the primary key on its own, which is correct for
+    -- exactly as long as one prop account is hedged at a time. Two firms'
+    -- brokers hand out ticket numbers from their own counters and they
+    -- WILL collide; under the old key the second pair silently replaced
+    -- the first, and the symptom is a funded account reading as covered
+    -- while it is naked. Nothing on any screen would have said so.
+    prop_ticket   INTEGER NOT NULL,
+    -- **NULLABLE, AND THAT IS NOT AN OVERSIGHT.** `delete_lineage` sets
+    -- this to NULL to keep a pair when the attempt it belonged to is
+    -- erased: the position was real, the money it made is in the float,
+    -- and `effectiveness` counts it. SQLite permits repeated NULLs in a
+    -- PRIMARY KEY, so two DETACHED pairs could share a ticket -- archival
+    -- rows read only in aggregate, and no worse than before the key was
+    -- composite. Every LIVE pair has an owner and is keyed on it, which
+    -- is the collision that matters.
     account_id    INTEGER REFERENCES prop_account(account_id),
     hedge_ticket  INTEGER,
     symbol        TEXT,
@@ -1173,7 +1188,8 @@ CREATE TABLE IF NOT EXISTS hedge_position (
     opened_at     TEXT,
     closed_at     TEXT,
     detect_latency_ms REAL,
-    fill_latency_ms   REAL
+    fill_latency_ms   REAL,
+    PRIMARY KEY (account_id, prop_ticket)
 )
 """
 
@@ -2383,6 +2399,97 @@ V46 = [
 ]
 
 
+V47 = [
+    # **THE KEY THAT IS CORRECT ONLY WHILE ONE ACCOUNT IS HEDGED.**
+    # multi-hedge Phase 0, plan section 3.1. `hedge_position.prop_ticket`
+    # was a global PRIMARY KEY, so two pairs could never share a ticket --
+    # across every account, every firm and every broker. That is a fact
+    # about the single-lineage system and not about tickets: a prop firm's
+    # broker numbers its tickets from its own counter, and the day a second
+    # lineage is hedged at a second firm the two counters can meet.
+    #
+    # The failure is the quiet kind. The second INSERT would carry the
+    # first pair's ticket, land on its row, and overwrite the hedge ticket,
+    # the lots and the entry of a position that is still open at the
+    # broker. From then on one real hedge has no row and one row describes
+    # a hedge that is not there -- and `_check_naked` reads the row, so a
+    # funded account running naked reports as covered on every screen.
+    #
+    # Rebuilt rather than altered because SQLite cannot add a primary key
+    # in place; the same shape `cash_flow` was rebuilt for v12 and v25.
+    #
+    # **The owner stays nullable and every row is carried over.**
+    # `delete_lineage` sets it to NULL to keep a pair whose attempt was
+    # erased, and those rows are not inert -- `effectiveness` and the
+    # bankroll both count a settled pair with no account. Making the
+    # column NOT NULL would have taken that money out of the result,
+    # which is a behaviour change, and Phase 0 changes no behaviour.
+    # The cost is that two DETACHED pairs could share a ticket, since
+    # SQLite permits repeated NULLs in a PRIMARY KEY. They are archival
+    # rows read only in aggregate, and they could not be told apart
+    # before this either. Every live pair has an owner.
+    # Measured on the live box 1 Dec 2026: 30 rows, 0 of them NULL.
+
+    """CREATE TABLE hedge_position_v47 (
+        prop_ticket   INTEGER NOT NULL,
+        account_id    INTEGER REFERENCES prop_account(account_id),
+        hedge_ticket  INTEGER,
+        symbol        TEXT,
+        prop_side     TEXT,
+        hedge_side    TEXT,
+        order_type    TEXT,
+        entry_mode    TEXT,
+        lots          REAL,
+        k_at_open     REAL,
+        prop_entry    REAL,
+        hedge_entry   REAL,
+        basis_points  REAL,
+        prop_sl REAL, prop_tp REAL, hedge_sl REAL, hedge_tp REAL,
+        prop_exit REAL, hedge_exit REAL,
+        exec_cost     REAL DEFAULT 0,
+        realised_pnl  REAL DEFAULT 0,
+        state         TEXT NOT NULL,
+        note          TEXT,
+        opened_at     TEXT,
+        closed_at     TEXT,
+        detect_latency_ms REAL,
+        fill_latency_ms   REAL,
+        stage TEXT,
+        stage_id INTEGER,
+        hedge_account_id INTEGER REFERENCES hedge_account(hedge_account_id),
+        mirror_exit REAL,
+        runon_pnl REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (account_id, prop_ticket)
+    )""",
+    """INSERT INTO hedge_position_v47 (
+         prop_ticket, account_id, hedge_ticket, symbol, prop_side, hedge_side,
+         order_type, entry_mode, lots, k_at_open, prop_entry, hedge_entry,
+         basis_points, prop_sl, prop_tp, hedge_sl, hedge_tp, prop_exit,
+         hedge_exit, exec_cost, realised_pnl, state, note, opened_at,
+         closed_at, detect_latency_ms, fill_latency_ms, stage, stage_id,
+         hedge_account_id, mirror_exit, runon_pnl)
+       SELECT
+         prop_ticket, account_id, hedge_ticket, symbol, prop_side, hedge_side,
+         order_type, entry_mode, lots, k_at_open, prop_entry, hedge_entry,
+         basis_points, prop_sl, prop_tp, hedge_sl, hedge_tp, prop_exit,
+         hedge_exit, exec_cost, realised_pnl, state, note, opened_at,
+         closed_at, detect_latency_ms, fill_latency_ms, stage, stage_id,
+         hedge_account_id, mirror_exit, COALESCE(runon_pnl, 0)
+       FROM hedge_position""",
+    "DROP TABLE hedge_position",
+    "ALTER TABLE hedge_position_v47 RENAME TO hedge_position",
+    "CREATE INDEX IF NOT EXISTS hedge_position_state "
+    "ON hedge_position (state)",
+    "CREATE INDEX IF NOT EXISTS hedge_position_account "
+    "ON hedge_position (account_id)",
+    # The ticket on its own is no longer unique, so it needs an index of its
+    # own: `_pair_account` resolves a bare ticket to its lineage and is the
+    # one path allowed to, and without this it is a table scan per event.
+    "CREATE INDEX IF NOT EXISTS hedge_position_ticket "
+    "ON hedge_position (prop_ticket)",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2429,6 +2536,7 @@ MIGRATIONS: dict[int, list[str]] = {
     44: V44,
     45: V45,
     46: V46,
+    47: V47,
 }
 
 

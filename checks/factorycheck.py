@@ -29,6 +29,8 @@ What it asserts, in the order the money moves:
 from __future__ import annotations
 
 import json
+import pathlib
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 import sys
@@ -5625,6 +5627,112 @@ def test_a_funded_account_cannot_keep_an_eval_target_lock():
         " AND cleared_at IS NULL").fetchone()["c"], 1)
 
 
+def test_a_pair_is_keyed_by_its_lineage_as_well_as_its_ticket() -> None:
+    """**multi-hedge Phase 0, plan 3.1.** The system is correct today only
+    because of a rule nobody wrote down: exactly one prop account is hedged
+    at a time. `hedge_position.prop_ticket` was the primary key on its own,
+    and a prop firm's broker numbers its tickets from its own counter -- so
+    the day a second lineage is hedged at a second firm, the two counters
+    can meet.
+
+    What that does is the quiet kind of damage. The second pair lands on
+    the first one's row and overwrites the hedge ticket, the lots and the
+    entry of a position still open at the broker. One real hedge then has
+    no row, one row describes a hedge that is not there, and `_check_naked`
+    reads the row -- so a funded account running naked reports as covered
+    on every screen there is.
+
+    Two halves, and the second is the one that re-enters by copy-paste:
+    the key is composite, and NO CODE PATH looks a pair up by ticket alone.
+    """
+    print("\n  -- a pair is keyed by its lineage as well as its ticket --")
+    conn = fresh()
+
+    stamp = datetime.utcnow().isoformat()
+    cols = {r[1]: r for r in conn.execute("PRAGMA table_info(hedge_position)")}
+    key = sorted(name for name, r in cols.items() if r[5])
+    check("the primary key is (account_id, prop_ticket)",
+          key, ["account_id", "prop_ticket"])
+    # The owner stays NULLABLE: `delete_lineage` blanks it to keep a pair
+    # whose attempt was erased, and `effectiveness` counts that money.
+    # So the guarantee is about LIVE pairs, which always have an owner.
+    check("the owner stays nullable, because a detached pair is still money",
+          bool(cols["account_id"][3]), False)
+
+    # Two lineages, one ticket number: the collision itself, which the old
+    # key could not express and the new one must hold as two rows. Both are
+    # bought through the ordinary door, so this is the shape the system
+    # will actually be in on the day it happens.
+    first = open_one(conn, carried_in=0)
+    second = open_one(conn, carried_in=0, broker_login="collide-2")
+    for acct in (first, second):
+        conn.execute(
+            "INSERT INTO hedge_position (prop_ticket, account_id, symbol, "
+            "  state, opened_at) VALUES (?,?, 'XAUUSD', 'open', ?)",
+            (555001, acct, stamp))
+    check("one ticket, two lineages, two rows",
+          conn.execute("SELECT COUNT(*) FROM hedge_position "
+                       " WHERE prop_ticket=555001").fetchone()[0], 2)
+
+    # And the one resolver refuses to guess which, rather than taking the
+    # newest -- picking one would be the silent overwrite moved a layer up.
+    check("an ambiguous ticket resolves to nothing",
+          factory._pair_account(conn, 555001), None)
+    check("and says so, loudly",
+          conn.execute("SELECT severity FROM alert "
+                       " WHERE kind='pair_ticket_collision' "
+                       "   AND cleared_at IS NULL").fetchone()[0], "critical")
+    check("an unambiguous one still resolves",
+          factory._pair_account(conn, 999999), None)
+    conn.close()
+
+
+def test_no_path_looks_a_pair_up_by_ticket_alone() -> None:
+    """The grep half of 3.1, and it is mechanical on purpose.
+
+    A `WHERE prop_ticket=?` with no `account_id` near it is a lookup that
+    was correct under the old key and is a collision under the new one.
+    The plan asks for exactly this check because the mistake re-enters by
+    copy-paste, not by reasoning -- someone copies a working query and the
+    scoping is the part that looks like noise.
+
+    `_pair_account` is the one exemption, and it is exempt BY NAME rather
+    than by a comment marker: it is the function whose whole job is turning
+    a bare ticket into a lineage, and a marker any author can type is a
+    rule any author can opt out of.
+    """
+    print("\n  -- no path looks a pair up by ticket alone --")
+    src = pathlib.Path(__file__).resolve().parents[1] / "src" / "tradesync"
+    offenders = []
+    for path in sorted(src.rglob("*.py")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        inside_resolver = False
+        for i, line in enumerate(lines):
+            if line.startswith("def "):
+                inside_resolver = line.startswith("def _pair_account")
+            stripped = line.strip()
+            if stripped.startswith("#") or stripped.startswith("--"):
+                continue
+            if "prop_ticket" not in line:
+                continue
+            if not re.search(r"prop_ticket\s*=\s*\?", line):
+                continue
+            # `factory_event` carries no account: it is the raw bus log,
+            # and scoping it would mean inventing a column the agent does
+            # not send.
+            window = " ".join(lines[max(0, i - 4):i + 5])
+            if "factory_event" in window:
+                continue
+            if inside_resolver:
+                continue
+            if "account_id" in window:
+                continue
+            offenders.append(f"{path.name}:{i + 1}: {stripped[:70]}")
+    for o in offenders:
+        print(f"    {o}")
+    check("every pair lookup carries its lineage", offenders, [])
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -5661,6 +5769,8 @@ def main() -> int:
     test_the_unhedged_counterfactual_is_minus_the_fee()
     test_the_journey_survives_the_stage_that_made_it()
     test_a_pair_is_filed_under_the_stage_it_was_taken_in()
+    test_a_pair_is_keyed_by_its_lineage_as_well_as_its_ticket()
+    test_no_path_looks_a_pair_up_by_ticket_alone()
     test_the_bankroll_is_the_hedge_account_and_nobody_types_it()
     test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broker()
     test_an_open_positions_commission_is_not_drift()

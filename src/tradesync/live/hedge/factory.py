@@ -1239,15 +1239,24 @@ def confirm(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     ticket = body.get("prop_ticket")
     if not ticket:
         return _refuse("prop_ticket is required")
-    row = conn.execute("SELECT state FROM hedge_position WHERE prop_ticket=?",
-                       (ticket,)).fetchone()
+    # The ticket is what the operator pressed and what the bus is keyed
+    # on, so the lineage is resolved before anything is read or written --
+    # the key is `(account_id, prop_ticket)` since v47 and `_pair_account`
+    # is the one path allowed to turn one into the other.
+    account_id = _pair_account(conn, ticket)
+    if account_id is None:
+        return _refuse(f"no hedge_position for prop ticket {ticket}")
+    row = conn.execute("SELECT state FROM hedge_position "
+                       " WHERE prop_ticket=? AND account_id IS ?",
+                       (ticket, account_id)).fetchone()
     if row is None:
         return _refuse(f"no hedge_position for prop ticket {ticket}")
     if row["state"] not in ("held", "pending", "refused"):
         return _refuse(f"prop ticket {ticket} is {row['state']}, "
                        f"nothing to confirm")
     conn.execute("UPDATE hedge_position SET state='confirmed', note=? "
-                 "WHERE prop_ticket=?", (f"released by {actor}", ticket))
+                 "WHERE prop_ticket=? AND account_id IS ?",
+                 (f"released by {actor}", ticket, account_id))
 
     # The agent learns about this over the SAME bus as everything else. A second
     # polling endpoint would be a second place for "is this pair live?" to be
@@ -1290,9 +1299,11 @@ def close_hedge(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     ticket = body.get("prop_ticket")
     if not ticket:
         return _refuse("prop_ticket is required")
-    row = conn.execute(
+    account_id = _pair_account(conn, ticket)
+    row = None if account_id is None else conn.execute(
         "SELECT state, hedge_ticket, symbol, lots FROM hedge_position "
-        " WHERE prop_ticket=?", (ticket,)).fetchone()
+        " WHERE prop_ticket=? AND account_id IS ?",
+        (ticket, account_id)).fetchone()
     if row is None:
         return _refuse(f"no hedge_position for prop ticket {ticket}")
     if row["hedge_ticket"] is None:
@@ -1446,6 +1457,54 @@ def ingest(conn: sqlite3.Connection, events: list[dict], *,
     return {"ok": True, "applied": applied, "skipped": skipped, "failed": failed}
 
 
+def _pair_account(conn: sqlite3.Connection, ticket) -> int | None:
+    """Which lineage a prop ticket belongs to. **The only path allowed to
+    look a pair up by ticket alone** (multi-hedge Phase 0, plan 3.1).
+
+    `hedge_position` is keyed `(account_id, prop_ticket)` since v47, because
+    two firms' brokers number their tickets from their own counters and the
+    day a second lineage is hedged the two can meet. Every other query in
+    this module therefore carries `AND account_id=?`, and the check suite
+    greps for one that does not.
+
+    Some paths genuinely have only a ticket -- the agent's bus is keyed on
+    it, and a heartbeat listing open prop tickets knows nothing about
+    lineages. Those come here, and the answer is a lookup rather than an
+    assumption. **Ambiguity is a fault, not a tie to be broken**: if two
+    accounts hold the same ticket there is no honest answer, so it raises
+    and returns None, which every caller already treats as "no such pair".
+    Picking the newest would be the silent overwrite this key exists to
+    prevent, moved one layer up.
+    """
+    if ticket in (None, ""):
+        return None
+    rows = conn.execute(
+        "SELECT account_id FROM hedge_position WHERE prop_ticket=?",
+        (int(ticket),)).fetchall()
+    if not rows:
+        return None
+    owners = [r["account_id"] for r in rows if r["account_id"] is not None]
+    if not owners:
+        # A DETACHED pair: real, counted in the float, owned by nothing.
+        # `delete_lineage` put it in that state deliberately.
+        return None
+    rows = [{"account_id": o} for o in owners]
+    if len(rows) > 1:
+        safety.raise_alert(
+            conn, "pair_ticket_collision", "critical",
+            f"prop ticket {ticket} is held by "
+            f"{len(owners)} lineages ({', '.join(str(o) for o in owners)})"
+            f" -- a pair cannot be resolved from the ticket alone and this "
+            f"host has refused to guess. One of these hedges is not being "
+            f"tracked against the position it covers.",
+            dedupe_key=f"pair_ticket_collision:{ticket}",
+            account_id=None,
+            detail={"prop_ticket": int(ticket),
+                    "accounts": [int(o) for o in owners]})
+        return None
+    return int(owners[0])
+
+
 def _resolve_lineage(conn: sqlite3.Connection, claimed) -> int | None:
     """Which attempt this event belongs to.
 
@@ -1484,6 +1543,16 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
     kind = ev.get("kind")
     ticket = ev.get("prop_ticket")
     account_id = _resolve_lineage(conn, ev.get("lineage_id"))
+    # **AND IF NO LINEAGE IS OPEN, THE PAIR'S OWN ROW STILL KNOWS.** Every
+    # statement below is scoped by `account_id` since the key became
+    # composite, so leaving it None would make a late event about a closed
+    # lineage match no row at all -- silently, which is how the ledger and
+    # the broker drift apart. `_resolve_lineage` answers "which attempt is
+    # this event FOR"; this answers "whose pair is this", and for an event
+    # arriving after an advance the second question is the one with an
+    # answer.
+    if account_id is None and ticket:
+        account_id = _pair_account(conn, ticket)
     # The stage the pair is taken IN. A pair could always be traced to its
     # account and never to its stage, so after an advance every new pair joined
     # the previous stage's bucket and "the hedge result for eval1" was a guess.
@@ -1497,7 +1566,9 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                 prop_side, order_type, entry_mode, prop_entry, prop_sl, prop_tp,
                 state, opened_at)
             VALUES (?,?,?,?,?,?,?,?,?,'pending',?)
-            ON CONFLICT(prop_ticket) DO UPDATE SET
+            -- The conflict target has to BE the uniqueness constraint, and
+            -- since v47 that is the pair of columns, not the ticket.
+            ON CONFLICT(account_id, prop_ticket) DO UPDATE SET
                 prop_entry=COALESCE(excluded.prop_entry,
                                     hedge_position.prop_entry),
                 prop_sl=excluded.prop_sl, prop_tp=excluded.prop_tp,
@@ -1533,9 +1604,12 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
             # exactly like a covered one. The hedge ticket is the only column
             # that knows whether a position exists at the broker.
             conn.execute("UPDATE hedge_position SET state='open' "
-                         " WHERE prop_ticket=? AND state='pending'"
-                         "   AND hedge_ticket IS NOT NULL", (ticket,))
-        _recompute_basis(conn, int(ticket), reported=ev.get("basis_points"))
+                         " WHERE prop_ticket=? AND account_id IS ?"
+                         "   AND state='pending'"
+                         "   AND hedge_ticket IS NOT NULL",
+                         (ticket, account_id))
+        _recompute_basis(conn, int(ticket), reported=ev.get("basis_points"),
+                         account_id=account_id)
 
     elif kind == "PROP_MODIFIED" and ticket:
         # **AND THE ENTRY, WHEN IT IS AN ORDER THAT MOVED.** A resting prop
@@ -1584,10 +1658,10 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                      "                     THEN ? ELSE hedge_sl END, "
                      "       hedge_tp=CASE WHEN hedge_ticket IS NOT NULL "
                      "                     THEN ? ELSE hedge_tp END "
-                     "WHERE prop_ticket=?",
+                     "WHERE prop_ticket=? AND account_id IS ?",
                      (ev.get("sl"), ev.get("tp"), ev.get("price"),
-                      ev.get("tp"), ev.get("sl"), ticket))
-        _recompute_basis(conn, int(ticket))
+                      ev.get("tp"), ev.get("sl"), ticket, account_id))
+        _recompute_basis(conn, int(ticket), account_id=account_id)
 
     elif kind == "PROP_ORDER_CANCELLED" and ticket:
         # **A CANCELLED ORDER IS NOT A LIVE PAIR, AND NOTHING HERE WAS SAYING
@@ -1621,9 +1695,10 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         conn.execute(
             """UPDATE hedge_position
                   SET state='closed', closed_at=COALESCE(closed_at,?), note=?
-                WHERE prop_ticket=? AND state NOT IN ('closed','refused')""",
+                WHERE prop_ticket=? AND account_id IS ?
+                  AND state NOT IN ('closed','refused')""",
             (now(), "the prop order was cancelled before it ever filled",
-             ticket))
+             ticket, account_id))
         # Both of these describe a prop leg that is now gone, so neither has
         # anything left to warn about. Same lesson as PROP_CLOSED below.
         safety.clear_alert(conn, f"hedge_refused:{ticket}")
@@ -1641,12 +1716,14 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # whenever nothing ran on. COALESCE so a replay cannot move the line.
         conn.execute("""UPDATE hedge_position
                            SET mirror_exit=COALESCE(mirror_exit, ?)
-                         WHERE prop_ticket=?""",
-                     ((ev.get("extra") or {}).get("mirror_price"), ticket))
+                         WHERE prop_ticket=? AND account_id IS ?""",
+                     ((ev.get("extra") or {}).get("mirror_price"), ticket,
+                      account_id))
 
     elif kind == "PROP_CLOSED" and ticket:
-        conn.execute("UPDATE hedge_position SET prop_exit=? WHERE prop_ticket=?",
-                     (ev.get("close_price"), ticket))
+        conn.execute("UPDATE hedge_position SET prop_exit=? "
+                     " WHERE prop_ticket=? AND account_id IS ?",
+                     (ev.get("close_price"), ticket, account_id))
         # AND THE REFUSAL IS OVER. `hedge_refused` is critical because a prop
         # trade is running UNHEDGED -- that is the whole exposure it describes,
         # and it ends when the prop trade ends. Nothing cleared it: a refused
@@ -1678,7 +1755,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                 detect_latency_ms, fill_latency_ms,
                 state, opened_at)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(prop_ticket) DO UPDATE SET
+            ON CONFLICT(account_id, prop_ticket) DO UPDATE SET
                 hedge_ticket=excluded.hedge_ticket,
                 hedge_side=excluded.hedge_side, lots=excluded.lots,
                 hedge_entry=excluded.hedge_entry, hedge_sl=excluded.hedge_sl,
@@ -1712,8 +1789,9 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
             led = hedger.read_ledger(conn, account_id)
             if led:
                 conn.execute("UPDATE hedge_position SET k_at_open=? "
-                             "WHERE prop_ticket=?",
-                             (float(led["k_per_percent"]), ticket))
+                             "WHERE prop_ticket=? AND account_id IS ?",
+                             (float(led["k_per_percent"]), ticket,
+                              account_id))
         # WHICH PERSONAL ACCOUNT CARRIED THIS. The pair knows its prop lineage
         # and never knew the account the money was actually at, so working out
         # that the +244.20 of 14 Oct belonged to an account attempt 14 had
@@ -1723,8 +1801,8 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         if home is not None:
             conn.execute("UPDATE hedge_position "
                          "SET hedge_account_id=COALESCE(hedge_account_id, ?) "
-                         "WHERE prop_ticket=?",
-                         (int(home["hedge_account_id"]), ticket))
+                         "WHERE prop_ticket=? AND account_id IS ?",
+                         (int(home["hedge_account_id"]), ticket, account_id))
         # **`reported`, WHICH THIS CALL WAS THE ONLY ONE THAT COULD USE AND
         # THE ONLY ONE THAT DID NOT PASS.**
         #
@@ -1826,9 +1904,10 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # when the agent's own lineage claim agreed with the lineage we
         # resolved -- the event said which attempt it belonged to, and nothing
         # had to be guessed.
-        owner = conn.execute("SELECT account_id FROM hedge_position "
-                             "WHERE prop_ticket=?", (ticket,)).fetchone()
-        owner_id = int(owner["account_id"]) if owner and owner["account_id"] else None
+        # Through the one resolver, which refuses a ticket two lineages
+        # claim rather than picking one -- which is the exact question
+        # being asked three lines down.
+        owner_id = _pair_account(conn, ticket)
         claimed = str(ev.get("lineage_id") or "").strip()
         claim_held = claimed.isdigit() and int(claimed) == account_id
         mine = (owner_id == account_id if owner_id is not None
@@ -1851,7 +1930,8 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         mirror_pnl, runon = pnl, 0.0
         split_row = conn.execute(
             "SELECT hedge_entry, mirror_exit, lots, hedge_side "
-            "  FROM hedge_position WHERE prop_ticket=?", (ticket,)).fetchone()
+            "  FROM hedge_position WHERE prop_ticket=? AND account_id IS ?",
+            (ticket, account_id)).fetchone()
         if (split_row is not None and split_row["mirror_exit"] is not None
                 and split_row["hedge_entry"] and split_row["lots"]):
             contract = float((ev.get("extra") or {}).get("contract_size")
@@ -1863,9 +1943,9 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         conn.execute("""UPDATE hedge_position SET state='closed', closed_at=?,
                             hedge_exit=?, realised_pnl=?, exec_cost=?, note=?,
                             runon_pnl=?
-                        WHERE prop_ticket=?""",
+                        WHERE prop_ticket=? AND account_id IS ?""",
                      (now(), ev.get("close_price"), pnl, cost, note, runon,
-                      ticket))
+                      ticket, account_id))
         if guessed and not unmeasured:
             safety.raise_alert(
                 conn, "hedge_unmeasured", "warn",
@@ -1912,8 +1992,9 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
             # estimator. Neither touches sunk_cost or K -- that was the -$76,717
             # bug; see hedger.observe_trade.
             row = conn.execute("""SELECT prop_entry, prop_sl, hedge_entry
-                                   FROM hedge_position WHERE prop_ticket=?""",
-                               (ticket,)).fetchone()
+                                   FROM hedge_position
+                                  WHERE prop_ticket=? AND account_id IS ?""",
+                               (ticket, account_id)).fetchone()
             # lambda_basis is a RATIO -- basis over stop distance -- so the only
             # thing that matters is that both sides are in the SAME unit. They
             # were not: `basis_points` is the agent's figure in the hedge
@@ -1961,7 +2042,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                             symbol, hedge_side, order_type, lots, hedge_sl,
                             hedge_tp, state, note, opened_at)
                         VALUES (?,?,?,?,?,?,?,?,'held',?,?)
-                        ON CONFLICT(prop_ticket) DO UPDATE SET
+                        ON CONFLICT(account_id, prop_ticket) DO UPDATE SET
                             hedge_side=excluded.hedge_side, lots=excluded.lots,
                             hedge_sl=excluded.hedge_sl, hedge_tp=excluded.hedge_tp,
                             state='held', note=excluded.note""",
@@ -1988,7 +2069,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
                             symbol, prop_side, lots, state, note, opened_at)
                         VALUES (?,?,?,?,?,'token',?,?)
-                        ON CONFLICT(prop_ticket) DO UPDATE SET
+                        ON CONFLICT(account_id, prop_ticket) DO UPDATE SET
                             state='token', note=excluded.note""",
                      (ticket, account_id, ev.get("symbol"), ev.get("side"),
                       ev.get("volume"), ev.get("reason")
@@ -1999,7 +2080,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         conn.execute("""INSERT INTO hedge_position (prop_ticket, account_id,
                             state, note, opened_at)
                         VALUES (?,?,'refused',?,?)
-                        ON CONFLICT(prop_ticket) DO UPDATE SET
+                        ON CONFLICT(account_id, prop_ticket) DO UPDATE SET
                             state='refused', note=excluded.note""",
                      (ticket, account_id, ev.get("reason"), now()))
         # Critical, not a warning: a refusal means a prop trade is running
@@ -2042,14 +2123,16 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         conn.execute("""UPDATE hedge_position
                            SET stage = COALESCE(stage, ?),
                                stage_id = COALESCE(stage_id, ?)
-                         WHERE prop_ticket = ?""", (stage, stage_id, ticket))
+                         WHERE prop_ticket = ? AND account_id IS ?""",
+                     (stage, stage_id, ticket, account_id))
         # And the stage inherits the pair's account, so "which personal account
         # earned eval1 of attempt 14" is a column rather than a reconstruction.
         conn.execute("""UPDATE hedge_stage SET hedge_account_id = COALESCE(
                             hedge_account_id,
                             (SELECT hedge_account_id FROM hedge_position
-                              WHERE prop_ticket = ?))
-                         WHERE stage_id = ?""", (ticket, stage_id))
+                              WHERE prop_ticket = ? AND account_id IS ?))
+                         WHERE stage_id = ?""",
+                     (ticket, account_id, stage_id))
     if kind == "HEDGE_REFUSED" and account_id:
         hedger.bump_stage(conn, account_id, refusals=1)
 
@@ -2434,7 +2517,8 @@ def _learned_point_divisor(conn: sqlite3.Connection, symbol: str | None,
 
 
 def _recompute_basis(conn: sqlite3.Connection, ticket: int,
-                     reported: float | None = None) -> None:
+                     reported: float | None = None,
+                     account_id: int | None = None) -> None:
     """Entry basis in points, once both legs have a price.
 
     The one number that says whether the hedge is working -- and the one that
@@ -2457,10 +2541,17 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
     The fallback stays for an older agent that sends no basis, but it is a
     guess and is only reached when there is nothing better.
     """
+    # Scoped since v47, and resolved here only when the caller had nothing
+    # to pass -- every call site inside `_apply_event` does.
+    if account_id is None:
+        account_id = _pair_account(conn, ticket)
+    if account_id is None:
+        return
     row = conn.execute("""SELECT prop_entry, hedge_entry, symbol, basis_points,
                                  hedge_account_id
-                           FROM hedge_position WHERE prop_ticket=?""",
-                       (ticket,)).fetchone()
+                           FROM hedge_position
+                          WHERE prop_ticket=? AND account_id IS ?""",
+                       (ticket, account_id)).fetchone()
     if not row or not row["prop_entry"] or not row["hedge_entry"]:
         return
     if reported is not None:
@@ -2543,9 +2634,10 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
                                          row["hedge_account_id"])
         if derived and row["basis_points"] is None:
             conn.execute(
-                "UPDATE hedge_position SET basis_points=? WHERE prop_ticket=?",
+                "UPDATE hedge_position SET basis_points=? "
+                " WHERE prop_ticket=? AND account_id IS ?",
                 (round(abs(row["prop_entry"] - row["hedge_entry"]) * derived, 1),
-                 ticket))
+                 ticket, account_id))
             return
 
         if row["basis_points"] is not None:
@@ -2608,8 +2700,9 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
                             "basis: it was 10x wrong for the life of the "
                             "ledger and every threshold read it"})
         return
-    conn.execute("UPDATE hedge_position SET basis_points=? WHERE prop_ticket=?",
-                 (basis, ticket))
+    conn.execute("UPDATE hedge_position SET basis_points=? "
+                 " WHERE prop_ticket=? AND account_id IS ?",
+                 (basis, ticket, account_id))
     safety.clear_alert(conn, f"basis_unmeasured:{ticket}")   # pre-v35 keys
     if reported is not None:
         # **ONLY THE AGENT'S OWN FIGURE CLEARS THE STANDING ALERT.** The
@@ -3400,9 +3493,17 @@ def _check_naked(conn: sqlite3.Connection, account_id: int,
 
     still: set[str] = set()
     for ticket in sorted(live):
-        pair = conn.execute(
+        # The heartbeat lists open prop tickets and knows nothing about
+        # lineages, so this is one of the few callers with only a ticket.
+        # Through the resolver, which refuses an ambiguous one -- and a
+        # pair that cannot be resolved reads as no pair, which is the safe
+        # direction here: it raises `hedge_naked` rather than suppressing
+        # it.
+        pair_account = _pair_account(conn, ticket)
+        pair = None if pair_account is None else conn.execute(
             "SELECT state, hedge_ticket, opened_at, closed_at, note "
-            "  FROM hedge_position WHERE prop_ticket=?", (ticket,)).fetchone()
+            "  FROM hedge_position WHERE prop_ticket=? AND account_id IS ?",
+            (ticket, pair_account)).fetchone()
         if (pair is not None and pair["hedge_ticket"]
                 and str(pair["state"]) not in ("closed", "refused")
                 and ticket not in resting):
