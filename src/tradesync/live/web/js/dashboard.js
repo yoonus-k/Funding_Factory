@@ -7645,7 +7645,17 @@ reset ${reset.accounts} account(s) to eval1 and `
                          `${fNum(p.cover_points, 2)} pts · down to ${fNum(fail, 2)}`)
                 + buyRow('Climb to its target',
                          `${fNum(p.climb_points, 2)} pts · up to ${fNum(target, 2)}`)
-                + buyRow('K', `${fNum(p.k_per_percent, 2)} per point`)
+                + buyRow('K', `${fNum(p.k_per_percent, 2)} per point`
+                         + (p.hedge_ratio != null
+                            ? `  =  ${fNum(p.hedge_ratio, 2)} ratio`
+                              + ` × ${fNum(p.sunk_cost, 2)} ÷ ${fNum(p.cover_points, 2)} pts`
+                            : ''))
+                + (p.hedge_ratio != null && Math.abs(p.hedge_ratio - 1) > 0.005
+                    ? buyRow('Hedge ratio',
+                             `${fNum(p.hedge_ratio, 2)} — a blow-up returns `
+                             + `${(p.hedge_ratio * 100).toFixed(0)}% of what was sunk, `
+                             + `not all of it. 1.00 is full cover.`)
+                    : '')
                 + buyRow('Hedge per prop lot', fNum(p.lots_per_prop_lot, 4) + ' lots')
                 + buyRow('The float can carry',
                          `${fNum(p.capacity_lots, 2)} lots`
