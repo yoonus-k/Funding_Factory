@@ -68,8 +68,21 @@ FIRM_SETTABLE: dict[str, type] = {
 # NOT NULL in the schema, and rightly: these are the lines an evaluation lives
 # between. A default here would be a fail line guessed on your behalf, and an
 # account reads perfectly healthy right up until the firm closes it.
+#: **`eval_p2_target_pct` IS NOT HERE, AND ITS ABSENCE IS THE FIRM'S
+#: SHAPE.** A one-step firm has no second evaluation, so there is no
+#: second target to type -- and requiring one made a 1-step firm
+#: unaddable. The form refused to submit and the message was "Please
+#: fill in this field", which tells you nothing about why.
+#:
+#: Empty means ONE STEP: `eval1` passes straight to `funded`. See
+#: `firm_phase_next`, which is the one place that decides, and
+#: `docs/plans/multi-hedge/phase_count_audit.md` for why faking it with
+#: a zero target is worse than supporting it properly -- a zero target
+#: passes instantly, and `start_stage` re-strikes K at every boundary,
+#: so a phantom stage re-strikes it twice on a sunk cost that includes
+#: a stage that never traded.
 REQUIRED_FIRM_FIELDS = (
-    "eval_fee", "eval_start_balance", "eval_p1_target_pct", "eval_p2_target_pct",
+    "eval_fee", "eval_start_balance", "eval_p1_target_pct",
     "eval_fail_pct", "funded_start_balance", "funded_lock_pct", "funded_fail_pct",
 )
 
@@ -339,6 +352,13 @@ def firm_add(conn: sqlite3.Connection, *, firm_id: str, label: str | None = None
         return _fail(f"firm {firm_id!r} already exists -- edit it instead")
 
     values: dict = {}
+    # **A ONE-STEP FIRM SAYS SO BY LEAVING PHASE 2 EMPTY**, and the column
+    # is NOT NULL, so the absence is stored as 0 -- which is what
+    # `hedger.firm_phase_next` reads as "no second evaluation". Done here
+    # rather than in the form so the API and `fleetctl` agree with it.
+    if rules.get("eval_p2_target_pct") in (None, ""):
+        rules["eval_p2_target_pct"] = 0.0
+
     for field in REQUIRED_FIRM_FIELDS:
         raw = rules.get(field)
         if raw is None or raw == "":

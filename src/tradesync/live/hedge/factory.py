@@ -999,7 +999,14 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                 "unrecovered": shortfall,
                 "carry_into_next": shortfall, **settled}
 
-    nxt = STAGE_NEXT.get(stage)
+    # **THE FIRM DECIDES HOW MANY STEPS IT HAS.** A one-step firm leaves
+    # `eval_p2_target_pct` empty and goes eval1 -> funded; everything else
+    # keeps the default chain. `STAGE_NEXT` remains the vocabulary's
+    # default and is what a caller with no firm row still gets.
+    firm_row = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                            (account["firm_id"],)).fetchone()
+    nxt = (hedger.firm_phase_next(firm_row, stage) if firm_row is not None
+           else STAGE_NEXT.get(stage))
     if nxt is None:
         return _refuse(f"{stage} has no next stage - a funded account takes a "
                        f"payout instead; use /factory/graduate")

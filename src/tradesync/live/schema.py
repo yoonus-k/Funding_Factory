@@ -206,7 +206,17 @@ CREATE TABLE IF NOT EXISTS firm (
     eval_fee                REAL NOT NULL,
     eval_start_balance      REAL NOT NULL,
     eval_p1_target_pct      REAL NOT NULL,
-    eval_p2_target_pct      REAL NOT NULL,
+    -- **0 MEANS A ONE-STEP FIRM**, and that is the whole of the phase
+    -- count: an evaluation you can clear without making a dollar is not
+    -- an evaluation, so 0 and NULL both say "there is no second one"
+    -- and `hedger.firm_phase_next` sends eval1 straight to funded.
+    --
+    -- It stays NOT NULL rather than being rebuilt nullable. Dropping a
+    -- NOT NULL in SQLite means retyping all 29 of this table's columns
+    -- in a migration, and the first attempt at that silently dropped
+    -- `max_funded_capital` -- a far worse outcome than a sentinel that
+    -- the one reader already understands.
+    eval_p2_target_pct      REAL NOT NULL DEFAULT 0,
     -- The drawdown that ends each evaluation phase. `eval_fail_pct` is phase
     -- 1's and, when `eval2_fail_pct` is NULL, phase 2's as well -- which is
     -- what the two shared while there was one column. Most firms publish one

@@ -1504,8 +1504,19 @@
                            step="any" required placeholder="10">
                         <span class="hint">the 8-vs-10% difference between firms</span>
                     </label>
+                    <!-- **EMPTY MEANS A ONE-STEP FIRM**, and `required` made
+                         one unaddable: the form refused to submit and said
+                         "Please fill in this field", which names the field and
+                         not the reason. The phase count is a property of the
+                         firm, so the firm says it here. -->
                     <label>Phase 2 target %<input name="eval_p2_target_pct" type="number"
-                           step="any" required placeholder="5"></label>
+                           step="any" placeholder="5 &mdash; empty = 1-step firm">
+                        <span class="hint">leave it <b>empty</b> for a ONE-STEP
+                            firm: the evaluation passes straight to funded, and
+                            no second stage is opened, K is not re-struck for one,
+                            and nothing draws an empty panel for a stage that
+                            never traded.</span>
+                    </label>
                     <label>Phase 1 fail line %<input name="eval_fail_pct" type="number"
                            step="any" required placeholder="10">
                         <span class="hint">total drawdown from the starting balance

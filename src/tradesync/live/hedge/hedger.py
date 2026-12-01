@@ -246,6 +246,47 @@ class StageParams:
         return self.mll_points / 100.0
 
 
+def firm_phase_next(firm, stage: str) -> str | None:
+    """What a pass moves an account on to, FOR THIS FIRM.
+
+    **The phase count is a property of the firm, not of the system.**
+    `schema.PHASE_NEXT` is the vocabulary's default chain -- eval1 ->
+    eval2 -> funded -- and it is right for every two-step firm. A ONE-step
+    firm has no second evaluation, which it says by leaving
+    `eval_p2_target_pct` empty, and its chain is eval1 -> funded.
+
+    Read here rather than branched on at each call site, because the
+    audit that named this gap also named the cost of the shortcut: a
+    phantom eval2 with a zero target passes instantly, `start_stage`
+    re-strikes K at every stage boundary (I5), and the lineage therefore
+    re-strikes K twice on a sunk cost that includes a stage which never
+    traded. The journey draws an empty panel for it and `effectiveness`
+    books a free pass into the rate the whole economic argument rests on.
+
+    `None` means the stage has no successor -- a funded account takes a
+    payout, which is a different act.
+    """
+    nxt = schema.PHASE_NEXT.get(stage)
+    if nxt != "eval2":
+        return nxt
+    try:
+        p2 = firm["eval_p2_target_pct"]
+    except (IndexError, KeyError, TypeError):
+        p2 = None
+    # 0 counts as absent as well as NULL: a second evaluation you can
+    # clear without making a dollar is not a second evaluation.
+    return "eval2" if p2 not in (None, "", 0, 0.0) else "funded"
+
+
+def firm_phases(firm) -> tuple[str, ...]:
+    """The ladder this firm actually runs, in order."""
+    out, stage = [], schema.PHASES[0]
+    while stage:
+        out.append(stage)
+        stage = firm_phase_next(firm, stage)
+    return tuple(out)
+
+
 def stage_params(conn, firm, stage: str) -> StageParams:
     """Read a stage's numbers off the firm row.
 
