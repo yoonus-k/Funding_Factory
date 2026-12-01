@@ -6248,6 +6248,41 @@ def _col_or(row, name, default=None):
     return default if v is None else v
 
 
+def forget_role(conn: sqlite3.Connection, node_id: str, *,
+                actor: str = "dashboard") -> dict:
+    """Remove an agent from the Agents table.
+
+    **THIS IS `factory_heartbeat`, NOT `node`.** The Agents panel on the
+    Factory page is the AGENTS' own heartbeat table -- the Python roles,
+    reporting over `/factory/heartbeat` -- while `control.node_forget`
+    retires an MT5 TERMINAL from the copier's `node` table. They are two
+    different populations that happen to be drawn as similar tables, and
+    wiring this button to the copier's operation answered
+    `no node 'test-prop-1'` for a row sitting in plain sight.
+
+    Refused while the agent is still reporting, for the same reason
+    `node_forget` refuses an online node: the row is upserted on every
+    heartbeat and would be back within one poll, so the button would
+    appear not to work rather than appear to be refused.
+    """
+    row = conn.execute("SELECT * FROM factory_heartbeat WHERE node_id=?",
+                       (node_id,)).fetchone()
+    if row is None:
+        return {"ok": False, "error": f"no agent {node_id!r}"}
+    status = fleet.node_status(row["last_ping"])
+    if status == "online":
+        return {"ok": False,
+                "error": f"{node_id} is still reporting - stop the agent "
+                         f"first, or its next heartbeat puts the row back"}
+    conn.execute("DELETE FROM factory_heartbeat WHERE node_id=?", (node_id,))
+    safety.audit(conn, actor, "factory_role_forget", "node", node_id,
+                 before={"role": row["role"], "last_ping": row["last_ping"]},
+                 after=None)
+    conn.commit()
+    return {"ok": True, "node_id": node_id, "role": row["role"],
+            "last_ping": row["last_ping"]}
+
+
 def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
     """Everything the Factory tab draws.
 

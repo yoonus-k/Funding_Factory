@@ -5662,7 +5662,11 @@ reset ${reset.accounts} account(s) to eval1 and `
             // Terminals page has offered it for as long; this table never
             // did. Offered only on a node that is NOT online, because
             // register_node upserts on every sync and the row would be back
-            // within a poll.
+            // within a poll. The attribute is deliberately NOT `data-forget`:
+            // that one is claimed by a delegated handler for the copier's
+            // `node` table, which is a DIFFERENT population -- pointing this
+            // button at it answered "no node 'test-prop-1'" for a row sitting
+            // in plain sight.
             const roles = d.roles || [];
             document.getElementById('factory-roles').innerHTML = roles.length
                 ? roles.map(n => `<tr>
@@ -5679,8 +5683,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td class="num ${n.outbox_unsent ? 'bad' : ''}">${n.outbox_unsent ?? 0}</td>
                     <td class="hint">${fmtWhen(n.last_ping) || n.last_ping || '—'}</td>
                     <td>${n.status === 'online' ? ''
-                        : `<button type="button" class="linkbtn" data-forget="${escapeHtml(n.node_id)}"
-                                   title="Forget ${escapeHtml(n.node_id)} — its trades and telemetry stay"
+                        : `<button type="button" class="linkbtn" data-forget-role="${escapeHtml(n.node_id)}"
+                                   title="Remove ${escapeHtml(n.node_id)} from this table"
                            >✕</button>`}</td>
                   </tr>`).join('')
                 : '<tr><td colspan="12" class="hint">no agent has reported yet</td></tr>';
@@ -7086,6 +7090,26 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
             journeyCurveStamp = 'drawn';
         }
+
+        /* Delegated on the table, which `renderFactory` rebuilds every
+           2 seconds -- a listener bound to the button would not survive it. */
+        document.getElementById('factory-roles')
+            .addEventListener('click', async (event) => {
+                const b = event.target.closest('button[data-forget-role]');
+                if (!b) return;
+                const id = b.dataset.forgetRole;
+                if (!await confirmDialog(`Remove agent ${id}?`,
+                        'It is not reporting, so nothing is being stopped. '
+                        + 'Its hedges, pairs and stages are untouched — this '
+                        + 'is the row only. If that machine starts again it '
+                        + 'reappears.')) return;
+                const r = await post('/factory/roles/'
+                                     + encodeURIComponent(id) + '/forget', {});
+                if (r && r.ok !== false) {
+                    toast(`${id} removed`, 'good');
+                    renderFactory();
+                }
+            });
 
         document.getElementById('journey-stages')
             .addEventListener('click', (e) => {

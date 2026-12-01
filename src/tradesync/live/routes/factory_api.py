@@ -461,6 +461,18 @@ def policy_set(body: dict, actor: str = ACTOR):
         return _apply(factory.set_policy(conn, body, actor=actor), conn)
 
 
+@router.post("/factory/roles/{node_id}/forget")
+def role_forget(node_id: str, actor: str = ACTOR):
+    """Remove an agent from the Agents table.
+
+    **NOT `/control/nodes/{id}/forget`**, which retires an MT5 terminal
+    from the copier's `node` table. These are the Python agents'
+    heartbeats, a different population drawn as a similar table.
+    """
+    with get_db() as conn:
+        return _apply(factory.forget_role(conn, node_id, actor=actor), conn)
+
+
 # ---------------------------------------------------------------------------
 # The hedge accounts: the money the whole thing is paid for out of
 # ---------------------------------------------------------------------------
