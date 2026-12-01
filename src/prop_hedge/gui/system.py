@@ -102,6 +102,57 @@ def prop_config(slot: int = 1) -> Path:
     return AGENTS / ("prop.yaml" if slot <= 1 else f"prop-{int(slot)}.yaml")
 
 
+def prop_password_env(slot: int = 1) -> str:
+    """The env var name a slot's config reads its password from.
+
+    One per account: a shared name would make the last account saved the
+    password every agent tries, and the failure is a login that works for
+    one terminal and not the others.
+    """
+    return "PH_PROP_PASSWORD" if slot <= 1 else f"PH_PROP_PASSWORD_{int(slot)}"
+
+
+def existing_prop_slots() -> list[int]:
+    """Which prop accounts this machine is set up for, lowest first.
+
+    Read off the FILES rather than kept in a list somewhere, so a config
+    copied in by hand is picked up and a deleted one disappears, with no
+    second register to fall out of step. Slot 1 is always offered -- a
+    machine with nothing set up yet still needs one account to fill in.
+    """
+    found = {1}
+    if AGENTS.exists():
+        for p in AGENTS.glob("prop-*.yaml"):
+            stem = p.stem.split("-", 1)[-1]
+            if stem.isdigit():
+                found.add(int(stem))
+    return sorted(found)
+
+
+def next_prop_slot() -> int:
+    """The lowest unused account number -- so removing #2 and adding again
+    reuses 2 rather than climbing to 4."""
+    used = set(existing_prop_slots())
+    n = 1
+    while n in used:
+        n += 1
+    return n
+
+
+def forget_prop_slot(slot: int) -> None:
+    """Remove an account: its config and its remembered fields.
+
+    Deliberately NOT its state database -- that holds the agent's pair
+    history, and an account removed from this window by mistake must not
+    take the record of what it hedged with it.
+    """
+    for p in (prop_config(slot), settings_file(slot)):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def prop_node_id(slot: int = 1) -> str:
     """**UNIQUE PER SLOT, because the dashboard names hosts by it.** Two
     prop roles sharing a node id are one row on the fleet table taking
@@ -752,8 +803,7 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
     # config reads as None -- every symbol. Omitting the KEY would work
     # too and is worse: a file with no mention of the thing is a file you
     # cannot tell from one written before the setting existed.
-    prop_pass_env = ("PH_PROP_PASSWORD" if slot <= 1
-                     else f"PH_PROP_PASSWORD_{int(slot)}")
+    prop_pass_env = prop_password_env(slot)
     prop_config(slot).write_text(
         HEAD + f"role: prop\nnode_id: {keep_p.get('node_id') or prop_node_id(slot)}\n"
         + common + tail(keep_p) + prop_direct +

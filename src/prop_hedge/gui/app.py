@@ -35,10 +35,7 @@ PAGES = (("cockpit", "Cockpit", "◉"),
          ("hedge", "Hedge account", "⚖"),
          ("logs", "Logs", "≡"))
 
-#: What a prop-only window shows. The hedge page is not merely hidden --
-#: there is one hedge role for the whole machine and it belongs to slot 1,
-#: so a second window must not be able to edit it at all.
-PROP_ONLY_PAGES = tuple(p for p in PAGES if p[0] != "hedge")
+
 
 PREFLIGHT_EVERY_MS = 6000
 
@@ -46,26 +43,26 @@ PREFLIGHT_EVERY_MS = 6000
 class App(tk.Tk):
 
     # -- construction ------------------------------------------------------
-    def __init__(self, slot: int = 1) -> None:
+    def __init__(self) -> None:
         super().__init__()
         self.withdraw()
         install(self)
-        # **ONE WINDOW PER PROP ACCOUNT, and that is the design rather than
-        # a shortcut.** The alternative -- a list of accounts inside one
-        # window -- shares a Start/Stop, a log pane and a save button
-        # between things that fail independently, so the first question on
-        # any problem becomes "which one is that about".
+        self.title("Funding Factory")
+
+        # **ONE WINDOW, EVERY PROP ACCOUNT.** Multi-hedge means two or
+        # three prop accounts on one machine against one shared float, so
+        # "which account is running and which is misconfigured" is the
+        # question this window exists to answer -- and a window each put
+        # the comparison on different screens.
         #
-        # Slot 1 is the whole machine: hedge + the first prop account, and
-        # it is byte-for-byte what this window has always been. Slots 2+
-        # manage ONE prop account each and have no hedge page at all --
-        # there is one hedge role serving every lineage, and a second
-        # window writing its config would make the last save the one that
-        # decides whether it executes.
-        self.slot = max(1, int(slot))
-        self.prop_only = self.slot > 1
-        self.title("Funding Factory"
-                   if not self.prop_only else f"Prop account {self.slot}")
+        # The Prop account page carries a strip of accounts; the fields
+        # below it edit whichever is selected. `slots` is the list that
+        # exists, `slot` is the one on screen, and `slot_values` holds
+        # what the others are set to while they are not.
+        self.slots: list[int] = sys_.existing_prop_slots()
+        self.slot: int = self.slots[0]
+        self.slot_values: dict[int, dict[str, str]] = {}
+        self.slot_strip = None
         self.minsize(px(900), px(620))
         self._icon()
         self._dark_titlebar()
@@ -74,8 +71,13 @@ class App(tk.Tk):
         self.jobq: queue.Queue = queue.Queue()
         # `make_agent`, not `Agent`: on the VPS these are systemd units, so
         # closing this window must not take the hedge down with it.
-        self.prop_agent = sys_.make_agent("prop", sys_.prop_config(self.slot),
-                                          self.logq)
+        # One agent per prop account, created on demand so adding an
+        # account does not need a restart. `prop_agent` stays as the name
+        # for the SELECTED one, because everything that reports status
+        # reads it.
+        self.prop_agents: dict[int, object] = {
+            n: sys_.make_agent("prop", sys_.prop_config(n), self.logq)
+            for n in self.slots}
         self.hedge_agent = sys_.make_agent("hedge", sys_.AGENTS / "hedge.yaml",
                                            self.logq)
         self.terminals: list[str] = []
@@ -99,7 +101,7 @@ class App(tk.Tk):
         self.busy = 0
         self.fields: dict[str, Field] = {}
         self.dots: dict[str, Dot] = {}
-        self.pages = PROP_ONLY_PAGES if self.prop_only else PAGES
+        self.pages = PAGES
         self.page_state: dict[str, str] = {k: "idle" for k, _l, _i in self.pages}
 
         self._build()
@@ -290,6 +292,19 @@ class App(tk.Tk):
     # ------------------------------------------------------------------
     # Cockpit
     # ------------------------------------------------------------------
+    @property
+    def prop_agent(self):
+        """The SELECTED account's agent. Everything that draws one row of
+        status reads this; everything that acts on the fleet uses
+        `prop_agents`."""
+        if self.slot not in self.prop_agents:
+            self.prop_agents[self.slot] = sys_.make_agent(
+                "prop", sys_.prop_config(self.slot), self.logq)
+        return self.prop_agents[self.slot]
+
+    def _any_prop_running(self) -> bool:
+        return any(ag.running for ag in self.prop_agents.values())
+
     def _page_cockpit(self) -> tk.Frame:
         page = ScrollPage(self.stack)
         body = page.body
@@ -633,12 +648,137 @@ class App(tk.Tk):
     # ------------------------------------------------------------------
     # The two accounts
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Several prop accounts, one page
+    # ------------------------------------------------------------------
+    #: The fields that belong to ONE prop account. Everything else on the
+    #: form -- the control host, the key, the hedge -- is the machine's
+    #: and is shared by all of them.
+    SLOT_FIELDS = ("p_path", "p_login", "p_pass", "p_server", "p_symbol",
+                   "lineage")
+
+    def _stash_slot(self) -> None:
+        """Remember what is in the boxes before leaving this account."""
+        self.slot_values[self.slot] = {
+            k: self.v[k].get() for k in self.SLOT_FIELDS}
+
+    def _load_slot(self, n: int) -> None:
+        """Put account `n` in the boxes.
+
+        Values come from what is already held in memory if this account
+        has been edited, and from its own files otherwise -- so switching
+        back and forth never loses a half-typed entry, and a first visit
+        shows what is actually on disk.
+        """
+        self._loading = True
+        try:
+            if n not in self.slot_values:
+                vals = (sys_.read_configs(n) or {}).get("values") or {}
+                self.slot_values[n] = {k: vals.get(k, "")
+                                       for k in self.SLOT_FIELDS}
+            for k, val in self.slot_values[n].items():
+                if k in self.v:
+                    self.v[k].set(val)
+        finally:
+            self._loading = False
+        self.slot = n
+        self._draw_slot_bar()
+        self._draw_prop_status()
+
+    def _switch_slot(self, n: int) -> None:
+        if n == self.slot:
+            return
+        self._stash_slot()
+        self._load_slot(n)
+        self.say(f"prop account {n}")
+
+    def _add_slot(self) -> None:
+        n = sys_.next_prop_slot()
+        # Reserve it in memory so the strip shows it immediately; the file
+        # appears on Save, which is where every other change lands too.
+        self.slots = sorted(set(self.slots) | {n})
+        self.slot_values.setdefault(n, {k: "" for k in self.SLOT_FIELDS})
+        self._stash_slot()
+        self._load_slot(n)
+        self.dirty = True
+        self._draw_dirty()
+        self.say(f"prop account {n} added — fill it in and Save")
+
+    def _remove_slot(self) -> None:
+        if len(self.slots) <= 1:
+            self.say("the machine needs at least one prop account")
+            return
+        n = self.slot
+        ag = self.prop_agents.get(n)
+        if ag is not None and ag.running:
+            self.say(f"stop prop account {n} before removing it")
+            return
+        if not messagebox.askyesno(
+                "Remove prop account",
+                f"Remove prop account {n}?\n\n"
+                f"Its config and remembered fields go. Its state database "
+                f"stays — that holds what it hedged, and a removal by "
+                f"mistake must not take the record with it."):
+            return
+        sys_.forget_prop_slot(n)
+        self.prop_agents.pop(n, None)
+        self.slot_values.pop(n, None)
+        self.slots = [s for s in self.slots if s != n]
+        self._load_slot(self.slots[0])
+        self.say(f"prop account {n} removed")
+
+    def _draw_slot_bar(self) -> None:
+        bar = getattr(self, "slot_bar", None)
+        if bar is None:
+            return
+        for w in bar.winfo_children():
+            w.destroy()
+        for n in self.slots:
+            ag = self.prop_agents.get(n)
+            live = bool(ag is not None and ag.running)
+            on = n == self.slot
+            b = tk.Label(bar, text=f"{'● ' if live else ''}Account {n}",
+                         font=FONT["body"],
+                         bg=RAISED if on else SURFACE,
+                         fg=TEXT if on else DIM,
+                         padx=GUTTER, pady=PAD + 2, cursor="hand2")
+            b.pack(side="left", padx=(0, px(2)))
+            b.bind("<Button-1>", lambda _e, k=n: self._switch_slot(k))
+        add = tk.Label(bar, text="＋ add account", font=FONT["body"],
+                       bg=SURFACE, fg=DIM, padx=GUTTER, pady=PAD + 2,
+                       cursor="hand2")
+        add.pack(side="left", padx=(GAP, 0))
+        add.bind("<Button-1>", lambda _e: self._add_slot())
+        if len(self.slots) > 1:
+            rm = tk.Label(bar, text="✕ remove this one", font=FONT["body"],
+                          bg=SURFACE, fg=DIM, padx=GUTTER, pady=PAD + 2,
+                          cursor="hand2")
+            rm.pack(side="right")
+            rm.bind("<Button-1>", lambda _e: self._remove_slot())
+
+    def _draw_prop_status(self) -> None:
+        """Hook for anything that shows the selected account's state."""
+        try:
+            self._draw_cockpit_state()
+        except Exception:
+            pass
+
     def _page_account(self, which: str) -> tk.Frame:
         prop = which == "p"
         page = ScrollPage(self.stack)
         body = page.body
         pad = {"padx": SECTION, "pady": (0, GUTTER)}
         tk.Frame(body, bg=BG, height=SECTION).pack()
+
+        if prop:
+            # **THE ACCOUNTS, ON ONE STRIP.** Multi-hedge is two or three
+            # prop accounts against one shared float, so which of them is
+            # running and which is misconfigured is the comparison this
+            # page exists to make -- and it has to be on one screen.
+            # The fields below edit whichever is selected.
+            self.slot_bar = tk.Frame(body, bg=BG)
+            self.slot_bar.pack(fill="x", padx=SECTION, pady=(0, GAP))
+            self._draw_slot_bar()
 
         c = Card(body,
                  "The prop account — watched, never traded" if prop else
@@ -943,13 +1083,25 @@ class App(tk.Tk):
         return True
 
     def _start_both(self) -> None:
-        if self.prop_agent.running or self.hedge_agent.running:
-            self.prop_agent.stop()
+        """Every prop account and the hedge, together.
+
+        **THE HEDGE BINDS FIRST AND THAT ORDER IS LOAD-BEARING** -- it is
+        the consumer, and a prop role posting to a port nothing is
+        listening on spends its first seconds retrying. With several prop
+        accounts that is several roles retrying at once.
+        """
+        if self._any_prop_running() or self.hedge_agent.running:
+            for ag in self.prop_agents.values():
+                ag.stop()
             self.hedge_agent.stop()
-            self.say("both agents stopped")
+            self.say("all agents stopped")
             return
-        if self._start(self.hedge_agent):      # the consumer binds first
-            self._start(self.prop_agent)
+        if self._start(self.hedge_agent):
+            for n in self.slots:
+                if n not in self.prop_agents:
+                    self.prop_agents[n] = sys_.make_agent(
+                        "prop", sys_.prop_config(n), self.logq)
+                self._start(self.prop_agents[n])
         self.show("logs")
 
     # ------------------------------------------------------------------
@@ -992,21 +1144,38 @@ class App(tk.Tk):
                      ", ".join(lbl for _k, lbl in missing) + " still empty")
             return
 
-        sys_.write_configs(values, slot=self.slot, prop_only=self.prop_only,
-                           execute=self.execute, confirm=self.confirm,
-                           local=self.local)
+        # **EVERY ACCOUNT, NOT JUST THE ONE ON SCREEN.** The fields show
+        # one at a time; the file set has to describe all of them, or
+        # switching tabs and pressing Save would quietly drop whichever
+        # was not selected. The hedge is written once, with the first.
+        self._stash_slot()
+        for i, n in enumerate(self.slots):
+            per = dict(values)
+            per.update(self.slot_values.get(n, {}))
+            sys_.write_configs(per, slot=n, prop_only=(i > 0),
+                               execute=self.execute, confirm=self.confirm,
+                               local=self.local)
         # A BLANK box leaves the stored value alone -- it means "unchanged",
         # never "erase it", or re-saving after opening the window would wipe
         # the passwords it did not display.
-        for name, value in (("PH_MASTER_KEY", values["key"]),
-                            ("PH_PROP_PASSWORD", values["p_pass"]),
-                            ("PH_HEDGE_PASSWORD", values["h_pass"])):
-            sys_.store_secret(name, value)
-        sys_.remember(values, self.winfo_geometry(), slot=self.slot)
+        sys_.store_secret("PH_MASTER_KEY", values["key"])
+        sys_.store_secret("PH_HEDGE_PASSWORD", values["h_pass"])
+        # One variable per account, matching the `password_env` each
+        # config names -- a shared one would make the last account saved
+        # the password every agent tries.
+        for n in self.slots:
+            per = dict(values)
+            per.update(self.slot_values.get(n, {}))
+            sys_.store_secret(sys_.prop_password_env(n), per.get("p_pass", ""))
+        for n in self.slots:
+            per = dict(values)
+            per.update(self.slot_values.get(n, {}))
+            sys_.remember(per, self.winfo_geometry(), slot=n)
         self.dirty = False
         self._draw_dirty()
-        self.say("saved · agents\\prop.yaml and agents\\hedge.yaml written, "
-                 "secrets stored in your user environment")
+        self.say(f"saved · {len(self.slots)} prop account(s) and the hedge "
+                 f"written to agents\\, secrets stored in your user "
+                 f"environment")
         self._refresh_preflight()
 
     def _load(self) -> None:
@@ -1027,6 +1196,11 @@ class App(tk.Tk):
             for k, val in disk["values"].items():
                 if k in self.v:
                     self.v[k].set(val)
+            # Seed the selected account's memory from what was just put in
+            # the boxes, so switching away and back does not re-read the
+            # file over an edit that has not been saved yet.
+            self.slot_values[self.slot] = {
+                k: self.v[k].get() for k in self.SLOT_FIELDS}
             self.execute = disk["execute"]
             self.confirm = disk["confirm"]
             self.local = disk["local"]
@@ -1151,19 +1325,6 @@ def _clock() -> str:
     return time.strftime("%H:%M:%S")
 
 
-def main(argv: list[str] | None = None) -> int:
-    """`--slot N` opens the window for prop account N.
-
-    No argument is slot 1, which is the whole machine and is exactly what
-    this window has always been -- so every existing launcher and
-    shortcut keeps working unchanged.
-    """
-    import argparse
-
-    ap = argparse.ArgumentParser(prog="prop-hedge-setup")
-    ap.add_argument("--slot", type=int, default=1,
-                    help="which prop account this window manages (default 1, "
-                         "which also owns the hedge role)")
-    args, _ = ap.parse_known_args(argv)
-    App(slot=args.slot).mainloop()
+def main() -> int:
+    App().mainloop()
     return 0
