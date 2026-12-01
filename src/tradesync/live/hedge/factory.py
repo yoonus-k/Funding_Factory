@@ -1908,6 +1908,15 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         # claim rather than picking one -- which is the exact question
         # being asked three lines down.
         owner_id = _pair_account(conn, ticket)
+        # **THE ROW BELONGS TO THE PAIR'S LINEAGE, NOT THE EVENT'S.** The two
+        # differ on exactly the case this branch exists for: a hedge
+        # abandoned on a settled attempt and closed by the dead-man today,
+        # where `_resolve_lineage` answers with whatever is open now. Scoping
+        # the UPDATE by that would leave the pair sitting `open` for ever --
+        # it did, for one commit, after the key became composite. Accruing
+        # is still decided by `mine` below; CLOSING is not a question of
+        # whose money it is.
+        pair_owner = owner_id if owner_id is not None else account_id
         claimed = str(ev.get("lineage_id") or "").strip()
         claim_held = claimed.isdigit() and int(claimed) == account_id
         mine = (owner_id == account_id if owner_id is not None
@@ -1931,7 +1940,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         split_row = conn.execute(
             "SELECT hedge_entry, mirror_exit, lots, hedge_side "
             "  FROM hedge_position WHERE prop_ticket=? AND account_id IS ?",
-            (ticket, account_id)).fetchone()
+            (ticket, pair_owner)).fetchone()
         if (split_row is not None and split_row["mirror_exit"] is not None
                 and split_row["hedge_entry"] and split_row["lots"]):
             contract = float((ev.get("extra") or {}).get("contract_size")
@@ -1945,7 +1954,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                             runon_pnl=?
                         WHERE prop_ticket=? AND account_id IS ?""",
                      (now(), ev.get("close_price"), pnl, cost, note, runon,
-                      ticket, account_id))
+                      ticket, pair_owner))
         if guessed and not unmeasured:
             safety.raise_alert(
                 conn, "hedge_unmeasured", "warn",
@@ -2671,7 +2680,14 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
                 " WHERE prop_ticket=? AND account_id IS ?",
                 (round(abs(row["prop_entry"] - row["hedge_entry"]) * derived, 1),
                  ticket, account_id))
-            return
+            # **AND IT FALLS THROUGH TO THE ALERT.** Deriving the number
+            # answers "is this pair measurable"; the alert below asks a
+            # different question -- "is the AGENT reporting" -- and the
+            # answer to that is still no. Returning here would have filled
+            # the column and silenced the one line telling the operator to
+            # restart the agent, which is how a workaround becomes the
+            # permanent state. The agent's own figure is still the only
+            # thing that CLEARS it.
 
         if row["basis_points"] is not None:
             # **AND CLEAR IT, or it outlives its condition.** The guard above

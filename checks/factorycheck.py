@@ -4843,8 +4843,16 @@ def test_the_basis_the_agent_measured_is_the_basis_that_is_stored():
     ], node_id="hedge-1")
     row = conn.execute("SELECT basis_points FROM hedge_position "
                        "WHERE prop_ticket=7791").fetchone()
-    check("an unmeasured basis stays NULL rather than being guessed",
-          row["basis_points"], None)
+    # **DERIVED FROM THE AGENT'S OWN EARLIER FIGURE, NOT GUESSED.** This
+    # asserted NULL, on the rule that a number in an unknown unit is worse
+    # than no number -- which is right, and the unit here is not unknown:
+    # the pair above was reported at 160 points on the same symbol and the
+    # same hedge account, which fixes the broker's point at 0.001. See
+    # `factory._learned_point_divisor`. What must NOT change is the alert,
+    # and the four checks below are what hold that: the agent is still not
+    # reporting, and only the agent's own figure takes the alert down.
+    check("an unmeasured basis is derived from the agent's own divisor",
+          row["basis_points"], 160.0)
     # **ONE ALERT, ABOUT THE AGENT -- NOT ONE PER TICKET.** Keyed per ticket
     # it could never clear: the pair closes, no further event ever reaches
     # `_recompute_basis`, and the row stands for ever against a measurement
@@ -5663,8 +5671,20 @@ def test_a_pair_is_keyed_by_its_lineage_as_well_as_its_ticket() -> None:
     # key could not express and the new one must hold as two rows. Both are
     # bought through the ordinary door, so this is the shape the system
     # will actually be in on the day it happens.
+    # The SECOND lineage is inserted directly, and that is the whole
+    # point: `open_lineage` refuses it -- "the factory runs one challenge
+    # at a time" -- so the collision this key prevents cannot be reached
+    # through the door TODAY. It becomes reachable the day that rule is
+    # lifted, which is what multi-hedge is, and the key has to be right
+    # before then rather than after.
     first = open_one(conn, carried_in=0)
-    second = open_one(conn, carried_in=0, broker_login="collide-2")
+    second = first + 1
+    conn.execute(
+        "INSERT INTO prop_account (account_id, firm_id, label, broker_login, "
+        "  broker_server, phase, starting_balance, balance, status, "
+        "  created_at, updated_at) "
+        "VALUES (?,'wb','collide','L-collide','srv','eval1',100000,100000,"
+        "        'active',?,?)", (second, stamp, stamp))
     for acct in (first, second):
         conn.execute(
             "INSERT INTO hedge_position (prop_ticket, account_id, symbol, "
