@@ -6372,12 +6372,61 @@ def journey_curve(conn: sqlite3.Connection, account_id: int) -> dict:
                        "at": db.local_stamp(e["at"], seconds=True)
                                 .replace(" ", "T")})
 
+    # **ONE PANEL PER STAGE, BECAUSE A PASS ISSUES A NEW SET OF BOOKS.**
+    #
+    # eval2 and funded are not two parts of one timeline, they are two
+    # different broker accounts with two different bases and two different
+    # targets -- account 2's eval2 ran 100,000 -> 105,066.45 on login
+    # 14391326 and its funded stage started again from 100,000 on 14433037.
+    # Drawn on one continuous axis, +5.07% and +2.49% sit on the same
+    # gridline as though they were comparable readings of one quantity, and
+    # the eleven days between them are an empty corridor nothing happened
+    # in. Breaking the LINE was not enough: the axis still claimed they
+    # belonged together.
+    #
+    # So each stage gets its own plot, titled with what it was and how it
+    # ended. The y scales are SHARED across the panels -- computed once
+    # below and handed to each -- so the stages stay comparable even though
+    # their x axes are their own. That is the one thing faceting would have
+    # given for free and it is cheap to do by hand, which buys robustness:
+    # a facet whose inner layer needs its own y-resolve for the dual axis is
+    # two resolution rules interacting, and this chart cannot afford to
+    # render blank.
+    pp = [e["prop_pct"] for e in events if e.get("prop_pct") is not None]
+    hd = [e["hedge_d"] for e in events if e.get("hedge_d") is not None]
+    if not pp:
+        return {"ok": False, "reason": "no prop readings for this lineage",
+                "panels": [], "events": events}
+    dom_p, dom_h = _zero_aligned(min(pp), max(pp), min(hd or [0.0]),
+                                 max(hd or [0.0]))
+
+    by_stage: dict[str, list] = {}
+    for e in events:
+        by_stage.setdefault(e.get("stage") or "?", []).append(e)
+
+    panels = []
+    for s in stages:
+        rows = by_stage.get(s["stage"])
+        if not rows:
+            continue
+        # Re-indexed from 0 within the panel: `i` is this plot's own event
+        # counter, and carrying the lineage-wide index would leave every
+        # panel but the first starting at an arbitrary number.
+        local = [{**r, "i": n} for n, r in enumerate(rows)]
+        panels.append({
+            "stage": s["stage"], "outcome": s["outcome"],
+            "opened_at": s["opened_at"], "closed_at": s["closed_at"],
+            "prop_in": s["prop_balance_in"], "prop_out": s["prop_balance_out"],
+            "events": len(local),
+            "spec": _journey_spec(local, dom_p, dom_h),
+        })
+
     return {"ok": True, "account_id": account_id, "events": events,
-            "stages": [dict(s) for s in stages],
-            "spec": _journey_spec(events)}
+            "stages": [dict(s) for s in stages], "panels": panels}
 
 
-def _journey_spec(events: list[dict]) -> dict | None:
+def _journey_spec(events: list[dict], dom_p: list | None = None,
+                  dom_h: list | None = None) -> dict | None:
     """The prop and the hedge over one timeline, as a Vega-Lite spec.
 
     **A DUAL AXIS, WHICH IS A DELIBERATE DEPARTURE.** Percent on the left for
@@ -6428,8 +6477,11 @@ def _journey_spec(events: list[dict]) -> dict | None:
     hd = [e["hedge_d"] for e in events if e.get("hedge_d") is not None]
     if not pp:
         return None
-    hd = hd or [0.0]
-    dom_p, dom_h = _zero_aligned(min(pp), max(pp), min(hd), max(hd))
+    # Handed in by `journey_curve` so every panel of one lineage shares a
+    # scale; computed here only when a caller wants a single plot.
+    if dom_p is None or dom_h is None:
+        dom_p, dom_h = _zero_aligned(min(pp), max(pp),
+                                     min(hd or [0.0]), max(hd or [0.0]))
 
     label_expr = ""
     if ticks:
@@ -6476,7 +6528,7 @@ def _journey_spec(events: list[dict]) -> dict | None:
 
     return {
         "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
-        "background": "transparent", "width": "container", "height": 320,
+        "background": "transparent", "width": "container", "height": 260,
         "padding": {"top": 10, "right": 8, "bottom": 4, "left": 4},
         "data": {"values": events},
         "encoding": {"x": x},
@@ -6518,8 +6570,9 @@ def _journey_spec(events: list[dict]) -> dict | None:
                          "select": {"type": "interval",
                                     "encodings": ["x"]},
                          "bind": "scales"}],
-             "encoding": {"y": y_p,
-                          "detail": {"field": "stage", "type": "nominal"}}},
+             # No `detail` on the stage any more: a panel IS one stage, so
+             # there is no boundary inside it for a line to cross.
+             "encoding": {"y": y_p}},
             # The hedge is ONE line across the whole lineage, deliberately:
             # its money does not reset at a stage boundary, it accumulates,
             # which is the asymmetry the two series exist to show.

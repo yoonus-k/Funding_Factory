@@ -1165,16 +1165,9 @@
                 <button type="button" class="modal-x" data-close>&#10005;</button>
             </div>
             <div class="modal-body">
-                <div class="glass-panel panel">
-                    <div class="panel-head">
-                        <span class="panel-title">&#128200; prop vs hedge</span>
-                        <span class="hint">prop % on the left, hedge $ on the right, and zero on the same line for both so a crossing can be trusted. One step per event, not one point per reading. Drag to pan, scroll to zoom.</span>
-                    </div>
-                    <div class="panel-body">
-                        <div id="journey-curve" style="width:100%"></div>
-                        <div class="hint" id="journey-curve-empty"></div>
-                    </div>
-                </div>
+                <div class="hint" style="margin-bottom:1rem">prop % on the left, hedge $ on the right, and zero on the same line for both so a crossing can be trusted. One plot per stage, because a pass issues a new set of books. Drag to pan, scroll to zoom.</div>
+                <div id="journey-panels"></div>
+                <div class="hint" id="journey-curve-empty"></div>
             </div>
         </div>
         </dialog>

@@ -6850,38 +6850,61 @@ reset ${reset.accounts} account(s) to eval1 and `
         let journeyCurveStamp = null;
 
         async function openJourney(accountId) {
-            const box = document.getElementById('journey-curve');
+            const host = document.getElementById('journey-panels');
             const empty = document.getElementById('journey-curve-empty');
             document.getElementById('journey-modal-title').textContent =
-                'Account ' + accountId + ' — the journey';
+                'Account ' + accountId + ' \u2014 the journey';
             document.getElementById('journey-modal-sub').textContent = '';
-            box.innerHTML = '';
-            empty.textContent = 'loading…';
-            journeyCurveStamp = null;
+            host.innerHTML = '';
+            empty.textContent = 'loading\u2026';
             journeyOpen = true;
             openModal('dlg-journey');
 
             let d = null;
             try { d = await getJSON('/factory/journey/' + accountId); }
             catch (e) { empty.textContent = 'could not load: ' + e; return; }
-            if (!d || !d.ok || !d.spec) {
+            const panels = (d && d.panels) || [];
+            if (!d || !d.ok || !panels.length) {
                 empty.textContent = (d && d.reason)
-                    ? d.reason
-                    : 'nothing recorded for this lineage yet';
+                    ? d.reason : 'nothing recorded for this lineage yet';
                 return;
             }
-            const st = (d.stages || []).map(s => s.stage + ' ' + (s.outcome || ''));
             document.getElementById('journey-modal-sub').textContent =
-                st.join('  ·  ') + '  ·  ' + (d.events || []).length + ' events';
+                panels.length + ' stage(s) \u00b7 each one its own set of books';
             if (typeof vegaEmbed === 'undefined') {
                 empty.textContent = 'chart library unavailable (offline?)';
                 return;
             }
             empty.textContent = '';
-            journeyCurveStamp = JSON.stringify(d.spec);
-            await vegaEmbed('#journey-curve', d.spec,
-                            { actions: false, renderer: 'canvas',
-                              tooltip: chartTooltip('#journey-curve') });
+
+            /* ONE PLOT PER STAGE, each in its own box with its own heading.
+               A pass issues a new broker account, so two stages are two
+               different sets of books with two different bases -- drawing
+               them on one axis puts +5.07% of an evaluation and +2.49% of a
+               funded account on the same gridline as if they were readings
+               of one quantity. The y scales ARE shared (the server hands
+               every panel the same domains) so they stay comparable; only
+               the timeline is each stage's own. */
+            host.innerHTML = panels.map((p, n) => {
+                const won = p.outcome === 'passed' || p.outcome === 'paid_out';
+                const tone = won ? 'good' : (p.outcome === 'blown' ? 'bad' : '');
+                const from = p.prop_in != null ? fNum(p.prop_in, 0) : '?';
+                const to = p.prop_out != null ? fNum(p.prop_out, 0) : '\u2014';
+                return `<div class="glass-panel panel" style="margin-bottom:1.25rem">
+                    <div class="panel-head">
+                        <span class="panel-title">${escapeHtml(p.stage)} <span class="${tone}">${escapeHtml(String(p.outcome || ''))}</span></span>
+                        <span class="hint">${from} &rarr; ${to} &middot; ${p.events} &middot; ${escapeHtml(fmtWhen(p.opened_at) || '')}</span>
+                    </div>
+                    <div class="panel-body"><div id="journey-p${n}" style="width:100%"></div></div>
+                </div>`;
+            }).join('');
+
+            for (let n = 0; n < panels.length; n++) {
+                await vegaEmbed('#journey-p' + n, panels[n].spec,
+                                { actions: false, renderer: 'canvas',
+                                  tooltip: chartTooltip('#journey-p' + n) });
+            }
+            journeyCurveStamp = 'drawn';
         }
 
         document.getElementById('journey-stages')
