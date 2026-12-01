@@ -182,12 +182,30 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # today -- which is the conservative default, unlike `dispatch_mode`,
     # whose off position was copy-all dressed as a rehearsal.
     "allocator_enforce": False,
-    # I10's excursion half. The friction half is charged per lineage
-    # inside the reservation as `(1 + friction)`; this multiplies the SPAN,
-    # because an account mid-climb is offside before it is finished. 1.5
-    # from the measured record: 1.45% mean daily adverse excursion against
-    # a 3.47% worst day, 11 Nov - 1 Dec 2026.
-    "reservation_excursion": 1.5,
+    # I10's excursion half, and it ships at 1.0 -- **the span already IS
+    # the excursion**.
+    #
+    # It was 1.5, from the measured 1.45% mean daily adverse move, and
+    # that was double-counting. `span` is the whole distance LEFT TO
+    # CLIMB and the hedge bleeds as the prop account climbs, so
+    # `K x span` is already the most this lineage can cost the float --
+    # reached exactly at the target, where the payout is taken and the
+    # climb stops. Multiplying the full climb by another 1.5 reserves a
+    # journey the account cannot make.
+    #
+    # And it did it for EVERY lineage at once, which is the
+    # all-climb-together case -- while decorrelation is the entire reason
+    # a shared float is smaller than the sum of separate ones. Measured
+    # against the operator's own simulator: three accounts on a $4,000
+    # shared float is $1,333 each, and `K x span` here is $1,200. At 1.5
+    # the allocator demanded $5,400 and refused the third lineage,
+    # contradicting the thesis the design rests on.
+    #
+    # Overshoot PAST the target is real and is not this knob's job --
+    # `target_buffer_pct` already trims a winner that would cross the
+    # line. Raise this only if a measured climb is seen to cost the float
+    # more than `K x span`.
+    "reservation_excursion": 1.0,
 }
 
 # Stage ordering, and the firm columns each stage reads its numbers from.

@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 49
+SCHEMA_VERSION = 50
 
 
 class SchemaVersionError(RuntimeError):
@@ -1344,7 +1344,7 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     -- reservation (the friction half is charged per lineage inside it).
     max_lineages                 INTEGER DEFAULT 1,
     allocator_enforce            INTEGER DEFAULT 0,
-    reservation_excursion        REAL DEFAULT 1.5,
+    reservation_excursion        REAL DEFAULT 1.0,
     -- V42. **THE HEDGE'S BRACKETS ARE A BACKSTOP, NOT THE EXIT.** Mirrored at
     -- the prop's own prices they fire on the OPPOSITE SIDE OF THE SPREAD: a
     -- prop long closes at the bid, its mirror short closes at the ask, so the
@@ -2663,6 +2663,27 @@ V49 = [
 ]
 
 
+V50 = [
+    # **1.5 WAS DOUBLE-COUNTING AND IT REFUSED A LINEAGE THE DESIGN
+    # DEPENDS ON.** `span` is the whole climb left and the hedge bleeds
+    # across it, so `K x span` is already the most a lineage can cost the
+    # float -- reached at the target, where the payout is taken and the
+    # climb stops. Multiplying it again reserved a journey the account
+    # cannot make, for every lineage at once, which is exactly the
+    # correlation a shared float exists to avoid paying for.
+    #
+    # Measured against the operator's simulator: three accounts on a
+    # $4,000 shared float is $1,333 each; `K x span` is $1,200. At 1.5
+    # the allocator wanted $5,400 and refused the third.
+    #
+    # Only 1.5 is moved, and only because nobody chose it -- it was the
+    # default I shipped the same day. A value an operator has actually
+    # set to something else is theirs and is left alone.
+    "UPDATE factory_policy SET reservation_excursion = 1.0 "
+    " WHERE reservation_excursion = 1.5",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2712,6 +2733,7 @@ MIGRATIONS: dict[int, list[str]] = {
     47: V47,
     48: V48,
     49: V49,
+    50: V50,
 }
 
 

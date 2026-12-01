@@ -2140,9 +2140,15 @@
                            type="number" step="0.1" min="1" style="width:7rem">
                         <span class="hint">the reservation is against the <b>path</b>, not
                             the endpoint: margin binds on floating P&amp;L and an account can
-                            be well offside on its way to a target it then reaches. 1.5 comes
-                            from this account’s own record &mdash; a 1.45% mean daily
-                            adverse excursion against a 3.47% worst day.</span>
+                            be well offside on its way to a target it then reaches. 1.0 means the
+                            reservation is the whole climb left, which is
+                            already the most a lineage can cost the float: the
+                            hedge bleeds as the account climbs, and the climb
+                            stops at the target where the payout is taken. It
+                            came’s own record down from 1.5, which reserved that journey
+                            twice &mdash; for every lineage at once, which is
+                            the correlation a shared float exists to avoid
+                            paying for.</span>
                     </label>
                     <label>Phase 0 gate, points<input name="basis_ready_points" id="fp-ready"
                            type="number" step="5" min="0" style="width:7rem">

@@ -2264,9 +2264,16 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
 #: ran", and those are opposite answers to the only question Phase 1 asks.
 ALLOC_HEARTBEAT_SECONDS = 900.0
 
-#: Below this share of usable equity still free, the allocation is `tight`.
-#: Not a refusal -- `over` is the refusal -- but the band where the next
-#: lineage will not fit, which is the state worth seeing BEFORE it bites.
+#: **`tight` MEANS THE NEXT LINEAGE WOULD NOT FIT** -- which its own
+#: description always claimed and the code did not measure: it compared
+#: headroom against a flat 15% of usable equity, a figure with no
+#: relationship to the size of a lineage. On a float carrying three at
+#: $1,200 each, $400 of headroom is not "nearly full"; it is a third of
+#: what one more would need, and saying THAT is more use than a percent.
+#:
+#: The band is now the largest reservation currently held. With nothing
+#: open there is nothing to compare against, and this share is the
+#: fallback.
 ALLOC_TIGHT_SHARE = 0.15
 
 
@@ -2401,13 +2408,16 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
     elif headroom < 0:
         verdict = "over"
         note = (f"committed {committed:,.2f} against {usable:,.2f} usable")
-    elif usable > 0 and headroom < usable * ALLOC_TIGHT_SHARE:
-        verdict = "tight"
-        note = (f"{headroom:,.2f} free of {usable:,.2f} -- the next lineage "
-                f"will not fit")
     else:
-        verdict = "ok"
-        note = ""
+        biggest = max((float(r["reservation"]) for r in rows), default=0.0)
+        need = biggest if biggest > 0 else usable * ALLOC_TIGHT_SHARE
+        if usable > 0 and headroom < need:
+            verdict = "tight"
+            note = (f"{headroom:,.2f} free -- another lineage would need "
+                    f"about {need:,.2f}")
+        else:
+            verdict = "ok"
+            note = ""
 
     return {"lineages": rows, "committed": round(committed, 2),
             "usable_equity": round(usable, 2),
