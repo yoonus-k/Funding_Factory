@@ -5697,11 +5697,23 @@ def state(conn: sqlite3.Connection) -> dict:
     # and has been 400 on this box -- so "basis tight enough for the model's
     # numbers to be achievable" was satisfied by anything at all.
     #
-    # The two cannot be one number. The measured basis here is around 160-180
-    # points, so an alarm at 30 fires on every fill and a gate at 300 passes a
-    # basis six times looser than the figures the model's returns were
-    # computed against. `basis_ready_points` defaults to the 30 the plan has
-    # always specified.
+    # The two cannot be one number: one is the level a single loose fill is
+    # worth shouting about, the other is the level at which the model's
+    # returns are achievable at all, and they sit on opposite sides of the
+    # distribution.
+    #
+    # **THE GATE IS 300 POINTS AND THAT IS NOT THE PLAN'S "30 pts".** The
+    # plan states the requirement economically -- 10% of a median $3.15
+    # stop -- which is $0.315, and on the 3-decimal symbol being hedged
+    # that is 315 points. The literal "30" in the prose is $0.03: the same
+    # unit error as the hardcoded x100 this file threw out, written down
+    # one layer up. 300 is that bound rounded and made slightly stricter.
+    # See `hedger.POLICY_DEFAULTS` and schema V34/V38.
+    #
+    # Measured on this box 1 Dec 2026, over the complete population of
+    # seven filled pairs: 4, 124, 174, 199, 263, 350, 564 -- median 199,
+    # against an earlier note here of "160-180" taken from two of them.
+    # So the gate passes on basis today and is held open by sample size.
     threshold = float(pol["basis_ready_points"])
     # Three things true at once, so Phase 0's exit is a fact and not a judgement
     # call: enough pairs to be a sample, basis tight enough for the model's

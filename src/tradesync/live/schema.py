@@ -1938,9 +1938,16 @@ V33 = [
     #     model's returns were computed against.
     #
     # So they are two columns now. `basis_alert_points` stays the alarm.
-    # `basis_ready_points` is the gate, and it defaults to the 30 the plan
-    # has always specified -- which on today's fills says NOT READY, and
-    # that is the point: the gate exists to say so.
+    # `basis_ready_points` is the gate.
+    #
+    # **IT SHIPPED AT 30 AND 30 WAS A UNIT ERROR**, corrected in V38 below
+    # and recorded here rather than quietly overwritten, because this
+    # migration is the history of what was believed at the time. The plan's
+    # own economic statement is 10% of a median $3.15 stop = $0.315 = 315
+    # points on a 3-decimal symbol; the literal "30 pts" in its prose is
+    # $0.03, which is the hardcoded-x100 mistake one layer up. The default
+    # is 300 -- that bound, rounded, slightly stricter -- in the column
+    # DDL, in `hedger.POLICY_DEFAULTS` and in `factorycheck`.
     "ALTER TABLE factory_policy ADD COLUMN basis_ready_points REAL",
     """UPDATE factory_policy
           SET basis_ready_points = COALESCE(basis_ready_points, 30.0)""",
