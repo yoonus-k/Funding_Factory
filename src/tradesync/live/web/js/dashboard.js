@@ -1104,15 +1104,40 @@
            no refusal can go silent by accident. */
         async function post(path, body, opts) {
             const response = await api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+            /* **AN UNHANDLED ERROR IS NOT JSON**, so `data` stays empty and
+               every 500 read as the bare string "HTTP 500" -- which names
+               the transport and says nothing about the cause. FastAPI
+               answers "Internal Server Error" as plain text and the real
+               reason is in the server log, so say BOTH: the status, and
+               that the log is where the rest of it is. Read the body
+               once, as text, and parse from that -- `response.json()`
+               consumes the stream, so a failed parse leaves nothing to
+               fall back on. */
+            const raw = await response.text().catch(() => '');
             let data = {};
-            try { data = await response.json(); } catch (e) { /* empty body */ }
+            try { data = raw ? JSON.parse(raw) : {}; } catch (e) { /* not JSON */ }
             if (!response.ok || data.ok === false) {
                 if (opts && opts.quiet && data && data.ok === false) return data;
-                toast(data.error || data.reason || ('HTTP ' + response.status), 'bad');
+                const why = data.error || data.reason
+                    || (response.status >= 500
+                        ? `the server failed (HTTP ${response.status}). `
+                          + `The reason is in its log: journalctl -u tradesync, `
+                          + `or the window running serve.py`
+                        : `HTTP ${response.status}${raw ? ' - ' + raw.slice(0, 160) : ''}`);
+                toast(why, 'bad');
+                lastPostError = why;
                 return null;
             }
+            lastPostError = '';
             return data;
         }
+
+        /* **WHY THE LAST WRITE FAILED, FOR A FORM TO SHOW.** A toast is
+           gone in seconds and a dialog that simply stays open says only
+           that something went wrong. The forms that keep themselves open
+           on failure read this and put it where the operator is already
+           looking. */
+        let lastPostError = '';
 
 
         /* ---- THE TERMINALS ---------------------------------------------------
@@ -3731,6 +3756,9 @@ function closeOtherFloaters(source) {
                 ? `${existing.accounts || 0} account(s) are measured against this.`
                 : 'You buy accounts against a firm — this is where its target lives.';
             form.dataset.editing = existing ? existing.firm_id : '';
+            const ferr = document.getElementById('firm-error');
+            ferr.hidden = true;
+            ferr.textContent = '';
             openModal('dlg-firm');
         }
 
@@ -3773,11 +3801,24 @@ function closeOtherFloaters(source) {
             const result = editing
                 ? await post(`/control/firms/${editing}`, body)
                 : await post('/control/firms', body);
+            const err = document.getElementById('firm-error');
             if (result) {
+                err.hidden = true;
+                err.textContent = '';
                 toast(editing ? `${editing} updated` : `firm ${result.firm_id} added`, 'good');
                 closeModal('dlg-firm');
                 refreshFleet(true);
+                return;
             }
+            /* **THE DIALOG STAYS OPEN ON FAILURE, AND NOW SAYS WHY.** It
+               always stayed open -- the close is inside the success branch
+               -- which is right: closing would throw away everything that
+               was typed. What it did not do was explain itself, so a
+               failed add looked like a form that had simply stopped
+               working, and the toast carrying the reason was gone before
+               anyone looked for it. */
+            err.textContent = lastPostError || 'the firm was not saved';
+            err.hidden = false;
         });
 
         async function renderPickers() {

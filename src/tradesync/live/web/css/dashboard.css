@@ -3551,3 +3551,17 @@
 .lineage-switch button.blocked { border-color: var(--accent-red); }
 .lineage-switch .ls-head { font-weight: 600; }
 .lineage-switch .ls-sub { font-size: .78rem; color: var(--ink-faint); }
+
+
+/* **WHY A FORM REFUSED, WHERE THE EYE ALREADY IS.** A toast says it once
+   and goes; this stays until the next attempt. It sits in the footer row
+   beside the submit button rather than at the top of the dialog, because
+   that is where the press happened and where the next one will be. */
+.form-error {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--bad-bright);
+    font-size: .85rem;
+    line-height: 1.4;
+    text-align: start;
+}
