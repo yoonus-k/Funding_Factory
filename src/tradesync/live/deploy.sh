@@ -527,6 +527,50 @@ EOF
 # already answers that question from the policy, which is the one place it can
 # be changed without one. `dedupe_key` is the trading day, so the twenty-three
 # hours that are not due cost one INSERT OR IGNORE and post nothing.
+echo "[8/8] Installing the ledger reconciliation timer..."
+# **THE GATE IN FRONT OF MULTI-HEDGE PHASE 1 IS A COUNT OF DAYS**, and a
+# count of days needs something that runs on days. It recomputes sunk, K
+# and the stage totals from the pair rows and compares them with the
+# ledger; the verdict is stored per day in `factory_recon` so "clean for
+# two weeks" is a SELECT rather than somebody's memory.
+#
+# Not in the API process: this walks every pair row and the API is
+# serving five terminals at ten calls a second. Same rule as the news
+# fetch.
+cat > /usr/local/bin/tradesync-recon <<EOF
+#!/bin/bash
+set -euo pipefail
+set -a; . $ENV_FILE; set +a
+cd $APP_DIR
+exec $APP_DIR/venv/bin/python -m tradesync.live.fleetctl factory recon --actor timer
+EOF
+chmod +x /usr/local/bin/tradesync-recon
+cat > /etc/systemd/system/tradesync-recon.service <<'EOF'
+[Unit]
+Description=Trade Sync factory ledger reconciliation
+[Service]
+Type=oneshot
+# It EXITS 1 on drift, which is the honest exit code for a check -- and
+# systemd would then log a unit failure every day the books disagree.
+# That is wanted: the alert is the operator's channel, the journal is the
+# box's, and a quiet failure in both is how a fortnight of drift passes
+# for a fortnight of clean.
+ExecStart=/usr/local/bin/tradesync-recon
+EOF
+cat > /etc/systemd/system/tradesync-recon.timer <<'EOF'
+[Unit]
+Description=Reconcile the factory ledger against the pair rows, daily
+[Timer]
+# 22:10 UTC -- after the 21:00 firm-day roll and after the 21:55 backup,
+# so the day being judged is closed and a copy of it already exists.
+OnCalendar=*-*-* 22:10
+# A box that was off still owes that day a verdict: a missing day breaks
+# the streak exactly as a drifting one does, because nothing was checked.
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+
 echo "[8/8] Installing the daily report timer..."
 cat > /usr/local/bin/tradesync-digest <<EOF
 #!/bin/bash
@@ -565,6 +609,8 @@ systemctl enable tradesync-backup.timer >/dev/null
 systemctl start tradesync-backup.timer
 systemctl enable tradesync-news.timer >/dev/null
 systemctl start tradesync-news.timer
+systemctl enable tradesync-recon.timer >/dev/null
+systemctl start tradesync-recon.timer
 
 echo "[8/8] Installing the terminal launcher and its watchdog..."
 
@@ -573,13 +619,14 @@ echo "[8/8] Installing the terminal launcher and its watchdog..."
 # a rebuilt box came up with whatever was there before -- including, twice, an
 # `ALL` line that did not contain the master.
 if [ -f "$APP_DIR/tradesync/live/mt5.sh" ]; then
-    # **STRIP CR, OR THE SHEBANG IS `#!/bin/bash` AND NOTHING RUNS.** This
+    # **STRIP CR, OR THE SHEBANG IS `#!/bin/bash` AND NOTHING RUNS.** This
     # repo is edited from Windows, where a careless write turns every LF into
     # CRLF -- and the error Linux gives for it is "cannot execute: required
     # file not found", which names neither the file nor the reason. The
     # watchdog then cannot run either, so the one thing that would have said
     # the launcher was broken is broken by the same change.
-    sed 's/$//' "$APP_DIR/tradesync/live/mt5.sh" > /tmp/mt5.install
+    sed 's/
+$//' "$APP_DIR/tradesync/live/mt5.sh" > /tmp/mt5.install
     if bash -n /tmp/mt5.install 2>/dev/null; then
         install -m 755 /tmp/mt5.install /usr/local/bin/mt5
         echo "      /usr/local/bin/mt5 installed"

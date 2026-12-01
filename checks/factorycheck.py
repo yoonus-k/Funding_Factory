@@ -5753,6 +5753,108 @@ def test_no_path_looks_a_pair_up_by_ticket_alone() -> None:
     check("every pair lookup carries its lineage", offenders, [])
 
 
+def test_the_ledger_is_recomputable_from_the_pair_rows() -> None:
+    """**I6 AND I8, AND THE DAILY JOB THAT ASKS THEM** (Phase 0 item 4).
+
+    I1, I5 and I6 each stop one fault at the moment it happens. I8 is the
+    late catch -- its own job description is "catches everything above
+    late but catches it" -- and until now nothing had ever subtracted the
+    ledger's accumulators from the pair rows they were accumulated from.
+
+    The subtlety that makes this worth a test rather than a one-liner:
+    `hedge_position.realised_pnl` is the POSITION's total while
+    `hedge_stage.hedge_pnl` books only the MIRROR, so a hedge left on its
+    own brackets past the prop leg differs by exactly `runon_pnl`. Measured
+    on the live box: account 2's funded stage reads -244.76 against pairs
+    totalling -247.22, and the -2.46 is the run-on. Comparing the two
+    without netting it off reports a drift that is not one.
+    """
+    print("\n  -- the ledger is recomputable from the pair rows --")
+    conn = fresh()
+    acct = open_one(conn, carried_in=0)
+    stage = conn.execute("SELECT stage_id FROM hedge_stage WHERE account_id=? "
+                         "AND outcome='running'", (acct,)).fetchone()["stage_id"]
+
+    def pair(ticket, pnl, cost, runon=0.0):
+        conn.execute(
+            "INSERT INTO hedge_position (prop_ticket, account_id, hedge_ticket,"
+            "  symbol, state, realised_pnl, exec_cost, runon_pnl, stage_id,"
+            "  k_at_open, opened_at) "
+            "VALUES (?,?,?, 'XAUUSD', 'closed', ?,?,?,?, 50.0, ?)",
+            (ticket, acct, ticket + 1, pnl, cost, runon, stage,
+             datetime.utcnow().isoformat()))
+
+    pair(9001, -100.0, 1.0)
+    pair(9002, -50.0, 0.5, runon=-7.5)      # the mirror lost 42.50
+    conn.execute("UPDATE hedge_stage SET hedge_pnl=?, exec_cost=? "
+                 " WHERE stage_id=?", (-142.50, 1.5, stage))
+
+    r = factory.ledger_reconciliation(conn)
+    by = {x["check"]: x for x in r["detail"]}
+    check("the run-on is netted off, so the stage reconciles",
+          by["a stage's totals are its pairs' totals"]["ok"], True)
+    check("...and the whole run is clean", r["verdict"], "clean")
+
+    # I8: move the ledger a dollar and it must be caught.
+    conn.execute("UPDATE hedge_stage SET hedge_pnl=-141.50 WHERE stage_id=?",
+                 (stage,))
+    r = factory.ledger_reconciliation(conn)
+    by = {x["check"]: x for x in r["detail"]}
+    check("a dollar of invented P&L is caught", r["verdict"], "drift")
+    check("...and named as I8",
+          by["a stage's totals are its pairs' totals"]["invariant"], "I8")
+    conn.execute("UPDATE hedge_stage SET hedge_pnl=-142.50 WHERE stage_id=?",
+                 (stage,))
+
+    # I6: a pair filed under a stage that belongs to somebody else. The
+    # other lineage is inserted directly -- `open_lineage` refuses a second
+    # one while this is running, which is the rule multi-hedge lifts.
+    other = acct + 99
+    conn.execute(
+        "INSERT INTO prop_account (account_id, firm_id, label, broker_login, "
+        "  broker_server, phase, starting_balance, balance, status, "
+        "  created_at, updated_at) "
+        "VALUES (?,'wb','other','L-other','srv','eval1',100000,100000,"
+        "        'active',?,?)",
+        (other, datetime.utcnow().isoformat(), datetime.utcnow().isoformat()))
+    conn.execute("UPDATE hedge_position SET account_id=? WHERE prop_ticket=?",
+                 (other, 9001))
+    r = factory.ledger_reconciliation(conn)
+    by = {x["check"]: x for x in r["detail"]}
+    check("a pair under the wrong lineage is caught",
+          by["a pair belongs to its stage's lineage"]["ok"], False)
+    check("...and named as I6",
+          by["a pair belongs to its stage's lineage"]["invariant"], "I6")
+    conn.execute("UPDATE hedge_position SET account_id=? WHERE prop_ticket=?",
+                 (acct, 9001))
+
+    # I5: two Ks inside one stage is a mid-stage re-freeze, which is the
+    # -$76,717 bug seen from the pair rows.
+    conn.execute("UPDATE hedge_position SET k_at_open=80.0 WHERE prop_ticket=?",
+                 (9002,))
+    r = factory.ledger_reconciliation(conn)
+    by = {x["check"]: x for x in r["detail"]}
+    check("two Ks inside one stage is caught",
+          by["K is one number inside a stage"]["ok"], False)
+    conn.execute("UPDATE hedge_position SET k_at_open=50.0 WHERE prop_ticket=?",
+                 (9002,))
+
+    # The day's verdict is stored, ONCE, however often the timer fires --
+    # the gate is a count of days and a double firing must not make a
+    # fortnight arrive sooner.
+    factory.record_reconciliation(conn, actor="check")
+    factory.record_reconciliation(conn, actor="check")
+    check("one row per day, however many runs",
+          conn.execute("SELECT COUNT(*) n FROM factory_recon").fetchone()["n"], 1)
+    check("and the streak is one clean day",
+          factory.clean_streak(conn), 1)
+
+    # A drifting day breaks it, and the row stays as the record of why.
+    conn.execute("UPDATE factory_recon SET verdict='drift'")
+    check("a drifting day breaks the streak", factory.clean_streak(conn), 0)
+    conn.close()
+
+
 def main() -> int:
     print("FUNDING FACTORY INVARIANTS")
     test_k_is_the_workbook_number()
@@ -5791,6 +5893,7 @@ def main() -> int:
     test_a_pair_is_filed_under_the_stage_it_was_taken_in()
     test_a_pair_is_keyed_by_its_lineage_as_well_as_its_ticket()
     test_no_path_looks_a_pair_up_by_ticket_alone()
+    test_the_ledger_is_recomputable_from_the_pair_rows()
     test_the_bankroll_is_the_hedge_account_and_nobody_types_it()
     test_an_unmeasured_close_is_loud_and_the_ledger_is_checked_against_the_broker()
     test_an_open_positions_commission_is_not_drift()

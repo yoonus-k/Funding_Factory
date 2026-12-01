@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 47
+SCHEMA_VERSION = 48
 
 
 class SchemaVersionError(RuntimeError):
@@ -1224,6 +1224,28 @@ CREATE TABLE IF NOT EXISTS hedge_position (
 )
 """
 
+# **THE DAILY VERDICT, STORED, BECAUSE THE GATE IS A COUNT OF DAYS.**
+#
+# Multi-hedge Phase 0 item 4: a daily job that recomputes sunk, K and the
+# committed figures from the pair rows and compares them with the ledger.
+# Its own words: "it must run clean for two weeks before Phase 1."
+#
+# That sentence is only checkable if the verdicts are kept. An alert is
+# not enough -- an alert says what is wrong NOW, and this gate is a
+# question about a fortnight. One row per day, so the streak is a SELECT
+# and not somebody's memory of whether anything went red last Tuesday.
+FACTORY_RECON_DDL = """
+CREATE TABLE IF NOT EXISTS factory_recon (
+    day         TEXT PRIMARY KEY,       -- the firm's trading day
+    at_ts       TEXT NOT NULL,
+    verdict     TEXT NOT NULL,          -- 'clean' | 'drift' | 'skipped'
+    checks      INTEGER NOT NULL DEFAULT 0,
+    failures    INTEGER NOT NULL DEFAULT 0,
+    worst       REAL,                   -- the largest absolute drift found
+    detail      TEXT                    -- JSON: every check, pass or fail
+)
+"""
+
 # Versioned, append-only. Edited from the dashboard, audited on change, and never
 # a Python literal anywhere else.
 FACTORY_POLICY_DDL = """
@@ -1371,6 +1393,7 @@ CREATE TABLE IF NOT EXISTS factory_heartbeat (
 V20 = [
     HEDGE_LEDGER_DDL,
     HEDGE_POSITION_DDL,
+    FACTORY_RECON_DDL,
     FACTORY_POLICY_DDL,
     FACTORY_EVENT_DDL,
     FACTORY_FRICTION_DDL,
@@ -2521,6 +2544,14 @@ V47 = [
 ]
 
 
+V48 = [
+    # Phase 0 item 4's record. See `FACTORY_RECON_DDL` -- the gate in front
+    # of Phase 1 is "clean for two weeks", and a fortnight is not a thing
+    # an alert can answer.
+    FACTORY_RECON_DDL,
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2568,6 +2599,7 @@ MIGRATIONS: dict[int, list[str]] = {
     45: V45,
     46: V46,
     47: V47,
+    48: V48,
 }
 
 

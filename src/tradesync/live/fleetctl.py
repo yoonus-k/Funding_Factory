@@ -1732,6 +1732,34 @@ def cmd_rehearse(args) -> int:
 # `hedger.py`, and this only formats them for a terminal.
 # ---------------------------------------------------------------------------
 
+def cmd_factory_recon(args) -> int:
+    """Multi-hedge Phase 0 item 4, from a terminal and from the timer.
+
+    PURE ASCII, like the news and notify sections: a Windows console is
+    cp1252 and the one command an operator reaches for when the numbers
+    look wrong must not die on its own output.
+    """
+    with get_db() as conn:
+        _ensure(conn)
+        out = factory.record_reconciliation(conn, actor=args.actor)
+
+    print("\nLEDGER RECONCILIATION  " + out["day"])
+    for c in out["detail"]:
+        mark = "ok  " if c["ok"] else "FAIL"
+        print(f"  {mark}  {c['invariant']:<4} {c['check']}")
+        if c["detail"]:
+            print(f"          {c['detail']}")
+    print(f"\n  verdict   {out['verdict'].upper()}"
+          f"   ({out['checks'] - out['failures']}/{out['checks']} checks)")
+    print(f"  worst     {out['worst']:,.4f}")
+    print(f"  streak    {out['streak']} clean day(s) in a row")
+    if out["streak"] >= 14:
+        print("            -- the Phase 1 gate is open")
+    else:
+        print(f"            -- Phase 1 needs 14; {14 - out['streak']} to go")
+    return 0 if out["verdict"] == "clean" else 1
+
+
 def cmd_factory_status(_args) -> int:
     with get_db() as conn:
         _ensure(conn)
@@ -2355,6 +2383,12 @@ def main() -> int:
 
     fstat = fac.add_parser("status", help="what is on the line, and is it working")
     fstat.set_defaults(func=cmd_factory_status)
+
+    frec = fac.add_parser(
+        "recon", help="recompute the ledger from the pair rows and compare "
+                      "(multi-hedge Phase 0 item 4)")
+    frec.add_argument("--actor", default="operator")
+    frec.set_defaults(func=cmd_factory_recon)
 
     fopen = fac.add_parser("open", help="buy a challenge and freeze K for phase 1")
     fopen.add_argument("--firm", required=True,

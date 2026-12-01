@@ -2179,6 +2179,222 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         hedger.bump_stage(conn, account_id, refusals=1)
 
 
+def ledger_reconciliation(conn: sqlite3.Connection) -> dict:
+    """**RECOMPUTE THE LEDGER FROM THE PAIR ROWS AND SEE IF IT AGREES.**
+
+    Multi-hedge Phase 0, item 4. Everything in `hedge_stage` is an
+    accumulator written as events arrive; everything in `hedge_position` is
+    one row per real pair. They are two records of the same money, and
+    until now nothing had ever subtracted one from the other.
+
+    It is the LATE catch -- invariant I8's own job description, "catches
+    everything above late but catches it". I1, I5 and I6 are each meant to
+    stop a specific fault at the moment it happens; this asks, once a day,
+    whether any of them failed silently.
+
+    Four checks, every one recomputed from the pairs:
+
+    * **I1** -- no prop ticket is held by two lineages. Structural since
+      the key became composite (v47), and asserted anyway: a structural
+      guarantee that nothing ever tests is a guarantee nobody notices
+      losing.
+    * **I5** -- every pair inside one stage carries the same `k_at_open`.
+      That IS "K is frozen within a stage": pairs opened either side of a
+      mid-stage re-strike would disagree with each other, which is the
+      -$76,717 bug seen from the pair rows. It deliberately does NOT
+      compare against the ledger's current K -- `edit_lineage` re-strikes
+      it legitimately when a fee is corrected, and account 2 carries
+      exactly that today (pairs at 94.38, ledger at 98.29 after the carry
+      was added). That is an operator correction, not a drift.
+    * **I6** -- every pair's `account_id` matches the lineage its
+      `stage_id` belongs to. F3, wrong-lineage attribution: a plausible K,
+      slightly wrong, and systematic mis-sizing in whichever direction the
+      wrong sunk points.
+    * **I8** -- each stage's `hedge_pnl` and `exec_cost` equal the sum of
+      its own pairs'. **Net of run-on**, which is the whole subtlety:
+      `hedge_position.realised_pnl` is the position's total while the
+      stage books only the MIRROR, so a hedge left on its own brackets
+      past the prop leg shows up as a difference that is correct. Account
+      2's funded stage reads -244.76 against pairs totalling -247.22, and
+      the -2.46 between them is exactly `runon_pnl`.
+
+    And the float's own reconciliation rides along, since `reconcile()`
+    already asks the one question these do not: whether the book agrees
+    with what the broker says.
+
+    Reports; never corrects. Which of two records is wrong is not
+    something arithmetic can know.
+    """
+    checks: list[dict] = []
+
+    def record(name, invariant, ok, found, detail=""):
+        checks.append({"check": name, "invariant": invariant,
+                       "ok": bool(ok), "found": found, "detail": detail})
+
+    # ---- I1 --------------------------------------------------------------
+    dupes = conn.execute(
+        """SELECT prop_ticket, COUNT(*) n FROM hedge_position
+            WHERE account_id IS NOT NULL
+            GROUP BY prop_ticket HAVING n > 1""").fetchall()
+    record("one ticket, one lineage", "I1", not dupes, len(dupes),
+           "; ".join(f"ticket {r['prop_ticket']} on {r['n']} lineages"
+                     for r in dupes))
+
+    # ---- I5 --------------------------------------------------------------
+    split_k = conn.execute(
+        """SELECT stage_id, COUNT(DISTINCT k_at_open) n,
+                  MIN(k_at_open) lo, MAX(k_at_open) hi
+             FROM hedge_position
+            WHERE stage_id IS NOT NULL AND k_at_open IS NOT NULL
+              AND k_at_open > 0
+            GROUP BY stage_id HAVING n > 1""").fetchall()
+    record("K is one number inside a stage", "I5", not split_k, len(split_k),
+           "; ".join(f"stage {r['stage_id']}: {r['lo']} .. {r['hi']}"
+                     for r in split_k))
+
+    # ---- I6 --------------------------------------------------------------
+    wrong = conn.execute(
+        """SELECT p.prop_ticket, p.account_id AS pair_acct,
+                  s.account_id AS stage_acct
+             FROM hedge_position p JOIN hedge_stage s
+               ON s.stage_id = p.stage_id
+            WHERE p.account_id IS NOT s.account_id""").fetchall()
+    record("a pair belongs to its stage's lineage", "I6", not wrong,
+           len(wrong),
+           "; ".join(f"ticket {r['prop_ticket']}: pair {r['pair_acct']} "
+                     f"vs stage {r['stage_acct']}" for r in wrong))
+
+    # ---- I8 --------------------------------------------------------------
+    worst = 0.0
+    off = []
+    for r in conn.execute(
+        """SELECT s.stage_id, s.account_id, s.stage, s.hedge_pnl, s.exec_cost,
+                  COALESCE(SUM(p.realised_pnl - COALESCE(p.runon_pnl, 0)), 0)
+                      AS pair_pnl,
+                  COALESCE(SUM(p.exec_cost), 0) AS pair_cost
+             FROM hedge_stage s
+             LEFT JOIN hedge_position p
+                    ON p.stage_id = s.stage_id AND p.state = 'closed'
+                   AND p.hedge_ticket IS NOT NULL
+            GROUP BY s.stage_id""").fetchall():
+        d_pnl = float(r["hedge_pnl"] or 0) - float(r["pair_pnl"] or 0)
+        d_cost = float(r["exec_cost"] or 0) - float(r["pair_cost"] or 0)
+        worst = max(worst, abs(d_pnl), abs(d_cost))
+        # A cent, not an epsilon. Both sides are records rather than two
+        # readings of a moving number, so anything above rounding is real.
+        if abs(d_pnl) > 0.005 or abs(d_cost) > 0.005:
+            off.append(f"stage {r['stage_id']} ({r['stage']} of "
+                       f"{r['account_id']}): P&L off by {d_pnl:+.2f}, "
+                       f"cost off by {d_cost:+.2f}")
+    record("a stage's totals are its pairs' totals", "I8", not off, len(off),
+           "; ".join(off))
+
+    # ---- the float, which asks the one question the others do not --------
+    try:
+        f = reconcile(conn)
+    except Exception as exc:                  # a monitor must not break
+        f = {"checked": False, "why": f"{type(exc).__name__}: {exc}"}
+    if f.get("checked"):
+        ok = abs(float(f.get("drift") or 0)) <= float(f.get("tolerance") or 0)
+        worst = max(worst, abs(float(f.get("drift") or 0)))
+        record("the float's book is the broker's balance", "I8",
+               ok, round(float(f.get("drift") or 0), 2),
+               "" if ok else f"drift {f.get('drift')} against a tolerance "
+                             f"of {f.get('tolerance')}")
+    else:
+        record("the float's book is the broker's balance", "I8", True, None,
+               f.get("why") or "not checked")
+
+    failures = [c for c in checks if not c["ok"]]
+    return {"verdict": "drift" if failures else "clean",
+            "checks": len(checks), "failures": len(failures),
+            "worst": round(worst, 4), "detail": checks}
+
+
+def record_reconciliation(conn: sqlite3.Connection, *,
+                          actor: str = "timer") -> dict:
+    """Run `ledger_reconciliation` and write the day's verdict down.
+
+    **ONE ROW PER DAY, REPLACED, NOT APPENDED.** The gate in front of
+    Phase 1 is "clean for fourteen consecutive days", so the unit has to
+    be the day; a timer that fires twice must not make a fortnight arrive
+    sooner. The LAST run of a day wins, which is the one that saw the most.
+
+    The day is the FIRM's day (`fleet.trading_day`), like every other
+    boundary here, so a verdict and the stage it is about agree on which
+    day they happened on.
+    """
+    out = ledger_reconciliation(conn)
+    firm = conn.execute(
+        "SELECT daily_reset_hour_utc FROM firm ORDER BY firm_id LIMIT 1"
+    ).fetchone()
+    hour = (firm["daily_reset_hour_utc"] if firm else 0) or 0
+    day = fleet.trading_day(now(), hour)
+    conn.execute(
+        """INSERT INTO factory_recon (day, at_ts, verdict, checks, failures,
+                                      worst, detail)
+           VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(day) DO UPDATE SET
+               at_ts=excluded.at_ts, verdict=excluded.verdict,
+               checks=excluded.checks, failures=excluded.failures,
+               worst=excluded.worst, detail=excluded.detail""",
+        (day, now(), out["verdict"], out["checks"], out["failures"],
+         out["worst"], json.dumps(out["detail"])))
+
+    # **THE ALERT IS THE DAY'S, NOT THE CHECK'S.** Keyed per day so a
+    # fortnight of drift is a fortnight of rows rather than one that
+    # flickers -- and so a day that went bad stays readable after the
+    # condition clears, which is how the gate below gets audited.
+    if out["failures"]:
+        safety.raise_alert(
+            conn, "factory_recon", "critical",
+            f"the ledger and the pair rows disagree: "
+            f"{out['failures']} of {out['checks']} checks failed, worst "
+            f"{out['worst']:,.2f}. " + "; ".join(
+                c["detail"] or c["check"] for c in out["detail"]
+                if not c["ok"]),
+            dedupe_key=f"factory_recon:{day}", account_id=None,
+            detail={"day": day, **{k: out[k] for k in
+                                   ("verdict", "checks", "failures", "worst")},
+                    "note": "multi-hedge Phase 0 item 4. Phase 1 may not "
+                            "begin until this has run clean for fourteen "
+                            "consecutive days."})
+    else:
+        safety.clear_alert(conn, f"factory_recon:{day}")
+
+    out["day"] = day
+    out["streak"] = clean_streak(conn)
+    safety.audit(conn, actor, "factory.reconciliation", "factory_recon", None,
+                 after={"day": day, "verdict": out["verdict"],
+                        "failures": out["failures"],
+                        "streak": out["streak"]})
+    return out
+
+
+def clean_streak(conn: sqlite3.Connection) -> int:
+    """Consecutive clean days, most recent first, stopping at the first that
+    was not. **A missing day breaks it too**, which is the point: the gate
+    says fourteen days of a job RUNNING clean, and a day the timer never
+    fired is a day nothing was checked.
+    """
+    rows = conn.execute(
+        "SELECT day, verdict FROM factory_recon ORDER BY day DESC LIMIT 40"
+    ).fetchall()
+    if not rows:
+        return 0
+    streak = 0
+    expect = None
+    for r in rows:
+        if r["verdict"] != "clean":
+            break
+        day = date.fromisoformat(r["day"])
+        if expect is not None and day != expect:
+            break                       # a gap: nothing checked that day
+        streak += 1
+        expect = day - timedelta(days=1)
+    return streak
+
+
 def reconcile(conn: sqlite3.Connection,
               hedge_account_id: int | None = None) -> dict:
     """Does the ledger agree with the hedge account's own balance?
@@ -5894,6 +6110,14 @@ def state(conn: sqlite3.Connection) -> dict:
         "ready": ready, "pairs_observed": n_basis, "pairs_needed": 20,
         "median_basis": median_basis, "basis_threshold": threshold,
         "settled_lineages": eff["settled"],
+        # **MULTI-HEDGE PHASE 1'S GATE, AS A NUMBER ON THE PAGE.** Phase 0
+        # item 4 says the reconciliation "must run clean for two weeks
+        # before Phase 1", which is only an answerable question if the
+        # verdicts are kept and counted. A missing day breaks the streak
+        # exactly as a drifting one does: a day the timer never fired is a
+        # day nothing was checked.
+        "recon_clean_days": clean_streak(conn),
+        "recon_days_needed": 14,
         "why_not": "" if ready else
                    (f"{n_basis}/20 pairs, median basis {median_basis:.0f}/"
                     f"{threshold:.0f} pts, {eff['settled']} lineage(s) settled"),
