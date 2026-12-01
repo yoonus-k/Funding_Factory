@@ -551,10 +551,10 @@ Description=Trade Sync factory ledger reconciliation
 [Service]
 Type=oneshot
 # It EXITS 1 on drift, which is the honest exit code for a check -- and
-# systemd would then log a unit failure every day the books disagree.
-# That is wanted: the alert is the operator's channel, the journal is the
-# box's, and a quiet failure in both is how a fortnight of drift passes
-# for a fortnight of clean.
+# systemd then logs a unit failure every day the books disagree. That is
+# wanted: the alert is the operator's channel, the journal is the box's,
+# and a quiet failure in both is how a fortnight of drift passes for a
+# fortnight of clean.
 ExecStart=/usr/local/bin/tradesync-recon
 EOF
 cat > /etc/systemd/system/tradesync-recon.timer <<'EOF'
@@ -619,14 +619,13 @@ echo "[8/8] Installing the terminal launcher and its watchdog..."
 # a rebuilt box came up with whatever was there before -- including, twice, an
 # `ALL` line that did not contain the master.
 if [ -f "$APP_DIR/tradesync/live/mt5.sh" ]; then
-    # **STRIP CR, OR THE SHEBANG IS `#!/bin/bash` AND NOTHING RUNS.** This
+    # **STRIP CR, OR THE SHEBANG IS `#!/bin/bash` AND NOTHING RUNS.** This
     # repo is edited from Windows, where a careless write turns every LF into
     # CRLF -- and the error Linux gives for it is "cannot execute: required
     # file not found", which names neither the file nor the reason. The
     # watchdog then cannot run either, so the one thing that would have said
     # the launcher was broken is broken by the same change.
-    sed 's/
-$//' "$APP_DIR/tradesync/live/mt5.sh" > /tmp/mt5.install
+    sed 's/$//' "$APP_DIR/tradesync/live/mt5.sh" > /tmp/mt5.install
     if bash -n /tmp/mt5.install 2>/dev/null; then
         install -m 755 /tmp/mt5.install /usr/local/bin/mt5
         echo "      /usr/local/bin/mt5 installed"
