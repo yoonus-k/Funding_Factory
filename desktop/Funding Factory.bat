@@ -49,10 +49,15 @@ REM  NEWEST Python installed, and MT5 lags new releases by months -- so
 REM  installing the latest Python is exactly what breaks this. Try the
 REM  known-good versions first, newest last.
 set "PYEXE="
-for %%V in (3.12 3.11 3.13) do (
+for %%V in (3.12 3.11 3.10 3.13) do (
     if not defined PYEXE py -%%V -c "import sys" >nul 2>&1 && set "PYEXE=py -%%V"
 )
-if not defined PYEXE set "PYEXE=py -3"
+REM  **STOP BEFORE BUILDING, not after.** Falling back to `py -3` built a
+REM  venv on the newest Python, failed at pip because MetaTrader5 has no
+REM  wheel for it, and left the broken folder behind. Say so first, and
+REM  show WHICH Pythons are actually here -- "no matching distribution"
+REM  does not tell anyone that their brand-new 3.14 is the problem.
+if not defined PYEXE goto :noversion
 echo   using %PYEXE%
 %PYEXE% -m venv .venv || goto :nopython
 .venv\Scripts\python -m pip install --upgrade pip -q
@@ -73,6 +78,32 @@ echo   tick "Add python.exe to PATH", then run this again.
 echo.
 pause
 exit /b 1
+
+:noversion
+echo.
+echo   ============================================================
+echo    NO PYTHON HERE THAT MetaTrader5 SUPPORTS
+echo   ============================================================
+echo.
+echo   Installed on this machine:
+py -0 2>nul
+echo.
+echo   MetaTrader5 ships wheels for 3.10 - 3.12 and lags new Python
+echo   releases by months, so the newest version is the one that does
+echo   NOT work. That is why "No matching distribution found".
+echo.
+echo   Install Python 3.12 (64-bit) from:
+echo     https://www.python.org/downloads/release/python-3129/
+echo.
+echo   Tick "Add python.exe to PATH" in the installer. You can keep the
+echo   version you already have - they live side by side, and this
+echo   script asks for 3.12 by name.
+echo.
+echo   Then run this file again.
+echo.
+pause
+exit /b 1
+
 
 :failed
 echo.
