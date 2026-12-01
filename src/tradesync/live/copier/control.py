@@ -352,13 +352,6 @@ def firm_add(conn: sqlite3.Connection, *, firm_id: str, label: str | None = None
         return _fail(f"firm {firm_id!r} already exists -- edit it instead")
 
     values: dict = {}
-    # **A ONE-STEP FIRM SAYS SO BY LEAVING PHASE 2 EMPTY**, and the column
-    # is NOT NULL, so the absence is stored as 0 -- which is what
-    # `hedger.firm_phase_next` reads as "no second evaluation". Done here
-    # rather than in the form so the API and `fleetctl` agree with it.
-    if rules.get("eval_p2_target_pct") in (None, ""):
-        rules["eval_p2_target_pct"] = 0.0
-
     for field in REQUIRED_FIRM_FIELDS:
         raw = rules.get(field)
         if raw is None or raw == "":
@@ -367,6 +360,22 @@ def firm_add(conn: sqlite3.Connection, *, firm_id: str, label: str | None = None
             values[field] = float(raw)
         except (TypeError, ValueError):
             return _fail(f"{field}: {raw!r} is not a number")
+
+    # **A ONE-STEP FIRM SAYS SO BY LEAVING PHASE 2 EMPTY**, and 0 is how
+    # that absence is stored: the column is NOT NULL on every database
+    # written before this, so OMITTING it is not an option -- it has to
+    # be written, and written as the value the one reader understands.
+    # `hedger.firm_phase_next` treats 0 and NULL alike: an evaluation you
+    # can clear without making a dollar is not an evaluation.
+    #
+    # It sits here rather than in `REQUIRED_FIRM_FIELDS` because that
+    # tuple is what the validation loop above REFUSES on, and this field
+    # is optional. Taking it out of the tuple alone was the first fix and
+    # it was wrong: `values` is built FROM that tuple, so the column
+    # stopped reaching the INSERT at all and the live table rejected the
+    # row for the NOT NULL it still carries.
+    values["eval_p2_target_pct"] = float(
+        rules.get("eval_p2_target_pct") or 0.0)
 
     stamp = now()
     columns = ["firm_id", "label", *values, "updated_at"]
