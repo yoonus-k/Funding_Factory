@@ -41,7 +41,11 @@ from tradesync.live.hedge import factory           # noqa: E402
 
 
 def main() -> int:
-    conn = db.get_db()
+    with db.get_db() as conn:
+        return _run(conn)
+
+
+def _run(conn) -> int:
     rows = conn.execute(
         """SELECT prop_ticket, symbol, prop_entry, hedge_entry,
                   hedge_account_id
