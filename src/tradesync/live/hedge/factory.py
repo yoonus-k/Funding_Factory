@@ -25,6 +25,7 @@ where a fraction is genuinely wanted.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import date, datetime, timedelta
 
@@ -2375,6 +2376,63 @@ def transfer_offer(conn: sqlite3.Connection,
     }
 
 
+def _learned_point_divisor(conn: sqlite3.Connection, symbol: str | None,
+                           hedge_account_id: int | None) -> float | None:
+    """How many points the hedge broker puts in one unit of price, MEASURED.
+
+    **A DIVISOR LEARNED FROM THE AGENT'S OWN FIGURES IS NOT THE GUESS THIS
+    FUNCTION THREW OUT.** The guess was a constant 100 written here because
+    gold "usually" quotes to two decimals -- a bet on a broker pairing
+    nobody had chosen, and wrong by 10x on the pairing that turned up. This
+    is arithmetic on pairs where the agent reported BOTH entry prices and
+    its own basis: `basis / |prop_entry - hedge_entry|` is the broker's
+    points-per-price-unit, read off the symbol spec the broker published,
+    just arriving here by division instead of by message.
+
+    Measured on this box 1 Dec 2026: prop 293291957 gave 350.0 / 0.35 and
+    prop 294839030 gave 564.0 / 0.564 -- both exactly 1000, i.e. the
+    0.001 point of Exness's 3-decimal raw gold. Two independent fills,
+    eleven days apart, agreeing to the digit.
+
+    Three guards, because a divisor that is wrong is the 10x fault again:
+
+    * **Per symbol AND per hedge account.** A point is a property of one
+      broker's one symbol. Learning it across a float that later carries a
+      second broker would average two different units into a third that is
+      neither.
+    * **Snapped to a power of ten, and every sample must land on the same
+      one.** A point is 10^-n by construction, so a sample landing on 1000
+      and another on 100 is not a noisy measurement to be averaged, it is
+      two units in one place -- and the honest answer there is None.
+    * **Zero-difference pairs are excluded**, since 0/0 says nothing. They
+      need no divisor anyway; the branch above them already handles it.
+    """
+    if not symbol:
+        return None
+    rows = conn.execute(
+        """SELECT basis_points, ABS(prop_entry - hedge_entry) AS diff
+             FROM hedge_position
+            WHERE symbol = ? AND basis_points IS NOT NULL
+              AND prop_entry IS NOT NULL AND hedge_entry IS NOT NULL
+              AND ABS(prop_entry - hedge_entry) > 1e-9
+              AND (? IS NULL OR hedge_account_id = ?)""",
+        (symbol, hedge_account_id, hedge_account_id)).fetchall()
+    snapped = set()
+    for r in rows:
+        try:
+            raw = float(r["basis_points"]) / float(r["diff"])
+        except (TypeError, ZeroDivisionError):
+            continue
+        if raw <= 0:
+            continue
+        # The nearest power of ten, in log space, so 999.8 and 1000.2 are
+        # the same reading rather than two.
+        snapped.add(round(math.log10(raw)))
+    if len(snapped) != 1:
+        return None
+    return float(10 ** snapped.pop())
+
+
 def _recompute_basis(conn: sqlite3.Connection, ticket: int,
                      reported: float | None = None) -> None:
     """Entry basis in points, once both legs have a price.
@@ -2399,7 +2457,8 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
     The fallback stays for an older agent that sends no basis, but it is a
     guess and is only reached when there is nothing better.
     """
-    row = conn.execute("""SELECT prop_entry, hedge_entry, symbol, basis_points
+    row = conn.execute("""SELECT prop_entry, hedge_entry, symbol, basis_points,
+                                 hedge_account_id
                            FROM hedge_position WHERE prop_ticket=?""",
                        (ticket,)).fetchone()
     if not row or not row["prop_entry"] or not row["hedge_entry"]:
@@ -2460,6 +2519,35 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
         # measurement", not "this particular call had nothing to add". Same
         # fault as the first `hedge_unbracketed`, which measured this host's
         # own column instead of asking whether there was anything to mirror.
+        # **ASK WHAT THIS BROKER'S POINT HAS ALREADY BEEN MEASURED AS.**
+        # The paragraphs above are right that this host cannot DERIVE the
+        # divisor -- it holds no connection to the hedge broker. They are
+        # wrong that it cannot KNOW it: every pair the agent did report
+        # carries the answer, and the agent reporting it once is the same
+        # evidence as the agent reporting it now.
+        #
+        # It matters more than it sounds. Measured on this box 1 Dec 2026,
+        # seven pairs had ever filled and all seven carried both entry
+        # prices -- and only TWO carried a basis, so the gate's sample was
+        # 2 of 20. Worse, those two happened to be the loosest fills on
+        # record (350 and 564 points against 4, 124, 174, 199, 263 for the
+        # five it could not read), so the median the Phase 0 gate measured
+        # was 564 when the true median of the same population is 199. The gate
+        # was not reading a loose market, it was reading the two worst
+        # fills because they were the only ones it could see.
+        #
+        # The alert below still stands when this fails, and -- as the zero
+        # branch does -- a derived figure never CLEARS the standing alert:
+        # only the agent's own measurement proves the agent is reporting.
+        derived = _learned_point_divisor(conn, row["symbol"],
+                                         row["hedge_account_id"])
+        if derived and row["basis_points"] is None:
+            conn.execute(
+                "UPDATE hedge_position SET basis_points=? WHERE prop_ticket=?",
+                (round(abs(row["prop_entry"] - row["hedge_entry"]) * derived, 1),
+                 ticket))
+            return
+
         if row["basis_points"] is not None:
             # **AND CLEAR IT, or it outlives its condition.** The guard above
             # stops a NEW raise, and that is not the same as taking down the
@@ -5560,11 +5648,23 @@ def state(conn: sqlite3.Connection) -> dict:
                AVG(detect_latency_ms) avg_detect, AVG(fill_latency_ms) avg_fill
           FROM hedge_position WHERE basis_points IS NOT NULL""").fetchone()
     n_basis = int(stats["n"] or 0)
-    median = conn.execute("""
+    # **THE MIDDLE OF AN EVEN SAMPLE IS BETWEEN THE TWO MIDDLE VALUES, not
+    # the upper one.** `OFFSET n // 2` returns the larger of a pair, so at
+    # the n=2 this box actually had, the "median" WAS the worst fill on
+    # record -- 564 when the two readings were 350 and 564. On a gate that
+    # decides whether the model's numbers are achievable, rounding the
+    # sample toward its own worst case is not conservatism, it is a wrong
+    # number that happens to point the safe way today.
+    mid = conn.execute("""
         SELECT basis_points FROM hedge_position WHERE basis_points IS NOT NULL
-         ORDER BY basis_points LIMIT 1 OFFSET ?""",
-        (max(0, n_basis // 2),)).fetchone()
-    median_basis = float(median["basis_points"]) if median else 0.0
+         ORDER BY basis_points LIMIT 2 OFFSET ?""",
+        (max(0, (n_basis - 1) // 2),)).fetchall()
+    if not mid:
+        median_basis = 0.0
+    elif n_basis % 2:
+        median_basis = float(mid[0]["basis_points"])
+    else:
+        median_basis = sum(float(m["basis_points"]) for m in mid) / len(mid)
 
     # A refusal means A PROP TRADE IS RUNNING UNHEDGED. It already travels here
     # and is already stored, and until now it was drawn nowhere -- visible only
