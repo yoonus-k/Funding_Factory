@@ -2428,7 +2428,7 @@ def record_allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict
         or abs(float(last["usable_equity"] or 0) - out["usable_equity"]) > 0.005
     )
     if not moved:
-        age = _age_seconds(last["at_ts"])
+        age = _alloc_age_seconds(last["at_ts"])
         if age is not None and age < ALLOC_HEARTBEAT_SECONDS:
             return out
 
@@ -2456,7 +2456,16 @@ def record_allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict
     return out
 
 
-def _age_seconds(stamp) -> float | None:
+def _alloc_age_seconds(stamp) -> float | None:
+    """How long ago, in seconds, or None if it cannot be read.
+
+    **NOT `_age_seconds`, WHICH ALREADY EXISTS** with a second required
+    argument and is defined further down this file -- so the later `def`
+    won the name, every call here passed one argument, and `_apply_event`
+    raised `missing 1 required positional argument` on EVERY prop
+    snapshot. That is the whole heartbeat: the daily check, the naked
+    check, the gate and the allocator all ride on it.
+    """
     if not stamp:
         return None
     try:
