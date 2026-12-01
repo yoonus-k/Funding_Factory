@@ -35,17 +35,37 @@ PAGES = (("cockpit", "Cockpit", "◉"),
          ("hedge", "Hedge account", "⚖"),
          ("logs", "Logs", "≡"))
 
+#: What a prop-only window shows. The hedge page is not merely hidden --
+#: there is one hedge role for the whole machine and it belongs to slot 1,
+#: so a second window must not be able to edit it at all.
+PROP_ONLY_PAGES = tuple(p for p in PAGES if p[0] != "hedge")
+
 PREFLIGHT_EVERY_MS = 6000
 
 
 class App(tk.Tk):
 
     # -- construction ------------------------------------------------------
-    def __init__(self) -> None:
+    def __init__(self, slot: int = 1) -> None:
         super().__init__()
         self.withdraw()
         install(self)
-        self.title("Funding Factory")
+        # **ONE WINDOW PER PROP ACCOUNT, and that is the design rather than
+        # a shortcut.** The alternative -- a list of accounts inside one
+        # window -- shares a Start/Stop, a log pane and a save button
+        # between things that fail independently, so the first question on
+        # any problem becomes "which one is that about".
+        #
+        # Slot 1 is the whole machine: hedge + the first prop account, and
+        # it is byte-for-byte what this window has always been. Slots 2+
+        # manage ONE prop account each and have no hedge page at all --
+        # there is one hedge role serving every lineage, and a second
+        # window writing its config would make the last save the one that
+        # decides whether it executes.
+        self.slot = max(1, int(slot))
+        self.prop_only = self.slot > 1
+        self.title("Funding Factory"
+                   if not self.prop_only else f"Prop account {self.slot}")
         self.minsize(px(900), px(620))
         self._icon()
         self._dark_titlebar()
@@ -54,7 +74,7 @@ class App(tk.Tk):
         self.jobq: queue.Queue = queue.Queue()
         # `make_agent`, not `Agent`: on the VPS these are systemd units, so
         # closing this window must not take the hedge down with it.
-        self.prop_agent = sys_.make_agent("prop", sys_.AGENTS / "prop.yaml",
+        self.prop_agent = sys_.make_agent("prop", sys_.prop_config(self.slot),
                                           self.logq)
         self.hedge_agent = sys_.make_agent("hedge", sys_.AGENTS / "hedge.yaml",
                                            self.logq)
@@ -79,7 +99,8 @@ class App(tk.Tk):
         self.busy = 0
         self.fields: dict[str, Field] = {}
         self.dots: dict[str, Dot] = {}
-        self.page_state: dict[str, str] = {k: "idle" for k, _l, _i in PAGES}
+        self.pages = PROP_ONLY_PAGES if self.prop_only else PAGES
+        self.page_state: dict[str, str] = {k: "idle" for k, _l, _i in self.pages}
 
         self._build()
         self._load()
@@ -167,7 +188,7 @@ class App(tk.Tk):
         tk.Frame(body, bg=LINE, width=1).pack(side="left", fill="y")
 
         self.nav: dict[str, tk.Frame] = {}
-        for key, caption, glyph in PAGES:
+        for key, caption, glyph in self.pages:
             self.nav[key] = self._nav_item(side, key, caption, glyph)
 
         tk.Frame(side, bg=SURFACE).pack(fill="both", expand=True)
@@ -641,10 +662,11 @@ class App(tk.Tk):
         sym_key = "p_symbol" if prop else "symbol"
         self.fields[sym_key] = Field(
             c.body, "Symbol", self.v[sym_key], width=18,
-            hint=("This broker's own name for the instrument, usually the plain "
-                  "one. It is what the watcher filters on, so a name the prop "
-                  "broker does not list means it sees no trades at all and "
-                  "reports nothing wrong." if prop else
+            hint=("LEAVE IT EMPTY TO WATCH EVERY INSTRUMENT -- which is what "
+                  "a factory hedging EURUSD and GBPUSD alongside gold needs. "
+                  "A name here filters the watcher down to that one, so a "
+                  "spelling this broker does not list means it sees no trades "
+                  "at all and reports nothing wrong." if prop else
                   "THIS broker's name, suffix and all — Exness raw accounts "
                   "use XAUUSDr. It does not have to match the prop side; the "
                   "pair of names is exactly what the agent maps between."))
@@ -970,7 +992,8 @@ class App(tk.Tk):
                      ", ".join(lbl for _k, lbl in missing) + " still empty")
             return
 
-        sys_.write_configs(values, execute=self.execute, confirm=self.confirm,
+        sys_.write_configs(values, slot=self.slot, prop_only=self.prop_only,
+                           execute=self.execute, confirm=self.confirm,
                            local=self.local)
         # A BLANK box leaves the stored value alone -- it means "unchanged",
         # never "erase it", or re-saving after opening the window would wipe
@@ -979,7 +1002,7 @@ class App(tk.Tk):
                             ("PH_PROP_PASSWORD", values["p_pass"]),
                             ("PH_HEDGE_PASSWORD", values["h_pass"])):
             sys_.store_secret(name, value)
-        sys_.remember(values, self.winfo_geometry())
+        sys_.remember(values, self.winfo_geometry(), slot=self.slot)
         self.dirty = False
         self._draw_dirty()
         self.say("saved · agents\\prop.yaml and agents\\hedge.yaml written, "
@@ -1000,7 +1023,7 @@ class App(tk.Tk):
                     self.v[var].set(value)
                     os.environ[name] = value
 
-            disk = sys_.read_configs()
+            disk = sys_.read_configs(self.slot)
             for k, val in disk["values"].items():
                 if k in self.v:
                     self.v[k].set(val)
@@ -1111,7 +1134,7 @@ class App(tk.Tk):
             return
         try:
             sys_.remember({k: v.get() for k, v in self.v.items()},
-                          self.winfo_geometry())
+                          self.winfo_geometry(), slot=self.slot)
         except Exception:
             pass
         self.prop_agent.stop()
@@ -1128,6 +1151,19 @@ def _clock() -> str:
     return time.strftime("%H:%M:%S")
 
 
-def main() -> int:
-    App().mainloop()
+def main(argv: list[str] | None = None) -> int:
+    """`--slot N` opens the window for prop account N.
+
+    No argument is slot 1, which is the whole machine and is exactly what
+    this window has always been -- so every existing launcher and
+    shortcut keeps working unchanged.
+    """
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="prop-hedge-setup")
+    ap.add_argument("--slot", type=int, default=1,
+                    help="which prop account this window manages (default 1, "
+                         "which also owns the hedge role)")
+    args, _ = ap.parse_known_args(argv)
+    App(slot=args.slot).mainloop()
     return 0

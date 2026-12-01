@@ -75,10 +75,47 @@ REPO = _app_root(Path(__file__).resolve().parents[2])
 AGENTS = REPO / "agents"
 SETTINGS = AGENTS / ".setup.json"
 
+
+def settings_file(slot: int = 1) -> Path:
+    """Slot 1 keeps `.setup.json`; later slots get their own.
+
+    Sharing one file would make every window remember the last one's
+    login and terminal, which is the same clobbering the config files
+    were split to avoid.
+    """
+    return SETTINGS if slot <= 1 else AGENTS / f".setup-{int(slot)}.json"
+
 # Local mode. The hedge role LISTENS (it is the consumer) and the prop role
 # pushes to it; only the prop side needs a peer. Loopback only -- the shared
 # secret is a guard against a stray request, not an authentication scheme.
 HEDGE_PORT, PROP_PORT = 8771, 8772
+
+
+def prop_config(slot: int = 1) -> Path:
+    """Which file a prop SLOT reads and writes.
+
+    **Slot 1 stays `prop.yaml`.** Every launcher, every doc and every
+    existing install names that file, and renaming it to `prop-1.yaml`
+    would move a running deployment's config out from under it for no
+    gain. Slots 2+ are new, so they get the numbered name.
+    """
+    return AGENTS / ("prop.yaml" if slot <= 1 else f"prop-{int(slot)}.yaml")
+
+
+def prop_node_id(slot: int = 1) -> str:
+    """**UNIQUE PER SLOT, because the dashboard names hosts by it.** Two
+    prop roles sharing a node id are one row on the fleet table taking
+    turns, and the one you are looking at is whichever reported last."""
+    return "prop-pc-1" if slot <= 1 else f"prop-pc-{int(slot)}"
+
+
+def prop_bind_port(slot: int = 1) -> int:
+    """**ONE PORT PER SLOT.** The direct bus is a `ThreadingHTTPServer`, so
+    the HEDGE side accepts every prop role at once -- the fan-in works
+    already. What cannot be shared is the port each prop BINDS to answer
+    on: a second role on 8772 fails to start, and the message is an
+    address-in-use error that says nothing about slots."""
+    return PROP_PORT + max(0, int(slot) - 1)
 LOCAL_POLL_MS, ONLINE_POLL_MS = 50, 250
 
 VENV_PY = REPO / ".venv" / "Scripts" / "python.exe"
@@ -673,13 +710,27 @@ def _terminal_block(prefix: str, v: dict[str, str], carried: dict[str, str],
 
 
 def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
-                  local: bool) -> None:
-    """agents/prop.yaml and agents/hedge.yaml, byte for byte as before."""
+                  local: bool, slot: int = 1, prop_only: bool = False) -> None:
+    """The prop slot's config, and the hedge's unless `prop_only`.
+
+    **ONE HEDGE, N PROPS.** The hedge role is the fan-in -- it holds one
+    mandate per lineage and sizes each fill from the lineage that fill is
+    on -- so a machine adding a second or third prop account writes only
+    its own prop file and leaves the hedge alone. Writing it from every
+    slot would make the LAST window saved the one that decides whether
+    the hedge executes.
+    """
     AGENTS.mkdir(exist_ok=True)
-    keep_p = _carried(AGENTS / "prop.yaml")
+    keep_p = _carried(prop_config(slot))
     keep_h = _carried(AGENTS / "hedge.yaml")
     hedge_sym = (v.get("symbol") or "").strip() or "XAUUSD"
-    prop_sym = (v.get("p_symbol") or "").strip() or hedge_sym
+    # **BLANK MEANS EVERY INSTRUMENT, and it used to mean "copy the hedge
+    # symbol".** `PropRole.symbol` is `None watches every symbol` and has
+    # been since it was written; the only thing stopping a factory from
+    # hedging EURUSD and GBPUSD alongside gold was this line quietly
+    # filling the field in. A watcher pinned to one name sees no trades at
+    # all on any other and reports nothing wrong.
+    prop_sym = (v.get("p_symbol") or "").strip()
     common = (f"control_url: {(v.get('control') or '').strip()}\n"
               f"dashboard_key_env: PH_MASTER_KEY\n"
               f"bus: {'direct' if local else 'http'}\n"
@@ -693,15 +744,23 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
 
     # Only the prop side gets a peer: the hedge role is the consumer and
     # listens. Blank in online mode so a stale address cannot be used.
-    prop_direct = (f"direct_bind: 127.0.0.1:{PROP_PORT}\n"
+    prop_direct = (f"direct_bind: 127.0.0.1:{prop_bind_port(slot)}\n"
                    f"direct_peer: http://127.0.0.1:{HEDGE_PORT}\n") if local else ""
     hedge_direct = f"direct_bind: 127.0.0.1:{HEDGE_PORT}\n" if local else ""
 
-    (AGENTS / "prop.yaml").write_text(
-        HEAD + f"role: prop\nnode_id: {keep_p.get('node_id') or 'prop-pc-1'}\n"
+    # An empty `watch_symbol` is written as an empty value, which the
+    # config reads as None -- every symbol. Omitting the KEY would work
+    # too and is worse: a file with no mention of the thing is a file you
+    # cannot tell from one written before the setting existed.
+    prop_pass_env = ("PH_PROP_PASSWORD" if slot <= 1
+                     else f"PH_PROP_PASSWORD_{int(slot)}")
+    prop_config(slot).write_text(
+        HEAD + f"role: prop\nnode_id: {keep_p.get('node_id') or prop_node_id(slot)}\n"
         + common + tail(keep_p) + prop_direct +
         f"watch_symbol: {prop_sym}\nstarting_balance: 100000\nmax_loss_pct: 0.10\n"
-        + _terminal_block("p", v, keep_p, "PH_PROP_PASSWORD"), encoding="utf-8")
+        + _terminal_block("p", v, keep_p, prop_pass_env), encoding="utf-8")
+    if prop_only:
+        return
 
     (AGENTS / "hedge.yaml").write_text(
         HEAD + f"role: hedge\nnode_id: {keep_h.get('node_id') or 'hedge-pc-1'}\n"
@@ -716,14 +775,15 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
         + _terminal_block("h", v, keep_h, "PH_HEDGE_PASSWORD"), encoding="utf-8")
 
 
-def read_configs() -> dict:
+def read_configs(slot: int = 1) -> dict:
     """What is on disk right now: the remembered fields, the mode flags, and
     anything the YAML knows that `.setup.json` does not."""
     out: dict = {"values": {}, "execute": False, "confirm": True,
                  "local": False, "geometry": ""}
-    if SETTINGS.exists():
+    _f = settings_file(slot)
+    if _f.exists():
         try:
-            saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
+            saved = json.loads(_f.read_text(encoding="utf-8"))
             out["geometry"] = saved.pop("_geometry", "")
             out["values"].update({k: v for k, v in saved.items()
                                   if isinstance(v, str)})
@@ -754,7 +814,7 @@ def read_configs() -> dict:
     return out
 
 
-def remember(v: dict[str, str], geometry: str = "") -> None:
+def remember(v: dict[str, str], geometry: str = "", slot: int = 1) -> None:
     """Everything except the passwords, so the window reopens where you left
     it -- including the window itself."""
     keep = {k: val for k, val in v.items()
@@ -762,4 +822,5 @@ def remember(v: dict[str, str], geometry: str = "") -> None:
     if geometry:
         keep["_geometry"] = geometry
     AGENTS.mkdir(exist_ok=True)
-    SETTINGS.write_text(json.dumps(keep, indent=2), encoding="utf-8")
+    settings_file(slot).write_text(json.dumps(keep, indent=2),
+                                   encoding="utf-8")
