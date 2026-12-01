@@ -5313,7 +5313,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                             ['banked', fNum(L.recovered_banked)],
                             (L.recovered_unrealised
                                 ? ['still open', fNum(L.recovered_unrealised)] : null),
-                            ['still to fall', `K ${fNum(L.k_per_percent)} \u00d7 ${fNum(L.to_max_loss_pct, 2)}%`],
+                            ['still to fall', `K ${fNum(L.k_per_percent)} \u00d7 ${fNum(L.to_max_loss_pct, 2)}% = ${fNum(L.gain_on_remaining_fall)} the hedge gains from here`],
                             (L.shortfall
                                 ? ['less friction', `${fNum(L.shortfall * 100, 2)}% K is grossed up for`]
                                 : null),
@@ -5336,27 +5336,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <div class="daily-bar bar-${coverTone || 'good'}"><span
                         style="width:${(Math.min(1, Math.max(0, covered)) * 100).toFixed(1)}%"></span><b>${
                         (covered * 100).toFixed(0)}% covered</b></div>
-                    <!-- **THE SUM THE READER DOES IN THEIR HEAD, WRITTEN
-                         DOWN.** K and the distance to the line are both on
-                         this card, so K times distance is one multiplication
-                         away -- and on a lineage whose hedge has been
-                         bleeding up a climb it does NOT equal the RECOVERED
-                         box, which nets off what the stage has already
-                         paid. A figure the reader can derive and cannot
-                         find is a figure they conclude the page got wrong,
-                         so both are stated with the relationship between
-                         them spelled out. -->
-                    <div class="hint" style="margin-top:.55rem; line-height:1.5">
-                        ${fNum(L.k_per_percent)} &times; ${fNum(L.to_max_loss_pct, 2)}%
-                        still to fall = <b>${fNum(L.gain_on_remaining_fall)}</b>
-                        the hedge gains from here${
-                            Math.abs(L.recovered_banked || 0) < 0.005 ? ''
-                            : ', less ' + fNum(Math.abs(L.recovered_banked))
-                              + ' this stage has already '
-                              + ((L.recovered_banked || 0) < 0 ? 'bled' : 'banked')
-                              + ' \u2192 ' + fNum(L.recovered_if_it_fails_now)
-                              + ' recovered'}
-                    </div>
                   </div>`
                 + payoutCard(L));
 
