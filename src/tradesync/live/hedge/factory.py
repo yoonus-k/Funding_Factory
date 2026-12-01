@@ -1181,11 +1181,51 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                  (stamp, stamp, account_id))
 
     net_result = _lineage_net(conn, int(account_id))
+
+    # **I11, AS A WARNING AND NEVER AS A REFUSAL.** `graduate` retires the
+    # hedge at the FIRST payout on the reasoning that the lineage has paid
+    # for itself -- and 69.1% of them have not: the measured sample owes a
+    # mean 475 and a p90 1,163 at that moment, because K is frozen per
+    # stage and a challenge that climbed before it passed bled the hedge on
+    # the way up.
+    #
+    # It does not block. A payout is sometimes taken for reasons that have
+    # nothing to do with this ledger -- an operational need for the cash,
+    # a firm's own deadline -- and a system that refuses there is a system
+    # worked around. What it must not do is take the payout SILENTLY: the
+    # figure is named in the dialog before the press, in the result after
+    # it, and in a standing alert that outlives the lineage.
+    #
+    # The alert is the same kind and the same key shape the blown path
+    # raises, because it is the same money and `open_lineage` already
+    # clears that key once the successor walks it in. `account_id=None`
+    # for the same reason as there: settling a lineage closes every
+    # condition filed under it, and this one has to survive precisely
+    # that.
+    shortfall = round(max(0.0, -float(net_result or 0.0)), 2)
+    if shortfall > 0.005:
+        safety.raise_alert(
+            conn, "lineage_shortfall", "warn",
+            f"account {account_id} took its payout still owing "
+            f"{shortfall:,.2f} the hedge did not return -- carry it into "
+            f"the next lineage",
+            dedupe_key=f"lineage_shortfall:{account_id}",
+            account_id=None,
+            detail={"unrecovered": shortfall, "stage": "funded",
+                    "payout_net": net, "net_result": net_result,
+                    "note": "the first payout retires the hedge whatever is "
+                            "outstanding. Open the next lineage with "
+                            f"carried_in = {shortfall:,.2f} -- it is "
+                            "offered as the default -- or this is a real "
+                            "loss recorded nowhere."},
+            once=True)
+
     safety.audit(conn, actor, "factory.graduate", "prop_account", account_id,
                  after={"gross": gross, "net": net, "net_result": net_result,
-                        "awaiting_seating": True})
+                        "unrecovered": shortfall, "awaiting_seating": True})
     return {"ok": True, "account_id": account_id, "gross": gross, "net": net,
             "net_result": net_result, "awaiting_seating": True,
+            "unrecovered": shortfall, "carry_into_next": shortfall,
             **credited, **settled}
 
 
@@ -5435,6 +5475,16 @@ def state(conn: sqlite3.Connection) -> dict:
             "recovered_to_come": to_come,
             # The number the whole design is about. It should read ~0.
             "net_if_it_fails_now": recovered_now - sunk,
+            # **WHAT THE CHAIN IS STILL DOWN, TODAY.** `_lineage_net`
+            # negated: fee + carried_in + every exec cost, less everything
+            # the hedge returned and every payout already banked. The
+            # payout dialog subtracts the figure being banked from this
+            # one, so the operator sees -- before pressing -- whether the
+            # payout squares the lineage or leaves it short. It is the same
+            # expression `outstanding_carry` sums over, so the dialog and
+            # the carry cannot disagree about what is owed.
+            "owed_now": round(max(0.0, -_lineage_net(
+                conn, int(account["account_id"]))), 2),
             "friction_allowance": float(led["friction_allowance"]) if led else 0.0,
             "friction_accrued": float(led["friction_accrued"]) if led else 0.0,
             "lambda_exec": float(led["lambda_exec"]) if led else 0.0,

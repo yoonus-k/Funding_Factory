@@ -7350,12 +7350,37 @@ reset ${reset.accounts} account(s) to eval1 and `
             ], 'Bank it');
             if (!paid || paid.net === null) return;
             const banked = paid.net;
-            if (!confirm(`Bank ${fNum(banked, 2)} and RETIRE account ${L.account_id}.\n\n`
-                + `It becomes risk-free capital and leaves the factory: hedging stops `
-                + `and the mandate is revoked. Seat it on the ladder when you are ready.`)) return;
+            /* **I11 ON THE FACE OF THE DIALOG, NOT AS A VETO.** The first
+               payout retires the hedge whatever the lineage still owes, and
+               most lineages owe something at that moment: K is frozen per
+               stage, so a challenge that climbed before it passed bled the
+               hedge on the way up and the sunk grew behind the cover. The
+               press is still yours -- cash is sometimes needed for reasons
+               this ledger knows nothing about -- but it must not be a
+               SILENT press. `owed_now` is the server's figure and is the
+               same expression the carry sums over, so this line and the
+               next lineage's default stake cannot disagree. */
+            const owed = Number(L.owed_now || 0);
+            const left = Math.round((owed - banked) * 100) / 100;
+            const verdict = left > 0.005
+                ? `\n\nSTILL SHORT ${fNum(left, 2)} after this payout.\n`
+                  + `The lineage sank ${fNum(owed, 2)} the hedge has not `
+                  + `returned, and retiring it here does not recover it. It `
+                  + `is offered as carried_in on the next lineage - take it, `
+                  + `or it is a real loss recorded nowhere.`
+                : `\n\nThis squares the lineage: ${fNum(owed, 2)} was `
+                  + `outstanding, so the payout clears it by ${fNum(-left, 2)}.`;
+            if (!confirm(`Bank ${fNum(banked, 2)} and RETIRE account ${L.account_id}.`
+                + verdict
+                + `\n\nIt becomes risk-free capital and leaves the factory: `
+                + `hedging stops and the mandate is revoked. Seat it on the `
+                + `ladder when you are ready.`)) return;
             const result = await post('/factory/graduate', { net: banked });
             if (result) {
-                toast(`graduated — lineage net ${result.net_result.toFixed(2)}`, 'good');
+                toast((result.unrecovered > 0.005
+                       ? `graduated owing ${fNum(result.unrecovered, 2)} \u2014 carry it into the next lineage`
+                       : `graduated — lineage net ${result.net_result.toFixed(2)}`),
+                      result.unrecovered > 0.005 ? 'warn' : 'good');
                 renderFactory();
                 journeyAt = 0; maybeRenderJourney(true);
             }

@@ -1382,7 +1382,8 @@ def outstanding_carry(conn: sqlite3.Connection) -> dict:
                      WHERE c.account_id=a.account_id AND c.kind='payout')
                    AS short
               FROM prop_account a JOIN hedge_ledger l USING (account_id)
-             WHERE a.closed_at IS NOT NULL)""").fetchone()
+             WHERE a.closed_at IS NOT NULL
+                OR l.retired_at IS NOT NULL)""").fetchone()
     spent = round(float(row["shortfall"] or 0.0), 2)
     carried = round(float(conn.execute(
         "SELECT COALESCE(SUM(carried_in), 0) FROM hedge_ledger"
