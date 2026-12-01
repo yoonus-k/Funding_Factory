@@ -5343,6 +5343,67 @@ reset ${reset.accounts} account(s) to eval1 and `
             const sampled = (r.pairs_observed ?? 0) >= (r.pairs_needed ?? 20);
             const basisLoose = r.median_basis != null && r.basis_threshold != null
                                && r.median_basis > r.basis_threshold;
+            // -- the allocator, on ECONOMICS ------------------------------
+            /* **ONE ROW PER LINEAGE AND ONE VERDICT FOR THE FLOAT.** The
+               reservation is `K x span x excursion x (1 + friction)`, and
+               every one of those four is shown rather than only the
+               product -- a number nobody can take apart is a number nobody
+               argues with, which is how the -$76,717 K survived as long as
+               it did.
+
+               In shadow the card says so in its own foot, because a panel
+               that looks like a control and refuses nothing is worse than
+               no panel: it teaches you the float is being managed. */
+            const al = d.allocation || {};
+            const alLines = (al.lineages || []);
+            const alTone = al.verdict === 'over' ? 'bad'
+                         : (al.verdict === 'tight' ? 'warn' : 'good');
+            document.getElementById('factory-alloc').innerHTML = specCard(
+                '\u2696 The float, shared',
+                alLines.length === 1 ? 'one lineage'
+                                     : `${alLines.length} lineages`,
+                [
+                    spec('Usable equity', fNum(al.usable_equity),
+                         'the float\u2019s own free margin -- equity LESS what '
+                         + 'the broker already holds against what is open. '
+                         + 'Never order_calc_margin, which is blind to this '
+                         + 'broker\u2019s news cap.'),
+                    spec('Committed', fNum(al.committed),
+                         'the sum of every open lineage\u2019s reservation, '
+                         + 'recomputed on every heartbeat so it DECAYS as an '
+                         + 'account closes on its target. Pinning it at stage '
+                         + 'entry over-reserves by up to 3x and starves the '
+                         + 'queue.'),
+                    spec('Headroom', fNum(al.headroom),
+                         'what is left for the next lineage. Below zero the '
+                         + 'float cannot cover what is already open.',
+                         alTone),
+                    spec('Excursion \u00d7', fNum(al.excursion, 2),
+                         'the reservation is against the PATH, not the '
+                         + 'endpoint: margin binds on floating P&L and an '
+                         + 'account can be offside on its way to a target it '
+                         + 'then reaches. 1.5 from a measured 1.45% mean daily '
+                         + 'adverse excursion against a 3.47% worst day.'),
+                    ...alLines.map(r => spec(
+                        `#${r.account_id} · ${escapeHtml(r.stage || '')}`,
+                        `${fNum(r.reservation)}  =  ${fNum(r.k_per_percent)}`
+                        + ` × ${fNum(r.span_pct, 2)}%`
+                        + ` × ${fNum(al.excursion, 2)}`
+                        + ` × ${fNum(1 + (r.friction || 0), 4)}`,
+                        'K × the climb still to come × the excursion '
+                        + 'multiplier × one plus this lineage’s own '
+                        + 'measured friction')),
+                ],
+                al.enforcing
+                    ? (al.note || 'the allocator is ENFORCING: a lineage that '
+                       + 'does not fit is blocked, and a blocked lineage\u2019s '
+                       + 'prop account is held back with it.')
+                    : 'SHADOW \u2014 these figures are recorded and nothing acts '
+                      + 'on them. They exist to be compared with what the system '
+                      + 'actually did; the comparison is the gate in front of a '
+                      + 'second lineage.'
+                      + (al.note ? ' ' + escapeHtml(al.note) : ''));
+
             document.getElementById('factory-ready').innerHTML = specCard(
                 '⚙ The instrument',
                 'how the hedge is set up',

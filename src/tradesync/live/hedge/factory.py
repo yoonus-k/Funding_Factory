@@ -223,11 +223,50 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     It is also what keeps hedge exposure to a single account's worth; two hedged
     accounts at this sizing would not be fundable on one bankroll.
     """
-    if (live := active_lineage(conn)) is not None:
+    # **SEQUENTIAL BY SETTING, NOT BY `if`** (multi-hedge Phase 2, item 7).
+    #
+    # This was a flat refusal and the docstring above still explains why:
+    # one account at a time keeps hedge exposure to a single account's
+    # worth, and two hedged accounts at this sizing would not be fundable
+    # on one bankroll. All of that remains true at `max_lineages = 1`,
+    # which is the shipped default and what the box runs today.
+    #
+    # What changes is that lifting it is an ACT -- a policy change, with
+    # an audit row and a version -- rather than a deploy. And lifting it
+    # alone is not enough: the refusal below also requires the allocator
+    # to be ENFORCING, because a second lineage on a shared float with
+    # nothing deciding who gets it is F2, the one irreversible fault in
+    # the design. A margin call closes every hedge at once and every prop
+    # position becomes naked at the same instant.
+    #
+    # So the order the plan insists on is enforced here rather than
+    # merely documented: Phase 1 observes, Phase 2 throws the switch, and
+    # only then can a second challenge be bought.
+    pol_now = hedger.policy(conn)
+    cap_lineages = max(1, int(pol_now.get("max_lineages") or 1))
+    open_now = hedger.open_lineages(conn)
+    if len(open_now) >= cap_lineages:
+        live = active_lineage(conn)
         return _refuse(
-            f"account {live['account_id']} is still active. The factory runs one "
-            f"challenge at a time; settle it before buying another.",
-            account_id=live["account_id"])
+            f"{len(open_now)} lineage(s) already open and `max_lineages` is "
+            f"{cap_lineages}. The factory runs one challenge at a time until "
+            f"that setting says otherwise; settle this one, or raise the "
+            f"limit once the allocator is enforcing.",
+            account_id=(live["account_id"] if live is not None else None))
+    if len(open_now) >= 1 and not pol_now.get("allocator_enforce"):
+        return _refuse(
+            "a second lineage needs the allocator ENFORCING. In shadow it "
+            "records what the float could carry and refuses nothing, so two "
+            "lineages would share a float with nothing deciding between them "
+            "-- which is F2, the one fault in this design with no rollback: "
+            "a margin call closes every hedge at once and every prop position "
+            "goes naked at the same instant.")
+    alloc_now = allocation(conn, pol_now)
+    if open_now and alloc_now["verdict"] == "over":
+        return _refuse(
+            f"the float is already over-committed: {alloc_now['committed']:,.2f} "
+            f"reserved against {alloc_now['usable_equity']:,.2f} usable. "
+            f"{alloc_now['note']}")
 
     firm_id = body.get("firm_id")
     if not firm_id:
@@ -1534,6 +1573,30 @@ def _resolve_lineage(conn: sqlite3.Connection, claimed) -> int | None:
                        (wanted,)).fetchone()
     if row is not None:
         return int(row["account_id"])
+
+    # **WITH MORE THAN ONE LINEAGE OPEN, FALLING BACK IS F3.** Plan 3.2 is
+    # explicit: "the hedge role must be able to say which lineage a fill
+    # belongs to before it sizes anything... a fill that cannot be
+    # attributed is refused and alerted, never guessed. Guessing is how F3
+    # produces a plausible, wrong K."
+    #
+    # With ONE lineage open the fallback is not a guess -- there is only
+    # one answer and the substitution is recorded, which is the behaviour
+    # every event on this box has been filed under. So the rule turns on
+    # at exactly the moment it starts to matter, rather than changing how
+    # a single-lineage system has always behaved.
+    if len(hedger.open_lineages(conn)) > 1:
+        safety.raise_alert(
+            conn, "event_unattributable", "critical",
+            f"an event claims lineage {wanted}, which is not open, and "
+            f"{len(hedger.open_lineages(conn))} lineages are. It has NOT been "
+            f"filed under another one: a fill attributed to the wrong lineage "
+            f"is sized against the wrong sunk, which is a plausible and wrong "
+            f"K for as long as nobody notices.",
+            dedupe_key=f"event_unattributable:{wanted}", account_id=None,
+            detail={"claimed": wanted, "open": hedger.open_lineages(conn)})
+        return None
+
     print(f"[factory] event claims lineage {wanted}, which is not open; "
           f"filing it under {active}", flush=True)
     return active
@@ -2157,6 +2220,14 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
         refresh_payout_target(conn, account_id)
         _check_float(conn, account_id)
         _check_the_firms_clock(conn)
+        # **THE ALLOCATOR, ON THE SAME FIVE-SECOND WRITE.** Rule 2 of
+        # plan 3.3: the reservation decays and is recomputed on every
+        # heartbeat, never pinned at stage entry -- a lineage 1% from a
+        # 3% target needs K x 1, and pinning over-reserves by 3x and
+        # starves the queue, which is F7. Asked here rather than in a
+        # read path for the reason every other check in this function is:
+        # a read path only answers while somebody has the page open.
+        _check_alloc(conn)
 
     # Stamp the stage ONCE, here, rather than in each of the four inserts above:
     # COALESCE means a pair keeps the stage it was opened in, so a HEDGE_CLOSED
@@ -2177,6 +2248,323 @@ def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
                      (ticket, account_id, stage_id))
     if kind == "HEDGE_REFUSED" and account_id:
         hedger.bump_stage(conn, account_id, refusals=1)
+
+
+#: How long a flat allocation may go unwritten before a row is kept anyway.
+#: The heartbeat is seconds apart and a row per heartbeat is the 86,400-a-day
+#: mistake `reconciliation` already cost this repository once; but a table
+#: that only records CHANGE cannot distinguish "nothing moved" from "nothing
+#: ran", and those are opposite answers to the only question Phase 1 asks.
+ALLOC_HEARTBEAT_SECONDS = 900.0
+
+#: Below this share of usable equity still free, the allocation is `tight`.
+#: Not a refusal -- `over` is the refusal -- but the band where the next
+#: lineage will not fit, which is the state worth seeing BEFORE it bites.
+ALLOC_TIGHT_SHARE = 0.15
+
+
+def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
+    """**THE FLOAT IS A SHARED RESOURCE WITH A QUEUE** (plan 3.3).
+
+        reservation(a) = K_a x span_a x excursion x (1 + friction_a)
+        committed      = sum of those over every open lineage
+        headroom       = usable_equity - committed
+
+    Four rules, each of which is a way to get this wrong, and the plan
+    states all four:
+
+    1. **Against the PATH, not the endpoint.** Margin binds on floating
+       P&L: an account mid-climb already has an open hedge whose
+       unrealised loss is against equity, and the prop can overshoot its
+       target intra-trade before the payout is taken. So the span is
+       multiplied by `reservation_excursion` -- 1.5, from this operator's
+       own measured 1.45% mean daily adverse excursion against a 3.47%
+       worst day. Reserve the maximum excursion, not the target.
+    2. **It decays, and is recomputed every heartbeat.** An account 1%
+       from a 3% target needs `K x 1`, not `K x 3`. Pinning the figure at
+       stage entry over-reserves by up to 3x and starves the queue, which
+       is F7 -- and a starved lineage is not a safe one, it is an
+       UNHEDGED one.
+    3. **`usable_equity` is not equity.** It is equity less what the
+       broker is already holding for what is open. `capacity_lots`
+       already derives the float's carrying capacity from its own
+       reported equity and free margin, which is the measured figure --
+       never `order_calc_margin`, which is blind to this broker's news
+       cap. See `prop-hedge-exness-margin-quote`.
+    4. **One writer.** The figures are computed here, on the control
+       host, inside whatever transaction the caller holds. Two agents
+       asking at once is F5; the defence is that nothing else computes
+       this and the check and the write are one statement.
+
+    **And I10: the bleed is charged GROSS.** `K x span` is what the cover
+    returns; `K x span x (1 + friction)` is what carrying it costs, and
+    charging net moved the simulator's p99 float by +26% on FN Stellar
+    1-Step and +43% on FTMO 1-Step on its own. The friction is each
+    lineage's OWN measured shortfall, not a fleet constant.
+
+    Pure computation. It decides nothing and writes nothing -- see
+    `record_allocation` for the Phase 1 shadow record and `_check_alloc`
+    for the alert.
+    """
+    pol = pol or hedger.policy(conn)
+    excursion = float(pol.get("reservation_excursion") or 1.0)
+
+    cap = hedger.capacity_lots(conn, pol)
+    equity = float(cap.get("equity") or 0.0)
+    # **`usable_equity` IS NOT EQUITY** -- plan 3.3 rule 3. It is equity
+    # less what the broker is already holding against the open book, and
+    # the broker reports that directly as FREE MARGIN. That figure is the
+    # measured one and is the only one this host may use:
+    # `order_calc_margin` is blind to this broker's news cap and quotes a
+    # requirement that does not apply when it matters most. See
+    # `prop-hedge-exness-margin-quote`.
+    #
+    # Falling back to equity when free margin has not been reported is
+    # deliberately the OPTIMISTIC direction, and it is safe only because
+    # an unreported EQUITY is treated as unknown below and refuses
+    # outright. A float that reports equity but not free margin is an
+    # older agent, not a missing one.
+    hrow = active_hedge_account(conn)
+    acct = _hedge_account_row(conn, hrow) if hrow is not None else {}
+    free = acct.get("margin_free") if isinstance(acct, dict) else None
+    usable = max(0.0, float(free)) if free is not None else max(0.0, equity)
+    margin_used = round(max(0.0, equity - usable), 2)
+
+    rows = []
+    committed = 0.0
+    for account_id in hedger.open_lineages(conn):
+        led = hedger.read_ledger(conn, account_id)
+        if led is None:
+            continue
+        acct = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                            (account_id,)).fetchone()
+        if acct is None:
+            continue
+        firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                            (acct["firm_id"],)).fetchone()
+        k = float(led["k_per_percent"] or 0.0)
+
+        # The span is what is LEFT to climb, not the whole target -- rule
+        # 2 -- and never negative: an account past its target reserves
+        # nothing more, it is waiting to be paid.
+        try:
+            p = hedger.stage_params(conn, firm, acct["phase"])
+            start = float(acct["starting_balance"] or 0.0)
+            mark = fleet.the_mark(acct["balance"], acct["equity"])
+            now_pct = ((float(mark or start) - start) / start * 100.0
+                       if start else 0.0)
+            span = max(0.0, float(p.target_points) - now_pct)
+        except Exception:
+            span = 0.0
+
+        # **I10: THE BLEED IS CHARGED GROSS.** `K x span` is what the
+        # cover returns; `K x span x (1 + friction)` is what carrying it
+        # costs, and `payout_plan` has said so in words for months while
+        # nothing else repeated it. Charging net moved the simulator's p99
+        # float by +26% on FN Stellar 1-Step and +43% on FTMO 1-Step on
+        # its own. The figure is each lineage's OWN measured allowance,
+        # never a fleet constant.
+        friction = float(led["friction_allowance"] or 0.0)
+        reservation = k * span * excursion * (1.0 + friction)
+        committed += reservation
+        rows.append({
+            "account_id": account_id, "stage": led["stage"],
+            "k_per_percent": round(k, 2),
+            "span_pct": round(span, 4),
+            "excursion": excursion,
+            "friction": round(friction, 4),
+            "reservation": round(reservation, 2),
+        })
+
+    headroom = usable - committed
+    if not cap.get("equity"):
+        # **NO HEARTBEAT, NO ANSWER.** Rule 3's other half, and the one
+        # that decides how this fails: silence is not safety. An unknown
+        # float reads as `over`, which under Phase 2 refuses -- refusing
+        # on missing data is the direction that cannot liquidate anything.
+        verdict = "over"
+        note = "no float heartbeat: equity unknown, so nothing is authorised"
+    elif headroom < 0:
+        verdict = "over"
+        note = (f"committed {committed:,.2f} against {usable:,.2f} usable")
+    elif usable > 0 and headroom < usable * ALLOC_TIGHT_SHARE:
+        verdict = "tight"
+        note = (f"{headroom:,.2f} free of {usable:,.2f} -- the next lineage "
+                f"will not fit")
+    else:
+        verdict = "ok"
+        note = ""
+
+    return {"lineages": rows, "committed": round(committed, 2),
+            "usable_equity": round(usable, 2),
+            "equity": round(equity, 2), "margin_used": round(margin_used, 2),
+            "headroom": round(headroom, 2), "verdict": verdict, "note": note,
+            "excursion": excursion,
+            "enforcing": bool(pol.get("allocator_enforce")),
+            "max_lineages": int(pol.get("max_lineages") or 1)}
+
+
+def record_allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
+    """Phase 1: compute the allocation on a heartbeat and write it down.
+
+    **NOTHING ACTS ON IT HERE**, which is the whole of Phase 1 -- the
+    numbers are recorded so they can be compared against what the system
+    actually did, and a shadow allocator that disagrees with reality must
+    be fixed before it is ever allowed to refuse. That comparison is the
+    gate in front of Phase 2.
+
+    Change-gated. A row when a figure moves by a cent, and one every
+    `ALLOC_HEARTBEAT_SECONDS` regardless, because a table that records
+    only change cannot tell "nothing moved" from "nothing ran".
+    """
+    out = allocation(conn, pol)
+    last = conn.execute(
+        "SELECT at_ts, committed, usable_equity, verdict FROM hedge_allocation "
+        " ORDER BY id DESC LIMIT 1").fetchone()
+    moved = (
+        last is None
+        or last["verdict"] != out["verdict"]
+        or abs(float(last["committed"] or 0) - out["committed"]) > 0.005
+        or abs(float(last["usable_equity"] or 0) - out["usable_equity"]) > 0.005
+    )
+    if not moved:
+        age = _age_seconds(last["at_ts"])
+        if age is not None and age < ALLOC_HEARTBEAT_SECONDS:
+            return out
+
+    stamp = now()
+    if out["lineages"]:
+        for r in out["lineages"]:
+            conn.execute(
+                """INSERT INTO hedge_allocation (at_ts, account_id, stage,
+                       k_per_percent, span_pct, friction, reservation,
+                       committed, usable_equity, headroom, verdict, note)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (stamp, r["account_id"], r["stage"], r["k_per_percent"],
+                 r["span_pct"], r["friction"], r["reservation"],
+                 out["committed"], out["usable_equity"], out["headroom"],
+                 out["verdict"], out["note"]))
+    else:
+        # A row with no lineage still says the allocator ran, which is the
+        # distinction the heartbeat interval exists to preserve.
+        conn.execute(
+            """INSERT INTO hedge_allocation (at_ts, account_id, committed,
+                   usable_equity, headroom, verdict, note)
+               VALUES (?,NULL,?,?,?,?,?)""",
+            (stamp, out["committed"], out["usable_equity"], out["headroom"],
+             out["verdict"], out["note"]))
+    return out
+
+
+def _age_seconds(stamp) -> float | None:
+    if not stamp:
+        return None
+    try:
+        return (datetime.fromisoformat(now())
+                - datetime.fromisoformat(str(stamp))).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def _block_the_overflow(conn: sqlite3.Connection, alloc: dict) -> None:
+    """Phase 2: decide WHICH lineage goes without, and say so loudly.
+
+    **NEWEST FIRST, which is the opposite end from the one served
+    first.** `open_lineages` is ascending because the oldest lineage is
+    closest to a payout and therefore closest to releasing its
+    reservation; so when the float is short, the one to drop is the one
+    that has been running least long and has the least sunk at stake.
+    Dropping the oldest would be abandoning the lineage nearest to paying
+    for all of them.
+
+    Enough are blocked to bring the committed total back inside usable
+    equity, and no more. An over-committed float is not a reason to stop
+    hedging everything -- the lineages that DO fit are still covered.
+
+    **F7 IN FULL: this is not a quiet no-op.** A blocked lineage does not
+    stop its prop account trading; the trader places what they place, on
+    a terminal this system does not gate. So the block is paired with the
+    prop-side hold decided on 1 Dec, which is the one lever this host
+    genuinely controls, and the alert is `critical` because the honest
+    description of the state is "a prop account is about to trade
+    uncovered".
+    """
+    usable = float(alloc["usable_equity"])
+    over = [r for r in alloc["lineages"]]
+    running = float(alloc["committed"])
+    blocked = []
+    for r in reversed(over):                 # newest first
+        if running <= usable:
+            break
+        reason = (f"the float is short: {running:,.2f} reserved against "
+                  f"{usable:,.2f} usable")
+        conn.execute(
+            "UPDATE hedge_ledger SET blocked_at=COALESCE(blocked_at, ?), "
+            "       blocked_reason=?, updated_at=? WHERE account_id=?",
+            (now(), reason[:200], now(), r["account_id"]))
+        safety.lock_account(conn, int(r["account_id"]),
+                            safety.REFUSAL_LOCK_REASON, actor="allocator")
+        running -= float(r["reservation"])
+        blocked.append(r["account_id"])
+    if blocked:
+        safety.audit(conn, "allocator", "factory.block", "hedge_ledger", None,
+                     after={"blocked": blocked,
+                            "committed": alloc["committed"],
+                            "usable_equity": usable})
+
+
+def _release_blocks(conn: sqlite3.Connection) -> None:
+    """The float fits again, so the flag comes off.
+
+    **The flag, and NOT the prop-side lock.** `blocked_at` describes the
+    float, and the float has recovered; the lock describes a decision
+    somebody made about an account that was about to trade uncovered, and
+    lifting that is a human's call with its own three doors. An alert
+    does not outlive its condition -- but a lock is not an alert.
+    """
+    conn.execute("UPDATE hedge_ledger SET blocked_at=NULL, "
+                 "blocked_reason=NULL, updated_at=? "
+                 " WHERE blocked_at IS NOT NULL", (now(),))
+
+
+def _check_alloc(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
+    """**I2, ON EVERY HEARTBEAT**: the reservations must fit in the float.
+
+    The alert is `critical` and not a warning, for the F7 reason that runs
+    through this whole design: an over-committed float does not mean the
+    prop accounts stop trading, it means the next one trades UNHEDGED.
+    Being short of float is indistinguishable, from the prop side, from
+    having no hedge at all.
+
+    Cleared the moment it fits again -- an alert does not outlive its
+    condition -- and raised only while there is something to cover. A
+    float short of a reservation for a lineage holding nothing is
+    arithmetic, not an emergency.
+    """
+    out = record_allocation(conn, pol)
+    key = "hedge_overcommitted"
+    if out["verdict"] != "over" or not out["lineages"]:
+        safety.clear_alert(conn, key)
+        _release_blocks(conn)
+        return out
+    if out["enforcing"]:
+        _block_the_overflow(conn, out)
+    safety.raise_alert(
+        conn, "hedge_overcommitted", "critical",
+        f"the float cannot cover what is open: {out['committed']:,.2f} "
+        f"reserved against {out['usable_equity']:,.2f} usable. {out['note']}. "
+        + ("The allocator is ENFORCING, so a lineage will be refused -- and a "
+           "refused hedge is an UNHEDGED prop position, not a quiet no-op."
+           if out["enforcing"] else
+           "The allocator is in shadow, so nothing has been refused: the "
+           "hedges will be placed and the float is what it is."),
+        dedupe_key=key, account_id=None,
+        detail={"committed": out["committed"],
+                "usable_equity": out["usable_equity"],
+                "headroom": out["headroom"],
+                "enforcing": out["enforcing"],
+                "lineages": out["lineages"]})
+    return out
 
 
 def ledger_reconciliation(conn: sqlite3.Connection) -> dict:
@@ -6118,6 +6506,8 @@ def state(conn: sqlite3.Connection) -> dict:
         # day nothing was checked.
         "recon_clean_days": clean_streak(conn),
         "recon_days_needed": 14,
+        # The allocator's own verdict, beside the gate it is part of.
+        "allocation": allocation(conn, pol),
         "why_not": "" if ready else
                    (f"{n_basis}/20 pairs, median basis {median_basis:.0f}/"
                     f"{threshold:.0f} pts, {eff['settled']} lineage(s) settled"),
@@ -7496,6 +7886,11 @@ def hedge(conn: sqlite3.Connection, hedge_account_id: int | None = None) -> dict
         "curve_unplaced": _unplaced_movements(events, movements),
         "movements": movements,
         "reconciliation": reconcile(conn, hid),
+        # **THE SHADOW ALLOCATOR, ON THE PAGE** (multi-hedge Phase 1 item
+        # 6). Shadow numbers nobody can see are numbers nobody checks, and
+        # checking them against what the system actually did is the whole
+        # purpose of the phase -- and the gate in front of Phase 2.
+        "allocation": allocation(conn),
         # **THE DRIFT, PHRASED AS A QUESTION RATHER THAN AN ACCUSATION.**
         # Same arithmetic as `reconciliation` above; see `transfer_offer`
         # for why that difference removes a whole class of error.

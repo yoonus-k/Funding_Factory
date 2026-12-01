@@ -172,6 +172,22 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     #
     # 300 rather than 315: round, and slightly stricter. See schema V34.
     "basis_ready_points": 300.0,
+
+    # **MULTI-HEDGE.** How many lineages may be open at once -- 1 is the
+    # rule `open_lineage` used to enforce in an `if`, made a setting so
+    # Phase 2 is an act with an audit entry rather than a deploy.
+    "max_lineages": 1,
+    # Whether the allocator REFUSES or merely watches. Phase 1 is shadow;
+    # Phase 2 throws this. Off means the system behaves exactly as it does
+    # today -- which is the conservative default, unlike `dispatch_mode`,
+    # whose off position was copy-all dressed as a rehearsal.
+    "allocator_enforce": False,
+    # I10's excursion half. The friction half is charged per lineage
+    # inside the reservation as `(1 + friction)`; this multiplies the SPAN,
+    # because an account mid-climb is offside before it is finished. 1.5
+    # from the measured record: 1.45% mean daily adverse excursion against
+    # a 3.47% worst day, 11 Nov - 1 Dec 2026.
+    "reservation_excursion": 1.5,
 }
 
 # Stage ordering, and the firm columns each stage reads its numbers from.
@@ -1159,6 +1175,64 @@ def _stage_terms(conn: sqlite3.Connection, account_id: int,
 # The mandate
 # ---------------------------------------------------------------------------
 
+def open_lineages(conn: sqlite3.Connection) -> list[int]:
+    """Every lineage a hedge may be authorised for, oldest first.
+
+    **THE `LIMIT 1` WAS THE RULE, NOT A DETAIL** (multi-hedge plan 3.2).
+    `mandate()` selected `ORDER BY account_id DESC LIMIT 1` and that one
+    clause was the whole of "exactly one prop account is hedged at any
+    moment" -- an unwritten rule four other pieces were quietly built on.
+
+    A factory lineage is an account WITH A HEDGE LEDGER, no `closed_at`
+    and no `retired_at`. Both halves of the join matter: the ladder's own
+    funded accounts live in `prop_account` too, and picking one up as
+    something to hedge is how a hedge appears on an account nobody is
+    covering.
+
+    ASCENDING, which is the opposite of what the singular did. Order is
+    load-bearing once there is more than one: the allocator serves the
+    float to these in sequence, so the oldest lineage -- the one closest
+    to a payout, and therefore to releasing its reservation -- is served
+    first. Serving the newest first starves the one about to pay.
+    """
+    return [int(r["account_id"]) for r in conn.execute("""
+        SELECT a.account_id FROM prop_account a
+          JOIN hedge_ledger l USING (account_id)
+         WHERE a.closed_at IS NULL AND l.retired_at IS NULL
+         ORDER BY a.account_id ASC""").fetchall()]
+
+
+def mandates(conn: sqlite3.Connection) -> list[dict]:
+    """Every open lineage's mandate (multi-hedge Phase 1).
+
+    The plural is the real function and the singular is a wrapper, which
+    is the way round that lets everything reading one today carry on
+    unchanged while the fan-in is built behind it.
+
+    **Each prop role still asks for ITS OWN lineage and gets exactly one.**
+    The fan-in happens at the hedge role, which is the only process that
+    sees more than one -- and which must be able to say which lineage a
+    fill belongs to BEFORE it sizes anything. That is the whole of F3.
+    """
+    out = []
+    for account_id in open_lineages(conn):
+        m = mandate(conn, account_id)
+        if m is not None:
+            out.append(m)
+    return out
+
+
+def _col(row, name, default=None):
+    """A column a row may predate. `sqlite3.Row` raises on a name its SELECT
+    did not carry, which is the right behaviour for a typo and the wrong one
+    for a ledger written before a migration."""
+    try:
+        v = row[name]
+    except (IndexError, KeyError):
+        return default
+    return default if v is None else v
+
+
 def mandate(conn: sqlite3.Connection,
             account_id: int | None = None) -> dict | None:
     """What the hedge agent is authorised to do right now.
@@ -1180,14 +1254,17 @@ def mandate(conn: sqlite3.Connection,
         # mandate at all and the agent refused every trade. The join is what
         # keeps the ladder's own funded accounts, which live in this table
         # too, from being picked up as something to hedge.
-        row = conn.execute("""
-            SELECT a.account_id FROM prop_account a
-              JOIN hedge_ledger l USING (account_id)
-             WHERE a.closed_at IS NULL AND l.retired_at IS NULL
-             ORDER BY a.account_id DESC LIMIT 1""").fetchone()
-        if row is None:
+        # **STILL THE NEWEST, AND DELIBERATELY NOT `open_lineages()[0]`.**
+        # An agent that asks for "whatever is open" is asking the
+        # single-lineage question, and answering it with the OLDEST would
+        # change what every existing caller gets. `mandates()` is the
+        # function that knows about more than one; this one answers the
+        # question it was always asked. With one lineage open they are the
+        # same row, which is why this can be left alone.
+        ids = open_lineages(conn)
+        if not ids:
             return None
-        account_id = int(row["account_id"])
+        account_id = ids[-1]
 
     led = read_ledger(conn, account_id)
     if led is None:
@@ -1269,6 +1346,18 @@ def mandate(conn: sqlite3.Connection,
         "ttl_seconds": float(pol["mandate_ttl_seconds"]),
         "symbol_map": symbol_map(pol),
         "revoked": bool(led["revoked"]),
+        # **BLOCKED: AUTHORISED, BUT NOT RIGHT NOW.** The allocator has
+        # found the float short of this lineage's reservation. Unlike
+        # `revoked` it is reversible and leaves K alone -- putting K back
+        # would be a mid-stage re-strike, which I5 forbids.
+        #
+        # An agent that predates this field ignores it and hedges anyway.
+        # That is why the server does not rely on it alone: the refusal
+        # also HOLDS THE PROP ACCOUNT BACK, which stops the exposure at
+        # the only point this host actually controls. The flag is what
+        # lets the agent stop one step earlier once it understands it.
+        "blocked": bool(_col(led, "blocked_at")),
+        "blocked_reason": _col(led, "blocked_reason") or "",
         # Agent-side knobs ride along, so there is one place to change them.
         "execute": bool(pol["execute"]),
         "require_confirm": bool(pol["require_confirm"]),

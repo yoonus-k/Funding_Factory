@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 48
+SCHEMA_VERSION = 49
 
 
 class SchemaVersionError(RuntimeError):
@@ -1246,6 +1246,40 @@ CREATE TABLE IF NOT EXISTS factory_recon (
 )
 """
 
+# **WHAT THE ALLOCATOR DECIDED, KEPT** (multi-hedge Phase 1).
+#
+# The phase's whole purpose is that nothing acts on these numbers and
+# they are compared against what the system actually did. A number that
+# is computed and thrown away cannot be compared with anything, so the
+# shadow run is written down.
+#
+# CHANGE-GATED, like `reconciliation` and `account_snapshot` before it:
+# the heartbeat arrives every few seconds and a row per heartbeat is the
+# 86,400-a-day mistake this repository has already paid for once. A row
+# when a figure moves, and a heartbeat row every `ALLOC_HEARTBEAT_SECONDS`
+# so a flat stretch is still evidence the allocator was running.
+HEDGE_ALLOCATION_DDL = """
+CREATE TABLE IF NOT EXISTS hedge_allocation (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    at_ts         TEXT NOT NULL,
+    account_id    INTEGER REFERENCES prop_account(account_id),
+    stage         TEXT,
+    -- The reservation and the three figures it is built from, so a row
+    -- can be argued with rather than merely believed.
+    k_per_percent REAL,
+    span_pct      REAL,     -- the EXCURSION it is reserved against
+    friction      REAL,
+    reservation   REAL,
+    -- Fleet-wide, repeated on each row of the same instant: one SELECT
+    -- answers "was the float over-committed at 14:03" without a join.
+    committed     REAL,
+    usable_equity REAL,
+    headroom      REAL,
+    verdict       TEXT,     -- 'ok' | 'tight' | 'over'
+    note          TEXT
+)
+"""
+
 # Versioned, append-only. Edited from the dashboard, audited on change, and never
 # a Python literal anywhere else.
 FACTORY_POLICY_DDL = """
@@ -1295,6 +1329,12 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     -- **THE PHASE 0 EXIT GATE'S OWN THRESHOLD.** See V33: it used to read
     -- `basis_alert_points`, and one number cannot answer both questions.
     basis_ready_points           REAL DEFAULT 300.0,
+    -- Multi-hedge. See V49: how many lineages may be open, whether the
+    -- allocator refuses or merely watches, and the EXCURSION half of the
+    -- reservation (the friction half is charged per lineage inside it).
+    max_lineages                 INTEGER DEFAULT 1,
+    allocator_enforce            INTEGER DEFAULT 0,
+    reservation_excursion        REAL DEFAULT 1.5,
     -- V42. **THE HEDGE'S BRACKETS ARE A BACKSTOP, NOT THE EXIT.** Mirrored at
     -- the prop's own prices they fire on the OPPOSITE SIDE OF THE SPREAD: a
     -- prop long closes at the bid, its mirror short closes at the ask, so the
@@ -1393,6 +1433,7 @@ CREATE TABLE IF NOT EXISTS factory_heartbeat (
 V20 = [
     HEDGE_LEDGER_DDL,
     HEDGE_POSITION_DDL,
+    HEDGE_ALLOCATION_DDL,
     FACTORY_RECON_DDL,
     FACTORY_POLICY_DDL,
     FACTORY_EVENT_DDL,
@@ -2552,6 +2593,66 @@ V48 = [
 ]
 
 
+V49 = [
+    # **MULTI-HEDGE PHASE 1 AND 2, AS THREE SETTINGS AND A TABLE.**
+    HEDGE_ALLOCATION_DDL,
+    "CREATE INDEX IF NOT EXISTS hedge_allocation_at "
+    "ON hedge_allocation (at_ts)",
+    "CREATE INDEX IF NOT EXISTS hedge_allocation_account "
+    "ON hedge_allocation (account_id, at_ts)",
+
+    # **HOW MANY LINEAGES MAY BE OPEN AT ONCE, AS A NUMBER RATHER THAN A
+    # HARDCODED REFUSAL.** `open_lineage` said "the factory runs one
+    # challenge at a time" in an `if`, which is correct today and is the
+    # thing Phase 2 lifts. A setting makes lifting it an act with an
+    # audit entry instead of a deploy, and makes the safe value the
+    # DEFAULT rather than the only value. 1 until the gates are passed.
+    "ALTER TABLE factory_policy ADD COLUMN max_lineages INTEGER",
+    "UPDATE factory_policy SET max_lineages = COALESCE(max_lineages, 1)",
+
+    # **AND WHETHER THE ALLOCATOR REFUSES OR MERELY WATCHES.** Phase 1 is
+    # shadow, Phase 2 throws this switch. It ships OFF, and that is the
+    # lesson `dispatch_mode` taught this repository the hard way: a
+    # default is a decision. The difference is that THIS default is the
+    # conservative one -- off means the system behaves exactly as it does
+    # today, with one lineage and no allocator in the path -- where
+    # `dispatch_mode`'s default was copy-all dressed as a rehearsal.
+    "ALTER TABLE factory_policy ADD COLUMN allocator_enforce INTEGER",
+    "UPDATE factory_policy SET allocator_enforce = "
+    "       COALESCE(allocator_enforce, 0)",
+
+    # **I10: THE MULTIPLIER THAT WAS DOING TWO JOBS, SPLIT.** The build
+    # plan is explicit -- "that is one multiplier doing two unrelated
+    # jobs: covering the excursion and covering the friction. Size them
+    # separately, or a safety factor tuned for one silently absorbs the
+    # other." The friction half is charged inside the reservation as
+    # `(1 + friction)`, measured per lineage; this is the EXCURSION half,
+    # and it is a multiplier on the span rather than on the whole figure.
+    #
+    # 1.5 by measurement, not by taste: the prop side's own record over
+    # 11 Nov - 1 Dec 2026 gives a mean daily adverse excursion of 1.45%
+    # against a worst day of 3.47%, so a lineage 1% from its target can
+    # be 1.5% offside on the way there without the reservation being
+    # wrong. See `docs/plans/multi-hedge/multi_hedge_findings.md`.
+    "ALTER TABLE factory_policy ADD COLUMN reservation_excursion REAL",
+    "UPDATE factory_policy SET reservation_excursion = "
+    "       COALESCE(reservation_excursion, 1.5)",
+
+    # **BLOCKED IS NOT REVOKED, AND THE DIFFERENCE IS K.** `hedger.revoke`
+    # sets `revoked=1` AND `k_per_percent=0`: it is for a lineage that is
+    # finished -- graduated, blown, locked -- and it is one-way, because
+    # putting K back would be re-striking it mid-stage, which is the
+    # -$76,717 bug I5 exists to forbid.
+    #
+    # The allocator's refusal is the opposite kind of thing: the float
+    # cannot carry this lineage AT THIS MOMENT, and the moment passes.
+    # It needs a flag that can be taken off without touching K, so it
+    # gets its own column and leaves the ledger's arithmetic alone.
+    "ALTER TABLE hedge_ledger ADD COLUMN blocked_at TEXT",
+    "ALTER TABLE hedge_ledger ADD COLUMN blocked_reason TEXT",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2600,6 +2701,7 @@ MIGRATIONS: dict[int, list[str]] = {
     46: V46,
     47: V47,
     48: V48,
+    49: V49,
 }
 
 
