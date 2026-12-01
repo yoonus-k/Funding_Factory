@@ -238,3 +238,34 @@ def test_filing_the_set_does_not_move_the_current_mandate(tmp_path):
     assert sorted(c.by_lineage) == ["1", "2"]
     # ...and both are available to size from.
     assert c.for_lineage("2").k_per_percent == 600.0
+
+
+def test_the_direct_bus_can_fetch_the_whole_mandate_set():
+    """**THE LOCAL TRANSPORT FILED ONE MANDATE HOWEVER MANY WERE OPEN.**
+
+    `MandateCache.acquire` asks for the set through `fetch_mandates` and
+    falls back to the singular when the bus has no such method -- correct
+    for a control host that predates the endpoint, wrong for this bus,
+    which is not an old host but a shortcut to the current one. On Local
+    the hedge therefore held lineage 1 only, and the preflight read
+    "holds no mandate for lineage 2" while the control host was serving
+    both perfectly.
+    """
+    from prop_hedge.bus.direct import DirectBus
+
+    bus = DirectBus.__new__(DirectBus)
+
+    class Mirror:
+        def fetch_mandates(self):
+            return [{"lineage_id": "1"}, {"lineage_id": "2"}]
+
+    bus.mirror = Mirror()
+    assert [m["lineage_id"] for m in bus.fetch_mandates()] == ["1", "2"]
+
+    # No mirror at all, and a mirror too old to serve a set, both answer
+    # None -- which is "could not ask", so the caller keeps what it has
+    # and falls back to the singular rather than standing the hedge down.
+    bus.mirror = None
+    assert bus.fetch_mandates() is None
+    bus.mirror = object()
+    assert bus.fetch_mandates() is None

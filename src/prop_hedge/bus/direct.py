@@ -151,6 +151,29 @@ class DirectBus:
             return None
         return self.mirror.fetch_mandate(lineage_id)
 
+    def fetch_mandates(self):
+        """**THE WHOLE SET, and this bus was the only one without it.**
+
+        `MandateCache.acquire` asks for the set through `fetch_mandates`
+        and falls back to the singular `fetch_mandate` when the bus has
+        no such method -- which is right for an old host and wrong here,
+        because this bus is not an old host, it is a shortcut to the same
+        one. On Local transport the hedge therefore filed exactly ONE
+        mandate however many lineages were open, and with two it reported
+        "holds no mandate for lineage 2" while the control host was
+        serving both perfectly.
+
+        The delegation is the same as `fetch_mandate`'s and for the same
+        reason: authority does not move off the control host just because
+        the fill takes a shorter path.
+        """
+        if self.mirror is None:
+            return None
+        inner = getattr(self.mirror, "fetch_mandates", None)
+        if inner is None:
+            return None
+        return inner()
+
     def heartbeat(self, payload: dict) -> bool:
         if self.mirror is None:
             return False
