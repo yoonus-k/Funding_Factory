@@ -110,9 +110,8 @@ bus:
   kind: http
   base_url: http://<pc-ip>:8080
 terminal:
-  terminal_path: C:\Program Files\MetaTrader 5\terminal64.exe
-  login: 12345678
-  server: Broker-Server
+  kind: fake                    # swap to mt5 + a path once wiring is proven
+  login: 12345678               # a LABEL while kind is fake, not a login
 ```
 
 ```powershell
@@ -141,9 +140,8 @@ bus:
   kind: http
   base_url: http://<pc-ip>:8080
 terminal:
-  terminal_path: C:\Program Files\MetaTrader 5\terminal64.exe
+  kind: fake
   login: 87654321
-  server: Hedge-Broker
 ```
 
 It needs **no `lineage_id`**, and that is the design: it serves all of them.
