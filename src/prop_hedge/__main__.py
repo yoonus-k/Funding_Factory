@@ -116,7 +116,11 @@ def run_prop(cfg) -> int:
 
     def on_tick(now) -> None:
         if mandates.needs_refresh():
-            answer = mandate_mod.acquire(bus, cfg)
+            # The cache is passed so `acquire` can SEE how many lineages are
+            # open. A prop role still wants exactly one mandate -- its own --
+            # but "follow whatever is active" stops being an answer once
+            # there are two, and the refusal has to know that to make it.
+            answer = mandate_mod.acquire(bus, cfg, cache=mandates)
             mandates.mark_attempt()
             if answer.mandate:
                 mandates.accept(answer.mandate)
@@ -211,7 +215,11 @@ def run_hedge(cfg) -> int:
 
     def on_tick(now) -> None:
         if mandates.needs_refresh():
-            answer = mandate_mod.acquire(bus, cfg)
+            # **THE SET, because this role serves every lineage.** The prop
+            # role above asks for its own and gets one; the fan-in happens
+            # here, and a hedge role holding ONE mandate while two lineages
+            # trade sizes every fill from whichever arrived last.
+            answer = mandate_mod.acquire(bus, cfg, cache=mandates)
             mandates.mark_attempt()
             if answer.mandate:
                 role.mandate = mandates.accept(answer.mandate)
@@ -259,8 +267,49 @@ def run_hedge(cfg) -> int:
                 # NOT a `return`: the role needs the live set too, so a deferred
                 # Phase 1 send can refuse to open into a prop leg that closed
                 # while the operator was deciding.
-            for act in role.handle(ev):
-                _report(bus, act)
+
+            # **THE EVENT DECIDES WHICH MANDATE SIZES IT** (multi-hedge plan
+            # 3.2). The role reads `self.mandate` in a dozen places and must
+            # read the one belonging to the lineage this fill is ON -- not
+            # the one that happened to arrive last. Swapping it here rather
+            # than threading a parameter through 2,000 lines of money logic
+            # keeps the role's own code exactly as it was, and the swap is
+            # restored in a `finally` so a raised exception cannot leave the
+            # role pointing at somebody else's K.
+            #
+            # **An event this host has no mandate for is NOT handled.** Plan
+            # 3.2: "a fill that cannot be attributed is refused and alerted,
+            # never guessed. Guessing is how F3 produces a plausible, wrong
+            # K." `role.handle` would otherwise fall through to the cached
+            # mandate, which is that guess.
+            #
+            # One lineage open means `for_lineage` returns the same object
+            # `role.mandate` already holds, so nothing changes for a
+            # single-lineage box -- and an event carrying no lineage at all
+            # (an older prop agent, a snapshot) keeps the current mandate,
+            # which is what it has always done.
+            want = str(getattr(ev, "lineage_id", "") or "")
+            held = str(getattr(role.mandate, "lineage_id", "") or "")
+            swapped = False
+            if want and want != held:
+                m = mandates.for_lineage(want)
+                if m is None:
+                    if mandates.should_warn():
+                        log.warning(
+                            "no mandate for lineage %s - not handling its "
+                            "events rather than sizing them from lineage "
+                            "%s's K. Open lineages: %s",
+                            want, held or "none",
+                            ", ".join(sorted(mandates.by_lineage)) or "none")
+                    return
+                role.mandate, prev = m, role.mandate
+                swapped = True
+            try:
+                for act in role.handle(ev):
+                    _report(bus, act)
+            finally:
+                if swapped:
+                    role.mandate = prev
 
         bus.poll(handle)
 

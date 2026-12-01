@@ -141,6 +141,32 @@ def outbound(since: str = "0", for_role: str = "hedge", node_id: str = MASTER):
         return factory.outbound(conn, since=since, for_role=for_role)
 
 
+@router.get("/factory/mandates")
+def mandates(node_id: str = MASTER):
+    """**EVERY open lineage's mandate, for a hedge role serving N of them.**
+
+    The singular endpoint answers "what should I be doing", which is the
+    single-lineage question and is what every agent asked until now. This
+    one answers "what lineages exist and what is each one's size", which
+    is the only question a shared hedge account can act on: a fill has to
+    be sized from ITS OWN lineage's K, and an agent holding one mandate
+    sizes every fill from whichever arrived last.
+
+    Deliberately NOT a replacement. An older agent keeps calling the
+    singular and keeps working, because with one lineage open the two
+    answers are the same row.
+    """
+    with get_db() as conn:
+        out = hedger.mandates(conn)
+        return {"mandates": out, "count": len(out),
+                # So the agent can tell "no lineage is open" from "I could
+                # not ask" without inspecting an empty list -- the same
+                # distinction `fetch_mandate` already makes, and the one
+                # that decides whether to stand a hedge down.
+                "answered": True,
+                "reason": "" if out else "no open lineage"}
+
+
 @router.get("/factory/mandate")
 @router.get("/factory/mandate/{lineage_id}")
 def mandate(lineage_id: str | None = None, node_id: str = MASTER):
@@ -166,9 +192,9 @@ def heartbeat(body: dict, node_id: str = MASTER):
 # ---------------------------------------------------------------------------
 
 @router.get("/factory/state", dependencies=[DASHBOARD])
-def state():
+def state(account_id: int | None = None):
     with get_db() as conn:
-        return factory.state(conn)
+        return factory.state(conn, focus=account_id)
 
 
 @router.get("/factory/journey", dependencies=[DASHBOARD])

@@ -181,6 +181,38 @@ class HttpBus:
             self.store.put(f"bus_cursor:{self.role}", self._cursor)
         return n
 
+    def fetch_mandates(self) -> list[dict[str, Any]] | None:
+        """Every open lineage's mandate, or None if the host could not be
+        asked.
+
+        **None and [] ARE DIFFERENT ANSWERS** and the caller acts on them
+        differently: `[]` is the host saying nothing is open, which stands
+        the hedge down; `None` is a dropped packet, which keeps whatever
+        is cached, because standing down on an outage leaves a live prop
+        position naked for the length of it. Same distinction
+        `fetch_mandate` has always made, and the reason it is the
+        transport that makes it.
+
+        A host that predates the endpoint answers 404, which is a failed
+        GET and therefore `None` -- so the caller falls back to the
+        singular and an old control plane keeps working.
+        """
+        try:
+            body = self._get("/factory/mandates")
+        except Exception as exc:
+            log.debug("mandate set fetch failed: %s", exc)
+            self.last_mandate_answered = False
+            self.last_mandate_reason = f"control host unreachable: {exc}"
+            return None
+        out = body.get("mandates")
+        if out is None:
+            self.last_mandate_answered = False
+            self.last_mandate_reason = "host does not serve a mandate set"
+            return None
+        self.last_mandate_answered = True
+        self.last_mandate_reason = str(body.get("reason") or "")
+        return [m for m in out if isinstance(m, dict)]
+
     def fetch_mandate(self, lineage_id: str | None = None) -> dict[str, Any] | None:
         path = ("/factory/mandate" if not lineage_id
                 else f"/factory/mandate/{lineage_id}")

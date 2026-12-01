@@ -105,6 +105,17 @@ class Mandate:
     ttl_seconds: float = 900.0
     symbol_map: dict[str, str] = field(default_factory=dict)
     revoked: bool = False
+    # **BLOCKED IS NOT REVOKED.** The control host's allocator sets this
+    # when the shared float cannot carry this lineage's reservation right
+    # now. Unlike `revoked` it is reversible and K is untouched -- putting
+    # K back would be a mid-stage re-strike, which invariant I5 forbids.
+    #
+    # An agent predating the field reads False and hedges anyway, which is
+    # why the host does not rely on it alone: the block also holds the
+    # prop account back. This field is what lets the agent stop one step
+    # earlier, before the order reaches the broker.
+    blocked: bool = False
+    blocked_reason: str = ""
     # WHY THE HOST SAID THERE IS NOTHING TO HEDGE, if it did. Set by
     # `MandateCache.stand_down` and cleared by the next mandate that arrives.
     #
@@ -248,6 +259,10 @@ class MandateCache:
     """
 
     KEY = "mandate"
+    #: Every lineage's mandate, keyed by lineage id, persisted beside the
+    #: singular one so an older store still loads and a newer one is not
+    #: thrown away by a downgrade.
+    KEY_SET = "mandates"
 
     def __init__(self, store, *, ttl_seconds: float = 900.0,
                  refresh_seconds: float = 60.0) -> None:
@@ -261,6 +276,36 @@ class MandateCache:
         raw = store.get(self.KEY)
         self.current = (Mandate.from_dict(json.loads(raw)) if raw else Mandate())
         self.current.ttl_seconds = ttl_seconds
+
+        # **ONE MANDATE PER LINEAGE, AND `current` IS STILL THE LAST ONE.**
+        #
+        # The single slot was correct for exactly as long as one prop
+        # account was hedged at a time, and it is the agent half of the
+        # rule the control host has now lifted. With two lineages open a
+        # one-slot cache holds whichever mandate arrived last and sizes
+        # EVERY fill from it -- a prop fill on lineage A mirrored at
+        # lineage B's K. That is F3 and F6 at once, and it is silent:
+        # the hedge is placed, the pair looks normal, and the cover is
+        # wrong by the ratio of the two sunk costs.
+        #
+        # `current` is kept because the GUI, the startup banner and the
+        # role's own `mandate` attribute all read it, and because with one
+        # lineage open it is the same object. It means "the most recently
+        # accepted", never "the one this fill belongs to" -- for that,
+        # callers must use `for_lineage`.
+        self.by_lineage: dict[str, Mandate] = {}
+        rawset = store.get(self.KEY_SET)
+        if rawset:
+            try:
+                for lid, payload in (json.loads(rawset) or {}).items():
+                    m = Mandate.from_dict(payload)
+                    m.ttl_seconds = ttl_seconds
+                    self.by_lineage[str(lid)] = m
+            except (ValueError, TypeError, AttributeError):
+                self.by_lineage = {}
+        if self.current.lineage_id and self.current.version:
+            self.by_lineage.setdefault(str(self.current.lineage_id),
+                                       self.current)
 
     def needs_refresh(self) -> bool:
         """Due for a refresh AND not inside a back-off from a failed attempt.
@@ -350,7 +395,78 @@ class MandateCache:
         incoming.stood_down = ""
         self.current = incoming
         self._store.put(self.KEY, incoming.to_json())
+        # **AND FILED UNDER ITS OWN LINEAGE**, which is the half that makes
+        # a second lineage safe. The version guard above is per lineage
+        # already -- see the 2026-10-09 note -- so the right place to keep
+        # the result is per lineage too.
+        if incoming.lineage_id:
+            self.by_lineage[str(incoming.lineage_id)] = incoming
+            self._save_set()
         return self.current
+
+    def _save_set(self) -> None:
+        try:
+            self._store.put(self.KEY_SET, json.dumps(
+                {lid: json.loads(m.to_json())
+                 for lid, m in self.by_lineage.items()}))
+        except (ValueError, TypeError):
+            pass          # a cache that cannot be written is not a failure
+
+    def accept_many(self, payloads) -> dict[str, "Mandate"]:
+        """Take the whole set the host served, and drop what it no longer
+        offers.
+
+        **A LINEAGE THAT DISAPPEARS FROM THE SET IS GONE**, and keeping its
+        mandate would be the 14 Oct fault with extra steps: an agent
+        coasting on a settled lineage's K. The host is authoritative about
+        which lineages exist; this cache is not.
+
+        An EMPTY set is handled by the caller, not here, because "the host
+        says nothing is open" and "I could not ask" are different answers
+        and only the transport knows which happened.
+        """
+        seen = set()
+        for payload in (payloads or []):
+            if not isinstance(payload, dict):
+                continue
+            lid = str(payload.get("lineage_id") or "")
+            if not lid:
+                continue
+            seen.add(lid)
+            self.accept(payload)
+        dropped = [lid for lid in self.by_lineage if lid not in seen]
+        for lid in dropped:
+            log.warning("lineage %s is no longer offered; dropping its "
+                        "mandate rather than hedging from it", lid)
+            self.by_lineage.pop(lid, None)
+        if dropped:
+            self._save_set()
+        return self.by_lineage
+
+    def for_lineage(self, lineage_id) -> "Mandate | None":
+        """The mandate a FILL must be sized from, or None.
+
+        **None is an answer and the caller must refuse on it.** Plan 3.2:
+        "a fill that cannot be attributed is refused and alerted, never
+        guessed. Guessing is how F3 produces a plausible, wrong K."
+
+        Falling back to `current` here would be that guess, so this
+        function deliberately cannot do it.
+        """
+        lid = str(lineage_id or "").strip()
+        if not lid:
+            return None
+        m = self.by_lineage.get(lid)
+        if m is None and str(self.current.lineage_id or "") == lid:
+            return self.current
+        return m
+
+    def live(self) -> dict[str, "Mandate"]:
+        """Every mandate that still authorises something: not revoked, not
+        expired, not blocked by the allocator."""
+        return {lid: m for lid, m in self.by_lineage.items()
+                if m.version and not m.revoked and not m.expired
+                and not getattr(m, "blocked", False)}
 
     def apply_to(self, role, guard, cfg) -> None:
         """Push the server's settings onto a running role.
@@ -451,7 +567,7 @@ class Answer:
         return self.answered and self.mandate is None
 
 
-def acquire(bus, cfg) -> Answer:
+def acquire(bus, cfg, cache=None) -> Answer:
     """Fetch the mandate this host should be working to.
 
     A pinned lineage that no longer resolves is the commonest way the hedge
@@ -469,6 +585,44 @@ def acquire(bus, cfg) -> Answer:
     if fetch is None:
         return Answer(reason="this bus cannot fetch a mandate")
     want = cfg.pinned_lineage()
+
+    # **ASK FOR THE WHOLE SET FIRST, when the bus and the host can serve
+    # one.** A hedge role sizing fills from several lineages needs every
+    # mandate, not the one it happens to have asked for -- and asking per
+    # lineage would be N round trips on a path that has to be quick.
+    #
+    # It does NOT replace what follows. The set answers "what exists";
+    # the singular below still answers "and which one am I, if I am
+    # pinned", which is what a prop role asks and what every older host
+    # serves. A host with no `/factory/mandates` returns None here and
+    # nothing changes for it.
+    fetch_all = getattr(bus, "fetch_mandates", None)
+    if cache is not None and fetch_all is not None:
+        every = fetch_all()
+        if every is not None:
+            cache.accept_many(every)
+    # **`auto` IS NOT AN ANSWER ONCE THERE ARE TWO** (multi-hedge plan 3.2).
+    #
+    # It means "follow whatever is open", which is exactly right while the
+    # factory runs one challenge at a time and is a coin toss the moment it
+    # does not. A prop role on a second machine would attach to whichever
+    # lineage the host happened to list first, stamp its fills with that id,
+    # and the hedge would be sized from another account's K -- F3, silent,
+    # and the pair looks perfectly normal.
+    #
+    # So an unpinned host REFUSES rather than picking. The fix is one line
+    # of config, the refusal names it, and refusing is recoverable where a
+    # wrong attribution is not.
+    if not want and cache is not None and len(getattr(cache, "by_lineage", {})) > 1:
+        ids = ", ".join(sorted(cache.by_lineage))
+        return Answer(
+            answered=True,
+            reason=(f"{len(cache.by_lineage)} lineages are open ({ids}) and "
+                    f"this host is not pinned to one. Set `lineage_id` in the "
+                    f"config to the account this terminal trades -- `auto` "
+                    f"cannot choose, and choosing wrong sizes the hedge from "
+                    f"another account's K."))
+
     payload = fetch(want)
     # A REVOKED ANSWER IS AS DEAD AS NO ANSWER, and it used not to count. The
     # control host kept serving a settled lineage's ledger row, so a pinned
@@ -488,6 +642,18 @@ def acquire(bus, cfg) -> Answer:
         return Answer(mandate=payload, answered=True)
     if not want:
         return Answer(answered=_answered(bus), reason=_reason(bus))
+
+    if cache is not None and len(getattr(cache, "by_lineage", {})) > 1:
+        # The pin is stale AND there is more than one candidate. Falling
+        # back here would pick one, which is the same coin toss as `auto`
+        # and lands on a host that was deliberately pinned -- so it is the
+        # last place that should guess.
+        ids = ", ".join(sorted(cache.by_lineage))
+        return Answer(
+            answered=True,
+            reason=(f"lineage {want} is no longer open and {len(cache.by_lineage)} "
+                    f"others are ({ids}). Re-pin this host to the account it "
+                    f"trades rather than letting it follow one of them."))
 
     payload = fetch(None)
     if payload is None:

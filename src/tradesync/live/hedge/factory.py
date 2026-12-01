@@ -2377,7 +2377,14 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         })
 
     headroom = usable - committed
-    if not cap.get("equity"):
+    # **"UNKNOWN" MEANS NEITHER FIGURE IS KNOWN.** `capacity_lots` reads
+    # equity off the hedge AGENT's heartbeat; free margin comes from the
+    # hedge ACCOUNT row, which a snapshot fills in. Either one answers the
+    # question "how much can this float carry", so requiring the first
+    # reported `over` on a float whose free margin was sitting right there
+    # -- a refusal, under enforcement, on data the system had.
+    known = bool(cap.get("equity")) or free is not None
+    if not known:
         # **NO HEARTBEAT, NO ANSWER.** Rule 3's other half, and the one
         # that decides how this fails: silence is not safety. An unknown
         # float reads as `over`, which under Phase 2 refuses -- refusing
@@ -6121,13 +6128,89 @@ def _sizing_guidance(conn: sqlite3.Connection, account) -> dict | None:
     }
 
 
-def state(conn: sqlite3.Connection) -> dict:
+def lineage_summaries(conn: sqlite3.Connection) -> list[dict]:
+    """One short row per open lineage, for the switcher and for anything
+    that needs to know there IS more than one.
+
+    **Deliberately thin.** The full card is `state()`'s `lineage`, and it
+    costs a dozen queries per lineage -- a payout plan, a friction read, a
+    stage history. Building N of those on a two-second poll would make the
+    page slower in exact proportion to how much it has to show. This is
+    what a tab needs: who exists, what stage, how far from the lines, and
+    whether the allocator has blocked it.
+    """
+    out = []
+    for account_id in hedger.open_lineages(conn):
+        a = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                         (account_id,)).fetchone()
+        led = hedger.read_ledger(conn, account_id)
+        if a is None or led is None:
+            continue
+        firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                            (a["firm_id"],)).fetchone()
+        start = float(a["starting_balance"] or 0.0)
+        mark = fleet.the_mark(a["balance"], a["equity"])
+        pct = ((float(mark or start) - start) / start * 100.0) if start else 0.0
+        try:
+            p = hedger.stage_params(conn, firm, a["phase"])
+            to_target = max(0.0, float(p.target_points) - pct)
+            to_fail = max(0.0, pct + float(p.mll_points))
+        except Exception:
+            to_target = to_fail = 0.0
+        out.append({
+            "account_id": account_id,
+            "label": a["label"] or f"account {account_id}",
+            "firm_id": a["firm_id"],
+            "stage": a["phase"],
+            "balance": float(a["balance"] or 0.0),
+            "pct": round(pct, 3),
+            "to_target_pct": round(to_target, 3),
+            "to_max_loss_pct": round(to_fail, 3),
+            "sunk_cost": round(float(led["sunk_cost"] or 0.0), 2),
+            "k_per_percent": round(float(led["k_per_percent"] or 0.0), 2),
+            "blocked": bool(_col_or(led, "blocked_at")),
+            "blocked_reason": _col_or(led, "blocked_reason", "") or "",
+            "locked": a["routing_lock_reason"] or "",
+        })
+    return out
+
+
+def _col_or(row, name, default=None):
+    """A column a row may predate -- `sqlite3.Row` raises on a name its
+    SELECT did not carry, which is right for a typo and wrong for a ledger
+    written before a migration."""
+    try:
+        v = row[name]
+    except (IndexError, KeyError, TypeError):
+        return default
+    return default if v is None else v
+
+
+def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
     """Everything the Factory tab draws.
 
     Status is computed HERE, never in the browser -- one definition of "online"
     and it is `fleet.node_status`, the same one the fleet table answers with.
+
+    **`focus` picks WHICH lineage the card describes**, and exists because
+    the card is singular and the factory may no longer be. Without it the
+    page would describe whichever lineage `active_lineage` returns -- the
+    newest -- and silently ignore every other one. Unset keeps exactly the
+    old behaviour, which is what every existing caller gets.
+
+    A `focus` that is not open falls back to the active lineage rather
+    than drawing an empty card: a stale id in a browser tab is a stale
+    tab, not a reason to show nothing.
     """
-    account = active_lineage(conn)
+    account = None
+    if focus:
+        account = conn.execute(
+            """SELECT a.* FROM prop_account a JOIN hedge_ledger l
+                      USING (account_id)
+                WHERE a.account_id=? AND a.closed_at IS NULL
+                  AND l.retired_at IS NULL""", (int(focus),)).fetchone()
+    if account is None:
+        account = active_lineage(conn)
     led = hedger.read_ledger(conn, account["account_id"]) if account else None
     pol = hedger.policy(conn)
 
@@ -6539,7 +6622,14 @@ def state(conn: sqlite3.Connection) -> dict:
             "SELECT COUNT(*) n FROM hedge_account").fetchone()["n"],
     }
     _daily = daily_room(conn, account, pol, led)
-    return {"lineage": header, "pairs": pairs, "history": history,
+    return {"lineage": header,
+            # **EVERY OPEN LINEAGE, so the page can say there is another
+            # one.** `lineage` above is the card and is singular by
+            # construction; this is the list the switcher is drawn from
+            # and the only thing that stops a second lineage being
+            # invisible on a page built entirely around the first.
+            "lineages": lineage_summaries(conn),
+            "pairs": pairs, "history": history,
             "roles": roles, "policy": pol, "effectiveness": eff,
             # TODAY, on the same 4-second poll. No new endpoint and no second
             # clock: the daily limit is part of "what is on the line", and a

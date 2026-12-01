@@ -5072,9 +5072,52 @@ reset ${reset.accounts} account(s) to eval1 and `
         // `fNum` and `fSigned` live with the other shared formatters, above
         // every renderer -- see the note there.
 
+        /* **WHICH LINEAGE THE PAGE IS LOOKING AT.** Null means "whatever
+           the server calls active", which is what every render did before
+           there could be more than one. It is deliberately NOT persisted:
+           a stale id in localStorage would survive the lineage settling
+           and point the page at something that no longer exists, and the
+           server would quietly fall back -- leaving the switcher
+           highlighting one row while the cards describe another. */
+        let factoryFocus = null;
+
+        function renderLineageSwitch(d) {
+            const host = document.getElementById('factory-switch');
+            const all = (d && d.lineages) || [];
+            // One open lineage is the ordinary case and needs no control.
+            if (all.length < 2) {
+                host.hidden = true;
+                host.innerHTML = '';
+                factoryFocus = null;
+                return;
+            }
+            const shown = d.lineage ? Number(d.lineage.account_id) : null;
+            host.hidden = false;
+            host.innerHTML = all.map(l => `<button type="button"
+                data-focus="${l.account_id}"
+                class="${l.blocked ? 'blocked' : ''}"
+                aria-pressed="${Number(l.account_id) === shown}"
+                title="${escapeHtml(l.blocked_reason || l.locked || '')}">
+                <span class="ls-head">#${l.account_id} \u00b7 ${escapeHtml(l.stage || '')}${
+                    l.blocked ? ' \u26d4' : ''}</span>
+                <span class="ls-sub">${fNum(l.to_target_pct, 2)}% to target \u00b7 ${
+                    fNum(l.to_max_loss_pct, 2)}% to the line</span>
+            </button>`).join('');
+        }
+
+        document.getElementById('factory-switch')
+            .addEventListener('click', (event) => {
+                const b = event.target.closest('button[data-focus]');
+                if (!b) return;
+                factoryFocus = Number(b.dataset.focus);
+                renderFactory();
+            });
+
         async function renderFactory() {
             if (actionMenuFor) return;            // same rule as the fleet table
-            const d = await getJSON('/factory/state');
+            const d = await getJSON('/factory/state'
+                + (factoryFocus ? '?account_id=' + factoryFocus : ''));
+            renderLineageSwitch(d);
             factoryCache = d;
             const L = d.lineage, pol = d.policy || {}, eff = d.effectiveness || {};
             const r = d.readiness || {}, lat = d.latency || {};
