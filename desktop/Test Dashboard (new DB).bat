@@ -74,6 +74,32 @@ echo.
 echo    Close this window to stop.
 echo.
 
+rem  **A PORT ALREADY IN USE IS THE WORST FAILURE THIS CAN HAVE**, because
+rem  it does not look like one: the new server exits with errno 10048 and
+rem  the OLD process -- running whatever code it started with -- keeps
+rem  answering the browser. Every fix you deploy then appears not to work.
+rem  So say so, name the pid, and offer to stop it.
+set "HELD="
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr /r /c:"TCP.*:8082 .*LISTENING"') do set "HELD=%%p"
+if defined HELD (
+    echo.
+    echo   PORT 8082 IS ALREADY IN USE by process %HELD%.
+    echo.
+    echo   That process keeps serving the page, with whatever code it was
+    echo   started with -- so a fix you just deployed will look like it did
+    echo   not work. Stop it first.
+    echo.
+    choice /c YN /m "   Stop process %HELD% now"
+    if errorlevel 2 (
+        echo   Left alone. Nothing started.
+        pause
+        exit /b 1
+    )
+    taskkill /PID %HELD% /F >nul 2>&1
+    echo   stopped %HELD%.
+    echo.
+)
+
 rem  Let the server create the schema before the browser asks for a page.
 start "" http://127.0.0.1:8082
 python serve.py --host %BIND% --port 8082

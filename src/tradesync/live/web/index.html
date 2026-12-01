@@ -1492,7 +1492,26 @@
                         <span class="hint">what it is called on screen</span>
                     </label>
 
+                    <!-- **ASK THE SHAPE, DO NOT INFER IT.** Leaving phase
+                         2's target empty is what the SERVER reads as a
+                         one-step firm, and that is fine as a storage rule
+                         and useless as a question: nothing on the form
+                         asked what kind of firm this is, so the operator
+                         had to know that an empty box was the answer.
+                         Choosing the shape first also hides the two phase-2
+                         fields entirely for a 1-step firm, which is the
+                         difference between a form that fits the firm and a
+                         form you have to know how to leave blank. -->
                     <p class="form-section">The evaluation</p>
+                    <label class="wide">How many steps<select id="firm-steps">
+                            <option value="2">2-step &mdash; two evaluations, then funded</option>
+                            <option value="1">1-step &mdash; one evaluation, then funded</option>
+                        </select>
+                        <span class="hint">a 1-step firm passes straight from the
+                            evaluation to funded. K is struck once per real stage,
+                            so no second stage is opened and nothing draws a panel
+                            for one that never traded.</span>
+                    </label>
                     <label>Starting balance<input name="eval_start_balance" type="number"
                            step="any" required placeholder="100000"></label>
                     <label>List price $<input name="eval_fee" type="number" step="any"
@@ -1509,7 +1528,7 @@
                          "Please fill in this field", which names the field and
                          not the reason. The phase count is a property of the
                          firm, so the firm says it here. -->
-                    <label>Phase 2 target %<input name="eval_p2_target_pct" type="number"
+                    <label class="two-step-only">Phase 2 target %<input name="eval_p2_target_pct" type="number"
                            step="any" placeholder="5 &mdash; empty = 1-step firm">
                         <span class="hint">leave it <b>empty</b> for a ONE-STEP
                             firm: the evaluation passes straight to funded, and
@@ -1522,7 +1541,7 @@
                         <span class="hint">total drawdown from the starting balance
                             that ends phase 1</span>
                     </label>
-                    <label>Phase 2 fail line %<input name="eval2_fail_pct" type="number"
+                    <label class="two-step-only">Phase 2 fail line %<input name="eval2_fail_pct" type="number"
                            step="any" placeholder="same as phase 1">
                         <span class="hint">leave it empty and phase 2 is held to the
                             phase 1 line, which is what most firms publish. K is sized
@@ -1571,11 +1590,15 @@
                     </select></label>
                 </div>
             </div>
+            <!-- THE ERROR IS ITS OWN ROW, ABOVE THE BUTTONS. Putting it
+                 BETWEEN Cancel and Add pushed them apart and wrapped the
+                 row; a reason can be a sentence and a button cannot move
+                 because of one. -->
+            <span class="form-error" id="firm-error" hidden></span>
             <div class="modal-foot">
                 <span class="hint" id="firm-foot-hint"></span>
                 <span class="spacer"></span>
                 <button type="button" class="btn" data-close>Cancel</button>
-                <span class="form-error" id="firm-error" hidden></span>
                 <button type="submit" class="btn" id="firm-submit">Add firm</button>
             </div>
         </form>

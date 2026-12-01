@@ -3759,6 +3759,13 @@ function closeOtherFloaters(source) {
             const ferr = document.getElementById('firm-error');
             ferr.hidden = true;
             ferr.textContent = '';
+            /* **THE SHAPE COMES FROM THE ROW WHEN EDITING**, and 0 is how a
+               one-step firm is stored -- an evaluation you can clear without
+               making a dollar is not an evaluation. Same test the server
+               makes, so the form and the ladder cannot disagree. */
+            document.getElementById('firm-steps').value =
+                (existing && !Number(existing.eval_p2_target_pct)) ? '1' : '2';
+            applyFirmSteps();
             openModal('dlg-firm');
         }
 
@@ -3788,6 +3795,25 @@ function closeOtherFloaters(source) {
         // beside the other forms, and at top level like them -- the script is
         // loaded at the end of the body, so the elements exist.
         wireTerminals();
+
+        /* Show only the fields the chosen shape has. A 1-step firm has no
+           phase 2, so its two boxes are not merely optional -- they are not
+           part of that firm, and leaving them on screen invites a number
+           that would turn the ladder back into two stages. */
+        function applyFirmSteps() {
+            const one = document.getElementById('firm-steps').value === '1';
+            document.querySelectorAll('#form-firm .two-step-only')
+                .forEach(el => { el.hidden = one; });
+            const p2 = document.querySelector('#form-firm [name="eval_p2_target_pct"]');
+            const p2f = document.querySelector('#form-firm [name="eval2_fail_pct"]');
+            // A hidden input must not keep a value: the server reads a
+            // non-zero phase-2 target as "there IS a second evaluation",
+            // so a number typed before switching to 1-step would quietly
+            // rebuild the stage the operator just removed.
+            if (one) { if (p2) p2.value = ''; if (p2f) p2f.value = ''; }
+        }
+        document.getElementById('firm-steps')
+            .addEventListener('change', applyFirmSteps);
 
         document.getElementById('form-firm').addEventListener('submit', async (event) => {
             event.preventDefault();
