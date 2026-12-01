@@ -369,7 +369,16 @@ class MandateCache:
         """
         incoming = Mandate.from_dict(payload)
         incoming.ttl_seconds = self.ttl_seconds
-        held = self.current
+        # **THE GUARD COMPARES AGAINST THIS LINEAGE'S OWN HELD VERSION**,
+        # which since the cache became per-lineage is in `by_lineage` and
+        # not necessarily in `current`. Comparing against `current` alone
+        # meant a mandate filed by `accept_many` was invisible to it: an
+        # out-of-order v1 for a lineage already holding v3 sailed past,
+        # because `current` was pointing somewhere else entirely and its
+        # version was 0. That is the 2026-10-09 fault with the pieces
+        # rearranged -- K walking backwards to a previous stage's value.
+        lid = str(incoming.lineage_id or "")
+        held = self.by_lineage.get(lid) or self.current
         same_lineage = incoming.lineage_id == held.lineage_id
 
         if (same_lineage and incoming.version < held.version
@@ -412,6 +421,39 @@ class MandateCache:
         except (ValueError, TypeError):
             pass          # a cache that cannot be written is not a failure
 
+    def _file(self, payload: dict) -> None:
+        """Put one mandate in the per-lineage set WITHOUT moving `current`.
+
+        **THIS IS WHY THE AGENT FLAPPED.** `accept_many` used to call
+        `accept`, which sets `current` -- so every refresh walked through
+        the whole set and left `current` pointing at whichever lineage
+        came last. The singular fetch then put it back, and the log read
+
+            mandate moved from lineage 1 to 2
+            mandate moved from lineage 2 to 1
+            mandate moved from lineage 1 to 2
+
+        once a minute, for ever, with the preflight red on "agent is
+        sizing from lineage 1; the live lineage is 2". Nothing was
+        actually wrong with either mandate; the SET was being mistaken
+        for a choice.
+
+        Filing is not choosing. `current` moves only on the singular
+        path, which is the one that asked "and which am I".
+        """
+        incoming = Mandate.from_dict(payload)
+        incoming.ttl_seconds = self.ttl_seconds
+        lid = str(incoming.lineage_id or "")
+        if not lid:
+            return
+        held = self.by_lineage.get(lid)
+        # The version guard, per lineage, exactly as `accept` applies it.
+        if (held is not None and incoming.version < held.version
+                and not incoming.revoked):
+            return
+        self.by_lineage[lid] = incoming
+        self._save_set()
+
     def accept_many(self, payloads) -> dict[str, "Mandate"]:
         """Take the whole set the host served, and drop what it no longer
         offers.
@@ -433,7 +475,7 @@ class MandateCache:
             if not lid:
                 continue
             seen.add(lid)
-            self.accept(payload)
+            self._file(payload)
         dropped = [lid for lid in self.by_lineage if lid not in seen]
         for lid in dropped:
             log.warning("lineage %s is no longer offered; dropping its "

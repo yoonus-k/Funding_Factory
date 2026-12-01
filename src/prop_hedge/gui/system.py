@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import queue
 import subprocess
 import sys
@@ -153,11 +154,34 @@ def forget_prop_slot(slot: int) -> None:
             pass
 
 
+def this_machine() -> str:
+    """A short, stable name for this box, safe to put in a node id."""
+    raw = (os.environ.get("COMPUTERNAME")
+           or platform.node() or "pc").strip().lower()
+    keep = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in raw)
+    return keep.strip("-")[:20] or "pc"
+
+
 def prop_node_id(slot: int = 1) -> str:
-    """**UNIQUE PER SLOT, because the dashboard names hosts by it.** Two
-    prop roles sharing a node id are one row on the fleet table taking
-    turns, and the one you are looking at is whichever reported last."""
-    return "prop-pc-1" if slot <= 1 else f"prop-pc-{int(slot)}"
+    """**UNIQUE PER SLOT AND PER MACHINE**, because the dashboard names
+    hosts by it.
+
+    Two prop roles sharing a node id are ONE row on the fleet table
+    taking turns, and the one you are looking at is whichever reported
+    last. That is not hypothetical: the second PC was set up by copying
+    the repository, `node_id` is a carried field, and both machines
+    arrived calling themselves `prop-pc-1`. The dashboard showed three
+    agents for four roles, and the login on the shared row was whichever
+    had pinged most recently -- so the second machine's prop account was
+    invisible while looking perfectly healthy.
+
+    The machine name is in it, so a copy cannot collide by accident.
+    """
+    return f"prop-{this_machine()}-{max(1, int(slot))}"
+
+
+def hedge_node_id() -> str:
+    return f"hedge-{this_machine()}"
 
 
 def prop_bind_port(slot: int = 1) -> int:
@@ -762,7 +786,7 @@ def set_machine_has_hedge(yes: bool) -> None:
 #:
 #: A field this window has no input for is a field it has no business
 #: overwriting. It reads them back off disk and writes them again.
-_CARRIED = ("node_id", "state_dir")
+_CARRIED = ("node_id", "state_dir", "written_on")
 
 
 def _carried(cfg: Path) -> dict[str, str]:
@@ -816,6 +840,18 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
     AGENTS.mkdir(exist_ok=True)
     keep_p = _carried(prop_config(slot))
     keep_h = _carried(AGENTS / "hedge.yaml")
+
+    # **A CONFIG THAT CAME FROM ANOTHER MACHINE KEEPS EVERYTHING EXCEPT
+    # ITS NAME.** `node_id` is carried so this window cannot rename a
+    # node it did not create -- which is right when the file belongs to
+    # this box, and wrong the moment the repository is copied to the next
+    # one. `written_on` records which machine wrote it; when that is not
+    # this machine, the carried name is dropped and a fresh one generated
+    # with this machine's name in it.
+    here = this_machine()
+    for keep in (keep_p, keep_h):
+        if keep.get("written_on") and keep.get("written_on") != here:
+            keep.pop("node_id", None)
     hedge_sym = (v.get("symbol") or "").strip() or "XAUUSD"
     # **BLANK MEANS EVERY INSTRUMENT, and it used to mean "copy the hedge
     # symbol".** `PropRole.symbol` is `None watches every symbol` and has
@@ -833,7 +869,9 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
     def tail(keep: dict[str, str]) -> str:
         state = keep.get("state_dir") or str(
             Path(os.environ.get("ProgramData", "C:/")) / "prop_hedge")
-        return f"state_dir: {state}\nlog_level: INFO\n"
+        # `written_on` is how a copied config is recognised as copied.
+        return (f"state_dir: {state}\nlog_level: INFO\n"
+                f"written_on: {here}\n")
 
     # Only the prop side gets a peer: the hedge role is the consumer and
     # listens. Blank in online mode so a stale address cannot be used.
@@ -855,7 +893,7 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
         return
 
     (AGENTS / "hedge.yaml").write_text(
-        HEAD + f"role: hedge\nnode_id: {keep_h.get('node_id') or 'hedge-pc-1'}\n"
+        HEAD + f"role: hedge\nnode_id: {keep_h.get('node_id') or hedge_node_id()}\n"
         + common + tail(keep_h) + hedge_direct +
         # Whatever the Cockpit shows -- which on a first run is shadow, and
         # afterwards is whatever was last chosen. Both the server and this file

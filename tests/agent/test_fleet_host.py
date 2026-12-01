@@ -248,7 +248,9 @@ def test_a_first_run_still_writes_the_pc_shape(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "AGENTS", tmp_path)
     S.write_configs(_VALUES, execute=False, confirm=True, local=True)
     prop = (tmp_path / "prop.yaml").read_text(encoding="utf-8")
-    assert "node_id: prop-pc-1" in prop
+    from prop_hedge.gui.system import prop_node_id
+    assert f"node_id: {prop_node_id(1)}" in prop
+    assert "node_id: prop-" in prop
     assert "password_env: PH_PROP_PASSWORD" in prop
     assert "server: FundedNext-Server2" in prop
     assert "attach_only" not in prop

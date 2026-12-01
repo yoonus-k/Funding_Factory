@@ -213,3 +213,28 @@ def test_a_lineage_id_written_as_a_number_still_works(tmp_path):
                               (" 2 ", "2")):
         cfg = Config(role="prop", node_id="n", lineage_id=written)
         assert cfg.pinned_lineage() == expected, written
+
+
+def test_filing_the_set_does_not_move_the_current_mandate(tmp_path):
+    """**THE FLAP.** `accept_many` used to call `accept`, which sets
+    `current` -- so every refresh walked the whole set and left `current`
+    on whichever lineage came last, the singular fetch put it back, and
+    the operator's log read
+
+        mandate moved from lineage 1 to 2
+        mandate moved from lineage 2 to 1
+        mandate moved from lineage 1 to 2
+
+    once a minute for ever, with the preflight red on "agent is sizing
+    from lineage 1; the live lineage is 2". Both mandates were fine. The
+    SET was being mistaken for a choice.
+    """
+    c = cache(tmp_path)
+    c.accept(payload(1, 600.0))
+    assert c.current.lineage_id == "1"
+    c.accept_many([payload(1, 600.0), payload(2, 600.0)])
+    # Filing is not choosing.
+    assert c.current.lineage_id == "1"
+    assert sorted(c.by_lineage) == ["1", "2"]
+    # ...and both are available to size from.
+    assert c.for_lineage("2").k_per_percent == 600.0
