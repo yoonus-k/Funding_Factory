@@ -698,13 +698,55 @@ HEAD = ("# Written by prop_hedge.setup_gui. Passwords are NOT here \u2014 they l
         "# in your user environment, which is where config.py reads them from.\n")
 
 #: (field, label) for the things a save cannot do without.
-REQUIRED = (("p_path", "prop terminal"), ("p_login", "prop login"),
-            ("p_server", "prop server"), ("h_path", "hedge terminal"),
-            ("h_login", "hedge login"), ("h_server", "hedge server"))
+REQUIRED_PROP = (("p_path", "prop terminal"), ("p_login", "prop login"),
+                 ("p_server", "prop server"))
+REQUIRED_HEDGE = (("h_path", "hedge terminal"), ("h_login", "hedge login"),
+                  ("h_server", "hedge server"))
+REQUIRED = REQUIRED_PROP + REQUIRED_HEDGE
 
 
-def missing_fields(v: dict[str, str]) -> list[tuple[str, str]]:
-    return [(k, lbl) for k, lbl in REQUIRED if not (v.get(k) or "").strip()]
+def missing_fields(v: dict[str, str],
+                   *, has_hedge: bool = True) -> list[tuple[str, str]]:
+    """What still has to be filled in before this machine can be saved.
+
+    **`has_hedge=False` IS A WHOLE MACHINE WITHOUT A FLOAT**, not a
+    half-finished one. There is one hedge account for the entire factory,
+    and multi-hedge spreads prop accounts across several boxes -- so every
+    machine except the one holding the float runs prop roles only, and
+    asking it for a hedge terminal asks for a thing that does not exist.
+    It refused to save, which made the second machine unconfigurable.
+    """
+    required = REQUIRED_PROP + (REQUIRED_HEDGE if has_hedge else ())
+    return [(k, lbl) for k, lbl in required if not (v.get(k) or "").strip()]
+
+
+def machine_has_hedge() -> bool:
+    """Whether this machine is the one holding the shared float.
+
+    Read off the FILE rather than a setting, so it cannot disagree with
+    what is actually deployed: `hedge.yaml` exists on the float's machine
+    and nowhere else. A first run has neither, and the default is yes --
+    the common case is one machine running both, and a box that turns out
+    to be prop-only says so with one click.
+    """
+    return not (AGENTS / ".no-hedge").exists()
+
+
+def set_machine_has_hedge(yes: bool) -> None:
+    """A marker file, not a line in a config, because it describes the
+    MACHINE and every config here belongs to one role on it."""
+    AGENTS.mkdir(exist_ok=True)
+    marker = AGENTS / ".no-hedge"
+    if yes:
+        marker.unlink(missing_ok=True)
+        return
+    marker.write_text(
+        "This machine runs prop accounts only; the hedge role and the "
+        "shared float live elsewhere. Delete this file to run a hedge "
+        "here.\n", encoding="utf-8")
+    # The config goes with it: a hedge.yaml left behind is a role the
+    # Cockpit would go on trying to start.
+    (AGENTS / "hedge.yaml").unlink(missing_ok=True)
 
 
 #: Keys this window does NOT own, carried across a save.
@@ -809,7 +851,7 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
         + common + tail(keep_p) + prop_direct +
         f"watch_symbol: {prop_sym}\nstarting_balance: 100000\nmax_loss_pct: 0.10\n"
         + _terminal_block("p", v, keep_p, prop_pass_env), encoding="utf-8")
-    if prop_only:
+    if prop_only or not machine_has_hedge():
         return
 
     (AGENTS / "hedge.yaml").write_text(

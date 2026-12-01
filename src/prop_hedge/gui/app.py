@@ -59,6 +59,13 @@ class App(tk.Tk):
         # below it edit whichever is selected. `slots` is the list that
         # exists, `slot` is the one on screen, and `slot_values` holds
         # what the others are set to while they are not.
+        # **DOES THIS MACHINE HOLD THE SHARED FLOAT?** One hedge account
+        # serves the whole factory, and multi-hedge spreads prop accounts
+        # over several boxes -- so every machine but one runs prop roles
+        # only. Demanding a hedge terminal there demanded a thing that
+        # does not exist, and the second machine could not be saved at
+        # all.
+        self.has_hedge: bool = sys_.machine_has_hedge()
         self.slots: list[int] = sys_.existing_prop_slots()
         self.slot: int = self.slots[0]
         self.slot_values: dict[int, dict[str, str]] = {}
@@ -101,7 +108,8 @@ class App(tk.Tk):
         self.busy = 0
         self.fields: dict[str, Field] = {}
         self.dots: dict[str, Dot] = {}
-        self.pages = PAGES
+        self.pages = (PAGES if self.has_hedge
+                      else tuple(p for p in PAGES if p[0] != "hedge"))
         self.page_state: dict[str, str] = {k: "idle" for k, _l, _i in self.pages}
 
         self._build()
@@ -441,6 +449,17 @@ class App(tk.Tk):
 
         c = Card(body, "Where the ledger and dashboard live")
         c.pack(fill="x", **pad)
+        Segmented(
+            c.body,
+            [("both", "hedge + prop accounts"), ("prop", "prop accounts only")],
+            "both" if self.has_hedge else "prop",
+            self._set_has_hedge).pack(anchor="w", pady=(0, GAP))
+        para(c.body,
+             "There is ONE hedge account for the whole factory — the "
+             "shared float. Pick 'prop accounts only' on every machine that "
+             "does not hold it: the Hedge page disappears, nothing asks for a "
+             "hedge terminal, and Start runs the prop accounts alone."
+             ).pack(anchor="w", fill="x", pady=(0, GAP))
         self.fields["control"] = Field(c.body, "Dashboard URL", self.v["control"])
         self.fields["control"].pack(fill="x", pady=(0, GAP))
         self.fields["key"] = Field(
@@ -762,6 +781,29 @@ class App(tk.Tk):
             self._draw_cockpit_state()
         except Exception:
             pass
+
+    def _set_has_hedge(self, choice: str) -> None:
+        """Turn the hedge role on or off FOR THIS MACHINE.
+
+        Written immediately rather than on Save, because it decides which
+        pages exist and what Save will then ask for -- a switch whose
+        effect waits for a different button is a switch you press twice.
+        """
+        want = choice == "both"
+        if want == self.has_hedge:
+            return
+        if (not want) and self.hedge_agent.running:
+            self.say("stop the hedge agent before turning it off here")
+            return
+        sys_.set_machine_has_hedge(want)
+        self.has_hedge = want
+        self.say("this machine runs the hedge" if want else
+                 "prop accounts only — the hedge lives on another machine")
+        messagebox.showinfo(
+            "Reopen the window",
+            "The Hedge page is " + ("added" if want else "removed") +
+            " when the window next opens.\n\nNothing else is affected, and "
+            "nothing has been saved or started.")
 
     def _page_account(self, which: str) -> tk.Frame:
         prop = which == "p"
@@ -1096,7 +1138,10 @@ class App(tk.Tk):
             self.hedge_agent.stop()
             self.say("all agents stopped")
             return
-        if self._start(self.hedge_agent):
+        # On a prop-only machine there is no hedge to bind first, and
+        # waiting for one that cannot start would stop the prop roles
+        # starting at all.
+        if (not self.has_hedge) or self._start(self.hedge_agent):
             for n in self.slots:
                 if n not in self.prop_agents:
                     self.prop_agents[n] = sys_.make_agent(
@@ -1131,7 +1176,8 @@ class App(tk.Tk):
         for f in self.fields.values():
             f.clear_bad()
         values = {k: v.get() for k, v in self.v.items()}
-        missing = sys_.missing_fields(values)
+        missing = sys_.missing_fields(values,
+                                      has_hedge=self.has_hedge)
         if missing:
             for key, _lbl in missing:
                 if key in self.fields:
