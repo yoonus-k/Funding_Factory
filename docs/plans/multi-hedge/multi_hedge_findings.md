@@ -309,7 +309,26 @@ Stated plainly, because a model's gaps decide what its numbers are worth.
   written — and every P(liquidation) in them is still a floor. The default
   stays 0 because the number is a property of the instrument and the
   broker's leverage; guessing it would be the kind of invented input this
-  page exists to avoid. Set it from your own session range.
+  page exists to avoid.
+
+  **Measured 1 Dec 2026 — 1.45%.** From `agent_equity`, prop role,
+  11 Nov – 1 Dec: per reading the floating loss as a share of the balance
+  at that moment, worst per trading day (the firm's day, rolling 21:00
+  UTC). 21 days, **8 with a position open**: mean over those 8 is
+  **1.45%**, mean over all 21 is 0.55%, worst day **3.47%**.
+
+  The 8-day mean is the one to use: the model draws once a day against the
+  whole OPEN book, so a flat day costs nothing whatever is drawn for it,
+  and averaging the empty days in would measure how often this operator
+  trades rather than how far the instrument moves. The 3.47% worst day
+  sits near the 91st percentile of an exponential with that mean, so the
+  distribution the model draws from is not merely assumed.
+
+  It is thin — 8 active days, one account, one or two positions at a time —
+  so it is an arm to run, not a constant to believe. The default stays 0 so
+  the figures above keep reproducing; type 1.45 for the measured case. At a
+  $8,000 float a 1% mean already takes the margin-call rate from 0.8% to
+  4.0%, which makes this the input that moves the answer most.
 
   | float | x=0% | x=0.25% | x=0.5% | x=1% | x=2% |
   |---|---|---|---|---|---|

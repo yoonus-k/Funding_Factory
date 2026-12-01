@@ -451,18 +451,81 @@ input.under{border-color:var(--crit)}
                against the whole open hedge book, drawn from an exponential.
                0 turns it off, which is what every figure on this page was
                measured at before 30 Nov -- so every P(liquidation) quoted
-               anywhere is a FLOOR. Set it from your own session range: this
-               number is a property of the instrument and the broker's
-               leverage, not something this page can guess for you. -->
+               anywhere is a FLOOR.
+
+               **MEASURED, 1 Dec 2026, from this operator's own record.**
+               `agent_equity`, prop role, 11 Nov - 1 Dec: per reading the
+               floating loss as a share of the balance at that moment,
+               worst per trading day (the firm's day, rolling 21:00 UTC).
+               21 days, 8 of them with a position open:
+
+                   mean over days WITH a book   1.45%
+                   mean over all days           0.55%
+                   worst day                    3.47%
+
+               **1.45 is the number to use.** The model draws once a day
+               against the whole OPEN book, so a flat day costs nothing
+               whatever is drawn for it -- averaging the fourteen empty
+               days in would be measuring how often this operator trades,
+               not how far the instrument moves. The 3.47% worst day sits
+               at about the 91st percentile of an exponential with that
+               mean, which is the distribution the model draws from, so
+               the fit is not being assumed.
+
+               Thin: 8 active days, one account, one or two positions at a
+               time. It is a measurement and not yet a distribution, and
+               the honest use of it is as an arm to run rather than a
+               constant to believe.
+
+               **The default stays 0 on purpose.** Every figure in
+               `multi_hedge_findings.md` was measured at 0 and says so;
+               changing the default would silently stop those runs
+               reproducing. Type 1.45 to see the measured case -- at a
+               $8,000 float a 1% mean takes the margin-call rate from 0.8%
+               to 4.0%, so this input moves the answer more than any other
+               on the row. -->
           <div><label for="fexc">Daily excursion %</label>
-            <input type="number" id="fexc" value="0" step="0.25" min="0"></div>
+            <input type="number" id="fexc" value="0" step="0.25" min="0"
+                   title="0 = off, which is what every documented figure was measured at. 1.45 is this operator's own measured mean over days with an open book (11 Nov - 1 Dec 2026, 8 active days of 21; worst day 3.47%)."></div>
           <div><label for="fcorr">Copied to all %</label>
             <input type="number" id="fcorr" value="0" step="10"
                    min="0" max="100"></div>
           <div><label for="fmargin">Margin floor $</label>
             <input type="number" id="fmargin" value="0" step="100"></div>
-          <div><label for="fsafety">Reserve &times;</label>
-            <input type="number" id="fsafety" value="1" step="0.1"></div>
+          <!-- **I10: THIS MULTIPLIER WAS DOING TWO UNRELATED JOBS**, and
+               the build plan flags it as unsettled -- "must come from the
+               measured friction TAIL, not the 4.24% mean; the mean is what
+               a buffer is for on an average day, and the buffer exists for
+               the other kind."
+
+               Half of it has already been split off. Covering the
+               EXCURSION -- the instrument moving against the open book --
+               became `Daily excursion %` on 30 Nov, with its own
+               exponential draw. So this knob now means one thing: the
+               headroom the reservation carries over `kR x span` for
+               FRICTION, the gap between what K promises and what a hedge
+               actually returns.
+
+               **And the number cannot be set yet.** It has to come from
+               settled stages, and on the live box there are TWO: account
+               1's blown eval2 (K 62.23, returned 562.18 net against the
+               560.07 K promised at a 9% max loss) and account 2's passed
+               eval2, whose -313.87 is the premium of carrying cover
+               through a win rather than a friction reading at all. The
+               factory's own estimator agrees and refuses to answer --
+               `readiness.shortfall` is null, and `Friction.per_unit_k`
+               falls back to the parts model until there is a sample.
+
+               A tail needs a distribution, and one admissible reading is
+               not one. 1.0 -- no headroom -- is therefore not a measured
+               answer, it is the honest placeholder: the reservation covers
+               exactly what K says and no more, which is the assumption
+               every other figure here was produced under. Raise it when
+               the stages exist, and raise it to a PERCENTILE of what they
+               show, not to their average. -->
+          <div><label for="fsafety">Friction reserve &times;</label>
+            <input type="number" id="fsafety" value="1" step="0.1"
+                   title="Headroom over K x span for friction only. The excursion half of this knob is now `Daily excursion %`. 1.0 is a placeholder, not a measurement: 2 settled stages on the box, and the factory's own estimator still reports no shortfall figure."></div>
           <div><label for="fdays">Max days</label>
             <input type="number" id="fdays" value="900" step="50"></div>
           <div><label for="fseed">Seed</label>
