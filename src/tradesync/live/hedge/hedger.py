@@ -48,6 +48,8 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from tradesync.live import schema
+
 # Agent-side settings travel on the mandate so there is ONE place to change them.
 POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # 0.50 is the measured balance point between cost and ruin risk, not a guess:
@@ -173,7 +175,9 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
 }
 
 # Stage ordering, and the firm columns each stage reads its numbers from.
-STAGES = ("eval1", "eval2", "funded")
+#: The ladder, from `schema` -- see the note there on why adding a
+#: word is not the same as supporting a different phase COUNT.
+STAGES = schema.PHASES
 
 
 #  `db.now()` is naive UTC and byte-compatible with every timestamp already on

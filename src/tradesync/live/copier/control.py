@@ -39,6 +39,7 @@ from pathlib import Path
 
 from tradesync.live.copier import fleet, router
 from tradesync.live.guards import news, notify, safety
+from tradesync.live import schema
 from tradesync.live.db import now, read_risk, set_halt
 
 # The live-only firm rules, and the type each is coerced to on the way in. A
@@ -431,8 +432,9 @@ def account_add(conn: sqlite3.Connection, *, firm_id: str, login: str, server: s
     firm = conn.execute("SELECT * FROM firm WHERE firm_id=?", (firm_id,)).fetchone()
     if firm is None:
         return _fail(f"no firm {firm_id!r}")
-    if phase not in ("eval1", "eval2", "funded"):
-        return _fail(f"phase must be eval1, eval2 or funded, not {phase!r}")
+    if phase not in schema.PHASES:
+        return _fail(f"phase must be one of {', '.join(schema.PHASES)}, "
+                     f"not {phase!r}")
     valid, error = _valid_risk(risk_pct)
     if not valid:
         return _fail(error)
@@ -643,8 +645,8 @@ def account_set(conn: sqlite3.Connection, account_id: int, changes: dict,
         if conn.execute("SELECT 1 FROM firm WHERE firm_id=?",
                         (updates["firm_id"],)).fetchone() is None:
             return _fail(f"no firm '{updates['firm_id']}' — add it first")
-    if "phase" in updates and updates["phase"] not in ("eval1", "eval2", "funded"):
-        return _fail("phase must be eval1, eval2 or funded")
+    if "phase" in updates and updates["phase"] not in schema.PHASES:
+        return _fail(f"phase must be one of {', '.join(schema.PHASES)}")
     if "starting_balance" in updates and updates["starting_balance"] <= 0:
         return _fail("starting balance must be above zero")
 
@@ -1532,7 +1534,7 @@ def policy_set(conn: sqlite3.Connection, settings: dict, actor: str = "operator"
     seated = {row["phase"]: int(row["n"]) for row in conn.execute(
         "SELECT phase, COUNT(*) AS n FROM occupancy "
         "WHERE to_seq IS NULL GROUP BY phase")}
-    for phase in ("eval1", "eval2", "funded"):
+    for phase in schema.PHASES:
         held = seated.get(phase, 0)
         if values[f"{phase}_seats"] < held:
             return _fail(

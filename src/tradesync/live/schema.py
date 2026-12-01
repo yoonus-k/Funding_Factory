@@ -252,6 +252,37 @@ CREATE TABLE IF NOT EXISTS firm (
 # The live twin of `AccountState`. What the simulator's version has no room for
 # is identity: a login, a server, a firm, a fee receipt. `account_id` there is an
 # integer the simulator invented; here it names a real thing you paid for.
+# **THE PHASE VOCABULARY, AND THE ONE PLACE IT IS WRITTEN DOWN.**
+#
+# It lives beside the CHECK constraint that enforces it rather than in
+# `hedger` or `factory`, because `schema` is the one module every other
+# one can import without a cycle -- `copier/control.py` must not import
+# `hedge/`, since `hedge/factory.py` imports `control`.
+#
+# **This is the vocabulary, NOT the phase count.** Adding a fourth word
+# here does not give you a three-step firm: the targets and fail lines
+# are COLUMNS on `firm` (`eval_p1_target_pct`, `eval_p2_target_pct`,
+# `eval_fail_pct`, `eval2_fail_pct`, `funded_lock_pct`,
+# `funded_fail_pct`), not rows, and `hedger.stage_params` maps a phase
+# to its columns with an if/elif. A firm with one evaluation step, or
+# with three, is a schema change and not a configuration. See
+# `docs/plans/multi-hedge/phase_count_audit.md` for what it would cost
+# and why faking a one-step firm with a zero target is worse than not
+# supporting one.
+PHASES = ("eval1", "eval2", "funded")
+
+#: What a pass moves an account on to. The last phase has no successor --
+#: a funded account takes a payout instead, which is a different act.
+PHASE_NEXT = {a: b for a, b in zip(PHASES, PHASES[1:])}
+
+#: The CHECK clause, built from the tuple so the constraint and the
+#: vocabulary cannot disagree. Interpolated rather than parameterised
+#: because DDL has no placeholders; the values are this module's own
+#: literals and never reach here from outside.
+PHASE_CHECK_SQL = "CHECK (phase IN (%s))" % ", ".join(
+    "'%s'" % p for p in PHASES)
+
+
 PROP_ACCOUNT_DDL = """
 CREATE TABLE IF NOT EXISTS prop_account (
     account_id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -261,7 +292,7 @@ CREATE TABLE IF NOT EXISTS prop_account (
     broker_login     TEXT    NOT NULL,
     broker_server    TEXT    NOT NULL,
     currency         TEXT    NOT NULL DEFAULT 'USD',
-    phase            TEXT    NOT NULL CHECK (phase IN ('eval1','eval2','funded')),
+    phase            TEXT    NOT NULL """ + PHASE_CHECK_SQL + """,
     status           TEXT    NOT NULL,
     -- CACHE of the broker's number, refreshed from telemetry. Reconciliation
     -- (Phase 4) is what decides truth; until then `broker_balance` is simply

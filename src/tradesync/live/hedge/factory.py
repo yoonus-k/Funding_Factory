@@ -29,12 +29,12 @@ import math
 import sqlite3
 from datetime import date, datetime, timedelta
 
-from tradesync.live import db
+from tradesync.live import db, schema
 from tradesync.live.copier import control, fleet
 from tradesync.live.guards import news, safety
 from tradesync.live.hedge import hedger
 
-STAGE_NEXT = {"eval1": "eval2", "eval2": "funded"}
+STAGE_NEXT = schema.PHASE_NEXT
 LIVE_STATES = ("pending", "held", "confirmed", "open", "closing")
 
 #: The order types that REST at the broker rather than filling on arrival.
@@ -59,7 +59,7 @@ def _placed_state(ev) -> str:
 #  While open, `prop_account.status` mirrors `phase`; on close control.py writes
 #  'failed' for a blow-up and 'completed' otherwise. The factory reads those
 #  rather than inventing 'blown'/'graduated' of its own.
-OPEN_STATUSES = ("eval1", "eval2", "funded")
+OPEN_STATUSES = schema.PHASES
 
 
 #  `db.now()` is naive UTC and byte-compatible with every timestamp already on
@@ -5900,7 +5900,9 @@ _NON_TRADING = ("refused", "pending")
 
 #: The ladder, in order. A stage an attempt never reached is not a zero, it is
 #: absent -- `_funnel` only counts stages that actually opened.
-LADDER = ("eval1", "eval2", "funded")
+#: Was a third copy of the same three words. `hedger.STAGES` is
+#: `schema.PHASES`, which is the one place they are written.
+LADDER = hedger.STAGES
 
 #: What ending a stage outcome means for the attempt as a whole.
 _ENDINGS = {"blown": "blown", "paid_out": "paid out"}

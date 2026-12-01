@@ -431,7 +431,7 @@ def cmd_policy_import(args) -> int:
 
 
 def _print_policy(policy) -> None:
-    for phase in ("eval1", "eval2", "funded"):
+    for phase in hedger.STAGES:
         seats = policy[f"{phase}_seats"]
         rung = policy[f"{phase}_stagger_trades"]
         on, off = policy[f"{phase}_rotation_on_trades"], policy[f"{phase}_rotation_off_trades"]
@@ -2048,7 +2048,7 @@ def main() -> int:
     add.add_argument("--server", required=True)
     add.add_argument("--label")
     add.add_argument("--external-ref", dest="external_ref")
-    add.add_argument("--phase", default="eval1", choices=["eval1", "eval2", "funded"])
+    add.add_argument("--phase", default="eval1", choices=list(hedger.STAGES))
     add.add_argument("--starting-balance", dest="starting_balance", type=float)
     add.add_argument("--currency", default="USD")
     add.add_argument("--purchased-at", dest="purchased_at")
@@ -2089,7 +2089,7 @@ def main() -> int:
     aset.add_argument("--currency")
     aset.add_argument("--external-ref", dest="external_ref")
     aset.add_argument("--note")
-    aset.add_argument("--phase", choices=["eval1", "eval2", "funded"],
+    aset.add_argument("--phase", choices=list(hedger.STAGES),
                       help="a CORRECTION — use `promote` for a pass the firm granted")
     aset.add_argument("--starting-balance", dest="starting_balance", type=float)
     aset.set_defaults(func=cmd_account_set)
@@ -2225,7 +2225,7 @@ def main() -> int:
 
     seat = sub.add_parser("seat", help="give an account a seat, on the ladder")
     seat.add_argument("--account", type=int, required=True)
-    seat.add_argument("--phase", required=True, choices=["eval1", "eval2", "funded"])
+    seat.add_argument("--phase", required=True, choices=list(hedger.STAGES))
     seat.set_defaults(func=cmd_seat)
 
     unseat = sub.add_parser("unseat",
