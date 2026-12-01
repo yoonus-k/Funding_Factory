@@ -1,0 +1,182 @@
+"""Two lineages on one hedge account, from the agent's side.
+
+Every fault here is the same shape: a thing that is correct for exactly as
+long as ONE prop account is hedged, and silently wrong the moment two are.
+None of them raises, none of them logs by itself, and all of them end with
+a hedge that looks perfectly normal and is sized from the wrong account.
+
+* **The mandate cache held one mandate.** A fill on lineage A mirrored at
+  lineage B's K -- F3 and F6 at once.
+* **`auto` meant "follow whatever is open"**, which is one answer for one
+  challenge and a coin toss for two.
+* **`PairGuard` compared every pair against ONE live set.** Two prop roles
+  would have taken turns flattening each other's cover, because a pair
+  absent from the live set reads as abandoned and an abandoned pair gets
+  its hedge closed.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "src"))
+
+from prop_hedge.core import mandate as mandate_mod                 # noqa: E402
+from prop_hedge.core.mandate import MandateCache                   # noqa: E402
+from prop_hedge.core.store import Store                            # noqa: E402
+
+
+def now_iso(offset_s: float = 0.0) -> str:
+    return (datetime.now(timezone.utc)
+            + timedelta(seconds=offset_s)).isoformat()
+
+
+def payload(lid, k, version=1) -> dict:
+    return dict(lineage_id=str(lid), stage="eval1", k_per_percent=k,
+                lots_per_prop_lot=k / 1000.0, starting_balance=100000.0,
+                version=version, issued_at=now_iso(), ttl_seconds=900.0,
+                execute=True, require_confirm=False, max_hedge_lots=6.0)
+
+
+def cache(tmp_path) -> MandateCache:
+    return MandateCache(Store(tmp_path / "agent.db"))
+
+
+# ---------------------------------------------------------------------------
+# The cache
+# ---------------------------------------------------------------------------
+
+def test_each_lineage_keeps_its_own_k(tmp_path):
+    """The whole point. One slot meant one K for every fill."""
+    c = cache(tmp_path)
+    c.accept_many([payload(7, 60.0), payload(8, 95.0)])
+
+    assert c.for_lineage("7").k_per_percent == 60.0
+    assert c.for_lineage("8").k_per_percent == 95.0
+    # 0.06 against 0.095 -- a 58% over-hedge on lineage 7 if the slots were
+    # shared, and an over-hedged failure pays out more than was sunk.
+    assert c.for_lineage("7").lots_per_prop_lot != \
+        c.for_lineage("8").lots_per_prop_lot
+
+
+def test_an_unknown_lineage_is_none_and_never_the_last_one(tmp_path):
+    """**The refusal, and the reason it cannot be a fallback.** Returning
+    `current` here is precisely the guess plan 3.2 forbids: "guessing is how
+    F3 produces a plausible, wrong K"."""
+    c = cache(tmp_path)
+    c.accept_many([payload(7, 60.0), payload(8, 95.0)])
+    assert c.for_lineage("99") is None
+    assert c.for_lineage("") is None
+    assert c.for_lineage(None) is None
+
+
+def test_a_retired_lineage_is_dropped_not_kept(tmp_path):
+    """Keeping it is the 14 Oct fault with extra steps: an agent coasting on
+    a settled lineage's K while the next attempt trades."""
+    c = cache(tmp_path)
+    c.accept_many([payload(7, 60.0), payload(8, 95.0)])
+    c.accept_many([payload(8, 95.0, version=2)])
+    assert sorted(c.by_lineage) == ["8"]
+    assert c.for_lineage("7") is None
+
+
+def test_the_set_survives_a_restart(tmp_path):
+    """A role that restarts mid-outage must not come back with nothing --
+    the same reason the single mandate was persisted."""
+    c = cache(tmp_path)
+    c.accept_many([payload(7, 60.0), payload(8, 95.0)])
+    again = MandateCache(Store(tmp_path / "agent.db"))
+    assert sorted(again.by_lineage) == ["7", "8"]
+    assert again.for_lineage("7").k_per_percent == 60.0
+
+
+def test_the_version_guard_is_still_per_lineage(tmp_path):
+    """The 2026-10-09 rule, now across the set: an older version of the SAME
+    lineage is ignored; a different lineage never competes with it."""
+    c = cache(tmp_path)
+    c.accept_many([payload(7, 60.0, version=3)])
+    c.accept(payload(7, 999.0, version=1))
+    assert c.for_lineage("7").k_per_percent == 60.0
+
+
+# ---------------------------------------------------------------------------
+# `auto` with more than one open
+# ---------------------------------------------------------------------------
+
+class _Bus:
+    last_mandate_answered = True
+    last_mandate_reason = ""
+
+    def __init__(self, every):
+        self._every = every
+
+    def fetch_mandates(self):
+        return self._every
+
+    def fetch_mandate(self, lineage_id=None):
+        for m in self._every:
+            if lineage_id and m["lineage_id"] == str(lineage_id):
+                return m
+        return self._every[0] if not lineage_id else None
+
+
+class _Cfg:
+    def __init__(self, pin):
+        self._pin = pin
+
+    def pinned_lineage(self):
+        return self._pin
+
+
+def test_auto_refuses_to_choose_between_two(tmp_path):
+    """It is not a degraded answer, it is a coin toss -- and the wrong side
+    sizes the hedge from another account's K."""
+    c = cache(tmp_path)
+    bus = _Bus([payload(7, 60.0), payload(8, 95.0)])
+    answer = mandate_mod.acquire(bus, _Cfg(None), cache=c)
+    assert answer.stand_down
+    assert "not pinned" in answer.reason
+    assert "7" in answer.reason and "8" in answer.reason
+
+
+def test_auto_is_still_fine_with_one(tmp_path):
+    """The rule turns on at exactly the moment it starts to matter. A
+    single-lineage box behaves as it always has."""
+    c = cache(tmp_path)
+    bus = _Bus([payload(7, 60.0)])
+    answer = mandate_mod.acquire(bus, _Cfg(None), cache=c)
+    assert answer.mandate is not None
+    assert answer.mandate["lineage_id"] == "7"
+
+
+def test_a_pinned_host_gets_its_own(tmp_path):
+    c = cache(tmp_path)
+    bus = _Bus([payload(7, 60.0), payload(8, 95.0)])
+    answer = mandate_mod.acquire(bus, _Cfg("8"), cache=c)
+    assert answer.mandate["k_per_percent"] == 95.0
+
+
+def test_a_stale_pin_does_not_fall_back_onto_one_of_two(tmp_path):
+    """The last place that should guess is a host somebody deliberately
+    pinned."""
+    c = cache(tmp_path)
+    bus = _Bus([payload(7, 60.0), payload(8, 95.0)])
+    answer = mandate_mod.acquire(bus, _Cfg("99"), cache=c)
+    assert answer.stand_down
+    assert "Re-pin" in answer.reason
+
+
+def test_a_host_with_no_set_endpoint_still_works(tmp_path):
+    """An older control plane answers 404, which is a failed GET and
+    therefore `None` -- the singular path has to carry it."""
+    class Old(_Bus):
+        def fetch_mandates(self):
+            return None
+
+    c = cache(tmp_path)
+    answer = mandate_mod.acquire(Old([payload(7, 60.0)]), _Cfg(None), cache=c)
+    assert answer.mandate is not None

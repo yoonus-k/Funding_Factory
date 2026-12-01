@@ -1452,7 +1452,26 @@ class PairGuard:
 
     def sweep(self, *, prop_open_tickets: set[int] | None,
               prop_seen_at: datetime | None,
-              prop_pending_tickets: set[int] | None = None) -> list[Action]:
+              prop_pending_tickets: set[int] | None = None,
+              live_by_lineage: dict | None = None,
+              seen_by_lineage: dict | None = None) -> list[Action]:
+        """**ONE LIVE SET PER LINEAGE, NOT ONE FOR THE FLEET.**
+
+        The pair arguments above are what a single prop account sends and
+        are unchanged. The two maps are what several of them send, and
+        without them this function is actively dangerous once there is
+        more than one prop role: each `PROP_SNAPSHOT` overwrote a single
+        shared set, so the instant account B reported, every one of
+        account A's pairs was absent from the live set and the guard read
+        them as abandoned -- and the guard's answer to an abandoned pair
+        is to CLOSE the hedge. Two prop roles would have taken turns
+        flattening each other's cover, every few seconds, silently.
+
+        A lineage that has not reported is treated as UNKNOWN, which is
+        exactly what a single-lineage box does before its first snapshot:
+        the guard manages nothing it cannot see, rather than assuming the
+        worst about it.
+        """
         actions: list[Action] = []
         store, session = self.role.store, self.role.session
 
@@ -1476,8 +1495,18 @@ class PairGuard:
         on_broker = set(live_hedge) | set(live_pending)
 
         stale = self._prop_is_stale(prop_seen_at)
+        fleet_live, fleet_stale = prop_live, stale
 
         for pair in store.live_pairs():
+            # **WHAT THIS PAIR'S OWN PROP ROLE LAST SAID.** With one prop
+            # account the maps are empty and these are the fleet-wide
+            # figures computed above, which is the behaviour this function
+            # has always had.
+            if live_by_lineage is not None:
+                lid = str(getattr(pair, "lineage_id", "") or "")
+                prop_live = live_by_lineage.get(lid) if lid else fleet_live
+                stale = self._prop_is_stale(
+                    (seen_by_lineage or {}).get(lid)) if lid else fleet_stale
             hedge_alive = pair.hedge_ticket in on_broker if pair.hedge_ticket else False
 
             # **A MIRROR THAT HAS TRIGGERED IS A POSITION, AND THE PAIR HAS TO

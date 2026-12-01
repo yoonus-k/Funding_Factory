@@ -194,7 +194,12 @@ def run_hedge(cfg) -> int:
     if mandates.current.version:
         mandates.apply_to(role, guard, cfg)
 
-    state = {"prop_tickets": None, "prop_pendings": None, "prop_seen": None}
+    # The fleet-wide view, kept for a snapshot that names no lineage (an
+    # older prop agent), plus one view PER lineage -- see `PairGuard.sweep`
+    # for why a single shared set is dangerous the moment two prop roles
+    # report into it.
+    state = {"prop_tickets": None, "prop_pendings": None, "prop_seen": None,
+             "by_lineage": {}, "seen_by_lineage": {}}
 
     def on_connect() -> None:
         if not session.account().trade_allowed:
@@ -264,6 +269,16 @@ def run_hedge(cfg) -> int:
                 state["prop_tickets"] = set(ev.open_tickets)
                 state["prop_pendings"] = set(ev.pending_tickets)
                 state["prop_seen"] = ev.at
+                # **AND FILED UNDER THE ACCOUNT THAT SENT IT.** The three
+                # lines above are a single shared view, which is correct
+                # for one prop role and catastrophic for two: B's snapshot
+                # would make every one of A's pairs look abandoned, and an
+                # abandoned pair gets its hedge CLOSED.
+                lid = str(getattr(ev, "lineage_id", "") or "")
+                if lid:
+                    state["by_lineage"][lid] = (set(ev.open_tickets)
+                                                | set(ev.pending_tickets))
+                    state["seen_by_lineage"][lid] = ev.at
                 # NOT a `return`: the role needs the live set too, so a deferred
                 # Phase 1 send can refuse to open into a prop leg that closed
                 # while the operator was deciding.
@@ -317,7 +332,9 @@ def run_hedge(cfg) -> int:
         # event ever mentioned.
         for act in guard.sweep(prop_open_tickets=state["prop_tickets"],
                                prop_pending_tickets=state["prop_pendings"],
-                               prop_seen_at=state["prop_seen"]):
+                               prop_seen_at=state["prop_seen"],
+                               live_by_lineage=(state["by_lineage"] or None),
+                               seen_by_lineage=state["seen_by_lineage"]):
             _report(bus, act)
 
     def facts() -> dict:
