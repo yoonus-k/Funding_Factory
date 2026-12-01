@@ -613,7 +613,19 @@ def acquire(bus, cfg, cache=None) -> Answer:
     # So an unpinned host REFUSES rather than picking. The fix is one line
     # of config, the refusal names it, and refusing is recoverable where a
     # wrong attribution is not.
-    if not want and cache is not None and len(getattr(cache, "by_lineage", {})) > 1:
+    # **AND IT IS A PROP-ROLE RULE ONLY.** The hedge role is the FAN-IN:
+    # it holds one mandate per lineage, sizes each fill from the lineage
+    # that fill is on, and has no lineage of its own -- so `auto` is not a
+    # coin toss for it, it is the correct configuration. Standing it down
+    # here refused to hedge ANYTHING the moment a second lineage existed,
+    # which is a worse failure than the one this guard prevents: the
+    # mis-attribution it stops is one wrongly sized hedge, and this was
+    # none at all.
+    #
+    # The role is on the config, so the rule can simply ask.
+    is_prop = str(getattr(cfg, "role", "prop") or "prop").lower() != "hedge"
+    if (is_prop and not want and cache is not None
+            and len(getattr(cache, "by_lineage", {})) > 1):
         ids = ", ".join(sorted(cache.by_lineage))
         return Answer(
             answered=True,
@@ -643,7 +655,8 @@ def acquire(bus, cfg, cache=None) -> Answer:
     if not want:
         return Answer(answered=_answered(bus), reason=_reason(bus))
 
-    if cache is not None and len(getattr(cache, "by_lineage", {})) > 1:
+    if (is_prop and cache is not None
+            and len(getattr(cache, "by_lineage", {})) > 1):
         # The pin is stale AND there is more than one candidate. Falling
         # back here would pick one, which is the same coin toss as `auto`
         # and lands on a host that was deliberately pinned -- so it is the

@@ -125,8 +125,9 @@ class _Bus:
 
 
 class _Cfg:
-    def __init__(self, pin):
+    def __init__(self, pin, role="prop"):
         self._pin = pin
+        self.role = role
 
     def pinned_lineage(self):
         return self._pin
@@ -180,3 +181,35 @@ def test_a_host_with_no_set_endpoint_still_works(tmp_path):
     c = cache(tmp_path)
     answer = mandate_mod.acquire(Old([payload(7, 60.0)]), _Cfg(None), cache=c)
     assert answer.mandate is not None
+
+
+def test_the_hedge_role_is_never_stood_down_for_being_unpinned(tmp_path):
+    """**THE FAN-IN HAS NO LINEAGE OF ITS OWN**, so `auto` is not a coin
+    toss for it -- it is the correct configuration.
+
+    The refusal above was written for a prop role and `acquire` could not
+    tell the two apart, so the hedge role stood down the moment a second
+    lineage existed. That is a worse failure than the one being prevented:
+    a mis-attribution is one wrongly sized hedge, and this was no hedging
+    at all, on every lineage, silently.
+    """
+    c = cache(tmp_path)
+    bus = _Bus([payload(7, 60.0), payload(8, 95.0)])
+    answer = mandate_mod.acquire(bus, _Cfg(None, role="hedge"), cache=c)
+    assert not answer.stand_down
+    assert answer.mandate is not None
+    # ...and it holds BOTH, which is the point of the fan-in.
+    assert sorted(c.by_lineage) == ["7", "8"]
+
+
+def test_a_lineage_id_written_as_a_number_still_works(tmp_path):
+    """`lineage_id: 1` in YAML is an INT, and writing an account id
+    unquoted is the obvious thing to do. It used to kill both agents at
+    startup with `'int' object has no attribute 'strip'` -- a traceback
+    naming a string method rather than the line of config behind it."""
+    from prop_hedge.core.config import Config
+    for written, expected in ((1, "1"), ("1", "1"), (38, "38"),
+                              ("auto", None), ("", None), (None, None),
+                              (" 2 ", "2")):
+        cfg = Config(role="prop", node_id="n", lineage_id=written)
+        assert cfg.pinned_lineage() == expected, written

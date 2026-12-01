@@ -189,7 +189,16 @@ class Config:
 
     def pinned_lineage(self) -> str | None:
         """The lineage this host is pinned to, or None to follow the active one."""
-        want = (self.lineage_id or "").strip()
+        # **`lineage_id: 1` IS AN INT, AND YAML IS RIGHT TO SAY SO.** An
+        # account id looks like a number, so writing it unquoted is the
+        # obvious thing to do -- and it killed both agents on startup with
+        # `'int' object has no attribute 'strip'`, a traceback that names a
+        # string method and not the line of config that caused it.
+        #
+        # Coerced rather than validated: there is exactly one sensible
+        # reading of `1`, and refusing it to make a point would be the
+        # same failure with better manners.
+        want = str(self.lineage_id if self.lineage_id is not None else "").strip()
         return None if not want or want.lower() == "auto" else want
 
     def validate(self) -> list[str]:
