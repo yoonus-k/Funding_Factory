@@ -5180,10 +5180,30 @@ reset ${reset.accounts} account(s) to eval1 and `
                 renderFactory();
             });
 
+        /* **TWO RENDERS RACE AND THE SLOWER ONE WINS.** `renderFactory`
+           is called by the 2-second poll AND by the lineage switcher, so
+           a click starts a fetch for #1 while the poll's fetch for the
+           previously-focused lineage is still in flight. Whichever
+           response lands last paints the cards -- and for a moment the
+           page showed a BLOWN account's equity, loss and cover under the
+           heading of the one actually selected.
+
+           That is the worst shape this particular bug can take: every
+           figure on the row is real, none of them belongs to the account
+           named beside it, and it is gone before you can read it twice.
+
+           A sequence number fixes it. Each render claims the next one and
+           abandons its own response if a newer render has since started,
+           so the last render to BEGIN is the one that paints, rather than
+           the last to finish. */
+        let factoryRenderSeq = 0;
+
         async function renderFactory() {
             if (actionMenuFor) return;            // same rule as the fleet table
+            const mine = ++factoryRenderSeq;
             const d = await getJSON('/factory/state'
                 + (factoryFocus ? '?account_id=' + factoryFocus : ''));
+            if (mine !== factoryRenderSeq) return;   // superseded mid-flight
             renderLineageSwitch(d);
             factoryCache = d;
             const L = d.lineage, pol = d.policy || {}, eff = d.effectiveness || {};
