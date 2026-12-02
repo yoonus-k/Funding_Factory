@@ -6326,10 +6326,190 @@ reset ${reset.accounts} account(s) to eval1 and `
         /* GUARDRAILS. Each sub renders on its own clock -- see `refreshFleet`,
            where News is deliberately exempt from the version gate because its
            countdown moves when nothing else does. */
-        const GUARD_SUBS = ['alerts', 'news', 'channel'];
+        /* ----------------------------------------------------------------
+           THE AUDIT LOG.
+
+           **A DIFF, NOT TWO JSON BLOBS.** `before_json` and `after_json`
+           are whole objects and most of an entry is unchanged keys; a
+           row that prints both makes the reader find the difference by
+           eye, which on a table about money is where mistakes are made.
+           Only the keys that MOVED are shown, as `key: old -> new`.
+
+           It is NOT on the 2-second poll. The log only changes when
+           somebody acts, and a table that reorders under the cursor
+           while you are reading it is the thing this page is for
+           avoiding. It loads when the tab opens and on the filters.
+        ---------------------------------------------------------------- */
+        /* Typing in a search box must not be one request per keystroke.
+           There is no debounce in this file yet and this is the first
+           free-text filter on it, so here is one, local to the audit
+           tab rather than bolted onto the global helpers. */
+        function debounce(fn, ms) {
+            let timer = null;
+            return (...args) => {
+                clearTimeout(timer);
+                timer = setTimeout(() => fn(...args), ms);
+            };
+        }
+
+        /* The fleet's own name. Loaded when Guardrails opens rather
+           than on the 2-second poll: it changes when somebody types it,
+           and a field that rewrites itself under the cursor is the bug
+           the fleet table's selects already guard against. */
+        async function renderOperator() {
+            const box = document.getElementById('operator-id');
+            if (!box || box === document.activeElement) return;
+            const d = await getJSON('/control/operator');
+            if (d) box.value = d.operator_id || '';
+        }
+        const opSave = document.getElementById('btn-operator-save');
+        if (opSave) opSave.addEventListener('click', async () => {
+            const box = document.getElementById('operator-id');
+            const r = await post('/control/operator',
+                                 { operator_id: box.value.trim() });
+            if (r && r.ok !== false) {
+                toast(r.operator_id
+                    ? `this fleet now reports as ${r.operator_id}`
+                    : 'name cleared', 'good');
+            }
+        });
+
+        /* Seed firms from the config files. It ADDS what is missing and
+           leaves what is there -- `firm_import` is an upsert of rows the
+           operator has already written down, not a sync that could
+           silently move a fail line an account is being judged on. */
+        const impFirms = document.getElementById('btn-import-firms');
+        if (impFirms) impFirms.addEventListener('click', async () => {
+            if (!await confirmDialog('Import firms from config?',
+                    'Reads tradesync/config/firms/*.yaml and adds any firm '
+                    + 'that is not on file yet.\n\nExisting firms are left '
+                    + 'exactly as they are: the numbers your accounts are '
+                    + 'measured against do not move because a file says '
+                    + 'something else.')) return;
+            const r = await post('/control/firms/import', {});
+            if (r && r.ok !== false) {
+                const got = (r.imported || []).length;
+                const miss = (r.skipped || []).length;
+                toast(
+                    got ? `${got} firm(s) imported`
+                        + (miss ? `, ${miss} file(s) skipped as incomplete` : '')
+                        : (miss ? `nothing imported — ${miss} file(s) are `
+                                + `missing required numbers`
+                                : 'every firm in config is already on file'),
+                    got ? 'good' : (miss ? 'warn' : 'info'));
+                renderFleet();
+            }
+        });
+
+        let auditOffset = 0;
+        const AUDIT_PAGE = 50;
+
+        function auditDiff(beforeJson, afterJson) {
+            let a, b;
+            try { a = beforeJson ? JSON.parse(beforeJson) : null; } catch (e) { a = null; }
+            try { b = afterJson ? JSON.parse(afterJson) : null; } catch (e) { b = null; }
+            /* Not objects (or unparseable) -> show what there is rather
+               than nothing. An entry whose detail will not parse is still
+               evidence, and swallowing it would be the quiet failure this
+               whole tab exists to end. */
+            if ((a && typeof a !== 'object') || (b && typeof b !== 'object')
+                || (!a && !b)) {
+                const raw = afterJson || beforeJson || '';
+                return raw ? `<span class="hint">${escapeHtml(raw.slice(0, 160))}</span>` : '';
+            }
+            const keys = [...new Set([...Object.keys(a || {}), ...Object.keys(b || {})])];
+            const show = (v) => v === undefined ? '—'
+                : (v === null ? 'null'
+                : (typeof v === 'object' ? JSON.stringify(v) : String(v)));
+            const moved = keys.filter(k => show(a?.[k]) !== show(b?.[k]));
+            /* Nothing moved, but something was recorded: an operation
+               whose detail is a statement rather than a change (a fee, a
+               count, a reason). Print it, or the row reads as empty. */
+            const pick = moved.length ? moved : keys;
+            if (!pick.length) return '';
+            return pick.slice(0, 8).map(k => {
+                const from = show(a?.[k]), to = show(b?.[k]);
+                if (!moved.length) {
+                    return `<span class="hint">${escapeHtml(k)}</span> ${escapeHtml(from)}`;
+                }
+                return `<span class="hint">${escapeHtml(k)}</span> `
+                     + `<span class="bad">${escapeHtml(from)}</span> &rarr; `
+                     + `<span class="good">${escapeHtml(to)}</span>`;
+            }).join('<br>') + (pick.length > 8
+                ? `<br><span class="hint">…and ${pick.length - 8} more</span>` : '');
+        }
+
+        async function renderAudit() {
+            const q = document.getElementById('audit-q');
+            const actorSel = document.getElementById('audit-actor');
+            const actionSel = document.getElementById('audit-action');
+            if (!q) return;
+            const params = new URLSearchParams({
+                limit: AUDIT_PAGE, offset: auditOffset });
+            if (q.value.trim()) params.set('q', q.value.trim());
+            if (actorSel.value) params.set('actor', actorSel.value);
+            if (actionSel.value) params.set('action', actionSel.value);
+            const d = await getJSON('/control/audit?' + params.toString());
+            if (!d) return;
+
+            /* The facets come from the WHOLE log, not the filtered slice,
+               so a filter can always be undone. Rebuilt only when the set
+               changes, or picking one would reset it under the cursor. */
+            for (const [sel, list, label] of [[actorSel, d.actors, 'every actor'],
+                                              [actionSel, d.actions, 'every action']]) {
+                const sig = (list || []).join(',');
+                if (sel.dataset.sig !== sig) {
+                    sel.dataset.sig = sig;
+                    const keep = sel.value;
+                    sel.innerHTML = `<option value="">${label}</option>`
+                        + (list || []).map(v =>
+                            `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+                    sel.value = keep;
+                }
+            }
+
+            const rows = d.audit || [];
+            document.getElementById('audit-rows').innerHTML = rows.length
+                ? rows.map(r => `<tr>
+                    <td class="hint">${escapeHtml((r.at_ts || '').slice(0, 19).replace('T', ' '))}</td>
+                    <td>${escapeHtml(r.actor || '—')}</td>
+                    <td class="lead">${escapeHtml(r.action || '')}</td>
+                    <td>${r.subject_type
+                        ? escapeHtml(r.subject_type) + ' '
+                          + '<b>' + escapeHtml(String(r.subject_id ?? '')) + '</b>'
+                        : '<span class="unset">—</span>'}</td>
+                    <td>${auditDiff(r.before_json, r.after_json)}</td>
+                  </tr>`).join('')
+                : '<tr><td colspan="5" class="hint">nothing matches</td></tr>';
+
+            const from = d.total ? auditOffset + 1 : 0;
+            const to = Math.min(auditOffset + AUDIT_PAGE, d.total || 0);
+            document.getElementById('audit-count').textContent =
+                `showing ${from}–${to} of ${d.total || 0}, newest first`;
+            document.getElementById('audit-newer').disabled = auditOffset <= 0;
+            document.getElementById('audit-older').disabled = to >= (d.total || 0);
+        }
+
+        for (const id of ['audit-q', 'audit-actor', 'audit-action']) {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener(id === 'audit-q' ? 'input' : 'change',
+                                        debounce(() => { auditOffset = 0; renderAudit(); }, 250));
+        }
+        const auditNewer = document.getElementById('audit-newer');
+        if (auditNewer) auditNewer.addEventListener('click', () => {
+            auditOffset = Math.max(0, auditOffset - AUDIT_PAGE); renderAudit(); });
+        const auditOlder = document.getElementById('audit-older');
+        if (auditOlder) auditOlder.addEventListener('click', () => {
+            auditOffset += AUDIT_PAGE; renderAudit(); });
+
+        const GUARD_SUBS = ['alerts', 'news', 'channel', 'audit'];
         let guardSub = localStorage.getItem('tradesync_sub_guardrails') || 'alerts';
         function showGuardSub(name) {
-            guardSub = showSub('guardrails', 'gsub-', GUARD_SUBS, name, () => {});
+            guardSub = showSub('guardrails', 'gsub-', GUARD_SUBS, name,
+                (picked) => {
+                    if (picked === 'audit') renderAudit();
+                    if (picked === 'channel') renderOperator();
+                });
             refreshFleet(true);
         }
         wireSubtabs('guardrails', showGuardSub);

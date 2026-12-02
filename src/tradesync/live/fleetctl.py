@@ -1550,7 +1550,7 @@ def cmd_payout(args) -> int:
 def cmd_audit(args) -> int:
     with get_db() as conn:
         _ensure(conn)
-        rows = control.audit_log(conn, args.limit)
+        rows = control.audit_log(conn, args.limit)["audit"]
     if not rows:
         print("  nothing audited yet")
         return 0

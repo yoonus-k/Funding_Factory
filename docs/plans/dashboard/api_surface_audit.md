@@ -1,3 +1,17 @@
+> **BUILT 2 Dec 2026, and two of the five findings below were wrong.**
+> The sweep's method was sound and its ranking held, but writing the
+> code corrected it twice — both corrections are recorded in place
+> rather than edited away, because a plan that quietly rewrites its own
+> findings teaches nothing.
+>
+> | # | finding | outcome |
+> |---|---|---|
+> | 1 | audit log | **built** — 🧾 Audit under Guardrails |
+> | 2 | operators | **mischaracterised** — not access control; built as what it is |
+> | 3 | `reset_fleet` | **needs your decision**, see §3 |
+> | 4 | firm import | **built** — *from config* in the Firms panel |
+> | 5 | payout target | **not a gap** — already runs every heartbeat |
+
 # What the server can do that the dashboard cannot
 
 **Swept 2 Dec 2026** against `src/tradesync/live/`. Method: every
@@ -66,7 +80,24 @@ history uses. Server work: none.
 
 ---
 
-## 2. Operators — who is allowed to act
+## 2. Operators — NOT access control (I had this wrong)
+
+> **CORRECTION.** The sweep saw `fleetctl operator` with no route and
+> filed it as "who may act on a live fleet, editable only from a shell".
+> It is nothing of the kind. `operator` is ONE ROW IN `meta`: a label
+> that prefixes outbound Telegram messages so several fleets reporting
+> into one supergroup can be told apart. `checks/operator.py` asserts
+> that no SQL in `tradesync/live/` mentions the column at all — a value
+> that is never in a predicate cannot be missing from one, which is the
+> whole reason it replaced a `profile_id` on every table.
+>
+> The gap was real and smaller than described: the label identifying
+> every message you receive could not be read or changed from the place
+> those messages point at. **Built** as `GET/POST /control/operator` and
+> a field at the top of the Channel tab, where its effect is visible.
+> Audited like everything else.
+
+### What the original finding said
 
 `fleetctl operators` lists them and `fleetctl operator add|remove`
 changes them. There is **no route and no page**, so the set of people
@@ -132,7 +163,18 @@ writes. Server work: none.
 
 ---
 
-## 5. Payout target refresh
+## 5. Payout target refresh — NOT a gap (I had this wrong too)
+
+> **CORRECTION.** `factory.refresh_payout_target` is called from the
+> five-second heartbeat write (`factory.py`, beside `_check_float` and
+> the allocator) with a comment saying exactly why it lives there: a
+> read path would only answer while somebody had the page open. It
+> tracks continuously and is a no-op unless the figure has drifted.
+> There is nothing to re-run and no button to add. The sweep saw "no
+> route" and inferred "never re-runnable", which does not follow —
+> plenty of correct things have no route.
+
+### What the original finding said
 
 `factory.refresh_payout_target` recomputes `prop_account.payout_target_pct`
 when `payout_target_auto` is set. It runs where the factory calls it, and

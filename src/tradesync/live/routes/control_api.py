@@ -27,9 +27,13 @@ audiences, different auth and different reasons to change.
 
 from __future__ import annotations
 
+import pathlib
+
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from tradesync import operator
+from tradesync.live.guards import safety
 from tradesync.live.copier import control, fleet, views
 from tradesync.live.routes.auth import ACTOR, DASHBOARD
 from tradesync.live.db import get_db
@@ -86,10 +90,31 @@ def firms():
         return {"firms": control.firm_list(conn)}
 
 
+#: Where the firm YAMLs live, resolved from the PACKAGE rather than the
+#: working directory. `./tradesync/config/firms` is correct on the VPS,
+#: where the service runs from `/opt/tradesync`, and wrong in a checkout,
+#: where the package sits under `src/` -- so the same button worked in
+#: one place and answered "no such directory" in the other. A path
+#: relative to the module is right in both, because it is the same file
+#: either way.
+FIRM_CONFIG_DIR = str(
+    pathlib.Path(control.__file__).resolve().parent.parent.parent
+    / "config" / "firms")
+
+
 @router.post("/control/firms/import")
 def firm_import(body: dict, actor: str = ACTOR):
+    """Seed firms from `tradesync/config/firms/*.yaml`.
+
+    An upsert of rows the operator has already written down, not a sync:
+    a firm already on file is left exactly as it is, because the numbers
+    an account is being judged on must not move because a file says
+    something else.
+    """
     with get_db() as conn:
-        return _apply(control.firm_import(conn, body.get("dir", "./tradesync/config/firms")), conn)
+        return _apply(
+            control.firm_import(conn, body.get("dir") or FIRM_CONFIG_DIR),
+            conn)
 
 
 @router.post("/control/firms")
@@ -665,10 +690,55 @@ def overlap():
         return control.overlap(conn)
 
 
-@router.get("/control/audit", dependencies=[DASHBOARD])
-def audit(limit: int = 50):
+@router.get("/control/operator", dependencies=[DASHBOARD])
+def operator_get():
+    """Who this fleet reports as.
+
+    **NOT ACCESS CONTROL**, and the sweep that found this gap called it
+    that, which was wrong. It is one row in `meta`: a label that
+    prefixes every outbound Telegram message so several fleets
+    reporting into one supergroup can be told apart. `checks/operator.py`
+    asserts no SQL in `tradesync/live/` ever mentions the column, which
+    is the whole safety argument -- a value that is never in a predicate
+    cannot be missing from one.
+
+    It was settable only from `fleetctl`, so the label that identifies
+    every message you receive could not be read or changed from the
+    place those messages point at.
+    """
     with get_db() as conn:
-        return {"audit": control.audit_log(conn, limit)}
+        return {"operator_id": operator.operator_id(conn)}
+
+
+@router.post("/control/operator")
+def operator_set(body: dict, actor: str = ACTOR):
+    """Set or clear the label. Empty clears it, which is valid: unset is
+    correct for a single fleet and only disambiguates several."""
+    with get_db() as conn:
+        was = operator.operator_id(conn)
+        now_id = operator.set_operator_id(
+            conn, str((body or {}).get("operator_id") or "").strip())
+        safety.audit(conn, actor, "operator_set", "meta", "operator_id",
+                     before={"operator_id": was},
+                     after={"operator_id": now_id})
+        conn.commit()
+        return {"ok": True, "operator_id": now_id, "was": was}
+
+
+@router.get("/control/audit", dependencies=[DASHBOARD])
+def audit(limit: int = 50, offset: int = 0, actor: str | None = None,
+          action: str | None = None, subject_id: str | None = None,
+          subject_type: str | None = None, q: str | None = None):
+    """Who did what, filtered and paged.
+
+    The shape changed from `{"audit": [...]}` to a dict carrying the
+    total and the facets, and the old key is still the list, so a caller
+    that only reads `audit` is unaffected.
+    """
+    with get_db() as conn:
+        return control.audit_log(conn, limit, offset=offset, actor=actor,
+                                 action=action, subject_id=subject_id,
+                                 subject_type=subject_type, q=q)
 
 
 # ---------------------------------------------------------------------------

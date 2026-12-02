@@ -286,6 +286,14 @@
                 <span class="hint">the rules your accounts are measured against —
                     a challenge with different numbers is a different firm</span>
                 <span class="spacer"></span>
+                <!-- **EIGHT TYPED NUMBERS IS EIGHT CHANCES TO GET A FAIL
+                     LINE WRONG**, and the firms this operator uses are
+                     already written down in `tradesync/config/firms/*.yaml`.
+                     The route has existed since the firm CRUD shipped and
+                     had no button, so the fastest correct way to add a
+                     firm was the slowest one available. -->
+                <button class="act" id="btn-import-firms"
+                        title="Read the firm files in tradesync/config/firms/ and add any that are missing">from config</button>
                 <button class="icon-btn plus" id="btn-add-firm"
                         title="Add a firm — a new set of rules to buy against">＋</button>
             </div>
@@ -439,6 +447,7 @@
                 <span class="badge" id="badge-alerts" style="display:none"></span></button>
             <button class="subtab" data-sub="news">📅 News</button>
             <button class="subtab" data-sub="channel">🔔 Channel</button>
+            <button class="subtab" data-sub="audit">🧾 Audit</button>
         </div>
 
         <!-- ============== ALERTS: what has already gone wrong ============= -->
@@ -567,6 +576,27 @@
          page answers. -->
         <!-- ============== CHANNEL: who gets told ========================= -->
         <div class="sub-panel" id="gsub-channel">
+
+        <!-- **THE LABEL EVERY MESSAGE IS PREFIXED WITH, and it was
+             settable only from `fleetctl`** -- so the name identifying
+             the messages you receive could not be read or changed from
+             the place those messages point at. It is NOT access control:
+             one row in `meta`, never joined on, there so several fleets
+             reporting into one supergroup can be told apart. Unset is
+             correct for a single fleet. -->
+        <div class="panel">
+            <div class="panel-head">
+                <h3>&#127991; This fleet's name</h3>
+                <span class="hint">prefixes every message so two fleets in
+                    one group can be told apart &mdash; leave it empty if
+                    there is only this one</span>
+                <span class="spacer"></span>
+                <input id="operator-id" class="mini" type="text"
+                       placeholder="unset" maxlength="40">
+                <button class="act" id="btn-operator-save">save</button>
+            </div>
+        </div>
+
         <div class="news-strip" id="chan-strip">
             <div class="news-phase" id="chan-phase">—</div>
             <div class="news-detail" id="chan-detail"></div>
@@ -649,6 +679,40 @@
             </div>
         </div>
         </div><!-- /gsub-channel -->
+
+        <!-- **THE ONLY RECORD THAT OUTLIVES A `system_reset`**, and until
+             now the only way to read one was `fleetctl audit` over SSH --
+             at the moment you are least able to open a terminal. Every
+             consequential operation writes a row through `safety.audit`,
+             so the record is complete; what was missing was the reading. -->
+        <div class="sub-panel" id="gsub-audit">
+        <div class="panel">
+            <div class="panel-head">
+                <h3>&#129534; Audit log</h3>
+                <span class="hint">who did what, and what it changed &mdash;
+                    the one record a reset does not take</span>
+                <span class="spacer"></span>
+                <input id="audit-q" class="mini" type="search"
+                       placeholder="search (account 2, 4,500, a ticket)">
+                <select id="audit-actor" class="mini"></select>
+                <select id="audit-action" class="mini"></select>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>when</th><th>actor</th><th>action</th>
+                        <th>subject</th><th>what changed</th>
+                    </tr></thead>
+                    <tbody id="audit-rows"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot">
+                <button class="act" id="audit-newer">&lsaquo; newer</button>
+                <button class="act" id="audit-older">older &rsaquo;</button>
+                <span class="hint" id="audit-count"></span>
+            </div>
+        </div>
+        </div><!-- /gsub-audit -->
 
     </section><!-- /panel-guardrails -->
 

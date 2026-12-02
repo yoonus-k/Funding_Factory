@@ -2882,10 +2882,75 @@ def unlock(conn: sqlite3.Connection, account_id: int, actor: str = "operator") -
     return _ok(account_id=account_id, was_locked=safety.unlock_account(conn, account_id, actor))
 
 
-def audit_log(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
-    rows = conn.execute("SELECT * FROM audit_log ORDER BY audit_id DESC LIMIT ?",
-                        (limit,)).fetchall()
-    return [dict(r) for r in rows]
+#: Distinct actions are shown as a filter, so the list has to be bounded:
+#: an unbounded DISTINCT over a table that grows for the life of the fleet
+#: is a dropdown nobody can use and a query nobody notices getting slow.
+AUDIT_FACET_LIMIT = 60
+
+
+def audit_log(conn: sqlite3.Connection, limit: int = 50, *,
+              offset: int = 0, actor: str | None = None,
+              action: str | None = None, subject_id: str | None = None,
+              subject_type: str | None = None, q: str | None = None) -> dict:
+    """The record of who did what, filtered and paged.
+
+    **THIS IS THE ONLY RECORD THAT OUTLIVES A `system_reset`**, and until
+    now the only way to read one was `fleetctl audit` over SSH -- at the
+    moment you are least able to open a terminal. `safety.audit` is the
+    chokepoint every consequential operation passes through, so the rows
+    are complete; what was missing was the reading.
+
+    It returns a dict rather than a bare list because the page needs
+    three things the list cannot carry: the total behind the page, so
+    "showing 1-50" can say of how many; and the distinct actors and
+    actions, so the filters offer what is actually IN the log rather
+    than a hardcoded vocabulary that drifts the moment an operation is
+    added.
+
+    `q` searches the before/after JSON as well as the subject, because
+    the question is usually "what happened to account 2" and the id
+    appears in several shapes.
+    """
+    where, args = [], []
+    if actor:
+        where.append("actor = ?")
+        args.append(str(actor))
+    if action:
+        where.append("action = ?")
+        args.append(str(action))
+    if subject_type:
+        where.append("subject_type = ?")
+        args.append(str(subject_type))
+    if subject_id:
+        where.append("subject_id = ?")
+        args.append(str(subject_id))
+    if q:
+        like = f"%{q}%"
+        where.append("(subject_id LIKE ? OR action LIKE ? OR actor LIKE ?"
+                     " OR COALESCE(before_json,'') LIKE ?"
+                     " OR COALESCE(after_json,'') LIKE ?)")
+        args.extend([like] * 5)
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+
+    total = conn.execute(
+        f"SELECT COUNT(*) n FROM audit_log{clause}", args).fetchone()["n"]
+    rows = conn.execute(
+        f"SELECT * FROM audit_log{clause} ORDER BY audit_id DESC "
+        f"LIMIT ? OFFSET ?", (*args, max(1, int(limit)), max(0, int(offset)))
+    ).fetchall()
+
+    # The facets are computed over the WHOLE log, not the filtered slice:
+    # a filter that can only offer what the current filter already shows
+    # is a dead end -- you could never get back to the other actor.
+    actors = [r["actor"] for r in conn.execute(
+        "SELECT DISTINCT actor FROM audit_log WHERE actor IS NOT NULL "
+        "ORDER BY actor LIMIT ?", (AUDIT_FACET_LIMIT,)).fetchall()]
+    actions = [r["action"] for r in conn.execute(
+        "SELECT DISTINCT action FROM audit_log WHERE action IS NOT NULL "
+        "ORDER BY action LIMIT ?", (AUDIT_FACET_LIMIT,)).fetchall()]
+    return {"audit": [dict(r) for r in rows], "total": int(total),
+            "limit": int(limit), "offset": int(offset),
+            "actors": actors, "actions": actions}
 
 
 # ---------------------------------------------------------------------------
