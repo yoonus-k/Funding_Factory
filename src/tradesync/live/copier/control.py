@@ -2134,6 +2134,19 @@ RESET_TABLES: tuple[tuple[str, str, str], ...] = (
     # stages under another attempt's name. `audit_log` is the record that
     # outlives a reset; this is a reporting table built from rows that do not.
     ("hedge_stage", "moving", "each attempt's stage-by-stage journey"),
+    # MOVING for the same reason as `hedge_stage`, and both were missed when
+    # they were added (v48, v49) -- the check that every table the schema
+    # creates has a place in this plan is exactly what caught them.
+    #
+    # `factory_recon` is one verdict per day RECOMPUTED from the pair rows:
+    # keep it across a reset and the two-week clean streak that gates Phase 1
+    # would be counting days whose evidence has been deleted, which is the
+    # one thing a readiness gate must not do.
+    ("factory_recon", "moving", "the daily ledger reconciliation verdicts"),
+    # `hedge_allocation` is the allocator's own snapshots -- reservations
+    # against a float, per lineage. Every one of them names an `account_id`
+    # and a K that the reset removes.
+    ("hedge_allocation", "moving", "what the allocator reserved, per lineage"),
     # Same dedupe argument as `notification`: keys are `HEDGE_PLACED:{ticket}` and
     # tickets restart with the record, so rows left behind would make the first
     # event after a reset look like one already applied -- and the hedge for it

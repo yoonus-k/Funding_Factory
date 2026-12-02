@@ -2478,9 +2478,27 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
        P&L: an account mid-climb already has an open hedge whose
        unrealised loss is against equity, and the prop can overshoot its
        target intra-trade before the payout is taken. So the span is
-       multiplied by `reservation_excursion` -- 1.5, from this operator's
-       own measured 1.45% mean daily adverse excursion against a 3.47%
-       worst day. Reserve the maximum excursion, not the target.
+       multiplied by `reservation_excursion`.
+
+       **IT SHIPS AT 1.0 AND THE REASONING THAT PUT IT AT 1.5 IS STILL
+       SOUND -- they answer different questions.** 1.5 comes from this
+       operator's own measured daily adverse excursion: 1.45% mean
+       against a 3.47% worst day, so reserving the path rather than the
+       endpoint means reserving about half as much again. That is the
+       right number for a float sized to carry the worst case.
+
+       It is not the right number for THIS float. Sized for the measured
+       case, 1.5 reserves capacity that is never used and refuses the
+       second lineage the allocator exists to admit -- a refusal is an
+       UNHEDGED outcome, not a safe one (F7), so over-reserving buys
+       nothing and costs the thing being built. Lowered to 1.0 in live
+       schema v50, deliberately, with the trade stated: a lineage that
+       takes a deep intra-trade excursion can now press the float harder
+       than the reservation predicted. Raise it as the float grows.
+
+       This paragraph said 1.5 for a release after the default became
+       1.0. A comment that disagrees with the code is worse than no
+       comment: it is the number a reader will quote back.
     2. **It decays, and is recomputed every heartbeat.** An account 1%
        from a 3% target needs `K x 1`, not `K x 3`. Pinning the figure at
        stage entry over-reserves by up to 3x and starves the queue, which

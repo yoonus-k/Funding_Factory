@@ -2067,7 +2067,7 @@ planning documents are in `docs/plans/multi-hedge/`, and
 ```
 max_lineages          1     how many challenges may be hedged at once
 allocator_enforce     0     shadow; 1 blocks a lineage that does not fit
-reservation_excursion 1.5   the reservation covers the PATH, not the endpoint
+reservation_excursion 1.0   the reservation covers the PATH, not the endpoint
 ```
 
 A second lineage needs all three of: the limit raised, the allocator
@@ -2129,6 +2129,71 @@ so announcing it and doing nothing means the second naked position arrives by
 the same path. **It is an ENTRY gate and never an exit** — the third time that
 line has had to be written here, after the signal TTL and the pending-order
 race. Nothing lifts it automatically.
+
+**A LOGIN IS IDENTITY; A LINEAGE CLAIM IS A GUESS.** A prop agent
+stamps its events with the lineage its mandate names, and
+`lineage_id: auto` means "follow whatever is open" -- which for an
+agent whose own lineage has ENDED is a claim on somebody else's
+ledger. Measured 2 Dec: the accounts had been added with placeholder
+logins (`pending-1`, `pending-2`), so nothing tied a terminal to an
+account; account 2 blew, its terminal kept reporting, `auto` resolved
+to the only lineage still open, and `fleet.touch_account` wrote
+98,624.40 over account 1's 99,001.00 every five seconds.
+`peak_balance` and `max_drawdown_pct` are MAX accumulators, so it does
+not wash out on the next tick. `factory._account_for_node` resolves
+the account from the broker login the node reports against
+`prop_account.broker_login` -- two facts, not an inference -- and the
+lineage claim is only the fallback. A node reporting a login no
+account claims raises `node_login_unknown`: that state is the bug
+waiting to happen again, and the placeholder that caused it looked
+purely cosmetic on the fleet table. `_resolve_lineage` also no longer
+requires `closed_at IS NULL`: closed means the evaluation ended, not
+that the row is gone, and its events still belong to it.
+
+**A LINEAGE THAT ENDS BRINGS ITS COVER HOME.** `blow` settled the
+ledger, retired it and closed the account while saying nothing to the
+terminal, so the mirrors stayed open -- the stage booked
+`hedge_pnl 0.00` and the journey read the full fee as the result of an
+attempt whose cover was still floating. An open hedge on a dead
+lineage is not a hedge: the prop account it offsets is gone, so it is
+a naked position nobody is watching, and it holds the allocator's
+reservation against the float and starves the next attempt.
+`factory.settle_open_mirrors` requests a close for every unsettled
+pair and is called from BOTH endings -- `graduate` needs it for a
+stronger reason than `blow`, since hedging there is over by its own
+definition. `pending` counts as unsettled: a resting mirror left armed
+on a dead lineage is how a hedge fills for an account that no longer
+exists. It never touches the prop leg.
+
+**`pair_log` IS THE RECORD; `pairs` IS ONLY WHAT IS LIVE.** The Live
+pairs table empties the moment a trade settles, so the one thing this
+system does had nowhere it could be read back. The **Trade & hedge
+history** panel draws one row per prop trade with ITS OWN mirror
+beside it -- both tickets, both entries, the basis, the K it was sized
+at, what the hedge returned and what it cost. A hedge P&L with no prop
+trade next to it is a number nobody can check.
+
+**THREE PARTS CAN BE STALE INDEPENDENTLY AND ALL THREE LOOK HEALTHY.**
+The API serves old handlers, the browser holds an old `dashboard.js`,
+the agent runs an old wheel -- and the page renders perfectly in every
+case. An evening went into reading source that was already correct on
+disk. `tradesync.live.build` gives the git commit (`+` when the tree
+has edits it does not carry), falling back to the newest mtime where
+there is no checkout; `/health` carries it, the page carries its own
+stamp, and a mismatch puts a band across the top. It is computed ONCE
+per process on purpose: a value that followed the files would let a
+stale process claim to be fresh.
+
+**The event cursor belongs to a CONTROL HOST, not to a role.** One
+state directory serves every host an agent is pointed at, so a cursor
+earned against production crossed into a rehearsal server and asked it
+for events after 265579 when its newest was 2743 -- served an empty
+list, for ever, while every surface read healthy. The host is in the
+key, and `outbound` returns `latest` (its own high-water mark, which
+`cursor` is not -- that echoes `since` back) so an agent ahead of the
+host restarts at 0. An unattributable legacy cursor is never
+inherited: re-reading is deduped by `note_inbound` and costs one pass,
+while skipping is silent and permanent.
 
 **Rehearsing it.** `docs/guide/local_multi_machine_test.md` and
 `agents/test/README.md`: `desktop\Test Dashboard (new DB).bat` serves a new
