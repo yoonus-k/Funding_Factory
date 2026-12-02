@@ -92,25 +92,26 @@ class HttpBus:
         # The old key is read once as a fallback, so an agent that upgrades
         # in place does not re-read its whole production history.
         self._cursor_key = f"bus_cursor:{role}@{self._host_tag()}"
-        self._cursor = store.get(self._cursor_key, "")
-        if not self._cursor:
-            legacy = store.get(f"bus_cursor:{role}", "0")
-            # Only inherit it if this IS the host it was earned against.
-            # There is no record of which that was, so the safe reading is
-            # "the first host to ask for it" -- recorded here, once.
-            owner = store.get("bus_cursor_owner", "")
-            if not owner:
-                store.put("bus_cursor_owner", self._host_tag())
-                self._cursor = legacy
-            elif owner == self._host_tag():
-                self._cursor = legacy
-            else:
-                log.warning(
-                    "control host changed to %s - starting its event cursor "
-                    "at 0 rather than inheriting %s's. Nothing is lost; the "
-                    "other host's cursor is kept under its own key.",
-                    self.base_url, owner)
-                self._cursor = "0"
+        self._cursor = store.get(self._cursor_key, "0")
+
+        # **AN UNATTRIBUTABLE CURSOR IS NOT INHERITED**, and the first
+        # version of this fix inherited one and reproduced the bug.
+        #
+        # The old key was `bus_cursor:{role}` with no host in it, so there
+        # is no record of which ledger earned it. That version guessed
+        # "the first host to ask owns it" -- and the first host to ask was
+        # the rehearsal server, which duly adopted production's 265579 and
+        # was served nothing, exactly as before.
+        #
+        # The two errors are not symmetrical, which is what decides it:
+        #
+        #   re-read events  -> `note_inbound` dedupes them. Costs one pass.
+        #   skip events     -> silent, permanent, and a prop order sits
+        #                      unhedged while every surface reads healthy.
+        #
+        # So an unkeyed cursor is dropped and this host starts at 0. The
+        # legacy value is left in the store untouched, as the record of
+        # what happened, and nothing reads it.
         # Why the last mandate fetch came back empty, in the server's own words.
         # Without it every cause looks the same from the log: a lineage that was
         # deleted, one that never opened, and a cable pulled out of the wall.

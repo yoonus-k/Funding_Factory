@@ -367,6 +367,28 @@ def test_the_event_cursor_belongs_to_a_control_host(tmp_path):
     assert again._cursor == "265579"
 
 
+def test_an_unattributable_cursor_is_never_inherited(tmp_path):
+    """**THE FIRST VERSION OF THE FIX REPRODUCED THE BUG.**
+
+    The old key `bus_cursor:{role}` has no host in it, so nothing records
+    which ledger earned it. Guessing "the first host to ask owns it" let
+    the REHEARSAL server adopt production's 265579 and be served nothing,
+    exactly as before.
+
+    The two errors are not symmetrical, and that decides it: re-reading
+    events is deduped by `note_inbound` and costs one pass; skipping them
+    is silent, permanent, and leaves a prop order unhedged while every
+    surface reads healthy.
+    """
+    st = _store(tmp_path)
+    st.put("bus_cursor:hedge", "265579")        # the unkeyed leftover
+
+    bus = _bus(st, "http://127.0.0.1:8082")
+    assert bus._cursor == "0", "an unkeyed cursor must not be adopted"
+    # ...and it is left in place as the record of what happened.
+    assert st.get("bus_cursor:hedge", "") == "265579"
+
+
 def test_the_host_tag_is_identity_not_spelling(tmp_path):
     """Scheme and path are not identity: the same box over http and https
     is the same ledger, and two cursors for it would re-read history."""
