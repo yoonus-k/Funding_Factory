@@ -1387,6 +1387,39 @@ class PairGuard:
     #: path asked for, or it would spend its life undoing them.
     bracket_buffer_pct: float = 0.0
 
+    def _parity_close_event(self, pair, why: str) -> Event:
+        """A `HEDGE_CLOSED` for a mirror that left on its own.
+
+        **THE ORDINARY EXIT REPORTED NOTHING, AND IT IS THE COMMON ONE.**
+        When a mirror closes at its own bracket and the prop leg has gone
+        too, `sweep` settled the pair locally and moved on -- no event, so
+        the control host never learned the hedge had closed, let alone
+        for how much. Measured on the rehearsal fleet: eight settled
+        pairs, every `realised_pnl` 0.00, `hedge_stage.hedge_pnl` 0.00,
+        RECOVERED reading 0.00 with the cover already spent, and the
+        journey booking the full fee as the result.
+
+        The money was made and never written down. `closed_pnl` reads it
+        from the terminal's own deal history -- the only place that knows
+        -- and `pnl_source` says whether we got it, because a hedge that
+        broke even and one nobody could measure are both 0.00 and the
+        ledger must not book them the same way.
+        """
+        realised, source = None, "unknown"
+        try:
+            settled = self.session.closed_pnl(pair.hedge_ticket)
+            if settled is not None:
+                realised, source = float(settled), "deal"
+        except Exception as exc:
+            log.debug("could not read the P&L of %s: %s",
+                      pair.hedge_ticket, exc)
+        return Event(kind=Kind.HEDGE_CLOSED, source_role="hedge",
+                     prop_ticket=pair.prop_ticket,
+                     hedge_ticket=pair.hedge_ticket,
+                     lineage_id=pair.lineage_id,
+                     profit=realised, reason=why,
+                     extra={"pnl_source": source})
+
     def _how_the_hedge_went(self, pair: Pair) -> tuple[str, str]:
         """Did the mirror exit at its own stop, or for some other reason?
 
@@ -1624,8 +1657,17 @@ class PairGuard:
                     # way there is nothing uncovered and nothing to shout
                     # about: this is the ordinary parity exit.
                     self._naked_since.pop(pair.prop_ticket, None)
-                    store.set_state(pair.prop_ticket, "closed",
-                                    "hedge leg closed first")
+                    why = "hedge leg closed first"
+                    store.set_state(pair.prop_ticket, "closed", why)
+                    # **AND TELL THE CONTROL HOST WHAT IT MADE.** This
+                    # path used to `continue` in silence, so the most
+                    # ordinary settlement there is -- both legs gone --
+                    # booked nothing: every `realised_pnl` 0.00 and the
+                    # attempt reading as the full fee lost.
+                    actions.append(Action(
+                        "closed", pair.prop_ticket, pair.hedge_ticket,
+                        detail=why,
+                        event=self._parity_close_event(pair, why)))
                     continue
                 first = self._naked_since.setdefault(pair.prop_ticket,
                                                      self.clock())
@@ -1635,6 +1677,14 @@ class PairGuard:
                 self._naked_since.pop(pair.prop_ticket, None)
                 store.set_state(pair.prop_ticket, "closed",
                                 "hedge leg closed first")
+                # Same reporting gap on the loud branch: the alert below
+                # says the prop is uncovered, and said nothing about what
+                # the mirror returned on its way out.
+                actions.append(Action(
+                    "closed", pair.prop_ticket, pair.hedge_ticket,
+                    detail="hedge leg closed first",
+                    event=self._parity_close_event(
+                        pair, "hedge leg closed first")))
                 # **AT ITS OWN STOP, OR SOMETHING ELSE?** The same sentence
                 # used to describe both, and they are not the same event. A
                 # mirror that exited at its stop did exactly what it was

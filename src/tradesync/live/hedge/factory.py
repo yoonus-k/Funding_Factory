@@ -1402,6 +1402,19 @@ def settle_open_mirrors(conn: sqlite3.Connection, account_id: int, *,
     asked: list[int] = []
     for r in rows:
         ticket = int(r["prop_ticket"])
+        # **A RECALL MUST BE RE-ISSUABLE.** The key is
+        # `HEDGE_CLOSE_REQUESTED:{ticket}`, so `INSERT OR IGNORE` makes
+        # the second request a silent no-op -- and the first one can be
+        # missed: an agent that is down, or a cursor already past the
+        # row, never sees it, and the pair sits open for ever while the
+        # record says a close was asked for. Exactly that happened here,
+        # because the event was not served to the hedge role at all.
+        #
+        # So a fresh request REPLACES any earlier one for the ticket. The
+        # pair's own state is the guard against closing twice: a settled
+        # pair is not in `_UNSETTLED` and is never asked again.
+        conn.execute("DELETE FROM factory_event WHERE key=?",
+                     (f"HEDGE_CLOSE_REQUESTED:{ticket}",))
         conn.execute(
             """INSERT OR IGNORE INTO factory_event (key, kind, prop_ticket,
                    payload, source_node, at_ts, received_at)
@@ -3637,7 +3650,21 @@ def outbound(conn: sqlite3.Connection, *, since: str, for_role: str) -> dict:
              "PROP_MODIFIED", "PROP_CLOSED", "PROP_SNAPSHOT",
              "PROP_ACCOUNT_DISABLED",
              # Server -> hedge role. The operator's click on a held pair.
-             "HEDGE_CONFIRMED"])
+             "HEDGE_CONFIRMED",
+             # **AND THE RECALL, which was written and never delivered.**
+             # `close_hedge` has written `HEDGE_CLOSE_REQUESTED` since the
+             # ✕ on Live pairs was built, and this list -- the only thing
+             # that hands an event to the hedge role -- never carried it.
+             # So the button wrote a row, audited it, reported success and
+             # the mirror stayed in the market. `settle_open_mirrors` uses
+             # the same event, so a blown lineage's cover would have been
+             # recalled on paper only.
+             #
+             # It is the one case where "the control host holds no
+             # terminal, so this is a request rather than a result" hid
+             # the fault: a request that is never collected looks exactly
+             # like one still in flight.
+             "HEDGE_CLOSE_REQUESTED"])
     q = ",".join("?" * len(want))
     rows = conn.execute(
         f"SELECT event_id, payload FROM factory_event "

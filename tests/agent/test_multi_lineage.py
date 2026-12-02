@@ -447,3 +447,67 @@ def test_a_cursor_past_the_hosts_newest_event_resets_itself(tmp_path):
     bus._get = lambda path: {"events": [], "cursor": 265579}
     bus.poll(lambda ev: None)
     assert bus._cursor == "265579"
+
+
+def test_the_hedge_is_served_the_recall_it_is_asked_to_act_on():
+    """**THE ✕ ON LIVE PAIRS WROTE A ROW NOBODY COLLECTED.**
+
+    `close_hedge` has written `HEDGE_CLOSE_REQUESTED` since the button
+    was built, and `factory.outbound` -- the only thing that hands an
+    event to the hedge role -- never listed it. So the button wrote the
+    row, audited it, reported success, and the mirror stayed in the
+    market. `settle_open_mirrors` uses the same event, so a blown
+    lineage's cover would have been recalled on paper only.
+
+    It is the one case where "the control host holds no terminal, so
+    this is a request rather than a result" hid the fault: a request
+    that is never collected looks exactly like one still in flight.
+    """
+    import inspect
+    from tradesync.live.hedge import factory
+
+    src = inspect.getsource(factory.outbound)
+    hedge_list = src[src.index("if for_role == \"prop\" else"):]
+    assert "HEDGE_CLOSE_REQUESTED" in hedge_list, \
+        "the hedge role is not served the recall it is expected to act on"
+    assert "HEDGE_CONFIRMED" in hedge_list
+
+    # ...and the agent has a handler for it, or delivery is still a no-op.
+    from prop_hedge.core.events import Kind
+    from prop_hedge.roles import hedge as hedge_role
+    assert "Kind.HEDGE_CLOSE_REQUESTED" in inspect.getsource(hedge_role)
+    assert Kind.HEDGE_CLOSE_REQUESTED == "HEDGE_CLOSE_REQUESTED"
+
+
+def test_the_ordinary_exit_reports_what_the_hedge_made():
+    """**THE COMMONEST SETTLEMENT BOOKED NOTHING.**
+
+    When a mirror closes at its own bracket and the prop leg has gone
+    too, `PairGuard.sweep` settled the pair locally and moved on -- no
+    event, so the control host never learned the hedge had closed, let
+    alone for how much. Measured on the rehearsal fleet: eight settled
+    pairs, every `realised_pnl` 0.00, `hedge_stage.hedge_pnl` 0.00,
+    RECOVERED reading 0.00 with the cover already spent, and the journey
+    booking the full fee as the attempt's result. The money was made and
+    never written down.
+
+    Read from the source, because what failed was a bare `continue`: a
+    behavioural test that never reaches this branch cannot see it.
+    """
+    import inspect
+    from prop_hedge.roles import hedge as hedge_role
+
+    src = inspect.getsource(hedge_role)
+    assert "_parity_close_event" in src
+
+    # Both parity exits must report, not just the quiet one.
+    body = src[src.index("hedge leg closed first"):]
+    assert body.count("_parity_close_event") >= 2, \
+        "a parity exit still settles in silence"
+
+    # And the event must carry the figure AND where it came from: a hedge
+    # that broke even and one nobody could measure are both 0.00.
+    helper = src[src.index("def _parity_close_event"):]
+    helper = helper[:helper.index("\n    def ", 10)]
+    assert "closed_pnl" in helper and "pnl_source" in helper
+    assert "Kind.HEDGE_CLOSED" in helper
