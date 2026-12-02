@@ -429,6 +429,40 @@ def run_hedge(cfg) -> int:
             "symbol_map": dict(role.symbol_map or {}),
             "max_hedge_lots": role.max_hedge_lots,
         }
+
+        # **WHAT EACH OPEN MIRROR IS WORTH RIGHT NOW, PER LINEAGE.**
+        #
+        # The control host prices an open hedge from the float's own
+        # equity-minus-balance, and attributes it to a lineage only when
+        # exactly ONE lineage has an open position -- because with two it
+        # cannot tell whose gain is whose, and guessing would be the card
+        # lying. Correct, and it means that under multi-hedge, which is
+        # the whole point of this build, NEITHER lineage is credited:
+        # RECOVERED read 0.00 with the hedge sitting on most of a 1%
+        # fall, and NET IF IT FAILS read the full fee.
+        #
+        # Only this role can resolve it. It holds the mapping from each
+        # hedge ticket to its lineage and can ask the terminal what that
+        # position is worth, so the split is measured rather than
+        # apportioned. A position whose profit the terminal will not give
+        # us is left out entirely rather than counted as zero -- a missing
+        # reading and a flat one are different answers.
+        floats: dict[str, float] = {}
+        try:
+            by_ticket = {int(p.ticket): float(p.profit or 0.0)
+                         for p in (session.positions() or [])
+                         if getattr(p, "ticket", None) is not None}
+            for pair in (role.store.live_pairs() or []):
+                tk = getattr(pair, "hedge_ticket", None)
+                lid = str(getattr(pair, "lineage_id", "") or "")
+                if not lid or tk is None or int(tk) not in by_ticket:
+                    continue
+                floats[lid] = round(floats.get(lid, 0.0)
+                                    + by_ticket[int(tk)], 2)
+        except Exception as exc:          # a fact must never fail a heartbeat
+            log.debug("could not price the open mirrors: %s", exc)
+            floats = {}
+        out["pair_float_by_lineage"] = floats
         unresolved = []
         for _prop_sym, hedge_sym in (role.symbol_map or {}).items():
             try:

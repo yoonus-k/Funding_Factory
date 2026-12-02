@@ -6295,6 +6295,25 @@ def forget_role(conn: sqlite3.Connection, node_id: str, *,
             "last_ping": row["last_ping"]}
 
 
+def _hedge_fact(conn: sqlite3.Connection, name: str):
+    """One field out of the hedge role's latest heartbeat facts.
+
+    Returns None when the role has not reported, when it is too old to
+    send the field, or when the blob will not parse -- all of which mean
+    "not known", and none of which may raise on a read path that paints
+    a card.
+    """
+    row = conn.execute(
+        "SELECT facts FROM factory_heartbeat WHERE role='hedge' "
+        " ORDER BY last_ping DESC LIMIT 1").fetchone()
+    if row is None:
+        return None
+    try:
+        return json.loads(row["facts"] or "{}").get(name)
+    except (ValueError, TypeError):
+        return None
+
+
 def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
     """Everything the Factory tab draws.
 
@@ -6424,7 +6443,25 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
                 " WHERE state IN ('pending','open','closing','held') "
                 "   AND account_id = ?", (account["account_id"],)
             ).fetchone()["n"]
-            if mine and not others:
+            # **THE AGENT CAN SPLIT WHAT THIS HOST CANNOT.** It holds the
+            # ticket-to-lineage mapping and asks the terminal what each
+            # open mirror is worth, so with two lineages open the share is
+            # MEASURED rather than apportioned. Preferred over the float's
+            # equity-minus-balance whenever it is reported, because that
+            # figure is the whole float and cannot be divided here.
+            #
+            # Without it, `mine and not others` meant that under
+            # multi-hedge -- the entire point of this build -- NEITHER
+            # lineage was credited: RECOVERED read 0.00 with the hedge
+            # sitting on most of a 1% fall, and NET IF IT FAILS read the
+            # full fee. Correct caution, wrong answer.
+            reported = _hedge_fact(conn, "pair_float_by_lineage")
+            key = str(account["account_id"])
+            if isinstance(reported, dict) and key in reported:
+                unrealised = float(reported[key] or 0.0)
+            elif mine and not others:
+                # The older path, still right when one lineage is open and
+                # the agent is too old to report the split.
                 hrow = active_hedge_account(conn)
                 if hrow is not None:
                     hacct = _hedge_account_row(conn, hrow)
