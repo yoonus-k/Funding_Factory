@@ -1484,7 +1484,7 @@ def ingest(conn: sqlite3.Connection, events: list[dict], *,
         # disk for a replay. Losing one event's EFFECT is recoverable; losing
         # the pipeline is not.
         try:
-            _apply_event(conn, raw)
+            _apply_event(conn, raw, node_id=node_id)
             applied += 1
         except Exception as exc:
             failed += 1
@@ -1574,9 +1574,29 @@ def _resolve_lineage(conn: sqlite3.Connection, claimed) -> int | None:
     wanted = int(want)
     if wanted == active:
         return active
-    row = conn.execute("""SELECT a.account_id FROM prop_account a
-                            JOIN hedge_ledger l USING (account_id)
-                           WHERE a.account_id=? AND a.closed_at IS NULL""",
+    # **A CLAIM THAT NAMES A REAL ACCOUNT IS FILED UNDER THAT ACCOUNT,
+    # OPEN OR CLOSED**, and requiring `closed_at IS NULL` here was a
+    # money bug rather than a tidiness one.
+    #
+    # The agent for a blown lineage keeps running -- the terminal is
+    # still logged in and still reporting every few seconds. Its
+    # snapshots claim their own lineage, that lineage is closed, the
+    # lookup missed, and every one of them was refiled onto whichever
+    # lineage happened to be ACTIVE. Measured on the rehearsal fleet:
+    # account 2 blew at 98,624.40 and its agent went on reporting, so
+    # `prop_account.balance` for account 1 -- a live, untouched
+    # evaluation sitting at 99,001.00 -- was overwritten with 98,624.40
+    # every five seconds. The card read ACCOUNT #1 above account 2's
+    # equity, and `peak_balance` and `max_drawdown_pct` are MAX
+    # accumulators, so the damage does not wash out on the next tick.
+    #
+    # "Closed" means the evaluation ended, not that the row is gone. The
+    # events still belong to it; nothing downstream is harmed by a dead
+    # account's own balance being correct, and everything is harmed by a
+    # live one's being wrong. The fallback below is for a claim that
+    # names NOTHING, which is the only case where there is nothing
+    # better to do.
+    row = conn.execute("SELECT account_id FROM prop_account WHERE account_id=?",
                        (wanted,)).fetchone()
     if row is not None:
         return int(row["account_id"])
@@ -1609,10 +1629,78 @@ def _resolve_lineage(conn: sqlite3.Connection, claimed) -> int | None:
     return active
 
 
-def _apply_event(conn: sqlite3.Connection, ev: dict) -> None:
+def _account_for_node(conn: sqlite3.Connection, node_id) -> int | None:
+    """Which prop account a reporting node is actually logged into.
+
+    **A LOGIN IS IDENTITY; A LINEAGE CLAIM IS A GUESS**, and the guess
+    overwrote a live account's books.
+
+    A prop agent stamps its events with the lineage its mandate names.
+    When its own lineage ends, `lineage_id: auto` means "follow whatever
+    is open" -- which is one answer for one challenge and, for an agent
+    sitting on a DIFFERENT broker account, a claim on somebody else's
+    ledger. Measured on the rehearsal fleet: account 2 blew, its terminal
+    kept reporting, `auto` resolved to the only lineage still open, and
+    account 1 -- untouched, live, sitting at 99,001.00 -- had its balance
+    and equity overwritten with 98,624.40 every five seconds. The card
+    read ACCOUNT #1 above account 2's numbers, and `peak_balance` and
+    `max_drawdown_pct` are MAX accumulators, so it does not wash out.
+
+    The node's heartbeat carries the broker login the terminal is really
+    on, and `prop_account.broker_login` says whose that is. That pairing
+    cannot be guessed wrong: it is two facts, not an inference. When
+    either is missing there is nothing to check and the caller falls back
+    to the claim, which is the behaviour every single-agent box has had.
+    """
+    if not node_id:
+        return None
+    row = conn.execute(
+        "SELECT facts FROM factory_heartbeat WHERE node_id=?",
+        (str(node_id),)).fetchone()
+    if row is None:
+        return None
+    try:
+        login = json.loads(row["facts"] or "{}").get("broker_login")
+    except (ValueError, TypeError):
+        return None
+    if not login:
+        return None
+    hit = conn.execute(
+        "SELECT account_id FROM prop_account WHERE broker_login=?",
+        (str(login),)).fetchone()
+    if hit is not None:
+        return int(hit["account_id"])
+
+    # **A NODE REPORTING A LOGIN NO ACCOUNT CLAIMS IS THE WHOLE FAULT,
+    # ONE STEP EARLIER.** The accounts were added with placeholder
+    # logins -- `pending-1`, `pending-2` -- so nothing tied a terminal to
+    # an account, the resolver fell through to the lineage the agent
+    # claimed, and a blown account's `auto` mandate pointed at the only
+    # lineage still open. One account's balance then landed on another's
+    # row every five seconds.
+    #
+    # The placeholder looked cosmetic on the fleet table. It was the
+    # missing link that made the corruption possible, so it is said out
+    # loud rather than left to be noticed.
+    safety.raise_alert(
+        conn, "node_login_unknown", "warn",
+        f"{node_id} is reporting broker login {login}, which no prop "
+        f"account claims. Until an account records it, this node's "
+        f"events are filed by the lineage it claims rather than by who "
+        f"it is -- and an agent whose own lineage has ended will claim "
+        f"somebody else's. Set it with the pencil on the fleet row.",
+        f"node_login_unknown:{node_id}")
+    return None
+
+
+def _apply_event(conn: sqlite3.Connection, ev: dict,
+                 node_id: str | None = None) -> None:
     kind = ev.get("kind")
     ticket = ev.get("prop_ticket")
-    account_id = _resolve_lineage(conn, ev.get("lineage_id"))
+    # The login the node is on beats the lineage it believes it is
+    # trading. See `_account_for_node`.
+    account_id = (_account_for_node(conn, node_id)
+                  or _resolve_lineage(conn, ev.get("lineage_id")))
     # **AND IF NO LINEAGE IS OPEN, THE PAIR'S OWN ROW STILL KNOWS.** Every
     # statement below is scoped by `account_id` since the key became
     # composite, so leaving it None would make a late event about a closed
