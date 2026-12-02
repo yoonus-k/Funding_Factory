@@ -24,6 +24,7 @@ import sqlite3
 import os
 from datetime import datetime, timedelta
 
+from tradesync.live import build
 from tradesync.live.copier import control
 from tradesync.live.copier import executions
 from tradesync.live.hedge import factory
@@ -1346,7 +1347,12 @@ def health():
                  # place it can be seen. A count, not a reason, like the rest
                  # of this endpoint -- `notify` carries whether it is a fault.
                  "notify_dropped_critical": channel.get(
-                     "dropped_critical", 0)},
+                     "dropped_critical", 0),
+                 # **WHICH CODE THIS PROCESS ACTUALLY LOADED.** A stale
+                 # API serves old handlers and looks perfectly healthy;
+                 # an evening went into reading source that was already
+                 # correct on disk while the running server was not it.
+                 "build": build.build_id()},
     )
 
 

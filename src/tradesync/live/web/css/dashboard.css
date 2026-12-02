@@ -3569,3 +3569,16 @@
     text-align: start;
 }
 .form-error[hidden] { display: none; }
+
+
+/* A stale server or a cached page renders perfectly, so the only way to
+   see it is to be told. Across the top, above everything, because it
+   invalidates whatever is underneath it. */
+.build-warning {
+    background: var(--warn-bg, #3a2a00);
+    color: var(--ink-strong, #fff);
+    border-bottom: 1px solid var(--panel-border);
+    padding: 10px 16px;
+    font-size: 13px;
+    text-align: center;
+}
