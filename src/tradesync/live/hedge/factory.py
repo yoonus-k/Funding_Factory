@@ -936,6 +936,22 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
         if not closed.get("ok", True):
             return closed
         hedger.revoke(conn, int(account_id), "lineage blown")
+        # **AND BRING THE COVER HOME.** The hedge is what repays the sunk
+        # cost; leaving it open on a dead lineage turns it from a hedge
+        # into a naked position, and books the attempt at the full fee
+        # while the money that would have offset it is still floating.
+        settled = settle_open_mirrors(
+            conn, int(account_id),
+            reason="the lineage blew - closing the cover it was holding",
+            actor=actor)
+        if settled:
+            safety.raise_alert(
+                conn, "lineage_cover_settling", "warn",
+                f"account {account_id} blew with {len(settled)} mirror(s) "
+                f"still live; a close was requested for each. The stage's "
+                f"hedge result is not final until the agent reports them.",
+                f"lineage_cover_settling:{account_id}",
+                account_id=int(account_id))
         # Retired as well as closed, so the two readings agree: a blown
         # account is finished in both senses, and `FACTORY_OWNED_IDS` would
         # otherwise go on claiming it against a `closed_at` that already
@@ -1203,6 +1219,23 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     settled = hedger.close_stage(conn, int(account_id), outcome="passed",
                                  record_as="paid_out")
     hedger.revoke(conn, int(account_id), "graduated: first payout taken")
+    # **GRADUATING RETIRES THE COVER TOO.** Same rule as a blow-up and
+    # for a stronger reason: hedging is over by this function's own
+    # docstring -- "it has paid for itself" -- so a mirror still in the
+    # market is cover for an account the factory no longer hedges. It is
+    # a naked position holding the allocator's reservation against the
+    # float, keeping the next attempt out.
+    graduated_cover = settle_open_mirrors(
+        conn, int(account_id),
+        reason="the lineage graduated - hedging is over, closing the cover",
+        actor=actor)
+    if graduated_cover:
+        safety.raise_alert(
+            conn, "lineage_cover_settling", "warn",
+            f"account {account_id} graduated with {len(graduated_cover)} "
+            f"mirror(s) still live; a close was requested for each.",
+            f"lineage_cover_settling:{account_id}",
+            account_id=int(account_id))
 
     # **HANDED OVER, NOT CLOSED.** This used to call `account_close`, which
     # sets `closed_at` -- and `router.evaluate` drops anything with a
@@ -1319,6 +1352,72 @@ def confirm(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                   "server", now(), now()))
     safety.audit(conn, actor, "factory.confirm", "hedge_position", ticket)
     return {"ok": True, "prop_ticket": ticket}
+
+
+#: The pair states that still have a position in the market to settle.
+#: `pending` is a resting mirror -- cancelling it is as much a settlement
+#: as closing a filled one, and leaving it armed on a dead lineage is how
+#: a hedge fills for an account that no longer exists.
+_UNSETTLED = ("pending", "open", "closing", "held")
+
+
+def settle_open_mirrors(conn: sqlite3.Connection, account_id: int, *,
+                        reason: str, actor: str = "factory") -> list[int]:
+    """Close every mirror still live on a lineage that has ended.
+
+    **THE HEDGE IS THE MONEY THAT REPAYS THE SUNK COST, AND IT WAS BEING
+    LEFT IN THE MARKET.** `blow` settled the ledger, retired it and
+    closed the account, and said nothing to the terminal -- so the
+    mirrors stayed open. Measured on the rehearsal fleet: account 2 blew
+    at 98,624.40 with its mirror `2922284698` still sitting there, the
+    stage booked `hedge_pnl 0.00`, and the journey read the full -600.00
+    fee as the result of an attempt whose cover was still floating.
+
+    That is not a reporting gap. An open hedge on a dead lineage is live
+    risk with nobody watching it: the prop account it was offsetting is
+    gone, so it is no longer a hedge at all, it is a naked position that
+    will run until something closes it. It also holds the allocator's
+    reservation against the float, starving the next attempt.
+
+    Two things it deliberately is NOT:
+
+    * **it does not wait for the stage boundary to be `passed`.** A pass
+      is handled by `graduate`, which retires the cover on its own terms;
+      this is the path where the attempt DIED and there is nothing left
+      to protect.
+    * **it does not touch the prop leg.** The factory cannot close a prop
+      position -- that is the compliance boundary and it is structural,
+      not a promise.
+
+    Returns the tickets it asked to close. The request is a command to
+    the agent, not a result: the control host holds no terminal, so the
+    money is settled when the agent reports back, and the pair row keeps
+    its state until then.
+    """
+    rows = conn.execute(
+        f"""SELECT prop_ticket, hedge_ticket, state FROM hedge_position
+             WHERE account_id = ? AND state IN
+                   ({','.join('?' * len(_UNSETTLED))})""",
+        (int(account_id), *_UNSETTLED)).fetchall()
+    asked: list[int] = []
+    for r in rows:
+        ticket = int(r["prop_ticket"])
+        conn.execute(
+            """INSERT OR IGNORE INTO factory_event (key, kind, prop_ticket,
+                   payload, source_node, at_ts, received_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (f"HEDGE_CLOSE_REQUESTED:{ticket}", "HEDGE_CLOSE_REQUESTED",
+             ticket,
+             json.dumps({"kind": "HEDGE_CLOSE_REQUESTED", "at": now(),
+                         "source_role": "server", "prop_ticket": ticket,
+                         "reason": reason}),
+             "server", now(), now()))
+        asked.append(ticket)
+    if asked:
+        safety.audit(conn, actor, "factory.settle_open_mirrors",
+                     "prop_account", str(account_id),
+                     before={"tickets": asked, "reason": reason})
+    return asked
 
 
 def close_hedge(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
@@ -6698,6 +6797,29 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
         f"SELECT * FROM hedge_position WHERE state IN ({q}) "
         f"ORDER BY prop_ticket DESC", LIVE_STATES).fetchall()]
 
+    # **EVERY PAIR THAT HAS ENDED, WHICH IS THE RECORD.** `pairs` above
+    # is only what is live, so the moment a trade settled it vanished
+    # from the page -- and a prop trade and its mirror are ONE position,
+    # so the one thing this system is for had nowhere it could be read
+    # back. "Where are my trades?" had no answer but SQL.
+    #
+    # One row per prop trade, carrying its own mirror beside it: the two
+    # tickets, the two entry prices, the basis between them, the K it
+    # was sized at, what the hedge returned and what it cost. That
+    # correlation is the point -- a hedge result with no prop trade next
+    # to it is a number nobody can check.
+    #
+    # Capped, newest first: this table grows for the life of the factory
+    # and the page wants the recent record, not all of it.
+    pair_log = [dict(r) for r in conn.execute(
+        """SELECT h.*, s.stage AS stage_name, a.label AS account_label
+             FROM hedge_position h
+             LEFT JOIN hedge_stage s ON s.stage_id = h.stage_id
+             LEFT JOIN prop_account a ON a.account_id = h.account_id
+            ORDER BY COALESCE(h.closed_at, h.opened_at) DESC,
+                     h.prop_ticket DESC
+            LIMIT 300""").fetchall()]
+
     history = [dict(r) for r in conn.execute("""
         SELECT a.account_id, a.firm_id, a.phase, a.status, a.close_reason,
                a.closed_at,
@@ -6863,7 +6985,7 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
             # and the only thing that stops a second lineage being
             # invisible on a page built entirely around the first.
             "lineages": lineage_summaries(conn),
-            "pairs": pairs, "history": history,
+            "pairs": pairs, "pair_log": pair_log, "history": history,
             "roles": roles, "policy": pol, "effectiveness": eff,
             # TODAY, on the same 4-second poll. No new endpoint and no second
             # clock: the daily limit is part of "what is on the line", and a

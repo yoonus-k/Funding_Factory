@@ -5635,6 +5635,61 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-pairs-empty').textContent =
                 pairs.length ? '' : 'no live pairs';
 
+            // -- the record: every pair, settled or not ----------------------
+            /* Live pairs empties the moment a trade settles, so the thing
+               this system exists to do had nowhere it could be read back.
+               The prop trade and its mirror are ONE position, so they are
+               one row -- a hedge P&L with no prop trade beside it is a
+               number nobody can check. */
+            const plog = d.pair_log || [];
+            const accSel = document.getElementById('pairlog-account');
+            const stSel = document.getElementById('pairlog-state');
+            /* Rebuild the account filter only when the set of accounts
+               changes, or every 2s poll would reset the operator's choice
+               mid-read. Same rule the fleet table's selects follow. */
+            const accIds = [...new Set(plog.map(p => p.account_id))].sort();
+            const sig = accIds.join(',');
+            if (accSel.dataset.sig !== sig) {
+                accSel.dataset.sig = sig;
+                const keep = accSel.value;
+                accSel.innerHTML = '<option value="">every account</option>'
+                    + accIds.map(a => `<option value="${a}">account ${a}</option>`).join('');
+                accSel.value = keep;
+            }
+            const wantAcc = accSel.value, wantState = stSel.value;
+            const shown = plog.filter(p =>
+                (!wantAcc || String(p.account_id) === wantAcc)
+                && (!wantState || String(p.state) === wantState));
+            document.getElementById('factory-pairlog').innerHTML = shown.map(p => {
+                const net = (p.realised_pnl == null) ? null
+                    : Number(p.realised_pnl) + Number(p.runon_pnl || 0);
+                const when = p.closed_at || p.opened_at;
+                return `<tr>
+                    <td class="hint">${escapeHtml((when || '').slice(5, 19).replace('T', ' '))}</td>
+                    <td>#${p.account_id ?? '—'}</td>
+                    <td class="hint">${escapeHtml(p.stage_name || p.stage || '—')}</td>
+                    <td>${p.prop_ticket ?? '—'}</td>
+                    <td>${p.hedge_ticket ?? '<span class="unset">never placed</span>'}</td>
+                    <td>${escapeHtml(p.prop_side || '')}${
+                        p.hedge_side ? ' → <b>' + escapeHtml(p.hedge_side) + '</b>' : ''}</td>
+                    <td class="num">${fNum(p.lots, 2)}</td>
+                    <td class="num">${fNum(p.prop_entry, 2)}</td>
+                    <td class="num">${fNum(p.hedge_entry, 2)}</td>
+                    <td class="num">${p.basis_points == null ? '—'
+                        : fNum(p.basis_points, 0) + ' pts'}</td>
+                    <td class="num">${fNum(p.k_at_open, 2)}</td>
+                    <td class="num ${net == null ? '' : (net < 0 ? 'bad' : 'good')}">${
+                        net == null ? '—' : fNum(net, 2)}</td>
+                    <td class="num">${fNum(p.exec_cost, 2)}</td>
+                    <td>${escapeHtml(p.state || '')}</td>
+                </tr>`;
+            }).join('');
+            document.getElementById('factory-pairlog-empty').textContent =
+                shown.length
+                    ? `${shown.length} of ${plog.length} pair(s), newest first`
+                    : (plog.length ? 'nothing matches those filters'
+                                   : 'no pairs recorded yet');
+
             // -- friction: what the cover costs to run -------------------------
             /* **EIGHT CARDS THAT WERE TWO SUBJECTS.** The friction allowance
                and its three inputs answer "what does the cover cost"; the
@@ -7169,6 +7224,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                     renderFactory();
                 }
             });
+
+        for (const id of ['pairlog-account', 'pairlog-state']) {
+            document.getElementById(id)
+                .addEventListener('change', () => renderFactory());
+        }
 
         document.getElementById('journey-stages')
             .addEventListener('click', (e) => {

@@ -1073,6 +1073,45 @@
             <div class="panel-foot hint" id="factory-pairs-empty"></div>
         </div>
 
+        <!-- **THE RECORD, not just what is live.** Live pairs empties the
+             moment a trade settles, so the one thing this system exists to
+             do had nowhere it could be read back afterwards. One row per
+             prop trade with ITS OWN mirror beside it: both tickets, both
+             entries, the basis, the K it was sized at, and what the hedge
+             returned -- a hedge result with no prop trade next to it is a
+             number nobody can check. -->
+        <div class="panel">
+            <div class="panel-head">
+                <h3>&#128220; Trade &amp; hedge history</h3>
+                <span class="hint">one row per prop trade with the mirror it
+                    was paired to &mdash; the correlation is the point</span>
+                <span class="spacer"></span>
+                <select id="pairlog-account" class="mini"></select>
+                <select id="pairlog-state" class="mini">
+                    <option value="">any state</option>
+                    <option value="closed">closed</option>
+                    <option value="open">still open</option>
+                    <option value="refused">refused</option>
+                    <option value="cancelled">never traded</option>
+                </select>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>when</th><th>acct</th><th>stage</th>
+                        <th>prop</th><th>hedge</th>
+                        <th>side</th><th class="num">lots</th>
+                        <th class="num">prop in</th><th class="num">hedge in</th>
+                        <th class="num">basis</th><th class="num">K</th>
+                        <th class="num">hedge P&amp;L</th>
+                        <th class="num">cost</th><th>state</th>
+                    </tr></thead>
+                    <tbody id="factory-pairlog"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="factory-pairlog-empty"></div>
+        </div>
+
         </div><!-- /fsub-now -->
 
         <!-- ============== PREFLIGHT: will the next trade be hedged ========= -->
