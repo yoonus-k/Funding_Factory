@@ -326,3 +326,55 @@ def test_the_no_mandate_branch_reports_rather_than_returning():
     branch = src[start:start + 2600]
     assert "_report(bus" in branch, "the no-mandate branch reports nothing"
     assert "Kind.HEDGE_REFUSED" in branch
+
+
+def _store(tmp_path):
+    from prop_hedge.core.store import Store
+    return Store(tmp_path / "s.db")
+
+
+def _bus(store, url, role="hedge"):
+    from prop_hedge.bus.http import HttpBus
+    return HttpBus(base_url=url, node_id="n", dashboard_key="k",
+                   store=store, role=role)
+
+
+def test_the_event_cursor_belongs_to_a_control_host(tmp_path):
+    """**THE CURSOR CROSSED FROM PRODUCTION TO A REHEARSAL HOST.**
+
+    One state directory serves every host the agent is pointed at, and
+    the cursor was keyed by ROLE alone. After a spell against production
+    the hedge asked the test host for events `since=265579`; the test
+    host's newest event was 2743, so it was served an empty list. Not an
+    error, not a refusal -- nothing, for ever. A prop order sat unhedged
+    while the agent reported itself online, linked and holding both
+    mandates, all of which was true.
+    """
+    st = _store(tmp_path)
+
+    prod = _bus(st, "https://sync.example.com")
+    prod._cursor = "265579"
+    st.put(prod._cursor_key, prod._cursor)
+
+    # The rehearsal host gets its own cursor and starts from the beginning.
+    test = _bus(st, "http://127.0.0.1:8082")
+    assert test._cursor_key != prod._cursor_key
+    assert test._cursor == "0", "a new host must not inherit the old cursor"
+
+    # ...and going back resumes exactly where production left off, which
+    # is what makes this better than clearing the cursor on a change.
+    again = _bus(st, "https://sync.example.com")
+    assert again._cursor == "265579"
+
+
+def test_the_host_tag_is_identity_not_spelling(tmp_path):
+    """Scheme and path are not identity: the same box over http and https
+    is the same ledger, and two cursors for it would re-read history."""
+    from prop_hedge.bus.http import HttpBus
+
+    same = {HttpBus._tag_for("https://sync.example.com"),
+            HttpBus._tag_for("http://sync.example.com"),
+            HttpBus._tag_for("https://sync.example.com/")}
+    assert len(same) == 1
+    assert HttpBus._tag_for("http://127.0.0.1:8082") != \
+           HttpBus._tag_for("http://127.0.0.1:8081"), "the port IS identity"

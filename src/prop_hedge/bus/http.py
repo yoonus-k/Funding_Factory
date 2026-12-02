@@ -45,6 +45,22 @@ Handler = Callable[[Event], None]
 
 
 class HttpBus:
+    @staticmethod
+    def _tag_for(base_url: str) -> str:
+        """A short, stable name for one control host.
+
+        Host and port only: the scheme and the path are not identity (the
+        same box over http and https is the same ledger), and a full URL
+        in a key is unreadable the one time somebody opens this database
+        to find out what went wrong.
+        """
+        from urllib.parse import urlsplit
+        p = urlsplit(base_url if "//" in base_url else "//" + base_url)
+        return (p.netloc or base_url).lower() or "unknown"
+
+    def _host_tag(self) -> str:
+        return self._tag_for(self.base_url)
+
     def __init__(self, *, base_url: str, node_id: str, dashboard_key: str,
                  store: Store, role: str, timeout: float = 5.0,
                  verify_tls: bool = True) -> None:
@@ -54,7 +70,47 @@ class HttpBus:
         self.store = store
         self.role = role
         self.timeout = timeout
-        self._cursor = store.get(f"bus_cursor:{role}", "0")
+        # **THE CURSOR BELONGS TO A CONTROL HOST, NOT TO A ROLE**, and
+        # keying it by role alone cost an evening.
+        #
+        # One state directory is shared by every host this agent is ever
+        # pointed at. Point it at a rehearsal server after it has been
+        # talking to production and it carries production's cursor across:
+        # the hedge asked the test host for events `since=265579`, the test
+        # host's newest event was 2743, and it was served NOTHING. Not an
+        # error, not a refusal, not a log line -- an empty list, for ever.
+        # A prop order sat unhedged on the page while the agent reported
+        # itself online, linked, holding both mandates and perfectly
+        # healthy, which it was. It simply had nothing to answer.
+        #
+        # The host is in the key now, so each one has its own cursor:
+        # switching to a rehearsal host starts at 0 and reads everything,
+        # switching back resumes exactly where production left off. Nothing
+        # is discarded and the move is reversible, which is what makes this
+        # better than clearing the cursor on a change.
+        #
+        # The old key is read once as a fallback, so an agent that upgrades
+        # in place does not re-read its whole production history.
+        self._cursor_key = f"bus_cursor:{role}@{self._host_tag()}"
+        self._cursor = store.get(self._cursor_key, "")
+        if not self._cursor:
+            legacy = store.get(f"bus_cursor:{role}", "0")
+            # Only inherit it if this IS the host it was earned against.
+            # There is no record of which that was, so the safe reading is
+            # "the first host to ask for it" -- recorded here, once.
+            owner = store.get("bus_cursor_owner", "")
+            if not owner:
+                store.put("bus_cursor_owner", self._host_tag())
+                self._cursor = legacy
+            elif owner == self._host_tag():
+                self._cursor = legacy
+            else:
+                log.warning(
+                    "control host changed to %s - starting its event cursor "
+                    "at 0 rather than inheriting %s's. Nothing is lost; the "
+                    "other host's cursor is kept under its own key.",
+                    self.base_url, owner)
+                self._cursor = "0"
         # Why the last mandate fetch came back empty, in the server's own words.
         # Without it every cause looks the same from the log: a lineage that was
         # deleted, one that never opened, and a cable pulled out of the wall.
@@ -178,7 +234,7 @@ class HttpBus:
                 n += 1
         if (cur := body.get("cursor")) is not None:
             self._cursor = str(cur)
-            self.store.put(f"bus_cursor:{self.role}", self._cursor)
+            self.store.put(self._cursor_key, self._cursor)
         return n
 
     def fetch_mandates(self) -> list[dict[str, Any]] | None:
