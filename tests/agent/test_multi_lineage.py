@@ -400,3 +400,50 @@ def test_the_host_tag_is_identity_not_spelling(tmp_path):
     assert len(same) == 1
     assert HttpBus._tag_for("http://127.0.0.1:8082") != \
            HttpBus._tag_for("http://127.0.0.1:8081"), "the port IS identity"
+
+
+def test_a_cursor_past_the_hosts_newest_event_resets_itself(tmp_path):
+    """**CLEARING THE KEY BY HAND DID NOT HOLD.** The running process
+    keeps the number in memory and writes it back on the next poll, so
+    the agent itself has to notice.
+
+    And it must compare against `latest`, the host's own high-water
+    mark -- NOT `cursor`, which echoes `since` straight back when there
+    are no rows and therefore always equals ours. The first version of
+    this check compared cursors, could never fire, and was proved inert
+    against the real server before it was believed.
+    """
+    st = _store(tmp_path)
+    bus = _bus(st, "http://127.0.0.1:8082")
+
+    # A cursor from another ledger: ahead of everything this host has.
+    bus._cursor = "265579"
+    bus._get = lambda path: {"events": [], "latest": 3168, "cursor": 265579}
+    assert bus.poll(lambda ev: None) == 0
+    assert bus._cursor == "0", "a cursor past the host's own must reset"
+    assert st.get(bus._cursor_key, "") == "0", "and be written down"
+
+    # A cursor behind the host is ordinary and is left alone.
+    bus._cursor = "100"
+    bus._get = lambda path: {"events": [], "latest": 3168, "cursor": 100}
+    bus.poll(lambda ev: None)
+    assert bus._cursor == "100"
+
+    # Equal is not ahead: a fully caught-up agent must not reset itself
+    # every poll, which would re-read the whole ledger for ever.
+    bus._cursor = "3168"
+    bus._get = lambda path: {"events": [], "latest": 3168, "cursor": 3168}
+    bus.poll(lambda ev: None)
+    assert bus._cursor == "3168"
+
+    # A non-numeric cursor is opaque by contract: never guessed at.
+    bus._cursor = "abc"
+    bus._get = lambda path: {"events": [], "latest": "zzz", "cursor": "zzz"}
+    bus.poll(lambda ev: None)
+    assert bus._cursor == "zzz"
+
+    # A host too old to send `latest` is left alone rather than reset.
+    bus._cursor = "265579"
+    bus._get = lambda path: {"events": [], "cursor": 265579}
+    bus.poll(lambda ev: None)
+    assert bus._cursor == "265579"

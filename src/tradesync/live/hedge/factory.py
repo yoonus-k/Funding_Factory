@@ -3438,8 +3438,20 @@ def outbound(conn: sqlite3.Connection, *, since: str, for_role: str) -> dict:
         f"SELECT event_id, payload FROM factory_event "
         f"WHERE event_id > ? AND kind IN ({q}) ORDER BY event_id LIMIT 500",
         (int(since or 0), *want)).fetchall()
+    # **`latest` IS THIS HOST'S HIGH-WATER MARK, and `cursor` is not.**
+    # With no rows the cursor echoes `since` straight back, so a caller
+    # carrying a cursor from a DIFFERENT control host -- one state
+    # directory serves every host an agent is pointed at -- cannot tell
+    # "nothing new" from "I am asking about a ledger that is not yours".
+    # Measured: a hedge asked this host for events after 265579 when its
+    # newest was 3168, was served an empty list on every poll, and sat
+    # there reporting online, linked and healthy while a prop order went
+    # unhedged. The agent compares against this and restarts at 0.
+    latest = conn.execute(
+        "SELECT COALESCE(MAX(event_id), 0) FROM factory_event").fetchone()[0]
     return {"events": [json.loads(r["payload"]) for r in rows],
-            "cursor": rows[-1]["event_id"] if rows else int(since or 0)}
+            "cursor": rows[-1]["event_id"] if rows else int(since or 0),
+            "latest": int(latest)}
 
 
 def heartbeat(conn: sqlite3.Connection, body: dict, *, node_id: str) -> dict:

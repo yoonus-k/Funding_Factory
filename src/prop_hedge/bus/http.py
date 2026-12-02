@@ -41,6 +41,15 @@ from prop_hedge.core.events import Event
 from prop_hedge.core.store import Store
 
 log = logging.getLogger(__name__)
+
+
+def _as_int(v):
+    """A cursor as a number, or None when it is not one. Cursors are
+    opaque by contract, so every comparison on them has to be optional."""
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
 Handler = Callable[[Event], None]
 
 
@@ -218,6 +227,30 @@ class HttpBus:
         except Exception as exc:
             log.debug("poll failed (control host unreachable): %s", exc)
             return 0
+
+        # **YOU CANNOT BE AHEAD OF THE HOST, so if we are, this cursor
+        # was earned somewhere else.** Clearing the stored key does not
+        # fix it -- the running process holds the number in memory and
+        # writes it back on the next poll, which is exactly what happened
+        # when it was cleared by hand. The agent has to notice.
+        #
+        # The symptom is silent and total: ask for events after 265579 on
+        # a host whose newest is 3168 and the answer is an empty list, for
+        # ever, while the agent reports online, linked and healthy. One
+        # comparison against the host's own `latest` ends it -- NOT its
+        # `cursor`, which echoes `since` straight back when there are no
+        # rows and so always equals ours. Re-reading
+        # a ledger from 0 is safe because `note_inbound` dedupes.
+        here, there = _as_int(self._cursor), _as_int(body.get("latest"))
+        if here is not None and there is not None and here > there:
+            log.warning(
+                "event cursor %s is past %s's newest event %s - it was "
+                "earned against a different control host. Restarting this "
+                "host's cursor at 0; already-seen events are deduped.",
+                here, self.base_url, there)
+            self._cursor = "0"
+            self.store.put(self._cursor_key, self._cursor)
+            return 0                      # next tick reads from the start
 
         n = 0
         for raw in body.get("events", []):
