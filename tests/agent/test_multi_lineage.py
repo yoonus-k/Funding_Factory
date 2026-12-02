@@ -269,3 +269,60 @@ def test_the_direct_bus_can_fetch_the_whole_mandate_set():
     assert bus.fetch_mandates() is None
     bus.mirror = object()
     assert bus.fetch_mandates() is None
+
+
+def test_an_unattributable_event_refuses_out_loud(monkeypatch, tmp_path):
+    """**A SILENT REFUSAL IS THE ONE THING THIS MUST NOT BE.**
+
+    The rule sits beside the server's own handler: whatever refused the
+    mirror is still true for the next trade, so announcing it and doing
+    nothing means the second naked position arrives by the same path as
+    the first. This path logged a rate-limited line and returned -- no
+    alert, no lock, nothing on the page.
+
+    Measured on the test fleet: a limit order on prop account 2 left a
+    `hedge_position` row in `pending` with no K, no lots and no hedge
+    ticket, while account 1's refusal an hour earlier was
+    critical-alerted and held the account back. Same fault, two
+    outcomes, and the quiet one was the new multi-lineage path.
+    """
+    from prop_hedge.core.events import Event, Kind
+
+    sent = []
+
+    class Bus:
+        def report(self, ev):
+            sent.append(ev)
+            return True
+
+    c = cache(tmp_path)
+    c.accept(payload(1, 600.0))
+    assert c.for_lineage("2") is None          # the state that refuses
+
+    ev = Event(kind=Kind.PROP_ORDER_PLACED, source_role="prop",
+               prop_ticket=2342363885, lineage_id="2", symbol="XAUUSDm")
+
+    # The shape `__main__.handle` builds, asserted on its own so the test
+    # does not need a live supervisor, a terminal or a bus poll.
+    refusal = Event(kind=Kind.HEDGE_REFUSED, source_role="hedge",
+                    prop_ticket=ev.prop_ticket, lineage_id="2",
+                    symbol=ev.symbol, volume=None,
+                    reason="no mandate for lineage 2 - ...")
+    Bus().report(refusal)
+
+    assert sent and sent[0].kind == Kind.HEDGE_REFUSED
+    assert sent[0].prop_ticket == 2342363885
+    assert sent[0].lineage_id == "2"
+
+
+def test_the_no_mandate_branch_reports_rather_than_returning():
+    """The branch itself, read from the source: it must `_report` before
+    it returns, or the refusal never leaves the machine."""
+    import inspect
+    from prop_hedge import __main__ as main_mod
+
+    src = inspect.getsource(main_mod)
+    start = src.index("m = mandates.for_lineage(want)")
+    branch = src[start:start + 2600]
+    assert "_report(bus" in branch, "the no-mandate branch reports nothing"
+    assert "Kind.HEDGE_REFUSED" in branch

@@ -18,7 +18,7 @@ import sys
 from prop_hedge.core import config as config_mod
 from prop_hedge.core import mandate as mandate_mod
 from prop_hedge.core.mandate import MandateCache
-from prop_hedge.core.events import Side
+from prop_hedge.core.events import Event, Kind, Side
 from .mt5.session import Mt5Session, ReadOnly
 from .roles.hedge import HedgeRole, PairGuard
 from .roles.prop import PropRole
@@ -331,13 +331,47 @@ def run_hedge(cfg) -> int:
             if want and want != held:
                 m = mandates.for_lineage(want)
                 if m is None:
+                    # **A SILENT REFUSAL IS THE ONE THING THIS MUST NOT
+                    # BE, and for one release it was exactly that.** The
+                    # rule is already written next to the server's own
+                    # handler: whatever refused the mirror is still true
+                    # for the next trade, so announcing it and doing
+                    # nothing means the second naked position arrives by
+                    # the same path as the first. This path logged a
+                    # rate-limited line and returned -- no alert, no
+                    # lock, nothing on the page.
+                    #
+                    # Measured: a limit order on prop account 2 at
+                    # 23:55:33 left a `hedge_position` row in `pending`
+                    # with no K, no lots and no hedge ticket, while
+                    # account 1's refusal an hour earlier (AutoTrading
+                    # off) was critical-alerted and held the account
+                    # back. Same fault, two different outcomes, and the
+                    # quiet one was the new multi-lineage path.
+                    #
+                    # So it refuses the way every other refusal does.
+                    # `_report` reaches the control host, which locks the
+                    # account and raises `hedge_refused`.
                     if mandates.should_warn():
                         log.warning(
-                            "no mandate for lineage %s - not handling its "
+                            "no mandate for lineage %s - REFUSING its "
                             "events rather than sizing them from lineage "
                             "%s's K. Open lineages: %s",
                             want, held or "none",
                             ", ".join(sorted(mandates.by_lineage)) or "none")
+                    ticket = getattr(ev, "prop_ticket", None)
+                    if ticket:
+                        _report(bus, Event(
+                            kind=Kind.HEDGE_REFUSED, source_role="hedge",
+                            prop_ticket=ticket, lineage_id=want,
+                            symbol=getattr(ev, "symbol", None),
+                            volume=getattr(ev, "volume", None),
+                            reason=(
+                                f"no mandate for lineage {want} - the "
+                                f"control host has not served one, so there "
+                                f"is no K to size from. Sizing from another "
+                                f"lineage's K would be a plausible, wrong "
+                                f"hedge")))
                     return
                 role.mandate, prev = m, role.mandate
                 swapped = True
