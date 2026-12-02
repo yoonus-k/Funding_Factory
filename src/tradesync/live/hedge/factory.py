@@ -3724,8 +3724,158 @@ def heartbeat(conn: sqlite3.Connection, body: dict, *, node_id: str) -> dict:
           json.dumps(body)))
     if (body.get("role") or "") == "hedge":
         _discover_hedge_account(conn, node_id, body)
+    else:
+        _adopt_prop_login(conn, node_id, body)
     _record_equity(conn, node_id, body)
     return {"ok": True}
+
+
+#: What the add-account form writes when the login is not known yet.
+#: Recognised rather than guessed at: a value that merely LOOKS unset is
+#: not the same as one this system wrote to mean "unset".
+_PLACEHOLDER_LOGIN = "pending-"
+
+
+def _login_is_unset(value) -> bool:
+    s = str(value or "").strip()
+    return (not s) or s.lower().startswith(_PLACEHOLDER_LOGIN)
+
+
+def _reports_unclaimed_login(conn: sqlite3.Connection, row) -> bool:
+    """Is this heartbeat row a prop node whose login no account claims?
+
+    Used only to count RIVALS for an unpinned adoption, so a row that
+    will not parse counts as a rival: an unreadable candidate is still a
+    reason not to be certain.
+    """
+    try:
+        login = str(json.loads(row["facts"] or "{}").get("broker_login") or "")
+    except (ValueError, TypeError):
+        return True
+    if not login.strip():
+        return False
+    return conn.execute("SELECT 1 FROM prop_account WHERE broker_login=?",
+                        (login.strip(),)).fetchone() is None
+
+
+def _adopt_prop_login(conn: sqlite3.Connection, node_id: str,
+                      body: dict) -> None:
+    """Record the broker login a prop terminal is actually on.
+
+    **THE AGENT KNOWS IT, SO NOBODY SHOULD BE RETYPING IT.** Asking the
+    operator to copy a login into the add-account form is a step that can
+    be skipped, mistyped, or left as `pending-1` -- and that placeholder
+    is exactly what let one account's balance be written onto another's
+    row, because with no login on file the server had to fall back to the
+    lineage an agent CLAIMED. The fix for that made the login
+    load-bearing; this makes it arrive by itself.
+
+    **THE SAFE RULE IS THE WHOLE POINT, because adopting the wrong one
+    recreates the bug it exists to prevent.** Three conditions, all
+    required:
+
+    * **the agent is PINNED to a lineage.** The pin is the operator
+      saying "this terminal is that account" -- the one statement of
+      intent available here. `auto` means "follow whatever is open",
+      which is precisely the guess that caused the corruption, so an
+      unpinned agent adopts nothing.
+    * **the account's login is unset or still the placeholder.** A real
+      login already on file is never overwritten: a terminal relogged
+      onto a different account must raise a conflict, not silently
+      re-point the books.
+    * **no other account already claims that login.** Two accounts on
+      one login is the same collision from the other direction.
+
+    Anything else is reported and left alone. Every adoption is audited
+    with the value it wrote, because this is the field the money is
+    attributed by.
+    """
+    login = str(body.get("broker_login") or "").strip()
+    if not login:
+        return                                   # nothing to adopt
+
+    # Already on file somewhere? Then there is nothing to do, and saying
+    # so here keeps the two rules below from re-deciding it.
+    if conn.execute("SELECT 1 FROM prop_account WHERE broker_login=?",
+                    (login,)).fetchone():
+        safety.clear_alert(conn, f"node_login_unknown:{node_id}")
+        return
+
+    want = str(body.get("lineage_id") or "").strip()
+
+    # **AND WHEN THE AGENT IS NOT PINNED, UNIQUENESS CAN STAND IN FOR
+    # INTENT -- but only when it is genuinely unique.** `auto` states
+    # nothing, so there is no operator intent to read; what there can be
+    # instead is an absence of alternatives. One prop node reporting a
+    # login nobody claims, and exactly one account still on a
+    # placeholder, is a pairing with no second candidate, so adopting it
+    # is not a guess.
+    #
+    # Two of either makes it a coin toss, and a coin toss here is the
+    # 2 Dec corruption with a friendlier name: it is refused, named, and
+    # left for the operator, who can settle it in one click by pinning
+    # the agent's lineage.
+    if not want.isdigit():
+        unclaimed = [r for r in conn.execute(
+            "SELECT account_id, broker_login FROM prop_account "
+            " WHERE closed_at IS NULL").fetchall()
+            if _login_is_unset(r["broker_login"])]
+        others = [r["node_id"] for r in conn.execute(
+            "SELECT node_id, facts FROM factory_heartbeat "
+            " WHERE role <> 'hedge' AND node_id <> ?", (node_id,)).fetchall()
+            if _reports_unclaimed_login(conn, r)]
+        if len(unclaimed) == 1 and not others:
+            want = str(unclaimed[0]["account_id"])
+        else:
+            safety.raise_alert(
+                conn, "node_login_unknown", "warn",
+                f"{node_id} reports broker login {login}, which no account "
+                f"claims, and the agent is not pinned to a lineage so this "
+                f"host cannot tell which account it is "
+                f"({len(unclaimed)} account(s) still on a placeholder, "
+                f"{len(others)} other node(s) in the same position). Pin the "
+                f"lineage in the Funding Factory window and it records "
+                f"itself.",
+                f"node_login_unknown:{node_id}")
+            return
+
+    acct = conn.execute(
+        "SELECT account_id, broker_login FROM prop_account WHERE account_id=?",
+        (int(want),)).fetchone()
+    if acct is None:
+        return
+
+    if not _login_is_unset(acct["broker_login"]):
+        if str(acct["broker_login"]).strip() != login:
+            safety.raise_alert(
+                conn, "node_login_conflict", "warn",
+                f"{node_id} is pinned to account {want} and reports broker "
+                f"login {login}, but that account is on file as "
+                f"{acct['broker_login']}. One of the two is wrong and this "
+                f"host will not guess: the login is what every trade is "
+                f"attributed by. Fix it with the pencil on the fleet row.",
+                f"node_login_conflict:{node_id}", account_id=int(want))
+        return
+
+    taken = conn.execute(
+        "SELECT account_id FROM prop_account WHERE broker_login=? "
+        "  AND account_id<>?", (login, int(want))).fetchone()
+    if taken is not None:
+        safety.raise_alert(
+            conn, "node_login_conflict", "warn",
+            f"{node_id} is pinned to account {want} and reports broker login "
+            f"{login}, which account {taken['account_id']} already claims. "
+            f"Two accounts on one login is how one account's balance lands "
+            f"on another's row.",
+            f"node_login_conflict:{node_id}", account_id=int(want))
+        return
+
+    conn.execute("UPDATE prop_account SET broker_login=?, updated_at=? "
+                 " WHERE account_id=?", (login, now(), int(want)))
+    safety.audit(conn, node_id, "factory.adopt_prop_login", "prop_account",
+                 str(want), before={"broker_login": acct["broker_login"]},
+                 after={"broker_login": login})
+    safety.clear_alert(conn, f"node_login_unknown:{node_id}")
 
 
 def _discover_hedge_account(conn: sqlite3.Connection, node_id: str,

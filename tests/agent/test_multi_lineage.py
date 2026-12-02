@@ -511,3 +511,25 @@ def test_the_ordinary_exit_reports_what_the_hedge_made():
     helper = helper[:helper.index("\n    def ", 10)]
     assert "closed_pnl" in helper and "pnl_source" in helper
     assert "Kind.HEDGE_CLOSED" in helper
+
+
+def test_the_login_adoption_rules_are_all_present():
+    """**THE AGENT KNOWS ITS LOGIN, SO NOBODY SHOULD RETYPE IT** -- and
+    adopting the wrong one recreates the corruption it prevents.
+
+    Read from the source: the branches are guards that return, and a
+    behavioural test that never reaches one cannot see it missing.
+    """
+    import inspect
+    from tradesync.live.hedge import factory
+
+    src = inspect.getsource(factory._adopt_prop_login)
+    # A real login on file is never overwritten.
+    assert "_login_is_unset" in src and "node_login_conflict" in src
+    # Two accounts on one login is the same collision from the other side.
+    assert "already claims" in src
+    # Unpinned adopts only when there is genuinely no second candidate.
+    assert "_reports_unclaimed_login" in src
+    assert "node_login_unknown" in src
+    # And the field the money is attributed by is audited when it changes.
+    assert "adopt_prop_login" in src and "safety.audit" in src
