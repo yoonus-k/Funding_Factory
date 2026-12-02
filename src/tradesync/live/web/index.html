@@ -921,6 +921,7 @@
             <button class="subtab" data-sub="hedge">💰 Hedge
                 <span class="badge" id="badge-hedge" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
+            <button class="subtab" data-sub="trades">📒 Trades</button>
             <button class="subtab" data-sub="economics">📊 Economics</button>
             <!-- LAST OF THE TABS, and one badge for both things in it: a
                  failing preflight row means the next trade will not be hedged,
@@ -1073,6 +1074,18 @@
             <div class="panel-foot hint" id="factory-pairs-empty"></div>
         </div>
 
+
+        </div>
+
+        </div><!-- /fsub-now -->
+
+        <!-- **A TABLE THAT GROWS FOR EVER IS NOT A CARD ON A STATUS
+             PAGE.** `Now` answers "what is happening", and every row of
+             the record pushed the Agents table and Live pairs further
+             down it. The history is the thing you come to READ, so it
+             gets a tab of its own and Now goes back to being one
+             screen. -->
+        <div class="sub-panel" id="fsub-trades">
         <!-- **THE RECORD, not just what is live.** Live pairs empties the
              moment a trade settles, so the one thing this system exists to
              do had nowhere it could be read back afterwards. One row per
@@ -1110,9 +1123,7 @@
                 </table>
             </div>
             <div class="panel-foot hint" id="factory-pairlog-empty"></div>
-        </div>
-
-        </div><!-- /fsub-now -->
+        </div><!-- /fsub-trades -->
 
         <!-- ============== PREFLIGHT: will the next trade be hedged ========= -->
 

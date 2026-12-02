@@ -6305,7 +6305,8 @@ reset ${reset.accounts} account(s) to eval1 and `
         // 'agents' retired here when its table moved into Now; a browser
         // holding it falls back to 'now' rather than to a blank tab, which
         // is the rule `showSub` exists to apply.
-        const FACTORY_SUBS = ['now', 'hedge', 'journey', 'economics', 'log'];
+        const FACTORY_SUBS = ['now', 'hedge', 'journey', 'trades',
+                               'economics', 'log'];
         function showFactorySub(name) {
             factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
                 if (picked === 'journey') maybeRenderJourney(true);

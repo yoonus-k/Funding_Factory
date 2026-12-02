@@ -59,8 +59,30 @@ checks: list[bool] = []
 
 
 def ok(name: str, condition: bool, detail: str = "") -> None:
+    """Record a check and say how it went.
+
+    **A CHECK MUST NOT BE KILLABLE BY WHAT IT REPORTS.** A Windows
+    console is cp1252, and `detail` can carry anything the page does --
+    including an emoji. A single untranslated tab label (`📒
+    Trades`) raised `UnicodeEncodeError` from this very line and took
+    the whole suite down at check 400-odd: no summary, no failure list,
+    exit 1 with the last thing on screen an unrelated INFO log. The
+    suite looked hung rather than failed, and the one real finding --
+    a missing translation -- was the thing that hid itself.
+
+    The same cp1252 trap is already written down for `fleetctl`'s news
+    and notify sections. It belongs here most of all: this is the file
+    that reports the others' problems.
+    """
     checks.append(bool(condition))
-    print(f"  {'ok  ' if condition else 'FAIL'} {name}{('  ' + detail) if detail else ''}")
+    line = f"  {'ok  ' if condition else 'FAIL'} {name}{('  ' + detail) if detail else ''}"
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        # Backslash-escape what the console cannot draw. The finding
+        # survives, legibly, which is the entire job.
+        enc = sys.stdout.encoding or "ascii"
+        print(line.encode(enc, "backslashreplace").decode(enc, "replace"))
 
 
 def free_port() -> int:
