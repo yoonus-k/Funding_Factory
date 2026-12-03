@@ -227,6 +227,11 @@ def test_a_finished_accounts_terminal_does_not_take_the_next_purchase(two):
 def test_the_server_name_comes_from_the_terminal(two):
     beat(two, "p1", "prop", broker_login=100, broker_server="Exact-Name 2")
     assert login_of(two, 1) == ("100", "Exact-Name 2")
+    two.execute("UPDATE prop_account SET broker_server='exact-name2'")
+    beat(two, "p1", "prop", broker_login=100, broker_server="Exact-Name 2")
+    assert login_of(two, 1)[1] == "Exact-Name 2"       # a typo is corrected
+    beat(two, "p1", "prop", broker_login=100, broker_server="Other")
+    assert login_of(two, 1)[1] == "Exact-Name 2"       # a difference is not
 
 
 def test_two_accounts_on_one_ticket_keep_their_own_alerts(two):

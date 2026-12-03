@@ -4068,7 +4068,12 @@ def _adopt_prop_login(conn: sqlite3.Connection, node_id: str,
         safety.clear_alert(conn, f"node_login_unknown:{node_id}")
         # The terminal knows how its server is spelt; nobody has to.
         told = str(body.get("broker_server") or "").strip()
-        if told and str(held["broker_server"]) in ("", "pending"):
+        have = str(held["broker_server"] or "")
+        # Only the spacing or the case: the typo that logged a live account
+        # out twice, and never a genuinely different server.
+        typo = have != told and ("".join(have.split()).casefold()
+                                 == "".join(told.split()).casefold())
+        if told and (have in ("", "pending") or typo):
             _release_login(conn, login, told)
             conn.execute("UPDATE prop_account SET broker_server=?, updated_at=?"
                          " WHERE account_id=?",
