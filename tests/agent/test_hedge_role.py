@@ -373,6 +373,21 @@ class TestPairGuard:
         assert naked[0].severity == "critical"
         assert "UNHEDGED" in naked[0].detail
 
+    def test_a_parity_exit_reports_the_settled_pnl(self, role, store,
+                                                   monkeypatch):
+        """Runs the guard: the first version read an attribute PairGuard does
+        not have, and a source-reading test passed over it."""
+        role.handle(prop_market_fill())
+        role.session.drop(store.get_pair(5001).hedge_ticket)
+        monkeypatch.setattr(type(role.session), "closed_pnl",
+                            lambda self, t: 598.4, raising=False)
+        acts = PairGuard(role=role).sweep(prop_open_tickets=set(),
+                                          prop_seen_at=NOW())
+        ev = next(a.event for a in acts if a.kind == "closed" and a.event)
+        assert ev.kind == Kind.HEDGE_CLOSED
+        assert ev.profit == 598.4
+        assert ev.extra["pnl_source"] == "deal"
+
     def test_a_parity_exit_does_not_raise_the_naked_critical(self, role, store):
         """**THE FALSE POSITIVE THAT WAS FIRING ON EVERY NORMAL EXIT.**
 

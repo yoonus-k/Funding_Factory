@@ -217,7 +217,8 @@ def _ok(**fields) -> dict:
 # firms
 # ---------------------------------------------------------------------------
 
-def firm_import(conn: sqlite3.Connection, directory: str | Path) -> dict:
+def firm_import(conn: sqlite3.Connection, directory: str | Path, *,
+                only_missing: bool = False) -> dict:
     """Import the simulator's own firm YAML, so live rules and modelled rules
     cannot disagree about the numbers they share.
 
@@ -250,6 +251,10 @@ def firm_import(conn: sqlite3.Connection, directory: str | Path) -> dict:
         values = {f: data.get(f, 100.0 if f == "funded_profit_split_pct" else None)
                   for f in fleet.YAML_FIRM_FIELDS}
         firm_id = data.get("name") or file.stem
+        # The dashboard button promises existing firms do not move.
+        if only_missing and conn.execute(
+                "SELECT 1 FROM firm WHERE firm_id=?", (firm_id,)).fetchone():
+            continue
         columns = ", ".join(fleet.YAML_FIRM_FIELDS)
         updates = ", ".join(f"{f}=excluded.{f}" for f in fleet.YAML_FIRM_FIELDS)
         conn.execute(f"""

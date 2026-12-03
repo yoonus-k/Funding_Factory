@@ -113,7 +113,8 @@ def firm_import(body: dict, actor: str = ACTOR):
     """
     with get_db() as conn:
         return _apply(
-            control.firm_import(conn, body.get("dir") or FIRM_CONFIG_DIR),
+            control.firm_import(conn, body.get("dir") or FIRM_CONFIG_DIR,
+                                only_missing=True),
             conn)
 
 

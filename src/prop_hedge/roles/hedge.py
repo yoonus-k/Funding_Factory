@@ -1405,9 +1405,10 @@ class PairGuard:
         broke even and one nobody could measure are both 0.00 and the
         ledger must not book them the same way.
         """
-        realised, source = None, "unknown"
+        realised, source = None, "none"
         try:
-            settled = self.session.closed_pnl(pair.hedge_ticket)
+            # The guard has no session of its own; the role does.
+            settled = self.role.session.closed_pnl(pair.hedge_ticket)
             if settled is not None:
                 realised, source = float(settled), "deal"
         except Exception as exc:

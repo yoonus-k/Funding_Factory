@@ -20,7 +20,7 @@ from prop_hedge.core import mandate as mandate_mod
 from prop_hedge.core.mandate import MandateCache
 from prop_hedge.core.events import Event, Kind, Side
 from .mt5.session import Mt5Session, ReadOnly
-from .roles.hedge import HedgeRole, PairGuard
+from .roles.hedge import Action, HedgeRole, PairGuard
 from .roles.prop import PropRole
 from prop_hedge.core.standing import Standing
 from prop_hedge.core.store import Store
@@ -360,18 +360,21 @@ def run_hedge(cfg) -> int:
                             want, held or "none",
                             ", ".join(sorted(mandates.by_lineage)) or "none")
                     ticket = getattr(ev, "prop_ticket", None)
-                    if ticket:
-                        _report(bus, Event(
-                            kind=Kind.HEDGE_REFUSED, source_role="hedge",
-                            prop_ticket=ticket, lineage_id=want,
-                            symbol=getattr(ev, "symbol", None),
-                            volume=getattr(ev, "volume", None),
-                            reason=(
-                                f"no mandate for lineage {want} - the "
-                                f"control host has not served one, so there "
-                                f"is no K to size from. Sizing from another "
-                                f"lineage's K would be a plausible, wrong "
-                                f"hedge")))
+                    # Entries only: a late close from an ended lineage has
+                    # nothing left to refuse, and refusing locks the account.
+                    if ticket and ev.kind in (Kind.PROP_ORDER_PLACED,
+                                              Kind.PROP_ORDER_FILLED):
+                        why = (f"no mandate for lineage {want} - there is no "
+                               f"K to size from, and another lineage's K "
+                               f"would be a plausible, wrong hedge")
+                        _report(bus, Action(
+                            "refused", ticket, detail=why,
+                            severity="critical",
+                            event=Event(
+                                kind=Kind.HEDGE_REFUSED, source_role="hedge",
+                                prop_ticket=ticket, lineage_id=want,
+                                symbol=ev.symbol, volume=ev.volume,
+                                reason=why)))
                     return
                 role.mandate, prev = m, role.mandate
                 swapped = True

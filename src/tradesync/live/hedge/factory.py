@@ -1767,9 +1767,11 @@ def _account_for_node(conn: sqlite3.Connection, node_id) -> int | None:
     if not node_id:
         return None
     row = conn.execute(
-        "SELECT facts FROM factory_heartbeat WHERE node_id=?",
+        "SELECT role, facts FROM factory_heartbeat WHERE node_id=?",
         (str(node_id),)).fetchone()
-    if row is None:
+    # The hedge terminal is on the personal account, so its login never
+    # matches a prop account: its events are filed by lineage.
+    if row is None or row["role"] != "prop":
         return None
     try:
         login = json.loads(row["facts"] or "{}").get("broker_login")
