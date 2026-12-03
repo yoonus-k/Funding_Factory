@@ -1352,7 +1352,8 @@ def health():
                  # API serves old handlers and looks perfectly healthy;
                  # an evening went into reading source that was already
                  # correct on disk while the running server was not it.
-                 "build": build.build_id()},
+                 "build": build.build_id(),
+                 "code_changed": build.stale()},
     )
 
 

@@ -28,11 +28,37 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 _PKG = Path(__file__).resolve().parent.parent      # .../tradesync
 _cached: str | None = None
+
+
+def _newest() -> float:
+    newest = 0.0
+    for p in _PKG.rglob("*.py"):
+        try:
+            newest = max(newest, p.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
+
+
+#: What was on disk when this process loaded it.
+_loaded = _newest()
+_asked: tuple[float, bool] = (0.0, False)
+
+
+def stale() -> bool:
+    """**THE PAGE IS READ OFF DISK ON EVERY LOAD AND THE HANDLERS ARE NOT**,
+    so after a pull a new page talks to old code and its newest buttons
+    answer 404. Asked at most every 20 seconds."""
+    global _asked
+    if time.monotonic() - _asked[0] > 20 or not _asked[0]:
+        _asked = (time.monotonic(), _newest() > _loaded)
+    return _asked[1]
 
 
 def _from_git() -> str | None:
@@ -62,12 +88,7 @@ def _from_mtimes() -> str:
     Not a version. It changes whenever the code does, which is all that
     is needed to tell two processes apart.
     """
-    newest = 0.0
-    for p in _PKG.rglob("*.py"):
-        try:
-            newest = max(newest, p.stat().st_mtime)
-        except OSError:
-            continue
+    newest = _newest()
     if not newest:
         return "unknown"
     return datetime.fromtimestamp(newest, timezone.utc).strftime("%m%d-%H%M")

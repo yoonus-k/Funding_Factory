@@ -462,11 +462,10 @@ def wire(body: dict, actor: str = ACTOR):
     account_id = body.get("account_id")
     if not account_id:
         with get_db() as conn:
-            live = factory.active_lineage(conn)
-        if live is None:
+            account_id, why = factory._which_lineage(conn, None)
+        if account_id is None:
             return JSONResponse(status_code=400, content={
-                "ok": False, "error": "no active factory lineage to wire"})
-        account_id = int(live["account_id"])
+                "ok": False, "error": why})
     out = _wire(int(account_id), terminal, password, actor,
                 force=bool(body.get("force")))
     if not out.get("ok", True):

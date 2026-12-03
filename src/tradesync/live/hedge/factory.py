@@ -117,7 +117,9 @@ def _effective_target(plan: dict | None, p) -> float:
     has no payout target and falls through to the firm's figure, which for it
     is the real one.
     """
-    if plan:
+    # `payout_plan` PROJECTS a funded target during an evaluation, so having
+    # one is not being held to it: a 2% challenge read as passed at 0.5%.
+    if plan and p.payout_eligible:
         tgt = plan.get("target_pct")
         if tgt is not None and float(tgt) > 0:
             return float(tgt)
@@ -2635,7 +2637,7 @@ def _where_it_stands(conn: sqlite3.Connection, acct, firm) -> dict:
     eq = float(acct["equity"] or 0.0)
     eq = eq if eq > 0 else bal
     out = {"bal_pct": 0.0, "eq_pct": 0.0, "climb_left": 0.0,
-           "line_left": 0.0, "ended": None}
+           "line_left": 0.0, "ended": None, "target": 0.0}
     if not start:
         return out
     try:
@@ -2646,6 +2648,7 @@ def _where_it_stands(conn: sqlite3.Connection, acct, firm) -> dict:
     if acct["phase"] == "funded":
         # A funded account climbs to ITS payout target, not the firm's lock.
         target = float(_col_or(acct, "payout_target_pct") or target)
+    out["target"] = target
     worst = (fleet.the_mark(bal, eq) - start) / start * 100.0
     out["bal_pct"] = (bal - start) / start * 100.0
     out["eq_pct"] = (eq - start) / start * 100.0
@@ -6796,7 +6799,8 @@ _PLUS = chr(0xFF0B)         # buy the next challenge (fullwidth plus)
 
 
 def next_step(conn: sqlite3.Connection, lineage: dict | None,
-              daily: dict | None, pol: dict) -> list[dict]:
+              daily: dict | None, pol: dict, others=(),
+              lineage_only: bool = False) -> list[dict]:
     """**WHAT TO DO NEXT, IN ORDER, FROM ONE PLACE.**
 
     The turnaround between one attempt and the next is the most repeated
@@ -6828,9 +6832,19 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
     """
     steps: list[dict] = []
 
-    def step(sid, urgency, title, what, tab=None, button=None):
+    # **A STEP SAYS WHOSE IT IS.** The list was computed for the newest
+    # lineage alone and the buttons beside whichever one is on screen wore
+    # its glow: account 3's "book the stage" lit on accounts 1 and 2, which
+    # needed settling and were never mentioned. `others` is every other open
+    # lineage as `(lineage, daily)`.
+    def step(sid, urgency, title, what, tab=None, button=None,
+             hedge_account_id=None):
         steps.append({"id": sid, "urgency": urgency, "title": title,
-                      "what": what, "tab": tab, "button": button})
+                      "what": what, "tab": tab, "button": button,
+                      "account_id": (int(lineage["account_id"])
+                                     if lineage and not money[0] else None),
+                      "hedge_account_id": hedge_account_id})
+    money = [False]
 
     target = float(pol.get("hedge_float_target") or 0.0)
     dead_margin = float(pol.get("lineage_dead_margin_pct") or 0.0)
@@ -6961,6 +6975,12 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
                  "their verdict is the one that counts.",
                  tab="factory")
 
+    if lineage_only:
+        return steps
+    for other, its_day in others:
+        steps += next_step(conn, other, its_day, pol, lineage_only=True)
+    money[0] = True                 # everything below is the fleet's
+
     # ---- 3. MONEY THAT MOVED AND WAS NOT WRITTEN DOWN --------------------
     #
     # Above the float steps below, because those are measured FROM the book
@@ -6988,7 +7008,8 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
              + "; the books say " + format(float(offer["book"]), ",.2f")
              + ". The amount is measured, not typed - one click on the "
                "Hedge tab.",
-             tab="hedge", button="btn-offer-record")
+             tab="hedge", button="btn-offer-record",
+             hedge_account_id=offer.get("hedge_account_id"))
 
     # ---- 4. THE MONEY MOVE THE ENDING CALLS FOR --------------------------
     #
@@ -7069,7 +7090,8 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
                          + format(target, ",.2f") + " it runs on. Take that "
                          "back to the bankroll - it is what pays for the "
                          "next challenge.",
-                         tab="hedge", button="btn-hedge-withdraw")
+                         tab="hedge", button="btn-hedge-withdraw",
+                         hedge_account_id=hid)
 
             elif (last["close_reason"] == "paid_out"
                     and not moved_since("hedge_funding")
@@ -7087,7 +7109,8 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
                          + format(target, ",.2f") + " it runs on. Fund it "
                          "before the next attempt, or the cover is thinner "
                          "than the book it carries.",
-                         tab="hedge", button="btn-hedge-fund")
+                         tab="hedge", button="btn-hedge-fund",
+                         hedge_account_id=hid)
 
     # ---- 5. AND THEN BUY THE NEXT ONE ------------------------------------
     if lineage is None:
@@ -7178,6 +7201,31 @@ def _sizing_guidance(conn: sqlite3.Connection, account) -> dict | None:
             "risk_amount": verdict["computed_volume"],
             "at": verdict["decided_at"]},
     }
+
+
+def _other_lineages(conn: sqlite3.Connection, shown: dict,
+                    pol: dict) -> list[tuple[dict, dict | None]]:
+    """Every open lineage but the one on the card, thin, for `next_step`."""
+    out = []
+    for account_id in hedger.open_lineages(conn):
+        if account_id == int(shown["account_id"]):
+            continue
+        a = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                         (account_id,)).fetchone()
+        firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                            (a["firm_id"],)).fetchone() if a else None
+        if firm is None:
+            continue
+        w = _where_it_stands(conn, a, firm)
+        out.append(({
+            "account_id": account_id, "stage": a["phase"],
+            "balance": a["balance"], "starting_balance": a["starting_balance"],
+            "routing_lock_reason": a["routing_lock_reason"],
+            "to_max_loss_pct": w["line_left"], "target_pct": w["target"],
+            "to_target_pct": max(0.0, w["target"]
+                                 - min(w["bal_pct"], w["eq_pct"])),
+        }, daily_room(conn, a, pol, hedger.read_ledger(conn, account_id))))
+    return out
 
 
 def lineage_summaries(conn: sqlite3.Connection) -> list[dict]:
@@ -7674,7 +7722,7 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
     refusals = []
     for r in conn.execute("""
             SELECT e.prop_ticket, e.payload, e.received_at,
-                   p.state AS pair_state
+                   p.state AS pair_state, p.account_id
               FROM factory_event e
               LEFT JOIN hedge_position p ON p.prop_ticket = e.prop_ticket
                    AND COALESCE(NULLIF(json_extract(e.payload,
@@ -7692,6 +7740,7 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
             # The distinction that decides how urgent this is: a refusal on a
             # prop position that has since closed is history; one on a position
             # still open is exposure, right now.
+            "account_id": r["account_id"],
             "prop_still_open": r["pair_state"] in LIVE_STATES,
         })
 
@@ -7780,7 +7829,9 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
             # them, so the advice and the cards cannot disagree -- a drift
             # this repository has shipped before, where a light read one
             # column and the sentence beside it read another.
-            "next_step": next_step(conn, header, _daily, pol),
+            "next_step": next_step(
+                conn, header, _daily, pol,
+                _other_lineages(conn, header, pol) if header else ()),
             # **THE OPERATIONAL LIGHT, ON THE 4-SECOND POLL.** Not the same
             # question as `readiness`, which is Phase 0's exit gate -- that
             # asks whether the EXPERIMENT has run long enough, and this asks

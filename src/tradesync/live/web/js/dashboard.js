@@ -9,6 +9,12 @@ async function checkBuild() {
         const box = document.getElementById('build-warning');
         if (!h || !h.build || !box) return;
         if (firstBuild === null) firstBuild = h.build;
+        if (h.code_changed) {
+            box.hidden = false;
+            box.textContent = 'The server is running older code than the files '
+                + 'on this PC. Close its window and start it again.';
+            return;
+        }
         box.hidden = h.build === firstBuild;
         if (!box.hidden) {
             box.textContent = `The server is now on build ${h.build}; this page `
@@ -625,8 +631,9 @@ setInterval(checkBuild, 60000);
             pop.style.visibility = '';
         }
 
+        let lastSteps = [];
         function renderNextStep(steps) {
-            steps = Array.isArray(steps) ? steps : [];
+            steps = lastSteps = Array.isArray(steps) ? steps : [];
             const badge = document.getElementById('next-badge');
             const pop = document.getElementById('next-pop');
             const count = document.getElementById('next-count');
@@ -660,7 +667,19 @@ setInterval(checkBuild, 60000);
                at step three while step one is undone. The first step that
                names a button gets it; `broker_reset` names none, because the
                fix for that one is at the broker and no button here does it. */
-            const lit = (now.find(x => x.button) || {}).button || null;
+            glowNext();
+        }
+
+        /* **THE GLOW BELONGS TO THE ACCOUNT ON SCREEN.** A step for another
+           one never lights a button here: pressing it would act on this
+           account. Its own tab in the switcher carries a dot instead. */
+        function glowNext() {
+            const now = lastSteps.filter(x => x.urgency === 'now' && x.button);
+            const lit = (now.find(x =>
+                (x.account_id == null || x.account_id === shownLineage())
+                && (x.hedge_account_id == null || !hedgePick
+                    || Number(x.hedge_account_id) === Number(hedgePick)))
+                || {}).button || null;
             NEXT_BUTTONS.forEach(id => {
                 const el = document.getElementById(id);
                 if (!el) return;              // not every tab is built yet
@@ -1153,13 +1172,16 @@ setInterval(checkBuild, 60000);
             let data = {};
             try { data = raw ? JSON.parse(raw) : {}; } catch (e) { /* not JSON */ }
             if (!response.ok || data.ok === false) {
-                if (opts && opts.quiet && data && data.ok === false) return data;
                 const why = data.error || data.reason
+                    || (response.status === 404
+                        ? 'The server does not know this action. It is running '
+                          + 'older code than this page: restart it.' : '')
                     || (response.status >= 500
                         ? `the server failed (HTTP ${response.status}). `
                           + `The reason is in its log: journalctl -u tradesync, `
                           + `or the window running serve.py`
                         : `HTTP ${response.status}${raw ? ' - ' + raw.slice(0, 160) : ''}`);
+                if (opts && opts.quiet) return { ...data, ok: false, error: why };
                 toast(why, 'bad');
                 lastPostError = why;
                 return null;
@@ -5224,9 +5246,42 @@ reset ${reset.accounts} account(s) to eval1 and `
            highlighting one row while the cards describe another. */
         let factoryFocus = null;
 
+        /* **WHOSE ACCOUNT THE BUTTONS ARE.** Between a click on the switcher
+           and its answer the cache still holds the account before it, so the
+           buttons are off until the two agree. */
+        const shownLineage = () => factoryCache && factoryCache.lineage
+            && (!factoryFocus
+                || Number(factoryCache.lineage.account_id) === factoryFocus)
+            ? Number(factoryCache.lineage.account_id) : null;
+        function lineageButtons() {
+            const moving = !!factoryFocus && !shownLineage();
+            ['edit', 'delete', 'passed', 'blown', 'graduate', 'wire'].forEach(x => {
+                document.getElementById('btn-factory-' + x).disabled = moving;
+            });
+            glowNext();
+        }
+        function focusLineage(id) {
+            factoryFocus = id;
+            document.querySelectorAll('#factory-switch button').forEach(b =>
+                b.setAttribute('aria-pressed', String(Number(b.dataset.focus) === id)));
+            const pick = document.getElementById('fc-account');
+            if ([...pick.options].some(o => Number(o.value) === id)) {
+                pick.value = String(id);
+            }
+            lineageButtons();
+            renderFactory();
+        }
+
         function renderLineageSwitch(d) {
             const host = document.getElementById('factory-switch');
             const all = (d && d.lineages) || [];
+            // The one asked for has ended, so the card is describing another.
+            if (factoryFocus && d.lineage
+                && Number(d.lineage.account_id) !== factoryFocus) {
+                factoryFocus = Number(d.lineage.account_id);
+            }
+            const todo = new Set(lastSteps.filter(x => x.urgency === 'now'
+                && x.account_id != null).map(x => x.account_id));
             // One open lineage is the ordinary case and needs no control.
             if (all.length < 2) {
                 host.hidden = true;
@@ -5242,7 +5297,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                     : l.blocked ? 'blocked' : ''}"
                 aria-pressed="${Number(l.account_id) === shown}"
                 title="${escapeHtml(l.blocked_reason || l.locked || '')}">
-                <span class="ls-head">#${l.account_id} \u00b7 ${escapeHtml(l.label && l.label !== 'factory' ? l.label + ' \u00b7 ' : l.login ? l.login + ' \u00b7 ' : '')}${escapeHtml(l.stage || '')}${
+                <span class="ls-head">${todo.has(Number(l.account_id))
+                    ? '<i class="ls-dot"></i>' : ''}#${l.account_id} \u00b7 ${escapeHtml(l.label && l.label !== 'factory' ? l.label + ' \u00b7 ' : l.login ? l.login + ' \u00b7 ' : '')}${escapeHtml(l.stage || '')}${
                     l.blocked ? ' \u00b7 float short' : ''}</span>
                 <span class="ls-sub">${l.ended === 'lost'
                     ? 'past the max-loss line \u00b7 press \u25bc to settle'
@@ -5257,8 +5313,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             .addEventListener('click', (event) => {
                 const b = event.target.closest('button[data-focus]');
                 if (!b) return;
-                factoryFocus = Number(b.dataset.focus);
-                renderFactory();
+                focusLineage(Number(b.dataset.focus));
             });
 
         /* **TWO RENDERS RACE AND THE SLOWER ONE WINS.** `renderFactory`
@@ -5328,6 +5383,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (mine !== factoryRenderSeq) return;   // superseded mid-flight
             renderLineageSwitch(d);
             factoryCache = d;
+            lineageButtons();
             renderNextSteps(d);
             const L = d.lineage, pol = d.policy || {}, eff = d.effectiveness || {};
             const r = d.readiness || {}, lat = d.latency || {};
@@ -5344,13 +5400,14 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-refusals').innerHTML = refusals.length
                 ? refusals.map(x => `<tr>
                         <td>${fmtWhen(x.at) || x.at || "—"}</td>
+                        <td>${x.account_id ? '#' + x.account_id : '—'}</td>
                         <td>${x.prop_ticket ?? '—'}</td>
                         <td>${x.reason || '—'}</td>
                         <td>${x.prop_still_open
                               ? '<span class="bad">STILL OPEN — unhedged</span>'
                               : '<span class="hint">closed</span>'}</td>
                      </tr>`).join('')
-                : '<tr><td colspan="4" class="hint">no hedge has been refused</td></tr>';
+                : '<tr><td colspan="5" class="hint">no hedge has been refused</td></tr>';
             document.getElementById('factory-refusals-empty').textContent =
                 refusals.length
                     ? (naked ? `${naked} of these is on a prop position that is still open`
@@ -5455,7 +5512,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                second answer out of two other numbers is the drift this file
                keeps paying for. */
             const start = L ? Number(L.starting_balance || 0) : 0;
-            const payTgt = (L && L.payout && L.payout.target_pct !== null
+            const payTgt = (L && L.stage === 'funded' && L.payout && L.payout.target_pct !== null
                             && L.payout.target_pct !== undefined)
                          ? Number(L.payout.target_pct) : null;
             const tgtPct = (payTgt !== null && payTgt > 0)
@@ -6416,32 +6473,25 @@ reset ${reset.accounts} account(s) to eval1 and `
                 host.innerHTML = `<p class="hint">${escapeHtml((p && p.error) || '')}</p>`;
                 return;
             }
-            const line = (k, val, cls) => `<div class="fa-line${cls ? ' ' + cls : ''}">
-                <span>${k}</span><b>${val}</b></div>`;
-            const most = p.max_reward_pct == null ? '' :
-                line('Biggest target that fits', `+${fNum(p.max_reward_pct, 2)}%${
-                    p.max_rr != null ? ` · ${fNum(p.max_rr, 2)}R` : ''}`);
-            const html = `<div class="fa-head ${p.fits ? 'good' : 'bad'}">${
+            const cell = (k, val, cls) => `<div class="fa-cell"><b class="${
+                cls || ''}">${val}</b><span>${k}</span></div>`;
+            const html = `<div class="fa-row">
+                <div class="fa-head ${p.fits ? 'good' : 'bad'}">${
                     !p.known ? 'Float unknown'
-                    : p.fits ? `Fits · ${fNum(p.after)} free after it`
-                    : `Short by ${fNum(Math.abs(p.after))}`}</div>
-                <div class="fa-grid"><div>
-                ${line('If the prop hits TP', `hedge −${fNum(p.hedge_cost)}`)}
-                ${p.risk_pct ? line('If the prop hits SL', `hedge +${fNum(p.hedge_gain)}`) : ''}
-                ${line('Prop target', `+${fNum(p.reward_pct, 2)}% · ${fNum(p.reward_money, 0)}`)}
-                ${p.hedge_lots ? line('Hedge size', `${fNum(p.hedge_lots, 2)} lots`) : ''}
-                </div><div>
-                ${line('Available', fNum(p.usable))}
-                ${line('Kept for other accounts', '−' + fNum(p.others))}
-                ${line('This trade', '−' + fNum(p.hedge_cost))}
-                ${p.margin != null ? line('Margin', '−' + fNum(p.margin)) : ''}
-                ${line('Left', fNum(p.after), p.fits ? 'good' : 'bad')}
-                ${most}
-                </div></div>
-                ${(p.notes || []).map(n => `<p class="fa-note">${FC_NOTES[n] || n}</p>`).join('')}
-                <div class="fa-act"><button type="button" class="btn good" data-fc-reserve>${
-                    fcAim === 'full' ? 'Reserve the full target' : 'Reserve for this trade'
-                }</button></div>`;
+                    : p.fits ? '✓ Fits' : `Short by ${fNum(Math.abs(p.after))}`}</div>
+                ${cell(`prop hits TP · +${fNum(p.reward_pct, 2)}%`, `−${fNum(p.hedge_cost)}`, 'bad')}
+                ${p.risk_pct ? cell(`prop hits SL · −${fNum(p.risk_pct, 2)}%`, `+${fNum(p.hedge_gain)}`, 'good') : ''}
+                ${p.hedge_lots ? cell('hedge lots', fNum(p.hedge_lots, 2)) : ''}
+                ${p.margin != null ? cell('margin', fNum(p.margin)) : ''}
+                ${cell('available', fNum(p.usable))}
+                ${cell('kept for others', fNum(p.others))}
+                ${cell('left after', fNum(p.after), p.fits ? 'good' : 'bad')}
+                ${p.max_reward_pct == null ? '' : cell('biggest target that fits',
+                    `+${fNum(p.max_reward_pct, 2)}%${p.max_rr != null ? ` · ${fNum(p.max_rr, 2)}R` : ''}`)}
+                <button type="button" class="btn good" data-fc-reserve>${
+                    fcAim === 'full' ? 'Reserve full target' : 'Reserve this'}</button>
+                </div>${(p.notes || []).map(n =>
+                    `<p class="fa-note">${FC_NOTES[n] || n}</p>`).join('')}`;
             // The poll asks again every few seconds; only a real change redraws,
             // so the button is never swapped out from under a click.
             if (host.dataset.html !== html) {
@@ -7393,7 +7443,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 body.duplicate_ok = true;
                 r = await post('/factory/hedge/movement', body);
             } else if (r && r.ok === false) {
-                toast(r.reason || 'refused', 'bad');
+                toast(r.reason || r.error || 'refused', 'bad');
                 return;
             }
             if (!r) return;
@@ -8158,7 +8208,8 @@ reset ${reset.accounts} account(s) to eval1 and `
         /* Lifecycle. Every one of these is irreversible and books money, so each
            confirms with the NUMBER it is about to write rather than a generic
            "are you sure" -- the figure is the thing worth checking. */
-        const factoryLineage = () => factoryCache && factoryCache.lineage;
+        const factoryLineage = () => shownLineage() && factoryCache.lineage;
+        let editing = null;     // the account the edit dialog was opened on
 
         document.getElementById('btn-factory-passed').addEventListener('click', async () => {
             const L = factoryLineage();
@@ -8346,7 +8397,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             buyPreview = p;
             if (!p || !p.ok) {
                 el.innerHTML = '<div class="bp-note bad">'
-                    + escapeHtml(p && p.reason ? p.reason
+                    + escapeHtml(p && (p.reason || p.error) ? (p.reason || p.error)
                                  : 'the preview could not be read')
                     + '</div>';
                 ok.disabled = true;
@@ -8682,6 +8733,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         document.getElementById('btn-factory-edit').addEventListener('click', () => {
             const L = factoryLineage();
             if (!L) { toast('nothing on the line', 'bad'); return; }
+            editing = L;
             document.getElementById('fe-which').textContent =
                 `account ${L.account_id} · ${L.firm_id} · ${L.stage}`;
             // Pre-filled with what is there, so the dialog shows the current
@@ -8698,7 +8750,7 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         document.getElementById('form-factory-edit').addEventListener('submit', async (event) => {
             event.preventDefault();
-            const L = factoryLineage();
+            const L = editing;
             if (!L) return;
             const body = { account_id: L.account_id };
             const val = id => document.getElementById(id).value.trim();

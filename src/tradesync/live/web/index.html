@@ -1003,6 +1003,12 @@
                     title="Hedge ratio, execution mode, N per stage, symbol map — everything the factory can be calibrated with">⚙</button>
         </div>
 
+        <!-- WHICH LINEAGE THE CARDS BELOW DESCRIBE. Hidden entirely while
+             one is open, which is every day until `max_lineages` is raised:
+             a switcher with one option is a control that teaches you
+             nothing and takes a row of the page to do it. -->
+        <div id="factory-switch" class="lineage-switch" hidden></div>
+
         <!-- ============== NOW: can the next prop trade be hedged ========== -->
         <div class="sub-panel active" id="fsub-now">
 
@@ -1061,11 +1067,6 @@
              Account, Equity, Sunk cost, Recovered. Those titles are captions
              now. `display:contents` on each child keeps three renderers
              feeding one grid. -->
-        <!-- WHICH LINEAGE THE CARDS BELOW DESCRIBE. Hidden entirely while
-             one is open, which is every day until `max_lineages` is raised:
-             a switcher with one option is a control that teaches you
-             nothing and takes a row of the page to do it. -->
-        <div id="factory-switch" class="lineage-switch" hidden></div>
         <!-- What is left before a trade is hedged. Hidden when nothing is. -->
         <div id="factory-steps" class="factory-steps" hidden></div>
 
@@ -1292,7 +1293,7 @@
         </div>
         <div class="glass-panel panel">
             <div class="panel-head">
-                <span class="panel-title">🧮 Trade calculator</span>
+                <span class="panel-title">🧮 Hedge calculator</span>
                 <span class="hint">what one trade would cost the hedge account, before you open it</span>
             </div>
             <div class="float-calc">
@@ -1588,7 +1589,7 @@
             <div class="table-scroll">
                 <table class="data-table">
                     <thead><tr>
-                        <th>when</th><th>prop</th><th>why</th><th>prop leg</th>
+                        <th>when</th><th>account</th><th>prop</th><th>why</th><th>prop leg</th>
                     </tr></thead>
                     <tbody id="factory-refusals"></tbody>
                 </table>

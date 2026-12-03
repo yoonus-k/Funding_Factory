@@ -163,3 +163,25 @@ def test_reserving_for_one_trade(c):
 def test_nonsense_is_refused(c, body):
     assert not factory.float_plan(c, body)["ok"]
     assert not factory.float_reserve(c, {**body, "mode": "trade"})["ok"]
+
+
+def test_every_account_is_told_what_to_do_and_only_its_own(c):
+    """3 Dec: account 3's "book the stage" lit the buttons of 1 and 2."""
+    put(c, 1, 98968.2)
+    put(c, 2, 100500.0)
+    put(c, 3, 102100.0)
+    want = {(1, "settle_blown"), (3, "book_stage")}
+    for shown in (1, 2, 3):
+        got = factory.state(c, focus=shown)["next_step"]
+        assert {(s["account_id"], s["id"]) for s in got
+                if s["id"] in ("settle_blown", "book_stage")} == want
+        assert len([s for s in got if s["button"] == "btn-factory-passed"]) == 1
+
+
+def test_the_server_says_when_its_code_changed(monkeypatch):
+    from tradesync.live import build
+    monkeypatch.setattr(build, "_asked", (0.0, False))
+    assert build.stale() is False
+    monkeypatch.setattr(build, "_asked", (0.0, False))
+    monkeypatch.setattr(build, "_loaded", 1.0)
+    assert build.stale() is True
