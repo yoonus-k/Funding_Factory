@@ -180,6 +180,14 @@ def mandates(node_id: str = MASTER):
                 "reason": "" if out else "no open lineage"}
 
 
+@router.post("/factory/match")
+def match_lineage(body: dict, node_id: str = MASTER):
+    """`{login, node_id, lineage_id?}` -> the open challenge it belongs to.
+    Read-only, on the agent guard beside the mandates."""
+    with get_db() as conn:
+        return factory.match_lineage(conn, body)
+
+
 @router.get("/factory/mandate")
 @router.get("/factory/mandate/{lineage_id}")
 def mandate(lineage_id: str | None = None, node_id: str = MASTER):

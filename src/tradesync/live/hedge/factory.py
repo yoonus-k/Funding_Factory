@@ -3752,6 +3752,139 @@ def _login_is_unset(value) -> bool:
     return (not s) or s.lower().startswith(_PLACEHOLDER_LOGIN)
 
 
+def match_lineage(conn: sqlite3.Connection, body: dict) -> dict:
+    """Which open challenge the terminal logged into `login` belongs to.
+
+    **THE QUESTION AN AGENT WAS ANSWERING FOR ITSELF, WITHOUT THE FACTS.**
+    It knows its own login and nothing about the accounts; this host knows
+    every account's. So the agent followed "whatever is open" or a number
+    somebody typed -- and a number typed for a challenge that does not
+    exist fell back to whichever one did.
+
+    Read-only. The order is evidence first: a login on file beats the
+    number the operator picked, which beats there being only one candidate.
+    """
+    login = str(body.get("login") or "").strip()
+    node = str(body.get("node_id") or "").strip()
+    want = str(body.get("lineage_id") or "").strip()
+    want = want if want.isdigit() else ""
+    rows = {int(r["account_id"]): r for r in conn.execute(
+        "SELECT account_id, label, phase, broker_login, closed_at, close_reason "
+        "  FROM prop_account").fetchall()}
+    open_ids = hedger.open_lineages(conn)
+
+    def opt(i):
+        r = rows[i]
+        return {"account_id": i, "label": r["label"], "phase": r["phase"],
+                "login": "" if _login_is_unset(r["broker_login"])
+                         else str(r["broker_login"])}
+
+    options = [opt(i) for i in open_ids]
+
+    def hit(i, how, state="ok", note=""):
+        return {"account_id": i, "how": how, "state": state, "reason": note,
+                "options": options}
+
+    # `mute` tells an agent whether to go on REPORTING with no lineage. Its
+    # events would be filed under whatever is open, which is another
+    # account's ledger. "always": proof it is not ours. "new": only an agent
+    # that has matched nothing yet -- one already running keeps reporting
+    # under what it had, or its open pairs would go unwatched.
+    def miss(reason, mute="new", ended=None):
+        return {"account_id": None, "how": "", "state": "bad",
+                "reason": reason, "options": options, "mute": mute,
+                "ended_account": ended}
+
+    mine = [o["account_id"] for o in options if login and o["login"] == login]
+    if want and int(want) in mine:
+        return hit(int(want), "login")
+    if len(mine) == 1:
+        return hit(mine[0], "login", "warn" if want else "ok",
+                   f"lineage {want} is set here, but login {login} is on file "
+                   f"as lineage {mine[0]}, so that one is used" if want else "")
+    if len(mine) > 1:
+        return miss(f"login {login} is on file for lineages "
+                    f"{', '.join(map(str, mine))} -- pick one")
+
+    # An account that is closed, or one the factory no longer hedges. Its
+    # late closes are still its own, so the id goes back to stamp them.
+    other = [i for i, r in rows.items() if i not in open_ids and login
+             and str(r["broker_login"] or "") == login]
+    if other:
+        return miss(f"login {login} is account {max(other)}, which is no "
+                    f"longer an open challenge", mute="", ended=max(other))
+    if not open_ids:
+        return miss("no challenge is open on this control host")
+
+    def rivals():
+        """Another prop terminal, live, whose login nobody claims either."""
+        n = 0
+        for h in conn.execute("SELECT node_id, facts, last_ping FROM "
+                              "factory_heartbeat WHERE role='prop' AND "
+                              "node_id<>?", (node,)).fetchall():
+            age = _age(h["last_ping"])
+            if age is None or age >= 120:
+                continue
+            try:
+                said = str(json.loads(h["facts"] or "{}").get(
+                    "broker_login") or "")
+            except (ValueError, TypeError):
+                continue
+            if said != login and _reports_unclaimed_login(conn, h):
+                n += 1
+        return n
+
+    def taken_live(i):
+        """Is the login on file for `i` being reported by ANOTHER agent now?
+
+        A login that differs from ours is not proof by itself: the firm
+        issues a new one on a pass and the old one stays on file until it is
+        edited. A second terminal reporting it this minute is proof.
+        """
+        theirs = str(rows[i]["broker_login"] or "")
+        for h in conn.execute("SELECT node_id, facts, last_ping FROM "
+                              "factory_heartbeat WHERE role='prop' AND "
+                              "node_id<>?", (node,)).fetchall():
+            try:
+                said = str(json.loads(h["facts"] or "{}").get(
+                    "broker_login") or "")
+            except (ValueError, TypeError):
+                continue
+            age = _age(h["last_ping"])
+            if said == theirs and age is not None and age < 120:
+                return True
+        return False
+
+    def candidate(i, how):
+        theirs = opt(i)["login"]
+        if not theirs or not login:
+            if how != "picked" and rivals():
+                return miss(f"lineage {i} has no login on file and more than "
+                            f"one terminal could be it -- pick this "
+                            f"account's lineage, once")
+            return hit(i, how)
+        if taken_live(i):
+            return miss(f"lineage {i} is login {theirs}, running on another "
+                        f"terminal. Login {login} has no open challenge of "
+                        f"its own", mute="always")
+        return hit(i, how, "warn",
+                   f"lineage {i} has login {theirs} on file and this terminal "
+                   f"is on {login}. If the firm issued a new login, record it "
+                   f"on the Factory page")
+
+    if want and int(want) in open_ids:
+        return candidate(int(want), "picked")
+    if want and int(want) not in rows:
+        return miss(f"lineage {want} does not exist on this control host -- "
+                    f"open the challenge there, or set this to auto")
+    # Auto, or a pick that has since ended.
+    if len(open_ids) == 1:
+        return candidate(open_ids[0], "only one open")
+    return miss(f"{len(open_ids)} challenges are open and none has login "
+                f"{login or '(unknown)'} on file -- pick this account's "
+                f"lineage, once")
+
+
 def _reports_unclaimed_login(conn: sqlite3.Connection, row) -> bool:
     """Is this heartbeat row a prop node whose login no account claims?
 

@@ -603,13 +603,15 @@ class Answer:
     mandate: dict | None = None
     answered: bool = False
     reason: str = ""
+    mute: str = ""          # "always" | "new" -- see factory.match_lineage
+    ended: str = ""         # this login's own account, if it has finished
 
     @property
     def stand_down(self) -> bool:
         return self.answered and self.mandate is None
 
 
-def acquire(bus, cfg, cache=None) -> Answer:
+def acquire(bus, cfg, cache=None, login=None) -> Answer:
     """Fetch the mandate this host should be working to.
 
     A pinned lineage that no longer resolves is the commonest way the hedge
@@ -666,6 +668,25 @@ def acquire(bus, cfg, cache=None) -> Answer:
     #
     # The role is on the config, so the rule can simply ask.
     is_prop = str(getattr(cfg, "role", "prop") or "prop").lower() != "hedge"
+
+    # **ASK WHOSE LOGIN THIS IS, BEFORE ANYTHING BELOW HAS TO GUESS.** The
+    # host knows every account's login; this process knows its own. Everything
+    # after this is the older host's path, where neither knows both.
+    ask = getattr(bus, "match_lineage", None)
+    if is_prop and login and ask is not None:
+        m = ask(login, want, getattr(cfg, "node_id", ""))
+        if m is not None:
+            if m.get("account_id") is None:
+                return Answer(answered=True, reason=str(m.get("reason") or ""),
+                              mute=str(m.get("mute") or ""),
+                              ended=str(m.get("ended_account") or ""))
+            if m.get("reason"):
+                log.warning("%s", m["reason"])
+            payload = fetch(str(m["account_id"]))
+            if payload is not None:
+                return Answer(mandate=payload, answered=True)
+            return Answer(answered=_answered(bus), reason=_reason(bus))
+
     if (is_prop and not want and cache is not None
             and len(getattr(cache, "by_lineage", {})) > 1):
         ids = ", ".join(sorted(cache.by_lineage))

@@ -26,7 +26,7 @@ from prop_hedge.gui import system as sys_
 from .theme import (px, ACCENT, BAD, BG, DIM, FAINT, FONT, GAP, GUTTER, LINE,
                     OK, PAD, RAISED, SECTION, SIDEBAR_W, STATE_COLOUR, SURFACE,
                     TEXT, WARN, install)
-from .widgets import (Button, Card, Dot, Field, LogView, ResultList, ScrollPage,
+from .widgets import (install_clipboard, Button, Card, Dot, Field, LogView, ResultList, ScrollPage,
                       Segmented, Verdict, hline, label, para)
 
 PAGES = (("cockpit", "Cockpit", "◉"),
@@ -119,6 +119,7 @@ class App(tk.Tk):
         self.after(600, self._preflight_loop)
         self.work(sys_.find_terminals, self._got_terminals)
         self.protocol("WM_DELETE_WINDOW", self._close)
+        install_clipboard(self)
         self.bind("<Control-s>", lambda _e: self._save())
         self.bind("<F5>", lambda _e: self._refresh_preflight())
         self.deiconify()
@@ -475,24 +476,15 @@ class App(tk.Tk):
         self.control_list = ResultList(c.body)
         self.control_list.pack(fill="x", pady=(GUTTER, 0))
 
-        li = Card(body, "Lineage", "the challenge being hedged")
+        li = Card(body, "Challenges", "each prop account has its own")
         li.pack(fill="x", **pad)
-        self.fields["lineage"] = Field(
-            li.body, "Lineage id", self.v["lineage"], width=14,
-            hint="'auto' follows whichever challenge is open on the control "
-                 "host, and is what this should normally say. A pinned id "
-                 "that has since settled is why the hedge stopped, four "
-                 "times - the last with a live challenge running and K at "
-                 "0.00. Opening a challenge below no longer pins you.")
-        self.fields["lineage"].pack(fill="x")
-        bar = tk.Frame(li.body, bg=SURFACE)
-        bar.pack(fill="x", pady=(GUTTER, 0))
-        Button(bar, "Use the one that is open", self._fetch_lineage).pack(side="left")
-        Button(bar, "Follow whatever is open (auto)",
-               lambda: self.v["lineage"].set("auto"), kind="quiet")\
-            .pack(side="left", padx=GAP)
-        Button(bar, "Open a new challenge…", self._open_lineage,
-               kind="quiet").pack(side="left")
+        para(li.body,
+             "Which challenge an account is on is set on the Prop account "
+             "page, per account. Test connection lists what is open and which "
+             "of this machine's accounts matched.",
+             bg=SURFACE).pack(fill="x", pady=(0, GAP))
+        Button(li.body, "Open a new challenge…", self._open_lineage,
+               kind="quiet").pack(anchor="w")
         return page
 
     def _test_control(self) -> None:
@@ -500,38 +492,24 @@ class App(tk.Tk):
         self.control_list.set([{"state": "idle", "label": "contacting",
                                 "detail": url}])
 
+        self._stash_slot()
+        mine = [(n, self._slot_claim(n)) for n in self.slots]
+
         def go() -> dict:
-            # **AND HOW MANY LINEAGES ARE OPEN.** `auto` means "follow
-            # whatever is open", which the agent now REFUSES once there is
-            # more than one -- it cannot choose, and choosing wrong sizes
-            # the hedge from another account's K. Asking here is what lets
-            # this page say so before the agent is started, rather than
-            # leaving the operator to read a stand-down in the log.
             return {"health": sys_.api(url, key, "/health"),
                     "mandate": sys_.api(url, key, "/factory/mandate"),
-                    "mandates": sys_.api(url, key, "/factory/mandates")}
+                    "mandates": sys_.api(url, key, "/factory/mandates"),
+                    "matches": [(n, c, sys_.api(url, key, "/factory/match", c))
+                                for n, c in mine if c["login"]]}
 
         self.work(go, self._show_control, busy="testing the control host…")
 
     def _show_control(self, r: dict) -> None:
         h, m = r.get("health") or {}, r.get("mandate") or {}
         rows = []
-        # An older control host has no `/factory/mandates` and answers 404,
-        # so an unreadable count is "one" -- which is what it has always
-        # been, and keeps this page working against one.
+        # An older control host has no `/factory/mandates` and answers 404.
         every = (r.get("mandates") or {}).get("mandates")
-        open_count = len(every) if isinstance(every, list) else 1
-        pinned = (self.v["lineage"].get() or "").strip().lower()
-        if open_count > 1 and pinned in ("", "auto"):
-            rows.append({
-                "state": "bad", "label": "lineage",
-                "detail": f"{open_count} lineages are open and this host is "
-                          f"not pinned to one",
-                "fix": "set the Lineage id below to the account THIS terminal "
-                       "trades. `auto` cannot choose between two, and the "
-                       "agent stands down rather than guessing -- a fill "
-                       "stamped with the wrong lineage is hedged from "
-                       "another account's K."})
+        every = every if isinstance(every, list) else []
         if h.get("status"):
             good = h["status"] == "ok"
             rows.append({"state": "ok" if good else "warn", "label": "host",
@@ -552,11 +530,10 @@ class App(tk.Tk):
             self.mandate = md
             rows += [
                 {"state": "ok", "label": "master key", "detail": "accepted"},
-                {"state": "ok", "label": "mandate",
-                 "detail": f"lineage {md['lineage_id']} · {md['stage']} · "
-                           f"K {md['k_per_percent']:.2f} · "
-                           f"{md.get('lots_per_prop_lot', 0):.4f} hedge lots "
-                           f"per prop lot"},
+                *[{"state": "ok", "label": f"lineage {x['lineage_id']}",
+                   "detail": f"{x['stage']} · K {x['k_per_percent']:.2f} · "
+                             f"{x.get('lots_per_prop_lot', 0):.4f} hedge "
+                             f"lots per prop lot"} for x in (every or [md])],
                 {"state": "ok" if md.get("execute") else "warn",
                  "label": "dashboard says",
                  "detail": ("live, unconfirmed" if md.get("execute")
@@ -571,20 +548,88 @@ class App(tk.Tk):
                            or "empty — both brokers use the same names"},
             ]
         else:
-            rows.append({"state": "bad", "label": "mandate",
+            rows.append({"state": "bad", "label": "challenge",
                          "detail": m.get("reason") or m.get("error") or "none",
-                         "fix": "open a challenge below, or set the lineage to "
-                                "'auto'"})
+                         "fix": "" if m.get("error") else
+                                "nothing is open on this control host -- open "
+                                "a challenge there first. No setting here "
+                                "can fix it."})
+        if m.get("mandate"):
+            for n, claim, hit in r.get("matches") or []:
+                rows.append(self._match_row(hit, claim, f"account {n}"))
         self.control_list.set(rows)
         self._set_page_state("control", _worst(rows))
         self._describe_modes()
         self.say("control host checked")
 
-    def _fetch_lineage(self) -> None:
-        self.work(lambda: sys_.api(self.v["control"].get().strip(),
-                                   self.v["key"].get().strip(),
-                                   "/factory/mandate"),
-                  self._got_lineage, busy="asking what is open…")
+    # ------------------------------------------------------------------
+    # Which challenge an account is on
+    # ------------------------------------------------------------------
+    def _slot_claim(self, n: int) -> dict:
+        """What account `n` would tell the control host about itself."""
+        val = (self.slot_values.get(n) or (sys_.read_configs(n) or {})
+               .get("values") or {})
+        if n == self.slot:
+            val = {k: self.v[k].get() for k in self.SLOT_FIELDS}
+        return {"login": (val.get("p_login") or "").strip(),
+                "lineage_id": (val.get("lineage") or "").strip(),
+                "node_id": ((val.get("p_node") or "").strip()
+                            or sys_.prop_node_id(n))}
+
+    @staticmethod
+    def _match_row(hit: dict, claim: dict, who: str = "lineage") -> dict:
+        """One sentence: is this account on a challenge, and which."""
+        if "account_id" not in (hit or {}):
+            return {"state": "warn", "label": who,
+                    "detail": ("the master key was refused"
+                               if (hit or {}).get("_http") == 401 else
+                               "this control host is older than this window"
+                               if (hit or {}).get("_http") else
+                               f"control host: {(hit or {}).get('error') or 'no answer'}"),
+                    "fix": "check the Control host page"
+                           if (hit or {}).get("_http") in (None, 401)
+                           else "update the dashboard"}
+        if hit["account_id"] is None:
+            return {"state": "bad", "label": who,
+                    "detail": f"NOT linked · {hit.get('reason')}",
+                    "fix": "until it is, nothing this account trades is hedged"}
+        opt = next((o for o in hit.get("options") or []
+                    if o["account_id"] == hit["account_id"]), {})
+        how = {"login": f"matched by login {claim['login']}",
+               "picked": "picked here",
+               "only one open": "the only one open"}.get(hit.get("how"), "")
+        return {"state": hit.get("state") or "ok", "label": who,
+                "detail": f"linked to lineage {hit['account_id']} · "
+                          f"{opt.get('phase') or ''} · {how}",
+                "fix": hit.get("reason") or ""}
+
+    def _pick_lineage(self) -> None:
+        url, key = self.v["control"].get().strip(), self.v["key"].get().strip()
+        at = (self.winfo_pointerx(), self.winfo_pointery())
+        claim = self._slot_claim(self.slot)
+        self.work(lambda: sys_.api(url, key, "/factory/match", claim),
+                  lambda r: self._lineage_menu(r, at),
+                  busy="asking what is open…")
+
+    def _lineage_menu(self, r: dict, at: tuple[int, int]) -> None:
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="auto — match by login (normal)",
+                         command=lambda: self.v["lineage"].set("auto"))
+        menu.add_separator()
+        opts = (r or {}).get("options")
+        if opts is None:
+            menu.add_command(state="disabled", label="could not ask the "
+                             "control host — test it on its own page")
+        elif not opts:
+            menu.add_command(state="disabled",
+                             label="no challenge is open there yet")
+        for o in opts or []:
+            menu.add_command(
+                label=f"{o['account_id']} — {o.get('label') or 'challenge'} · "
+                      f"{o.get('phase')} · "
+                      f"{o.get('login') or 'no login yet'}",
+                command=lambda i=o["account_id"]: self.v["lineage"].set(str(i)))
+        menu.tk_popup(*at)
 
     def _pin_lineage(self, account_id) -> None:
         """Point the agents at a lineage -- unless they are following whatever
@@ -604,18 +649,6 @@ class App(tk.Tk):
         if (self.v["lineage"].get() or "").strip().lower() in ("", "auto"):
             return
         self.v["lineage"].set(str(account_id))
-
-    def _got_lineage(self, r: dict) -> None:
-        md = (r or {}).get("mandate")
-        if not md:
-            messagebox.showinfo("No lineage", "Nothing is on the line. Open a "
-                                              "challenge first.")
-            return
-        self.mandate = md
-        self._pin_lineage(md["lineage_id"])
-        self.say(f"using lineage {md['lineage_id']}"
-                 + ("" if (self.v["lineage"].get() or "").strip().lower() != "auto"
-                    else " (still following whatever is open)"))
 
     def _open_lineage(self) -> None:
         win = tk.Toplevel(self, bg=BG)
@@ -695,6 +728,12 @@ class App(tk.Tk):
                 vals = (sys_.read_configs(n) or {}).get("values") or {}
                 self.slot_values[n] = {k: vals.get(k, "")
                                        for k in self.SLOT_FIELDS}
+                # Its own password: without this a test of account 2 sent an
+                # empty one.
+                self.slot_values[n]["p_pass"] = sys_.stored_secret(
+                    sys_.prop_password_env(n))
+                self.slot_values[n]["lineage"] = (
+                    self.slot_values[n]["lineage"] or "auto")
             for k, val in self.slot_values[n].items():
                 if k in self.v:
                     self.v[k].set(val)
@@ -716,7 +755,8 @@ class App(tk.Tk):
         # Reserve it in memory so the strip shows it immediately; the file
         # appears on Save, which is where every other change lands too.
         self.slots = sorted(set(self.slots) | {n})
-        self.slot_values.setdefault(n, {k: "" for k in self.SLOT_FIELDS})
+        self.slot_values.setdefault(n, {
+            k: "auto" if k == "lineage" else "" for k in self.SLOT_FIELDS})
         self._stash_slot()
         self._load_slot(n)
         self.dirty = True
@@ -842,6 +882,17 @@ class App(tk.Tk):
                                      width=24 if key.endswith("login") else 0)
             self.fields[key].pack(fill="x", pady=(0, GAP))
         if prop:
+            # Here and not on the Control host page, where one box looked
+            # like one lineage for the machine and quietly belonged to
+            # whichever account was selected.
+            self.fields["lineage"] = Field(
+                c.body, "Lineage", self.v["lineage"], width=14,
+                trailing=(("Choose ▾", self._pick_lineage),),
+                hint=("the challenge THIS account trades. 'auto' matches it by "
+                      "the login above, and is what this should normally say. "
+                      "Pick a number only when the challenge has no login on "
+                      "file yet; the dashboard then records it."))
+            self.fields["lineage"].pack(fill="x", pady=(0, GAP))
             # **THE NAME THIS ACCOUNT REPORTS UNDER**, editable here
             # because it was only ever editable by hand in the YAML --
             # and the day it mattered, two machines were both calling
@@ -921,7 +972,19 @@ class App(tk.Tk):
                 self.v[f"{which}_pass"].get(),
                 self.v[f"{which}_server"].get().strip(),
                 (self.v["symbol"] if which == "h" else self.v["p_symbol"]).get().strip())
-        self.work(lambda: sys_.probe(*args),
+        url, key = self.v["control"].get().strip(), self.v["key"].get().strip()
+        claim = self._slot_claim(self.slot)
+
+        def go() -> dict:
+            r = sys_.probe(*args)
+            # The login the terminal is REALLY on, not the one in the box.
+            if which == "p" and r.get("ok"):
+                claim["login"] = str(r.get("login") or claim["login"])
+                r["match"] = sys_.api(url, key, "/factory/match", claim)
+                r["claim"] = claim
+            return r
+
+        self.work(go,
                   lambda r: self._show_mt5(which, args[4], r),
                   busy=f"connecting to the {'prop' if which == 'p' else 'hedge'} "
                        f"terminal…")
@@ -947,6 +1010,8 @@ class App(tk.Tk):
                        f"{r['equity']:,.2f} · {r['positions']} open"},
         ]
         if prop:
+            if "match" in r:
+                rows.append(self._match_row(r["match"], r["claim"]))
             ro = not r["trade_allowed"]
             rows.append({
                 "state": "ok" if ro else "warn", "label": "read-only",
@@ -976,6 +1041,9 @@ class App(tk.Tk):
                          "detail": f"{sym['name']} · point {sym['point']} · "
                                    f"min {sym['min_lot']} step {sym['lot_step']} "
                                    f"· ${sym['point_value']} per point per lot"})
+        elif prop and not want:
+            rows.append({"state": "ok", "label": "symbol",
+                         "detail": "watching every instrument"})
         else:
             rows.append({"state": "bad", "label": "symbol",
                          "detail": f"{want!r} is not listed on this broker",
@@ -1248,7 +1316,7 @@ class App(tk.Tk):
             # once rather than once per launch, and an empty box now honestly
             # means "nothing is stored" instead of "not reloaded".
             for name, var in (("PH_MASTER_KEY", "key"),
-                              ("PH_PROP_PASSWORD", "p_pass"),
+                              (sys_.prop_password_env(self.slot), "p_pass"),
                               ("PH_HEDGE_PASSWORD", "h_pass")):
                 if (value := sys_.stored_secret(name)):
                     self.v[var].set(value)
@@ -1320,11 +1388,13 @@ class App(tk.Tk):
         self.after(120, self._drain)
 
     def _tick(self) -> None:
-        running = 0
+        running = sum(ag.running for ag in self.prop_agents.values())
+        want = len(self.slots)
+        if self.has_hedge:
+            running, want = running + self.hedge_agent.running, want + 1
         for role, row in self.agent_rows.items():
             agent: sys_.Agent = row["agent"]
             alive = agent.running
-            running += alive
             row["dot"].set("ok" if alive else
                            ("bad" if agent.last_exit.startswith("exited")
                             else "idle"))
@@ -1336,13 +1406,12 @@ class App(tk.Tk):
             row["start"].configure(state="disabled" if alive else "normal")
             row["stop"].configure(state="normal" if alive else "disabled")
 
-        both = running == 2
-        self.run_btn.configure(text="Stop both agents" if running
-                               else "Start both agents")
+        both = running >= want
+        self.run_btn.configure(text=("Stop all agents" if running else "Start all agents"))
         self.run_btn.set_kind("danger" if running else "primary")
         self.run_note.configure(
-            text="both running" if both else
-                 ("one running — a hedge needs both" if running else
+            text="all running" if both else
+                 (f"{running} of {want} running" if running else
                   "nothing is watching the prop account"))
         self.dots["logs"].set("ok" if both else
                               ("warn" if running else "idle"))

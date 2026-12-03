@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 
 from prop_hedge.core import config as config_mod
 from prop_hedge.core import mandate as mandate_mod
@@ -104,6 +105,18 @@ def run_prop(cfg) -> int:
     mandates = MandateCache(store, ttl_seconds=cfg.mandate_ttl_seconds,
                             refresh_seconds=cfg.mandate_refresh_seconds)
 
+    # Whether the control host has said which challenge this terminal is.
+    # Muted, nothing is reported: an unattributed event would be filed on --
+    # and hedged from -- somebody else's challenge.
+    link = {"matched": False, "muted": False, "why": "", "at": 0.0}
+
+    def my_login():
+        """The account this terminal is REALLY on, not the one typed."""
+        try:
+            return session.account().login or cfg.terminal.login
+        except Exception:
+            return cfg.terminal.login
+
     def adopt_terms() -> None:
         """Take the firm's terms for the stage that is actually running."""
         m = mandates.current
@@ -140,17 +153,34 @@ def run_prop(cfg) -> int:
         role.adopt()        # seed the baseline; a reconnect must not look like fills
 
     def on_tick(now) -> None:
-        if mandates.needs_refresh():
+        # Unlinked, ask every few seconds rather than every minute: the host
+        # learns this login from the first heartbeat, and a trade placed
+        # before the next answer would go unseen.
+        if mandates.needs_refresh() or (
+                link["muted"] and time.monotonic() - link["at"] > 5.0):
+            link["at"] = time.monotonic()
             # The cache is passed so `acquire` can SEE how many lineages are
             # open. A prop role still wants exactly one mandate -- its own --
             # but "follow whatever is active" stops being an answer once
             # there are two, and the refusal has to know that to make it.
-            answer = mandate_mod.acquire(bus, cfg, cache=mandates)
+            answer = mandate_mod.acquire(bus, cfg, cache=mandates,
+                                         login=my_login())
             mandates.mark_attempt()
             if answer.mandate:
                 mandates.accept(answer.mandate)
                 adopt_terms()
-            elif answer.stand_down and mandates.stand_down(answer.reason):
+                link.update(matched=True, muted=False, why="")
+            elif answer.ended:
+                # Its own account, finished: what it still reports is its own.
+                role.lineage_id = answer.ended
+                link.update(muted=False, why=answer.reason)
+            elif answer.stand_down:
+                muted = (answer.mute == "always"
+                         or (answer.mute == "new" and not link["matched"]))
+                if muted and not link["muted"]:
+                    log.error("NOT REPORTING THIS ACCOUNT: %s", answer.reason)
+                link.update(muted=muted, why=answer.reason)
+            if answer.stand_down and mandates.stand_down(answer.reason):
                 # THE BREACH LINE STAYS. This role is read-only and its job is
                 # to notice the prop account dying; the last line the host gave
                 # it is a better guess than a default, and dropping it would
@@ -161,13 +191,17 @@ def run_prop(cfg) -> int:
                             "Still watching this account at %.2f%%.",
                             answer.reason, role.max_loss_pct * 100.0)
         for ev in role.poll():
-            bus.publish(ev)
+            if not link["muted"]:
+                bus.publish(ev)
 
     def facts() -> dict:
         """What only the prop role knows: whether the symbol it is told to
         watch actually exists at this broker. A name the prop firm does not
         list means the watcher sees nothing and reports nothing wrong."""
-        out: dict = {"watch_symbol": cfg.watch_symbol or "",
+        out: dict = {"lineage": role.lineage_id,
+                     "lineage_problem": link["why"],
+                     "muted": link["muted"],
+                     "watch_symbol": cfg.watch_symbol or "",
                      # On screen, because a breach line that silently differs
                      # from the firm's is exactly what went unnoticed.
                      "max_loss_pct": round(role.max_loss_pct * 100.0, 4),

@@ -442,3 +442,29 @@ def test_the_login_adoption_rules_are_all_present():
     assert "node_login_unknown" in src
     # And the field the money is attributed by is audited when it changes.
     assert "adopt_prop_login" in src and "safety.audit" in src
+
+
+def test_the_host_says_whose_login_this_is(tmp_path):
+    """Two open, unpinned: no longer a refusal when the login answers it."""
+    class Host(_Bus):
+        answer = {"account_id": 8}
+
+        def match_lineage(self, login, lineage_id=None, node_id=""):
+            return self.answer
+
+    c = cache(tmp_path)
+    bus = Host([payload(7, 60.0), payload(8, 95.0)])
+    a = mandate_mod.acquire(bus, _Cfg(None), cache=c, login=20)
+    assert a.mandate["lineage_id"] == "8"
+    # A miss stands down rather than following the other one.
+    bus.answer = {"account_id": None, "reason": "no", "mute": "new"}
+    a = mandate_mod.acquire(bus, _Cfg("99"), cache=c, login=20)
+    assert a.stand_down and a.mute == "new"
+    # An old host (None) keeps the old rules.
+    bus.answer = None
+    assert "not pinned" in mandate_mod.acquire(
+        bus, _Cfg(None), cache=c, login=20).reason
+    # And the hedge is never asked.
+    bus.answer = {"account_id": None, "reason": "no"}
+    assert mandate_mod.acquire(bus, _Cfg(None, role="hedge"), cache=c,
+                               login=20).mandate

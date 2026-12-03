@@ -339,6 +339,18 @@ class HttpBus:
         self.last_mandate_reason = ""
         return m
 
+    def match_lineage(self, login, lineage_id=None, node_id="") -> dict | None:
+        """Which open challenge `login` is. None = could not ask, or the host
+        predates the endpoint; the caller falls back to the older rules."""
+        try:
+            r = self._post("/factory/match", {
+                "login": str(login or ""), "lineage_id": lineage_id or "",
+                "node_id": node_id})
+        except Exception as exc:
+            log.debug("lineage match failed: %s", exc)
+            return None
+        return r if isinstance(r, dict) and "account_id" in r else None
+
     def heartbeat(self, payload: dict[str, Any]) -> bool:
         try:
             self._post("/factory/heartbeat", payload)

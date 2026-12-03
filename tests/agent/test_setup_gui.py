@@ -619,13 +619,6 @@ class TestAutoStaysAuto:
                              "expected_pass_cost": 666.0})
         assert app.v["lineage"].get() == "auto"
 
-    def test_using_the_open_one_does_not_pin_an_auto_agent(self, app):
-        app.v["lineage"].set("auto")
-        app._got_lineage({"mandate": {"lineage_id": "15", "stage": "eval1",
-                                      "k_per_percent": 68.5,
-                                      "max_loss_points": 9.0}})
-        assert app.v["lineage"].get() == "auto"
-
     def test_an_explicitly_pinned_agent_still_follows_along(self, app):
         """Pinning is a real choice -- for a second host watching one lineage
         -- and the window must still move the pin when it is set."""
@@ -643,3 +636,90 @@ class TestAutoStaysAuto:
                              "expected_fail_gain": 600.0,
                              "expected_pass_cost": 666.0})
         assert app.v["lineage"].get() == ""
+
+
+# ---------------------------------------------------------------------------
+# Copy and paste
+# ---------------------------------------------------------------------------
+
+class _E:
+    def __init__(self, widget, keycode, char="", state=4):
+        self.widget, self.keycode, self.char, self.state = (
+            widget, keycode, char, state)
+
+
+def test_paste_works_under_an_arabic_layout(app):
+    """Tk binds the letter, so Ctrl+V was Ctrl+<Arabic letter> and nothing."""
+    from prop_hedge.gui import widgets
+    e = app.fields["p_login"].entry
+    e.delete(0, "end")
+    app.clipboard_clear()
+    app.clipboard_append(" 473124555\r\n")
+    assert widgets._on_key(_E(e, 86, "\u0631")) == "break"
+    assert app.v["p_login"].get() == "473124555"
+    assert widgets._on_key(_E(e, 71)) is None
+    assert widgets._on_key(_E(e, 86, state=4 | 0x20000)) is None   # AltGr
+
+
+def test_paste_replaces_the_selection_and_the_binding_is_installed(app):
+    from prop_hedge.gui import widgets
+    e = app.fields["p_server"].entry
+    app.v["p_server"].set("old")
+    app.clipboard_clear()
+    app.clipboard_append("new")
+    widgets.edit(e, "all")
+    e.event_generate("<<Paste>>")
+    assert app.v["p_server"].get() == "new"
+    assert app.bind_class("Entry", "<Button-3>")
+    assert app.bind_class("Entry", "<Control-KeyPress>")
+
+
+def test_a_hidden_password_is_not_copied_out(app):
+    from prop_hedge.gui import widgets
+    app.clipboard_clear()
+    app.clipboard_append("untouched")
+    app.v["p_pass"].set("secret")
+    e = app.fields["p_pass"].entry
+    widgets.edit(e, "all")
+    widgets.edit(e, "copy")
+    assert app.clipboard_get() == "untouched"
+
+
+# ---------------------------------------------------------------------------
+# One lineage per prop account
+# ---------------------------------------------------------------------------
+
+def test_each_account_keeps_its_own_lineage_and_the_hedge_has_none(app, tmp_path):
+    app.v["control"].set("http://h")
+    for k in ("p_path", "p_login", "p_server", "h_path", "h_login", "h_server"):
+        app.v[k].set("1")
+    app.v["lineage"].set("2")
+    app._add_slot()
+    assert app.v["lineage"].get() == "auto"
+    for k in ("p_path", "p_login", "p_server"):
+        app.v[k].set("5")
+    app._save()
+    import yaml
+    def lin(p):
+        return yaml.safe_load(p.read_text(encoding="utf-8"))["lineage_id"]
+    assert lin(sysmod.prop_config(1)) == 2
+    assert lin(sysmod.prop_config(2)) == "auto"
+    assert lin(tmp_path / "hedge.yaml") == "auto"
+
+
+def test_the_account_test_says_whether_it_is_linked(app):
+    claim = {"login": "5"}
+    ok = app._match_row({"account_id": 2, "state": "ok", "how": "login",
+                         "reason": "", "options": [
+                             {"account_id": 2, "phase": "eval1"}]}, claim)
+    assert ok["state"] == "ok" and "lineage 2" in ok["detail"]
+    bad = app._match_row({"account_id": None, "reason": "why"}, claim)
+    assert bad["state"] == "bad" and "why" in bad["detail"]
+    assert app._match_row({"_http": 404}, claim)["state"] == "warn"
+    base = {"ok": True, "login": 5, "server": "s", "balance": 1.0,
+            "currency": "USD", "equity": 1.0, "positions": 0,
+            "trade_allowed": False, "leverage": 100, "symbol": None,
+            "claim": claim}
+    app._show_mt5("p", "", {**base, "match": {"account_id": None,
+                                              "reason": "why"}})
+    assert app.page_state["prop"] == "bad"

@@ -863,8 +863,10 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
     common = (f"control_url: {(v.get('control') or '').strip()}\n"
               f"dashboard_key_env: PH_MASTER_KEY\n"
               f"bus: {'direct' if local else 'http'}\n"
-              f"poll_interval_ms: {LOCAL_POLL_MS if local else ONLINE_POLL_MS}\n"
-              f"lineage_id: {(v.get('lineage') or '').strip() or 'auto'}\n")
+              f"poll_interval_ms: {LOCAL_POLL_MS if local else ONLINE_POLL_MS}\n")
+    # The challenge belongs to the PROP account. The hedge serves all of them,
+    # and used to be pinned to whichever account was on screen at Save.
+    lin = f"lineage_id: {(v.get('lineage') or '').strip() or 'auto'}\n"
 
     def tail(keep: dict[str, str]) -> str:
         state = keep.get("state_dir") or str(
@@ -886,7 +888,7 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
     prop_pass_env = prop_password_env(slot)
     prop_config(slot).write_text(
         HEAD + f"role: prop\nnode_id: {(v.get('p_node') or '').strip() or keep_p.get('node_id') or prop_node_id(slot)}\n"
-        + common + tail(keep_p) + prop_direct +
+        + common + lin + tail(keep_p) + prop_direct +
         f"watch_symbol: {prop_sym}\nstarting_balance: 100000\nmax_loss_pct: 0.10\n"
         + _terminal_block("p", v, keep_p, prop_pass_env), encoding="utf-8")
     if prop_only or not machine_has_hedge():
@@ -894,7 +896,7 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
 
     (AGENTS / "hedge.yaml").write_text(
         HEAD + f"role: hedge\nnode_id: {keep_h.get('node_id') or hedge_node_id()}\n"
-        + common + tail(keep_h) + hedge_direct +
+        + common + "lineage_id: auto\n" + tail(keep_h) + hedge_direct +
         # Whatever the Cockpit shows -- which on a first run is shadow, and
         # afterwards is whatever was last chosen. Both the server and this file
         # must say execute before an order goes out, so this is one of two
@@ -939,6 +941,9 @@ def read_configs(slot: int = 1) -> dict:
             continue
         for line in cfg.read_text(encoding="utf-8").splitlines():
             line = line.strip()
+            if which == "p" and line.startswith("lineage_id:"):
+                out["values"]["lineage"] = (
+                    line.split(":", 1)[1].strip().strip("'\"") or "auto")
             if which == "p" and line.startswith("node_id:"):
                 # The name this account reports under, so the box shows
                 # what is in force rather than an empty field that would

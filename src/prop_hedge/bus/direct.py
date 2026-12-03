@@ -151,6 +151,10 @@ class DirectBus:
             return None
         return self.mirror.fetch_mandate(lineage_id)
 
+    def match_lineage(self, login, lineage_id=None, node_id=""):
+        fn = getattr(self.mirror, "match_lineage", None)
+        return fn(login, lineage_id, node_id) if fn else None
+
     def fetch_mandates(self):
         """**THE WHOLE SET, and this bus was the only one without it.**
 

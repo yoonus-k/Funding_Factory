@@ -2150,6 +2150,15 @@ purely cosmetic on the fleet table. `_resolve_lineage` also no longer
 requires `closed_at IS NULL`: closed means the evaluation ended, not
 that the row is gone, and its events still belong to it.
 
+**`POST /factory/match` ANSWERS "WHICH CHALLENGE AM I", and the agent stops
+guessing.** `factory.match_lineage` takes the login the terminal is really on:
+a login on file beats a pinned number, which beats being the only one open; a
+pin that does not exist never falls back onto another challenge. An agent told
+no goes `muted` (publishes nothing) rather than have its events filed on
+somebody else's lineage. `lineage_id: auto` is therefore right for every prop
+role again, and the hedge is always `auto`. An older host answers 404 and the
+old rules in `mandate.acquire` still apply.
+
 **A LINEAGE THAT ENDS BRINGS ITS COVER HOME.** `blow` settled the
 ledger, retired it and closed the account while saying nothing to the
 terminal, so the mirrors stayed open -- the stage booked

@@ -188,6 +188,99 @@ class ScrollPage(tk.Frame):
 # Form
 # ---------------------------------------------------------------------------
 
+def _is_text(w) -> bool:
+    return isinstance(w, tk.Text)
+
+
+def _locked(w) -> bool:
+    return str(w.cget("state")) in ("disabled", "readonly")
+
+
+def edit(w, what: str) -> None:
+    """Copy, cut, paste or select-all on one box.
+
+    Ours rather than Tk's, for two reasons. Tk binds the LETTER, so Ctrl+V
+    under an Arabic (or any non-Latin) layout is Ctrl+<another letter> and
+    does nothing. And a pasted login or password arrives with the newline or
+    space it was copied with, which a one-line box shows as nothing at all.
+    """
+    if what == "all":
+        if _is_text(w):
+            w.tag_add("sel", "1.0", "end-1c")
+        else:
+            w.select_range(0, "end")
+            w.icursor("end")
+        return
+    if what in ("copy", "cut"):
+        try:
+            got = (w.get("sel.first", "sel.last") if _is_text(w)
+                   else w.selection_get() if w.selection_present() else "")
+        except tk.TclError:
+            got = ""
+        # A hidden password is not handed back out of the box.
+        if not got or (not _is_text(w) and w.cget("show")):
+            return
+        w.clipboard_clear()
+        w.clipboard_append(got)
+        if what == "cut" and not _locked(w):
+            w.delete("sel.first", "sel.last")
+        return
+    if what == "paste" and not _locked(w):
+        try:
+            got = w.clipboard_get()
+        except tk.TclError:
+            return                        # empty, or not text
+        if not _is_text(w):
+            got = "".join(got.splitlines()).strip()
+        try:
+            w.delete("sel.first", "sel.last")
+        except tk.TclError:
+            pass
+        w.insert("insert", got)
+
+
+#: Windows virtual-key codes: the KEY, whatever letter is printed on it.
+_KEYS = {65: "all", 67: "copy", 86: "paste", 88: "cut"}
+_CHARS = {"\x01": "all", "\x03": "copy", "\x16": "paste", "\x18": "cut"}
+
+
+def _on_key(e):
+    if int(e.state) & 0x20000:            # Alt held: AltGr, not Ctrl
+        return None
+    what = _CHARS.get(e.char) or _KEYS.get(e.keycode)
+    if what is None:
+        return None
+    edit(e.widget, what)
+    return "break"
+
+
+def _on_menu(e):
+    w = e.widget
+    w.focus_set()
+    m = tk.Menu(w, tearoff=0)
+    ro = _locked(w)
+    for text, what, off in (("Cut", "cut", ro), ("Copy", "copy", False),
+                            ("Paste", "paste", ro), ("Select all", "all", False)):
+        m.add_command(label=text, command=lambda k=what: edit(w, k),
+                      state="disabled" if off else "normal")
+    try:
+        m.tk_popup(e.x_root, e.y_root)
+    finally:
+        m.grab_release()
+    return "break"
+
+
+def install_clipboard(root: tk.Misc) -> None:
+    """Copy and paste in every box this window has or will have."""
+    for cls in ("Entry", "Text"):
+        for seq in ("<Control-KeyPress>", "<<Paste>>", "<<Copy>>", "<<Cut>>"):
+            fn = _on_key if seq.startswith("<Control") else (
+                lambda e, k=seq.strip("<>").lower(): (edit(e.widget, k),
+                                                      "break")[1])
+            root.bind_class(cls, seq, fn)
+        root.bind_class(cls, "<Button-3>", _on_menu)
+
+
 class Field(tk.Frame):
     """Label, entry, optional reveal, optional trailing buttons.
 
