@@ -1269,7 +1269,7 @@
         <div class="glass-panel panel">
             <div class="panel-head">
                 <span class="panel-title">⚖ Reservations</span>
-                <span class="hint">what the hedge account is keeping for each account</span>
+                <span class="hint">What the hedge account is keeping for each account. Open profit and loss is already inside Available, so an open trade only reserves what it has left to run.</span>
                 <span class="spacer"></span>
                 <span class="pill" id="float-verdict"></span>
             </div>
@@ -2398,7 +2398,7 @@
                     <label>Buffer past the target %<input name="target_buffer_pct"
                            id="policy-buffer" type="number" step="0.05" min="0" max="5"
                            style="width:7rem">
-                        <span class="hint" id="policy-buffer-note">percent of the account's
+                        <span class="hint">percent of the account's
                             starting balance to aim BEYOND the profit target, so commission,
                             swap and slippage cannot land the trade on the wrong side of the
                             line. 0 turns the trim off and sends the master's own TP.</span>

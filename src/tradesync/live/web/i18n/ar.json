@@ -819,7 +819,7 @@
   "left to the line": "المتبقي لحد الخسارة",
   "reserving for": "محجوز لأجل",
   "what one trade would cost the hedge account, before you open it": "كم ستكلف صفقة واحدة حساب التحوّط قبل فتحها",
-  "what the hedge account is keeping for each account": "ما يحتفظ به حساب التحوّط لكل حساب",
+  "What the hedge account is keeping for each account. Open profit and loss is already inside Available, so an open trade only reserves what it has left to run.": "ما يحتفظ به حساب التحوّط لكل حساب. الربح والخسارة العائمان محسوبان ضمن المتاح، لذا لا تحجز الصفقة المفتوحة إلا ما تبقّى لها.",
   "⚖ Reservations": "⚖ الحجوزات",
   "🧮 Hedge calculator": "🧮 حاسبة التحوّط",
   "float unknown": "الرصيد غير معروف",

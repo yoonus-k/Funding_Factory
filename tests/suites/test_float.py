@@ -185,3 +185,16 @@ def test_the_server_says_when_its_code_changed(monkeypatch):
     monkeypatch.setattr(build, "_asked", (0.0, False))
     monkeypatch.setattr(build, "_loaded", 1.0)
     assert build.stale() is True
+
+
+def test_the_purchase_says_whether_its_payout_can_win_it_back(c):
+    """3 Dec: a 1% funded max loss made that impossible, said only after."""
+    c.execute("UPDATE firm SET funded_fail_pct=1, eval_p2_target_pct=0 "
+              "WHERE firm_id='wb'")
+    body = {"firm_id": "wb", "fee": 600, "carried_in": 0}
+    tight = factory.open_preview(c, body)["funded"]
+    assert tight["impossible"] and tight["costs"] > tight["pays"]
+    c.execute("UPDATE firm SET funded_fail_pct=10, eval_fail_pct=10 "
+              "WHERE firm_id='wb'")
+    wide = factory.open_preview(c, body)["funded"]
+    assert not wide["impossible"] and wide["break_even_pct"] > 0

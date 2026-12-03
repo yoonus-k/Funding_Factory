@@ -3563,17 +3563,19 @@
     font: inherit;
     text-align: start;
 }
-.lineage-switch button:hover { border-color: var(--accent-green); }
+.lineage-switch button:hover { background: var(--ov-08); }
+/* PRESSED, not outlined: the one being read is the one that is filled. */
 .lineage-switch button[aria-pressed="true"] {
-    border-color: var(--accent-green);
+    background: rgba(94,129,244,.26);
     color: var(--ink-strong);
-    box-shadow: inset 0 0 0 1px var(--accent-green);
+    box-shadow: inset 0 1px 4px rgba(0,0,0,.35);
 }
-/* A blocked lineage is not a style choice: it is the one state where the
-   button says something the card behind it might not. */
-.lineage-switch button.blocked { border-color: var(--warn); }
-.lineage-switch button.ended { border-color: var(--accent-red); }
-.lineage-switch button.won { border-color: var(--good); }
+.lineage-switch button[aria-pressed="true"] .ls-sub { color: var(--ink-soft); }
+.ls-short { font-style: normal; font-size: .72rem; font-weight: 600; color: var(--warn);
+    margin-inline-start: .4rem; }
+#float-foot:empty { display: none; }
+.lineage-switch button.ended .ls-sub { color: var(--bad); }
+.lineage-switch button.won .ls-sub { color: var(--good); }
 .lineage-switch .ls-head { font-weight: 600; }
 .lineage-switch .ls-sub { font-size: .78rem; color: var(--ink-faint); }
 
@@ -3684,8 +3686,21 @@
 @media (max-width: 520px) { .float-inputs { grid-template-columns: 1fr; } }
 /* The cards on Now and Economics are one account's; the other tabs are not. */
 #panel-factory:not(:has(#fsub-now.active)):not(:has(#fsub-economics.active)) #factory-switch { display: none; }
-.ls-dot { display: inline-block; width: .5rem; height: .5rem; border-radius: 50%;
-    margin-inline-end: .4rem; background: var(--warn); }
+.conn { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%;
+    margin-inline-end: .5rem; vertical-align: middle; }
+.conn.on { background: var(--accent-green); box-shadow: 0 0 6px var(--accent-green-glow); }
+.conn.off { background: var(--accent-red); box-shadow: 0 0 6px var(--accent-red-glow); }
+/* ---- the (i) beside whatever it explains ------------------------------ */
+.card-info.hint-info, .bp-row .card-info { margin-inline-start: .45rem; width: 15px; height: 15px;
+    font-size: 10px; border-width: 1px; vertical-align: middle; }
+.card-info + .hint-info { margin-inline-start: .3rem; }
+.alert-row .card-info { margin-inline-start: auto; }
+.label-line { display: inline-flex; align-items: center; }
+.card-tip-host { margin: 0; right: auto; bottom: auto; color: var(--text-main); }
+.card-tip-host .note:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.card-tip-host details summary { display: none; }
+.buy-preview .bp-row b.good { color: var(--good); }
+.buy-preview .bp-row b.bad { color: var(--bad); }
 #hedge-float > .panel + .panel { margin-top: 1.1rem; }
 .float-inputs input, .float-inputs select { padding: .55rem .7rem; font: inherit;
     font-size: .9rem; color: var(--text-main); background: var(--ov-08);

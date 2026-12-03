@@ -1570,6 +1570,37 @@ def set_carried_in(conn: sqlite3.Connection, account_id: int,
     return amount
 
 
+def funded_outlook(conn: sqlite3.Connection, firm, stage: str, *,
+                   sunk_cost: float, start_balance: float,
+                   entry_balance: float | None = None) -> dict | None:
+    """If this passes everything, can its payout win the stake back?
+
+    Passing costs the hedge, so what is owed at funded is the stake PLUS every
+    pass, and the cover there is that over the funded max loss. On a firm with
+    a tight one the cover can cost more per point than the split pays. The
+    payout card has always said so; by then the challenge has been passed.
+    """
+    sunk, entry = float(sunk_cost), entry_balance
+    for _ in range(4):
+        if stage == "funded":
+            break
+        q = quote(conn, firm, stage, sunk_cost=sunk,
+                  start_balance=start_balance, entry_balance=entry)
+        sunk += max(0.0, float(q["expected_pass_cost"]))
+        stage, entry = firm_phase_next(firm, stage) or "funded", None
+    mll = float(stage_params(conn, firm, "funded").mll_points or 0.0)
+    if mll <= 0 or start_balance <= 0:
+        return None
+    phi = max(0.0, Friction.load(conn).shortfall)
+    split = float(_col(firm, "funded_profit_split_pct", 80.0)) / 100.0
+    pays = float(_col(firm, "funded_start_balance", 0) or start_balance) / 100.0 * split
+    costs = sunk / (mll * (1.0 - phi)) * (1.0 + phi) if sunk > 0 else 0.0
+    edge = pays - costs
+    return {"sunk": round(sunk, 2), "pays": round(pays, 2),
+            "costs": round(costs, 2), "impossible": edge <= 0,
+            "break_even_pct": round(sunk / edge, 2) if edge > 0 else None}
+
+
 def payout_plan(conn: sqlite3.Connection, account_id: int,
                 pol: dict | None = None) -> dict | None:
     """What this lineage must climb in FUNDED for a payout to be worth taking.
@@ -1717,10 +1748,12 @@ def payout_plan(conn: sqlite3.Connection, account_id: int,
         # The futility case, named rather than left as a null.
         "impossible": edge <= 0,
         "why": ("" if edge > 0 else
-                f"every point climbed pays {to_bank:,.2f} and costs "
-                f"{hedge_cost:,.2f} in hedge losses, so no payout breaks even. "
-                f"The sunk cost has outgrown what this split can repay - "
-                f"retire the hedge rather than climb."),
+                f"Each 1% this account climbs pays you {to_bank:,.2f} after the "
+                f"split, and covering it costs {hedge_cost:,.2f} in hedge "
+                f"losses. {sunk:,.2f} is already spent and the funded max loss "
+                f"is {mll:g}%, so the cover needed to win it back costs more "
+                f"than the climb pays. A wider funded max loss, a higher split "
+                f"or a smaller stake is what changes it."),
     }
 
 

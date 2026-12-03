@@ -5177,8 +5177,114 @@ reset ${reset.accounts} account(s) to eval1 and `
                 ? `<span class="k">${escapeHtml(String(r[0]))}</span>`
                   + `<span class="v${r[2] ? ' ' + r[2] : ''}">${escapeHtml(String(r[1]))}</span>`
                 : `<span class="note">${escapeHtml(String(r))}</span>`).join('');
-            return `<span class="card-info" tabindex="0">!<span class="card-tip">${cells}</span></span>`;
+            return `<span class="card-info" tabindex="0">i<span class="card-tip">${cells}</span></span>`;
         };
+
+        /* **EXPLANATIONS LIVE BEHIND THE (i), EVERYWHERE, FROM ONE RULE.**
+           A sentence about a field is read once; standing under every field
+           it made a form of ten numbers a wall of prose. So a long hint is
+           moved, with its markup, into the badge beside the thing it explains
+           -- on the page as it loads and on whatever a renderer adds.
+
+           Left where it is: anything with an id (a status some code writes),
+           anything you can press, a figure in a table, an empty state, and
+           the dialogs whose prose IS the question being answered. */
+        const HINTS = '.hint, .section-note, .spec-n';
+        const HINT_KEEP = 'td, th, .panel-foot, .toast, .card-tip, '
+            + '.card-tip-host, #dlg-ask, #dlg-reset, #dlg-resume, #dlg-confirm, '
+            + '#dlg-delete, .step, .factory-steps, .gate, .alert-row';
+
+        let hintsReady = false;         // the page as it loaded is done
+        function tidyHint(el) {
+            if (el.id || el.closest(HINT_KEEP) || el.style.color
+                || el.querySelector('[id], button, input, select, a')) return;
+            const words = el.textContent.trim().replace(/\s+/g, ' ');
+            const inForm = !!el.closest('label, .check-block, .chan-field');
+            if (words.length <= (inForm ? 24 : 32)) return;
+            const tip = document.createElement('span');
+            tip.className = 'card-info hint-info';
+            // A dialog focuses the first thing it can, and that must be a field.
+            tip.tabIndex = el.closest('dialog') ? -1 : 0;
+            tip.setAttribute('aria-label', words);
+            tip.textContent = 'i';
+            const body = document.createElement('span');
+            body.className = 'card-tip';
+            const note = document.createElement('span');
+            note.className = 'note';
+            note.append(...el.childNodes);
+            note.querySelectorAll('details').forEach(d => { d.open = true; });
+            body.append(note);
+            tip.append(body);
+
+            const label = el.closest('label');
+            // A paragraph a renderer wrote is what it has to SAY; only the
+            // page's own prose is an explanation.
+            if (hintsReady && el.matches('p, div.hint') && !label
+                && !el.closest('.panel-head, .modal-head, .section-title, .metric-card')) {
+                el.append(...note.childNodes);
+                return;
+            }
+            const head = el.closest('.panel-head, .modal-head, .section-title');
+            const card = el.closest('.metric-card');
+            // One badge per heading: a second paragraph joins the first.
+            const join = (to) => {
+                const had = to.querySelector(':scope > .hint-info > .card-tip');
+                if (had) had.append(note); else to.append(tip);
+            };
+            const foot = el.closest('.modal-foot');
+            if (foot) {
+                join(foot.closest('.modal').querySelector('.modal-title'));
+            } else if (label) {
+                // Beside the label's own words, which are a bare text node.
+                const text = [...label.childNodes].find(n => n.nodeType === 3
+                    && n.nodeValue.trim());
+                if (text) {
+                    const line = document.createElement('span');
+                    line.className = 'label-line';
+                    text.replaceWith(line);
+                    line.append(text, tip);
+                } else {
+                    const named = label.querySelector('span, strong, b');
+                    if (named && named !== el) named.append(tip);
+                    else label.prepend(tip);
+                }
+                el.remove();
+            } else if (el.classList.contains('spec-n')) {
+                el.parentElement.querySelector('.spec-k').append(tip);
+                el.remove();
+            } else if (head && head !== el) {
+                const title = head.querySelector('.panel-title, .modal-title');
+                join(title || head);
+                el.remove();
+            } else if (card) {
+                const title = card.querySelector('.metric-title');
+                if (!title) return;
+                title.append(tip);
+                el.remove();
+            } else {
+                // A paragraph: onto the heading above it, or its dialog's.
+                let up = el.previousElementSibling;
+                while (up && !up.matches('.form-section, .section-title, .panel-head')) {
+                    up = up.previousElementSibling;
+                }
+                const modal = el.closest('.modal');
+                const to = (up && (up.querySelector('.panel-title') || up))
+                    || (modal && modal.querySelector('.modal-title'));
+                if (to) { join(to); el.remove(); }
+                else { el.append(note); return; }
+            }
+        }
+        function tidyHints(root) {
+            if (root.matches && root.matches(HINTS)) tidyHint(root);
+            else if (root.querySelectorAll) root.querySelectorAll(HINTS).forEach(tidyHint);
+        }
+        if (typeof MutationObserver === 'function') {
+            new MutationObserver(list => list.forEach(m => m.addedNodes.forEach(n => {
+                if (n.nodeType === 1 && n.isConnected) tidyHints(n);
+            }))).observe(document.body, { childList: true, subtree: true });
+        }
+        tidyHints(document.body);
+        hintsReady = true;
 
         /* **A CAPTION BELONGS UNDER ITS OWN NUMBER.** The figures were one
            flex row and the captions another, so "EQUITY" and "SINCE THE
@@ -5272,6 +5378,19 @@ reset ${reset.accounts} account(s) to eval1 and `
             renderFactory();
         }
 
+        /* Green is trading-ready and red is anything else, with the reason on
+           hover. One rule for the Agents table and the switcher, so the same
+           account cannot be green in one and red in the other. */
+        function connDot(n) {
+            const why = !n ? 'no agent connected'
+                : n.status !== 'online' ? 'agent ' + (n.status || 'offline')
+                : !n.session_alive ? 'no MT5 connection'
+                : n.role === 'prop' && n.link_problem ? n.link_problem
+                : n.role === 'prop' && !n.claimed_by ? 'not linked to a challenge' : '';
+            return `<i class="conn ${why ? 'off' : 'on'}" role="img" title="${
+                escapeHtml(why || 'online')}" aria-label="${escapeHtml(why || 'online')}"></i>`;
+        }
+
         function renderLineageSwitch(d) {
             const host = document.getElementById('factory-switch');
             const all = (d && d.lineages) || [];
@@ -5280,8 +5399,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                 && Number(d.lineage.account_id) !== factoryFocus) {
                 factoryFocus = Number(d.lineage.account_id);
             }
-            const todo = new Set(lastSteps.filter(x => x.urgency === 'now'
-                && x.account_id != null).map(x => x.account_id));
             // One open lineage is the ordinary case and needs no control.
             if (all.length < 2) {
                 host.hidden = true;
@@ -5297,9 +5414,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                     : l.blocked ? 'blocked' : ''}"
                 aria-pressed="${Number(l.account_id) === shown}"
                 title="${escapeHtml(l.blocked_reason || l.locked || '')}">
-                <span class="ls-head">${todo.has(Number(l.account_id))
-                    ? '<i class="ls-dot"></i>' : ''}#${l.account_id} \u00b7 ${escapeHtml(l.label && l.label !== 'factory' ? l.label + ' \u00b7 ' : l.login ? l.login + ' \u00b7 ' : '')}${escapeHtml(l.stage || '')}${
-                    l.blocked ? ' \u00b7 float short' : ''}</span>
+                <span class="ls-head">${connDot((d.roles || []).find(r => r.role === 'prop'
+                    && Number(r.claimed_by) === Number(l.account_id)
+                    && r.status === 'online')
+                    || (d.roles || []).find(r => r.role === 'prop'
+                    && Number(r.claimed_by) === Number(l.account_id)))}#${l.account_id} \u00b7 ${escapeHtml(l.label && l.label !== 'factory' ? l.label + ' \u00b7 ' : l.login ? l.login + ' \u00b7 ' : '')}${escapeHtml(l.stage || '')}${
+                    l.blocked ? ' <em class="ls-short">float short</em>' : ''}</span>
                 <span class="ls-sub">${l.ended === 'lost'
                     ? 'past the max-loss line \u00b7 press \u25bc to settle'
                     : l.ended === 'won' ? 'target reached \u00b7 press '
@@ -5816,7 +5936,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const roles = d.roles || [];
             document.getElementById('factory-roles').innerHTML = roles.length
                 ? roles.map(n => `<tr>
-                    <td class="lead">${n.node_id}</td>
+                    <td class="lead">${connDot(n)}${escapeHtml(n.node_id)}</td>
                     <td>${n.role}${n.role === 'prop' && n.claimed_by && !n.link_problem
                         ? ` <span class="share">#${n.claimed_by}</span>` : ''}${
                         n.link_problem && n.status === 'online'
@@ -6256,6 +6376,7 @@ reset ${reset.accounts} account(s) to eval1 and `
            flips above the badge if there is no room below. */
         const tipHost = document.createElement('div');
         tipHost.className = 'card-tip-host';
+        tipHost.setAttribute('popover', 'manual');
         document.body.appendChild(tipHost);
         let tipStuck = null;
 
@@ -6263,6 +6384,12 @@ reset ${reset.accounts} account(s) to eval1 and `
             const src = badge.querySelector('.card-tip');
             if (!src) return;
             tipHost.innerHTML = src.innerHTML;
+            /* Into the top layer, or an open dialog paints over it. Shown
+               again each time: whatever was shown last is on top. */
+            if (tipHost.showPopover) {
+                if (tipHost.matches(':popover-open')) tipHost.hidePopover();
+                tipHost.showPopover();
+            }
             tipHost.classList.add('on');
             /* Measured AFTER the content is in, because the width is
                `max-content` -- measuring the previous card's text would place
@@ -6270,7 +6397,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const r = badge.getBoundingClientRect();
             const pad = 8;
             const w = tipHost.offsetWidth, h = tipHost.offsetHeight;
-            let left = Math.min(r.right - w, window.innerWidth - w - pad);
+            let left = Math.min(r.left - 12, window.innerWidth - w - pad);
             let top = r.bottom + 8;
             if (top + h > window.innerHeight - pad && r.top - h - 8 > pad) {
                 top = r.top - h - 8;
@@ -6278,8 +6405,12 @@ reset ${reset.accounts} account(s) to eval1 and `
             tipHost.style.left = Math.max(pad, left) + 'px';
             tipHost.style.top = Math.max(pad, top) + 'px';
         }
-        function hideTip() { tipHost.classList.remove('on'); tipStuck = null; }
+        function hideTip() {
+            tipHost.classList.remove('on');
+            tipStuck = null;
+        }
 
+        document.addEventListener('close', hideTip, true);
         document.addEventListener('mouseover', (event) => {
             const badge = event.target.closest && event.target.closest('.card-info');
             if (badge) placeTip(badge);
@@ -6300,7 +6431,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             const badge = event.target.closest('.card-info');
             if (badge) { tipStuck = badge; placeTip(badge); }
             else hideTip();
-            if (badge) event.stopPropagation();
+            // Inside a label the press would also focus or tick its field.
+            if (badge) { event.preventDefault(); event.stopPropagation(); }
         });
 
         // ---- factory sub-tabs ---------------------------------------------
@@ -6428,7 +6560,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('float-foot').textContent =
                 al.verdict === 'over'
                     ? t('The float is short. Settle finished accounts, reserve less, or add money to the hedge account. Trades are still hedged.')
-                    : t('Open profit and loss is already inside Available, so an open trade only reserves what it has left to run.');
+                    : '';
 
             // The form is only touched when the list of accounts changes:
             // this runs on the poll and somebody may be typing in it.
@@ -7182,9 +7314,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('hedge-accounts').innerHTML = rows;
             document.getElementById('hedge-accounts-empty').textContent =
                 accounts.length
-                ? 'Click a row for its chart, its money and what it carried. '
-                  + 'To add another: point a hedge agent at the new broker login '
-                  + 'and it registers itself on its first heartbeat.'
+                ? ''
                 : 'no hedge account has reported yet. Start the hedge agent and it '
                 + 'registers itself — nothing here is typed in.';
 
@@ -8381,8 +8511,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             return body;
         }
 
-        function buyRow(label, value) {
-            return `<div class="bp-row"><span>${label}</span><b>${value}</b></div>`;
+        function buyRow(label, value, why, tone) {
+            return `<div class="bp-row"><span>${label}${why ? info(why) : ''}</span><b${
+                tone ? ` class="${tone}"` : ''}>${value}</b></div>`;
         }
 
         async function refreshBuyPreview() {
@@ -8414,11 +8545,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                    part that happened elsewhere, and the addition is on the
                    screen so there is nothing left to assume. */
                 + buyRow('Total to win back',
-                         `${fNum(p.sunk_cost, 2)}`
-                         + (p.carried_in > 0.005
-                             ? `  =  ${fNum(p.fee, 2)} fee + `
-                               + `${fNum(p.carried_in, 2)} already lost`
-                             : '  =  the fee, and nothing else yet'))
+                         fNum(p.sunk_cost, 2),
+                         [['fee', fNum(p.fee, 2)],
+                          ['already lost', fNum(p.carried_in, 2)]])
                 + buyRow('Stage', `${escapeHtml(p.stage)} · target +${fNum(p.target_pct, 1)}%`
                          + ` · fails at −${fNum(p.max_loss_pct, 2)}%`)
                 + buyRow('Opens at', fNum(p.opening_balance, 2))
@@ -8426,16 +8555,17 @@ reset ${reset.accounts} account(s) to eval1 and `
                          `${fNum(p.cover_points, 2)} pts · down to ${fNum(fail, 2)}`)
                 + buyRow('Climb to its target',
                          `${fNum(p.climb_points, 2)} pts · up to ${fNum(target, 2)}`)
-                + buyRow('K', `${fNum(p.k_per_percent, 2)} per point`
-                         + (p.hedge_ratio != null
-                            ? `  =  ${fNum(p.hedge_ratio, 2)} ratio`
-                              + ` × ${fNum(p.sunk_cost, 2)} ÷ ${fNum(p.cover_points, 2)} pts`
-                            : ''))
+                + buyRow('K', `${fNum(p.k_per_percent, 2)} per point`,
+                         p.hedge_ratio == null ? '' : [
+                             ['hedge ratio', fNum(p.hedge_ratio, 2)],
+                             ['to win back', fNum(p.sunk_cost, 2)],
+                             ['fall it covers', fNum(p.cover_points, 2) + ' pts'],
+                             'Ratio × to win back ÷ the fall, plus what the hedge has cost to run.'])
                 + (p.hedge_ratio != null && Math.abs(p.hedge_ratio - 1) > 0.005
                     ? buyRow('Hedge ratio',
-                             `${fNum(p.hedge_ratio, 2)} — a blow-up returns `
-                             + `${(p.hedge_ratio * 100).toFixed(0)}% of what was sunk, `
-                             + `not all of it. 1.00 is full cover.`)
+                             fNum(p.hedge_ratio, 2),
+                             `A blow-up returns ${(p.hedge_ratio * 100).toFixed(0)}% `
+                             + `of what was spent. 1.00 is full cover.`)
                     : '')
                 + buyRow('Hedge per prop lot', fNum(p.lots_per_prop_lot, 4) + ' lots')
                 + buyRow('The float can carry',
@@ -8445,11 +8575,21 @@ reset ${reset.accounts} account(s) to eval1 and `
                 /* THE TWO LINES THE WHOLE SCREEN IS FOR. The model's claim,
                    stated before you commit rather than discovered after. */
                 + buyRow('If it blows',
-                         `the hedge returns about ${fNum(p.expected_fail_gain, 2)}`
-                         + ` against the ${fNum(p.sunk_cost, 2)} at stake`)
+                         `hedge +${fNum(p.expected_fail_gain, 2)}`,
+                         `Against the ${fNum(p.sunk_cost, 2)} at stake.`, 'good')
                 + buyRow('If it passes',
-                         `the premium is about ${fNum(p.expected_pass_cost, 2)},`
-                         + ' booked into sunk')
+                         `hedge \u2212${fNum(p.expected_pass_cost, 2)}`,
+                         'The cost of the cover. It is added to what the next stage has to win back.', 'bad')
+                + (p.funded ? buyRow('Once funded', p.funded.impossible
+                        ? 'cannot break even'
+                        : `breaks even at +${fNum(p.funded.break_even_pct, 2)}%`,
+                    [['spent by then', fNum(p.funded.sunk, 2)],
+                     ['each 1% pays', fNum(p.funded.pays, 2), 'good'],
+                     ['its hedge costs', fNum(p.funded.costs, 2), 'bad'],
+                     p.funded.impossible
+                         ? 'The hedge would cost more than the payout. A wider funded max loss, a higher split or a smaller fee changes it.'
+                         : 'What the funded account must climb before a payout leaves you ahead.'],
+                    p.funded.impossible ? 'bad' : '') : '')
                 + (p.blocked
                     ? `<div class="bp-note bad">${escapeHtml(p.blocked)}</div>` : '')
                 /* The sunk cost is the one field on this form that can invert
@@ -8466,12 +8606,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                        ${fNum(p.fee, 2)} really spent, and failing this account
                        becomes the outcome worth having.</div>` : '')
                 + (p.bankroll !== null && p.bankroll !== undefined
-                    ? `<div class="bp-note">Bankroll ${fNum(p.bankroll, 2)} —
-                       the fee is charged against it whatever it holds, and
-                       goes negative if it is short. Only the FEE is
-                       booked: money already lost in earlier phases left the
-                       float when it was lost, so it sizes the hedge and
-                       writes no cash row today.</div>`
+                    ? buyRow('Bankroll now', fNum(p.bankroll, 2),
+                        'The fee comes off this, and it may go negative. Money '
+                        + 'lost in earlier phases was taken when it was lost, so '
+                        + 'it sizes the hedge and is not charged again.')
                     : '');
             ok.disabled = !!p.blocked;
         }
@@ -8563,9 +8701,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const box = document.getElementById('buy-fee');
             if (firm && firm.eval_fee) {
                 box.placeholder = fNum(firm.eval_fee, 2);
-                hint.textContent = 'blank takes the list price of '
-                    + fNum(firm.eval_fee, 2) + ' — change it for a discount, '
-                    + 'a promo or a reset';
+                hint.textContent = 'blank = list price ' + fNum(firm.eval_fee, 2);
             } else {
                 box.placeholder = '0.00';
                 hint.textContent = 'this firm has no list price on file';
@@ -8882,9 +9018,15 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (!P) return '';
             if (P.impossible) {
                 return `<div class="glass-panel metric-card tone-danger">
-                    <div class="metric-title">Payout plan</div>
-                    <div class="metric-value bad">none</div>
-                    <div class="hint">${escapeHtml(P.why)}</div></div>`;
+                    <div class="metric-title">Payout plan
+                        ${info([['already spent', fNum(P.sunk_at_funded, 2)],
+                                ['cover per 1%', fNum(P.k_at_funded, 2)],
+                                ['your split', fNum(P.split_pct, 0) + '%'],
+                                P.why])}</div>
+                    ${statRow(
+                        stat('+' + fNum(P.per_point.to_bank, 0), 'paid per 1%', 'good'),
+                        stat('\u2212' + fNum(P.per_point.hedge_cost, 0), 'hedge per 1%', 'bad'))}
+                    <div class="card-call bad">cannot break even</div></div>`;
             }
             const shown = P.target_is_set ? P.target : (P.suggested || P.target);
             const tag = P.target_is_set ? 'fixed' : (P.tracking ? 'tracking' : '');
@@ -9165,6 +9307,32 @@ reset ${reset.accounts} account(s) to eval1 and `
             renderFactory();
         });
 
+        /* The detail is a record, and it was printed as one: a line of raw
+           JSON cut off at 160 characters. The sentence in it is shown, and
+           the figures are behind the (i). */
+        const alertName = a => {
+            const s = String(a.kind || '').replace(/_/g, ' ');
+            return escapeHtml(s.charAt(0).toUpperCase() + s.slice(1));
+        };
+        function alertDetail(a) {
+            try {
+                const d = typeof a.detail === 'string' ? JSON.parse(a.detail) : a.detail;
+                return d && typeof d === 'object' ? d : {};
+            } catch (e) { return { note: a.detail }; }
+        }
+        const alertSay = a => {
+            const d = alertDetail(a);
+            return a.summary || d.why || d.reason || d.note || '';
+        };
+        function alertInfo(a) {
+            const rows = Object.entries(alertDetail(a)).filter(([k, v]) =>
+                v !== null && v !== '' && typeof v !== 'object'
+                && !['why', 'reason', 'note'].includes(k));
+            return info(rows.slice(0, 14).map(([k, v]) => [k.replace(/_/g, ' '),
+                typeof v === 'number' ? fNum(v, Number.isInteger(v) ? 0 : 2) : v])
+                .concat(alertSay(a) ? [alertSay(a)] : []));
+        }
+
         async function renderSafety() {
             const [alerts, recon] = await Promise.all([
                 getJSON('/alerts'), getJSON('/reconciliation?limit=15')]);
@@ -9182,10 +9350,10 @@ reset ${reset.accounts} account(s) to eval1 and `
             // past the orphan alerts sitting next to it.
             document.getElementById('alerts-list').innerHTML = rows.length
                 ? rows.map(a => `<div class="alert-row ${a.severity}">
-                        <span class="alert-kind">${a.kind}</span>
+                        <span class="alert-kind" title="${a.kind}">${alertName(a)}</span>
                         <span>account ${a.account_id ?? '—'}</span>
                         <span class="hint">since ${fmtWhen(a.raised_at) || a.raised_at}${a.seen_count > 1 ? ` ×${a.seen_count}` : ''}</span>
-                        <span class="hint">${(a.detail || '').slice(0, 160)}</span>
+                        <span class="hint">${escapeHtml(alertSay(a))}</span>${alertInfo(a)}
                         ${a.kind === 'recon_drift' && a.account_id
                             ? `<button class="act" data-act="rebaseline" data-id="${a.account_id}"
                                        title="Accept this gap as known and measure drift from here. Does NOT move the profit target or the fail line">✔ known</button>`
@@ -9528,11 +9696,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                             : 'the calendar is watched; nothing acts on it'}</span>
                     </div>
                     <div class="news-summary-body">
-                        <span><b>${s.news_block_lead_minutes}m</b> before → routing stops</span>
-                        <span><b>${s.news_flatten_lead_minutes}m</b> before → ${
+                        <span><b>${s.news_block_lead_minutes ?? "—"}m</b> before → routing stops</span>
+                        <span><b>${s.news_flatten_lead_minutes ?? "—"}m</b> before → ${
                             s.news_flatten_enabled ? 'open positions closed'
                                                    : '<i>not closing anything</i>'}</span>
-                        <span><b>${s.news_block_tail_minutes}m</b> after → back to normal</span>
+                        <span><b>${s.news_block_tail_minutes ?? "—"}m</b> after → back to normal</span>
                         <span>${s.news_restricted_only ? 'restricted events' : 'every event'} on
                             <b>${(s.instruments || []).join(', ') || 'every instrument'}</b></span>
                         ${(s.impacts || []).length ? `<span>+ <b>${
