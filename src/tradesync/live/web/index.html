@@ -1147,43 +1147,45 @@
              gets a tab of its own and Now goes back to being one
              screen. -->
         <div class="sub-panel" id="fsub-trades">
-        <!-- **THE RECORD, not just what is live.** Live pairs empties the
-             moment a trade settles, so the one thing this system exists to
-             do had nowhere it could be read back afterwards. One row per
-             prop trade with ITS OWN mirror beside it: both tickets, both
-             entries, the basis, the K it was sized at, and what the hedge
-             returned -- a hedge result with no prop trade next to it is a
-             number nobody can check. -->
-        <div class="panel">
-            <div class="panel-head">
-                <h3>&#128220; Trade &amp; hedge history</h3>
-                <span class="hint">one row per prop trade with the mirror it
-                    was paired to &mdash; the correlation is the point</span>
+        <div class="portfolio-grid" id="ft-stats" style="margin-bottom:1.5rem;"></div>
+        <div class="glass-panel panel">
+            <div class="panel-head ft-head">
+                <span class="panel-title">📒 Trade &amp; hedge history</span>
+                <span class="hint">one row per prop trade with its hedge beside it · click a row for the details</span>
                 <span class="spacer"></span>
-                <select id="pairlog-account" class="mini"></select>
-                <select id="pairlog-state" class="mini">
-                    <option value="">any state</option>
-                    <option value="closed">closed</option>
-                    <option value="open">still open</option>
-                    <option value="refused">refused</option>
-                    <option value="cancelled">never traded</option>
-                </select>
+                <select id="ft-account" class="filter" title="Account"></select>
+                <select id="ft-stage" class="filter" title="Stage"></select>
+                <select id="ft-symbol" class="filter" title="Symbol"></select>
+                <select id="ft-status" class="filter" title="Status"></select>
+                <input id="ft-since" class="filter" type="date" title="From (UTC)">
+                <input id="ft-until" class="filter" type="date" title="To (UTC)">
             </div>
             <div class="table-scroll">
-                <table class="data-table">
-                    <thead><tr>
-                        <th>when</th><th>acct</th><th>stage</th>
-                        <th>prop</th><th>hedge</th>
-                        <th>side</th><th class="num">lots</th>
-                        <th class="num">prop in</th><th class="num">hedge in</th>
-                        <th class="num">basis</th><th class="num">K</th>
-                        <th class="num">hedge P&amp;L</th>
-                        <th class="num">cost</th><th>state</th>
-                    </tr></thead>
-                    <tbody id="factory-pairlog"></tbody>
+                <table class="data-table ft-table">
+                    <thead>
+                        <tr class="ft-groups">
+                            <th colspan="4">Trade</th>
+                            <th colspan="7" class="ft-edge">Prop</th>
+                            <th colspan="5" class="ft-edge">Hedge</th>
+                            <th colspan="3" class="ft-edge">Result</th>
+                        </tr>
+                        <tr>
+                            <th>when</th><th>account</th><th>stage</th><th>symbol</th>
+                            <th class="ft-edge">side</th><th class="num">lots</th>
+                            <th class="num">in → out</th><th class="num">SL / TP</th>
+                            <th class="num">net P&amp;L</th><th class="num">R</th><th>exit</th>
+                            <th class="ft-edge">side</th><th class="num">lots</th>
+                            <th class="num">in → out</th><th class="num">SL / TP</th>
+                            <th class="num">net P&amp;L</th>
+                            <th class="num ft-edge" title="Prop net plus hedge net. Evaluation profit is not cash, so this is for tracking only and is never part of the bankroll.">combined</th>
+                            <th class="num" title="What the hedge made or lost as a share of the prop result, next to the share it was sized for.">offset / plan</th>
+                            <th>status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ft-rows"></tbody>
                 </table>
             </div>
-            <div class="panel-foot hint" id="factory-pairlog-empty"></div>
+            <div class="panel-foot" id="ft-foot"></div>
         </div>
         </div><!-- /fsub-trades -->
 

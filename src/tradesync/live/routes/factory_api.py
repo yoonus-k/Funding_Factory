@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse
 
 from tradesync.live.copier import wiring
 from tradesync.live.guards import news, safety
-from tradesync.live.hedge import factory, hedger
+from tradesync.live.hedge import factory, hedger, trades
 from tradesync.live.routes.auth import ACTOR, DASHBOARD, MASTER
 from tradesync.live.db import get_db
 
@@ -127,6 +127,19 @@ def ingest(body: dict, node_id: str = MASTER):
     with get_db() as conn:
         return _apply(factory.ingest(conn, body.get("events") or [],
                                      node_id=node_id), conn)
+
+
+@router.get("/factory/trades", dependencies=[DASHBOARD])
+def trade_history(account_id: int | None = None, stage: str | None = None,
+                  symbol: str | None = None, status: str | None = None,
+                  since: str | None = None, until: str | None = None,
+                  quiet: bool = False, limit: int = 50, offset: int = 0):
+    """Every prop trade with its mirror, filtered and paged."""
+    with get_db() as conn:
+        return trades.history(
+            conn, account_id=account_id, stage=stage, symbol=symbol,
+            status=status, since=since, until=until, quiet=quiet,
+            limit=limit, offset=offset)
 
 
 @router.get("/factory/events")

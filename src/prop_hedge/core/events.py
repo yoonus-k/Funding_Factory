@@ -36,6 +36,10 @@ class Kind(str, Enum):
     PROP_ORDER_CANCELLED = "PROP_ORDER_CANCELLED"
     PROP_MODIFIED = "PROP_MODIFIED"
     PROP_CLOSED = "PROP_CLOSED"
+    #: The closing deal has filed: what the trade really made. Its own kind
+    #: because PROP_CLOSED must go out at once -- it closes the hedge -- and
+    #: the deal lands later.
+    PROP_SETTLED = "PROP_SETTLED"
     PROP_SNAPSHOT = "PROP_SNAPSHOT"
     PROP_ACCOUNT_DISABLED = "PROP_ACCOUNT_DISABLED"
 

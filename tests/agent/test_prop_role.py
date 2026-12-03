@@ -359,3 +359,61 @@ class TestBracketsThatMovedWhileTheAgentWasDown:
 
     def test_an_empty_account_restates_nothing(self, role, term):
         assert kinds(role.poll()) == [Kind.PROP_SNAPSHOT]
+
+
+class TestTheSettledResult:
+    DEAL = {"profit": -1247.22, "commission": -4.79, "swap": 0.0,
+            "close_price": 3857.51, "reason": "sl"}
+
+    def test_the_close_goes_out_first_and_the_result_follows(self, role, term):
+        role.poll()
+        t = term.inject_position(side=Side.BUY, volume=0.78, price_open=2650.0)
+        role.poll()
+        term.drop(t)
+        first = role.poll()                      # deals not filed yet
+        assert Kind.PROP_CLOSED in kinds(first)
+        assert Kind.PROP_SETTLED not in kinds(first)
+
+        term.settled_deal = self.DEAL
+        role._unsettled[t] = (*role._unsettled[t][:4], 0.0)
+        ev = next(e for e in role.poll() if e.kind is Kind.PROP_SETTLED)
+        assert (ev.prop_ticket, ev.profit, ev.reason) == (t, -1247.22, "sl")
+        assert ev.exec_cost == pytest.approx(4.79)
+        assert Kind.PROP_SETTLED not in kinds(role.poll())
+
+    def test_a_failing_read_holds_nothing_up(self, role, term, monkeypatch):
+        role.poll()
+        t = term.inject_position(side=Side.BUY, volume=1.0, price_open=2650.0)
+        role.poll()
+        def boom(_t): raise RuntimeError("terminal busy")
+        monkeypatch.setattr(term, "settled", boom)
+        term.drop(t)
+        assert Kind.PROP_CLOSED in kinds(role.poll())
+        assert t in role._unsettled
+
+
+class TestReadingTheDeals:
+    def _session(self, deals):
+        from types import SimpleNamespace as NS
+        from prop_hedge.mt5.session import Mt5Session
+        s = Mt5Session.__new__(Mt5Session)
+        s._mt5 = NS(history_deals_get=lambda position: deals)
+        return s
+
+    def _deal(self, entry, volume, price, profit=0.0, commission=0.0, reason=0):
+        from types import SimpleNamespace as NS
+        return NS(entry=entry, volume=volume, price=price, profit=profit,
+                  commission=commission, swap=0.0, fee=0.0, reason=reason,
+                  time_msc=0)
+
+    def test_a_partial_close_still_filing_is_not_a_result(self):
+        d = [self._deal(0, 1.0, 100.0), self._deal(1, 0.4, 110.0, 4.0)]
+        assert self._session(d).settled(1) is None
+
+    def test_both_closing_deals_are_summed(self):
+        d = [self._deal(0, 1.0, 100.0, commission=-1.0),
+             self._deal(1, 0.4, 110.0, 4.0, -0.5),
+             self._deal(1, 0.6, 120.0, 12.0, -0.5, reason=5)]
+        got = self._session(d).settled(1)
+        assert got["profit"] == 16.0 and got["commission"] == -2.0
+        assert got["close_price"] == pytest.approx(116.0)

@@ -306,6 +306,7 @@ class Session(Protocol):
     def charged_cost(self, position_ticket: int) -> float: ...
     def closed_cost(self, position_ticket: int) -> float: ...
     def closed_pnl(self, position_ticket: int) -> float | None: ...
+    def settled(self, position_ticket: int) -> dict | None: ...
 
     # -- writes (a read-only session raises ReadOnlyViolation) -------------
     def place_market(self, *, symbol: str, side: Side, lots: float,
@@ -362,6 +363,7 @@ class ReadOnly:
     def charged_cost(self, position_ticket):
         return self._inner.charged_cost(position_ticket)
     def closed_pnl(self, position_ticket): return self._inner.closed_pnl(position_ticket)
+    def settled(self, position_ticket): return self._inner.settled(position_ticket)
 
     def _refuse(self, what: str):
         raise ReadOnlyViolation(
@@ -1194,6 +1196,36 @@ class Mt5Session:
             return None
         return sum(float(getattr(d, "profit", 0.0) or 0.0) for d in deals)
 
+    def settled(self, position_ticket: int) -> dict | None:
+        """A closed position's result from its deals, or None until they are
+        all filed. Never waits: the caller asks again next poll.
+
+        Volume out must equal volume in. After a partial close the history
+        holds a closing deal while the rest is still filing.
+        """
+        deals = self._round_turn(position_ticket, wait=0.0)
+        if not deals:
+            return None
+        outs = [d for d in deals
+                if int(getattr(d, "entry", 0) or 0) in _DEAL_CLOSES]
+        vol_out = sum(float(d.volume) for d in outs)
+        vol_in = sum(float(d.volume) for d in deals if d not in outs)
+        if vol_out <= 0 or vol_out + 1e-9 < vol_in:
+            return None
+
+        def total(name):
+            return sum(float(getattr(d, name, 0.0) or 0.0) for d in deals)
+
+        last = max(outs, key=lambda d: (getattr(d, "time_msc", 0) or 0))
+        return {
+            "profit": total("profit"),
+            "commission": total("commission") + total("fee"),
+            "swap": total("swap"),
+            "close_price": sum(float(d.price) * float(d.volume)
+                               for d in outs) / vol_out,
+            "reason": _DEAL_REASON.get(int(getattr(last, "reason", -1)), "closed"),
+        }
+
     def _position(self, p) -> Position:
         return Position(
             ticket=p.ticket, symbol=p.symbol,
@@ -1204,6 +1236,10 @@ class Mt5Session:
             commission=float(getattr(p, "commission", 0.0) or 0.0),
             comment=getattr(p, "comment", "") or "")
 
+
+#: Why a closing deal happened, in MT5's numbering.
+_DEAL_REASON = {0: "manual", 1: "manual", 2: "manual", 3: "expert",
+                4: "sl", 5: "tp", 6: "stop_out"}
 
 # MT5 order-type ints -> our enums. 0/1 are market BUY/SELL and are excluded
 # from the pending map on purpose.

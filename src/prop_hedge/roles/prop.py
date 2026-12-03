@@ -89,6 +89,10 @@ class PropRole:
     _disabled_sent: bool = False
     _last_snapshot: float = 0.0
     _specs: dict = field(default_factory=dict)
+    # Closed positions whose deals have not all filed: ticket ->
+    # (symbol, lots, lineage, give-up time, next look).
+    _unsettled: dict = field(default_factory=dict)
+    settle_seconds: float = 900.0
 
     # ------------------------------------------------------------------ #
     def adopt(self) -> int:
@@ -225,6 +229,8 @@ class PropRole:
                         len(now.positions), len(now.pendings))
             self._snap = now
             self._disabled_sent = False
+            # The other account's history is out of reach from here.
+            self._unsettled.clear()
             return [self._snapshot_event(now)]
 
         out: list[Event] = self._drain_queued()
@@ -233,6 +239,7 @@ class PropRole:
         out += self._position_events(now)
         out += self._modify_events(now)
         out += self._breach_event(now)
+        out += self._settled_events()
 
         # A snapshot every poll is 4 a second, for ever: it filled the server's
         # event log at ~350k rows a day and gave the local outbox more work than
@@ -324,6 +331,45 @@ class PropRole:
                 prop_ticket=ticket, lineage_id=self.lineage_id,
                 symbol=p.symbol, volume=p.volume, volume_closed=p.volume,
                 profit=p.profit, reason="position no longer open"))
+            t = monotonic()
+            self._unsettled[ticket] = (p.symbol, p.volume, self.lineage_id,
+                                       t + self.settle_seconds, t)
+        return out
+
+    def _settled_events(self) -> list[Event]:
+        """What each closed trade really made, once its deals have filed.
+
+        Separate from PROP_CLOSED, which must leave at once. A read that fails
+        is tried again; it can never hold up the events around it.
+        """
+        out, t = [], monotonic()
+        for ticket, (symbol, lots, lineage, until, due) in list(
+                self._unsettled.items()):
+            if t < due:
+                continue
+            try:
+                deal = self.session.settled(ticket)
+            except Exception as exc:
+                log.debug("could not read the deals of %s: %s", ticket, exc)
+                deal = None
+            if deal is None:
+                if t >= until:
+                    log.warning("no settled result for prop %s after %.0fs",
+                                ticket, self.settle_seconds)
+                    del self._unsettled[ticket]
+                else:
+                    self._unsettled[ticket] = (symbol, lots, lineage, until,
+                                               t + 1.0)
+                continue
+            del self._unsettled[ticket]
+            out.append(Event(
+                kind=Kind.PROP_SETTLED, source_role="prop",
+                prop_ticket=ticket, lineage_id=lineage, symbol=symbol,
+                volume=lots, profit=deal["profit"],
+                exec_cost=-(deal["commission"] + deal["swap"]),
+                close_price=deal["close_price"], reason=deal["reason"],
+                extra={"commission": deal["commission"],
+                       "swap": deal["swap"]}))
         return out
 
     def _modify_events(self, now: _Snap) -> list[Event]:

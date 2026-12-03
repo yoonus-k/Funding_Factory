@@ -1993,7 +1993,8 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
                       account_id))
 
     elif kind == "PROP_CLOSED" and ticket:
-        conn.execute("UPDATE hedge_position SET prop_exit=? "
+        conn.execute("UPDATE hedge_position "
+                     "   SET prop_exit=COALESCE(?, prop_exit) "
                      " WHERE prop_ticket=? AND account_id IS ?",
                      (ev.get("close_price"), ticket, account_id))
         # AND THE REFUSAL IS OVER. `hedge_refused` is critical because a prop
@@ -2012,6 +2013,14 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
         # state to make an alarm shut up would destroy the record of why the
         # alarm was right.
         safety.clear_alert(conn, f"hedge_refused:{ticket}")
+
+    elif kind == "PROP_SETTLED" and ticket:
+        # The closing deal has filed, so this is the trade's real exit. The
+        # money is read off the event itself -- see `trades.py`.
+        conn.execute("UPDATE hedge_position "
+                     "   SET prop_exit=COALESCE(?, prop_exit) "
+                     " WHERE prop_ticket=? AND account_id IS ?",
+                     (ev.get("close_price"), ticket, account_id))
 
     elif kind == "PROP_ACCOUNT_DISABLED" and account_id:
         safety.raise_alert(
@@ -6994,28 +7003,6 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
         f"SELECT * FROM hedge_position WHERE state IN ({q}) "
         f"ORDER BY prop_ticket DESC", LIVE_STATES).fetchall()]
 
-    # **EVERY PAIR THAT HAS ENDED, WHICH IS THE RECORD.** `pairs` above
-    # is only what is live, so the moment a trade settled it vanished
-    # from the page -- and a prop trade and its mirror are ONE position,
-    # so the one thing this system is for had nowhere it could be read
-    # back. "Where are my trades?" had no answer but SQL.
-    #
-    # One row per prop trade, carrying its own mirror beside it: the two
-    # tickets, the two entry prices, the basis between them, the K it
-    # was sized at, what the hedge returned and what it cost. That
-    # correlation is the point -- a hedge result with no prop trade next
-    # to it is a number nobody can check.
-    #
-    # Capped, newest first: this table grows for the life of the factory
-    # and the page wants the recent record, not all of it.
-    pair_log = [dict(r) for r in conn.execute(
-        """SELECT h.*, s.stage AS stage_name, a.label AS account_label
-             FROM hedge_position h
-             LEFT JOIN hedge_stage s ON s.stage_id = h.stage_id
-             LEFT JOIN prop_account a ON a.account_id = h.account_id
-            ORDER BY COALESCE(h.closed_at, h.opened_at) DESC,
-                     h.prop_ticket DESC
-            LIMIT 300""").fetchall()]
 
     history = [dict(r) for r in conn.execute("""
         SELECT a.account_id, a.firm_id, a.phase, a.status, a.close_reason,
@@ -7182,7 +7169,7 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
             # and the only thing that stops a second lineage being
             # invisible on a page built entirely around the first.
             "lineages": lineage_summaries(conn),
-            "pairs": pairs, "pair_log": pair_log, "history": history,
+            "pairs": pairs, "history": history,
             "roles": roles, "policy": pol, "effectiveness": eff,
             # TODAY, on the same 4-second poll. No new endpoint and no second
             # clock: the daily limit is part of "what is on the line", and a

@@ -5617,60 +5617,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-pairs-empty').textContent =
                 pairs.length ? '' : 'no live pairs';
 
-            // -- the record: every pair, settled or not ----------------------
-            /* Live pairs empties the moment a trade settles, so the thing
-               this system exists to do had nowhere it could be read back.
-               The prop trade and its mirror are ONE position, so they are
-               one row -- a hedge P&L with no prop trade beside it is a
-               number nobody can check. */
-            const plog = d.pair_log || [];
-            const accSel = document.getElementById('pairlog-account');
-            const stSel = document.getElementById('pairlog-state');
-            /* Rebuild the account filter only when the set of accounts
-               changes, or every 2s poll would reset the operator's choice
-               mid-read. Same rule the fleet table's selects follow. */
-            const accIds = [...new Set(plog.map(p => p.account_id))].sort();
-            const sig = accIds.join(',');
-            if (accSel.dataset.sig !== sig) {
-                accSel.dataset.sig = sig;
-                const keep = accSel.value;
-                accSel.innerHTML = '<option value="">every account</option>'
-                    + accIds.map(a => `<option value="${a}">account ${a}</option>`).join('');
-                accSel.value = keep;
-            }
-            const wantAcc = accSel.value, wantState = stSel.value;
-            const shown = plog.filter(p =>
-                (!wantAcc || String(p.account_id) === wantAcc)
-                && (!wantState || String(p.state) === wantState));
-            document.getElementById('factory-pairlog').innerHTML = shown.map(p => {
-                const net = (p.realised_pnl == null) ? null
-                    : Number(p.realised_pnl) + Number(p.runon_pnl || 0);
-                const when = p.closed_at || p.opened_at;
-                return `<tr>
-                    <td class="hint">${escapeHtml((when || '').slice(5, 19).replace('T', ' '))}</td>
-                    <td>#${p.account_id ?? '—'}</td>
-                    <td class="hint">${escapeHtml(p.stage_name || p.stage || '—')}</td>
-                    <td>${p.prop_ticket ?? '—'}</td>
-                    <td>${p.hedge_ticket ?? '<span class="unset">never placed</span>'}</td>
-                    <td>${escapeHtml(p.prop_side || '')}${
-                        p.hedge_side ? ' → <b>' + escapeHtml(p.hedge_side) + '</b>' : ''}</td>
-                    <td class="num">${fNum(p.lots, 2)}</td>
-                    <td class="num">${fNum(p.prop_entry, 2)}</td>
-                    <td class="num">${fNum(p.hedge_entry, 2)}</td>
-                    <td class="num">${p.basis_points == null ? '—'
-                        : fNum(p.basis_points, 0) + ' pts'}</td>
-                    <td class="num">${fNum(p.k_at_open, 2)}</td>
-                    <td class="num ${net == null ? '' : (net < 0 ? 'bad' : 'good')}">${
-                        net == null ? '—' : fNum(net, 2)}</td>
-                    <td class="num">${fNum(p.exec_cost, 2)}</td>
-                    <td>${escapeHtml(p.state || '')}</td>
-                </tr>`;
-            }).join('');
-            document.getElementById('factory-pairlog-empty').textContent =
-                shown.length
-                    ? `${shown.length} of ${plog.length} pair(s), newest first`
-                    : (plog.length ? 'nothing matches those filters'
-                                   : 'no pairs recorded yet');
+            maybeRenderTrades();
 
             // -- friction: what the cover costs to run -------------------------
             /* **EIGHT CARDS THAT WERE TWO SUBJECTS.** The friction allowance
@@ -6298,11 +6245,200 @@ reset ${reset.accounts} account(s) to eval1 and `
                 // Hedge tab in the same session.
                 if (picked === 'hedge' || picked === 'economics') maybeRenderHedge(true);
                 if (picked === 'log') maybeRenderLog(true);
+                if (picked === 'trades') maybeRenderTrades(true);
             });
             // The old key, kept writing so a browser mid-upgrade is not thrown
             // back to Now once. Read below, in the boot.
             localStorage.setItem('tradesync_factory_sub', factorySub);
         }
+        // ---- trade & hedge history ----------------------------------------
+        /* Its own endpoint and its own clock: the record only grows, and a
+           table that redraws every two seconds cannot be read. */
+        const FT_STATUS = {
+            hedged: ['hedged', 'good'], open: ['open', ''],
+            hedge_open: ['hedge still open', 'warn'], token: ['day-count', ''],
+            refused: ['refused', 'bad'], unhedged: ['unhedged', 'bad'],
+            unmeasured: ['hedge not measured', 'warn'],
+            never_filled: ['never filled', ''], resting: ['resting order', ''],
+        };
+        const FT_EXIT = { sl: 'SL', tp: 'TP', stop_out: 'stop-out',
+            manual: 'manual', master_close: 'manual', expert: 'expert' };
+        const FT_DASH = '<span class="unset">—</span>';
+        const FT_PAGE = 50;
+        const ftOpen = new Set();
+        let ftOffset = 0, ftSeq = 0, ftAt = 0, ftLast = null;
+
+        const ftVal = (v, d = 2) => v == null ? FT_DASH : fNum(v, d);
+        const ftMoney = (v, approx) => v == null ? FT_DASH
+            : `<span class="${v < 0 ? 'bad' : v > 0 ? 'good' : ''}"${approx
+                ? ' title="The last floating figure before it closed. The settled result has not been reported."' : ''}>${
+                approx ? '~' : ''}${v > 0 ? '+' : ''}${fNum(v, 2)}</span>`;
+        const ftPair = (a, b, sep) => a == null && b == null ? FT_DASH
+            : `${ftVal(a)} <span class="hint">${sep}</span> ${ftVal(b)}`;
+        const ftPct = v => v == null ? FT_DASH : fNum(v, 2) + '%';
+        const ftCard = (title, body, hint) => `<div class="glass-panel metric-card">
+            <div class="metric-title">${title}</div>
+            <div class="${body.includes('stat-row') ? '' : 'metric-value'}">${body}</div>
+            <div class="hint">${hint}</div></div>`;
+        const ftKey = r => `${r.account_id}:${r.prop.ticket}`;
+
+        function ftRow(r) {
+            const p = r.prop, h = r.hedge, approx = p.source === 'floating';
+            const [label, tone] = FT_STATUS[r.status] || [r.status, ''];
+            const cell = (name, html, cls = '') =>
+                `<td class="${cls}" data-label="${name}">${html}</td>`;
+            const open = ftOpen.has(ftKey(r));
+            return `<tr class="ft-row${open ? ' open' : ''}" data-key="${ftKey(r)}" tabindex="0" aria-expanded="${open}">
+                ${cell('when', fmtWhen(r.closed_at || r.opened_at) || FT_DASH, 'hint')}
+                ${cell('account', r.account_id == null ? FT_DASH : '#' + r.account_id, 'lead')}
+                ${cell('stage', escapeHtml(r.stage || '—'), 'hint ft-wide')}
+                ${cell('symbol', escapeHtml(r.symbol || '—'))}
+                ${cell('prop', escapeHtml(p.side || '—'), 'ft-edge ft-wide')}
+                ${cell('prop lots', ftVal(p.lots), 'num')}
+                ${cell('prop in → out', ftPair(p.entry, p.exit, '→'), 'num ft-wide')}
+                ${cell('prop SL / TP', ftPair(p.sl, p.tp, '/'), 'num ft-wide')}
+                ${cell('prop net', ftMoney(p.net, approx), 'num')}
+                ${cell('R', p.r == null ? FT_DASH : fNum(p.r, 2) + 'R', 'num')}
+                ${cell('exit', p.reason ? escapeHtml(FT_EXIT[p.reason] || p.reason) : FT_DASH)}
+                ${cell('hedge', escapeHtml(h.side || '—'), 'ft-edge ft-wide')}
+                ${cell('hedge lots', ftVal(h.lots), 'num')}
+                ${cell('hedge in → out', ftPair(h.entry, h.exit, '→'), 'num ft-wide')}
+                ${cell('hedge SL / TP', ftPair(h.sl, h.tp, '/'), 'num ft-wide')}
+                ${cell('hedge net', ftMoney(h.net), 'num')}
+                ${cell('combined', ftMoney(r.combined, r.combined_approx), 'num ft-edge')}
+                ${cell('offset / plan', `${ftPct(r.offset_pct)} <span class="hint">/</span> ${ftPct(r.planned_pct)}`, 'num')}
+                ${cell('status', `<span class="ft-status ${tone}">${label}</span>`)}
+            </tr>` + (open ? ftDetail(r) : '');
+        }
+
+        function ftDetail(r) {
+            const p = r.prop, h = r.hedge;
+            const SRC = { copier: 'settled deal (copier)', agent: 'settled deal (agent)',
+                floating: 'last floating figure — approximate', deal: 'settled deal',
+                position: 'read before the close — approximate' };
+            const line = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+            const when = v => v ? fmtWhen(v) : FT_DASH;
+            const ms = v => v == null ? FT_DASH : fNum(v, 0) + ' ms';
+            const moves = p.mods.map(m => `<li><span class="hint">${when(m.at)}</span>
+                SL ${ftVal(m.sl)} · TP ${ftVal(m.tp)}${m.price == null ? '' : ' · ' + ftVal(m.price)}</li>`).join('');
+            const parts = p.partials.map(x => `<li><span class="hint">${when(x.at)}</span>
+                ${ftVal(x.lots)} lots</li>`).join('');
+            return `<tr class="ft-detail"><td colspan="19"><div class="ft-cols">
+                <section><h4>Prop</h4><dl>
+                    ${line('ticket', p.ticket ?? FT_DASH)}${line('side', escapeHtml(p.side || '—'))}
+                    ${line('in → out', ftPair(p.entry, p.exit, '→'))}${line('SL / TP', ftPair(p.sl, p.tp, '/'))}${line('order', escapeHtml(r.order_type || '—'))}
+                    ${line('opened', when(p.opened_at))}${line('closed', when(p.closed_at))}
+                    ${line('opening SL / TP', ftPair(p.sl_open, p.tp_open, '/'))}
+                    ${line('gross', ftMoney(p.gross))}${line('commission', ftVal(p.commission))}
+                    ${line('swap', ftVal(p.swap))}${line('net', ftMoney(p.net, p.source === 'floating'))}
+                    ${line('P&amp;L source', SRC[p.source] || FT_DASH)}</dl></section>
+                <section><h4>Hedge</h4><dl>
+                    ${line('ticket', h.ticket ?? FT_DASH)}${line('side', escapeHtml(h.side || '—'))}
+                    ${line('in → out', ftPair(h.entry, h.exit, '→'))}${line('SL / TP', ftPair(h.sl, h.tp, '/'))}${line('gross', ftMoney(h.gross))}
+                    ${line('cost', ftVal(h.cost))}${line('net', ftMoney(h.net))}
+                    ${line('of it, after the prop closed', ftMoney(h.runon || null))}
+                    ${line('basis', r.basis_points == null ? FT_DASH : fNum(r.basis_points, 0) + ' pts')}
+                    ${line('K', ftVal(r.k))}${line('seen after', ms(h.detect_ms))}
+                    ${line('filled after', ms(h.fill_ms))}${line('P&amp;L source', SRC[h.source] || FT_DASH)}</dl></section>
+                <section><h4>History</h4>
+                    ${moves ? `<p class="hint">SL / TP changes</p><ul>${moves}</ul>` : ''}
+                    ${parts ? `<p class="hint">Partial closes</p><ul>${parts}</ul>` : ''}
+                    ${!moves && !parts ? '<p class="hint">no changes after entry</p>' : ''}
+                    ${r.note ? `<p class="hint">Note</p><p>${escapeHtml(r.note)}</p>` : ''}</section>
+            </div></td></tr>`;
+        }
+
+        function ftFill(id, values, all, text) {
+            const el = document.getElementById(id), sig = values.join('|');
+            if (el.dataset.sig === sig) return;
+            el.dataset.sig = sig;
+            const keep = el.value;
+            el.innerHTML = `<option value="">${all}</option>` + values.map(v =>
+                `<option value="${escapeHtml(String(v))}">${escapeHtml(text ? text(v) : String(v))}</option>`).join('');
+            el.value = keep;
+        }
+
+        function ftDraw(d) {
+            ftFill('ft-account', d.accounts, 'every account', v => 'account ' + v);
+            ftFill('ft-stage', d.stages, 'every stage');
+            ftFill('ft-symbol', d.symbols, 'every symbol');
+            ftFill('ft-status', d.statuses, 'hedged and open',
+                   v => (FT_STATUS[v] || [v])[0]);
+            const t = d.totals, by = t.by_status;
+            const problems = (by.unhedged || 0) + (by.refused || 0);
+            document.getElementById('ft-stats').innerHTML =
+                ftCard('Trades', statRow(stat(t.trades, 'trades'),
+                        stat(by.hedged || 0, 'hedged'),
+                        stat(problems, 'unhedged', problems ? 'bad' : '')),
+                     t.hedge_unmeasured ? `${t.hedge_unmeasured} hedge result(s) not measured` : 'under these filters')
+                + ftCard('Prop net', ftMoney(t.prop_net, t.prop_approx > 0),
+                     `${t.prop_won} won of ${t.prop_measured}`
+                     + (t.prop_approx ? ` · ${t.prop_approx} approximate` : ''))
+                + ftCard('Hedge net', ftMoney(t.hedge_net),
+                     `${t.hedge_measured} settled · after costs`)
+                + ftCard('Offset', ftPct(t.offset_pct),
+                     `planned ${t.planned_pct == null ? '—' : fNum(t.planned_pct, 2) + '%'} · weighted by trade size`);
+            document.getElementById('ft-rows').innerHTML = d.trades.length
+                ? d.trades.map(ftRow).join('')
+                : '<tr><td colspan="19" class="hint">nothing matches those filters</td></tr>';
+            const from = d.total ? d.offset + 1 : 0, to = Math.min(d.offset + d.limit, d.total);
+            const hid = Object.entries(d.hidden).map(([s, n]) =>
+                `${n} ${(FT_STATUS[s] || [s])[0]}`).join(', ');
+            document.getElementById('ft-foot').innerHTML =
+                `<button class="btn small" data-step="-1"${d.offset ? '' : ' disabled'}>‹ newer</button>
+                 <button class="btn small" data-step="1"${to >= d.total ? ' disabled' : ''}>older ›</button>
+                 <span>showing ${from}–${to} of ${d.total}, newest first${hid ? ` · hidden: ${hid}` : ''}</span>`;
+        }
+
+        async function renderTrades() {
+            const mine = ++ftSeq;
+            ftAt = Date.now();
+            const q = new URLSearchParams({ limit: FT_PAGE, offset: ftOffset });
+            for (const [id, name] of [['ft-account', 'account_id'], ['ft-stage', 'stage'],
+                    ['ft-symbol', 'symbol'], ['ft-status', 'status'],
+                    ['ft-since', 'since'], ['ft-until', 'until']]) {
+                const v = document.getElementById(id).value;
+                if (v) q.set(name, v);
+            }
+            try {
+                const d = await getJSON('/factory/trades?' + q);
+                if (mine !== ftSeq) return;
+                ftLast = d;
+                ftDraw(d);
+            } catch (e) {
+                console.error('trades failed:', e);
+                if (mine === ftSeq && !ftLast) document.getElementById('ft-rows').innerHTML =
+                    '<tr><td colspan="19" class="bad">could not load the trades</td></tr>';
+            }
+        }
+        function maybeRenderTrades(force) {
+            if (factorySub !== 'trades') return;
+            if (force || Date.now() - ftAt > 10000) renderTrades();
+        }
+        for (const id of ['ft-account', 'ft-stage', 'ft-symbol', 'ft-status', 'ft-since', 'ft-until']) {
+            document.getElementById(id).addEventListener('change', () => { ftOffset = 0; renderTrades(); });
+        }
+        document.getElementById('ft-foot').addEventListener('click', (e) => {
+            const step = e.target.dataset?.step;
+            if (!step) return;
+            ftOffset = Math.max(0, ftOffset + Number(step) * FT_PAGE);
+            renderTrades();
+        });
+        function ftToggle(row) {
+            const key = row.dataset.key;
+            ftOpen.has(key) ? ftOpen.delete(key) : ftOpen.add(key);
+            if (ftLast) ftDraw(ftLast);
+            document.querySelector(`#ft-rows [data-key="${key}"]`)?.focus();
+        }
+        document.getElementById('ft-rows').addEventListener('click', (e) => {
+            const row = e.target.closest('.ft-row');
+            if (row && !String(window.getSelection())) ftToggle(row);
+        });
+        document.getElementById('ft-rows').addEventListener('keydown', (e) => {
+            const row = e.target.closest('.ft-row');
+            if (row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); ftToggle(row); }
+        });
+
         wireSubtabs('factory', showFactorySub);
 
         /* GUARDRAILS. Each sub renders on its own clock -- see `refreshFleet`,
@@ -7387,11 +7523,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                     renderFactory();
                 }
             });
-
-        for (const id of ['pairlog-account', 'pairlog-state']) {
-            document.getElementById(id)
-                .addEventListener('change', () => renderFactory());
-        }
 
         document.getElementById('journey-stages')
             .addEventListener('click', (e) => {

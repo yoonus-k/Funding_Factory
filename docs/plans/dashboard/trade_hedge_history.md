@@ -1,6 +1,6 @@
 # Trade & hedge history: plan
 
-Status: **planned, not built** (3 Dec 2026). Figures are from the live database.
+Status: **built** (3 Dec 2026). Figures are from the live database.
 
 ## Findings
 
@@ -67,7 +67,7 @@ latency, tickets, notes, and the source of each P&L.
 
 **Phone:** the row becomes a two-line card.
 
-## Build
+## Build (all four done; no migration was needed, the prop leg is read from stored events)
 
 1. **Correct what is shown.** Drop the double count; dash instead of 0.00; real
    statuses. (Findings 4-6.)

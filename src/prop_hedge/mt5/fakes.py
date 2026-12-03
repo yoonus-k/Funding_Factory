@@ -90,6 +90,7 @@ class FakeSession:
         # What the DEALS say the round turn made. None means "not filed yet",
         # which is the case the caller has to fall back from.
         self.settled_pnl: float | None = None
+        self.settled_deal: dict | None = None
 
     # -- what this broker can hold --------------------------------------
     def _px(self, symbol: str, price: float | None) -> float | None:
@@ -268,6 +269,9 @@ class FakeSession:
 
     def closed_pnl(self, position_ticket: int) -> float | None:
         return self.settled_pnl
+
+    def settled(self, position_ticket: int) -> dict | None:
+        return self.settled_deal
 
     # -- Session writes ---------------------------------------------------
     def _maybe_fail(self) -> OrderResult | None:
