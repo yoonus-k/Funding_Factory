@@ -22,14 +22,25 @@ With g = (1 + f) / (1 - f), and ratio 1, the whole question is one number:
 Q <= 1 and no payout can ever win the stake back. The payout that does is
 `S / (p - c)`, which fits inside the funded loss limit only once Q is about 2.
 
-**WHAT K DOES NOT COVER, because it is frozen on the max loss measured from
-where the stage opened.** An account that dies anywhere else -- a trailing
-line that followed it up, a daily limit, a time limit -- returns less than is
-owed. Those are the losses this module exists to show before they are paid.
+**A TRAILING LINE NEEDS K RE-STRUCK EVERY TIME IT MOVES** -- the dynamic K:
+
+    K = owed NOW / (room x (1 - f))        room = balance - line
+
+which is the same rule from where the account stands. At a new peak the room is
+the max loss again, so climbing `d` multiplies what is owed by `1 + g x d / room`
+and it COMPOUNDS: (1 + g x d / M) ^ (T / d), or e ^ (g x T / M) in many small
+steps, against the static 1 + g x T / M. A death at the line still returns
+everything. Fewer, bigger winning days cost less. End of day it moves once a
+day; intraday it moves inside a trade, where nothing can be re-struck, so a
+trade that runs far and reverses to the line keeps a piece of it.
+
+**WHAT IS STILL NOT COVERED**: a daily limit or a time limit kills somewhere
+the hedge was not sized for. Those losses are shown before they are paid.
 """
 
 from __future__ import annotations
 
+import bisect
 import functools
 import json
 import math
@@ -185,30 +196,105 @@ def payout_at(p: dict, climb: float) -> float:
     return pct * p["size"] / 100.0 * f["split"] / 100.0 + _refund(p)
 
 
+def _gain(p: dict, part: dict, target: float) -> float:
+    """How far one step of a clean climb goes before K can be re-struck: a
+    day when the line moves at the end of one, else a trade."""
+    d = part["risk"] * part["rr"]
+    if part["dd"] != INTRADAY:
+        d *= p["trades_per_day"]
+    if part["consistency"] > 0:
+        d = min(d, target * part["consistency"] / 100.0)
+    return max(d, 1e-6)
+
+
+@functools.lru_cache(maxsize=512)
+def _ladder(mll: float, lock: bool, d: float, rate: float) -> list[tuple]:
+    """(climbed, owed multiple, odds, room) at each re-strike."""
+    prop, line, mult, odds = 0.0, -mll, 1.0, 1.0
+    out = [(prop, mult, odds, mll)]
+    while prop < 200.0 and len(out) < 600 and mult < 1e6:
+        room = prop - line
+        mult *= 1.0 + rate * d / room
+        odds *= room / (room + d)
+        prop += d
+        line = max(line, min(prop - mll, 0.0) if lock else prop - mll)
+        out.append((prop, mult, odds, prop - line))
+    return out
+
+
+def climb_to(p: dict, part: dict, target: float) -> dict:
+    """What climbing `target` points does to what is owed, win after win.
+
+    `multiple` of what was owed, the odds of getting there with no edge, the
+    room at the last re-strike, and how many times K was re-struck.
+    """
+    fr = p["friction"] / 100.0
+    rate = p["hedge_ratio"] * (1.0 + fr) / (1.0 - fr)
+    mll = part["mll"]
+    if part["dd"] == STATIC:
+        return {"multiple": 1.0 + rate * target / mll,
+                "odds": mll / (mll + target), "room": mll, "strikes": 0,
+                "last": 1.0}
+    d = _gain(p, part, target)
+    rungs = _ladder(mll, bool(part["lock"]), d, rate)
+    n = min(int(target / d + 1e-9), len(rungs) - 1)
+    at, mult, odds, room = rungs[n]
+    rest = target - at
+    strikes = n
+    if rest <= 1e-9 and n:
+        # It ends on a rung: the target is the last thing that happened, so
+        # the line never moved after it.
+        _, last, _, room = rungs[n - 1]
+        strikes -= 1
+    else:
+        last = mult
+        mult *= 1.0 + rate * rest / room
+        odds *= room / (room + rest)
+    return {"multiple": mult, "odds": odds, "room": room,
+            "strikes": strikes, "last": last}
+
+
 def payout_target(p: dict, owed: float, *, cushion: float = 0.0) -> dict:
     """The climb whose first payout returns everything owed.
 
-    `owed + c x climb` is what has gone out by then, so it is where that meets
-    what the payout brings. `cushion` adds points, as the live target does.
+    What is owed grows with the climb, so this is where the payout catches it.
+    `cushion` adds points, as the live target does.
     """
     f = p["funded"]
     pays = p["size"] / 100.0 * f["split"] / 100.0
     costs = k_for(p, owed, f["mll"]) * (1.0 + p["friction"] / 100)
-    edge = pays - costs
-    out = {"pays": pays, "costs": costs, "edge": edge, "climb": None,
+    out = {"pays": pays, "costs": costs, "edge": pays - costs, "climb": None,
            "capped": False}
     floor = max(f["min_payout"] + f["buffer"], 0.01)
-    if edge <= 0:
-        return out
-    climb = max((owed + f["buffer"] * pays - _refund(p)) / edge, floor)
-    if f["max_payout"] > 0 and climb - f["buffer"] > f["max_payout"] + 1e-9:
+    most = f["max_payout"] + f["buffer"] if f["max_payout"] > 0 else None
+
+    if f["dd"] == STATIC:
+        if out["edge"] <= 0:
+            return out
+        climb = max((owed + f["buffer"] * pays - _refund(p)) / out["edge"],
+                    floor)
+    else:
+        def left(w):
+            return payout_at(p, w) - owed * climb_to(p, f, w)["multiple"]
+
+        # Not a straight line, and it turns over: the FIRST place it clears.
+        step, w = 0.05, floor
+        while left(w) < 0:
+            w += step
+            if w > 60.0 or (most is not None and w > most + step):
+                out["capped"] = most is not None
+                return out
+        lo, hi = max(floor, w - step), w
+        for _ in range(30):
+            mid = (lo + hi) / 2
+            lo, hi = (lo, mid) if left(mid) >= 0 else (mid, hi)
+        climb = hi
+    if most is not None and climb > most + 1e-9:
         # A payout cap: climbing further pays nothing more and still costs.
         out["capped"] = True
         return out
     climb += cushion
-    if f["max_payout"] > 0:
-        climb = min(climb, f["max_payout"] + f["buffer"])
-    out["climb"] = climb
+    out["climb"] = climb if most is None else min(climb, most)
     return out
 
 
@@ -221,21 +307,15 @@ def _days(p: dict, part: dict, target: float) -> int:
 
 
 def _uncovered(p: dict, part: dict, owed: float, k: float,
-               target: float) -> dict:
-    """What is NOT returned if this stage dies somewhere else.
-
-    The hedge is paid for the NET fall from where the stage opened, so a death
-    above the static line is short of what it owes.
-    """
+               run: dict) -> dict:
+    """What is NOT returned if this stage dies somewhere else."""
     back = k * (1.0 - p["friction"] / 100)
     trail = 0.0
-    if part["dd"] != STATIC:
-        # Worst: it climbs to just under the target and the line follows.
-        at = target - part["mll"]
-        if part["lock"]:
-            at = min(at, 0.0)
-        trail = max(0.0, owed + (back * at if at < 0
-                                 else k * at * (1 + p["friction"] / 100)))
+    if part["dd"] == INTRADAY:
+        # The line follows a trade that runs to just under its target and
+        # comes back. K moves after a trade and not inside it.
+        last = k_for(p, owed * run["last"], run["room"])
+        trail = last * min(_gain(p, part, 1e9), run["room"])
     daily = 0.0
     if p["dll_breach"] == "fail" and 0 < part["dll"] < part["mll"]:
         daily = max(0.0, owed - back * part["dll"])
@@ -257,14 +337,17 @@ def plan(p: dict) -> dict:
 
     for i, s in enumerate(p["steps"]):
         k = k_for(p, owed, s["mll"])
-        cost = k * s["target"] * (1.0 + fr)
-        odds = s["mll"] / (s["mll"] + s["target"])
+        run = climb_to(p, s, s["target"])
+        cost = owed * (run["multiple"] - 1.0)
+        odds = run["odds"]
         d = _days(p, s, s["target"])
         rows.append({"name": f"Step {i + 1}", "target": s["target"],
                      "mll": s["mll"], "owed_in": owed, "k": k, "cost": cost,
+                     "k_last": k_for(p, owed * run["last"], run["room"]),
+                     "strikes": run["strikes"], "dd": s["dd"],
                      "fail_returns": k * s["mll"] * (1 - fr),
                      "chance": odds, "days": d,
-                     **_uncovered(p, s, owed, k, s["target"])})
+                     **_uncovered(p, s, owed, k, run)})
         spent += cost
         owed += cost + p["monthly_fee"] * d / 21.0
         chance *= odds
@@ -275,9 +358,13 @@ def plan(p: dict) -> dict:
     climb = payout_target(p, owed, cushion=p["payout_cushion"])["climb"]
     k = k_for(p, owed, f["mll"])
     score = even["pays"] / even["costs"] if even["costs"] > 0 else math.inf
-    loose = _uncovered(p, f, owed, k, climb if climb is not None else f["mll"])
+    run = climb_to(p, f, climb if climb is not None else f["mll"])
+    loose = _uncovered(p, f, owed, k, run)
     out = {
         "rows": rows, "owed": owed, "k_funded": k,
+        "k_funded_last": k_for(p, owed * run["last"], run["room"]),
+        "funded_strikes": run["strikes"],
+        "dynamic": any(x["dd"] != STATIC for x in [*p["steps"], f]),
         "pays": even["pays"], "costs": even["costs"], "score": score,
         "break_even": even["climb"], "climb": climb,
         "possible": climb is not None, "funded_loose": loose,
@@ -289,8 +376,8 @@ def plan(p: dict) -> dict:
         "net": None, "days": None,
     }
     if climb is not None:
-        cost = k * climb * (1 + fr)
-        odds = f["mll"] / (f["mll"] + climb)
+        cost = owed * (run["multiple"] - 1.0)
+        odds = run["odds"]
         out.update(
             funded_cost=cost, payout=payout_at(p, climb), funded_chance=odds,
             chance=chance * odds, attempts=1.0 / (chance * odds),
@@ -315,10 +402,10 @@ def warnings(p: dict, out: dict, even: dict) -> list[dict]:
         say("bad", "The terms forbid hedging on another account",
             "The firm can refuse the payout, and every hedge loss has already "
             "been paid by then. Nothing below makes this safe.")
-    if even["edge"] <= 0:
+    if climb is None and not even["capped"]:
         say("bad", "No payout can win it back",
-            f"Each 1% pays {even['pays']:,.2f} and hedging it costs "
-            f"{even['costs']:,.2f}. Climbing further makes it worse.")
+            f"Each 1% pays {even['pays']:,.2f} and hedging it starts at "
+            f"{even['costs']:,.2f}. Climbing further does not catch up.")
     elif even["capped"]:
         say("bad", "The payout cap is too low",
             f"The first payout may be at most {f['max_payout']:g}%, which does "
@@ -332,12 +419,11 @@ def warnings(p: dict, out: dict, even: dict) -> list[dict]:
              enumerate(zip(p["steps"], out["rows"], strict=True))]
     parts.append(("Funded", f, out["funded_loose"]))
     for name, part, loose in parts:
-        if part["dd"] != STATIC:
-            say("bad", f"{name}: the drawdown trails",
-                f"The hedge is sized on a line that does not move, and the "
-                f"live hedge does not follow a trailing one. If the account "
-                f"climbs and then dies, up to {loose['trailing']:,.2f} is not "
-                f"returned.")
+        if part["dd"] == INTRADAY:
+            say("warn", f"{name}: the line moves inside a trade",
+                f"K can only be re-struck after a trade. One that runs far and "
+                f"reverses to the line leaves up to {loose['trailing']:,.2f} "
+                f"not returned.")
         if part["dll"] > 0 and part["risk"] >= part["dll"]:
             say("bad", f"{name}: one loss breaks the daily limit",
                 f"You risk {part['risk']:g}% a trade against a "
@@ -357,13 +443,19 @@ def warnings(p: dict, out: dict, even: dict) -> list[dict]:
                 f"{loose['daily']:,.2f} not returned.")
         if part.get("max_days"):
             say("warn", f"{name}: it has a time limit",
-                "Running out of time is a fail the hedge is not paid for.")
+                f"{part['max_days']:g} days, then it fails wherever it stands "
+                f"and the hedge is not paid for that. 0 means no limit.")
         goal = part.get("target", climb)
         if part["consistency"] > 0 and goal and \
                 part["risk"] * part["rr"] > goal * part["consistency"] / 100:
             say("info", f"{name}: take wins early for consistency",
                 f"One full win is more than {part['consistency']:g}% of the "
                 f"target, so trades must close sooner or the target grows.")
+    if out["dynamic"]:
+        say("info", "This needs the dynamic K",
+            "Every figure here re-strikes K each time the trailing line moves. "
+            "The live hedge still freezes K for the stage, so do not run this "
+            "product until it does.")
     if len(p["steps"]) > 2:
         say("bad", "The factory runs up to two steps",
             "A three-step product can be judged here but not run yet.")
@@ -392,10 +484,9 @@ def warnings(p: dict, out: dict, even: dict) -> list[dict]:
 def _works(p: dict) -> bool:
     """Break-even exists and is no further than the account can fall."""
     owed = p["fee"]
-    fr = p["friction"] / 100
     for s in p["steps"]:
-        owed += (k_for(p, owed, s["mll"]) * s["target"] * (1 + fr)
-                 + p["monthly_fee"] * _days(p, s, s["target"]) / 21.0)
+        owed = (owed * climb_to(p, s, s["target"])["multiple"]
+                + p["monthly_fee"] * _days(p, s, s["target"]) / 21.0)
     t = payout_target(p, owed + p["activation_fee"])
     return t["climb"] is not None and t["climb"] <= p["funded"]["mll"] + 1e-9
 
@@ -410,7 +501,7 @@ def fixes(p: dict) -> dict:
         """The boundary between lo (does not work) and hi (works)."""
         if not _works(make(hi)):
             return None
-        for _ in range(60):
+        for _ in range(40):
             mid = (lo + hi) / 2
             if _works(make(mid)):
                 hi = mid
@@ -442,7 +533,32 @@ def fixes(p: dict) -> dict:
 # The stress test
 # ---------------------------------------------------------------------------
 
-def _chain(p: dict, rnd) -> dict:
+def _reach(p: dict):
+    """owed -> the climb to aim for. The same answer as `payout_target`, off a
+    table built once: the stress test asks it thousands of times."""
+    f = p["funded"]
+    if f["dd"] == STATIC:
+        return lambda owed: payout_target(
+            p, owed, cushion=p["payout_cushion"])["climb"]
+    most = f["max_payout"] + f["buffer"] if f["max_payout"] > 0 else 60.0
+    floor = max(f["min_payout"] + f["buffer"], 0.01)
+    ws, best, top = [], [], 0.0
+    for i in range(max(1, int((most - floor) / 0.02) + 1)):
+        w = floor + i * 0.02
+        top = max(top, payout_at(p, w) / climb_to(p, f, w)["multiple"])
+        ws.append(w)
+        best.append(top)
+
+    def find(owed):
+        i = bisect.bisect_left(best, owed)
+        if i >= len(ws):
+            return None
+        climb = ws[i] + p["payout_cushion"]
+        return min(climb, most) if f["max_payout"] > 0 else climb
+    return find
+
+
+def _chain(p: dict, rnd, reach) -> dict:
     """One chain: challenges bought until one graduates.
 
     The float is put back to its level after a death, which is the live rule,
@@ -477,8 +593,7 @@ def _chain(p: dict, rnd) -> dict:
                 cash -= p["activation_fee"]
                 owed += p["activation_fee"]
                 base += p["activation_fee"]
-                target = payout_target(
-                    p, owed, cushion=p["payout_cushion"])["climb"]
+                target = reach(owed)
                 if target is None:
                     # Nothing left to climb for: it cannot be won back.
                     hole = max(hole, owed)
@@ -497,7 +612,12 @@ def _chain(p: dict, rnd) -> dict:
                 new = max(line, top - mll)
                 return min(new, max(0.0, line)) if lock else new
 
+            def strike(now, room, k):
+                # The dynamic K: what is owed now, over the room there is now.
+                return k_for(p, now, room) if room > 1e-9 else k
+
             for _ in range(1000):
+                moved_line = line
                 goal = max(target, best / cons) if cons else target
                 stake = min(risk, prop - line)
                 if part["dll"] > 0:
@@ -514,6 +634,7 @@ def _chain(p: dict, rnd) -> dict:
                     if part["dd"] == EOD and prop > peak:
                         peak = prop
                         line = follow(peak, line)
+                        k = strike(owed - stage_made, prop - line, k)
                     day_pnl, today = 0.0, 0
                     stage_days += 1
                     if prop <= line + 1e-9:
@@ -555,6 +676,8 @@ def _chain(p: dict, rnd) -> dict:
                 cap_low = min(cap_low, cash + bal)
                 if prop <= line + 1e-9:
                     break
+                if line > moved_line:
+                    k = strike(owed - stage_made, prop - line, k)
                 if prop >= target - 1e-6 and (
                         not cons or prop >= max(best, day_pnl) / cons - 1e-6):
                     passed = True
@@ -584,8 +707,11 @@ def _chain(p: dict, rnd) -> dict:
                 return done(True, False, attempt)
             # What the live ledger books for a pass: the larger of the model
             # and what it really cost, and never more than three times it.
-            model = k * target
-            owed += min(max(model, -stage_made), model * 3.0)
+            if part["dd"] == STATIC:
+                model = k * target
+                owed += min(max(model, -stage_made), model * 3.0)
+            else:
+                owed = max(0.0, owed - stage_made)
     return done(False, False, MAX_ATTEMPTS)
 
 
@@ -602,8 +728,9 @@ def simulate(p: dict, *, chains: int = 2000, seed: int = 7,
     out = []
     stop = time.monotonic() + budget
     rnd = random.Random(seed)
+    reach = _reach(p)
     for _ in range(max(50, min(int(chains), 5000))):
-        out.append(_chain(p, rnd))
+        out.append(_chain(p, rnd, reach))
         if time.monotonic() > stop:
             break
     n = len(out)
@@ -665,6 +792,8 @@ def verdict(p: dict, pl: dict, sim: dict) -> str:
     levels = {w["level"] for w in say}
     if "bad" in levels:
         return "bad"
+    if pl["dynamic"]:
+        return "dynamic"
     return "warn" if "warn" in levels or (pl["score"] or 0) < 2 else "good"
 
 

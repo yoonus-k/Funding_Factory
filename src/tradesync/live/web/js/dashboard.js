@@ -6730,7 +6730,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             ['trades_per_day', 'Trades per day'],
         ];
         const LAB_VERDICT = { good: ['Works', 'good'], warn: ['Tight', 'warn'],
-                              bad: ['Do not use', 'bad'] };
+                              bad: ['Do not use', 'bad'],
+                              dynamic: ['Needs dynamic K', 'warn'] };
         let lab = null, labP = null, labId = null, labSeq = 0, labTimer = null,
             labDirty = false, labAns = null;
 
@@ -6847,6 +6848,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             labAns = a && a.ok ? a : null;
             labResult(a);
         }
+        const labK = (k, last, strikes) => strikes
+            ? `${fNum(k, 1)} → ${fNum(last, 1)}` : fNum(k, 1);
         function labResult(a) {
             const host = document.getElementById('lab-out');
             if (!a || !a.ok) {
@@ -6888,16 +6891,18 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <thead><tr><th>stage</th><th class="num">to win back</th><th class="num">K per 1%</th>
                         <th class="num">passing costs</th><th class="num">failing returns</th><th class="num">pass chance</th></tr></thead>
                     <tbody>${p.rows.map(r => `<tr><td class="lead">${r.name}</td>
-                        <td class="num">${fNum(r.owed_in, 0)}</td><td class="num">${fNum(r.k, 1)}</td>
+                        <td class="num">${fNum(r.owed_in, 0)}</td><td class="num">${labK(r.k, r.k_last, r.strikes)}</td>
                         <td class="num bad">−${fNum(r.cost, 0)}</td><td class="num good">+${fNum(r.fail_returns, 0)}</td>
                         <td class="num">${pct(r.chance)}</td></tr>`).join('')}
                     <tr><td class="lead">Funded</td><td class="num">${fNum(p.owed, 0)}</td>
-                        <td class="num">${fNum(p.k_funded, 1)}</td>
+                        <td class="num">${labK(p.k_funded, p.k_funded_last, p.climb == null ? 0 : p.funded_strikes)}</td>
                         <td class="num bad">${p.funded_cost == null ? '—' : '−' + fNum(p.funded_cost, 0)}</td>
                         <td class="num good">+${fNum(p.owed * a.profile.hedge_ratio, 0)}</td>
                         <td class="num">${p.funded_chance == null ? '—' : pct(p.funded_chance)}</td></tr></tbody></table></div>
                 ${line('Each 1% funded pays you', '+' + fNum(p.pays, 0), 'good')}
-                ${line('Each 1% funded costs the hedge', '−' + fNum(p.costs, 0), 'bad')}
+                ${line('Each 1% funded costs the hedge', '−' + fNum(p.costs, 0)
+                    + (p.funded_strikes && p.climb != null ? ' → ' + fNum(p.costs * p.k_funded_last / p.k_funded, 0) : ''), 'bad',
+                    p.funded_strikes ? 'It rises each time K is re-struck on a higher line.' : '')}
                 ${line('Break-even climb', p.break_even == null ? 'never' : '+' + fNum(p.break_even, 2) + '%', p.break_even == null ? 'bad' : '')}
                 ${p.float_clean == null ? '' : line('Float, clean run', fNum(p.eval_cost, 0) + ' + '
                     + fNum(p.funded_cost, 0) + ' = ' + fNum(p.float_clean, 0), '',
@@ -6931,6 +6936,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <h4>The formula</h4>
                 <div class="lab-formula"><code>score = (size × split × funded max loss) ÷ (g × to win back)</code>
                 <code>to win back = fee × (1 + g × target ÷ max loss), once per step</code>
+                ${p.dynamic ? `<code>trailing: K = owed now ÷ (room × (1 − friction)), re-struck each time the line moves</code>
+                <code>trailing: to win back = fee × (1 + g × gain ÷ room), once per winning ${
+                    a.profile.steps.concat([a.profile.funded]).some(x => x.dd === 'intraday') ? 'trade' : 'day'}</code>` : ''}
                 <code>g = (1 + friction) ÷ (1 − friction) = ${fNum(p.g, 3)}</code></div>
                 ${line('About 2 or more', 'works', 'good')}${line('1 to 2', 'payout is too far')}${line('1 or less', 'can never pay', 'bad')}
                 </div>`;
@@ -6989,9 +6997,11 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
             const ans = labAns;
             if (!ans) { toast('Wait for the result first', 'bad'); return; }
-            if (ans.plan.verdict === 'bad' && !await yes('Use it anyway?\n\n'
-                + ans.plan.warnings.filter(w => w.level === 'bad')
-                    .map(w => '• ' + w.title).join('\n'))) return;
+            const stop = ans.plan.warnings.filter(w => w.level === 'bad')
+                .map(w => '• ' + w.title);
+            if (ans.plan.dynamic) stop.push('• The live hedge does not re-strike K yet, '
+                + 'so a death after a climb returns less than you spent');
+            if (stop.length && !await yes('Use it anyway?\n\n' + stop.join('\n'))) return;
             openFirm(null);
             const form = document.getElementById('form-firm');
             Object.entries(ans.firm).forEach(([k, val]) => {

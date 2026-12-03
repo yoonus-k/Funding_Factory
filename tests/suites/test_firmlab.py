@@ -126,14 +126,70 @@ def test_friction_makes_chop_cost_and_the_stress_test_sees_it():
     assert a["sim"]["net_mean"] < 0 and a["plan"]["verdict"] == "bad"
 
 
-def test_a_trailing_line_leaves_money_behind():
-    still = lab.simulate(prof(((10.0, 10.0),)), chains=800)
+def trail(steps=((10.0, 10.0),), kind=lab.EOD, lock=0, risk=2.0, rr=1.0, **over):
+    """One win a day, so a day is `risk x rr` points."""
+    part = {"dd": kind, "lock": lock, "risk": risk, "rr": rr}
+    over.setdefault("funded", {})
+    over["funded"] = {**part, **over["funded"]}
+    return prof(steps, step=part, trades_per_day=1, **over)
+
+
+def test_the_dynamic_k_by_hand():
+    """Five days of 2% on a 10% line: every day adds 2/10 of what is owed."""
+    pl = lab.plan(trail())
+    r = pl["rows"][0]
+    assert r["k"] == pytest.approx(60) and r["strikes"] == 4
+    assert r["k_last"] == pytest.approx(60 * 1.2 ** 4)
+    assert r["cost"] == pytest.approx(600 * (1.2 ** 5 - 1))
+    assert r["chance"] == pytest.approx((10 / 12) ** 5)
+
+
+def test_one_big_day_is_the_static_price_and_many_small_ones_compound():
+    one = lab.plan(trail(risk=10.0))["owed"]
+    assert one == pytest.approx(lab.plan(prof(((10.0, 10.0),)))["owed"])
+    many = lab.plan(trail(risk=0.02))["owed"]
+    assert many == pytest.approx(600 * 2.718281828, rel=0.002)
+    assert one < lab.plan(trail(risk=5.0))["owed"] < many
+
+
+def test_a_line_that_stops_at_the_start_stops_compounding():
+    """Past the lock the room grows with the account: 2 points on 10, 12, 14."""
+    free = lab.plan(trail(((16.0, 10.0),)))["owed"]
+    held = lab.plan(trail(((16.0, 10.0),), lock=1))["owed"]
+    assert free == pytest.approx(600 * 1.2 ** 8)
+    assert held == pytest.approx(600 * 1.2 ** 5 * 1.2 * (14 / 12) * (16 / 14))
+
+
+@pytest.mark.parametrize("lock", [0, 1])
+def test_re_struck_at_the_close_every_death_returns_everything(lock):
+    """The invariant, on a line that moves, over thousands of random paths."""
+    s = lab.simulate(trail(((10.0, 10.0),), lock=lock, rr=2.0), chains=1500)
+    assert s["hole_p95"] == pytest.approx(0, abs=1e-6)
+    assert s["graduated"] > 0.99 and s["net_p05"] >= -1.0
+
+
+def test_intraday_keeps_a_piece_and_the_page_says_how_much():
+    p = trail(kind=lab.INTRADAY, rr=2.0)
+    assert lab.simulate(p, chains=1500)["hole_p95"] >= 0
+    a = lab.judge(p)
+    assert a["plan"]["rows"][0]["trailing"] > 0
+    assert any("inside a trade" in w["title"] for w in a["plan"]["warnings"])
+
+
+def test_a_trailing_payout_really_clears_what_is_owed():
     for kind in (lab.EOD, lab.INTRADAY):
-        p = prof(((10.0, 10.0),), step={"dd": kind, "lock": 0},
-                 funded={"dd": kind, "lock": 0})
-        assert lab.simulate(p, chains=800)["hole_p95"] > still["hole_p95"] + 50
-        assert lab.judge(p)["plan"]["verdict"] == "bad"
-        assert lab.plan(p)["rows"][0]["trailing"] == pytest.approx(600)
+        for cons in (0.0, 40.0):
+            p = trail(kind=kind, rr=2.0, funded={"consistency": cons})
+            pl = lab.plan(p)
+            assert pl["net"] == pytest.approx(0, abs=3)
+            near = lab._reach(p)(pl["owed"])
+            assert near == pytest.approx(pl["climb"], abs=0.03)
+
+
+def test_a_trailing_product_is_never_just_works():
+    """The live hedge freezes K, so it is named until it does not."""
+    a = lab.judge(dict(lab.TEMPLATES[0]))
+    assert a["plan"]["verdict"] == "dynamic" and a["plan"]["dynamic"]
 
 
 def test_the_float_is_the_clean_run_and_nothing_else():

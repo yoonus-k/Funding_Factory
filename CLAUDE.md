@@ -2247,8 +2247,10 @@ yes to a product that loses money**, so the verdict also needs the seeded
 stress test, which charges friction per TRADE and lets accounts die trailing,
 on time and after a climb. `tests/suites/test_firmlab.py` holds it to
 `hedger.quote`, to the workbook, and to "a static death with no friction
-returns everything". **A trailing drawdown is `bad` on purpose**: K is frozen
-on a static line and neither the hedge nor the agent follows one that moves.
+returns everything". **Trailing is priced with the DYNAMIC K** (re-struck when the line
+moves, so owed compounds `1 + g x d / room` per day) and is `dynamic`, never
+`good`: the LIVE hedge still freezes K, and neither it nor the agent follows a
+line that moves.
 Profiles live in `firm_profile` (v52), kept by a reset.
 **Its float is the CLEAN run** -- no friction, margin or buffer, the operator's
 choice on 4 Dec; the stress percentiles sit beside it and are not in it.
