@@ -2173,6 +2173,15 @@ own agent by login (`_prop_lines`). In the window `_all_agents` is the ONE list
 of what this machine runs; closing used to stop only the account on screen.
 `tests/agent/test_two_accounts_one_hedge.py` drives the real hedge loop.
 
+**A CHALLENGE IS BOUGHT WITH ITS LOGIN.** It was sent only when a VPS terminal
+was picked in the same form, so everywhere else it took a second dialog. One
+login is one OPEN account (`_login_problem`); a finished account's login may be
+used again (`_release_login`), which is what a reset demo is, and every lookup
+by login takes the open row first. Agents report `broker_server`, so nobody
+types it. On the VPS each account has its own agent: `prop-N.yaml` under
+`prop-hedge-prop@N`, chosen by `wiring.slot_for`. The page has no native
+`confirm`/`prompt`: use `yes` / `askOne` / `ask`.
+
 **A LINEAGE THAT ENDS BRINGS ITS COVER HOME.** `blow` settled the
 ledger, retired it and closed the account while saying nothing to the
 terminal, so the mirrors stayed open -- the stage booked

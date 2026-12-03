@@ -674,6 +674,28 @@
         .buy-preview .bp-note.bad {
             border-color:var(--bad-soft); color:var(--text-main);
         }
+        .buy-waiting { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; }
+        .buy-waiting:empty { display:none; }
+        .buy-more { margin-top:1rem; }
+        .buy-more summary { cursor:pointer; font-size:.88rem; color:var(--text-dim); }
+        .buy-more label { margin-top:.8rem; }
+        .factory-steps {
+            display:flex; flex-wrap:wrap; gap:.5rem 1.4rem; align-items:center;
+            padding:.7rem 1rem; margin-bottom:1rem; border-radius:10px;
+            border:1px solid var(--ov-10); background:var(--ov-05);
+        }
+        .factory-steps[hidden] { display:none; }
+        .factory-steps .step {
+            display:flex; gap:.5rem; align-items:center;
+            font-size:.88rem; color:var(--text-dim);
+        }
+        .factory-steps .step.now { color:var(--text-main); font-weight:600; }
+        .factory-steps .step-n {
+            width:1.5rem; height:1.5rem; border-radius:50%; font-size:.78rem;
+            display:inline-flex; align-items:center; justify-content:center;
+            border:1px solid var(--ov-10);
+        }
+        .factory-steps .step.done .step-n { color:var(--good); }
         .offer-lead { font-weight:600; margin-bottom:.35rem; }
         /* **`.act` IS 30x30.** It is the icon button the tables use, and a
            sentence-length label inside one is crammed into a 30px column and

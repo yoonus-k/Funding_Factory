@@ -678,8 +678,9 @@ class SystemdAgent:
 
     def __init__(self, role: str, cfg: Path, out: queue.Queue):
         self.role, self.cfg, self.out = role, cfg, out
-        self.unit = UNITS[role]
-        self.tag, self.foreign = role, None
+        self.unit = unit_for(role, cfg)
+        m = re.search(r"prop-(\d+)$", cfg.stem)
+        self.tag, self.foreign = (f"{role}{m.group(1)}" if m else role), None
         self.stopping = False
         self._tail: subprocess.Popen | None = None
         self._cache: dict[str, str] = {}
@@ -799,6 +800,12 @@ class SystemdAgent:
         threading.Thread(target=run, daemon=True).start()
 
 
+def unit_for(role: str, cfg: Path) -> str:
+    """Slot N's agent is an instance of the template, named by its config."""
+    m = re.search(r"prop-(\d+)$", cfg.stem)
+    return f"prop-hedge-prop@{m.group(1)}.service" if m else UNITS[role]
+
+
 def make_agent(role: str, cfg: Path, out: queue.Queue):
     """`Agent` on a PC; `SystemdAgent` where a unit owns the role.
 
@@ -807,7 +814,9 @@ def make_agent(role: str, cfg: Path, out: queue.Queue):
     the thing is brought up the first time -- and a unit file lying around on a
     machine with no Wine prefix means nothing at all.
     """
-    if ON_FLEET_HOST and Path("/etc/systemd/system", UNITS[role]).exists():
+    if ON_FLEET_HOST and Path(
+            "/etc/systemd/system",
+            re.sub(r"@\d+", "@", unit_for(role, cfg))).exists():
         return SystemdAgent(role, cfg, out)
     return Agent(role, cfg, out)
 

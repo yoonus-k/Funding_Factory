@@ -128,6 +128,8 @@ class AccountInfo:
     # academic.
     leverage: int = 0
     margin: float = 0.0
+    #: As the terminal spells it, which is the only spelling that logs in.
+    server: str = ""
 
     @property
     def margin_level(self) -> float | None:
@@ -573,7 +575,8 @@ class Mt5Session:
                            margin_free=a.margin_free, currency=a.currency,
                            trade_allowed=bool(a.trade_allowed),
                            leverage=int(getattr(a, "leverage", 0) or 0),
-                           margin=float(getattr(a, "margin", 0.0) or 0.0))
+                           margin=float(getattr(a, "margin", 0.0) or 0.0),
+                           server=str(getattr(a, "server", "") or ""))
 
     def positions(self, symbol: str | None = None) -> list[Position]:
         raw = (self._mt5.positions_get(symbol=symbol) if symbol

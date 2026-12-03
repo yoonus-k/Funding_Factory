@@ -19,6 +19,7 @@ import queue
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox
 from typing import Callable
 
@@ -542,7 +543,7 @@ class App(tk.Tk):
              "page, per account. Test connection lists what is open and which "
              "of this machine's accounts matched.",
              bg=SURFACE).pack(fill="x", pady=(0, GAP))
-        Button(li.body, "Open a new challenge…", self._open_lineage,
+        Button(li.body, "Buy one on the dashboard…", self._open_dashboard,
                kind="quiet").pack(anchor="w")
         return page
 
@@ -690,71 +691,15 @@ class App(tk.Tk):
                 command=lambda i=o["account_id"]: self.v["lineage"].set(str(i)))
         menu.tk_popup(*at)
 
-    def _pin_lineage(self, account_id) -> None:
-        """Point the agents at a lineage -- unless they are following whatever
-        is open, in which case LEAVE THEM ALONE.
-
-        This is where the pin kept coming back. Opening a challenge from this
-        window wrote the new id into the field, Save wrote it to both YAMLs,
-        and the agents were pinned again -- so the next challenge settled the
-        old one and the hedge stopped. The hint beside this field said "three
-        times"; the fourth was 14 Oct, with attempt 15 running and the hedge
-        agent still holding attempt 14's revoked mandate.
-
-        'auto' is an instruction, not an unset value. Overwriting it with the
-        thing it was asked to follow automatically is the opposite of what it
-        asked for.
-        """
-        if (self.v["lineage"].get() or "").strip().lower() in ("", "auto"):
+    def _open_dashboard(self) -> None:
+        """Buying is done on the dashboard. This window holds the agents' key,
+        which is not allowed to -- so its own form could only be refused, after
+        asking for a firm id from memory."""
+        url = self.v["control"].get().strip()
+        if not url:
+            self.say("type the dashboard URL first")
             return
-        self.v["lineage"].set(str(account_id))
-
-    def _open_lineage(self) -> None:
-        win = tk.Toplevel(self, bg=BG)
-        win.title("Open a challenge")
-        win.transient(self)
-        win.grab_set()
-        box = tk.Frame(win, bg=BG)
-        box.pack(fill="both", expand=True, padx=SECTION, pady=SECTION)
-        firm = tk.StringVar(value="fundednext-100k")
-        fee = tk.StringVar(value="550")
-        Field(box, "Firm id", firm).pack(fill="x", pady=(0, GAP))
-        Field(box, "Fee you PAID", fee, width=14).pack(fill="x")
-        para(box, "The firm's numbers ARE the stage parameters. The fee "
-                  "becomes the sunk cost the hedge must recover.")            .pack(fill="x", pady=GUTTER)
-        bar = tk.Frame(box, bg=BG)
-        bar.pack(fill="x")
-
-        def go() -> None:
-            try:
-                amount = float(fee.get() or 0)
-            except ValueError:
-                messagebox.showerror("Not a number", "The fee must be a number.",
-                                     parent=win)
-                return
-            win.destroy()
-            self.work(lambda: sys_.api(
-                self.v["control"].get().strip(), self.v["key"].get().strip(),
-                "/factory/lineage", {"firm_id": firm.get().strip(),
-                                     "fee": amount}),
-                self._opened_lineage, busy="opening a challenge…")
-
-        Button(bar, "Cancel", win.destroy, kind="quiet").pack(side="right")
-        Button(bar, "Open", go, kind="primary").pack(side="right", padx=GAP)
-
-    def _opened_lineage(self, r: dict) -> None:
-        if not (r or {}).get("ok"):
-            messagebox.showerror("Refused", (r or {}).get("reason")
-                                 or (r or {}).get("error") or str(r))
-            return
-        self._pin_lineage(r["account_id"])
-        messagebox.showinfo(
-            "Open",
-            f"Lineage {r['account_id']}\n\n"
-            f"K = {r['k_per_percent']:.2f} per 1%\n"
-            f"A full max-loss returns {r['expected_fail_gain']:.2f}\n"
-            f"Passing this stage costs {r['expected_pass_cost']:.2f}\n\n"
-            f"That the recovery equals the fee IS the model.")
+        webbrowser.open(url.rstrip("/") + "/")
 
     # ------------------------------------------------------------------
     # The two accounts

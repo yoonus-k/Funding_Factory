@@ -392,7 +392,7 @@ setInterval(checkBuild, 60000);
                 ``,
                 `If its EA is still running it will simply register again on its next sync.`,
             ];
-            if (!confirm(lines.join('\n'))) return;
+            if (!await yes(lines.join('\n'))) return;
             const result = await post(`/control/nodes/${encodeURIComponent(nodeId)}/forget`, {});
             if (!result) return;            // the refusal is already on screen
             toast(`forgotten: ${nodeId}`, 'good');
@@ -464,14 +464,29 @@ setInterval(checkBuild, 60000);
 
         function apiKey() {
             let key = localStorage.getItem(KEY_STORE);
-            if (!key) {
-                key = window.prompt(
-                    'Dashboard key\n\n' +
-                    'Asked once, then remembered on this browser.\n' +
-                    'It is TRADESYNC_DASHBOARD_KEY from the server\'s tradesync.env.');
-                if (key) localStorage.setItem(KEY_STORE, key.trim());
-            }
+            if (!key) askForKey();
             return key ? key.trim() : '';
+        }
+
+        /* A browser prompt blocked the whole page and could not show what it
+           was for. One dialog, once, and the page loads again with the key. */
+        let keyAsked = false;
+        function askForKey() {
+            if (keyAsked) return;
+            keyAsked = true;
+            setTimeout(async () => {
+                const got = await ask('Sign in', [
+                    { name: 'key', label: 'Dashboard key', type: 'password',
+                      required: true,
+                      hint: 'asked once, then remembered on this browser' },
+                ], 'Sign in');
+                if (got && got.key) {
+                    localStorage.setItem(KEY_STORE, got.key);
+                    location.reload();
+                } else {
+                    keyAsked = false;
+                }
+            }, 0);
         }
 
         function forgetKey() {
@@ -1612,7 +1627,7 @@ setInterval(checkBuild, 60000);
                    toasting -- the split the duplicate-transfer guard already
                    makes. Stopping a terminal whose account holds a position
                    leaves those positions with nothing managing them. */
-                if (confirm(result.error + '\n\nStop it anyway?')) {
+                if (await yes(result.error + '\n\nStop it anyway?')) {
                     return terminalStop(n, true);
                 }
                 return;
@@ -1685,7 +1700,7 @@ setInterval(checkBuild, 60000);
         }
 
         async function terminalDelete(n) {
-            const typed = prompt('Delete MT5-' + n + '?\n\nThis removes the '
+            const typed = await askOne('Delete MT5-' + n + '?\n\nThis removes the '
                 + 'DIRECTORY, not the evaluation -- the account, its trades, '
                 + 'its seat history and its fee live in the database and are '
                 + 'untouched.\n\nType ' + n + ' to confirm:');
@@ -2134,6 +2149,28 @@ function closeOtherFloaters(source) {
             return new Promise(resolve => { askResolve = resolve; });
         }
 
+        /* The browser's own confirm() and prompt() freeze the page, look like
+           somebody else's, and cannot be translated. Same words, this page's
+           dialog: the first paragraph is the title, the rest is the body. */
+        function splitMessage(message) {
+            const parts = String(message).split('\n\n');
+            const head = parts.length > 1 && parts[0].length <= 90
+                ? parts.shift() : 'Are you sure?';
+            return [head, parts.join('\n\n')];
+        }
+
+        async function yes(message) {
+            const [head, body] = splitMessage(message);
+            return (await confirmDialog(head, body, 'Yes')) !== null;
+        }
+
+        async function askOne(message, value) {
+            const [head, body] = splitMessage(message);
+            const got = await ask(head, [{ name: 'answer', label: 'Your answer',
+                value: value || '', hint: escapeHtml(body) }], 'OK');
+            return got === null ? null : got.answer;
+        }
+
         function ask(title, fields, okLabel) {
             document.getElementById('ask-title').textContent = title;
             document.getElementById('ask-ok').textContent = okLabel || 'OK';
@@ -2191,6 +2228,9 @@ function closeOtherFloaters(source) {
         // Dismissed by ESC, the ✕ or Cancel -- all three end here, so the
         // waiting caller is answered once and in one place.
         dlg('dlg-ask').addEventListener('close', () => {
+            // `close` arrives a moment later: a second question asked straight
+            // after the first is already open, and this is not its answer.
+            if (dlg('dlg-ask').open) return;
             const done = askResolve; askResolve = null;
             if (done) done(null);
         });
@@ -3232,7 +3272,7 @@ function closeOtherFloaters(source) {
                 const account = accountsCache.find(a => String(a.account_id) === String(id));
                 const where = account && account.seat != null
                     ? seatName(account.seat) : 'its seat';
-                const reason = prompt(
+                const reason = await askOne(
                     `Unseat account ${id} — free ${where} and stop routing to it.\n\n`
                     + 'The next signal will not reach its terminal, and the seat is\n'
                     + 'immediately available to another account. Nothing is destroyed:\n'
@@ -3309,7 +3349,7 @@ function closeOtherFloaters(source) {
                     : `Resume copying to account ${id}?\n\n`
                       + (account && account.routing_lock_reason
                          ? `It was paused: ${account.routing_lock_reason}` : '');
-                if (!confirm(why)) return;
+                if (!await yes(why)) return;
                 const result = await post(`/control/accounts/${id}/unlock`, {});
                 if (result) toast(`account ${id} resumed — it takes the next signal`, 'good');
             } else if (button.dataset.act === 'risk') {
@@ -3352,10 +3392,16 @@ function closeOtherFloaters(source) {
                 }
             } else if (button.dataset.act === 'login') {
                 const account = accountsCache.find(a => String(a.account_id) === String(id));
-                const login = prompt('New broker login', account ? account.broker_login : '');
-                if (!login) return;
-                const server = prompt('Broker server (blank keeps the current one)',
-                                      account ? account.broker_server : '') || null;
+                const got = await ask('Broker login', [
+                    { name: 'login', label: 'Broker login', required: true,
+                      value: account ? account.broker_login : '',
+                      hint: 'the MT5 account number the firm issued' },
+                    { name: 'server', label: 'Broker server',
+                      value: account ? account.broker_server : '',
+                      hint: 'exactly as the terminal spells it' },
+                ], 'Save');
+                if (!got) return;
+                const login = got.login, server = got.server || null;
                 const result = await post(`/control/accounts/${id}/credentials`,
                                           { login, server });
                 if (result) toast(`account ${id} now trades login ${result.login} `
@@ -3502,7 +3548,7 @@ function closeOtherFloaters(source) {
         document.getElementById('btn-add-account').onclick = () => openAccount(null);
 
         document.getElementById('btn-renumber-accounts').onclick = async () => {
-            if (!confirm('Renumber the accounts 1…N, in the order this table shows them?\n\n'
+            if (!await yes('Renumber the accounts 1…N, in the order this table shows them?\n\n'
                          + 'The account id is what carries a seat, a tenancy history '
                          + 'and a balance curve across every set of broker books, so '
                          + 'this is refused once the fleet has traded. Everything '
@@ -3790,6 +3836,12 @@ function closeOtherFloaters(source) {
             openModal('dlg-firm');
         }
 
+        /* What the firm was being added FOR, when it was not for itself. */
+        let afterFirm = null;
+        dlg('dlg-firm').addEventListener('close', () => {
+            // Cancelled: the errand is over. (A save clears it after this.)
+            setTimeout(() => { afterFirm = null; }, 0);
+        });
         document.getElementById('btn-add-firm').onclick = () => openFirm(null);
 
         document.getElementById('firm-tbody').addEventListener('click', async (event) => {
@@ -3806,7 +3858,7 @@ function closeOtherFloaters(source) {
                       + 'and fail line. Close or delete them first.', 'bad');
                 return;
             }
-            if (!confirm(`Delete the firm "${id}"? Nothing has been bought against `
+            if (!await yes(`Delete the firm "${id}"? Nothing has been bought against `
                          + 'it, so nothing loses its rules.')) return;
             const result = await post(`/control/firms/${id}/delete`, {});
             if (result) { toast(`firm ${id} deleted`, 'good'); refreshFleet(true); }
@@ -3855,6 +3907,9 @@ function closeOtherFloaters(source) {
                 toast(editing ? `${editing} updated` : `firm ${result.firm_id} added`, 'good');
                 closeModal('dlg-firm');
                 refreshFleet(true);
+                const next = afterFirm;
+                afterFirm = null;
+                if (next && !editing) next();
                 return;
             }
             /* **THE DIALOG STAYS OPEN ON FAILURE, AND NOW SAYS WHY.** It
@@ -3982,8 +4037,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             const form = new FormData(document.getElementById('form-rehearse'));
             rehearse({ run: Number(form.get('run')) });
         };
-        document.getElementById('btn-clear').onclick = () => {
-            if (confirm('Delete every rehearsal trade AND reset every account back to '
+        document.getElementById('btn-clear').onclick = async () => {
+            if (await yes('Delete every rehearsal trade AND reset every account back to '
                         + 'eval1 at its starting balance? Real history is untouched — '
                         + 'to empty the record itself, use ↺ on the calendar.')) {
                 rehearse({ clear: true });
@@ -5186,7 +5241,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 class="${l.blocked ? 'blocked' : ''}"
                 aria-pressed="${Number(l.account_id) === shown}"
                 title="${escapeHtml(l.blocked_reason || l.locked || '')}">
-                <span class="ls-head">#${l.account_id} \u00b7 ${escapeHtml(l.stage || '')}${
+                <span class="ls-head">#${l.account_id} \u00b7 ${escapeHtml(l.label && l.label !== 'factory' ? l.label + ' \u00b7 ' : l.login ? l.login + ' \u00b7 ' : '')}${escapeHtml(l.stage || '')}${
                     l.blocked ? ' \u26d4' : ''}</span>
                 <span class="ls-sub">${fNum(l.to_target_pct, 2)}% to target \u00b7 ${
                     fNum(l.to_max_loss_pct, 2)}% to the line</span>
@@ -5219,6 +5274,47 @@ reset ${reset.accounts} account(s) to eval1 and `
            the last to finish. */
         let factoryRenderSeq = 0;
 
+        /* **WHAT IS LEFT BEFORE A TRADE IS HEDGED, IN ORDER.** Each of these
+           was a separate page with nothing pointing at it. Gone entirely once
+           everything is done. */
+        function renderNextSteps(d) {
+            const host = document.getElementById('factory-steps');
+            const roles = d.roles || [], lines = d.lineages || [];
+            const live = roles.filter(r => r.status === 'online');
+            const hedge = live.find(r => r.role === 'hedge');
+            const linked = lines.filter(l => live.some(r => r.role === 'prop'
+                && Number(r.claimed_by) === Number(l.account_id)));
+            const pol = d.policy || {};
+            const steps = [
+                ['Add the firm', d.firms > 0, 'firm', 'Add firm'],
+                ['Start the hedge agent', !!hedge, '',
+                 'Funding Factory window → Start all agents'],
+                ['Buy a challenge', lines.length > 0, 'buy', 'Buy'],
+                ['Connect each prop account',
+                 lines.length > 0 && linked.length === lines.length, '',
+                 `${linked.length} of ${lines.length} connected`],
+                ['Switch hedging on', !!pol.execute, 'policy', 'Open settings'],
+            ];
+            const next = steps.findIndex(s => !s[1]);
+            host.hidden = next < 0;
+            if (next < 0) { host.innerHTML = ''; return; }
+            host.innerHTML = steps.map((s, i) => `<div class="step ${
+                s[1] ? 'done' : i === next ? 'now' : ''}">
+                <span class="step-n">${s[1] ? '✓' : i + 1}</span>
+                <span>${escapeHtml(s[0])}</span>${
+                i !== next ? '' : s[2]
+                    ? `<button type="button" class="btn" data-step="${s[2]}">${escapeHtml(s[3])}</button>`
+                    : `<span class="hint">${escapeHtml(s[3])}</span>`}</div>`).join('');
+        }
+
+        document.getElementById('factory-steps').addEventListener('click', (event) => {
+            const b = event.target.closest('button[data-step]');
+            if (!b) return;
+            if (b.dataset.step === 'firm') openFirm(null);
+            else document.getElementById(b.dataset.step === 'buy'
+                ? 'btn-factory-open' : 'btn-factory-settings').click();
+        });
+
         async function renderFactory() {
             if (actionMenuFor) return;            // same rule as the fleet table
             const mine = ++factoryRenderSeq;
@@ -5227,6 +5323,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (mine !== factoryRenderSeq) return;   // superseded mid-flight
             renderLineageSwitch(d);
             factoryCache = d;
+            renderNextSteps(d);
             const L = d.lineage, pol = d.policy || {}, eff = d.effectiveness || {};
             const r = d.readiness || {}, lat = d.latency || {};
 
@@ -5716,8 +5813,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-roles').innerHTML = roles.length
                 ? roles.map(n => `<tr>
                     <td class="lead">${n.node_id}</td>
-                    <td>${n.role}${n.role === 'prop' && n.linked && !n.link_problem
-                        ? ` <span class="share">#${escapeHtml(n.linked)}</span>` : ''}${
+                    <td>${n.role}${n.role === 'prop' && n.claimed_by && !n.link_problem
+                        ? ` <span class="share">#${n.claimed_by}</span>` : ''}${
                         n.link_problem && n.status === 'online'
                         ? ` <span class="bad" title="${escapeHtml(n.link_problem)}">not linked</span>` : ''}</td>
                     <td class="${n.status === 'online' ? 'good' : 'bad'}">${n.status}</td>
@@ -5730,7 +5827,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td class="num">${n.poll_interval_ms ?? '—'} ms</td>
                     <td class="num ${n.outbox_unsent ? 'bad' : ''}">${n.outbox_unsent ?? 0}</td>
                     <td class="hint">${fmtWhen(n.last_ping) || n.last_ping || '—'}</td>
-                    <td>${n.status === 'online' ? ''
+                    <td>${n.status === 'online'
+                        ? (n.role === 'prop' && n.broker_login && !n.claimed_by
+                           && (d.lineages || []).length
+                           ? `<button type="button" class="linkbtn" data-link-login="${escapeHtml(String(n.broker_login))}"
+                                data-server="${escapeHtml(n.broker_server || '')}">🔗 link</button>` : '')
                         : `<button type="button" class="linkbtn" data-forget-role="${escapeHtml(n.node_id)}"
                                    title="Remove ${escapeHtml(n.node_id)} from this table"
                            >✕</button>`}</td>
@@ -7302,7 +7403,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                                     + (hedgePick ? '?hedge_account_id=' + hedgePick : ''));
             const a = d && d.selected;
             if (!a) { toast('no hedge account selected', 'warn'); return; }
-            const label = prompt('What to call ' + a.broker_login + '?',
+            const label = await askOne('What to call ' + a.broker_login + '?',
                                  a.label || '');
             if (label === null) return;
             const body = { hedge_account_id: a.hedge_account_id, label: label };
@@ -7311,7 +7412,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                answer -- and it decides the chart, the reconciliation and the
                default fee source. */
             if (a.status !== 'active'
-                && confirm('Make this the ACTIVE hedge account?\n\n'
+                && await yes('Make this the ACTIVE hedge account?\n\n'
                            + 'It becomes the one the chart, the reconciliation '
                            + 'and the fee prompt all mean. Whichever is active '
                            + 'now steps back.')) {
@@ -7350,7 +7451,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             ], 'Add it');
             if (!got || !got.broker_login) return;
 
-            if (!confirm(
+            if (!await yes(
                 'Add ' + (got.label || got.broker_login) + ' with NO agent behind it.'
                 + '\n\n'
                 + 'NOTHING CAN BE HEDGED ON THIS ACCOUNT. A hedge is placed by an '
@@ -7383,7 +7484,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             /* Retiring is NOT deleting. The attempts it carried are settled
                against it and its funding rows are what explain the bankroll,
                so the row stays and stops being the active one. */
-            if (!confirm('Retire ' + a.label + '?\n\n'
+            if (!await yes('Retire ' + a.label + '?\n\n'
                 + 'It keeps its history — the attempts it hedged and the money '
                 + 'that went through it — and stops being the account this '
                 + 'system means. Closing balance ' + fNum(a.balance, 2) + '.')) return;
@@ -7511,8 +7612,29 @@ reset ${reset.accounts} account(s) to eval1 and `
 
         /* Delegated on the table, which `renderFactory` rebuilds every
            2 seconds -- a listener bound to the button would not survive it. */
+        /* One press from "this terminal has no challenge" to it having one. */
+        async function linkTerminal(login, server) {
+            const open = (factoryCache && factoryCache.lineages) || [];
+            const free = open.filter(l => !l.login);
+            const got = await ask(`Link ${login}`, [
+                { name: 'account_id', label: 'Which challenge', type: 'select',
+                  required: true,
+                  value: free.length ? free[0].account_id : '',
+                  options: open.map(l => [l.account_id,
+                      `#${l.account_id} \u00b7 ${l.label} \u00b7 ${l.stage} \u00b7 `
+                      + (l.login || 'no login yet')]) },
+            ], 'Link it');
+            if (!got) return;
+            const body = { account_id: Number(got.account_id), broker_login: login };
+            if (server) body.broker_server = server;
+            const r = await post('/factory/lineage/edit', body);
+            if (r) { toast(`${login} is on lineage #${got.account_id}`, 'good'); renderFactory(); }
+        }
+
         document.getElementById('factory-roles')
             .addEventListener('click', async (event) => {
+                const link = event.target.closest('button[data-link-login]');
+                if (link) { linkTerminal(link.dataset.linkLogin, link.dataset.server); return; }
                 const b = event.target.closest('button[data-forget-role]');
                 if (!b) return;
                 const id = b.dataset.forgetRole;
@@ -7898,10 +8020,6 @@ reset ${reset.accounts} account(s) to eval1 and `
         document.getElementById('btn-factory-passed').addEventListener('click', async () => {
             const L = factoryLineage();
             if (!L) { toast('nothing on the line', 'bad'); return; }
-            if (!confirm(`Account ${L.account_id} PASSED ${L.stage}.\n\n`
-                + `Books what the hedge actually paid on that stage into the sunk `
-                + `cost and freezes a new K for the next one.\n\nIrreversible.`)) return;
-
             /* **A PASS USUALLY COMES WITH A NEW LOGIN.** The firm does not
                hand you the same account at a higher level — it issues a new
                one — so the same four fields as a purchase are offered here,
@@ -7910,25 +8028,30 @@ reset ${reset.accounts} account(s) to eval1 and `
                leaves them blank. */
             const body = { outcome: 'passed', account_id: L.account_id };
             const list = (await loadTerminals()).filter(t => !t.is_master);
+            const fields = [
+                { name: 'login', label: 'New broker login',
+                  hint: 'Books what the hedge actually paid on that stage and '
+                        + 'freezes a new K for the next one. Irreversible.<br>'
+                        + 'Blank if the firm kept the same login.' },
+                { name: 'server', label: 'New server',
+                  value: L.broker_server || '',
+                  hint: 'exactly as the terminal spells it, spaces and all' },
+            ];
             if (list.length) {
-                const got = await ask(`Account ${L.account_id} passed ${L.stage}`, [
-                    { name: 'login', label: 'New broker login',
-                      hint: 'blank if the firm kept the same one' },
-                    { name: 'server', label: 'New server',
-                      value: L.broker_server || '',
-                      hint: 'exactly as the terminal spells it, spaces and all' },
+                fields.push(
                     { name: 'password', label: 'Password', type: 'password',
                       hint: 'blank keeps the one stored in the terminal' },
                     { name: 'terminal', label: 'Which terminal', type: 'select',
                       hint: 'leave on “do not wire” to only book the pass',
                       options: [['', '— do not wire a terminal now —']].concat(
-                          list.map(t => [t.terminal, terminalLabel(t)])) },
-                ], 'Book the pass');
-                if (!got) return;                  // cancelled: nothing booked
-                ['login', 'server', 'password', 'terminal'].forEach(k => {
-                    if (got[k]) body[k] = got[k];
-                });
+                          list.map(t => [t.terminal, terminalLabel(t)])) });
             }
+            const got = await ask(`Account ${L.account_id} passed ${L.stage}`,
+                                  fields, 'Book the pass');
+            if (!got) return;                  // cancelled: nothing booked
+            ['login', 'server', 'password', 'terminal'].forEach(k => {
+                if (got[k]) body[k] = got[k];
+            });
             const result = await post('/factory/advance', body);
             if (result) {
                 toast(`${result.from} → ${result.to}, K ${result.k_per_percent.toFixed(2)}`, 'good');
@@ -7944,7 +8067,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             // Show what it will settle at BEFORE it settles. If that is not near
             // zero the hedge did not do its job, and that is worth seeing now
             // rather than in the history table afterwards.
-            if (!confirm(`Account ${L.account_id} BLOWN at ${L.stage}.\n\n`
+            if (!await yes(`Account ${L.account_id} BLOWN at ${L.stage}.\n\n`
                 + `It will settle at about ${L.net_if_it_fails_now.toFixed(2)} `
                 + `— the model says ~0.\n\nThis closes the lineage. Irreversible.`)) return;
             const result = await post('/factory/advance',
@@ -7997,7 +8120,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                   + `or it is a real loss recorded nowhere.`
                 : `\n\nThis squares the lineage: ${fNum(owed, 2)} was `
                   + `outstanding, so the payout clears it by ${fNum(-left, 2)}.`;
-            if (!confirm(`Bank ${fNum(banked, 2)} and RETIRE account ${L.account_id}.`
+            if (!await yes(`Bank ${fNum(banked, 2)} and RETIRE account ${L.account_id}.`
                 + verdict
                 + `\n\nIt becomes risk-free capital and leaves the factory: `
                 + `hedging stops and the mandate is revoked. Seat it on the `
@@ -8054,6 +8177,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                sends a total nobody typed is how the two spellings got
                confused in the first place. */
             if (carried !== null) body.carried_in = carried;
+            /* WHICH ACCOUNT IT IS. This was sent only when a VPS terminal was
+               picked too, so on any other host a challenge was bought with no
+               login and had to be opened again to be given one. */
+            const text = id => document.getElementById(id).value.trim();
+            if (text('buy-login')) body.broker_login = text('buy-login');
+            if (text('buy-server')) body.broker_server = text('buy-server');
+            if (text('buy-label')) body.label = text('buy-label');
             return body;
         }
 
@@ -8163,7 +8293,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                 buyFirms = f.firms || [];
             } catch (e) { buyFirms = []; }
             if (!buyFirms.length) {
-                toast('no firms on file — add one on the Fleet tab first', 'bad');
+                // Not a dead end: add the firm here, and the purchase follows.
+                afterFirm = () => document.getElementById('btn-factory-open').click();
+                openFirm(null);
+                toast('First the firm — its rules decide the hedge size', 'good');
                 return;
             }
             const sel = document.getElementById('buy-firm');
@@ -8179,14 +8312,53 @@ reset ${reset.accounts} account(s) to eval1 and `
                        + escapeHtml(bits.join('  ·  ')) + '</option>';
             }).join('');
             document.getElementById('buy-phase').value = 'eval1';
-            ['buy-fee', 'buy-open', 'buy-carried',
+            ['buy-fee', 'buy-open', 'buy-carried', 'buy-label',
              'buy-login', 'buy-password', 'buy-server']
                 .forEach(id => { document.getElementById(id).value = ''; });
             syncBuyFeePlaceholder();
             // Awaited: the dialog must not open with an empty picker and fill
             // itself in under the cursor a moment later.
-            await fillTerminalPicker();
+            await Promise.all([fillTerminalPicker(), fillWaitingLogins()]);
+            document.getElementById('buy-more').open = false;
             openModal('dlg-buy');
+            await refreshBuyPreview();
+            // Money to carry is a decision, so it is not left folded away.
+            if (buyPreview && buyPreview.carry_available > 0.005) {
+                document.getElementById('buy-more').open = true;
+            }
+        });
+
+        /* **THE TERMINALS ALREADY RUNNING WITH NO CHALLENGE.** An agent reports
+           the login it is on, so there is nothing to copy off another screen:
+           one waiting is filled in, several are one click each. */
+        async function fillWaitingLogins() {
+            const host = document.getElementById('buy-waiting');
+            let roles = [];
+            try { roles = (await getJSON('/factory/state')).roles || []; }
+            catch (e) { /* the box stays typeable */ }
+            const free = roles.filter(r => r.role === 'prop' && r.broker_login
+                && r.status === 'online' && !r.claimed_by);
+            host.innerHTML = free.length
+                ? '<span class="hint">Connected, no challenge yet:</span> '
+                  + free.map(r => `<button type="button" class="btn ghost"
+                        data-login="${escapeHtml(String(r.broker_login))}"
+                        data-server="${escapeHtml(r.broker_server || '')}">${
+                        escapeHtml(String(r.broker_login))} \u00b7 ${
+                        escapeHtml(r.node_id)}</button>`).join(' ')
+                : '';
+            if (free.length === 1) useLogin(free[0].broker_login,
+                                            free[0].broker_server);
+        }
+
+        function useLogin(login, server) {
+            document.getElementById('buy-login').value = login || '';
+            if (server) document.getElementById('buy-server').value = server;
+        }
+
+        document.getElementById('buy-waiting').addEventListener('click', (event) => {
+            const b = event.target.closest('button[data-login]');
+            if (!b) return;
+            useLogin(b.dataset.login, b.dataset.server);
             refreshBuyPreview();
         });
 
@@ -8211,7 +8383,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (id === 'buy-firm') syncBuyFeePlaceholder();
                 refreshBuyPreview();
             }));
-        ['buy-fee', 'buy-open', 'buy-carried'].forEach(id =>
+        ['buy-fee', 'buy-open', 'buy-carried', 'buy-login'].forEach(id =>
             document.getElementById(id).addEventListener('input', buyPreviewSoon));
 
         /* ---- the terminals, and the fields that point one at an account ----
@@ -8277,8 +8449,6 @@ reset ${reset.accounts} account(s) to eval1 and `
             const terminal = val('buy-terminal');
             if (!terminal) return out;              // bought, not wired
             out.terminal = terminal;
-            if (val('buy-login')) out.broker_login = val('buy-login');
-            if (val('buy-server')) out.broker_server = val('buy-server');
             const pw = document.getElementById('buy-password').value;
             if (pw) out.password = pw;
             return out;
@@ -8349,7 +8519,11 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (!result) return;
             closeModal('dlg-buy');
             toast(`lineage #${result.account_id} open at ${result.stage}, `
-                  + `K ${fNum(result.k_per_percent, 2)}`, 'good');
+                  + `K ${fNum(result.k_per_percent, 2)}`
+                  + (document.getElementById('buy-login').value.trim()
+                      ? ` \u00b7 ${document.getElementById('buy-login').value.trim()}` : ''),
+                  'good');
+            factoryFocus = Number(result.account_id);
             wiringToast(result.wiring);
             renderFactory();
             journeyAt = 0; maybeRenderJourney(true);
@@ -8405,7 +8579,7 @@ reset ${reset.accounts} account(s) to eval1 and `
 
             if ((body.fee !== undefined || body.carried_in !== undefined)
                 && L.stage !== 'eval1'
-                && !confirm(`This lineage is at ${L.stage}.\n\n`
+                && !await yes(`This lineage is at ${L.stage}.\n\n`
                     + `Changing the stake shifts the sunk cost and re-freezes K `
                     + `mid-lineage. Friction already booked by a passed stage is `
                     + `kept — only the price moves.`)) return;
@@ -8434,7 +8608,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 .map(r => `  ${r.rows} × ${r.table} — ${r.why}`).join('\n')
                 || '  nothing else references it';
 
-            if (!confirm(`DELETE account ${pv.account_id} (${pv.label}).\n\n`
+            if (!await yes(`DELETE account ${pv.account_id} (${pv.label}).\n\n`
                 + `This erases it, not settles it. Use ▼ instead if the challenge `
                 + `was really bought and lost — that counts in the pass rate; this `
                 + `does not.\n\n`
@@ -8636,7 +8810,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                says "asked", not "closed", because the state on this table is
                the only thing that can say the broker took it. */
             if (act === 'factory-close') {
-                if (!confirm(`Close the hedge on prop ticket ${ticket}?
+                if (!await yes(`Close the hedge on prop ticket ${ticket}?
 
 `
                     + `This asks the hedge agent to close its leg at market now. `
@@ -8785,7 +8959,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (note) body.note = note;
 
             if (body.execute && !body.require_confirm
-                && !confirm('EXECUTE on with NO confirmation.\n\nThe hedge agent will '
+                && !await yes('EXECUTE on with NO confirmation.\n\nThe hedge agent will '
                             + 'place real orders without asking. Only do this once shadow '
                             + 'mode has shown you the real basis.')) return;
 
@@ -8834,7 +9008,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             clearAll.style.display = rows.length ? '' : 'none';
             clearAll.onclick = async () => {
                 const worst = rows.filter(a => a.severity === 'critical').length;
-                if (!confirm('Dismiss all ' + rows.length + ' open alert(s)'
+                if (!await yes('Dismiss all ' + rows.length + ' open alert(s)'
                     + (worst ? ', ' + worst + ' of them CRITICAL' : '') + '?\n\n'
                     + 'This clears the list, not the problems. Any condition that '
                     + 'is still true raises itself again on its next check — '
@@ -8860,7 +9034,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 const button = event.target.closest('button[data-act="rebaseline"]');
                 if (!button) return;
                 const id = button.dataset.id;
-                if (!confirm(`Accept the current gap on account ${id} as known?\n\n`
+                if (!await yes(`Accept the current gap on account ${id} as known?\n\n`
                     + 'Use this when the record was emptied — a reset, or an import '
                     + 'that only went back so far — and our number is short by trades '
                     + 'that really happened. Drift is then measured from here, so the '
@@ -9340,7 +9514,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 const ignored = button.dataset.ignored !== '1';
                 let note = null;
                 if (ignored) {
-                    note = prompt(
+                    note = await askOne(
                         'Mute this event — it will stop blacking the fleet out.\n\n'
                         + 'Your flag, and a calendar refresh never overwrites it.\n'
                         + 'Why? It goes in the audit log.', 'not relevant to what we trade');
@@ -9354,7 +9528,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 }
             } else if (button.dataset.newsClear) {
                 const id = button.dataset.newsClear;
-                if (!confirm('Lift this manual blackout?')) return;
+                if (!await yes('Lift this manual blackout?')) return;
                 const result = await post(`/control/news/blackout/${id}/clear`, {});
                 if (result) { toast('blackout lifted', 'good'); renderNews(); }
             }
@@ -9370,17 +9544,18 @@ reset ${reset.accounts} account(s) to eval1 and `
         };
 
         document.getElementById('btn-news-blackout').onclick = async () => {
-            // Deliberately plain prompts rather than a modal: a manual blackout
-            // is the rare case, and a window typed wrong is visible in the table
-            // the moment it lands. It takes no lead or tail -- you typed the one
-            // you meant, so it is honoured exactly.
-            const start = prompt(
-                'Black the fleet out over a window nobody published.\n\n'
-                + `Start, in ${DISPLAY_TZ_LABEL} time (YYYY-MM-DD HH:MM):`,
-                fmtMinute(new Date()) || '');
-            if (!start) return;
-            const end = prompt(`End, in ${DISPLAY_TZ_LABEL} time (YYYY-MM-DD HH:MM):`);
-            if (!end) return;
+            const nowText = fmtMinute(new Date()) || '';
+            const got = await ask('Manual blackout', [
+                { name: 'start', label: 'Start', type: 'datetime-local',
+                  required: true, value: nowText.replace(' ', 'T'),
+                  hint: 'in the desk’s own time, like every time on this page' },
+                { name: 'end', label: 'End', type: 'datetime-local',
+                  required: true },
+                { name: 'note', label: 'What is it?', value: 'manual blackout',
+                  hint: 'the name it carries on the calendar' },
+            ], 'Record it');
+            if (!got) return;
+            const start = got.start, end = got.end;
             // TYPED LOCAL, STORED UTC. It asked for UTC before, on a page where
             // every time printed is local -- so the window you could see on the
             // calendar was not the window you could type.
@@ -9389,8 +9564,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 toast('could not read that as YYYY-MM-DD HH:MM', 'bad');
                 return;
             }
-            const note = prompt('What is it? This is the name it carries on the calendar.',
-                                'manual blackout') || 'manual blackout';
+            const note = got.note || 'manual blackout';
             const result = await post('/control/news/blackout',
                                       { from: fromUtc, to: toUtc, note });
             if (result) { toast('blackout recorded', 'good'); renderNews(); }
@@ -9522,7 +9696,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (result) { toast(`payout ${id} ${result.status} — it is in the bankroll now`, 'good'); renderMoney(); }
             } else if (button.dataset.deny) {
                 const id = button.dataset.deny;
-                const reason = prompt('Why was it refused?', 'denied');
+                const reason = await askOne('Why was it refused?', 'denied');
                 if (!reason) return;
                 const result = await post(`/control/payouts/${id}/deny`, { reason });
                 if (result) { toast(`payout ${id} denied`, 'good'); renderMoney(); }

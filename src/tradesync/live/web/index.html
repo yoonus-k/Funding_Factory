@@ -1066,6 +1066,8 @@
              a switcher with one option is a control that teaches you
              nothing and takes a row of the page to do it. -->
         <div id="factory-switch" class="lineage-switch" hidden></div>
+        <!-- What is left before a trade is hedged. Hidden when nothing is. -->
+        <div id="factory-steps" class="factory-steps" hidden></div>
 
         <div class="portfolio-grid" id="factory-line" style="margin-bottom:1.5rem;">
             <div id="factory-now" style="display:contents"></div>
@@ -2662,30 +2664,30 @@
                         read off this row</span>
                     <select id="buy-firm" name="firm_id" required></select>
                 </label>
-                <label>Which phase
-                    <span class="hint">a lineage does not have to start at
-                        Phase 1 to be worth hedging</span>
-                    <select id="buy-phase" name="phase">
-                        <option value="eval1" selected>eval1</option>
-                        <option value="eval2">eval2</option>
-                        <option value="funded">funded</option>
-                    </select>
-                </label>
                 <label>Fee you actually PAID
                     <span class="hint" id="buy-fee-hint"></span>
                     <input type="number" step="any" id="buy-fee" name="fee">
                 </label>
-                <label>Opens at
-                    <span class="hint">blank is the firm's own starting
-                        balance. Higher if the account is already in profit;
-                        below it is refused.</span>
-                    <input type="number" step="any" id="buy-open"
-                           name="opening_balance">
+                <p class="form-section" style="margin-top:1.2rem;">The MT5 account</p>
+                <div id="buy-waiting" class="buy-waiting"></div>
+                <label>Broker login
+                    <span class="hint">the account number the firm issued. Its
+                        terminal links itself by this. Leave it blank if the
+                        email has not arrived yet.</span>
+                    <input type="text" id="buy-login" name="broker_login"
+                           inputmode="numeric" autocomplete="off">
                 </label>
-                <label>Hedge losses already taken on this account
-                    <span class="hint">Blank carries whatever the last dead lineage did not pay back — a frozen K returns the sunk it was struck on, so a challenge that climbed before it died leaves a shortfall, and that money has to walk into this stake or every K here is struck light. Type 0 to write it off instead; blank and 0 mean opposite things. Also fill it in when the account played earlier phases whose hedge losses are NOT on this system’s books: read them off the float’s statement and round DOWN. The fee does not go here; it is added for you.</span>
-                    <input type="number" step="any" id="buy-carried"
-                           name="carried_in" placeholder="0.00">
+                <label>Server
+                    <span class="hint">exactly as the terminal spells it. Blank
+                        is read from the terminal when it connects.</span>
+                    <input type="text" id="buy-server" name="broker_server"
+                           list="buy-server-names" autocomplete="off">
+                    <datalist id="buy-server-names"></datalist>
+                </label>
+                <label>Name
+                    <span class="hint">what it is called on every screen here</span>
+                    <input type="text" id="buy-label" name="label"
+                           autocomplete="off">
                 </label>
 
                 <!-- **THE ACCOUNT ITSELF, WIRED BY THE SAME SUBMIT.**
@@ -2702,20 +2704,12 @@
                      `/factory/terminals` -- because a picker offering
                      terminals that are not there is worse than no picker. -->
                 <div id="buy-wiring" style="display:none;">
-                    <p class="form-section" style="margin-top:1.2rem;">
-                        The broker account</p>
                     <label>Which terminal
                         <span class="hint">the MT5 install this account will
                             run in. What each one currently holds is shown, so
                             choosing one that is busy is a visible mistake
                             rather than a silent one.</span>
                         <select id="buy-terminal" name="terminal"></select>
-                    </label>
-                    <label>Broker login
-                        <span class="hint">the account number the firm
-                            issued</span>
-                        <input type="text" id="buy-login" name="broker_login"
-                               inputmode="numeric" autocomplete="off">
                     </label>
                     <label>Password
                         <span class="hint">the <b>MASTER</b> password, not the
@@ -2728,19 +2722,6 @@
                         <input type="password" id="buy-password" name="password"
                                autocomplete="new-password">
                     </label>
-                    <label>Server
-                        <span class="hint">exactly as the terminal spells it,
-                            <b>spaces and all</b> — “FundedNext-Server 2”, not
-                            “FundedNext-Server2”. A name out by one space is how
-                            a live account got logged out of its broker on 11
-                            November.</span>
-                        <input type="text" id="buy-server" name="broker_server"
-                               list="buy-server-names" autocomplete="off">
-                        <!-- The names that actually resolve on this box, read
-                             off the terminals that are working. Typing one
-                             from memory is what broke account 2. -->
-                        <datalist id="buy-server-names"></datalist>
-                    </label>
                     <p class="hint" style="margin-top:.6rem;">
                         On submit: the account is created and the fee booked,
                         then this terminal is pointed at it, the prop agent's
@@ -2749,6 +2730,30 @@
                         last part can take up to a minute.
                     </p>
                 </div>
+                <details id="buy-more" class="buy-more">
+                    <summary>Already started? Later phase, profit, or earlier losses</summary>
+                <label>Which phase
+                    <span class="hint">a lineage does not have to start at
+                        Phase 1 to be worth hedging</span>
+                    <select id="buy-phase" name="phase">
+                        <option value="eval1" selected>eval1</option>
+                        <option value="eval2">eval2</option>
+                        <option value="funded">funded</option>
+                    </select>
+                </label>
+                <label>Opens at
+                    <span class="hint">blank is the firm's own starting
+                        balance. Higher if the account is already in profit;
+                        below it is refused.</span>
+                    <input type="number" step="any" id="buy-open"
+                           name="opening_balance">
+                </label>
+                <label>Hedge losses already taken on this account
+                    <span class="hint">Blank carries whatever the last dead lineage did not pay back — a frozen K returns the sunk it was struck on, so a challenge that climbed before it died leaves a shortfall, and that money has to walk into this stake or every K here is struck light. Type 0 to write it off instead; blank and 0 mean opposite things. Also fill it in when the account played earlier phases whose hedge losses are NOT on this system’s books: read them off the float’s statement and round DOWN. The fee does not go here; it is added for you.</span>
+                    <input type="number" step="any" id="buy-carried"
+                           name="carried_in" placeholder="0.00">
+                </label>
+                </details>
                 <div id="buy-preview" class="buy-preview"></div>
             </div>
             <div class="modal-foot">

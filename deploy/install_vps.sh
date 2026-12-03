@@ -262,6 +262,14 @@ WantedBy=multi-user.target
 EOF
 done
 
+# One prop agent per account: `prop-hedge-prop@2` runs agents/prop-2.yaml. The
+# dashboard makes the config and enables the instance when a challenge is wired
+# to a terminal.
+sed -e 's/^Description=.*/Description=Funding Factory prop agent %i/' \
+    -e 's#agents/prop.yaml#agents/prop-%i.yaml#' \
+    /etc/systemd/system/prop-hedge-prop.service \
+    > /etc/systemd/system/prop-hedge-prop@.service
+
 cat > /etc/systemd/system/prop-hedge-heal.service <<'EOF'
 [Unit]
 # Restart=on-failure gives up after its burst limit, and that is on purpose --
@@ -303,13 +311,23 @@ set -uo pipefail
 APP=/root/.wine/drive_c/FundingFactory
 ENV_FILE=/opt/prop_hedge/prop_hedge.env
 UNITS=(prop-hedge-prop.service prop-hedge-hedge.service)
+# Every further prop account: its config is what says it exists.
+for f in "$APP"/agents/prop-[0-9]*.yaml; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f" .yaml); UNITS+=("prop-hedge-prop@${n#prop-}.service")
+done
+# unit -> its config's name under agents/
+cfg_of() { case "$1" in prop-hedge-hedge.service) echo hedge;;
+                        prop-hedge-prop@*) n=${1#prop-hedge-prop@}; echo "prop-${n%.service}";;
+                        *) echo prop;; esac; }
 export WINEPREFIX=/root/.wine WINEDEBUG=-all DISPLAY=${DISPLAY:-:20}
 # The agents get these from systemd's `EnvironmentFile=`. Anything this script
 # runs in the FOREGROUND -- doctor's config check, the setup window -- has to
 # load them itself, or it reports a missing master key that is not missing.
 set -a; . "$ENV_FILE" 2>/dev/null || true; set +a
 
-unit_for() { case "$1" in prop) echo prop-hedge-prop.service;;
+unit_for() { case "$1" in prop-[0-9]*) echo "prop-hedge-prop@${1#prop-}.service";;
+                          prop) echo prop-hedge-prop.service;;
                           hedge) echo prop-hedge-hedge.service;;
                           *) echo "$1";; esac; }
 
@@ -342,7 +360,7 @@ start|stop|restart)
 logs)
     shift || true
     if [ -n "${1:-}" ]; then journalctl -u "$(unit_for "$1")" -n 200 -f --output=cat
-    else journalctl -u prop-hedge-prop -u prop-hedge-hedge -n 200 -f; fi
+    else journalctl -u 'prop-hedge-prop*' -u prop-hedge-hedge -n 200 -f; fi
     ;;
 
 go)
@@ -380,7 +398,7 @@ heal)
     STALE=${FACTORY_STALE_S:-180}
     for u in "${UNITS[@]}"; do
         systemctl is-enabled "$u" >/dev/null 2>&1 || continue
-        role=prop; [ "$u" = prop-hedge-hedge.service ] && role=hedge
+        role=$(cfg_of "$u")
 
         if ! systemctl is-active "$u" >/dev/null 2>&1; then
             logger -t factory-heal "$u is enabled but not active - restarting"
@@ -429,11 +447,12 @@ doctor)
            | grep -o 'MT5-[0-9M]' | sort -u | tr '\n' ' ')
     n=$(printf '%s' "$live" | wc -w)
     [ "$n" -ge 2 ] && chk ok "terminals running ($n: $live)" || chk no "fewer than 2 terminals running ($n)"
-    for r in prop hedge; do
+    for u in "${UNITS[@]}"; do
+        r=$(cfg_of "$u")
         # `--check` validates and exits. Never start a prop agent to find out
         # whether it starts: it would attach to a terminal and begin filing
         # events against whichever lineage happens to be live.
-        out=$(cd "$APP" && wine /root/.wine/drive_c/PyFactory/python.exe -u                 -m prop_hedge --role "$r" --config "agents/$r.yaml" --check                 < /dev/null 2>&1 | grep -v '^wine:' | tail -1)
+        out=$(cd "$APP" && wine /root/.wine/drive_c/PyFactory/python.exe -u                 -m prop_hedge --role "${r%%-*}" --config "agents/$r.yaml" --check                 < /dev/null 2>&1 | grep -v '^wine:' | tail -1)
         case "$out" in OK*) chk ok "$r config: ${out#OK }";;
                        *)   chk no "$r config: $out";; esac
     done

@@ -168,3 +168,136 @@ def test_the_page_names_the_account_on_every_press():
             assert ("account_id" in part[:160] or
                     "account_id: L.account_id" in js.split(
                         f"post('/factory/{url}'")[0][-2500:]), url
+
+
+# ---------------------------------------------------------------------------
+# The login, at the purchase
+# ---------------------------------------------------------------------------
+
+def buy(c, **kw):
+    return factory.open_lineage(c, {"firm_id": "wb", "carried_in": 0, **kw},
+                                actor="t")
+
+
+def login_of(c, i):
+    return tuple(c.execute("SELECT broker_login, broker_server FROM "
+                           "prop_account WHERE account_id=?", (i,)).fetchone())
+
+
+def test_a_challenge_is_bought_with_its_login_and_links_itself(two):
+    beat(two, "p3", "prop", broker_login=300, broker_server="S-3")
+    r = buy(two, broker_login=" 300 ", label="mine")
+    assert r["ok"] and login_of(two, 3) == ("300", "S-3")
+    m = factory.match_lineage(two, {"login": "300", "node_id": "p3"})
+    assert m["account_id"] == 3 and m["how"] == "login"
+    role = {x["node_id"]: x for x in factory.state(two)["roles"]}
+    assert role["p3"]["claimed_by"] == 3
+
+
+def test_the_preview_says_a_login_is_taken_before_the_money_moves(two):
+    assert "account 1" in factory.open_preview(
+        two, {"firm_id": "wb", "broker_login": "100"})["blocked"]
+    assert not buy(two, broker_login="100")["ok"]
+    assert not factory.edit_lineage(
+        two, {"account_id": 2, "broker_login": "100"}, actor="t")["ok"]
+    assert not factory.advance(two, {"account_id": 2, "outcome": "passed",
+                                     "login": "100"}, actor="t")["ok"]
+
+
+def test_a_finished_accounts_login_can_be_used_again(two):
+    """A demo is reset and traded again; its next events are the new one's."""
+    two.execute("UPDATE prop_account SET broker_server='S'")
+    factory.advance(two, {"outcome": "blown", "account_id": 1}, actor="t")
+    r = buy(two, broker_login="100", broker_server="S")
+    assert r["ok"], r
+    assert factory._account_for_node(two, "p1") == 3
+    assert factory.match_lineage(two, {"login": "100"})["account_id"] == 3
+
+
+def test_a_finished_accounts_terminal_does_not_take_the_next_purchase(two):
+    factory.advance(two, {"outcome": "blown", "account_id": 1}, actor="t")
+    assert buy(two)["ok"]
+    beat(two, "p1", "prop", broker_login=100)
+    assert login_of(two, 3)[0].startswith("pending")
+    # Until somebody says it is.
+    assert factory.match_lineage(two, {"login": "100", "lineage_id": "3"}
+                                 )["account_id"] == 3
+
+
+def test_the_server_name_comes_from_the_terminal(two):
+    beat(two, "p1", "prop", broker_login=100, broker_server="Exact-Name 2")
+    assert login_of(two, 1) == ("100", "Exact-Name 2")
+
+
+def test_two_accounts_on_one_ticket_keep_their_own_alerts(two):
+    for i, n in ((1, "p1"), (2, "p2")):
+        fill(two, i, node=n)
+    two.execute("UPDATE hedge_position SET opened_at='2020-01-01T00:00:00'")
+    factory._check_naked(two, 1, [7])
+    factory._check_naked(two, 2, [7])
+    live = ("SELECT account_id FROM alert WHERE kind='hedge_naked' "
+            "AND cleared_at IS NULL ORDER BY 1")
+    assert [r[0] for r in two.execute(live)] == [1, 2]
+    factory._check_naked(two, 1, [])
+    assert [r[0] for r in two.execute(live)] == [2]
+    factory._check_naked(two, 2, [7])
+    assert [r[0] for r in two.execute(live)] == [2]
+
+
+# ---------------------------------------------------------------------------
+# Several accounts on the VPS
+# ---------------------------------------------------------------------------
+
+YAML = """# kept
+role: prop
+node_id: prop-vps
+bus: direct
+lineage_id: 4
+direct_bind: 127.0.0.1:8772
+direct_peer: http://127.0.0.1:8771
+terminal:
+  terminal_path: C:\\MT5-1\\terminal64.exe
+  login: 100
+  attach_only: true
+"""
+
+
+@pytest.fixture
+def box(tmp_path, monkeypatch):
+    from tradesync.live.copier import wiring
+    monkeypatch.setattr(wiring, "AGENTS", tmp_path)
+    (tmp_path / "prop.yaml").write_text(YAML, encoding="utf-8")
+    return wiring
+
+
+def test_a_second_account_gets_its_own_agent(two, box):
+    n = box.slot_for(two, 2, "200", "C:\\MT5-3\\terminal64.exe")
+    assert n == 2
+    box.make_slot(n)
+    box._point_config(box.prop_config(n), "C:\\MT5-3\\terminal64.exe", "200")
+    text = box.prop_config(2).read_text(encoding="utf-8")
+    for line in ("node_id: prop-vps-2", "direct_bind: 127.0.0.1:8773",
+                 "lineage_id: auto", "attach_only: true", "login: 200",
+                 "direct_peer: http://127.0.0.1:8771", "# kept"):
+        assert line in text, line
+    assert box.prop_config(1).read_text(encoding="utf-8") == YAML
+    assert box.prop_unit(2) == "prop-hedge-prop@2.service"
+    # And wiring it again is the same agent, not a third.
+    assert box.slot_for(two, 2, "200", "C:\\MT5-3\\terminal64.exe") == 2
+
+
+def test_another_accounts_terminal_is_refused(two, box):
+    with pytest.raises(box.WiringRefused, match="account 1"):
+        box.slot_for(two, 2, "200", "C:\\MT5-1\\terminal64.exe")
+
+
+def test_a_finished_accounts_agent_is_reused(two, box):
+    factory.advance(two, {"outcome": "blown", "account_id": 1}, actor="t")
+    assert box.slot_for(two, 2, "200", "C:\\MT5-3\\terminal64.exe") == 1
+
+
+def test_only_the_pairs_it_would_drop_hold_it_up(two, box):
+    fill(two, 1)
+    assert box._open_pairs(two, 2, "200") == 0
+    assert box._open_pairs(two, 1, "") == 1
+    assert box._open_pairs(two, 2, "100") == 1      # taking account 1's terminal

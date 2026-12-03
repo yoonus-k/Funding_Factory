@@ -369,8 +369,13 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # blank login is the honest starting state, and two blanks would collide.
     # Placeholders keep lineages distinct until `control.account_credentials`
     # fills in the real ones.
-    login = str(body.get("broker_login") or "")
-    server = str(body.get("broker_server") or "")
+    login = str(body.get("broker_login") or "").strip()
+    server = str(body.get("broker_server") or "").strip()
+    if (bad := _login_problem(conn, login)):
+        return _refuse(bad)
+    if login:
+        server = server or _server_for(conn, login) or "pending"
+        _release_login(conn, login, server)
     if not login:
         seq = conn.execute("SELECT COALESCE(MAX(account_id),0)+1 n "
                            "FROM prop_account").fetchone()["n"]
@@ -458,6 +463,54 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                         "paid_from": "bankroll"})
     return {"ok": True, "account_id": account_id, "fee": fee,
             "paid_from": "bankroll", **started}
+
+
+def _login_problem(conn: sqlite3.Connection, login: str,
+                   mine: int | None = None) -> str:
+    """Why this login cannot be used, or ''. One login is one live account:
+    the login is how every event is attributed."""
+    if _login_is_unset(login):
+        return ""
+    r = conn.execute(
+        "SELECT account_id, label FROM prop_account WHERE broker_login=? "
+        "   AND closed_at IS NULL AND account_id IS NOT ?",
+        (login, mine)).fetchone()
+    return "" if r is None else (
+        f"login {login} already belongs to account {r['account_id']}. Each "
+        f"account needs its own login")
+
+
+def _release_login(conn: sqlite3.Connection, login: str, server: str) -> None:
+    """Let a login that a FINISHED account used be used again.
+
+    A demo is reset and traded again, and `UNIQUE (firm, login, server)` binds
+    closed rows too -- so the second purchase died on the constraint. The old
+    row keeps its login, which its history is drawn from; only the server name
+    beside it says whose it was.
+    """
+    if _login_is_unset(login):
+        return
+    for r in conn.execute("SELECT account_id, broker_server FROM prop_account "
+                          "WHERE broker_login=? AND closed_at IS NOT NULL",
+                          (login,)).fetchall():
+        if str(r["broker_server"]) == server:
+            conn.execute("UPDATE prop_account SET broker_server=? "
+                         "WHERE account_id=?",
+                         (f"{server} (account {r['account_id']}, closed)",
+                          r["account_id"]))
+
+
+def _server_for(conn: sqlite3.Connection, login: str) -> str:
+    """The server name the terminal on this login reports, if one does."""
+    for r in conn.execute("SELECT facts FROM factory_heartbeat WHERE "
+                          "role='prop' ORDER BY last_ping DESC"):
+        try:
+            f = json.loads(r["facts"] or "{}")
+        except (ValueError, TypeError):
+            continue
+        if str(f.get("broker_login") or "") == login:
+            return str(f.get("broker_server") or "")
+    return ""
 
 
 def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
@@ -550,6 +603,9 @@ def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
                    "There is nothing for a hedge to cover.").format(
                        opening, stage, q["target_price"])
 
+    blocked = blocked or _login_problem(
+        conn, str(body.get("broker_login") or "").strip()) or None
+
     p = hedger.stage_params(conn, firm, stage)
     # The quote already carries stage, sunk_cost, starting_balance and
     # entry_balance, so they are spread in rather than named twice -- two
@@ -629,6 +685,12 @@ def edit_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # ---- the credentials, which control.py already owns --------------------
     login = str(body["broker_login"]).strip() if body.get("broker_login") is not None else None
     server = str(body["broker_server"]).strip() if body.get("broker_server") is not None else None
+    if (bad := _login_problem(conn, login or "", int(account_id))):
+        return _refuse(bad)
+    if login and not server and str(account["broker_server"]) in ("", "pending"):
+        server = _server_for(conn, login) or None
+    if login:
+        _release_login(conn, login, server or str(account["broker_server"]))
     if login or server:
         moved = control.account_credentials(conn, int(account_id),
                                             login=login or None,
@@ -924,6 +986,13 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     if account is None:
         return _refuse(f"no such account {account_id}")
     stage = account["phase"]
+
+    if outcome == "passed" and body.get("login"):
+        if (bad := _login_problem(conn, str(body["login"]).strip(),
+                                  int(account_id))):
+            return _refuse(bad)
+        _release_login(conn, str(body["login"]).strip(),
+                       str(body.get("server") or account["broker_server"]))
 
     # Settle the ledger FIRST: close_stage reads stage_hedge_pnl, which the next
     # start_stage resets.
@@ -1643,6 +1712,24 @@ def _event_key(conn: sqlite3.Connection, key: str, lineage) -> str:
     return key if theirs in ("", lid) else f"{key}@{lid}"
 
 
+def _akey(conn: sqlite3.Connection, base: str, account_id) -> str:
+    """An alert key for one account's ticket.
+
+    Two accounts can share a ticket, and then one alert hid the other and
+    clearing either cleared both. The suffix is used only while the plain key
+    is another account's, so every alert that exists keeps its name.
+    """
+    if account_id is None:
+        return base
+    mine = f"{base}@{account_id}"
+    live = {r["dedupe_key"]: r["account_id"] for r in conn.execute(
+        "SELECT dedupe_key, account_id FROM alert WHERE cleared_at IS NULL "
+        "   AND dedupe_key IN (?,?)", (base, mine))}
+    if mine in live:
+        return mine
+    return mine if live.get(base) not in (None, account_id) else base
+
+
 def _pair_account(conn: sqlite3.Connection, ticket) -> int | None:
     """Which lineage a prop ticket belongs to. **The only path allowed to
     look a pair up by ticket alone** (multi-hedge Phase 0, plan 3.1).
@@ -1810,7 +1897,9 @@ def _account_for_node(conn: sqlite3.Connection, node_id) -> int | None:
     if not login:
         return None
     hit = conn.execute(
-        "SELECT account_id FROM prop_account WHERE broker_login=?",
+        # The live one: a reused demo login is also on a finished account's row.
+        "SELECT account_id FROM prop_account WHERE broker_login=? "
+        " ORDER BY closed_at IS NOT NULL, account_id DESC",
         (str(login),)).fetchone()
     if hit is not None:
         return int(hit["account_id"])
@@ -2003,8 +2092,8 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
              ticket, account_id))
         # Both of these describe a prop leg that is now gone, so neither has
         # anything left to warn about. Same lesson as PROP_CLOSED below.
-        safety.clear_alert(conn, f"hedge_refused:{ticket}")
-        safety.clear_alert(conn, f"hedge_naked:{ticket}")
+        safety.clear_alert(conn, _akey(conn, f"hedge_refused:{ticket}", account_id))
+        safety.clear_alert(conn, _akey(conn, f"hedge_naked:{ticket}", account_id))
 
     elif kind == "HEDGE_RAN_ON" and ticket:
         # **WHERE THE MIRROR ENDED.** The prop leg has closed and the hedge was
@@ -2042,7 +2131,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
         # happened, `hedge_stage.refused` counts these rows, and rewriting the
         # state to make an alarm shut up would destroy the record of why the
         # alarm was right.
-        safety.clear_alert(conn, f"hedge_refused:{ticket}")
+        safety.clear_alert(conn, _akey(conn, f"hedge_refused:{ticket}", account_id))
 
     elif kind == "PROP_SETTLED" and ticket:
         # The closing deal has filed, so this is the trade's real exit. The
@@ -2155,7 +2244,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
         # its queue and retries, so a `send failed` followed by a successful
         # HEDGE_PLACED on the same ticket is an ordinary sequence -- and the
         # pair is hedged now, whatever it was three seconds ago.
-        safety.clear_alert(conn, f"hedge_refused:{ticket}")
+        safety.clear_alert(conn, _akey(conn, f"hedge_refused:{ticket}", account_id))
 
     elif kind == "HEDGE_CLOSED" and ticket:
         pnl = float(ev.get("profit") or 0.0)
@@ -2273,7 +2362,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
                 f"hedge {ev.get('hedge_ticket') or ''} booked {pnl:+,.2f} from "
                 f"a reading taken BEFORE the close, not from the settled deal "
                 f"(prop {ticket})",
-                f"hedge_unmeasured:{ticket}", account_id=account_id,
+                _akey(conn, f"hedge_unmeasured:{ticket}", account_id), account_id=account_id,
                 detail={"pnl_source": source, "booked": pnl,
                         "note": "`_round_turn` waits for the closing deal and "
                                 "normally gets it in milliseconds, so this is "
@@ -2286,7 +2375,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
                 conn, "hedge_unmeasured", "warn",
                 f"hedge {ev.get('hedge_ticket') or ''} closed without a P&L "
                 f"figure (prop {ticket})",
-                f"hedge_unmeasured:{ticket}", account_id=account_id,
+                _akey(conn, f"hedge_unmeasured:{ticket}", account_id), account_id=account_id,
                 detail={"pnl_source": source or "not reported",
                         "booked": pnl,
                         "note": "the ledger has booked 0.00 for this pair. The "
@@ -2300,7 +2389,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
                 f"({'owned by ' + str(owner_id) if owner_id else 'no pair on record'}"
                 f"; the agent said lineage {claimed or 'nothing'}) - "
                 f"{float(ev.get('profit') or 0.0):+,.2f} NOT booked",
-                f"hedge_foreign_close:{ticket}", account_id=account_id,
+                _akey(conn, f"hedge_foreign_close:{ticket}", account_id), account_id=account_id,
                 detail={"claimed_lineage": claimed or None, "owner": owner_id,
                         "profit": ev.get("profit"),
                         "exec_cost": ev.get("exec_cost"),
@@ -2342,7 +2431,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
                     conn, "hedge_ran_on", "info",
                     f"hedge for prop {ticket} ran on past the prop leg and "
                     f"booked {runon:+,.2f} on its own",
-                    f"hedge_ran_on:{ticket}", account_id=account_id,
+                    _akey(conn, f"hedge_ran_on:{ticket}", account_id), account_id=account_id,
                     detail={"mirror_pnl": round(mirror_pnl, 2),
                             "runon_pnl": round(runon, 2),
                             "total": round(pnl, 2),
@@ -2440,7 +2529,7 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
             f"{account_id} held back, so nothing new is routed to it until "
             f"you release it. The position already open is unaffected and "
             f"is yours to deal with.",
-            f"hedge_refused:{ticket}", account_id=account_id,
+            _akey(conn, f"hedge_refused:{ticket}", account_id), account_id=account_id,
             detail={"reason": ev.get("reason"),
                     "held_back": bool(account_id),
                     "lock_reason": safety.REFUSAL_LOCK_REASON})
@@ -3594,7 +3683,7 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
             # now, so no further event will ever reach this function to clear
             # it. It would sit open for ever against a figure that is correct.
             # Observed on prop 2153560067 -- basis 693.0, right all along.
-            safety.clear_alert(conn, f"basis_unmeasured:{ticket}")
+            safety.clear_alert(conn, _akey(conn, f"basis_unmeasured:{ticket}", account_id))
             return
         # **ONE ALERT, ABOUT THE AGENT -- NOT ONE PER TICKET.**
         #
@@ -3649,7 +3738,7 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
     conn.execute("UPDATE hedge_position SET basis_points=? "
                  " WHERE prop_ticket=? AND account_id IS ?",
                  (basis, ticket, account_id))
-    safety.clear_alert(conn, f"basis_unmeasured:{ticket}")   # pre-v35 keys
+    safety.clear_alert(conn, _akey(conn, f"basis_unmeasured:{ticket}", account_id))   # pre-v35 keys
     if reported is not None:
         # **ONLY THE AGENT'S OWN FIGURE CLEARS THE STANDING ALERT.** The
         # zero-difference branch above also stores a basis, and it is
@@ -3674,7 +3763,7 @@ def _recompute_basis(conn: sqlite3.Connection, ticket: int,
             # ledger on the first loose fill.
             conn, "hedge_basis", "warn",
             f"entry basis {basis:.0f} pts on prop ticket {ticket}",
-            f"hedge_basis:{ticket}",
+            _akey(conn, f"hedge_basis:{ticket}", account_id),
             detail={"basis_points": basis, "threshold": threshold,
                     "note": "the hedge is loose and that cost is real"})
 
@@ -3841,7 +3930,8 @@ def match_lineage(conn: sqlite3.Connection, body: dict) -> dict:
     # late closes are still its own, so the id goes back to stamp them.
     other = [i for i, r in rows.items() if i not in open_ids and login
              and str(r["broker_login"] or "") == login]
-    if other:
+    if other and not (want and int(want) in open_ids
+                      and not opt(int(want))["login"]):
         return miss(f"login {login} is account {max(other)}, which is no "
                     f"longer an open challenge", mute="", ended=max(other))
     if not open_ids:
@@ -3971,8 +4061,24 @@ def _adopt_prop_login(conn: sqlite3.Connection, node_id: str,
 
     # Already on file somewhere? Then there is nothing to do, and saying
     # so here keeps the two rules below from re-deciding it.
-    if conn.execute("SELECT 1 FROM prop_account WHERE broker_login=?",
-                    (login,)).fetchone():
+    held = conn.execute(
+        "SELECT account_id, broker_server FROM prop_account "
+        " WHERE broker_login=? AND closed_at IS NULL", (login,)).fetchone()
+    if held is not None:
+        safety.clear_alert(conn, f"node_login_unknown:{node_id}")
+        # The terminal knows how its server is spelt; nobody has to.
+        told = str(body.get("broker_server") or "").strip()
+        if told and str(held["broker_server"]) in ("", "pending"):
+            _release_login(conn, login, told)
+            conn.execute("UPDATE prop_account SET broker_server=?, updated_at=?"
+                         " WHERE account_id=?",
+                         (told, now(), held["account_id"]))
+        return
+    # A finished account's terminal, still running: its own, and not a
+    # candidate for whatever was bought next. Pinning it says otherwise.
+    if not str(body.get("lineage_id") or "").strip().isdigit() and conn.execute(
+            "SELECT 1 FROM prop_account WHERE broker_login=?",
+            (login,)).fetchone():
         safety.clear_alert(conn, f"node_login_unknown:{node_id}")
         return
 
@@ -4034,7 +4140,8 @@ def _adopt_prop_login(conn: sqlite3.Connection, node_id: str,
 
     taken = conn.execute(
         "SELECT account_id FROM prop_account WHERE broker_login=? "
-        "  AND account_id<>?", (login, int(want))).fetchone()
+        "  AND account_id<>? AND closed_at IS NULL",
+        (login, int(want))).fetchone()
     if taken is not None:
         safety.raise_alert(
             conn, "node_login_conflict", "warn",
@@ -4793,7 +4900,7 @@ def _check_naked(conn: sqlite3.Connection, account_id: int,
         if _age_seconds(since, stamp) < NAKED_GRACE_SECONDS:
             continue
 
-        key = f"hedge_naked:{ticket}"
+        key = _akey(conn, f"hedge_naked:{ticket}", account_id)
         still.add(key)
         state = str(pair["state"]) if pair is not None else "no record"
         if ticket in resting:
@@ -4906,7 +5013,8 @@ def _check_unbracketed(conn: sqlite3.Connection, account_id: int) -> None:
            AND prop_sl IS NULL
     """, (account_id,)).fetchall()
     for row in rows:
-        key = f"hedge_unbracketed:{int(row['prop_ticket'])}"
+        key = _akey(conn, f"hedge_unbracketed:{int(row['prop_ticket'])}",
+                    account_id)
         still.add(key)
         safety.raise_alert(
             conn, "hedge_unbracketed", "warn",
@@ -6876,6 +6984,8 @@ def lineage_summaries(conn: sqlite3.Connection) -> list[dict]:
         out.append({
             "account_id": account_id,
             "label": a["label"] or f"account {account_id}",
+            "login": ("" if _login_is_unset(a["broker_login"])
+                      else str(a["broker_login"])),
             "firm_id": a["firm_id"],
             "stage": a["phase"],
             "balance": float(a["balance"] or 0.0),
@@ -7298,6 +7408,16 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
             "currency": facts.get("currency") or "USD",
             "trade_allowed": facts.get("trade_allowed"),
             "linked": facts.get("lineage"),
+            "broker_server": facts.get("broker_server") or "",
+            # Which OPEN challenge holds this login. None on a live prop agent
+            # is a terminal waiting for a challenge to be linked to it.
+            "claimed_by": (None if not facts.get("broker_login") else next(
+                (int(x["account_id"]) for x in conn.execute(
+                    "SELECT a.account_id FROM prop_account a "
+                    "  JOIN hedge_ledger l USING (account_id) "
+                    " WHERE a.broker_login=? AND a.closed_at IS NULL "
+                    "   AND l.retired_at IS NULL",
+                    (str(facts["broker_login"]),))), None)),
             "link_problem": facts.get("lineage_problem") or "",
         })
 
@@ -7423,6 +7543,8 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
             # and the only thing that stops a second lineage being
             # invisible on a page built entirely around the first.
             "lineages": lineage_summaries(conn),
+            "firms": int(conn.execute("SELECT COUNT(*) n FROM firm")
+                         .fetchone()["n"]),
             "pairs": pairs, "history": history,
             "roles": roles, "policy": pol, "effectiveness": eff,
             # TODAY, on the same 4-second poll. No new endpoint and no second
@@ -8095,13 +8217,14 @@ def _stage_login(conn: sqlite3.Connection, account_id: int,
            AND (? IS NULL OR at_ts <= ?)
          GROUP BY broker_login ORDER BY n DESC
     """, (opened_at, closed_at, closed_at)).fetchall()
-    owner = {str(r["broker_login"]): int(r["account_id"])
-             for r in conn.execute("SELECT account_id, broker_login "
-                                   "  FROM prop_account")}
+    owners: dict[str, set[int]] = {}
+    for r in conn.execute("SELECT account_id, broker_login FROM prop_account"):
+        owners.setdefault(str(r["broker_login"]), set()).add(
+            int(r["account_id"]))
+    me = int(account_id)
     seen = [r["broker_login"] for r in rows
-            if owner.get(str(r["broker_login"]), int(account_id))
-            == int(account_id)]
-    own = [x for x in seen if owner.get(str(x)) == int(account_id)]
+            if me in owners.get(str(r["broker_login"]), {me})]
+    own = [x for x in seen if me in owners.get(str(x), set())]
     if own and closed_at is None:
         return own[0]
     return seen[0] if seen else None

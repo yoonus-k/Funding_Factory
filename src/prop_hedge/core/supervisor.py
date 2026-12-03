@@ -224,7 +224,9 @@ class Supervisor:
             if self._connected:
                 acct = self.session.account()
                 payload.update(
-                    broker_login=acct.login, balance=acct.balance,
+                    broker_login=acct.login,
+                    broker_server=getattr(acct, "server", ""),
+                    balance=acct.balance,
                     equity=acct.equity, margin_free=acct.margin_free,
                     currency=acct.currency, trade_allowed=acct.trade_allowed)
         except Exception as exc:

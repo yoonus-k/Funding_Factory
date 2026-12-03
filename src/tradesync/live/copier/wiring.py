@@ -317,6 +317,10 @@ def set_agent_terminal(role: str, terminal_path: str, login: str) -> str:
     cfg = AGENTS / f"{role}.yaml"
     if not cfg.is_file():
         raise WiringRefused(f"no agents/{role}.yaml on this box")
+    return _point_config(cfg, terminal_path, login)
+
+
+def _point_config(cfg: Path, terminal_path: str, login: str) -> str:
     text = cfg.read_text(encoding="utf-8")
     text = _sub_or_raise(
         _YAML_PATH, lambda m: f"{m.group(1)}terminal_path: {terminal_path}",
@@ -328,8 +332,97 @@ def set_agent_terminal(role: str, terminal_path: str, login: str) -> str:
     return str(cfg)
 
 
+# ---------------------------------------------------------------------------
+# One prop agent per account
+# ---------------------------------------------------------------------------
+# **THERE WAS ONE UNIT AND ONE FILE**, so wiring a second challenge moved the
+# only prop agent off the first: an account in the market with nothing watching
+# it. Slot 1 keeps `prop.yaml` and its unit; slot N is `prop-N.yaml` under
+# `prop-hedge-prop@N`. The same numbering the setup window uses.
+
+def prop_config(slot: int) -> Path:
+    return AGENTS / ("prop.yaml" if slot <= 1 else f"prop-{slot}.yaml")
+
+
+def prop_unit(slot: int) -> str:
+    return (UNITS["prop"] if slot <= 1
+            else f"prop-hedge-prop@{slot}.service")
+
+
+def prop_slots() -> dict[int, dict]:
+    """{slot: {login, path}} for every prop agent configured here."""
+    out: dict[int, dict] = {}
+    for cfg in sorted(AGENTS.glob("prop*.yaml")):
+        m = re.fullmatch(r"prop(?:-(\d+))?", cfg.stem)
+        if not m:
+            continue
+        text = cfg.read_text(encoding="utf-8", errors="replace")
+        val = {}
+        for key, pat in (("login", _YAML_LOGIN), ("path", _YAML_PATH)):
+            hit = pat.search(text)
+            val[key] = hit.group(0).split(":", 1)[1].strip() if hit else ""
+        out[int(m.group(1) or 1)] = val
+    return out
+
+
+def slot_for(conn: sqlite3.Connection, account_id: int, login: str,
+             path: str) -> int:
+    """Which prop agent this account gets, refusing to take another's.
+
+    Its own if it has one; else an agent whose account has finished; else a
+    new one.
+    """
+    open_logins = {str(r["broker_login"]): int(r["account_id"])
+                   for r in conn.execute(
+                       "SELECT a.account_id, a.broker_login FROM prop_account a "
+                       "  JOIN hedge_ledger l USING (account_id) "
+                       " WHERE a.closed_at IS NULL AND l.retired_at IS NULL")}
+    slots = prop_slots()
+    for n, v in slots.items():
+        other = open_logins.get(v["login"])
+        if v["path"] == path and other not in (None, int(account_id)):
+            raise WiringRefused(
+                f"that terminal is running account {other} (login "
+                f"{v['login']}). Pick another, or finish that challenge first.")
+    for test in (lambda v: v["login"] == login,
+                 lambda v: v["path"] == path,
+                 lambda v: v["login"] not in open_logins):
+        for n, v in slots.items():
+            if test(v):
+                return n
+    n = 1
+    while n in slots:
+        n += 1
+    return n
+
+
+def make_slot(slot: int) -> None:
+    """A new prop agent's config: the first one's, under its own name and port.
+
+    Copied rather than composed, for this module's usual reason -- everything
+    the operator set on this box, `attach_only` above all, comes with it.
+    """
+    cfg = prop_config(slot)
+    if cfg.is_file():
+        return
+    src = prop_config(1)
+    if not src.is_file():
+        raise WiringRefused("no agents/prop.yaml on this box to copy")
+    text = src.read_text(encoding="utf-8")
+    text, n = re.subn(r"(?m)^node_id:\s*(\S+).*$",
+                      lambda m: f"node_id: {m.group(1)}-{slot}", text, count=1)
+    if n != 1:
+        raise WiringRefused("agents/prop.yaml has no node_id to copy")
+    text = re.sub(r"(?m)^(direct_bind:\s*\S+:)(\d+)",
+                  lambda m: f"{m.group(1)}{int(m.group(2)) + slot - 1}", text,
+                  count=1)
+    # A pin belongs to the account it was typed for.
+    text = re.sub(r"(?m)^lineage_id:.*$", "lineage_id: auto", text, count=1)
+    _replace_atomically(cfg, text, mode=0o644)
+
+
 def sync_setup_json(prefix: str, terminal_path: str, login: str,
-                    server: str) -> str | None:
+                    server: str, slot: int = 1) -> str | None:
     """Keep the setup window's remembered fields in step.
 
     **THE SECOND WRITER HAS TO BE TOLD.** `agents/.setup.json` is what that
@@ -345,7 +438,7 @@ def sync_setup_json(prefix: str, terminal_path: str, login: str,
     Best-effort: a missing or unreadable file is not a reason to fail a swap
     that has already succeeded everywhere that matters.
     """
-    state = AGENTS / ".setup.json"
+    state = AGENTS / (".setup.json" if slot <= 1 else f".setup-{slot}.json")
     try:
         data = json.loads(state.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
@@ -444,10 +537,18 @@ def restart_terminal(name: str) -> tuple[bool, str]:
     return False, said or f"{name} did not come up"
 
 
-def restart_agent(role: str = "prop") -> tuple[bool, str]:
+def restart_agent(role: str = "prop", slot: int = 1) -> tuple[bool, str]:
     """The yaml is read at startup only, so the assertion moves on a restart."""
-    return _run(["systemctl", "restart", UNITS[role]],
-                SYSTEMCTL_TIMEOUT_SECONDS)
+    unit = prop_unit(slot) if role == "prop" else UNITS[role]
+    if slot > 1:
+        # At boot too, like the first: an agent that does not come back after
+        # a reboot is an account nothing is watching.
+        ok, said = _run(["systemctl", "enable", unit],
+                        SYSTEMCTL_TIMEOUT_SECONDS)
+        if not ok:
+            return False, said or f"{unit} is not installed -- run " \
+                                  f"deploy/install_vps.sh"
+    return _run(["systemctl", "restart", unit], SYSTEMCTL_TIMEOUT_SECONDS)
 
 
 # ---------------------------------------------------------------------------
@@ -515,8 +616,9 @@ def _verify(open_conn, want: str) -> dict:
 # The whole phase
 # ---------------------------------------------------------------------------
 
-def _open_pairs(conn: sqlite3.Connection) -> int:
-    """Hedge pairs still open on any live factory account.
+def _open_pairs(conn: sqlite3.Connection, account_id: int,
+                held_login: str) -> int:
+    """Hedge pairs open on this account, or on the one the terminal now holds.
 
     **THE ONE REASON TO REFUSE.** Everything below restarts a terminal and an
     agent. Doing that while a pair is open drops the prop leg's watcher and the
@@ -529,7 +631,9 @@ def _open_pairs(conn: sqlite3.Connection) -> int:
         return int(conn.execute(
             "SELECT COUNT(*) FROM hedge_position p "
             "  JOIN prop_account a USING (account_id) "
-            " WHERE p.closed_at IS NULL AND a.closed_at IS NULL").fetchone()[0])
+            " WHERE p.closed_at IS NULL AND a.closed_at IS NULL "
+            "   AND (a.account_id=? OR a.broker_login=?)",
+            (int(account_id), held_login or "-")).fetchone()[0])
     except sqlite3.Error:
         return 0
 
@@ -567,7 +671,9 @@ def wire_from_account(open_conn, account_id: int, *,
         row = conn.execute(
             "SELECT broker_login, broker_server FROM prop_account "
             "WHERE account_id=?", (account_id,)).fetchone()
-        pairs = 0 if force else _open_pairs(conn)
+        held = next((t["login"] for t in terminals()
+                     if t["terminal"] == terminal), "")
+        pairs = 0 if force else _open_pairs(conn, account_id, held)
     if row is None:
         raise WiringRefused(f"no account {account_id}")
     login = str(row["broker_login"] or "").strip()
@@ -602,6 +708,12 @@ def wire_from_account(open_conn, account_id: int, *,
         raise WiringRefused(
             f"{pairs} hedge pair(s) are still open. Restarting the terminal "
             f"now would drop a leg mid-flight -- settle or close them first.")
+
+    slot = 1
+    if role == "prop":
+        with open_conn() as conn:
+            slot = slot_for(conn, int(account_id), login,
+                            known[terminal]["path"])
 
     steps: list[dict] = []
 
@@ -642,7 +754,11 @@ def wire_from_account(open_conn, account_id: int, *,
     # 2. The agent's assertion. Before the restarts, so the agent comes back
     #    expecting what the terminal will be holding.
     try:
-        set_agent_terminal(role, known[terminal]["path"], login)
+        if role == "prop":
+            make_slot(slot)
+            _point_config(prop_config(slot), known[terminal]["path"], login)
+        else:
+            set_agent_terminal(role, known[terminal]["path"], login)
         step("prop.yaml", True,
              f"agent asserts {login} on {known[terminal]['path']}")
     except WiringRefused as error:
@@ -652,7 +768,7 @@ def wire_from_account(open_conn, account_id: int, *,
 
     # 3. And the window that would otherwise write step 2 back. Best-effort.
     where = sync_setup_json("p" if role == "prop" else "h",
-                            known[terminal]["path"], login, server)
+                            known[terminal]["path"], login, server, slot)
     step("setup window", True,
          "remembered fields updated" if where else
          "no .setup.json to update (nothing will overwrite the yaml)")
@@ -665,7 +781,7 @@ def wire_from_account(open_conn, account_id: int, *,
         return {"ok": False, "steps": steps, "terminal": terminal,
                 "login": login, "server": server, "verified": False}
 
-    ok, said = restart_agent(role)
+    ok, said = restart_agent(role, slot)
     if not step(f"restart {role} agent", ok, said or "restarted"):
         return {"ok": False, "steps": steps, "terminal": terminal,
                 "login": login, "server": server, "verified": False}

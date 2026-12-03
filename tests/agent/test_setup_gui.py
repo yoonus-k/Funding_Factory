@@ -600,42 +600,16 @@ def test_the_shortcut_installer_points_at_the_repository():
 
 
 
-class TestAutoStaysAuto:
-    """'auto' is an instruction, not an unset value.
-
-    This is where the pin kept coming back. Opening a challenge from the window
-    wrote the new id into the Lineage field, Save wrote it to both YAMLs, and
-    the agents were pinned again -- so the next challenge settled the old one
-    and the hedge stopped. The hint beside the field said "three times"; the
-    fourth was 14 Oct, with attempt 15 running and the hedge agent still
-    holding attempt 14's revoked mandate, K 0.00. A prop trade placed in that
-    window would not have been hedged.
-    """
-
-    def test_opening_a_challenge_does_not_pin_an_auto_agent(self, app):
-        app.v["lineage"].set("auto")
-        app._opened_lineage({"ok": True, "account_id": 15, "k_per_percent": 68.5,
-                             "expected_fail_gain": 600.0,
-                             "expected_pass_cost": 666.0})
-        assert app.v["lineage"].get() == "auto"
-
-    def test_an_explicitly_pinned_agent_still_follows_along(self, app):
-        """Pinning is a real choice -- for a second host watching one lineage
-        -- and the window must still move the pin when it is set."""
-        app.v["lineage"].set("14")
-        app._opened_lineage({"ok": True, "account_id": 15, "k_per_percent": 68.5,
-                             "expected_fail_gain": 600.0,
-                             "expected_pass_cost": 666.0})
-        assert app.v["lineage"].get() == "15"
-
-    def test_a_blank_field_is_left_blank(self, app):
-        """It is written out as 'auto', so filling it in would pin a host that
-        had asked for nothing."""
-        app.v["lineage"].set("")
-        app._opened_lineage({"ok": True, "account_id": 15, "k_per_percent": 68.5,
-                             "expected_fail_gain": 600.0,
-                             "expected_pass_cost": 666.0})
-        assert app.v["lineage"].get() == ""
+def test_the_window_sends_you_to_the_dashboard_to_buy(app, monkeypatch):
+    """Its own form asked for a firm id from memory and could only be refused:
+    this window holds the agents' key."""
+    went = []
+    monkeypatch.setattr("webbrowser.open", went.append)
+    app._open_dashboard()
+    assert not went
+    app.v["control"].set("http://h:1/")
+    app._open_dashboard()
+    assert went == ["http://h:1/"]
 
 
 # ---------------------------------------------------------------------------

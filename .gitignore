@@ -35,6 +35,9 @@ agents/.setup.json
 # Untracking does not remove them from history. That was left alone
 # deliberately rather than rewritten -- see docs/plans/onboarding_plan.md.
 /agents/prop.yaml
+/agents/prop-[0-9]*.yaml
+agents/.setup-*.json
+agents/.no-hedge
 /agents/hedge.yaml
 
 # ---- databases, all of them, in one place --------------------------------
