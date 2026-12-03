@@ -692,7 +692,7 @@ def test_a_hidden_password_is_not_copied_out(app):
 def test_each_account_keeps_its_own_lineage_and_the_hedge_has_none(app, tmp_path):
     app.v["control"].set("http://h")
     for k in ("p_path", "p_login", "p_server", "h_path", "h_login", "h_server"):
-        app.v[k].set("1")
+        app.v[k].set("1" if k[0] == "p" else "9")
     app.v["lineage"].set("2")
     app._add_slot()
     assert app.v["lineage"].get() == "auto"
@@ -723,3 +723,119 @@ def test_the_account_test_says_whether_it_is_linked(app):
     app._show_mt5("p", "", {**base, "match": {"account_id": None,
                                               "reason": "why"}})
     assert app.page_state["prop"] == "bad"
+
+
+# ---------------------------------------------------------------------------
+# Several agents: closing closes all of them
+# ---------------------------------------------------------------------------
+
+class _Fake:
+    def __init__(self, n, stubborn=False):
+        self.cfg = sysmod.prop_config(n)
+        self.tag, self.role = f"prop{n}", "prop"
+        self.running, self.stubborn, self.foreign = True, stubborn, None
+        self.uptime, self.last_exit = "1s", ""
+
+    def stop(self):
+        self.running = self.stubborn
+
+
+def test_closing_stops_every_account_not_just_the_one_on_screen(
+        app, monkeypatch):
+    app.has_hedge = False
+    app.slots = [1, 2, 3]
+    app.prop_agents = {n: _Fake(n) for n in app.slots}
+    monkeypatch.setattr("tkinter.messagebox.askyesno", lambda *a, **k: True)
+    gone = []
+    monkeypatch.setattr(app, "destroy", lambda: gone.append(1))
+    app._close()
+    assert gone and not any(a.running for a in app.prop_agents.values())
+
+
+def test_a_removed_accounts_agent_is_still_stopped(app):
+    app.prop_agents = {1: _Fake(1), 7: _Fake(7)}
+    app.slots = [1]
+    app._stop_all()
+    assert not app.prop_agents[7].running
+
+
+def test_an_agent_that_will_not_stop_is_named(app, monkeypatch):
+    app.has_hedge, app.slots = False, [1]
+    app.prop_agents = {1: _Fake(1, stubborn=True)}
+    assert [a.tag for a in app._stop_all()] == ["prop1"]
+    asked = []
+    monkeypatch.setattr("tkinter.messagebox.askyesno",
+                        lambda title, *a, **k: asked.append(title) or True)
+    monkeypatch.setattr(app, "destroy", lambda: None)
+    app._close()
+    assert "Still running" in asked
+
+
+def test_every_account_has_its_own_row(app):
+    app.slots = [1, 2]
+    app._draw_agent_rows()
+    assert list(app.agent_rows) == ["prop 1", "prop 2", "hedge"]
+
+
+def test_a_leftover_is_adopted_and_only_the_launcher_is_held(app):
+    cfg = sysmod.prop_config(1)
+    procs = [{"ProcessId": 10, "ParentProcessId": 1, "CommandLine":
+              f'python -u -m prop_hedge --role prop --config "{cfg}"'},
+             {"ProcessId": 11, "ParentProcessId": 10, "CommandLine":
+              f"python -u -m prop_hedge --role prop --config {cfg}"},
+             {"ProcessId": 12, "ParentProcessId": 1, "CommandLine":
+              "python -u -m prop_hedge --role prop --config C:\other\prop.yaml"}]
+    assert sysmod.match_leftovers(procs) == {"prop.yaml": 10}
+    app._adopt_leftovers({"prop.yaml": os.getpid()})
+    assert app.prop_agents[1].running
+    app.prop_agents[1].foreign = None          # not stopping this process
+
+
+def test_a_leftover_really_stops(app):
+    import subprocess as sp
+    p = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    ag = app.prop_agents[1]
+    ag.foreign = p.pid
+    assert ag.running
+    ag.stop()
+    assert not ag.running and p.wait(5) is not None
+
+
+def test_two_accounts_may_not_share_a_terminal_or_login():
+    a = dict(p_path="C:/a", p_login="1", p_server="s", p_node="x")
+    b = dict(p_path="C:/b", p_login="2", p_server="s", p_node="y")
+    assert sysmod.slot_conflict({1: a, 2: b}) == ""
+    assert "terminal" in sysmod.slot_conflict({1: a, 2: {**b, "p_path": "c:/A"}})
+    assert "login" in sysmod.slot_conflict({1: a, 2: {**b, "p_login": "1"}})
+    assert "hedge" in sysmod.slot_conflict({1: a}, {"h_path": "C:/a"})
+
+
+def test_save_does_not_write_the_screen_over_an_unopened_account(app):
+    for k in ("p_path", "p_login", "p_server", "h_path", "h_login", "h_server"):
+        app.v[k].set("1" if k[0] == "p" else "9")
+    app._add_slot()
+    for k in ("p_path", "p_login", "p_server"):
+        app.v[k].set("5")
+    app._save()
+    app.slot_values.pop(1)                     # as on a fresh launch
+    app._save()
+    assert "login: 1" in sysmod.prop_config(1).read_text(encoding="utf-8")
+
+
+def test_one_process_per_name(tmp_path):
+    from prop_hedge.core import instance
+    import subprocess as sp
+    db = tmp_path / "prop-x.db"
+    code = ("import sys,time;sys.path.insert(0,%r);"
+            "from prop_hedge.core import instance;"
+            "print(instance.claim(%r),flush=True);time.sleep(60)"
+            % (str(PKG.parent), str(db)))
+    p = sp.Popen([sys.executable, "-c", code], stdout=sp.PIPE, text=True)
+    try:
+        assert p.stdout.readline().strip() == "None"
+        assert instance.claim(db) not in (None, 0)
+        assert instance.running(db)
+    finally:
+        p.kill()
+        p.wait()
+    assert instance.running(db) is None        # a crash leaves nothing behind

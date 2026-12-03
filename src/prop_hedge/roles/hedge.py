@@ -121,6 +121,9 @@ class HedgeRole:
     # exists to prevent.
     prop_live: set = field(default_factory=set)
     prop_live_known: bool = False
+    # And per lineage: the last snapshot is ONE account's. Asking it about
+    # another account's trade answered "gone", and the hedge was not sent.
+    prop_live_by: dict = field(default_factory=dict)
     # The broker login this role was CONFIGURED to trade. Checked against the
     # terminal immediately before every send, because the terminal can be
     # relogged under a running agent and an order is not recallable. 0 or None
@@ -137,13 +140,15 @@ class HedgeRole:
     # so an agent restart costs a few dollars of coverage once, and a figure
     # written to disk every trade is a figure that can be restored stale into
     # a lineage it does not belong to.
-    _lot_carry: float = 0.0
-    #: What `lots_per_prop_lot` was when the carry was accumulated. The carry
+    #
+    # Per lineage, or two accounts trading in turn drop each other's every
+    # time and the carry never accumulates at all.
+    _carry: dict = field(default_factory=dict)
+    #: Each entry is (carry, basis): what `lots_per_prop_lot` was when the carry was accumulated. The carry
     #: is denominated in hedge lots, and hedge lots scale with K -- so when K
     #: is re-frozen (a new stage, a corrected fee, a new lineage) the dust left
     #: over is dust from a different arithmetic and is dropped rather than
     #: spent on the new stage.
-    _carry_basis: float | None = None
 
     # ------------------------------------------------------------------ #
     # Brackets
@@ -172,6 +177,8 @@ class HedgeRole:
             case Kind.PROP_SNAPSHOT:
                 self.prop_live = set(ev.open_tickets) | set(ev.pending_tickets)
                 self.prop_live_known = True
+                if ev.lineage_id:
+                    self.prop_live_by[str(ev.lineage_id)] = self.prop_live
                 return []
             case Kind.HEDGE_CONFIRMED:
                 return self._on_confirmed(ev)
@@ -190,7 +197,7 @@ class HedgeRole:
         filled by the time we see it, so it arrives as PROP_ORDER_FILLED instead
         and lands in `_on_prop_filled`.
         """
-        if self.store.get_pair(ev.prop_ticket):
+        if self.store.get_pair(ev.prop_ticket, ev.lineage_id):
             return []                                  # replay; already handled
 
         if ev.order_type is None or not ev.order_type.is_pending:
@@ -205,7 +212,7 @@ class HedgeRole:
         will trigger at the same price), or this was a market entry we could not
         anticipate and we hedge now, at market, recording the basis.
         """
-        existing = self.store.get_pair(ev.prop_ticket)
+        existing = self.store.get_pair(ev.prop_ticket, ev.lineage_id)
         if existing:
             # **THE PAIR IS OVER AND THE PROP LEG IS NOT.** The mirror was
             # closed -- at its own stop, by the dead-man, by a margin
@@ -361,11 +368,12 @@ class HedgeRole:
 
         open_lots = self.open_hedge_lots()
 
-        # A NEW K MEANS THE OLD DUST IS NOT SPENDABLE. See `_carry_basis`.
+        # A NEW K MEANS THE OLD DUST IS NOT SPENDABLE. See `_carry`.
         lpp = float(self.mandate.lots_per_prop_lot or 0.0)
-        if self._carry_basis is not None and abs(self._carry_basis - lpp) > 1e-12:
-            self._lot_carry = 0.0
-        self._carry_basis = lpp
+        line = str(self.mandate.lineage_id or "")
+        carry, basis = self._carry.get(line, (0.0, lpp))
+        if abs(basis - lpp) > 1e-12:
+            carry = 0.0
 
         sizing = size_hedge(
             k_per_percent=self.mandate.k_per_percent,
@@ -377,12 +385,12 @@ class HedgeRole:
             lots_per_prop_lot=lpp,
             prop_contract_size=ev.contract_size,
             already_open_lots=open_lots,
-            carry=self._lot_carry,
+            carry=carry,
         )
         # Updated on EVERY outcome, including the refusals: each path decides
         # what it leaves behind, and a refusal that silently kept the old carry
         # would spend the same dust twice.
-        self._lot_carry = float(sizing.carry_out)
+        self._carry[line] = (float(sizing.carry_out), lpp)
         if not sizing.ok:
             return [Action("refused", ev.prop_ticket, detail=sizing.refusal,
                            severity="critical",
@@ -585,7 +593,8 @@ class HedgeRole:
         a newer K would mean the operator approved one number and a different one
         was sent.
         """
-        pair = self.store.get_pair(ev.prop_ticket)
+        pair = self.store.get_pair(
+            ev.prop_ticket, ev.lineage_id or ev.extra.get("account_id"))
         if pair is None:
             return [Action("refused", ev.prop_ticket, severity="warning",
                            detail="confirmed, but this agent has no record of it")]
@@ -609,8 +618,12 @@ class HedgeRole:
         second used not to exist, which is how a single requote turned into a
         prop position that ran uncovered for its whole life.
         """
-        if self.prop_live_known and pair.prop_ticket not in self.prop_live:
-            self.store.set_state(pair.prop_ticket, "closed",
+        live, known = self.prop_live, self.prop_live_known
+        if pair.lineage_id and self.prop_live_by:
+            live = self.prop_live_by.get(str(pair.lineage_id))
+            known = live is not None
+        if known and pair.prop_ticket not in live:
+            self.store.set_state(pair, "closed",
                                  "too late: the prop leg had already gone")
             return [Action("refused", pair.prop_ticket, severity="warning",
                            detail=("the prop trade closed before this hedge "
@@ -815,7 +828,7 @@ class HedgeRole:
         broker is asked rather than the pair record: a mirror that has already
         triggered is a position, and a position's entry is history.
         """
-        pair = self.store.get_pair(ev.prop_ticket)
+        pair = self.store.get_pair(ev.prop_ticket, ev.lineage_id)
         if not pair or pair.hedge_ticket is None or pair.state not in ("open", "pending"):
             return []
 
@@ -943,7 +956,8 @@ class HedgeRole:
         and asking a broker to close a position that is already gone is an
         error that reads like a fault.
         """
-        pair = self.store.get_pair(ev.prop_ticket)
+        pair = self.store.get_pair(
+            ev.prop_ticket, ev.lineage_id or ev.extra.get("account_id"))
         if not pair or pair.hedge_ticket is None:
             return []
         if pair.state in ("closed", "closing"):
@@ -952,7 +966,7 @@ class HedgeRole:
 
     def _on_prop_closed(self, ev: Event) -> list[Action]:
         """The prop leg is gone, or partly gone. Match it."""
-        pair = self.store.get_pair(ev.prop_ticket)
+        pair = self.store.get_pair(ev.prop_ticket, ev.lineage_id)
         if not pair or pair.hedge_ticket is None:
             return []
 
@@ -1098,7 +1112,7 @@ class HedgeRole:
           apart, not a freak event. It has to be CLOSED, and it has real P&L
           that belongs on the books, which is what `_close_hedge` is for.
         """
-        pair = self.store.get_pair(ev.prop_ticket)
+        pair = self.store.get_pair(ev.prop_ticket, ev.lineage_id)
         if not pair or pair.hedge_ticket is None:
             return []
         if pair.state not in ("pending", "open"):
@@ -1112,7 +1126,7 @@ class HedgeRole:
 
         if self.execute:
             self.session.cancel(pair.hedge_ticket)
-        self.store.set_state(ev.prop_ticket, "closed", "prop pending cancelled")
+        self.store.set_state(pair, "closed", "prop pending cancelled")
         # **AND TELL THE CONTROL HOST.** An `Action` with no `event` never
         # leaves this process. Cancelling the mirror WAS the job, and the only
         # record of it was a line in this agent's own log -- so on the host the
@@ -1152,10 +1166,10 @@ class HedgeRole:
 
     def _close_hedge(self, pair: Pair, why: str) -> list[Action]:
         if pair.hedge_ticket is None:
-            self.store.set_state(pair.prop_ticket, "closed", why)
+            self.store.set_state(pair, "closed", why)
             return []
         if not self.execute:
-            self.store.set_state(pair.prop_ticket, "closed", f"shadow: {why}")
+            self.store.set_state(pair, "closed", f"shadow: {why}")
             return []
 
         # Read the position's P&L BEFORE closing it: once the ticket is gone
@@ -1177,7 +1191,7 @@ class HedgeRole:
 
         # `closing` first, so a crash between here and the broker's answer leaves
         # a state PairGuard will retry rather than a pair it thinks is settled.
-        self.store.set_state(pair.prop_ticket, "closing", why)
+        self.store.set_state(pair, "closing", why)
         # **WHICH REQUEST THIS IS, ASKED OF THE BROKER.** This read
         # `pair.state == "pending"`, and that state is set when a mirrored
         # order is PLACED and was never moved on when the order triggered. So
@@ -1208,7 +1222,7 @@ class HedgeRole:
             return [Action("orphan", pair.prop_ticket, pair.hedge_ticket,
                            detail=f"could not close hedge ({why}): {res.comment}",
                            severity="critical")]
-        self.store.set_state(pair.prop_ticket, "closed", why)
+        self.store.set_state(pair, "closed", why)
 
         # WHAT THE ROUND TURN COST, which the control host has never been told.
         # `exec_cost` went out as null on every close, so `friction_accrued`
@@ -1339,24 +1353,24 @@ class PairGuard:
     # the trade -- the 18 Oct hammering, rebuilt. One point of gold on a 0.7
     # lot hedge is seventy cents; the quiet is worth more.
     bracket_tolerance_points: float = 1.0
-    _retry_at: dict[int, float] = field(default_factory=dict)
-    _retry_in: dict[int, float] = field(default_factory=dict)
+    _retry_at: dict[tuple, float] = field(default_factory=dict)
+    _retry_in: dict[tuple, float] = field(default_factory=dict)
     # Separate from the close back-off above: a mirror that will not move and a
     # position that will not close are different conditions on the same pair,
     # and sharing one timer would let either hide the other.
-    _mirror_at: dict[int, float] = field(default_factory=dict)
-    _mirror_in: dict[int, float] = field(default_factory=dict)
+    _mirror_at: dict[tuple, float] = field(default_factory=dict)
+    _mirror_in: dict[tuple, float] = field(default_factory=dict)
     # And a third, for a hedge that has never been placed. Separate from the
     # other two for the same reason they are separate from each other: a
     # position that will not close, a mirror that will not move and a hedge
     # that will not open are three conditions on one pair, and one shared
     # timer lets any of them hide the others.
-    _open_at: dict[int, float] = field(default_factory=dict)
-    _open_in: dict[int, float] = field(default_factory=dict)
+    _open_at: dict[tuple, float] = field(default_factory=dict)
+    _open_in: dict[tuple, float] = field(default_factory=dict)
     # And a fourth, for a hedge that is too BIG -- a partial close the broker
     # would not take. Same argument as the three above.
-    _reduce_at: dict[int, float] = field(default_factory=dict)
-    _reduce_in: dict[int, float] = field(default_factory=dict)
+    _reduce_at: dict[tuple, float] = field(default_factory=dict)
+    _reduce_in: dict[tuple, float] = field(default_factory=dict)
     #: How long a hedge may be gone from a still-open prop position before it
     #: is called naked. See branch 2: exit parity closes both legs at the same
     #: moment, so the first sweep after one of them lands sees exactly the
@@ -1366,15 +1380,15 @@ class PairGuard:
     #: When each pair was FIRST seen with its hedge gone and its prop leg
     #: still open. In memory only, on purpose: a restart has not observed the
     #: condition yet and starting the clock again is the honest reading.
-    _naked_since: dict[int, float] = field(default_factory=dict)
+    _naked_since: dict[tuple, float] = field(default_factory=dict)
     #: How many refused closes before a hedge is called STRANDED. With
     #: re-hedging off, "when the prop leg ends the hedge leg ends" is the one
     #: invariant left, and a close that will not land used to back off in
     #: silence for ever. The back-off doubles, so five attempts is already
     #: minutes of a broker saying no.
     stranded_after_tries: int = 5
-    _close_tries: dict[int, int] = field(default_factory=dict)
-    _close_last: dict[int, str] = field(default_factory=dict)
+    _close_tries: dict[tuple, int] = field(default_factory=dict)
+    _close_last: dict[tuple, str] = field(default_factory=dict)
     _points: dict[str, float] = field(default_factory=dict)
     # WHEN THIS GUARD STARTED WATCHING. The dead-man is "nothing has reported
     # from the prop side for half an hour", and until this existed a process
@@ -1488,7 +1502,8 @@ class PairGuard:
               prop_seen_at: datetime | None,
               prop_pending_tickets: set[int] | None = None,
               live_by_lineage: dict | None = None,
-              seen_by_lineage: dict | None = None) -> list[Action]:
+              seen_by_lineage: dict | None = None,
+              open_by_lineage: dict | None = None) -> list[Action]:
         """**ONE LIVE SET PER LINEAGE, NOT ONE FOR THE FLEET.**
 
         The pair arguments above are what a single prop account sends and
@@ -1539,8 +1554,12 @@ class PairGuard:
             if live_by_lineage is not None:
                 lid = str(getattr(pair, "lineage_id", "") or "")
                 prop_live = live_by_lineage.get(lid) if lid else fleet_live
-                stale = self._prop_is_stale(
-                    (seen_by_lineage or {}).get(lid)) if lid else fleet_stale
+                seen = (seen_by_lineage or {}).get(lid) if lid else prop_seen_at
+                stale = self._prop_is_stale(seen) if lid else fleet_stale
+                opened = ((open_by_lineage or {}).get(lid, prop_live)
+                          if lid else prop_open_tickets)
+            else:
+                seen, opened = prop_seen_at, prop_open_tickets
             hedge_alive = pair.hedge_ticket in on_broker if pair.hedge_ticket else False
 
             # **A MIRROR THAT HAS TRIGGERED IS A POSITION, AND THE PAIR HAS TO
@@ -1551,7 +1570,7 @@ class PairGuard:
             # broker is right here, every sweep, 20 times a second, for free.
             if (pair.state == "pending" and pair.hedge_ticket
                     and pair.hedge_ticket in held):
-                store.set_state(pair.prop_ticket, "open",
+                store.set_state(pair, "open",
                                 "the mirrored order triggered")
                 pair.state = "open"
 
@@ -1582,11 +1601,11 @@ class PairGuard:
                     and prop_live is not None and not stale
                     and pair.prop_ticket in prop_live):
                 back = "pending" if pair.hedge_ticket in live_pending else "open"
-                store.set_state(pair.prop_ticket, back,
+                store.set_state(pair, back,
                                 "the prop side came back and this trade is "
                                 "still open - dead-man withdrawn")
-                self._retry_at.pop(pair.prop_ticket, None)
-                self._retry_in.pop(pair.prop_ticket, None)
+                self._retry_at.pop(pair.pk, None)
+                self._retry_in.pop(pair.pk, None)
                 actions.append(Action(
                     "resumed", pair.prop_ticket, pair.hedge_ticket,
                     severity="warning",
@@ -1598,7 +1617,7 @@ class PairGuard:
             # 1. Retry anything we already decided must go -- when the
             #    back-off says it is due, not on every single poll.
             if pair.state == "closing":
-                if self.clock() < self._retry_at.get(pair.prop_ticket, 0.0):
+                if self.clock() < self._retry_at.get(pair.pk, 0.0):
                     continue
                 actions += self._attempt_close(pair, pair.note or "retry close")
                 # **A CLOSE THAT WILL NOT LAND IS THE ONE INVARIANT LEFT.**
@@ -1611,8 +1630,8 @@ class PairGuard:
                 # a live position at the hedge broker with nothing left to
                 # cover, taking directional risk on the float in whichever
                 # direction the prop leg was not.
-                tries = self._close_tries.get(pair.prop_ticket, 0) + 1
-                self._close_tries[pair.prop_ticket] = tries
+                tries = self._close_tries.get(pair.pk, 0) + 1
+                self._close_tries[pair.pk] = tries
                 if tries == self.stranded_after_tries:
                     actions.append(Action(
                         "orphan", pair.prop_ticket, pair.hedge_ticket,
@@ -1621,7 +1640,7 @@ class PairGuard:
                                 f"this hedge have been refused and the prop "
                                 f"leg is gone. It is holding {pair.lots} lots "
                                 f"of naked exposure on the float. Last reason: "
-                                f"{self._close_last.get(pair.prop_ticket) or 'unknown'}")))
+                                f"{self._close_last.get(pair.pk) or 'unknown'}")))
                 continue
 
             # 2. The hedge leg vanished on its own -- its SL/TP, margin, or a
@@ -1657,9 +1676,9 @@ class PairGuard:
                     # The prop leg has gone too, or we cannot see it. Either
                     # way there is nothing uncovered and nothing to shout
                     # about: this is the ordinary parity exit.
-                    self._naked_since.pop(pair.prop_ticket, None)
+                    self._naked_since.pop(pair.pk, None)
                     why = "hedge leg closed first"
-                    store.set_state(pair.prop_ticket, "closed", why)
+                    store.set_state(pair, "closed", why)
                     # **AND TELL THE CONTROL HOST WHAT IT MADE.** This
                     # path used to `continue` in silence, so the most
                     # ordinary settlement there is -- both legs gone --
@@ -1670,13 +1689,13 @@ class PairGuard:
                         detail=why,
                         event=self._parity_close_event(pair, why)))
                     continue
-                first = self._naked_since.setdefault(pair.prop_ticket,
+                first = self._naked_since.setdefault(pair.pk,
                                                      self.clock())
                 waited = self.clock() - first
                 if waited < self.naked_grace_seconds:
                     continue
-                self._naked_since.pop(pair.prop_ticket, None)
-                store.set_state(pair.prop_ticket, "closed",
+                self._naked_since.pop(pair.pk, None)
+                store.set_state(pair, "closed",
                                 "hedge leg closed first")
                 # Same reporting gap on the loud branch: the alert below
                 # says the prop is uncovered, and said nothing about what
@@ -1722,7 +1741,7 @@ class PairGuard:
             #    was placed, while the prop position stayed open for another 37
             #    seconds -- the hedge was gone and the prop trade ran naked.
             if (prop_live is not None and pair.prop_ticket not in prop_live
-                    and self._snapshot_covers(pair, prop_seen_at)):
+                    and self._snapshot_covers(pair, seen)):
                 actions += self._attempt_close(
                     pair, "prop leg gone (found by reconciliation, no event)")
                 continue
@@ -1745,7 +1764,7 @@ class PairGuard:
             #     GONE closes the pair rather than being chased with a hedge
             #     nobody needs any more.
             if pair.state == "unhedged" and not pair.hedge_ticket:
-                if self.clock() < self._open_at.get(pair.prop_ticket, 0.0):
+                if self.clock() < self._open_at.get(pair.pk, 0.0):
                     continue
                 actions += self._attempt_open(pair)
                 continue
@@ -1764,7 +1783,7 @@ class PairGuard:
             #     there is nothing to shed from a position that has gone, and
             #     branch 2 deals with that.
             if pair.reduce_lots and hedge_alive:
-                if self.clock() < self._reduce_at.get(pair.prop_ticket, 0.0):
+                if self.clock() < self._reduce_at.get(pair.pk, 0.0):
                     continue
                 actions += self._attempt_reduce(pair)
                 continue
@@ -1812,8 +1831,8 @@ class PairGuard:
             #     original. The spread risk is accepted by decision; being
             #     told about it is not optional. The text is stable while the
             #     condition is, so `_report`'s throttle says it once.
-            if (prop_open_tickets is not None
-                    and pair.prop_ticket in prop_open_tickets
+            if (opened is not None
+                    and pair.prop_ticket in opened
                     and pair.hedge_ticket in live_pending):
                 actions.append(Action(
                     "naked", pair.prop_ticket, pair.hedge_ticket,
@@ -1951,17 +1970,17 @@ class PairGuard:
             wrong.append(f"resting at {leg.price_open} should be {want_price}")
 
         if not wrong:
-            self._mirror_at.pop(pair.prop_ticket, None)
-            self._mirror_in.pop(pair.prop_ticket, None)
+            self._mirror_at.pop(pair.pk, None)
+            self._mirror_in.pop(pair.pk, None)
             return drift
-        if self.clock() < self._mirror_at.get(pair.prop_ticket, 0.0):
+        if self.clock() < self._mirror_at.get(pair.pk, 0.0):
             return drift
 
         says = "; ".join(wrong)
-        wait = min(max(self._mirror_in.get(pair.prop_ticket, 0.0) * 2.0,
+        wait = min(max(self._mirror_in.get(pair.pk, 0.0) * 2.0,
                        self.retry_soon_seconds), self.retry_max_seconds)
-        self._mirror_in[pair.prop_ticket] = wait
-        self._mirror_at[pair.prop_ticket] = self.clock() + wait
+        self._mirror_in[pair.pk] = wait
+        self._mirror_at[pair.pk] = self.clock() + wait
 
         if not self.role.execute:
             return [Action("refused", pair.prop_ticket, pair.hedge_ticket,
@@ -2025,7 +2044,7 @@ class PairGuard:
         durable across a restart, and the hedge closes the moment the venue
         takes it. Only the hammering stops.
         """
-        ticket = pair.prop_ticket
+        ticket, pk = pair.prop_ticket, pair.pk
         try:
             acts = self.role._close_hedge(pair, why)
         except Exception as exc:
@@ -2041,23 +2060,23 @@ class PairGuard:
                            severity="critical")]
         stuck = next((a for a in acts if a.kind in ("orphan", "waiting")), None)
         if stuck is None:
-            self._retry_at.pop(ticket, None)
-            self._retry_in.pop(ticket, None)
+            self._retry_at.pop(pk, None)
+            self._retry_in.pop(pk, None)
             # It landed. The attempt count is about CONSECUTIVE refusals, so
             # a success is the thing that resets it -- otherwise a pair that
             # failed four times months apart reads as stranded.
-            self._close_tries.pop(ticket, None)
-            self._close_last.pop(ticket, None)
+            self._close_tries.pop(pk, None)
+            self._close_last.pop(pk, None)
             return acts
         # The broker's own words, kept for the stranded report. Branch 1 says
         # "five attempts refused"; without this it cannot say what by.
-        self._close_last[ticket] = (stuck.detail or stuck.kind)[:160]
+        self._close_last[pk] = (stuck.detail or stuck.kind)[:160]
         shut = stuck.kind == "waiting"
         base = self.retry_shut_seconds if shut else self.retry_soon_seconds
         ceiling = self.retry_shut_max_seconds if shut else self.retry_max_seconds
-        wait = min(max(self._retry_in.get(ticket, 0.0) * 2.0, base), ceiling)
-        self._retry_in[ticket] = wait
-        self._retry_at[ticket] = self.clock() + wait
+        wait = min(max(self._retry_in.get(pk, 0.0) * 2.0, base), ceiling)
+        self._retry_in[pk] = wait
+        self._retry_at[pk] = self.clock() + wait
         return acts
 
     def _attempt_open(self, pair: Pair) -> list[Action]:
@@ -2075,7 +2094,7 @@ class PairGuard:
         route -- `place_from_pair` writes `open` or `pending` when the order
         lands, and `closed` if the prop leg went away while we were trying.
         """
-        ticket = pair.prop_ticket
+        ticket, pk = pair.prop_ticket, pair.pk
         try:
             acts = self.role.place_from_pair(pair, note="placed by retry")
         except Exception as exc:
@@ -2085,17 +2104,17 @@ class PairGuard:
                            detail=f"retrying the hedge raised: {exc!r}")]
         placed = any(a.kind == "placed" for a in acts)
         if placed:
-            self._open_at.pop(ticket, None)
-            self._open_in.pop(ticket, None)
+            self._open_at.pop(pk, None)
+            self._open_in.pop(pk, None)
             return acts
         # A SHUT VENUE IS NOT A REQUOTE. The pair's own note says which,
         # because `place_from_pair` wrote it there a moment ago.
         shut = "market closed" in (pair.note or "").lower()
         base = self.retry_shut_seconds if shut else self.retry_soon_seconds
         ceiling = self.retry_shut_max_seconds if shut else self.retry_max_seconds
-        wait = min(max(self._open_in.get(ticket, 0.0) * 2.0, base), ceiling)
-        self._open_in[ticket] = wait
-        self._open_at[ticket] = self.clock() + wait
+        wait = min(max(self._open_in.get(pk, 0.0) * 2.0, base), ceiling)
+        self._open_in[pk] = wait
+        self._open_at[pk] = self.clock() + wait
         return acts
 
     def _attempt_reduce(self, pair: Pair) -> list[Action]:
@@ -2110,7 +2129,7 @@ class PairGuard:
         broker and nowhere else, so success takes the pair out of this branch
         by itself.
         """
-        ticket = pair.prop_ticket
+        ticket, pk = pair.prop_ticket, pair.pk
         owed = float(pair.reduce_lots or 0.0)
         try:
             pair.reduce_lots = 0.0           # re-set by the call if it fails
@@ -2126,15 +2145,15 @@ class PairGuard:
                            detail=f"shedding {owed} lots raised: {exc!r}")]
         done = not float(pair.reduce_lots or 0.0)
         if done:
-            self._reduce_at.pop(ticket, None)
-            self._reduce_in.pop(ticket, None)
+            self._reduce_at.pop(pk, None)
+            self._reduce_in.pop(pk, None)
             return acts
         shut = any(a.kind == "waiting" for a in acts)
         base = self.retry_shut_seconds if shut else self.retry_soon_seconds
         ceiling = self.retry_shut_max_seconds if shut else self.retry_max_seconds
-        wait = min(max(self._reduce_in.get(ticket, 0.0) * 2.0, base), ceiling)
-        self._reduce_in[ticket] = wait
-        self._reduce_at[ticket] = self.clock() + wait
+        wait = min(max(self._reduce_in.get(pk, 0.0) * 2.0, base), ceiling)
+        self._reduce_in[pk] = wait
+        self._reduce_at[pk] = self.clock() + wait
         return acts
 
     @staticmethod

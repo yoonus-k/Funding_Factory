@@ -27,6 +27,8 @@ import json
 import os
 import platform
 import queue
+import re
+import signal
 import subprocess
 import sys
 import threading
@@ -266,7 +268,10 @@ def _sub_env() -> dict:
     if ON_FLEET_HOST:
         env.setdefault("WINEPREFIX", str(WINE_PREFIX))
         env.setdefault("WINEDEBUG", "-all")
-    for name in SECRETS:
+    # Every account's own password, not only the first one's: an agent started
+    # from a window older than the save came up with none.
+    names = list(SECRETS) + [prop_password_env(n) for n in existing_prop_slots()]
+    for name in dict.fromkeys(names):
         value = stored_secret(name) or env.get(name, "")
         if value:
             env[name] = value
@@ -480,16 +485,32 @@ class Agent:
     def __init__(self, role: str, cfg: Path, out: queue.Queue):
         self.role, self.cfg, self.out = role, cfg, out
         self.proc: subprocess.Popen | None = None
+        #: An agent an EARLIER window started and left behind. Ours to show
+        #: and to stop; its log went with the window that had its pipe.
+        self.foreign: int | None = None
         self.stopping = False
         self.started_at: float = 0.0
         self.last_exit: str = ""
 
     @property
     def running(self) -> bool:
-        return self.proc is not None and self.proc.poll() is None
+        if self.proc is not None and self.proc.poll() is None:
+            return True
+        if self.foreign and not pid_alive(self.foreign):
+            self.foreign = None
+        return self.foreign is not None
+
+    @property
+    def tag(self) -> str:
+        """Which account, in the log. Two lines both saying `prop` are no
+        use when only one of them is in trouble."""
+        m = re.search(r"prop-(\d+)$", self.cfg.stem)
+        return f"{self.role}{m.group(1)}" if m else self.role
 
     @property
     def uptime(self) -> str:
+        if self.foreign:
+            return "left over from an earlier window"
         if not self.running or not self.started_at:
             return ""
         s = int(time.time() - self.started_at)
@@ -518,7 +539,7 @@ class Agent:
 
     def _pump(self) -> None:
         for line in self.proc.stdout:
-            self.out.put((self.role, line.rstrip()))
+            self.out.put((self.tag, line.rstrip()))
         # wait(), not poll(): stdout closes a moment before the process is
         # reaped, so poll() was reporting "exited (None)" on a perfectly normal
         # shutdown. And on Windows terminate() surfaces as 1, which reads like a
@@ -528,12 +549,27 @@ class Agent:
                "finished" if code == 0 else f"exited ({code})")
         self.last_exit = why
         self.started_at = 0.0
-        self.out.put((self.role, f"\u2014 {self.role} {why}"))
+        self.out.put((self.tag, f"\u2014 {self.tag} {why}"))
 
     def stop(self) -> None:
         if not self.running:
             return
         self.stopping = True
+        if self.foreign:
+            pid, self.foreign = self.foreign, None
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError as exc:
+                self.out.put((self.tag, f"\u2014 could not stop process {pid}: "
+                                        f"{exc}"))
+            for _ in range(50):
+                if not pid_alive(pid):
+                    break
+                time.sleep(0.1)
+            else:
+                self.foreign = pid        # still there: go on saying so
+            self.last_exit = "" if self.foreign else "stopped"
+            return
         # Terminate, not kill: the supervisor flushes its outbox on the way out
         # and leaves the hedges on their mirrored brackets. See
         # supervisor._shutdown.
@@ -542,6 +578,67 @@ class Agent:
             self.proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+
+
+def pid_alive(pid: int) -> bool:
+    """`os.kill(pid, 0)` TERMINATES the process on Windows, so it is asked
+    properly there."""
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, int(pid))      # QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    k.GetExitCodeProcess(h, ctypes.byref(code))
+    k.CloseHandle(h)
+    return code.value == 259                        # STILL_ACTIVE
+
+
+def find_leftovers() -> dict[str, int]:
+    """Agents already running from this folder's configs: {config: pid}.
+
+    **A WINDOW THAT CLOSED WITHOUT STOPPING THEM LEFT AGENTS NOBODY COULD
+    SEE.** Read off the process list rather than a file, so it also finds
+    ones started by a build that never wrote a file.
+    """
+    if os.name != "nt":
+        return {}
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%'\" | "
+             "Select-Object ProcessId,ParentProcessId,CommandLine | "
+             "ConvertTo-Json -Compress"],
+            capture_output=True, text=True, timeout=20, encoding="utf-8",
+            errors="replace", creationflags=NO_WINDOW)
+        got = json.loads(r.stdout or "[]")
+    except Exception:
+        return {}
+    got = got if isinstance(got, list) else [got]
+    return match_leftovers(got)
+
+
+def match_leftovers(procs: list[dict]) -> dict[str, int]:
+    hits: dict[int, tuple[int, str]] = {}
+    for p in procs:
+        line = str(p.get("CommandLine") or "")
+        m = re.search(r'-m prop_hedge .*--config\s+(?:"([^"]+)"|(\S+))', line)
+        if not m:
+            continue
+        cfg = Path(m.group(1) or m.group(2))
+        if os.path.normcase(str(cfg.parent)) == os.path.normcase(str(AGENTS)):
+            hits[int(p["ProcessId"])] = (int(p.get("ParentProcessId") or 0),
+                                         cfg.name)
+    # A venv's python is a launcher with a child on the same command line.
+    # The parent is the one to hold: its job takes the child with it.
+    return {name: pid for pid, (parent, name) in hits.items()
+            if parent not in hits}
 
 
 class SystemdAgent:
@@ -582,6 +679,7 @@ class SystemdAgent:
     def __init__(self, role: str, cfg: Path, out: queue.Queue):
         self.role, self.cfg, self.out = role, cfg, out
         self.unit = UNITS[role]
+        self.tag, self.foreign = role, None
         self.stopping = False
         self._tail: subprocess.Popen | None = None
         self._cache: dict[str, str] = {}
@@ -744,6 +842,40 @@ def missing_fields(v: dict[str, str],
     return [(k, lbl) for k, lbl in required if not (v.get(k) or "").strip()]
 
 
+def slot_conflict(slots: dict[int, dict[str, str]],
+                  hedge: dict[str, str] | None = None) -> str:
+    """Why these accounts cannot run side by side, or ''.
+
+    Two agents on one terminal log each other out, and two on one login or
+    one name are one account reported twice -- and neither says so.
+    """
+    seen: dict[tuple[str, str], str] = {}
+    what = {"p_path": "terminal", "p_login": "login", "p_node": "agent name"}
+
+    def norm(v) -> str:
+        return os.path.normcase(str(v or "").strip()).lower()
+
+    rows = [(f"account {n}", v) for n, v in sorted(slots.items())]
+    if hedge is not None:
+        rows.insert(0, ("the hedge", {"p_path": hedge.get("h_path"),
+                                      "p_login": hedge.get("h_login")}))
+    for who, v in rows:
+        for k, word in what.items():
+            got = norm(v.get(k))
+            if not got:
+                continue
+            if (k, got) in seen:
+                return (f"{who} and {seen[(k, got)]} have the same {word} "
+                        f"({v.get(k)}). Each account needs its own.")
+            seen[(k, got)] = who
+    for who, v in rows[1 if hedge is not None else 0:]:
+        for k, word in (("p_path", "terminal"), ("p_login", "login"),
+                        ("p_server", "server")):
+            if not str(v.get(k) or "").strip():
+                return f"{who} has no {word}"
+    return ""
+
+
 def machine_has_hedge() -> bool:
     """Whether this machine is the one holding the shared float.
 
@@ -838,6 +970,9 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
     the hedge executes.
     """
     AGENTS.mkdir(exist_ok=True)
+    # Local means "the hedge is on this machine". Where it is not, the prop
+    # roles would post every fill to a port nothing listens on.
+    local = local and machine_has_hedge()
     keep_p = _carried(prop_config(slot))
     keep_h = _carried(AGENTS / "hedge.yaml")
 

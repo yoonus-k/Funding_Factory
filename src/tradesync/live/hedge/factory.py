@@ -598,9 +598,9 @@ def edit_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
       * re-freezes K through `hedger.start_stage`, which bumps the mandate
         version; agents pick it up within `mandate_refresh_seconds`.
     """
-    account_id = body.get("account_id") or _active_id(conn)
+    account_id, why = _which_lineage(conn, body.get("account_id"))
     if not account_id:
-        return _refuse("no active factory lineage")
+        return _refuse(why)
     account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
                            (account_id,)).fetchone()
     if account is None:
@@ -726,9 +726,9 @@ def delete_lineage_preview(conn: sqlite3.Connection,
     place, plus the two questions specific to a factory lineage: has it taken
     real money, and has it actually hedged anything.
     """
-    account_id = account_id or _active_id(conn)
+    account_id, why = _which_lineage(conn, account_id)
     if not account_id:
-        return _refuse("no active factory lineage")
+        return _refuse(why)
     preview = control.account_delete_preview(conn, int(account_id))
     if not preview.get("ok", True):
         return preview
@@ -828,9 +828,9 @@ def delete_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     a broker, paired with a prop leg this is about to erase all knowledge of,
     and no record change can close it.
     """
-    account_id = body.get("account_id") or _active_id(conn)
+    account_id, why = _which_lineage(conn, body.get("account_id"))
     if not account_id:
-        return _refuse("no active factory lineage")
+        return _refuse(why)
     preview = delete_lineage_preview(conn, int(account_id))
     if not preview.get("ok", True):
         return preview
@@ -912,9 +912,9 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     `blown` ends the lineage -- and the whole point of the model is that it should
     settle at ~$0 net.
     """
-    account_id = body.get("account_id") or _active_id(conn)
+    account_id, why = _which_lineage(conn, body.get("account_id"))
     if not account_id:
-        return _refuse("no active factory lineage")
+        return _refuse(why)
     outcome = str(body.get("outcome") or "").lower()
     if outcome not in ("passed", "blown"):
         return _refuse("outcome must be 'passed' or 'blown'")
@@ -1183,9 +1183,9 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     being recreated -- `close_reason='paid_out'` is what the ladder picks up.
     Seating is manual.
     """
-    account_id = body.get("account_id") or _active_id(conn)
+    account_id, why = _which_lineage(conn, body.get("account_id"))
     if not account_id:
-        return _refuse("no active factory lineage")
+        return _refuse(why)
     account = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
                            (account_id,)).fetchone()
     if account is None:
@@ -1322,7 +1322,7 @@ def confirm(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # on, so the lineage is resolved before anything is read or written --
     # the key is `(account_id, prop_ticket)` since v47 and `_pair_account`
     # is the one path allowed to turn one into the other.
-    account_id = _pair_account(conn, ticket)
+    account_id = body.get("account_id") or _pair_account(conn, ticket)
     if account_id is None:
         return _refuse(f"no hedge_position for prop ticket {ticket}")
     row = conn.execute("SELECT state FROM hedge_position "
@@ -1344,10 +1344,13 @@ def confirm(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     conn.execute("""INSERT OR IGNORE INTO factory_event (key, kind, prop_ticket,
                         payload, source_node, at_ts, received_at)
                     VALUES (?,?,?,?,?,?,?)""",
-                 (f"HEDGE_CONFIRMED:{ticket}", "HEDGE_CONFIRMED", ticket,
+                 (f"HEDGE_CONFIRMED:{account_id}:{ticket}", "HEDGE_CONFIRMED", ticket,
                   json.dumps({"kind": "HEDGE_CONFIRMED",
                               "at": now(), "source_role": "server",
                               "prop_ticket": int(ticket),
+                              # `extra`, not `lineage_id`: an agent from before this
+                              # drops an instruction for a lineage that ended.
+                              "extra": {"account_id": str(account_id)},
                               "reason": f"released by {actor}"}),
                   "server", now(), now()))
     safety.audit(conn, actor, "factory.confirm", "hedge_position", ticket)
@@ -1410,19 +1413,20 @@ def settle_open_mirrors(conn: sqlite3.Connection, account_id: int, *,
         # record says a close was asked for. Exactly that happened here,
         # because the event was not served to the hedge role at all.
         #
-        # So a fresh request REPLACES any earlier one for the ticket. The
-        # pair's own state is the guard against closing twice: a settled
-        # pair is not in `_UNSETTLED` and is never asked again.
-        conn.execute("DELETE FROM factory_event WHERE key=?",
-                     (f"HEDGE_CLOSE_REQUESTED:{ticket}",))
+        # So each request is its own event, here and at the agent. The pair's
+        # own state is the guard against closing twice: a settled pair is not
+        # in `_UNSETTLED` and is never asked again.
         conn.execute(
             """INSERT OR IGNORE INTO factory_event (key, kind, prop_ticket,
                    payload, source_node, at_ts, received_at)
                VALUES (?,?,?,?,?,?,?)""",
-            (f"HEDGE_CLOSE_REQUESTED:{ticket}", "HEDGE_CLOSE_REQUESTED",
-             ticket,
+            (f"HEDGE_CLOSE_REQUESTED:{account_id}:{ticket}:{now()}",
+             "HEDGE_CLOSE_REQUESTED", ticket,
              json.dumps({"kind": "HEDGE_CLOSE_REQUESTED", "at": now(),
                          "source_role": "server", "prop_ticket": ticket,
+                         # `extra`, not `lineage_id`: an agent from before this
+                              # drops an instruction for a lineage that ended.
+                              "extra": {"account_id": str(account_id)},
                          "reason": reason}),
              "server", now(), now()))
         asked.append(ticket)
@@ -1457,7 +1461,7 @@ def close_hedge(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     ticket = body.get("prop_ticket")
     if not ticket:
         return _refuse("prop_ticket is required")
-    account_id = _pair_account(conn, ticket)
+    account_id = body.get("account_id") or _pair_account(conn, ticket)
     row = None if account_id is None else conn.execute(
         "SELECT state, hedge_ticket, symbol, lots FROM hedge_position "
         " WHERE prop_ticket=? AND account_id IS ?",
@@ -1474,11 +1478,14 @@ def close_hedge(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     conn.execute("""INSERT OR IGNORE INTO factory_event (key, kind, prop_ticket,
                         payload, source_node, at_ts, received_at)
                     VALUES (?,?,?,?,?,?,?)""",
-                 (f"HEDGE_CLOSE_REQUESTED:{ticket}", "HEDGE_CLOSE_REQUESTED",
-                  ticket,
+                 (f"HEDGE_CLOSE_REQUESTED:{account_id}:{ticket}:{now()}",
+                  "HEDGE_CLOSE_REQUESTED", ticket,
                   json.dumps({"kind": "HEDGE_CLOSE_REQUESTED",
                               "at": now(), "source_role": "server",
                               "prop_ticket": int(ticket),
+                              # `extra`, not `lineage_id`: an agent from before this
+                              # drops an instruction for a lineage that ended.
+                              "extra": {"account_id": str(account_id)},
                               "reason": f"closed by {actor}"}),
                   "server", now(), now()))
     safety.audit(conn, actor, "factory.close_hedge", "hedge_position",
@@ -1573,6 +1580,7 @@ def ingest(conn: sqlite3.Connection, events: list[dict], *,
         # Transitions dedupe; snapshots are STATE and always apply, which is why
         # the agent gives them a unique key rather than a ticket.
         if kind != "PROP_SNAPSHOT":
+            key = _event_key(conn, key, raw.get("lineage_id"))
             if conn.execute("SELECT 1 FROM factory_event WHERE key=?",
                             (key,)).fetchone():
                 skipped += 1
@@ -1613,6 +1621,26 @@ def ingest(conn: sqlite3.Connection, events: list[dict], *,
             except Exception:          # an alert must never mask the original
                 pass
     return {"ok": True, "applied": applied, "skipped": skipped, "failed": failed}
+
+
+def _event_key(conn: sqlite3.Connection, key: str, lineage) -> str:
+    """The key an event is stored under, when two accounts share a ticket.
+
+    The agent's key is kind and ticket. A second account with the same ticket
+    had its fill dropped as a replay -- never recorded, never hedged. Only a
+    real clash gets the suffix, so every key already stored still matches its
+    own replays.
+    """
+    lid = str(lineage or "")
+    r = conn.execute("SELECT payload FROM factory_event WHERE key=?",
+                     (key,)).fetchone() if lid else None
+    if r is None:
+        return key
+    try:
+        theirs = str((json.loads(r["payload"]) or {}).get("lineage_id") or "")
+    except (ValueError, TypeError, AttributeError):
+        theirs = ""
+    return key if theirs in ("", lid) else f"{key}@{lid}"
 
 
 def _pair_account(conn: sqlite3.Connection, ticket) -> int | None:
@@ -1682,7 +1710,9 @@ def _resolve_lineage(conn: sqlite3.Connection, claimed) -> int | None:
     active = _active_id(conn)
     want = str(claimed or "").strip()
     if not want or not want.isdigit():
-        return active
+        # Nothing named. One open is an answer; two is a guess, and a refusal
+        # filed on the wrong one locks an account that did nothing.
+        return active if len(hedger.open_lineages(conn)) < 2 else None
     wanted = int(want)
     if wanted == active:
         return active
@@ -2119,7 +2149,8 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
         # and the Phase 0 exit gate -- which would have been passed on
         # evidence that did not mean what it said. That is quite bad enough.
         _recompute_basis(conn, int(ticket),
-                         reported=ev.get("basis_points"))
+                         reported=ev.get("basis_points"),
+                         account_id=account_id)
         # A hedge that arrived late is a refusal that is over. The agent drains
         # its queue and retries, so a `send failed` followed by a successful
         # HEDGE_PLACED on the same ticket is an ordinary sequence -- and the
@@ -4713,7 +4744,7 @@ def _check_naked(conn: sqlite3.Connection, account_id: int,
     resting = _mirrors_still_resting(conn)
     was = {r["dedupe_key"]: r for r in conn.execute(
         "SELECT dedupe_key FROM alert WHERE kind='hedge_naked' "
-        " AND cleared_at IS NULL")}
+        " AND cleared_at IS NULL AND account_id IS ?", (account_id,))}
 
     still: set[str] = set()
     for ticket in sorted(live):
@@ -4723,7 +4754,9 @@ def _check_naked(conn: sqlite3.Connection, account_id: int,
         # pair that cannot be resolved reads as no pair, which is the safe
         # direction here: it raises `hedge_naked` rather than suppressing
         # it.
-        pair_account = _pair_account(conn, ticket)
+        pair_account = (account_id if conn.execute(
+            "SELECT 1 FROM hedge_position WHERE account_id=? AND prop_ticket=?",
+            (account_id, ticket)).fetchone() else _pair_account(conn, ticket))
         pair = None if pair_account is None else conn.execute(
             "SELECT state, hedge_ticket, opened_at, closed_at, note "
             "  FROM hedge_position WHERE prop_ticket=? AND account_id IS ?",
@@ -4857,7 +4890,7 @@ def _check_unbracketed(conn: sqlite3.Connection, account_id: int) -> None:
     """
     was = {r["dedupe_key"] for r in conn.execute(
         "SELECT dedupe_key FROM alert WHERE kind='hedge_unbracketed' "
-        " AND cleared_at IS NULL")}
+        " AND cleared_at IS NULL AND account_id IS ?", (account_id,))}
     still: set[str] = set()
     # Scoped to the account the snapshot was for. The factory is sequential,
     # so in practice there is one -- but attributing another lineage's pair to
@@ -4995,7 +5028,7 @@ def _check_float(conn: sqlite3.Connection, account_id: int) -> None:
             f"the {bad_at:.0f}% floor - the broker liquidates on this number, "
             f"and a liquidation closes EVERY hedge at once and leaves every "
             f"prop position naked together",
-            "hedge_margin_level", account_id=account_id,
+            "hedge_margin_level", account_id=None,
             detail={"margin_level": float(level), "floor": bad_at,
                     "equity": facts.get("equity"),
                     "margin": facts.get("margin")})
@@ -5018,7 +5051,7 @@ def _check_float(conn: sqlite3.Connection, account_id: int) -> None:
                f"instrument takes the float to zero" if to_zero else "")
             + ". The hedge account is the safety net and it is thinner than "
               "the book it is carrying: add funds, or lower the hedge ratio.",
-            "hedge_float_thin", account_id=account_id,
+            "hedge_float_thin", account_id=None,
             detail={"open_lots": open_lots, "capacity_lots": ceiling,
                     "equity": cap.get("equity"),
                     "dollars_to_zero": to_zero,
@@ -5385,7 +5418,7 @@ def prop_is_watching(conn: sqlite3.Connection,
     return True, ""
 
 
-def preflight(conn: sqlite3.Connection) -> dict:
+def preflight(conn: sqlite3.Connection, account_id: int | None = None) -> dict:
     """Will the next prop trade be hedged, and if not, why not?
 
     Named PREFLIGHT, not readiness: `state()` already returns a `readiness`
@@ -5425,8 +5458,14 @@ def preflight(conn: sqlite3.Connection) -> dict:
         rows.append({"key": key, "label": label, "state": state,
                      "value": (value or detail), "detail": detail, "fix": fix})
 
-    prop, hedge = _hb(conn, "prop"), _hb(conn, "hedge")
-    pf = (prop or {}).get("facts") or {}
+    # **EVERY OPEN CHALLENGE, NOT THE ONE THAT REPORTED LAST.** The rows below
+    # asked "the prop agent" about "the live lineage", and with two of each
+    # they compared one account's agent with another account's rules -- while
+    # the second agent could be dead with nothing here to say so.
+    # `account_id` narrows it to one, for an alert about that one.
+    lines = _prop_lines(conn, account_id)
+    many = len(lines) > 1
+    hedge = _hb(conn, "hedge")
     hf = (hedge or {}).get("facts") or {}
 
     # EVERY row below the agent rows is read out of a heartbeat, and a
@@ -5447,26 +5486,38 @@ def preflight(conn: sqlite3.Connection) -> dict:
              f"reporting]" if hedge_stale else "")
 
     # ---- the two agents ----------------------------------------------------
-    for role, hb in (("prop", prop), ("hedge", hedge)):
+    for role, hb, acct in [("prop", h, a) for a, h in lines] + [
+            ("hedge", hedge, None)]:
         age = _age(hb["last_ping"]) if hb else None
+        tail = f":{acct['account_id']}" if many and acct is not None else ""
+        name = (f"{role} #{acct['account_id']}" if tail else role)
+        key = f"{role}_agent{tail}"
         if hb is None:
-            check(f"{role}_agent", f"{role} agent", False, "never reported",
+            check(key, f"{name} agent", False, "never reported",
                   f"start the {role} agent from the setup window",
                   value="never seen")
         elif age is not None and age >= AGENT_STALE_SECONDS:
-            check(f"{role}_agent", f"{role} agent", False,
+            check(key, f"{name} agent", False,
                   f"last seen {age:.0f}s ago",
                   "the agent is not running, or cannot reach this host",
                   value=f"{age:.0f}s ago")
         elif not hb["session_alive"]:
-            check(f"{role}_agent", f"{role} agent", False,
+            check(key, f"{name} agent", False,
                   "running, but its terminal is not connected",
                   "check the MT5 terminal is open and logged in",
                   value="no terminal")
         else:
             login = (hb["facts"] or {}).get("broker_login") or "?"
-            check(f"{role}_agent", f"{role} terminal", True,
-                  f"{login} - online", "", value=f"{login} online")
+            problem = (hb["facts"] or {}).get("lineage_problem") or ""
+            if problem:
+                check(key, f"{name} agent", False,
+                      f"{hb['node_id']} is not linked to a challenge: "
+                      f"{problem}",
+                      "Funding Factory - Prop account - Test this account",
+                      value="not linked")
+            else:
+                check(key, f"{name} terminal", True,
+                      f"{login} - online", "", value=f"{login} online")
 
     # **WHOSE CLOCK.** `PairGuard._snapshot_covers` compares `prop_seen_at`,
     # stamped by the PROP host, against `pair.opened_at`, stamped by the HEDGE
@@ -5479,10 +5530,12 @@ def preflight(conn: sqlite3.Connection) -> dict:
     # `heartbeat()` measures each agent's own stamp against this host's clock,
     # so the difference between the two is the skew that actually matters.
     # Drawn only when it is big enough to reorder events a snapshot apart.
-    skews = {r: ((_hb(conn, r) or {}).get("facts") or {}).get("clock_skew_ms")
-             for r in ("prop", "hedge")}
-    if all(v is not None for v in skews.values()):
-        apart = abs(float(skews["prop"]) - float(skews["hedge"]))
+    skews = [((h or {}).get("facts") or {}).get("clock_skew_ms")
+             for _a, h in lines]
+    skews = [float(s) for s in skews if s is not None]
+    mine = ((hedge or {}).get("facts") or {}).get("clock_skew_ms")
+    if skews and mine is not None:
+        apart = max(abs(s - float(mine)) for s in skews)
         if apart > CLOCK_SKEW_WARN_MS:
             check("clock", "clocks", True,
                   f"the prop and hedge hosts' clocks are {apart:,.0f}ms apart "
@@ -5642,8 +5695,13 @@ def preflight(conn: sqlite3.Connection) -> dict:
                          if len(set(smap.values())) != 1 or len(smap) == 1
                          else f"{len(smap)} \u2192 {next(iter(smap.values()))}"))
 
-    if prop and pf.get("watch_symbol") and not pf.get("symbol_ok", True):
-        check("prop_symbol", "prop symbol", False,
+    for acct, hb in lines:
+        pf = (hb or {}).get("facts") or {}
+        if not pf.get("watch_symbol") or pf.get("symbol_ok", True):
+            continue
+        tail = f":{acct['account_id']}" if many and acct is not None else ""
+        check("prop_symbol" + tail, "prop symbol" + tail.replace(":", " #"),
+              False,
               f"{pf['watch_symbol']} does not exist at the prop broker",
               "a name this broker does not list means the watcher sees no "
               "trades at all and reports nothing wrong",
@@ -5661,18 +5719,24 @@ def preflight(conn: sqlite3.Connection) -> dict:
     #
     # The mandate carries the number now, so this compares what the agent is
     # actually using against the firm's terms for the stage that is running.
-    if prop and pf.get("max_loss_pct") is not None:
+    for acct, hb in lines:
+        pf = (hb or {}).get("facts") or {}
+        if pf.get("max_loss_pct") is None:
+            continue
+        tail = f":{acct['account_id']}" if many and acct is not None else ""
         mine = float(pf["max_loss_pct"])
-        m = hedger.mandate(conn) or {}
+        m = (hedger.mandate(conn, int(acct["account_id"]))
+             if acct is not None else None) or {}
         theirs = float(m.get("max_loss_points") or 0.0)
         src = pf.get("max_loss_from") or "?"
         stage = m.get("stage") or "stage"
+        mlk, mll = "max_loss" + tail, "max loss" + tail.replace(":", " #")
         if theirs <= 0:
-            check("max_loss", "max loss", True,
+            check(mlk, mll, True,
                   f"{mine:.2f}% from {src} - no open attempt to compare with",
                   "", warn=True, value=f"{mine:.2f}%")
         elif abs(mine - theirs) > 0.01:
-            check("max_loss", "max loss", False,
+            check(mlk, mll, False,
                   f"the agent is using {mine:.2f}%, the firm's {stage} limit "
                   f"is {theirs:.2f}%",
                   "restart the prop agent so it takes the line from the "
@@ -5680,7 +5744,7 @@ def preflight(conn: sqlite3.Connection) -> dict:
                   "unnoticed; a tighter one closes hedges on a live account",
                   value=f"{mine:.2f}% vs {theirs:.2f}%")
         else:
-            check("max_loss", "max loss", True,
+            check(mlk, mll, True,
                   f"{mine:.2f}% - the firm's {stage} limit, and the line K is "
                   f"sized from", "", value=f"{mine:.2f}%")
 
@@ -6021,7 +6085,9 @@ def preflight(conn: sqlite3.Connection) -> dict:
     # max-loss line close enough that one trade reaches it, a book too wide to
     # cross, a venue that is shut on one side and open on the other. None of
     # them stops anybody: the prop side is read-only and this is a monitor.
-    _trading_rows(conn, check, hf, pf)
+    for i, (acct, hb) in enumerate(lines or [(None, None)]):
+        _trading_rows(conn, check, hf, (hb or {}).get("facts") or {}, acct,
+                      f":{acct['account_id']}" if many else "", venue=(i == 0))
 
     worst = "bad" if any(r["state"] == "bad" for r in rows) else (
         "warn" if any(r["state"] == "warn" for r in rows) else "ok")
@@ -6077,7 +6143,7 @@ def _check_gate(conn: sqlite3.Connection, account_id: int,
         safety.clear_alert(conn, key)
         return
     try:
-        gate = preflight(conn)["gate"]
+        gate = preflight(conn, account_id)["gate"]
     except Exception:
         return                      # a monitor must never break the pipeline
     if gate["state"] != "blocked":
@@ -6097,7 +6163,54 @@ def _check_gate(conn: sqlite3.Connection, account_id: int,
                         "the next one will not be hedged, and why."})
 
 
-def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict) -> None:
+def _prop_lines(conn: sqlite3.Connection,
+                account_id: int | None = None) -> list[tuple]:
+    """(account, its own agent's heartbeat) for every open lineage.
+
+    Matched on the login first -- what the terminal IS -- then on the lineage
+    the agent says it is on. With nothing open the newest agent still shows,
+    against no account.
+    """
+    beats = []
+    for r in conn.execute("SELECT * FROM factory_heartbeat WHERE role='prop' "
+                          "ORDER BY last_ping DESC"):
+        d = dict(r)
+        try:
+            d["facts"] = json.loads(d["facts"] or "{}")
+        except (ValueError, TypeError):
+            d["facts"] = {}
+        beats.append(d)
+    ids = hedger.open_lineages(conn)
+    if account_id is not None:
+        ids = [i for i in ids if i == int(account_id)]
+    if not ids:
+        return [(None, beats[0])] if beats and account_id is None else [
+            (None, None)]
+    out, used = [], set()
+    for i in ids:
+        a = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                         (i,)).fetchone()
+        login = str(a["broker_login"] or "")
+        hit = next((b for b in beats if login
+                    and str(b["facts"].get("broker_login") or "") == login),
+                   None)
+        hit = hit or next((b for b in beats if b["node_id"] not in used
+                           and str(b["facts"].get("lineage") or "") == str(i)),
+                          None)
+        hit = hit or next((b for b in beats if b["node_id"] not in used
+                           and str(b["lineage_id"] or "") == str(i)), None)
+        # One challenge and one agent need no matching; that is every box
+        # before multi-hedge, where the config says `auto`.
+        if hit is None and len(hedger.open_lineages(conn)) == 1 and beats:
+            hit = beats[0]
+        if hit is not None:
+            used.add(hit["node_id"])
+        out.append((a, hit))
+    return out
+
+
+def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict,
+                  account, tail: str = "", venue: bool = True) -> None:
     """The conditions that make a trade EXPENSIVE rather than impossible.
 
     Split out because they answer a different question from the rows above.
@@ -6109,13 +6222,11 @@ def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict) -> None:
     construction and this host has never been able to place or close a prop
     order. A red row here is a sentence addressed to a person.
     """
-    # The live lineage, found the way `hedger.mandate` finds it: an account
-    # with a hedge ledger and no `closed_at`. Both halves matter -- the ladder's
-    # own funded accounts live in this table too.
-    account = conn.execute("""
-        SELECT a.* FROM prop_account a JOIN hedge_ledger l USING (account_id)
-         WHERE a.closed_at IS NULL
-         ORDER BY a.account_id DESC LIMIT 1""").fetchone()
+    # One lineage's lines, then -- once -- what they share: the hedge venue.
+    said = check
+
+    def check(key, label, *a, **k):
+        said(key + tail, label + tail.replace(":", " #"), *a, **k)
 
     # -- the day's loss line, which is closer than the max loss and resets ----
     #
@@ -6181,6 +6292,10 @@ def _trading_rows(conn: sqlite3.Connection, check, hf: dict, pf: dict) -> None:
                   "one more loser can end the attempt - this is the line K is "
                   "sized to return at",
                   warn=0.5 < left <= 1.5, value=f"{left:.2f}% left")
+
+    if not venue:
+        return
+    check = said
 
     # -- is the hedge venue actually open ------------------------------------
     #
@@ -6260,12 +6375,13 @@ def _gate(rows: list[dict], pol) -> dict:
     "blocked" on its own sends you looking through eight panels for something
     the row already knows.
     """
-    by_key = {r["key"]: r for r in rows}
     claimed = {k for _, _, keys in GATE_GROUPS for k in keys}
 
     groups = []
     for key, label, members in GATE_GROUPS:
-        mine = [by_key[m] for m in members if m in by_key]
+        # `daily_loss:2` is `daily_loss` for lineage 2.
+        mine = [r for m in members for r in rows
+                if r["key"].split(":")[0] == m]
         if key == "pairs" and not mine:
             # Nothing to say is the healthy reading here: no naked pair, no
             # unhedged pair, no drift. Say it, rather than leaving a hole in a
@@ -6286,7 +6402,7 @@ def _gate(rows: list[dict], pol) -> dict:
                        "fix": lead.get("fix") or "",
                        "rows": mine})
 
-    extra = [r for r in rows if r["key"] not in claimed]
+    extra = [r for r in rows if r["key"].split(":")[0] not in claimed]
     if extra:
         state = ("bad" if any(r["state"] == "bad" for r in extra)
                  else "warn" if any(r["state"] == "warn" for r in extra) else "ok")
@@ -7181,6 +7297,8 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
             "equity": facts.get("equity"),
             "currency": facts.get("currency") or "USD",
             "trade_allowed": facts.get("trade_allowed"),
+            "linked": facts.get("lineage"),
+            "link_problem": facts.get("lineage_problem") or "",
         })
 
     stats = conn.execute("""
@@ -7216,6 +7334,9 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
                    p.state AS pair_state
               FROM factory_event e
               LEFT JOIN hedge_position p ON p.prop_ticket = e.prop_ticket
+                   AND COALESCE(NULLIF(json_extract(e.payload,
+                                '$.lineage_id'), ''), p.account_id)
+                       = CAST(p.account_id AS TEXT)
              WHERE e.kind = 'HEDGE_REFUSED'
              ORDER BY e.event_id DESC LIMIT 12""").fetchall():
         try:
@@ -7964,13 +8085,26 @@ def _stage_login(conn: sqlite3.Connection, account_id: int,
     readings of a new set of books can overlap the last of the old by a
     heartbeat or two while the terminal is being swapped.
     """
-    row = conn.execute("""
+    # **SEVERAL PROP ROLES REPORT IN ONE WINDOW NOW**, and the busiest is
+    # simply the one that was up longest -- another account's curve under
+    # this one's name. So: never a login another account holds, and this
+    # account's own whenever it was reporting.
+    rows = conn.execute("""
         SELECT broker_login, COUNT(*) n FROM agent_equity
          WHERE role='prop' AND at_ts >= ?
            AND (? IS NULL OR at_ts <= ?)
-         GROUP BY broker_login ORDER BY n DESC LIMIT 1
-    """, (opened_at, closed_at, closed_at)).fetchone()
-    return row["broker_login"] if row else None
+         GROUP BY broker_login ORDER BY n DESC
+    """, (opened_at, closed_at, closed_at)).fetchall()
+    owner = {str(r["broker_login"]): int(r["account_id"])
+             for r in conn.execute("SELECT account_id, broker_login "
+                                   "  FROM prop_account")}
+    seen = [r["broker_login"] for r in rows
+            if owner.get(str(r["broker_login"]), int(account_id))
+            == int(account_id)]
+    own = [x for x in seen if owner.get(str(x)) == int(account_id)]
+    if own and closed_at is None:
+        return own[0]
+    return seen[0] if seen else None
 
 
 def journey_curve(conn: sqlite3.Connection, account_id: int) -> dict:
@@ -9025,6 +9159,24 @@ def _percentile(conn: sqlite3.Connection, column: str, pct: float) -> float:
         f"SELECT {column} v FROM hedge_position WHERE {column} IS NOT NULL "
         f"ORDER BY {column} LIMIT 1 OFFSET ?", (offset,)).fetchone()
     return float(row["v"] or 0.0)
+
+
+def _which_lineage(conn: sqlite3.Connection,
+                   asked) -> tuple[int | None, str]:
+    """The lineage an irreversible operation is about.
+
+    **UNNAMED IS ONLY AN ANSWER WHILE THERE IS ONE.** It used to mean "the
+    newest", so BLOWN pressed on the card of account 1 settled account 2.
+    """
+    if asked:
+        return int(asked), ""
+    ids = hedger.open_lineages(conn)
+    if len(ids) == 1:
+        return ids[0], ""
+    if not ids:
+        return None, "no active factory lineage"
+    return None, (f"{len(ids)} lineages are open "
+                  f"({', '.join(map(str, ids))}) -- say which account_id")
 
 
 def _active_id(conn: sqlite3.Connection) -> int | None:

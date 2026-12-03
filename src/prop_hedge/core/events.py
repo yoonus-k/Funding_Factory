@@ -258,6 +258,10 @@ class Event:
             # the same position still get different keys.
             return (f"{self.kind.value}:{self.prop_ticket}:"
                     f"{self.volume}:{self.volume_closed}")
+        if self.kind in (Kind.HEDGE_CLOSE_REQUESTED, Kind.HEDGE_CONFIRMED):
+            # A request may be made twice: the first can be refused by the
+            # broker. Acting twice is prevented by the pair's state.
+            return f"{self.kind.value}:{self.prop_ticket}:{self.at.isoformat()}"
 
         return f"{self.kind.value}:{self.prop_ticket}"
 

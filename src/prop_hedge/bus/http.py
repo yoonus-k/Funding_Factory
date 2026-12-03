@@ -193,13 +193,13 @@ class HttpBus:
         except Exception as exc:
             log.debug("cannot read the outbox: %s", exc)
             return False
-        return bool(head) and head[0].key != ev.key
+        return bool(head) and self.store.row_key(head[0]) != self.store.row_key(ev)
 
     def _still_queued(self, ev: Event) -> bool:
         """Did THIS event get out? The caller asked about its own event, not
         about whether the backlog cleared."""
         try:
-            return any(q.key == ev.key for q in self.store.unsent(limit=1000))
+            return any(self.store.row_key(q) == self.store.row_key(ev) for q in self.store.unsent(limit=1000))
         except Exception:
             return True
 
@@ -210,7 +210,7 @@ class HttpBus:
                 # Belt and braces. Nothing queues these any more, but rows left
                 # by an older build must not be replayed as if they described
                 # the account now -- mark them done and move on.
-                self.store.mark_sent([ev.key])
+                self.store.mark_event_sent(ev)
                 continue
             if self._flush_one(ev):
                 sent += 1
@@ -367,10 +367,10 @@ class HttpBus:
         try:
             self._post("/factory/events", {"events": [ev.to_dict()]})
         except Exception as exc:
-            self.store.mark_failed(ev.key, str(exc))
+            self.store.mark_failed(self.store.row_key(ev), str(exc))
             log.debug("publish queued, not delivered: %s", exc)
             return False
-        self.store.mark_sent([ev.key])
+        self.store.mark_event_sent(ev)
         return True
 
     def _drop(self) -> None:

@@ -2020,15 +2020,21 @@ def cmd_factory_mandate(_args) -> int:
     when an agent says it is refusing to hedge."""
     with get_db() as conn:
         _ensure(conn)
-        m = hedger.mandate(conn)
-    if m is None:
+        every = hedger.mandates(conn)
+    if not every:
         print("no mandate: no factory lineage is open")
         return 0
+    for m in every:
+        _print_mandate(m)
+    return 0
+
+
+def _print_mandate(m: dict) -> None:
+    print(f"lineage {m['lineage_id']}")
     for k in ("lineage_id", "stage", "k_per_percent",
               "hedge_ratio", "max_hedge_lots", "version", "ttl_seconds",
               "symbol_map", "revoked", "execute", "require_confirm"):
         print(f"  {k:<18} {m[k]}")
-    return 0
 
 
 # ---------------------------------------------------------------------------

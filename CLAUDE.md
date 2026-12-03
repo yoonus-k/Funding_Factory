@@ -2159,6 +2159,20 @@ somebody else's lineage. `lineage_id: auto` is therefore right for every prop
 role again, and the hedge is always `auto`. An older host answers 404 and the
 old rules in `mandate.acquire` still apply.
 
+**THE 3 DEC SWEEP: what still assumed one lineage.** The AGENT's `pair` table
+is keyed `(prop_ticket, lineage_id)` now, as the server has been since v47, and
+an event key gains `@lineage` only on a real clash (`Store.row_key`,
+`factory._event_key`) so every stored key still matches its replays.
+`PairGuard.sweep` judges a pair against ITS OWN lineage's snapshot time -- the
+other account's newer snapshot used to count as proof and closed the hedge. A
+close needs no mandate; only an entry does, and an unknown lineage is fetched
+once before it is refused. `advance`, `graduate`, `edit` and `delete` refuse an
+unnamed account while several are open (`_which_lineage`); the page always
+names it. `preflight` has a row per open lineage (`max_loss:2`), matched to its
+own agent by login (`_prop_lines`). In the window `_all_agents` is the ONE list
+of what this machine runs; closing used to stop only the account on screen.
+`tests/agent/test_two_accounts_one_hedge.py` drives the real hedge loop.
+
 **A LINEAGE THAT ENDS BRINGS ITS COVER HOME.** `blow` settled the
 ledger, retired it and closed the account while saying nothing to the
 terminal, so the mirrors stayed open -- the stage booked

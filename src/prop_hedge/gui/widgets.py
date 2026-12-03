@@ -609,7 +609,8 @@ class LogView(tk.Frame):
             self.text.see("end")
 
     def _shows(self, role: str, line: str) -> bool:
-        if self.filter.value != "all" and role != self.filter.value:
+        if self.filter.value != "all" and not role.startswith(
+                self.filter.value):
             return False
         q = self.query.get().strip().lower()
         return not q or q in line.lower() or q in role

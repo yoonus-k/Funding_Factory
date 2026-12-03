@@ -118,6 +118,7 @@ class App(tk.Tk):
         self.after(400, self._tick)
         self.after(600, self._preflight_loop)
         self.work(sys_.find_terminals, self._got_terminals)
+        self.work(sys_.find_leftovers, self._adopt_leftovers)
         self.protocol("WM_DELETE_WINDOW", self._close)
         install_clipboard(self)
         self.bind("<Control-s>", lambda _e: self._save())
@@ -205,7 +206,7 @@ class App(tk.Tk):
         tk.Frame(side, bg=SURFACE).pack(fill="both", expand=True)
         run = tk.Frame(side, bg=SURFACE)
         run.pack(fill="x", padx=GUTTER - PAD, pady=GUTTER)
-        self.run_btn = Button(run, "Start both agents", self._start_both,
+        self.run_btn = Button(run, "Start all agents", self._start_both,
                               kind="primary")
         self.run_btn.pack(fill="x")
         self.run_note = label(run, "", font="tiny", fg=FAINT, bg=SURFACE,
@@ -324,16 +325,13 @@ class App(tk.Tk):
         self.verdict.pack(fill="x", **pad)
 
         agents = Card(body, "Agents",
-                      "two processes, because MetaTrader5 binds one process to "
-                      "one terminal")
+                      "one process per account, because MetaTrader5 binds one "
+                      "process to one terminal")
         agents.pack(fill="x", **pad)
+        self.agents_box = tk.Frame(agents.body, bg=SURFACE)
+        self.agents_box.pack(fill="x")
         self.agent_rows = {}
-        for i, (role, agent, what) in enumerate((
-                ("prop", self.prop_agent, "watches the challenge · read-only"),
-                ("hedge", self.hedge_agent, "places the mirror · trades"))):
-            if i:
-                hline(agents.body, pady=GAP)
-            self.agent_rows[role] = self._agent_row(agents.body, role, agent, what)
+        self._draw_agent_rows()
 
         arm = Card(body, "Arming", "both this machine and the dashboard must agree")
         arm.pack(fill="x", **pad)
@@ -361,6 +359,67 @@ class App(tk.Tk):
         self.pf_list.pack(fill="x")
         self.pf_hint = pf.hint_label
         return page
+
+    def _all_agents(self) -> list[tuple[str, object, str]]:
+        """Every agent this machine runs: one per prop account, and the hedge
+        where the hedge lives. The ONE list -- stop, close, the rows and the
+        counts all read it, because each used to keep its own idea and the
+        window closed leaving accounts running."""
+        out = []
+        for n in self.slots:
+            if n not in self.prop_agents:
+                self.prop_agents[n] = sys_.make_agent(
+                    "prop", sys_.prop_config(n), self.logq)
+            out.append((f"prop {n}" if len(self.slots) > 1 else "prop",
+                        self.prop_agents[n],
+                        "watches the challenge · read-only"))
+        if self.has_hedge:
+            out.append(("hedge", self.hedge_agent,
+                        "places the mirror · trades"))
+        return out
+
+    def _running(self) -> list:
+        known = [a for _n, a, _w in self._all_agents()]
+        # And any whose account was removed, or a hedge switched off here.
+        known += [a for a in (*self.prop_agents.values(), self.hedge_agent)
+                  if a not in known]
+        return [a for a in known if a.running]
+
+    def _stop_all(self) -> list:
+        """Stop every agent, together. Returns the ones that would not."""
+        ags = self._running()
+        ts = [threading.Thread(target=a.stop, daemon=True) for a in ags]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(timeout=15)
+        return [a for a in ags if a.running]
+
+    def _adopt_leftovers(self, found: object) -> None:
+        """Agents an earlier window left running become this window's."""
+        if not isinstance(found, dict) or "error" in found:
+            return
+        got = []
+        for name, ag, _w in self._all_agents():
+            pid = found.get(ag.cfg.name)
+            if pid and not ag.running:
+                ag.foreign = pid
+                got.append(name)
+        if got:
+            self.say(f"{', '.join(got)} still running from an earlier window "
+                     f"— Stop works on it")
+
+    def _draw_agent_rows(self) -> None:
+        box = getattr(self, "agents_box", None)
+        if box is None:
+            return
+        for w in box.winfo_children():
+            w.destroy()
+        self.agent_rows = {}
+        for i, (name, agent, what) in enumerate(self._all_agents()):
+            if i:
+                hline(box, pady=GAP)
+            self.agent_rows[name] = self._agent_row(box, name, agent, what)
 
     def _agent_row(self, parent: tk.Misc, role: str, agent: sys_.Agent,
                    what: str) -> dict:
@@ -714,6 +773,17 @@ class App(tk.Tk):
         self.slot_values[self.slot] = {
             k: self.v[k].get() for k in self.SLOT_FIELDS}
 
+    def _slot_from_disk(self, n: int) -> dict[str, str]:
+        """Account `n`'s own fields. Save writes every account, and one that
+        had not been opened yet was written with the values of the one on
+        screen -- its terminal, its login, its lineage."""
+        vals = (sys_.read_configs(n) or {}).get("values") or {}
+        got = {k: vals.get(k, "") for k in self.SLOT_FIELDS}
+        got["p_pass"] = sys_.stored_secret(sys_.prop_password_env(n))
+        got["lineage"] = got["lineage"] or "auto"
+        self.slot_values[n] = got
+        return got
+
     def _load_slot(self, n: int) -> None:
         """Put account `n` in the boxes.
 
@@ -725,15 +795,7 @@ class App(tk.Tk):
         self._loading = True
         try:
             if n not in self.slot_values:
-                vals = (sys_.read_configs(n) or {}).get("values") or {}
-                self.slot_values[n] = {k: vals.get(k, "")
-                                       for k in self.SLOT_FIELDS}
-                # Its own password: without this a test of account 2 sent an
-                # empty one.
-                self.slot_values[n]["p_pass"] = sys_.stored_secret(
-                    sys_.prop_password_env(n))
-                self.slot_values[n]["lineage"] = (
-                    self.slot_values[n]["lineage"] or "auto")
+                self._slot_from_disk(n)
             for k, val in self.slot_values[n].items():
                 if k in self.v:
                     self.v[k].set(val)
@@ -787,6 +849,8 @@ class App(tk.Tk):
         self.say(f"prop account {n} removed")
 
     def _draw_slot_bar(self) -> None:
+        if len(self.agent_rows) != len(self._all_agents()):
+            self._draw_agent_rows()
         bar = getattr(self, "slot_bar", None)
         if bar is None:
             return
@@ -1168,20 +1232,21 @@ class App(tk.Tk):
 
     def _local_rows(self) -> list[dict]:
         rows = []
-        for role, agent in (("prop", self.prop_agent),
-                            ("hedge", self.hedge_agent)):
+        for name, agent, _w in self._all_agents():
             rows.append({
                 "state": "ok" if agent.running else "bad",
-                "label": f"{role} agent",
+                "label": f"{name} agent",
                 "detail": (f"running · {agent.uptime}" if agent.running
                            else agent.last_exit or "not started"),
                 "fix": "" if agent.running else "start it from the sidebar"})
-        saved = (sys_.AGENTS / "hedge.yaml").exists()
+        saved = all(a.cfg.exists() for _n, a, _w in self._all_agents())
         rows.append({"state": "ok" if saved and not self.dirty else "bad",
                      "label": "configuration",
                      "detail": "saved" if saved and not self.dirty else
                                ("unsaved changes" if saved else "never saved"),
                      "fix": "" if saved and not self.dirty else "press Save"})
+        if not self.has_hedge:
+            return rows                 # arming belongs to the hedge's machine
         rows.append({"state": "warn" if not self.execute else "ok",
                      "label": "arming",
                      "detail": {"shadow": "SHADOW — nothing reaches a broker",
@@ -1216,11 +1281,10 @@ class App(tk.Tk):
         listening on spends its first seconds retrying. With several prop
         accounts that is several roles retrying at once.
         """
-        if self._any_prop_running() or self.hedge_agent.running:
-            for ag in self.prop_agents.values():
-                ag.stop()
-            self.hedge_agent.stop()
-            self.say("all agents stopped")
+        if self._running():
+            left = self._stop_all()
+            self.say("all agents stopped" if not left else
+                     f"COULD NOT STOP: {', '.join(a.tag for a in left)}")
             return
         # On a prop-only machine there is no hedge to bind first, and
         # waiting for one that cannot start would stop the prop roles
@@ -1274,6 +1338,17 @@ class App(tk.Tk):
                      ", ".join(lbl for _k, lbl in missing) + " still empty")
             return
 
+        self._stash_slot()
+        if (why := sys_.slot_conflict(
+                {n: (self.slot_values.get(n)
+                     or (sys_.read_configs(n) or {}).get("values") or {})
+                 for n in self.slots},
+                values if self.has_hedge else None)):
+            self.show("prop")
+            self.say("cannot save — " + why)
+            messagebox.showerror("Cannot save", why)
+            return
+
         # **EVERY ACCOUNT, NOT JUST THE ONE ON SCREEN.** The fields show
         # one at a time; the file set has to describe all of them, or
         # switching tabs and pressing Save would quietly drop whichever
@@ -1281,7 +1356,8 @@ class App(tk.Tk):
         self._stash_slot()
         for i, n in enumerate(self.slots):
             per = dict(values)
-            per.update(self.slot_values.get(n, {}))
+            per.update(self.slot_values.get(n)
+                       or self._slot_from_disk(n))
             sys_.write_configs(per, slot=n, prop_only=(i > 0),
                                execute=self.execute, confirm=self.confirm,
                                local=self.local)
@@ -1295,11 +1371,11 @@ class App(tk.Tk):
         # the password every agent tries.
         for n in self.slots:
             per = dict(values)
-            per.update(self.slot_values.get(n, {}))
+            per.update(self.slot_values.get(n) or {})
             sys_.store_secret(sys_.prop_password_env(n), per.get("p_pass", ""))
         for n in self.slots:
             per = dict(values)
-            per.update(self.slot_values.get(n, {}))
+            per.update(self.slot_values.get(n) or {})
             sys_.remember(per, self.winfo_geometry(), slot=n)
         self.dirty = False
         self._draw_dirty()
@@ -1388,10 +1464,8 @@ class App(tk.Tk):
         self.after(120, self._drain)
 
     def _tick(self) -> None:
-        running = sum(ag.running for ag in self.prop_agents.values())
-        want = len(self.slots)
-        if self.has_hedge:
-            running, want = running + self.hedge_agent.running, want + 1
+        running = len(self._running())
+        want = len(self._all_agents())
         for role, row in self.agent_rows.items():
             agent: sys_.Agent = row["agent"]
             alive = agent.running
@@ -1430,20 +1504,25 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------
     def _close(self) -> None:
-        if (self.prop_agent.running or self.hedge_agent.running) \
-                and not messagebox.askyesno(
-                    "Agents are running",
-                    "Stop both agents and close?\n\nAny live hedges keep their "
-                    "mirrored SL/TP and will still exit where the prop trade "
-                    "does — but nothing will be watching them."):
+        live = self._running()
+        if live and not messagebox.askyesno(
+                "Agents are running",
+                f"Stop {len(live)} agent{'s' if len(live) > 1 else ''} and "
+                f"close?\n\nAny live hedges keep their "
+                "mirrored SL/TP and will still exit where the prop trade "
+                "does — but nothing will be watching them."):
             return
         try:
             sys_.remember({k: v.get() for k, v in self.v.items()},
                           self.winfo_geometry(), slot=self.slot)
         except Exception:
             pass
-        self.prop_agent.stop()
-        self.hedge_agent.stop()
+        left = self._stop_all()
+        if left and not messagebox.askyesno(
+                "Still running",
+                f"Could not stop: {', '.join(a.tag for a in left)}.\n\n"
+                f"Close anyway and leave running?"):
+            return
         self.destroy()
 
 

@@ -418,7 +418,7 @@ class TestTheGuardComparesWhatItAskedFor:
             session = Sess()
             execute = True
 
-        pair = type("P", (), {
+        pair = type("P", (), {"pk": (1, ""),
             "prop_ticket": 1, "hedge_ticket": 1, "symbol": "XAUUSDr",
             "lots": 0.35, "prop_sl": 2646.855, "prop_tp": 2657.561,
             "prop_entry": None, "state": "open", "note": None,

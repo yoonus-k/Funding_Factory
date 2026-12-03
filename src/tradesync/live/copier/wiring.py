@@ -454,13 +454,19 @@ def restart_agent(role: str = "prop") -> tuple[bool, str]:
 # Verifying
 # ---------------------------------------------------------------------------
 
-def _seen_login(conn: sqlite3.Connection) -> tuple[str, bool]:
+def _seen_login(conn: sqlite3.Connection, want="") -> tuple[str, bool]:
     """What the prop agent says it is attached to, and whether its session is up."""
-    row = conn.execute(
+    rows = conn.execute(
         "SELECT session_alive, facts FROM factory_heartbeat WHERE role='prop' "
-        "ORDER BY last_ping DESC LIMIT 1").fetchone()
-    if row is None:
+        "ORDER BY last_ping DESC").fetchall()
+    if not rows:
         return "", False
+    # Several prop agents report; the one on the login we asked for is the
+    # answer, and only failing that whoever spoke last.
+    row = next((r for r in rows if want and
+                f'"broker_login": {want}' in (r["facts"] or "")
+                or want and f'"broker_login": "{want}"' in (r["facts"] or "")),
+               rows[0])
     try:
         facts = json.loads(row["facts"] or "{}")
     except (ValueError, TypeError):
@@ -484,7 +490,7 @@ def _verify(open_conn, want: str) -> dict:
         time.sleep(VERIFY_EVERY_SECONDS)
         try:
             with open_conn() as conn:
-                saw, alive = _seen_login(conn)
+                saw, alive = _seen_login(conn, want)
         except Exception:                                  # noqa: BLE001
             continue
         if alive and saw == str(want):

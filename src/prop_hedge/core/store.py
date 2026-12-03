@@ -38,9 +38,14 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE INDEX IF NOT EXISTS outbox_unsent ON outbox (sent_at) WHERE sent_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS pair (
-    prop_ticket   INTEGER PRIMARY KEY,
+    -- **THE KEY IS BOTH.** Two firms' brokers number tickets from their own
+    -- counters. Keyed on the ticket alone, the second account's trade found
+    -- the first one's row, read as already handled, and ran unhedged; its
+    -- close then closed the wrong hedge. The server has been keyed on both
+    -- since v47. An older store is rebuilt by `_rebuild_pair_key`.
+    prop_ticket   INTEGER NOT NULL,
     hedge_ticket  INTEGER,
-    lineage_id    TEXT,
+    lineage_id    TEXT NOT NULL DEFAULT '',
     symbol        TEXT NOT NULL,
     prop_side     TEXT NOT NULL,
     hedge_side    TEXT NOT NULL,
@@ -82,7 +87,8 @@ CREATE TABLE IF NOT EXISTS pair (
     opened_at     TEXT,
     closed_at     TEXT,
     detect_latency_ms REAL,
-    fill_latency_ms   REAL
+    fill_latency_ms   REAL,
+    PRIMARY KEY (prop_ticket, lineage_id)
 );
 CREATE INDEX IF NOT EXISTS pair_state ON pair (state);
 
@@ -146,6 +152,10 @@ class Pair:
     detect_latency_ms: float | None = None
     fill_latency_ms: float | None = None
 
+    @property
+    def pk(self) -> tuple[int, str]:
+        return (self.prop_ticket, self.lineage_id or "")
+
 
 class Store:
     def __init__(self, path: str | Path) -> None:
@@ -161,6 +171,50 @@ class Store:
                 self.conn.execute(ddl)
             except sqlite3.OperationalError:
                 pass            # already there: the common case by far
+        self._rebuild_pair_key()
+
+    def _rebuild_pair_key(self) -> None:
+        """Move a store keyed on the ticket alone to (ticket, lineage)."""
+        keyed = [r["name"] for r in self.conn.execute("PRAGMA table_info(pair)")
+                 if r["pk"]]
+        if "lineage_id" in keyed:
+            return
+        ddl = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS pair ("):]
+        ddl = ddl[:ddl.index(");") + 2].replace(
+            "CREATE TABLE IF NOT EXISTS pair (", "CREATE TABLE pair_new (")
+        have = [r["name"] for r in self.conn.execute("PRAGMA table_info(pair)")]
+        take = ", ".join("COALESCE(lineage_id, '')" if c == "lineage_id" else c
+                         for c in have)
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(ddl)
+            self.conn.execute(f"INSERT INTO pair_new ({', '.join(have)}) "
+                              f"SELECT {take} FROM pair")
+            self.conn.execute("DROP TABLE pair")
+            self.conn.execute("ALTER TABLE pair_new RENAME TO pair")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS pair_state "
+                              "ON pair (state)")
+            self.conn.execute("COMMIT")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
+
+    def row_key(self, ev: Event) -> str:
+        """The key this event is stored under.
+
+        `Event.key` is kind and ticket, and two accounts can share a ticket.
+        Only then is the lineage added: the first event keeps the plain key,
+        so nothing already stored is orphaned and no replay looks new.
+        """
+        lid = str(ev.lineage_id or "")
+        if not lid:
+            return ev.key
+        r = self.conn.execute("SELECT payload FROM outbox WHERE key=?",
+                              (ev.key,)).fetchone()
+        if r is None:
+            return ev.key
+        theirs = str(json.loads(r["payload"]).get("lineage_id") or "")
+        return ev.key if theirs in ("", lid) else f"{ev.key}@{lid}"
 
     def close(self) -> None:
         self.conn.close()
@@ -176,7 +230,7 @@ class Store:
         cur = self.conn.execute(
             "INSERT OR IGNORE INTO outbox (key, kind, payload, created_at) "
             "VALUES (?,?,?,?)",
-            (ev.key, ev.kind.value, json.dumps(ev.to_dict()), _now()))
+            (self.row_key(ev), ev.kind.value, json.dumps(ev.to_dict()), _now()))
         inserted = cur.rowcount > 0
         # A snapshot is STATE, not a transition: it must always be applied even
         # if an identically-keyed row somehow exists. See Event.dedupe.
@@ -196,7 +250,8 @@ class Store:
         cur = self.conn.execute(
             "INSERT OR IGNORE INTO outbox (key, kind, payload, created_at, "
             "sent_at) VALUES (?,?,?,?,?)",
-            (ev.key, ev.kind.value, json.dumps(ev.to_dict()), _now(), _now()))
+            (self.row_key(ev), ev.kind.value, json.dumps(ev.to_dict()),
+             _now(), _now()))
         return cur.rowcount > 0 or not ev.dedupe
 
     def unsent(self, limit: int = 200) -> list[Event]:
@@ -214,6 +269,9 @@ class Store:
             "SELECT payload FROM outbox WHERE sent_at IS NULL "
             "ORDER BY created_at, rowid LIMIT ?", (limit,)).fetchall()
         return [Event.from_dict(json.loads(r["payload"])) for r in rows]
+
+    def mark_event_sent(self, ev: Event) -> None:
+        self.mark_sent([self.row_key(ev)])
 
     def mark_sent(self, keys: list[str]) -> None:
         if not keys:
@@ -246,9 +304,8 @@ class Store:
                 state, note, reduce_lots, opened_at, closed_at,
                 detect_latency_ms, fill_latency_ms)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(prop_ticket) DO UPDATE SET
+            ON CONFLICT(prop_ticket, lineage_id) DO UPDATE SET
                 hedge_ticket=excluded.hedge_ticket,
-                lineage_id=excluded.lineage_id,
                 lots=excluded.lots,
                 prop_entry=excluded.prop_entry,
                 hedge_entry=excluded.hedge_entry,
@@ -261,17 +318,28 @@ class Store:
                 closed_at=excluded.closed_at,
                 detect_latency_ms=COALESCE(excluded.detect_latency_ms, pair.detect_latency_ms),
                 fill_latency_ms=COALESCE(excluded.fill_latency_ms, pair.fill_latency_ms)
-        """, (p.prop_ticket, p.hedge_ticket, p.lineage_id, p.symbol,
+        """, (p.prop_ticket, p.hedge_ticket, p.lineage_id or "", p.symbol,
               p.prop_side.value, p.hedge_side.value, p.order_type.value, p.lots,
               p.k_at_open, p.prop_entry, p.hedge_entry, p.basis_points,
               p.prop_sl, p.prop_tp, p.hedge_sl, p.hedge_tp, p.state, p.note,
               p.reduce_lots, p.opened_at, p.closed_at, p.detect_latency_ms,
               p.fill_latency_ms))
 
-    def get_pair(self, prop_ticket: int) -> Pair | None:
-        r = self.conn.execute("SELECT * FROM pair WHERE prop_ticket=?",
-                              (prop_ticket,)).fetchone()
-        return _row_to_pair(r) if r else None
+    def get_pair(self, prop_ticket: int,
+                 lineage_id: str | None = None) -> Pair | None:
+        """The pair for this ticket ON THIS LINEAGE.
+
+        No lineage named, or a row that names none, is a single-account box or
+        an older agent, and the ticket is enough. Two rows and no lineage to
+        choose by is None: the wrong one's hedge is the one that gets closed.
+        """
+        rows = self.conn.execute("SELECT * FROM pair WHERE prop_ticket=?",
+                                 (prop_ticket,)).fetchall()
+        lid = str(lineage_id or "")
+        if lid:
+            rows = ([r for r in rows if r["lineage_id"] == lid]
+                    or [r for r in rows if not r["lineage_id"]])
+        return _row_to_pair(rows[0]) if len(rows) == 1 else None
 
     def pair_by_hedge(self, hedge_ticket: int) -> Pair | None:
         r = self.conn.execute("SELECT * FROM pair WHERE hedge_ticket=?",
@@ -285,12 +353,15 @@ class Store:
             LIVE_STATES).fetchall()
         return [_row_to_pair(r) for r in rows]
 
-    def set_state(self, prop_ticket: int, state: str, note: str | None = None) -> None:
+    def set_state(self, pair: "Pair | int", state: str,
+                  note: str | None = None) -> None:
+        ticket, lid = ((pair.prop_ticket, pair.lineage_id or "")
+                       if isinstance(pair, Pair) else (pair, None))
         self.conn.execute(
             "UPDATE pair SET state=?, note=COALESCE(?, note), "
             "closed_at=CASE WHEN ?='closed' THEN ? ELSE closed_at END "
-            "WHERE prop_ticket=?",
-            (state, note, state, _now(), prop_ticket))
+            "WHERE prop_ticket=? AND (? IS NULL OR lineage_id=?)",
+            (state, note, state, _now(), ticket, lid, lid))
 
     # -- kv ---------------------------------------------------------------
     def put(self, k: str, v: str) -> None:

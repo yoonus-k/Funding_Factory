@@ -59,9 +59,10 @@ class DirectBus:
         self.mirror = mirror
 
         # How often to ask the control host for anything the peer failed to
-        # deliver directly. Seconds, not milliseconds: this is a safety net, not
-        # a transport.
-        self.mirror_poll_seconds = 5.0
+        # deliver directly. It was a safety net at five seconds -- and then a
+        # prop account moved to ANOTHER machine, whose fills can only arrive
+        # this way, and every one of them was hedged up to five seconds late.
+        self.mirror_poll_seconds = 0.5
         self._last_mirror_poll = 0.0
 
         self._q: Queue[Event] = Queue()

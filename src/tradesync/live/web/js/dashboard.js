@@ -5595,7 +5595,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                 const state = q.state === 'held'
                     ? '<span class="bad">held</span>' : q.state;
                 return `<tr>
-                    <td class="num lead">${q.prop_ticket}</td>
+                    <td class="num lead">${q.prop_ticket}${
+                        (d.lineages || []).length > 1 && q.account_id
+                            ? ` <span class="share">#${q.account_id}</span>` : ''}</td>
                     <td class="num">${q.hedge_ticket ?? '<span class="unset">—</span>'}</td>
                     <td>${q.prop_side ?? '?'} → <b>${q.hedge_side ?? '?'}</b></td>
                     <td class="num">${fNum(q.lots, 2)}</td>
@@ -5607,10 +5609,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td class="num">${fNum(q.k_at_open, 2)}</td>
                     <td>${state}</td>
                     <td>${(q.state === 'held' || q.state === 'pending') && pol.require_confirm
-                        ? `<button class="act" data-act="factory-confirm" data-id="${q.prop_ticket}"
+                        ? `<button class="act" data-act="factory-confirm" data-id="${q.prop_ticket}" data-acct="${q.account_id ?? ''}"
                                    title="Release this hedge to the agent">✔ send</button>` : ''
                       }${q.hedge_ticket && !['closed','refused','token'].includes(q.state)
-                        ? `<button class="act warn" data-act="factory-close" data-id="${q.prop_ticket}"
+                        ? `<button class="act warn" data-act="factory-close" data-id="${q.prop_ticket}" data-acct="${q.account_id ?? ''}"
                                    title="Close this mirror NOW. The only alternative was a VNC session to the hedge terminal. There is no button for the prop leg: the prop side is read-only — close that trade on the MASTER and the copier closes the prop copy.">✕ close hedge</button>` : ''}</td>
                 </tr>`;
             }).join('');
@@ -5714,7 +5716,10 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('factory-roles').innerHTML = roles.length
                 ? roles.map(n => `<tr>
                     <td class="lead">${n.node_id}</td>
-                    <td>${n.role}</td>
+                    <td>${n.role}${n.role === 'prop' && n.linked && !n.link_problem
+                        ? ` <span class="share">#${escapeHtml(n.linked)}</span>` : ''}${
+                        n.link_problem && n.status === 'online'
+                        ? ` <span class="bad" title="${escapeHtml(n.link_problem)}">not linked</span>` : ''}</td>
                     <td class="${n.status === 'online' ? 'good' : 'bad'}">${n.status}</td>
                     <td class="${n.session_alive ? 'good' : 'bad'}">${
                         n.session_alive ? 'linked' : 'NO MT5 LINK'}</td>
@@ -7903,7 +7908,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                and the same wiring phase runs. All optional: a firm that keeps
                the login, or a stage change being recorded after the fact, just
                leaves them blank. */
-            const body = { outcome: 'passed' };
+            const body = { outcome: 'passed', account_id: L.account_id };
             const list = (await loadTerminals()).filter(t => !t.is_master);
             if (list.length) {
                 const got = await ask(`Account ${L.account_id} passed ${L.stage}`, [
@@ -7942,7 +7947,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (!confirm(`Account ${L.account_id} BLOWN at ${L.stage}.\n\n`
                 + `It will settle at about ${L.net_if_it_fails_now.toFixed(2)} `
                 + `— the model says ~0.\n\nThis closes the lineage. Irreversible.`)) return;
-            const result = await post('/factory/advance', { outcome: 'blown' });
+            const result = await post('/factory/advance',
+                { outcome: 'blown', account_id: L.account_id });
             if (result) {
                 toast(`lineage closed, net ${result.net_result.toFixed(2)}`,
                       Math.abs(result.net_result) < 50 ? 'good' : 'bad');
@@ -7996,7 +8002,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                 + `\n\nIt becomes risk-free capital and leaves the factory: `
                 + `hedging stops and the mandate is revoked. Seat it on the `
                 + `ladder when you are ready.`)) return;
-            const result = await post('/factory/graduate', { net: banked });
+            const result = await post('/factory/graduate',
+                { net: banked, account_id: L.account_id });
             if (result) {
                 toast((result.unrecovered > 0.005
                        ? `graduated owing ${fNum(result.unrecovered, 2)} \u2014 carry it into the next lineage`
@@ -8321,7 +8328,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                   hint: 'blank keeps the one already stored in that terminal' },
             ], 'Wire it');
             if (!got) return;
-            const result = await post('/factory/wire', got);
+            const result = await post('/factory/wire',
+                Object.assign({ account_id: L.account_id }, got));
             if (!result) return;
             wiringToast(result);
             renderFactory();
@@ -8565,6 +8573,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         document.getElementById('panel-factory').addEventListener('click', async (event) => {
             const act = event.target.dataset.act;
             const ticket = Number(event.target.dataset.id);
+            const pairAcct = Number(event.target.dataset.acct) || undefined;
 
             /* ONE CONTROL, BOTH WAYS. A figure fixes the target and stops it
                tracking; a BLANK field hands it back to the tracker. A separate
@@ -8616,7 +8625,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
 
             if (act === 'factory-confirm') {
-                const result = await post('/factory/confirm', { prop_ticket: ticket });
+                const result = await post('/factory/confirm',
+                    { prop_ticket: ticket, account_id: pairAcct });
                 if (result) { toast('hedge released to the agent', 'good'); renderFactory(); }
                 return;
             }
@@ -8633,7 +8643,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                     + `It does NOT touch the prop trade — the prop side is `
                     + `read-only. To close that one, close it on the MASTER and `
                     + `the copier closes the prop copy with it.`)) return;
-                const result = await post('/factory/hedge/close', { prop_ticket: ticket });
+                const result = await post('/factory/hedge/close',
+                    { prop_ticket: ticket, account_id: pairAcct });
                 if (result) {
                     toast(`asked the agent to close hedge ${result.hedge_ticket}`, 'good');
                     renderFactory();

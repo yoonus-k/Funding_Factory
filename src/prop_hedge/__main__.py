@@ -17,6 +17,7 @@ import sys
 import time
 
 from prop_hedge.core import config as config_mod
+from prop_hedge.core import instance
 from prop_hedge.core import mandate as mandate_mod
 from prop_hedge.core.mandate import MandateCache
 from prop_hedge.core.events import Event, Kind, Side
@@ -255,7 +256,21 @@ def run_hedge(cfg) -> int:
     # for why a single shared set is dangerous the moment two prop roles
     # report into it.
     state = {"prop_tickets": None, "prop_pendings": None, "prop_seen": None,
-             "by_lineage": {}, "seen_by_lineage": {}}
+             "by_lineage": {}, "seen_by_lineage": {}, "open_by_lineage": {}}
+
+    asked: dict = {}
+
+    def learn(lineage: str):
+        """Fetch the set now, at most every 5s per unknown lineage."""
+        if time.monotonic() - asked.get(lineage, -1e9) < 5.0:
+            return None
+        asked[lineage] = time.monotonic()
+        fetch = getattr(bus, "fetch_mandates", None)
+        every = fetch() if fetch else None
+        if every is None:
+            return None
+        mandates.accept_many(every)
+        return mandates.for_lineage(lineage)
 
     def on_connect() -> None:
         if not session.account().trade_allowed:
@@ -335,6 +350,7 @@ def run_hedge(cfg) -> int:
                     state["by_lineage"][lid] = (set(ev.open_tickets)
                                                 | set(ev.pending_tickets))
                     state["seen_by_lineage"][lid] = ev.at
+                    state["open_by_lineage"][lid] = set(ev.open_tickets)
                 # NOT a `return`: the role needs the live set too, so a deferred
                 # Phase 1 send can refuse to open into a prop leg that closed
                 # while the operator was deciding.
@@ -362,8 +378,31 @@ def run_hedge(cfg) -> int:
             want = str(getattr(ev, "lineage_id", "") or "")
             held = str(getattr(role.mandate, "lineage_id", "") or "")
             swapped = False
+            # Two open and the fill names neither: there is no K to size it by.
+            if (not want and ev.kind in (Kind.PROP_ORDER_PLACED,
+                                         Kind.PROP_ORDER_FILLED)
+                    and len(mandates.by_lineage) > 1):
+                why = (f"{len(mandates.by_lineage)} challenges are open and "
+                       f"this fill names none of them")
+                _report(bus, Action(
+                    "refused", ev.prop_ticket, detail=why, severity="critical",
+                    event=Event(kind=Kind.HEDGE_REFUSED, source_role="hedge",
+                                prop_ticket=ev.prop_ticket, symbol=ev.symbol,
+                                volume=ev.volume, reason=why)))
+                return
             if want and want != held:
                 m = mandates.for_lineage(want)
+                opens = ev.kind in (Kind.PROP_ORDER_PLACED,
+                                    Kind.PROP_ORDER_FILLED)
+                if m is None and opens:
+                    # A challenge bought in the last minute: ask now rather
+                    # than refuse its first trade and lock the account.
+                    m = learn(want)
+                if m is None and not opens:
+                    # **A CLOSE NEEDS NO MANDATE.** The pair carries its own
+                    # size, and dropping this left the hedge of an ended
+                    # lineage open after its prop trade had gone.
+                    m = role.mandate
                 if m is None:
                     # **A SILENT REFUSAL IS THE ONE THING THIS MUST NOT
                     # BE, and for one release it was exactly that.** The
@@ -396,8 +435,7 @@ def run_hedge(cfg) -> int:
                     ticket = getattr(ev, "prop_ticket", None)
                     # Entries only: a late close from an ended lineage has
                     # nothing left to refuse, and refusing locks the account.
-                    if ticket and ev.kind in (Kind.PROP_ORDER_PLACED,
-                                              Kind.PROP_ORDER_FILLED):
+                    if ticket:
                         why = (f"no mandate for lineage {want} - there is no "
                                f"K to size from, and another lineage's K "
                                f"would be a plausible, wrong hedge")
@@ -427,7 +465,8 @@ def run_hedge(cfg) -> int:
                                prop_pending_tickets=state["prop_pendings"],
                                prop_seen_at=state["prop_seen"],
                                live_by_lineage=(state["by_lineage"] or None),
-                               seen_by_lineage=state["seen_by_lineage"]):
+                               seen_by_lineage=state["seen_by_lineage"],
+                               open_by_lineage=state["open_by_lineage"]):
             _report(bus, act)
 
     def facts() -> dict:
@@ -793,6 +832,13 @@ def main(argv: list[str] | None = None) -> int:
                     "(confirm=%s). Sizing comes from the control host's "
                     "mandate, not from this file.", cfg.require_confirm)
 
+    # Two processes under one name report one account twice and take turns on
+    # one terminal. See `core.instance`.
+    if (holder := instance.claim(cfg.db_path)) is not None:
+        log.error("%s is ALREADY RUNNING on this machine (process %s). Not "
+                  "starting a second one; stop that one first.",
+                  cfg.node_id, holder if holder > 0 else "unknown")
+        return 3
     return run_prop(cfg) if cfg.role == "prop" else run_hedge(cfg)
 
 
