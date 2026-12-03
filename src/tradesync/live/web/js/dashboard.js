@@ -5365,7 +5365,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                said what an account was funded with, which means the
                reconciliation has nothing to check against. */
             const hb = d.hedge || {};
-            if (hb.checked && hb.agrees === false) {
+            if ((hb.checked && hb.agrees === false)
+                || (r.allocation || {}).verdict === 'over') {
                 setBadge('badge-hedge', 1, 'bad');
             } else if (hb.funding_implied || (hb.accounts && !hb.checked)) {
                 setBadge('badge-hedge', 1, 'warn');
@@ -6252,6 +6253,7 @@ reset ${reset.accounts} account(s) to eval1 and `
            operator who lives in Journey should not have to find it again. */
         let factorySub = localStorage.getItem('tradesync_sub_factory')
                       || localStorage.getItem('tradesync_factory_sub') || 'now';
+        if (factorySub === 'float') factorySub = 'hedge';   // merged
 
         /* ONE SUB-TAB IMPLEMENTATION, TWO PANELS USING IT.
            The factory's was hard-wired to `#factory-subtabs`, `fsub-` and the
@@ -6286,7 +6288,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         // 'agents' retired here when its table moved into Now; a browser
         // holding it falls back to 'now' rather than to a blank tab, which
         // is the rule `showSub` exists to apply.
-        const FACTORY_SUBS = ['now', 'hedge', 'float', 'journey', 'trades',
+        const FACTORY_SUBS = ['now', 'hedge', 'journey', 'trades',
                                'economics', 'log'];
         function showFactorySub(name) {
             factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
@@ -6327,7 +6329,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                 : al.verdict === 'over' ? t('short')
                 : al.verdict === 'tight' ? t('tight') : t('fits');
             v.className = 'pill pill-' + (al.known ? tone : 'warn');
-            setBadge('badge-float', al.verdict === 'over' ? 1 : 0, 'bad');
 
             document.getElementById('float-stats').innerHTML = statRow(
                 stat(fNum(usable), 'available'),
@@ -6384,7 +6385,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (live.some(r => String(r.account_id) === was)) pick.value = was;
                 pick.dataset.key = key;
                 fcCalc();
-            } else if (factorySub === 'float') {
+            } else if (factorySub === 'hedge') {
                 fcCalc();
             }
         }
@@ -6474,7 +6475,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const b = e.target.closest('[data-aim]');
             if (b) fcSetAim(b.dataset.aim);
         });
-        document.getElementById('fsub-float').addEventListener('click', e => {
+        document.getElementById('hedge-float').addEventListener('click', e => {
             const pick = e.target.closest('[data-float-pick]');
             const full = e.target.closest('[data-float-full]');
             if (pick) {

@@ -984,8 +984,6 @@
             <button class="subtab active" data-sub="now">⚡ Now</button>
             <button class="subtab" data-sub="hedge">💰 Hedge
                 <span class="badge" id="badge-hedge" style="display:none"></span></button>
-            <button class="subtab" data-sub="float">⚖ Float
-                <span class="badge" id="badge-float" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
             <button class="subtab" data-sub="trades">📒 Trades</button>
             <button class="subtab" data-sub="economics">📊 Economics</button>
@@ -1265,10 +1263,8 @@
             <div class="panel-foot hint" id="hedge-accounts-empty"></div>
         </div>
 
-        </div><!-- /fsub-hedge -->
-
-        <!-- ============== FLOAT: who reserves what, and what a trade needs == -->
-        <div class="sub-panel" id="fsub-float">
+        <!-- WHO RESERVES WHAT OF THAT MONEY, AND WHAT A TRADE WOULD NEED. -->
+        <div id="hedge-float">
         <div class="glass-panel panel">
             <div class="panel-head">
                 <span class="panel-title">⚖ Reservations</span>
@@ -1318,7 +1314,9 @@
                 <div class="float-answer" id="fc-answer"></div>
             </div>
         </div>
-        </div><!-- /fsub-float -->
+        </div><!-- /hedge-float -->
+
+        </div><!-- /fsub-hedge -->
 
         <!-- ONE ACCOUNT'S DETAIL, IN A DIALOG. Four cards, a chart and two
              full tables, for a page that lists one account -- so everything

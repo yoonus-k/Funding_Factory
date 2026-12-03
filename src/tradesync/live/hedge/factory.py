@@ -6877,7 +6877,7 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
         step("float_short", "soon", "The float is short",
              "The reservations do not fit in the hedge account, so account "
              + str(lineage["account_id"]) + " is held from anything new. "
-             "Trades are still hedged. Open Float to see who reserves what; "
+             "Trades are still hedged. Open Hedge to see who reserves what; "
              "the hold lifts itself when it fits.",
              tab="factory")
 

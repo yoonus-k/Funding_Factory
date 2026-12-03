@@ -3677,7 +3677,7 @@
 .fa-note { margin: .7rem 0 0; font-size: .82rem; color: var(--warn-soft); }
 .fa-act { margin-top: 1rem; }
 @media (max-width: 760px) { .float-calc { grid-template-columns: 1fr; } }
-#fsub-float > .panel + .panel { margin-top: 1.1rem; }
+#hedge-float > .panel + .panel { margin-top: 1.1rem; }
 .float-inputs input, .float-inputs select { padding: .55rem .7rem; font: inherit;
     font-size: .9rem; color: var(--text-main); background: var(--ov-08);
     border: 1px solid var(--panel-border); border-radius: 8px; }
@@ -3685,4 +3685,4 @@
 .float-inputs input:focus, .float-inputs select:focus {
     outline: 2px solid var(--accent-blue); outline-offset: 1px; }
 .float-aim input[hidden] { display: none; }
-#fsub-float .data-table td { vertical-align: middle; }
+#hedge-float .data-table td { vertical-align: middle; }
