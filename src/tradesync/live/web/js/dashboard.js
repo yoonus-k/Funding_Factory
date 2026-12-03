@@ -1,40 +1,23 @@
-/* **THE BROWSER IS THE THIRD THING THAT CAN BE STALE.** The API can
-   serve old handlers, the agent can run an old wheel, and this file can
-   be a cached copy from before the fix you are looking for -- and the
-   page renders perfectly in all three cases, because nothing on it says
-   what it is made of.
-
-   Measured in one evening: a fix sitting in the dashboard.js the server
-   was serving, while the browser painted the version before it; and a
-   lineage card that reproduced from the running API and NOT from the
-   same function called in-process against the same database, because
-   the server predated the files on disk.
-
-   This stamp is rewritten on every commit that touches the page. It is
-   compared against /health's `build`, and a mismatch says so in the
-   header instead of costing another hour. */
-const BUILD_STAMP = "cf16517";
+/* The server moved to a newer build while this page was open, so the
+   script running here may be the older one. The first build seen is the
+   baseline: a stamp typed into this file could only go stale, and did. */
+let firstBuild = null;
 
 async function checkBuild() {
     try {
         const h = await fetch('/health').then(r => r.json());
-        const server = h && h.build;
-        if (!server) return;                     // an older API: nothing to say
         const box = document.getElementById('build-warning');
-        if (!box) return;
-        /* The server's stamp carries a `+` when its working tree has
-           edits the commit does not, so compare the commit part only --
-           otherwise an ordinary dirty checkout cries wolf on every load. */
-        const same = server.replace(/\+$/, '') === BUILD_STAMP.replace(/\+$/, '');
-        box.hidden = same;
-        if (!same) {
-            box.textContent = `This page was built at ${BUILD_STAMP} and the `
-                + `server is running ${server}. One of them is stale: `
-                + `hard-refresh (Ctrl+Shift+R); if it persists, restart the `
-                + `server.`;
+        if (!h || !h.build || !box) return;
+        if (firstBuild === null) firstBuild = h.build;
+        box.hidden = h.build === firstBuild;
+        if (!box.hidden) {
+            box.textContent = `The server is now on build ${h.build}; this page `
+                + `was loaded on ${firstBuild}. Reload it (Ctrl+Shift+R).`;
         }
     } catch (e) { /* never let a diagnostic break the page */ }
 }
+checkBuild();
+setInterval(checkBuild, 60000);
 
         // Start Clock. In DISPLAY_TZ, not the browser's zone -- the header clock
         // is what every timestamp below it gets compared against, so the two
@@ -5215,7 +5198,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                 const b = event.target.closest('button[data-focus]');
                 if (!b) return;
                 factoryFocus = Number(b.dataset.focus);
-                checkBuild();
                 renderFactory();
             });
 

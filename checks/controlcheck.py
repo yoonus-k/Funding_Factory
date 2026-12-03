@@ -371,6 +371,49 @@ def check_dashboard_renders() -> None:
 # there is one definition of what counts as a translatable string. Entries on
 # `i18n/ignore.json` are out of the denominator and say why in the file.
 # ---------------------------------------------------------------------------
+def check_page_structure() -> None:
+    """Every tag closes, and no sub-panel sits inside another.
+
+    One stray `</div>` nested Hedge, Journey, Economics and Log inside the
+    hidden Trades panel: four blank tabs on production, with every check
+    passing, because the API was healthy and the script parsed.
+    """
+    from html.parser import HTMLParser
+    void = set("area base br col embed hr img input link meta source track wbr".split())
+
+    class Page(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack, self.bad, self.nested, self.panels = [], [], [], 0
+
+        def handle_starttag(self, tag, attrs):
+            if tag in void:
+                return
+            a = dict(attrs)
+            sub = "sub-panel" in (a.get("class") or "").split()
+            if sub:
+                self.panels += 1
+                if any(s for _, s in self.stack):
+                    self.nested.append(a.get("id"))
+            self.stack.append((tag, sub))
+
+        def handle_endtag(self, tag):
+            if tag in void:
+                return
+            if self.stack and self.stack[-1][0] == tag:
+                self.stack.pop()
+            else:
+                self.bad.append(f"line {self.getpos()[0]} </{tag}>")
+
+    page = Page()
+    page.feed(Path(__file__).resolve().parent.parent.joinpath(
+        "src/tradesync/live/web/index.html").read_text(encoding="utf-8"))
+    ok("every tag on the page closes where it should",
+       not page.bad and not page.stack, "; ".join(page.bad[:3]))
+    ok("no sub-tab panel is nested inside another",
+       page.panels > 0 and not page.nested, ", ".join(map(str, page.nested)))
+
+
 def check_translation_coverage() -> None:
     import importlib.util
     import json as _json
@@ -3503,6 +3546,7 @@ try:
     print()
     print("== and the page actually renders what the server sends ==")
     check_dashboard_renders()
+    check_page_structure()
     check_translation_coverage()
 
 except BaseException:
