@@ -2563,6 +2563,7 @@ function closeOtherFloaters(source) {
             document.querySelectorAll('.tab-panel').forEach(p =>
                 p.classList.toggle('active', p.id === 'panel-' + name));
             if (name === 'guardrails') showGuardSub(guardSub);
+            if (name === 'firmlab') labOpen();
             /* The rail's nested list follows the ACTIVE tab, and the tab can
                change without the rail being touched -- restored from
                localStorage on load, or switched by code. */
@@ -6680,6 +6681,360 @@ reset ${reset.accounts} account(s) to eval1 and `
                 body.mode = fcAim === 'full' ? 'full' : 'trade';
                 floatReserve(body);
             }
+        });
+
+        // ---- Firm Lab -------------------------------------------------------
+        /* A profile is a document and this page only edits it: every answer is
+           `/firmlab/judge`, so no rule of the hedge is written twice. */
+        const LAB_TOP = [
+            ['name', 'Name', 'text'], ['size', 'Account size $'],
+            ['fee', 'Challenge fee $', '', 'What you really pay, after any discount.'],
+            ['activation_fee', 'Activation fee $', '', 'Charged once after passing. 0 if none.'],
+            ['monthly_fee', 'Monthly fee $', '', 'Billed while the challenge runs. 0 if none.'],
+        ];
+        // [key, label, tip, where: s = steps, f = funded, sf = both]
+        const LAB_RULES = [
+            ['target', 'Profit target %', 'What the step must make. The funded one is worked out for you.', 's'],
+            ['mll', 'Max loss % (MLL)', 'The total loss that ends the account. The most important number on the page.', 'sf'],
+            ['dll', 'Daily loss % (DLL)', '0 if the firm has none.', 'sf'],
+            ['dd', 'Drawdown type', 'Static never moves. Trailing follows your best balance (end of day) or your best equity (intraday).', 'sf'],
+            ['lock', 'Trailing stops at start', 'Yes if the line stops moving once it reaches the starting balance. Ignored when static.', 'sf'],
+            ['consistency', 'Consistency %', 'The most one day may be of the total profit. 0 if the firm has no such rule.', 'sf'],
+            ['min_days', 'Min trading days', '', 'sf'],
+            ['max_days', 'Time limit (days)', '0 if there is none.', 's'],
+            ['max_risk', 'Firm max risk per trade %', '0 if the firm sets no limit.', 'sf'],
+            ['risk', 'Your risk per trade %', 'What you plan to risk.', 'sf'],
+            ['rr', 'Your RR', 'Reward for each 1 of risk.', 'sf'],
+        ];
+        const LAB_PAYOUT = [
+            ['split', 'Your split %'],
+            ['min_payout', 'Min payout %', '', 'The smallest profit the firm will pay out, as % of the account.'],
+            ['max_payout', 'Max first payout %', '', '0 if there is no cap.'],
+            ['buffer', 'Profit that must stay %', '', 'A safety net the firm keeps in the account. 0 if none.'],
+            ['cycle_days', 'Days to first payout'],
+            ['refund', 'Fee refunded %', '', 'How much of the fee comes back with the first payout.'],
+        ];
+        const LAB_TERMS = [
+            ['hedge_forbidden', 'Terms forbid hedging on another account'],
+            ['copy_forbidden', 'EAs or copy trading not allowed'],
+            ['news_restricted', 'News trading restricted'],
+            ['weekend_closed', 'No weekend holding'],
+        ];
+        const LAB_HEDGE = [
+            ['accounts', 'Accounts at once', '', 'They share one hedge account. The float is multiplied, because one trader’s accounts win on the same day.'],
+            ['float_have', 'Float you have $', '', 'Optional. Says whether it is enough.'],
+            ['float_buffer', 'Safety buffer %', '', 'Added on top of everything.'],
+            ['friction', 'Hedge friction %', '', 'What the hedge loses to spread, slippage and commission. Yours is measured once stages settle.'],
+            ['hedge_ratio', 'Hedge ratio', '', '1 returns everything on a fail.'],
+            ['payout_cushion', 'Payout cushion %', '', 'Climbed beyond break-even before the payout is taken.'],
+            ['win_rate', 'Win rate % at your RR', '', 'Leave 0 for no edge. That is the honest setting: an edge you do not have makes every number here too good.'],
+            ['trades_per_day', 'Trades per day'],
+            ['price', 'Gold price', '', 'For the margin.'],
+            ['stop', 'Typical stop $', '', 'Distance in dollars of gold.'],
+            ['leverage', 'Lowest leverage', '', 'Exness drops gold to 1:200 around news, so size for that.'],
+        ];
+        const LAB_VERDICT = { good: ['Works', 'good'], warn: ['Tight', 'warn'],
+                              bad: ['Do not use', 'bad'] };
+        let lab = null, labP = null, labId = null, labSeq = 0, labTimer = null,
+            labDirty = false, labAns = null;
+
+        const labCopy = o => JSON.parse(JSON.stringify(o));
+        const labTip = why => why ? info(why) : '';
+
+        async function labOpen() {
+            const got = await getJSON('/firmlab');
+            if (!got) return;
+            lab = got;
+            document.getElementById('lab-template').innerHTML =
+                '<option value="">Start from a template</option>'
+                + got.templates.map((x, i) =>
+                    `<option value="${i}">${escapeHtml(x.name)}</option>`).join('');
+            labList();
+            if (!labP) {
+                const first = got.profiles.find(x => x.ok);
+                if (first) labLoad(first.profile, first.profile_id);
+                else labLoad(labFresh(got.templates[2] || got.default), null);
+            }
+        }
+        function labFresh(from) {
+            const p = labCopy(from);
+            if (lab && lab.measured_friction) {
+                p.friction = Number(lab.measured_friction.toFixed(2));
+            }
+            return p;
+        }
+        function labLoad(profile, id) {
+            labP = labCopy(profile);
+            labId = id;
+            labDirty = false;
+            labForm();
+            labJudge();
+            labList();
+        }
+        function labList() {
+            const rows = (lab && lab.profiles) || [];
+            document.getElementById('lab-list').innerHTML = rows.map(x => {
+                if (!x.ok) return `<tr><td class="lead">${escapeHtml(x.name)}</td>
+                    <td colspan="8" class="bad">${escapeHtml(x.error || '')}</td>
+                    <td><button type="button" class="linkbtn" data-lab-del="${x.profile_id}">✕</button></td></tr>`;
+                const p = x.plan, s = x.sim, v = LAB_VERDICT[p.verdict];
+                const or = (val, d) => val == null ? '—' : fNum(val, d);
+                return `<tr class="rowlink${x.profile_id === labId ? ' lab-on' : ''}" data-lab="${x.profile_id}" tabindex="0">
+                    <td class="lead">${escapeHtml(x.name)}</td>
+                    <td><span class="pill pill-${v[1]}">${v[0]}</span></td>
+                    <td class="num">${or(p.score, 2)}</td>
+                    <td class="num">${or(x.need.float, 0)}</td>
+                    <td class="num">${or(x.need.fees, 0)}</td>
+                    <td class="num">${p.climb == null ? 'never' : '+' + fNum(p.climb, 2) + '%'}</td>
+                    <td class="num">${p.possible ? fNum(s.attempts, 1) : '—'}</td>
+                    <td class="num">${fSigned(s.net_mean)}</td>
+                    <td class="num">${or(s.days_p50, 0)}</td>
+                    <td><button type="button" class="linkbtn" data-lab-del="${x.profile_id}"
+                        title="Delete ${escapeHtml(x.name)}">✕</button></td></tr>`;
+            }).join('') || '<tr><td colspan="10" class="hint">nothing saved yet</td></tr>';
+        }
+
+        function labField(path, label, type, tip, value) {
+            return `<label><span class="label-line">${label}${labTip(tip)}</span>
+                <input data-lab-f="${path}" type="${type || 'number'}" ${
+                    type ? '' : 'step="any" min="0"'} value="${escapeHtml(String(value ?? ''))}"></label>`;
+        }
+        function labForm() {
+            const p = labP, n = p.steps.length;
+            const cols = p.steps.map((s, i) => [`steps.${i}`, s, 's', `Step ${i + 1}`])
+                .concat([['funded', p.funded, 'f', 'Funded']]);
+            const opt = (v, l, on) =>
+                `<option value="${v}"${on ? ' selected' : ''}>${l}</option>`;
+            const cell = (path, part, key) => {
+                if (key === 'dd') return `<select data-lab-f="${path}.dd">${
+                    [['static', 'Static'], ['eod', 'Trailing, end of day'],
+                     ['intraday', 'Trailing, intraday']].map(([v, l]) =>
+                        opt(v, l, part.dd === v)).join('')}</select>`;
+                if (key === 'lock') return `<select data-lab-f="${path}.lock"${
+                    part.dd === 'static' ? ' disabled' : ''}>${
+                    opt(1, 'Yes', part.lock)}${opt(0, 'No', !part.lock)}</select>`;
+                return `<input type="number" step="any" min="0" data-lab-f="${path}.${key}" value="${part[key]}">`;
+            };
+            const fields = (list, src, pre) => list.map(([k, l, ty, tip]) =>
+                labField(pre + k, l, ty, tip, src[k])).join('');
+            document.getElementById('lab-form').innerHTML = `
+                <div class="panel-head"><span class="panel-title">Rules</span>
+                    <span class="spacer"></span>
+                    ${labId ? '<button type="button" class="btn small" data-lab-act="copy">Duplicate</button>' : ''}
+                    <button type="button" class="btn small" data-lab-act="firm">Use in factory</button>
+                    <button type="button" class="btn small good" data-lab-act="save">Save</button></div>
+                <div class="lab-body">
+                ${p.note ? `<p class="lab-note">${escapeHtml(p.note)}</p>` : ''}
+                <div class="lab-fields">${fields(LAB_TOP, p, '')}
+                    <label><span class="label-line">Steps</span><select data-lab-steps="1">${
+                        [[0, 'Instant funded'], [1, '1 step'], [2, '2 steps'], [3, '3 steps']]
+                            .map(([v, l]) => opt(v, l, v === n)).join('')}</select></label>
+                </div>
+                <div class="table-scroll"><table class="lab-rules">
+                    <thead><tr><th></th>${cols.map(c => `<th>${c[3]}</th>`).join('')}</tr></thead>
+                    <tbody>${LAB_RULES.map(([k, l, tip, where]) => `<tr><td>${l}${labTip(tip)}</td>${
+                        cols.map(c => `<td>${where.includes(c[2]) ? cell(c[0], c[1], k) : ''}</td>`).join('')}</tr>`).join('')}
+                    </tbody></table></div>
+                <h4>Payout</h4>
+                <div class="lab-fields">${fields(LAB_PAYOUT, p.funded, 'funded.')}</div>
+                <h4>Terms</h4>
+                <div class="lab-checks">${LAB_TERMS.map(([k, l]) =>
+                    `<label><input type="checkbox" data-lab-f="${k}"${p[k] ? ' checked' : ''}> ${l}</label>`).join('')}
+                    <label>Breaking the daily limit <select data-lab-f="dll_breach">${
+                        opt('fail', 'fails the account', p.dll_breach === 'fail')}${
+                        opt('pause', 'only stops the day', p.dll_breach === 'pause')}</select></label></div>
+                <h4>Hedge and trading</h4>
+                <div class="lab-fields">${fields(LAB_HEDGE, p, '')}</div>
+                </div>`;
+        }
+
+        async function labJudge() {
+            const mine = ++labSeq;
+            const a = await post('/firmlab/judge', labP, { quiet: true });
+            if (mine !== labSeq) return;        // an older question's answer
+            labAns = a && a.ok ? a : null;
+            labResult(a);
+        }
+        function labResult(a) {
+            const host = document.getElementById('lab-out');
+            if (!a || !a.ok) {
+                host.innerHTML = `<div class="lab-body"><p class="bad">${
+                    escapeHtml((a && a.error) || 'no answer from the server')}</p></div>`;
+                return;
+            }
+            const p = a.plan, s = a.sim, n = a.need, v = LAB_VERDICT[p.verdict];
+            const line = (k, val, cls, why) => `<div class="fa-line${cls ? ' ' + cls : ''}">
+                <span>${k}${labTip(why)}</span><b>${val}</b></div>`;
+            const pct = x => fNum(x * 100, 0) + '%';
+            const or = (val, d) => val == null ? '—' : fNum(val, d);
+            const f = p.fixes;
+            const fix = (k, val, text) => line(k, val != null ? text : 'not enough alone',
+                                               val != null ? '' : 'dim');
+            const loud = p.warnings.filter(w => w.level !== 'info');
+            const soft = p.warnings.filter(w => w.level === 'info');
+            host.innerHTML = `
+                <div class="panel-head"><span class="panel-title">Result</span><span class="spacer"></span>
+                    <span class="pill pill-${v[1]}">${v[0]}</span></div>
+                <div class="lab-body">
+                <div class="lab-big">${statRow(
+                    stat(or(n.float, 0), 'float needed'),
+                    stat(or(n.fees, 0), 'fees'),
+                    stat(p.climb == null ? 'never' : '+' + fNum(p.climb, 2) + '%', 'payout at',
+                         p.climb == null ? 'bad' : ''),
+                    stat(or(p.score, 2), 'score',
+                         p.score == null || p.score >= 2 ? 'good' : p.score > 1 ? 'warn' : 'bad'))}</div>
+                ${n.enough == null ? '' : `<p class="${n.enough ? 'good' : 'bad'}">${n.enough
+                    ? 'Your float is enough.'
+                    : `Your float is short by ${fNum(n.float - a.profile.float_have, 0)}.`}</p>`}
+                ${loud.map(w => `<div class="lab-warn ${w.level}"><b>${
+                    escapeHtml(w.title)}</b>${info(w.why)}</div>`).join('')}
+                ${soft.length ? `<div class="lab-infos">${soft.map(w =>
+                    `<span class="chip">${escapeHtml(w.title)}${info(w.why)}</span>`).join('')}</div>` : ''}
+
+                <h4>The money, step by step ${info('The clean run: every step passed first time. Passing costs the hedge, and that is added to what the next stage must win back.')}</h4>
+                <div class="table-scroll"><table class="data-table lab-path">
+                    <thead><tr><th>stage</th><th class="num">to win back</th><th class="num">K per 1%</th>
+                        <th class="num">passing costs</th><th class="num">failing returns</th><th class="num">pass chance</th></tr></thead>
+                    <tbody>${p.rows.map(r => `<tr><td class="lead">${r.name}</td>
+                        <td class="num">${fNum(r.owed_in, 0)}</td><td class="num">${fNum(r.k, 1)}</td>
+                        <td class="num bad">−${fNum(r.cost, 0)}</td><td class="num good">+${fNum(r.fail_returns, 0)}</td>
+                        <td class="num">${pct(r.chance)}</td></tr>`).join('')}
+                    <tr><td class="lead">Funded</td><td class="num">${fNum(p.owed, 0)}</td>
+                        <td class="num">${fNum(p.k_funded, 1)}</td>
+                        <td class="num bad">${p.funded_cost == null ? '—' : '−' + fNum(p.funded_cost, 0)}</td>
+                        <td class="num good">+${fNum(p.owed * a.profile.hedge_ratio, 0)}</td>
+                        <td class="num">${p.funded_chance == null ? '—' : pct(p.funded_chance)}</td></tr></tbody></table></div>
+                ${line('Each 1% funded pays you', '+' + fNum(p.pays, 0), 'good')}
+                ${line('Each 1% funded costs the hedge', '−' + fNum(p.costs, 0), 'bad')}
+                ${line('Break-even climb', p.break_even == null ? 'never' : '+' + fNum(p.break_even, 2) + '%', p.break_even == null ? 'bad' : '')}
+                ${p.payout == null ? '' : line('First payout', '+' + fNum(p.payout, 0), 'good')}
+                ${p.net == null ? '' : line('Left after a clean run', fSigned(p.net), '', 'After the fee and every hedge loss. You also keep the funded account.')}
+
+                <h4>Stress test ${info([['chains', fNum(s.chains, 0)],
+                    'Each chain buys challenges until one graduates, trading with no edge unless you typed a win rate. It includes choppy days, deaths after a climb, trailing lines, daily limits, and floating losses on the hedge.'])}</h4>
+                ${line('Chains that graduate', pct(s.graduated), s.graduated < 0.9 ? 'bad' : 'good')}
+                ${line('Challenges bought, on average', fNum(s.attempts, 1))}
+                ${line('Float used: typical', fNum(s.float_p50, 0))}
+                ${line('Float used: 1 in 20', fNum(s.float_p95, 0))}
+                ${line('Float used: 1 in 100', fNum(s.float_p99, 0), '', 'The float is sized on this one, plus margin and your buffer.')}
+                ${line('Float and fees together: 1 in 100', fNum(s.capital_p99, 0), '', 'All the money that can be out at once, fees included.')}
+                ${line('Average result', fSigned(s.net_mean), s.net_mean < 0 ? 'bad' : '')}
+                ${line('Worst 1 in 20', fSigned(s.net_p05))}
+                ${line('Chains ending at a loss', pct(s.lost), s.lost > 0.1 ? 'bad' : '')}
+                ${line('Not returned by a death: 1 in 20', fNum(s.hole_p95, 0), '', 'Money a failed account leaves owed, carried into the next challenge.')}
+                ${line('Days to graduate', or(s.days_p50, 0))}
+                ${line('Margin for the hedge', fNum(p.margin, 0), '', 'At the lowest leverage you typed.')}
+
+                <h4>What to look for ${info('Changing one rule and leaving the rest. It says when the payout becomes reachable on paper; the stress test still has the last word.')}</h4>
+                ${f.works ? line('On paper', 'works as it is', 'good') : line('On paper', 'does not work', 'bad')}
+                ${fix('Fee at most', f.max_fee, '$' + fNum(f.max_fee, 0))}
+                ${fix('Funded max loss at least', f.min_funded_mll, fNum(f.min_funded_mll, 2) + '%')}
+                ${fix('Split at least', f.min_split, fNum(f.min_split, 0) + '%')}
+                ${a.profile.steps.length ? fix('Challenge max loss at least', f.min_step_mll, fNum(f.min_step_mll, 2) + '%')
+                    + fix('Targets at most', f.max_target_share,
+                        a.profile.steps.map(x => fNum(x.target * f.max_target_share, 1) + '%').join(' then ')) : ''}
+
+                <h4>The formula</h4>
+                <div class="lab-formula"><code>score = (size × split × funded max loss) ÷ (g × to win back)</code>
+                <code>to win back = fee × (1 + g × target ÷ max loss), once per step</code>
+                <code>g = (1 + friction) ÷ (1 − friction) = ${fNum(p.g, 3)}</code></div>
+                ${line('About 2 or more', 'works', 'good')}${line('1 to 2', 'payout is too far')}${line('1 or less', 'can never pay', 'bad')}
+                </div>`;
+        }
+
+        function labChanged() {
+            labDirty = true;
+            labAns = null;                  // the answer on screen is not for this
+            clearTimeout(labTimer);
+            labTimer = setTimeout(labJudge, 300);
+        }
+        document.getElementById('lab-form').addEventListener('input', e => {
+            const el = e.target, path = el.dataset.labF;
+            if (!path) return;
+            let at = labP;
+            const keys = path.split('.');
+            keys.slice(0, -1).forEach(k => { at = at[k]; });
+            const last = keys[keys.length - 1];
+            at[last] = el.type === 'checkbox' ? (el.checked ? 1 : 0)
+                : ['name', 'dd', 'dll_breach'].includes(last) ? el.value
+                : el.value === '' ? 0 : Number(el.value);
+            if (last === 'dd') labForm();
+            labChanged();
+        });
+        document.getElementById('lab-form').addEventListener('change', e => {
+            if (!e.target.dataset.labSteps) return;
+            const n = Number(e.target.value);
+            while (labP.steps.length < n) {
+                labP.steps.push(labCopy(labP.steps[labP.steps.length - 1]
+                    || lab.default.steps[0]));
+            }
+            labP.steps.length = n;
+            labForm();
+            labChanged();
+        });
+        document.getElementById('lab-form').addEventListener('submit',
+            e => e.preventDefault());
+        async function labSave() {
+            const out = await post('/firmlab/save',
+                { profile: labP, profile_id: labId });
+            if (!out || !out.ok) return;
+            labId = out.profile_id;
+            labDirty = false;
+            toast('Product saved', 'good');
+            await labOpen();
+            labForm();
+        }
+        document.getElementById('lab-form').addEventListener('click', async e => {
+            const b = e.target.closest('[data-lab-act]');
+            if (!b) return;
+            if (b.dataset.labAct === 'save') { labSave(); return; }
+            if (b.dataset.labAct === 'copy') {
+                labLoad(Object.assign(labCopy(labP), { name: labP.name + ' copy' }), null);
+                labDirty = true;
+                return;
+            }
+            const ans = labAns;
+            if (!ans) { toast('Wait for the result first', 'bad'); return; }
+            if (ans.plan.verdict === 'bad' && !await yes('Use it anyway?\n\n'
+                + ans.plan.warnings.filter(w => w.level === 'bad')
+                    .map(w => '• ' + w.title).join('\n'))) return;
+            openFirm(null);
+            const form = document.getElementById('form-firm');
+            Object.entries(ans.firm).forEach(([k, val]) => {
+                if (form.elements[k] && val !== null) form.elements[k].value = val;
+            });
+            form.elements.firm_id.value = ans.profile.name.toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+            document.getElementById('firm-steps').value =
+                ans.profile.steps.length > 1 ? '2' : '1';
+            applyFirmSteps();
+        });
+        async function labLeave() {
+            return !labDirty
+                || yes('Leave without saving?\n\nYour changes to this product are not saved.');
+        }
+        document.getElementById('lab-list').addEventListener('click', async e => {
+            const del = e.target.closest('[data-lab-del]');
+            if (del) {
+                if (!await yes('Delete this product?\n\nOnly the rules saved here. Firms and accounts are not touched.')) return;
+                const out = await post(`/firmlab/${del.dataset.labDel}/delete`, {});
+                if (out) {
+                    if (Number(del.dataset.labDel) === labId) { labId = null; labForm(); }
+                    labOpen();
+                }
+                return;
+            }
+            const row = e.target.closest('[data-lab]');
+            const x = row && lab.profiles.find(q => q.profile_id === Number(row.dataset.lab));
+            if (x && await labLeave()) labLoad(x.profile, x.profile_id);
+        });
+        document.getElementById('lab-new').addEventListener('click', async () => {
+            if (lab && await labLeave()) labLoad(labFresh(lab.default), null);
+        });
+        document.getElementById('lab-template').addEventListener('change', async e => {
+            const x = e.target.value !== '' && lab && lab.templates[Number(e.target.value)];
+            e.target.value = '';
+            if (x && await labLeave()) labLoad(labFresh(x), null);
         });
 
         // ---- trade & hedge history ----------------------------------------

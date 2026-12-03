@@ -2237,6 +2237,20 @@ as a flaky connection.
 
 ---
 
+## Firm Lab (`hedge/firmlab.py`)
+
+Judges a product BEFORE it is bought, off the live sizing rule:
+`Q = size x split x funded MLL / (g x fee x PRODUCT(1 + g x target / MLL))`,
+`g = (1 + f) / (1 - f)`. Q <= 1 can never pay; about 2 is where the payout fits
+inside the funded loss limit. **The formula prices one clean run and can say
+yes to a product that loses money**, so the verdict also needs the seeded
+stress test, which charges friction per TRADE and lets accounts die trailing,
+on time and after a climb. `tests/suites/test_firmlab.py` holds it to
+`hedger.quote`, to the workbook, and to "a static death with no friction
+returns everything". **A trailing drawdown is `bad` on purpose**: K is frozen
+on a static line and neither the hedge nor the agent follows one that moves.
+Profiles live in `firm_profile` (v52), kept by a reset.
+
 ## Known path debt
 
 - **Streamlit version pin.** The installed Streamlit is 1.44.1, where `st.dataframe`/`st.plotly_chart` take `width` as an **integer pixel count**. Passing `width='stretch'` (1.49+ syntax) raises `TypeError: 'str' object cannot be interpreted as an integer`. Use `use_container_width=True` on this version.

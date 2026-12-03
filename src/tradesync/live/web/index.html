@@ -214,6 +214,7 @@
         <button class="tab" data-tab="money" title="Money"><span class="ti">💵</span><span class="tl">Money</span></button>
         <button class="tab" data-tab="terminals" title="Terminals & Trades"><span class="ti">🖥</span><span class="tl">Terminals &amp; Trades</span></button>
         <button class="tab" data-tab="factory" title="Factory"><span class="ti">🏭</span><span class="tl">Factory</span></button>
+        <button class="tab" data-tab="firmlab" title="Firm Lab"><span class="ti">🔎</span><span class="tl">Firm Lab</span></button>
     </nav>
     </aside>
     <!-- Closes the drawer and keeps a tap from reaching the page under it. -->
@@ -947,6 +948,35 @@
          funded seat on its first payout. The ladder is downstream and does not
          hedge; this tab is deliberately separate from 🏦 Fleet for that reason.
          See Prop_Hedge/docs/plans/factory/funding_factory_plan.md. -->
+    <!-- FIRM LAB: would this product pay, and on what float. It is a tab of its
+         own because it is asked before there is an account, or a firm. -->
+    <section class="tab-panel" id="panel-firmlab">
+        <div class="glass-panel panel">
+            <div class="panel-head">
+                <span class="panel-title">🔎 Firm Lab</span>
+                <span class="hint">Enter a firm's rules and see whether the hedge can carry it to its first payout, and the float that takes.</span>
+                <span class="spacer"></span>
+                <select id="lab-template" class="filter" aria-label="Start from"></select>
+                <button type="button" class="icon-btn plus" id="lab-new" title="New product">＋</button>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr><th>product</th><th>verdict</th>
+                        <th class="num">score</th><th class="num">float needed</th>
+                        <th class="num">fees</th><th class="num">payout at</th>
+                        <th class="num">challenges to buy</th>
+                        <th class="num">average result</th>
+                        <th class="num">days</th><th></th></tr></thead>
+                    <tbody id="lab-list"></tbody>
+                </table>
+            </div>
+        </div>
+        <div class="lab-grid">
+            <form class="glass-panel panel lab-form" id="lab-form" autocomplete="off"></form>
+            <div class="glass-panel panel lab-out" id="lab-out"></div>
+        </div>
+    </section>
+
     <section class="tab-panel" id="panel-factory">
 
         <!-- Readiness first, because Phase 0's exit is a FACT and not a

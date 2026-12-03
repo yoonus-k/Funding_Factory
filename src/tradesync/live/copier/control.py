@@ -2168,6 +2168,7 @@ RESET_TABLES: tuple[tuple[str, str, str], ...] = (
     ("risk_state", "state", "the loss ladder and the kill switch"),
     ("node", "keep", "the terminals and which account each one trades"),
     ("firm", "keep", "the firms' rules"),
+    ("firm_profile", "keep", "the products you judged in Firm Lab"),
     ("fleet_policy", "keep", "seats, ladder rungs and duty cycles"),
     ("factory_policy", "keep", "hedge ratio, cost model and the factory knobs"),
     # Kept for the same reason `cash_flow` is. The feed rows are one command away

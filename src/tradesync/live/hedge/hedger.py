@@ -1581,17 +1581,18 @@ def funded_outlook(conn: sqlite3.Connection, firm, stage: str, *,
     payout card has always said so; by then the challenge has been passed.
     """
     sunk, entry = float(sunk_cost), entry_balance
+    phi = max(0.0, Friction.load(conn).shortfall)
     for _ in range(4):
         if stage == "funded":
             break
         q = quote(conn, firm, stage, sunk_cost=sunk,
                   start_balance=start_balance, entry_balance=entry)
-        sunk += max(0.0, float(q["expected_pass_cost"]))
+        # Gross, as the live bleed is: the climb pays friction too.
+        sunk += max(0.0, float(q["expected_pass_cost"])) * (1.0 + phi)
         stage, entry = firm_phase_next(firm, stage) or "funded", None
     mll = float(stage_params(conn, firm, "funded").mll_points or 0.0)
     if mll <= 0 or start_balance <= 0:
         return None
-    phi = max(0.0, Friction.load(conn).shortfall)
     split = float(_col(firm, "funded_profit_split_pct", 80.0)) / 100.0
     pays = float(_col(firm, "funded_start_balance", 0) or start_balance) / 100.0 * split
     costs = sunk / (mll * (1.0 - phi)) * (1.0 + phi) if sunk > 0 else 0.0

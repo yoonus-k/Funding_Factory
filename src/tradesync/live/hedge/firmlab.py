@@ -1,0 +1,773 @@
+"""Can this firm's product be hedged to graduation, and on what float?
+
+Pure arithmetic over a PROFILE -- a product's published rules plus how it will
+be traded. It reads no account and changes nothing but its own saved profiles.
+
+**THE SAME RULE THE LIVE LEDGER SIZES BY**, so a product judged here is judged
+by what would really happen (`tests/suites/test_firmlab.py` holds the two
+together):
+
+    K      = ratio x owed / (max loss x (1 - f))      frozen for the stage
+    pass   costs K x target x (1 + f)                 added to what is owed
+    fail   returns K x max loss x (1 - f) = owed      at ratio 1
+
+With g = (1 + f) / (1 - f), and ratio 1, the whole question is one number:
+
+    owed when funded  S = fee x PRODUCT over steps of (1 + g x target / max loss)
+    a funded 1% pays  p = size/100 x split
+    hedging it costs  c = g x S / funded max loss
+
+    SCORE  Q = p / c  = p x funded max loss / (g x S)
+
+Q <= 1 and no payout can ever win the stake back. The payout that does is
+`S / (p - c)`, which fits inside the funded loss limit only once Q is about 2.
+
+**WHAT K DOES NOT COVER, because it is frozen on the max loss measured from
+where the stage opened.** An account that dies anywhere else -- a trailing
+line that followed it up, a daily limit, a time limit -- returns less than is
+owed. Those are the losses this module exists to show before they are paid.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import math
+import random
+import time
+
+STATIC, EOD, INTRADAY = "static", "eod", "intraday"
+MAX_STEPS = 3
+MAX_ATTEMPTS = 25
+
+STEP = {"target": 8.0, "mll": 10.0, "dll": 5.0, "dd": STATIC, "lock": 1,
+        "consistency": 0.0, "min_days": 0, "max_days": 0, "max_risk": 0.0,
+        "risk": 2.0, "rr": 2.0}
+FUNDED = {"mll": 10.0, "dll": 5.0, "dd": STATIC, "lock": 1,
+          "consistency": 0.0, "min_days": 0, "max_risk": 0.0,
+          "risk": 1.0, "rr": 2.0,
+          "split": 80.0, "min_payout": 0.0, "max_payout": 0.0, "buffer": 0.0,
+          "cycle_days": 14, "refund": 0.0}
+DEFAULT = {
+    "name": "New product", "note": "", "size": 100000.0, "fee": 500.0,
+    "activation_fee": 0.0, "monthly_fee": 0.0,
+    "steps": [dict(STEP), dict(STEP, target=5.0)], "funded": dict(FUNDED),
+    "dll_breach": "fail", "hedge_forbidden": 0, "news_restricted": 0,
+    "weekend_closed": 0, "copy_forbidden": 0,
+    "win_rate": 0.0, "trades_per_day": 2,
+    "hedge_ratio": 1.0, "friction": 5.0, "payout_cushion": 1.0,
+    "accounts": 1, "float_have": 0.0, "float_buffer": 20.0,
+    "price": 4000.0, "stop": 5.0, "leverage": 200.0,
+}
+
+#: Starting points from the research notes. A firm changes its rules without
+#: telling anybody, so each one says to check it.
+_CHECK = "Template. Check every number against the firm's own site first."
+TEMPLATES = [
+    dict(DEFAULT, name="FTMO 1-Step", note=_CHECK, fee=527.0,
+         steps=[dict(STEP, target=10.0, dll=3.0, dd=EOD, consistency=50.0,
+                     risk=2.5, rr=1.333)],
+         funded=dict(FUNDED, dll=3.0, dd=EOD, consistency=50.0, risk=1.5,
+                     rr=1.333, split=90.0)),
+    dict(DEFAULT, name="FundedNext Stellar 1-Step", note=_CHECK, fee=600.0,
+         steps=[dict(STEP, target=10.0, mll=6.0, dll=3.0, min_days=2)],
+         funded=dict(FUNDED, mll=6.0, dll=3.0, max_risk=3.0, cycle_days=5)),
+    dict(DEFAULT, name="FundedNext Stellar 2-Step", note=_CHECK, fee=600.0,
+         steps=[dict(STEP, min_days=5, risk=3.0),
+                dict(STEP, target=5.0, min_days=5, risk=3.0)],
+         funded=dict(FUNDED, max_risk=3.0, risk=2.0, cycle_days=21)),
+    dict(DEFAULT, name="FundingPips 2-Step", note=_CHECK, fee=466.0,
+         steps=[dict(STEP, target=6.0, mll=6.0, dll=3.0),
+                dict(STEP, target=6.0, mll=6.0, dll=3.0)],
+         funded=dict(FUNDED, mll=6.0, dll=3.0, risk=1.5)),
+]
+
+
+class BadProfile(ValueError):
+    pass
+
+
+def _num(v, name, lo=0.0, hi=1e9):
+    try:
+        x = float(v if v not in (None, "") else 0.0)
+    except (TypeError, ValueError):
+        raise BadProfile(f"{name} is not a number") from None
+    if not math.isfinite(x) or x < lo or x > hi:
+        raise BadProfile(f"{name} must be between {lo:g} and {hi:g}")
+    return x
+
+
+def clean(body: dict) -> dict:
+    """A whole profile out of whatever was sent, or the reason it is not one.
+
+    Refuses rather than repairs: a max loss of 0 quietly read as 10 would be
+    an answer about a different product.
+    """
+    if not isinstance(body, dict):
+        raise BadProfile("a profile is required")
+    out = {}
+    for key, default in DEFAULT.items():
+        if key in ("steps", "funded"):
+            continue
+        v = body.get(key, default)
+        if key == "dll_breach":
+            out[key] = "pause" if v == "pause" else "fail"
+        elif isinstance(default, str):
+            out[key] = str(v or "").strip()[:200]
+        else:
+            out[key] = _num(v, key.replace("_", " "))
+    out["name"] = out["name"] or "New product"
+
+    def part(src, default, label, with_target):
+        if not isinstance(src, dict):
+            raise BadProfile(f"{label} is missing")
+        d = {}
+        for k, base in default.items():
+            v = src.get(k, base)
+            if k == "dd":
+                if v not in (STATIC, EOD, INTRADAY):
+                    raise BadProfile(f"{label}: unknown drawdown type")
+                d[k] = v
+            else:
+                d[k] = _num(v, f"{label}: {k.replace('_', ' ')}")
+        if not 0 < d["mll"] < 100:
+            raise BadProfile(
+                f"{label}: the max loss must be above 0 and under 100")
+        if with_target and not 0 < d["target"] < 200:
+            raise BadProfile(f"{label}: the target must be above 0")
+        if d["risk"] <= 0 or d["rr"] <= 0:
+            raise BadProfile(f"{label}: risk and RR must be above 0")
+        if d["consistency"] > 100:
+            raise BadProfile(f"{label}: consistency is a percent")
+        return d
+
+    steps = body.get("steps", DEFAULT["steps"])
+    if not isinstance(steps, list) or len(steps) > MAX_STEPS:
+        raise BadProfile(f"up to {MAX_STEPS} steps")
+    out["steps"] = [part(s, STEP, f"step {i + 1}", True)
+                    for i, s in enumerate(steps)]
+    out["funded"] = part(body.get("funded"), FUNDED, "funded", False)
+    if not 0 < out["funded"]["split"] <= 100:
+        raise BadProfile("funded: the split must be above 0 and up to 100")
+    if out["size"] <= 0:
+        raise BadProfile("the account size must be above 0")
+    if out["friction"] >= 50:
+        raise BadProfile("friction must be under 50")
+    if out["hedge_ratio"] <= 0 or out["hedge_ratio"] > 2:
+        raise BadProfile("the hedge ratio must be above 0 and up to 2")
+    if out["win_rate"] >= 100:
+        raise BadProfile("the win rate must be under 100")
+    if out["leverage"] <= 0 or out["stop"] <= 0:
+        raise BadProfile("leverage and stop must be above 0")
+    out["accounts"] = max(1.0, round(out["accounts"]))
+    out["trades_per_day"] = max(1.0, round(out["trades_per_day"]))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The arithmetic
+# ---------------------------------------------------------------------------
+
+def k_for(p: dict, owed: float, mll: float) -> float:
+    return p["hedge_ratio"] * max(0.0, owed) / (
+        mll * (1.0 - p["friction"] / 100))
+
+
+def _refund(p: dict) -> float:
+    return p["fee"] * p["funded"]["refund"] / 100.0
+
+
+def payout_at(p: dict, climb: float) -> float:
+    """Cash from the FIRST payout after climbing `climb` points."""
+    f = p["funded"]
+    pct = max(0.0, climb - f["buffer"])
+    if f["max_payout"] > 0:
+        pct = min(pct, f["max_payout"])
+    if pct <= 0:
+        return 0.0
+    return pct * p["size"] / 100.0 * f["split"] / 100.0 + _refund(p)
+
+
+def payout_target(p: dict, owed: float, *, cushion: float = 0.0) -> dict:
+    """The climb whose first payout returns everything owed.
+
+    `owed + c x climb` is what has gone out by then, so it is where that meets
+    what the payout brings. `cushion` adds points, as the live target does.
+    """
+    f = p["funded"]
+    pays = p["size"] / 100.0 * f["split"] / 100.0
+    costs = k_for(p, owed, f["mll"]) * (1.0 + p["friction"] / 100)
+    edge = pays - costs
+    out = {"pays": pays, "costs": costs, "edge": edge, "climb": None,
+           "capped": False}
+    floor = max(f["min_payout"] + f["buffer"], 0.01)
+    if edge <= 0:
+        return out
+    climb = max((owed + f["buffer"] * pays - _refund(p)) / edge, floor)
+    if f["max_payout"] > 0 and climb - f["buffer"] > f["max_payout"] + 1e-9:
+        # A payout cap: climbing further pays nothing more and still costs.
+        out["capped"] = True
+        return out
+    climb += cushion
+    if f["max_payout"] > 0:
+        climb = min(climb, f["max_payout"] + f["buffer"])
+    out["climb"] = climb
+    return out
+
+
+def _days(p: dict, part: dict, target: float) -> int:
+    """The fewest trading days a clean run takes."""
+    day = part["risk"] * part["rr"] * p["trades_per_day"]
+    if part["consistency"] > 0:
+        day = min(day, target * part["consistency"] / 100.0)
+    return max(int(part["min_days"]), math.ceil(target / day - 1e-9))
+
+
+def _uncovered(p: dict, part: dict, owed: float, k: float,
+               target: float) -> dict:
+    """What is NOT returned if this stage dies somewhere else.
+
+    The hedge is paid for the NET fall from where the stage opened, so a death
+    above the static line is short of what it owes.
+    """
+    back = k * (1.0 - p["friction"] / 100)
+    trail = 0.0
+    if part["dd"] != STATIC:
+        # Worst: it climbs to just under the target and the line follows.
+        at = target - part["mll"]
+        if part["lock"]:
+            at = min(at, 0.0)
+        trail = max(0.0, owed + (back * at if at < 0
+                                 else k * at * (1 + p["friction"] / 100)))
+    daily = 0.0
+    if p["dll_breach"] == "fail" and 0 < part["dll"] < part["mll"]:
+        daily = max(0.0, owed - back * part["dll"])
+    return {"trailing": trail, "daily": daily}
+
+
+def _margin(p: dict, part: dict, k: float) -> float:
+    """Hedge lots are risk% x K / (100 x stop), and a lot is 100 ounces."""
+    return part["risk"] * k * p["price"] / (p["stop"] * p["leverage"])
+
+
+def plan(p: dict) -> dict:
+    """The clean run: pass every step first time, take the first payout.
+
+    **THE RUN THAT NEEDS THE MOST FLOAT ON A STATIC PRODUCT**, near enough:
+    every pass is a hedge loss and every death pays the hedge back. Climbs
+    that die and passes after a choppy stage go deeper, which is what
+    `simulate` is for.
+    """
+    f = p["funded"]
+    fr = p["friction"] / 100.0
+    owed, spent, rows, days = p["fee"], 0.0, [], 0
+    chance, margin = 1.0, 0.0
+
+    for i, s in enumerate(p["steps"]):
+        k = k_for(p, owed, s["mll"])
+        cost = k * s["target"] * (1.0 + fr)
+        odds = s["mll"] / (s["mll"] + s["target"])
+        d = _days(p, s, s["target"])
+        margin = max(margin, _margin(p, s, k))
+        rows.append({"name": f"Step {i + 1}", "target": s["target"],
+                     "mll": s["mll"], "owed_in": owed, "k": k, "cost": cost,
+                     "fail_returns": k * s["mll"] * (1 - fr),
+                     "chance": odds, "days": d,
+                     **_uncovered(p, s, owed, k, s["target"])})
+        spent += cost
+        owed += cost + p["monthly_fee"] * d / 21.0
+        chance *= odds
+        days += d
+    owed += p["activation_fee"]
+
+    even = payout_target(p, owed)
+    climb = payout_target(p, owed, cushion=p["payout_cushion"])["climb"]
+    k = k_for(p, owed, f["mll"])
+    score = even["pays"] / even["costs"] if even["costs"] > 0 else math.inf
+    loose = _uncovered(p, f, owed, k, climb if climb is not None else f["mll"])
+    margin = max(margin, _margin(p, f, k))
+    out = {
+        "rows": rows, "owed": owed, "k_funded": k,
+        "pays": even["pays"], "costs": even["costs"], "score": score,
+        "break_even": even["climb"], "climb": climb,
+        "possible": climb is not None, "funded_loose": loose,
+        "growth": owed / p["fee"] if p["fee"] else None,
+        "g": (1.0 + fr) / (1.0 - fr), "margin": margin,
+        "eval_cost": spent, "chance_funded": chance,
+        "funded_cost": None, "payout": None, "funded_chance": None,
+        "chance": None, "attempts": None, "float_clean": None,
+        "net": None, "days": None,
+    }
+    if climb is not None:
+        cost = k * climb * (1 + fr)
+        odds = f["mll"] / (f["mll"] + climb)
+        out.update(
+            funded_cost=cost, payout=payout_at(p, climb), funded_chance=odds,
+            chance=chance * odds, attempts=1.0 / (chance * odds),
+            float_clean=spent + cost,
+            net=payout_at(p, climb) - owed - cost,
+            days=days + max(_days(p, f, climb), int(f["cycle_days"])))
+
+    out["warnings"] = warnings(p, out, even)
+    out["fixes"] = fixes(p)
+    return out
+
+
+def warnings(p: dict, out: dict, even: dict) -> list[dict]:
+    """Every way this product can lose money the hedge does not return."""
+    f, owed, climb = p["funded"], out["owed"], out["climb"]
+    warn: list[dict] = []
+
+    def say(level, title, why):
+        warn.append({"level": level, "title": title, "why": why})
+
+    if p["hedge_forbidden"]:
+        say("bad", "The terms forbid hedging on another account",
+            "The firm can refuse the payout, and every hedge loss has already "
+            "been paid by then. Nothing below makes this safe.")
+    if even["edge"] <= 0:
+        say("bad", "No payout can win it back",
+            f"Each 1% pays {even['pays']:,.2f} and hedging it costs "
+            f"{even['costs']:,.2f}. Climbing further makes it worse.")
+    elif even["capped"]:
+        say("bad", "The payout cap is too low",
+            f"The first payout may be at most {f['max_payout']:g}%, which does "
+            f"not cover the {owed:,.2f} owed. The factory retires the hedge at "
+            f"the first payout.")
+    elif climb > f["mll"]:
+        say("warn", "The payout is far away",
+            f"It needs +{climb:.2f}% on an account that dies at "
+            f"-{f['mll']:g}%, so it is more likely to die first.")
+    parts = [(f"Step {i + 1}", s, r) for i, (s, r) in
+             enumerate(zip(p["steps"], out["rows"], strict=True))]
+    parts.append(("Funded", f, out["funded_loose"]))
+    for name, part, loose in parts:
+        if part["dd"] != STATIC:
+            say("bad", f"{name}: the drawdown trails",
+                f"The hedge is sized on a line that does not move, and the "
+                f"live hedge does not follow a trailing one. If the account "
+                f"climbs and then dies, up to {loose['trailing']:,.2f} is not "
+                f"returned.")
+        if part["dll"] > 0 and part["risk"] >= part["dll"]:
+            say("bad", f"{name}: one loss breaks the daily limit",
+                f"You risk {part['risk']:g}% a trade against a "
+                f"{part['dll']:g}% daily limit.")
+        elif part["dll"] > 0 and part["risk"] > part["dll"] * 0.8:
+            say("warn", f"{name}: risk is close to the daily limit",
+                f"{part['risk']:g}% a trade against {part['dll']:g}% a day "
+                f"leaves little for slippage.")
+        if part["max_risk"] > 0 and part["risk"] > part["max_risk"] + 1e-9:
+            say("bad", f"{name}: risk is over the firm's limit",
+                f"You risk {part['risk']:g}%, the firm allows "
+                f"{part['max_risk']:g}%.")
+        if loose["daily"] > 1:
+            say("info", f"{name}: never break the daily limit",
+                f"Dying at the {part['dll']:g}% daily limit instead of the "
+                f"{part['mll']:g}% max loss leaves up to "
+                f"{loose['daily']:,.2f} not returned.")
+        if part.get("max_days"):
+            say("warn", f"{name}: it has a time limit",
+                "Running out of time is a fail the hedge is not paid for.")
+        goal = part.get("target", climb)
+        if part["consistency"] > 0 and goal and \
+                part["risk"] * part["rr"] > goal * part["consistency"] / 100:
+            say("info", f"{name}: take wins early for consistency",
+                f"One full win is more than {part['consistency']:g}% of the "
+                f"target, so trades must close sooner or the target grows.")
+    if len(p["steps"]) > 2:
+        say("bad", "The factory runs up to two steps",
+            "A three-step product can be judged here but not run yet.")
+    if p["hedge_ratio"] < 1:
+        say("warn", "The hedge is not full",
+            f"A death returns {p['hedge_ratio'] * 100:.0f}% of what is owed.")
+    if p["hedge_ratio"] > 1:
+        say("bad", "The hedge is more than full",
+            "Failing would pay more than was spent.")
+    if f["buffer"] > 0:
+        say("info", "Part of the profit stays in the account",
+            f"{f['buffer']:g}% cannot be withdrawn, and the hedge pays to "
+            f"climb it all the same.")
+    if p["news_restricted"]:
+        say("info", "News trading is restricted",
+            "Switch the news guard on for this firm.")
+    if p["weekend_closed"]:
+        say("info", "No holding over the weekend",
+            "Close before Friday's end. A forced close is not at your price.")
+    if p["copy_forbidden"]:
+        say("warn", "EAs or copy trading are not allowed",
+            "The prop side must be traded by hand.")
+    return warn
+
+
+def _works(p: dict) -> bool:
+    """Break-even exists and is no further than the account can fall."""
+    owed = p["fee"]
+    fr = p["friction"] / 100
+    for s in p["steps"]:
+        owed += (k_for(p, owed, s["mll"]) * s["target"] * (1 + fr)
+                 + p["monthly_fee"] * _days(p, s, s["target"]) / 21.0)
+    t = payout_target(p, owed + p["activation_fee"])
+    return t["climb"] is not None and t["climb"] <= p["funded"]["mll"] + 1e-9
+
+
+def fixes(p: dict) -> dict:
+    """One rule at a time: the value at which the product starts to work.
+
+    Works means the break-even payout is no further away than the fail line.
+    None means no value of that rule alone is enough.
+    """
+    def edge(make, lo, hi):
+        """The boundary between lo (does not work) and hi (works)."""
+        if not _works(make(hi)):
+            return None
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if _works(make(mid)):
+                hi = mid
+            else:
+                lo = mid
+        return hi
+
+    def funded(key, v):
+        return dict(p, funded=dict(p["funded"], **{key: v}))
+
+    def steps(fn):
+        return dict(p, steps=[fn(s) for s in p["steps"]])
+
+    out = {"works": _works(p),
+           "max_fee": edge(lambda v: dict(p, fee=v), 100000.0, 0.01),
+           "min_funded_mll": edge(lambda v: funded("mll", v), 0.01, 60.0),
+           "min_split": edge(lambda v: funded("split", v), 0.01, 100.0),
+           "max_target_share": None, "min_step_mll": None}
+    if p["steps"]:
+        out["max_target_share"] = edge(
+            lambda v: steps(lambda s: dict(s, target=s["target"] * v)),
+            20.0, 0.0001)
+        out["min_step_mll"] = edge(
+            lambda v: steps(lambda s: dict(s, mll=v)), 0.01, 60.0)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The stress test
+# ---------------------------------------------------------------------------
+
+def _chain(p: dict, rnd) -> dict:
+    """One chain: challenges bought until one graduates.
+
+    The float is put back to its level after a death, which is the live rule,
+    so what it must hold is its worst drawdown on the way -- an open trade's
+    floating loss included, because that is what a margin call reads.
+
+    **FRICTION IS CHARGED ON EVERY TRADE, AS A SHARE OF ITS STOP**, won or
+    lost: that is what a spread is. The frozen K allows for it once over the
+    fall, so a stage that chops pays more than K returns -- which is why a
+    static product can still come up short, and why the clean run alone must
+    never size a float.
+    """
+    fr = p["friction"] / 100.0
+    per_day = p["trades_per_day"]
+    bal = low = cash = cap_low = carry = hole = 0.0
+    days = 0
+
+    def done(graduated, stuck, attempts):
+        return {"graduated": graduated, "stuck": stuck, "float": -low,
+                "capital": -cap_low, "net": cash + bal,
+                "attempts": attempts, "days": days, "hole": hole}
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        cash -= p["fee"]
+        cap_low = min(cap_low, cash + bal)
+        owed = base = p["fee"] + carry      # base: everything put in
+        made = 0.0                          # the hedge, on this attempt
+        for part in [*p["steps"], None]:
+            funded = part is None
+            if funded:
+                part = p["funded"]
+                cash -= p["activation_fee"]
+                owed += p["activation_fee"]
+                base += p["activation_fee"]
+                target = payout_target(
+                    p, owed, cushion=p["payout_cushion"])["climb"]
+                if target is None:
+                    # Nothing left to climb for: it cannot be won back.
+                    hole = max(hole, owed)
+                    return done(False, True, attempt)
+            else:
+                target = part["target"]
+            mll, risk, rr = part["mll"], part["risk"], part["rr"]
+            cons = part["consistency"] / 100.0
+            k = k_for(p, owed, mll)
+            prop = peak = day_pnl = best = stage_made = 0.0
+            line = -mll
+            stage_days = today = 0
+            passed = False
+
+            def follow(top, line=0.0, mll=mll, lock=part["lock"]):
+                new = max(line, top - mll)
+                return min(new, max(0.0, line)) if lock else new
+
+            for _ in range(1000):
+                goal = max(target, best / cons) if cons else target
+                stake = min(risk, prop - line)
+                if part["dll"] > 0:
+                    # Never past the daily limit, with a little for slippage.
+                    left = (part["dll"] + day_pnl) * 0.98
+                    stake = 0.0 if left < stake * 0.25 else min(stake, left)
+                take = min(stake * rr, goal - prop)
+                if cons:
+                    take = min(take, target * cons - day_pnl)
+                if stake <= 1e-9 or take <= 1e-6 or today >= per_day:
+                    if today == 0:
+                        break                   # nothing left it may do
+                    best = max(best, day_pnl)
+                    if part["dd"] == EOD and prop > peak:
+                        peak = prop
+                        line = follow(peak, line)
+                    day_pnl, today = 0.0, 0
+                    stage_days += 1
+                    if prop <= line + 1e-9:
+                        break
+                    if part.get("max_days") and stage_days >= part["max_days"]:
+                        break
+                    continue
+                today += 1
+                fair = stake / (stake + take)
+                if p["win_rate"] > 0:
+                    fair = min(0.98, fair * (p["win_rate"] / 100.0)
+                               * (1.0 + rr))
+                if rnd.random() < fair:
+                    moved = -k * (take + stake * fr)
+                    prop += take
+                    day_pnl += take
+                    if part["dd"] == INTRADAY and prop > peak:
+                        peak = prop
+                        line = follow(peak, line)
+                else:
+                    # How far it ran the right way first: the exact law for a
+                    # fair walk stopped at -stake before +take.
+                    u, r = rnd.random(), take / stake
+                    ran = stake * r * (1 - u) / (1 + u * r)
+                    dip = bal - k * (ran + stake * fr)
+                    low = min(low, dip)
+                    cap_low = min(cap_low, cash + dip)
+                    lost = stake
+                    if part["dd"] == INTRADAY and prop + ran > peak:
+                        peak = prop + ran
+                        line = follow(peak, line)
+                        lost = min(stake, prop - line)
+                    moved = k * (lost - stake * fr)
+                    prop -= lost
+                    day_pnl -= lost
+                bal += moved
+                stage_made += moved
+                low = min(low, bal)
+                cap_low = min(cap_low, cash + bal)
+                if prop <= line + 1e-9:
+                    break
+                if prop >= target - 1e-6 and (
+                        not cons or prop >= max(best, day_pnl) / cons - 1e-6):
+                    passed = True
+                    break
+            if today:
+                stage_days += 1
+            if passed:
+                stage_days = max(stage_days, int(part["min_days"]))
+            days += stage_days
+            made += stage_made
+            if not funded and p["monthly_fee"]:
+                bill = p["monthly_fee"] * stage_days / 21.0
+                cash -= bill
+                base += bill
+                owed += bill
+                cap_low = min(cap_low, cash + bal)
+            if not passed:
+                carry = max(0.0, base - made)
+                hole = max(hole, carry)
+                if bal > 0:             # back to its level, as it runs live
+                    cash += bal
+                    bal = 0.0
+                break
+            if funded:
+                days += max(0, int(part["cycle_days"]) - stage_days)
+                cash += payout_at(p, prop)
+                return done(True, False, attempt)
+            # What the live ledger books for a pass: the larger of the model
+            # and what it really cost, and never more than three times it.
+            model = k * target
+            owed += min(max(model, -stage_made), model * 3.0)
+    return done(False, False, MAX_ATTEMPTS)
+
+
+def _pct(xs, q):
+    if not xs:
+        return None
+    xs = sorted(xs)
+    return xs[max(0, min(len(xs) - 1, math.ceil(q * len(xs)) - 1))]
+
+
+def simulate(p: dict, *, chains: int = 2000, seed: int = 7,
+             budget: float = 4.0) -> dict:
+    """Many chains, on a seed, so the same product answers the same twice."""
+    out = []
+    stop = time.monotonic() + budget
+    rnd = random.Random(seed)
+    for _ in range(max(50, min(int(chains), 5000))):
+        out.append(_chain(p, rnd))
+        if time.monotonic() > stop:
+            break
+    n = len(out)
+    won = [x for x in out if x["graduated"]]
+    col = lambda name: [x[name] for x in out]       # noqa: E731
+    return {
+        "chains": n, "graduated": len(won) / n,
+        "stuck": sum(col("stuck")) / n,
+        "float_p50": _pct(col("float"), .5),
+        "float_p95": _pct(col("float"), .95),
+        "float_p99": _pct(col("float"), .99),
+        "capital_p95": _pct(col("capital"), .95),
+        "capital_p99": _pct(col("capital"), .99),
+        "attempts": sum(col("attempts")) / n,
+        "days_p50": _pct([x["days"] for x in won], .5),
+        "net_mean": sum(col("net")) / n,
+        "net_p05": _pct(col("net"), .05),
+        "lost": sum(x["net"] < -1 for x in out) / n,
+        "hole_p95": _pct(col("hole"), .95),
+    }
+
+
+def needed(p: dict, pl: dict, sim: dict | None) -> dict:
+    """The float to hold: the larger of the clean run and the stress test's
+    99th percentile, plus margin, plus the buffer, times the accounts.
+
+    Times the accounts because the day that drains it is the day they all win
+    together, and one trader's accounts do.
+    """
+    base = max([x for x in (pl["float_clean"], sim and sim["float_p99"])
+                if x is not None], default=None)
+    if base is None or not pl["possible"]:
+        return {"float": None, "per_account": None, "fees": None,
+                "enough": None, "stressed": bool(sim)}
+    each = (base + pl["margin"]) * (1 + p["float_buffer"] / 100.0)
+    total = each * p["accounts"]
+    return {"per_account": each, "float": total, "base": base,
+            "fees": (p["fee"] + p["activation_fee"]) * p["accounts"],
+            "enough": p["float_have"] >= total if p["float_have"] else None,
+            "stressed": bool(sim)}
+
+
+@functools.lru_cache(maxsize=256)
+def _stressed(text: str) -> dict:
+    return simulate(json.loads(text))
+
+
+def verdict(p: dict, pl: dict, sim: dict) -> str:
+    """**THE FORMULA CAN SAY YES TO A PRODUCT THAT LOSES MONEY.** It prices
+    one clean run; the stress test prices the ones that chop and die, so a
+    product is only good when both say so."""
+    say = pl["warnings"]
+    if pl["possible"]:
+        if sim["graduated"] < 0.9 or sim["net_mean"] < 0:
+            say.insert(0, {"level": "bad", "title": "It loses money in the stress test",
+                "why": f"{sim['graduated'] * 100:.0f}% of chains graduate and the "
+                       f"average one ends {sim['net_mean']:+,.0f}, even though "
+                       f"the clean run works. Choppy stages cost more than the "
+                       f"hedge gets back."})
+        elif sim["lost"] > 0.10:
+            say.insert(0, {"level": "warn", "title": "Some chains end at a loss",
+                "why": f"{sim['lost'] * 100:.0f}% of chains in the stress test "
+                       f"end below zero."})
+    levels = {w["level"] for w in say}
+    if "bad" in levels:
+        return "bad"
+    return "warn" if "warn" in levels or (pl["score"] or 0) < 2 else "good"
+
+
+def judge(body: dict) -> dict:
+    try:
+        p = clean(body)
+    except BadProfile as exc:
+        return {"ok": False, "error": str(exc)}
+    pl = plan(p)
+    # The name and the notes are not the product.
+    sim = _stressed(json.dumps({k: v for k, v in p.items()
+                                if k not in ("name", "note")}, sort_keys=True))
+    pl["verdict"] = verdict(p, pl, sim)
+    return _finite({"ok": True, "profile": p, "plan": pl, "sim": sim,
+                    "need": needed(p, pl, sim), "firm": firm_row(p)})
+
+
+def _finite(x):
+    """JSON has no infinity, and a score can be one."""
+    if isinstance(x, dict):
+        return {k: _finite(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_finite(v) for v in x]
+    if isinstance(x, float):
+        return round(x, 6) if math.isfinite(x) else None
+    return x
+
+
+def firm_row(p: dict) -> dict:
+    """The factory firm this profile describes, to pre-fill the firm form."""
+    s, f = p["steps"], p["funded"]
+    first = s[0] if s else f
+    limits = [x["dll"] for x in [*s, f] if x["dll"] > 0]
+    return {
+        "label": p["name"], "eval_fee": p["fee"],
+        "eval_start_balance": p["size"],
+        "eval_p1_target_pct": first.get("target", 1.0),
+        "eval_p2_target_pct": s[1]["target"] if len(s) > 1 else None,
+        "eval_fail_pct": first["mll"],
+        "eval2_fail_pct": s[1]["mll"] if len(s) > 1 else None,
+        "funded_start_balance": p["size"],
+        "funded_lock_pct": max(f["min_payout"] + f["buffer"], 1.0),
+        "funded_fail_pct": f["mll"], "funded_profit_split_pct": f["split"],
+        "daily_loss_pct": min(limits) if limits else None,
+        "drawdown_is_trailing": int(any(x["dd"] != STATIC for x in [*s, f])),
+        "min_trading_days": int(max(x["min_days"] for x in [*s, f])) or None,
+        "eval_fee_refundable": int(f["refund"] > 0),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Kept profiles
+# ---------------------------------------------------------------------------
+
+def listing(conn) -> dict:
+    out = []
+    for r in conn.execute("SELECT * FROM firm_profile ORDER BY name"):
+        try:
+            got = judge(json.loads(r["body"]))
+        except ValueError:
+            got = {"ok": False, "error": "this one cannot be read"}
+        out.append({"profile_id": r["profile_id"], "name": r["name"],
+                    "updated_at": r["updated_at"], **got})
+    return {"profiles": out, "default": DEFAULT, "templates": TEMPLATES}
+
+
+def save(conn, body: dict, *, now: str) -> dict:
+    try:
+        p = clean(body.get("profile"))
+    except BadProfile as exc:
+        return {"ok": False, "error": str(exc)}
+    pid = body.get("profile_id")
+    if pid:
+        n = conn.execute(
+            "UPDATE firm_profile SET name=?, body=?, updated_at=? "
+            " WHERE profile_id=?",
+            (p["name"], json.dumps(p), now, int(pid))).rowcount
+        if not n:
+            return {"ok": False, "error": "that product is gone"}
+    else:
+        pid = conn.execute(
+            "INSERT INTO firm_profile (name, body, updated_at) VALUES (?,?,?)",
+            (p["name"], json.dumps(p), now)).lastrowid
+    return {"ok": True, "profile_id": int(pid)}
+
+
+def delete(conn, profile_id: int) -> dict:
+    n = conn.execute("DELETE FROM firm_profile WHERE profile_id=?",
+                     (int(profile_id),)).rowcount
+    return {"ok": True} if n else {"ok": False,
+                                   "error": "that product is gone"}

@@ -27,9 +27,9 @@ from fastapi.responses import JSONResponse
 
 from tradesync.live.copier import wiring
 from tradesync.live.guards import news, safety
-from tradesync.live.hedge import factory, hedger, trades
+from tradesync.live.hedge import factory, firmlab, hedger, trades
 from tradesync.live.routes.auth import ACTOR, DASHBOARD, MASTER
-from tradesync.live.db import get_db
+from tradesync.live.db import get_db, now
 
 router = APIRouter()
 
@@ -320,6 +320,35 @@ def preflight(_node: str = MASTER):
     """
     with get_db() as conn:
         return factory.preflight(conn)
+
+
+@router.get("/firmlab", dependencies=[DASHBOARD])
+def lab_list():
+    """The products being judged, each with its answer."""
+    with get_db() as conn:
+        out = firmlab.listing(conn)
+        # What the hedge has really cost, once there is something to measure.
+        fr = hedger.Friction.load(conn)
+        seen = max(fr.shortfall, 0.0) * 100 if fr.shortfall_samples else None
+        return {**out, "measured_friction": seen}
+
+
+@router.post("/firmlab/judge", dependencies=[DASHBOARD])
+def lab_judge(body: dict):
+    """One product's answer. Writes nothing."""
+    return firmlab.judge(body)
+
+
+@router.post("/firmlab/save", dependencies=[DASHBOARD])
+def lab_save(body: dict):
+    with get_db() as conn:
+        return _apply(firmlab.save(conn, body, now=now()), conn)
+
+
+@router.post("/firmlab/{profile_id}/delete", dependencies=[DASHBOARD])
+def lab_delete(profile_id: int):
+    with get_db() as conn:
+        return _apply(firmlab.delete(conn, profile_id), conn)
 
 
 @router.post("/factory/float/plan", dependencies=[DASHBOARD])

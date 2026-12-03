@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 51
+SCHEMA_VERSION = 52
 
 
 class SchemaVersionError(RuntimeError):
@@ -2696,6 +2696,19 @@ V51 = [
 ]
 
 
+V52 = [
+    # **A PRODUCT BEING JUDGED IS NOT A FIRM.** `firm` is what real accounts
+    # are measured against; this is a page of somebody's published rules, kept
+    # while deciding whether to buy one. The whole profile is one document
+    # because nothing here is ever joined on it.
+    """CREATE TABLE IF NOT EXISTS firm_profile (
+        profile_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name       TEXT NOT NULL,
+        body       TEXT NOT NULL,
+        updated_at TEXT NOT NULL)""",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2747,6 +2760,7 @@ MIGRATIONS: dict[int, list[str]] = {
     49: V49,
     50: V50,
     51: V51,
+    52: V52,
 }
 
 
