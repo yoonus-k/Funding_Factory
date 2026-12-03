@@ -52,10 +52,11 @@ from tradesync.live import schema
 
 # Agent-side settings travel on the mandate so there is ONE place to change them.
 POLICY_DEFAULTS: dict[str, float | bool | str] = {
-    # 0.50 is the measured balance point between cost and ruin risk, not a guess:
-    # at the observed 30.4% pass rate full cover is EV-negative, and 0 leaves a
-    # 22.4% chance of ruining a $3,000 bankroll. See the plan, section 9.
-    "hedge_ratio": 0.50,
+    # FULL COVER: a blow-up returns what was sunk. The operator's decision,
+    # 3 Dec 2026. It was 0.50, the measured balance point between cost and
+    # ruin risk at a 30.4% pass rate; see the plan, section 9, before
+    # arguing with either number.
+    "hedge_ratio": 1.0,
     "cost_aware_sizing": True,
     "include_basis_in_lambda": True,
     "friction_alpha": 0.20,
@@ -97,7 +98,7 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # spread -- a prop long takes profit at the bid, its mirror short stops out
     # at the ask -- so the hedge's stop is always reached first. See the v42
     # migration for the pair that demonstrated it.
-    "mirror_bracket_buffer_pct": 0.02,
+    "mirror_bracket_buffer_pct": 0.01,
     # Whether the mirror is unwound with the prop leg or left on its own
     # brackets. Off: a mirror that is not unwound can still reach its
     # take-profit if price turns back, and the loss if it does not is already
@@ -174,14 +175,15 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "basis_ready_points": 300.0,
 
     # **MULTI-HEDGE.** How many lineages may be open at once -- 1 is the
-    # rule `open_lineage` used to enforce in an `if`, made a setting so
-    # Phase 2 is an act with an audit entry rather than a deploy.
-    "max_lineages": 1,
-    # Whether the allocator REFUSES or merely watches. Phase 1 is shadow;
-    # Phase 2 throws this. Off means the system behaves exactly as it does
-    # today -- which is the conservative default, unlike `dispatch_mode`,
-    # whose off position was copy-all dressed as a rehearsal.
-    "allocator_enforce": False,
+    # rule `open_lineage` used to enforce in an `if`, made a setting.
+    #
+    # 30 is a ceiling, not a plan: with the allocator enforcing, what
+    # actually limits the count is the float.
+    "max_lineages": 30,
+    # Whether the allocator REFUSES or merely watches. ON by default: a
+    # second lineage is refused outright without it, and a limit above 1
+    # with nothing deciding who gets the float is F2.
+    "allocator_enforce": True,
     # I10's excursion half, and it ships at 1.0 -- **the span already IS
     # the excursion**.
     #

@@ -92,7 +92,10 @@ def fresh(**policy) -> sqlite3.Connection:
                  # carried that alert and the hedge-gate test read `degraded`.
                  (now_iso(),))
     base = {"hedge_ratio": 1.0, "cost_aware_sizing": False, "execute": False,
-            "require_confirm": False}
+            "require_confirm": False,
+            # Pinned: these checks are written for the one-lineage shape.
+            "max_lineages": 1, "allocator_enforce": False,
+            "mirror_bracket_buffer_pct": 0.02}
     base.update(policy)
     r = factory.set_policy(conn, base, actor="check")
     assert r["ok"], r

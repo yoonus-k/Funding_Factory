@@ -144,7 +144,7 @@ class Mandate:
     #: spread -- a prop long takes profit at the bid, its mirror short stops
     #: out at the ask -- so the hedge is always closed first, by the broker,
     #: before the agent has seen anything. See `sizing.mirrored_brackets`.
-    mirror_bracket_buffer_pct: float = 0.02
+    mirror_bracket_buffer_pct: float = 0.01
     #: Whether the mirror is unwound when the prop leg closes. Off by default.
     hedge_closes_with_prop: bool = False
     #: At or below this many PROP lots a trade is a day-count trade: tagged,
@@ -219,7 +219,7 @@ class Mandate:
             deadman_seconds=float(d.get("deadman_seconds", 1800.0)),
             on_basis_blowout=str(d.get("on_basis_blowout", "alert")),
             mirror_bracket_buffer_pct=float(
-                d.get("mirror_bracket_buffer_pct", 0.02)),
+                d.get("mirror_bracket_buffer_pct", 0.01)),
             hedge_closes_with_prop=bool(d.get("hedge_closes_with_prop", False)),
             token_trade_max_lots=float(d.get("token_trade_max_lots", 0.02)),
         )

@@ -80,7 +80,8 @@ def fresh() -> sqlite3.Connection:
     # factorycheck, where the question is whether it is absorbed rather than
     # whether it matches a sheet that does not model it.
     r = factory.set_policy(conn, {"hedge_ratio": 1.0, "cost_aware_sizing": False,
-                                  "execute": False, "require_confirm": False},
+                                  "execute": False, "require_confirm": False,
+                                  "max_lineages": 1, "allocator_enforce": False},
                            actor="parity")
     assert r["ok"], r
     return conn

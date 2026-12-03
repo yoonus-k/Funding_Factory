@@ -940,14 +940,14 @@ def advance(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
         # cost; leaving it open on a dead lineage turns it from a hedge
         # into a naked position, and books the attempt at the full fee
         # while the money that would have offset it is still floating.
-        settled = settle_open_mirrors(
+        blown_cover = settle_open_mirrors(
             conn, int(account_id),
             reason="the lineage blew - closing the cover it was holding",
             actor=actor)
-        if settled:
+        if blown_cover:
             safety.raise_alert(
                 conn, "lineage_cover_settling", "warn",
-                f"account {account_id} blew with {len(settled)} mirror(s) "
+                f"account {account_id} blew with {len(blown_cover)} mirror(s) "
                 f"still live; a close was requested for each. The stage's "
                 f"hedge result is not final until the agent reports them.",
                 f"lineage_cover_settling:{account_id}",

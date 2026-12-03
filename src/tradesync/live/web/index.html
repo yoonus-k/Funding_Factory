@@ -1998,8 +1998,7 @@
                         <span class="hint">1.0 = the workbook's full cover: a blow-up nets $0
                             and a pass pays the full premium. 0 = no hedge. Everything between
                             is linear in both directions, so this one dial trades expected
-                            profit against ruin risk. <strong>0.50</strong> is the measured
-                            balance point.</span>
+                            profit against ruin risk.</span>
                     </label>
                     <label>Max hedge lots<input name="max_hedge_lots" id="fp-maxlots"
                            type="number" step="0.5" min="0" style="width:7rem">
@@ -2232,14 +2231,9 @@
                     <!-- MULTI-HEDGE. Three settings, and the order they are
                          listed in is the order they may be changed in. -->
                     <label>Lineages at once<input name="max_lineages" id="fp-maxlineages"
-                           type="number" step="1" min="1" max="8" style="width:7rem">
+                           type="number" step="1" min="1" max="100" style="width:7rem">
                         <span class="hint">how many challenges may be hedged at the same
-                            time. <b>1 is the whole design today</b>: concurrency belongs to
-                            the ladder, downstream of graduation, and two hedged accounts at
-                            this sizing would not be fundable on one bankroll. Raising it
-                            does nothing on its own &mdash; a second lineage also needs the
-                            allocator enforcing and a float that is not already
-                            over-committed.</span>
+                            time.</span>
                     </label>
                     <label>Allocator enforces<select name="allocator_enforce" id="fp-enforce"
                            style="width:7rem">

@@ -8715,7 +8715,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.getElementById('fp-closewith').checked =
                 !!pol.hedge_closes_with_prop;
             document.getElementById('fp-bracketbuf').value =
-                pol.mirror_bracket_buffer_pct ?? 0.02;
+                pol.mirror_bracket_buffer_pct ?? 0.01;
             document.getElementById('fp-tokenlots').value =
                 pol.token_trade_max_lots ?? 0.02;
             await drawNewsChecklists(pol);

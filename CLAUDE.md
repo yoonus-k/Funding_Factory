@@ -2057,16 +2057,16 @@ the two disagree and never agree.
 
 ## Multi-hedge: several prop accounts on one float
 
-Built 1 Dec 2026. **It ships OFF**, and the code below is correct at the
-shipped settings; what is left of the plan is operational, not code. The four
+Built 1 Dec 2026. **The defaults turned it ON on 3 Dec 2026** (a saved policy
+row always beats a default, so an existing box is unchanged); what is left of the plan is operational, not code. The four
 planning documents are in `docs/plans/multi-hedge/`, and
 `multi_hedge_build.md` carries a build-status table at the top.
 
 **Three settings decide everything**, on the Factory policy form:
 
 ```
-max_lineages          1     how many challenges may be hedged at once
-allocator_enforce     0     shadow; 1 blocks a lineage that does not fit
+max_lineages          30    how many challenges may be hedged at once
+allocator_enforce     1     refuses a lineage that does not fit; 0 is shadow
 reservation_excursion 1.0   the reservation covers the PATH, not the endpoint
 ```
 

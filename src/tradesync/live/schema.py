@@ -1342,8 +1342,8 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     -- Multi-hedge. See V49: how many lineages may be open, whether the
     -- allocator refuses or merely watches, and the EXCURSION half of the
     -- reservation (the friction half is charged per lineage inside it).
-    max_lineages                 INTEGER DEFAULT 1,
-    allocator_enforce            INTEGER DEFAULT 0,
+    max_lineages                 INTEGER DEFAULT 30,
+    allocator_enforce            INTEGER DEFAULT 1,
     reservation_excursion        REAL DEFAULT 1.0,
     -- V42. **THE HEDGE'S BRACKETS ARE A BACKSTOP, NOT THE EXIT.** Mirrored at
     -- the prop's own prices they fire on the OPPOSITE SIDE OF THE SPREAD: a
@@ -1353,7 +1353,7 @@ CREATE TABLE IF NOT EXISTS factory_policy (
     -- and the prop reached the same number two minutes later. Push each
     -- bracket this far BEYOND the prop's and the broker can no longer close
     -- the hedge before the agent does. Percent of price.
-    mirror_bracket_buffer_pct    REAL DEFAULT 0.02,
+    mirror_bracket_buffer_pct    REAL DEFAULT 0.01,
     -- V43. How far above break-even a payout is aimed, in points of the
     -- starting balance. See the v43 note: one point is worth the lineage's
     -- own edge per point, not a fixed sum.

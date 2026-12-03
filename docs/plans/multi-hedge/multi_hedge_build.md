@@ -284,8 +284,8 @@ clearing a stage. They are in that order for the reasons Part 4 gives.
 **The settings that gate it all**, on the Factory policy form:
 
 ```
-max_lineages          1     how many challenges may be hedged at once
-allocator_enforce     0     shadow; 1 blocks a lineage that does not fit
+max_lineages          30    how many challenges may be hedged at once
+allocator_enforce     1     refuses a lineage that does not fit; 0 is shadow
 reservation_excursion 1.5   the path, not the endpoint
 ```
 
