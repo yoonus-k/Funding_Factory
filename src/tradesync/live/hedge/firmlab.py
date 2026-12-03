@@ -55,9 +55,8 @@ DEFAULT = {
     "dll_breach": "fail", "hedge_forbidden": 0, "news_restricted": 0,
     "weekend_closed": 0, "copy_forbidden": 0,
     "win_rate": 0.0, "trades_per_day": 2,
-    "hedge_ratio": 1.0, "friction": 5.0, "payout_cushion": 1.0,
-    "accounts": 1, "float_have": 0.0, "float_buffer": 20.0,
-    "price": 4000.0, "stop": 5.0, "leverage": 200.0,
+    "hedge_ratio": 1.0, "friction": 0.0, "payout_cushion": 1.0,
+    "accounts": 1, "float_have": 0.0,
 }
 
 #: Starting points from the research notes. A firm changes its rules without
@@ -157,8 +156,6 @@ def clean(body: dict) -> dict:
         raise BadProfile("the hedge ratio must be above 0 and up to 2")
     if out["win_rate"] >= 100:
         raise BadProfile("the win rate must be under 100")
-    if out["leverage"] <= 0 or out["stop"] <= 0:
-        raise BadProfile("leverage and stop must be above 0")
     out["accounts"] = max(1.0, round(out["accounts"]))
     out["trades_per_day"] = max(1.0, round(out["trades_per_day"]))
     return out
@@ -245,11 +242,6 @@ def _uncovered(p: dict, part: dict, owed: float, k: float,
     return {"trailing": trail, "daily": daily}
 
 
-def _margin(p: dict, part: dict, k: float) -> float:
-    """Hedge lots are risk% x K / (100 x stop), and a lot is 100 ounces."""
-    return part["risk"] * k * p["price"] / (p["stop"] * p["leverage"])
-
-
 def plan(p: dict) -> dict:
     """The clean run: pass every step first time, take the first payout.
 
@@ -261,14 +253,13 @@ def plan(p: dict) -> dict:
     f = p["funded"]
     fr = p["friction"] / 100.0
     owed, spent, rows, days = p["fee"], 0.0, [], 0
-    chance, margin = 1.0, 0.0
+    chance = 1.0
 
     for i, s in enumerate(p["steps"]):
         k = k_for(p, owed, s["mll"])
         cost = k * s["target"] * (1.0 + fr)
         odds = s["mll"] / (s["mll"] + s["target"])
         d = _days(p, s, s["target"])
-        margin = max(margin, _margin(p, s, k))
         rows.append({"name": f"Step {i + 1}", "target": s["target"],
                      "mll": s["mll"], "owed_in": owed, "k": k, "cost": cost,
                      "fail_returns": k * s["mll"] * (1 - fr),
@@ -285,14 +276,13 @@ def plan(p: dict) -> dict:
     k = k_for(p, owed, f["mll"])
     score = even["pays"] / even["costs"] if even["costs"] > 0 else math.inf
     loose = _uncovered(p, f, owed, k, climb if climb is not None else f["mll"])
-    margin = max(margin, _margin(p, f, k))
     out = {
         "rows": rows, "owed": owed, "k_funded": k,
         "pays": even["pays"], "costs": even["costs"], "score": score,
         "break_even": even["climb"], "climb": climb,
         "possible": climb is not None, "funded_loose": loose,
         "growth": owed / p["fee"] if p["fee"] else None,
-        "g": (1.0 + fr) / (1.0 - fr), "margin": margin,
+        "g": (1.0 + fr) / (1.0 - fr),
         "eval_cost": spent, "chance_funded": chance,
         "funded_cost": None, "payout": None, "funded_chance": None,
         "chance": None, "attempts": None, "float_clean": None,
@@ -636,24 +626,19 @@ def simulate(p: dict, *, chains: int = 2000, seed: int = 7,
     }
 
 
-def needed(p: dict, pl: dict, sim: dict | None) -> dict:
-    """The float to hold: the larger of the clean run and the stress test's
-    99th percentile, plus margin, plus the buffer, times the accounts.
-
-    Times the accounts because the day that drains it is the day they all win
-    together, and one trader's accounts do.
+def needed(p: dict, pl: dict) -> dict:
+    """The float a CLEAN run uses: every hedge loss from the first step to the
+    first payout, times the accounts. Nothing is added to it -- the operator's
+    choice, 4 Dec. What bad runs use is in the stress test beside it.
     """
-    base = max([x for x in (pl["float_clean"], sim and sim["float_p99"])
-                if x is not None], default=None)
-    if base is None or not pl["possible"]:
+    each = pl["float_clean"]
+    if each is None:
         return {"float": None, "per_account": None, "fees": None,
-                "enough": None, "stressed": bool(sim)}
-    each = (base + pl["margin"]) * (1 + p["float_buffer"] / 100.0)
+                "enough": None}
     total = each * p["accounts"]
-    return {"per_account": each, "float": total, "base": base,
+    return {"per_account": each, "float": total,
             "fees": (p["fee"] + p["activation_fee"]) * p["accounts"],
-            "enough": p["float_have"] >= total if p["float_have"] else None,
-            "stressed": bool(sim)}
+            "enough": p["float_have"] >= total if p["float_have"] else None}
 
 
 @functools.lru_cache(maxsize=256)
@@ -694,7 +679,7 @@ def judge(body: dict) -> dict:
                                 if k not in ("name", "note")}, sort_keys=True))
     pl["verdict"] = verdict(p, pl, sim)
     return _finite({"ok": True, "profile": p, "plan": pl, "sim": sim,
-                    "need": needed(p, pl, sim), "firm": firm_row(p)})
+                    "need": needed(p, pl), "firm": firm_row(p)})
 
 
 def _finite(x):

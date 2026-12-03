@@ -136,12 +136,13 @@ def test_a_trailing_line_leaves_money_behind():
         assert lab.plan(p)["rows"][0]["trailing"] == pytest.approx(600)
 
 
-def test_the_float_holds_the_stress_test_and_every_account():
-    a = lab.judge(dict(lab.TEMPLATES[2]))
-    one = a["need"]["float"]
-    assert one >= a["sim"]["float_p99"] and one >= a["plan"]["float_clean"]
-    assert lab.judge(dict(lab.TEMPLATES[2], accounts=3))["need"]["float"] == \
-        pytest.approx(3 * one)
+def test_the_float_is_the_clean_run_and_nothing_else():
+    p = prof(((10.0, 6.0),), fmll=6.0, payout_cushion=1.0)
+    a = lab.judge(p)
+    # 600/6 x 10 = 1,000 to pass; 1,600/6 x 4% = 1,066.67 to the payout.
+    assert a["need"]["float"] == pytest.approx(1000 + 1600 / 6 * 4)
+    assert lab.judge(dict(p, accounts=3))["need"]["float"] == \
+        pytest.approx(3 * a["need"]["float"])
 
 
 def test_a_payout_cap_below_what_is_owed_is_refused():
@@ -211,3 +212,17 @@ def test_kept_products_round_trip():
     assert lab.listing(c)["profiles"][0]["name"] == "Z"
     assert lab.delete(c, out["profile_id"])["ok"]
     assert not lab.delete(c, out["profile_id"])["ok"]
+
+
+def test_saved_products_are_moved_to_the_clean_run():
+    import json
+    import sqlite3
+
+    from tradesync.live import schema
+    c = sqlite3.connect(":memory:")
+    c.execute(schema.V52[0])
+    c.execute("INSERT INTO firm_profile (name, body, updated_at) VALUES (?,?,?)",
+              ("x", json.dumps({"friction": 7.27, "fee": 600}), "t"))
+    c.execute(schema.V53[0])
+    assert json.loads(c.execute("SELECT body FROM firm_profile").fetchone()[0]) \
+        == {"friction": 0.0, "fee": 600}

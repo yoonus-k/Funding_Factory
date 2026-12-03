@@ -326,11 +326,7 @@ def preflight(_node: str = MASTER):
 def lab_list():
     """The products being judged, each with its answer."""
     with get_db() as conn:
-        out = firmlab.listing(conn)
-        # What the hedge has really cost, once there is something to measure.
-        fr = hedger.Friction.load(conn)
-        seen = max(fr.shortfall, 0.0) * 100 if fr.shortfall_samples else None
-        return {**out, "measured_friction": seen}
+        return firmlab.listing(conn)
 
 
 @router.post("/firmlab/judge", dependencies=[DASHBOARD])

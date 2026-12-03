@@ -6723,15 +6723,11 @@ reset ${reset.accounts} account(s) to eval1 and `
         const LAB_HEDGE = [
             ['accounts', 'Accounts at once', '', 'They share one hedge account. The float is multiplied, because one trader’s accounts win on the same day.'],
             ['float_have', 'Float you have $', '', 'Optional. Says whether it is enough.'],
-            ['float_buffer', 'Safety buffer %', '', 'Added on top of everything.'],
-            ['friction', 'Hedge friction %', '', 'What the hedge loses to spread, slippage and commission. Yours is measured once stages settle.'],
+            ['friction', 'Hedge friction %', '', '0 for a clean calculation. Above 0 adds spread, slippage and commission.'],
             ['hedge_ratio', 'Hedge ratio', '', '1 returns everything on a fail.'],
             ['payout_cushion', 'Payout cushion %', '', 'Climbed beyond break-even before the payout is taken.'],
             ['win_rate', 'Win rate % at your RR', '', 'Leave 0 for no edge. That is the honest setting: an edge you do not have makes every number here too good.'],
             ['trades_per_day', 'Trades per day'],
-            ['price', 'Gold price', '', 'For the margin.'],
-            ['stop', 'Typical stop $', '', 'Distance in dollars of gold.'],
-            ['leverage', 'Lowest leverage', '', 'Exness drops gold to 1:200 around news, so size for that.'],
         ];
         const LAB_VERDICT = { good: ['Works', 'good'], warn: ['Tight', 'warn'],
                               bad: ['Do not use', 'bad'] };
@@ -6757,11 +6753,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             }
         }
         function labFresh(from) {
-            const p = labCopy(from);
-            if (lab && lab.measured_friction) {
-                p.friction = Number(lab.measured_friction.toFixed(2));
-            }
-            return p;
+            return labCopy(from);
         }
         function labLoad(profile, id) {
             labP = labCopy(profile);
@@ -6907,6 +6899,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                 ${line('Each 1% funded pays you', '+' + fNum(p.pays, 0), 'good')}
                 ${line('Each 1% funded costs the hedge', '−' + fNum(p.costs, 0), 'bad')}
                 ${line('Break-even climb', p.break_even == null ? 'never' : '+' + fNum(p.break_even, 2) + '%', p.break_even == null ? 'bad' : '')}
+                ${p.float_clean == null ? '' : line('Float, clean run', fNum(p.eval_cost, 0) + ' + '
+                    + fNum(p.funded_cost, 0) + ' = ' + fNum(p.float_clean, 0), '',
+                    'The hedge losses of passing every step and climbing to the payout. Nothing is added.')}
                 ${p.payout == null ? '' : line('First payout', '+' + fNum(p.payout, 0), 'good')}
                 ${p.net == null ? '' : line('Left after a clean run', fSigned(p.net), '', 'After the fee and every hedge loss. You also keep the funded account.')}
 
@@ -6916,14 +6911,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                 ${line('Challenges bought, on average', fNum(s.attempts, 1))}
                 ${line('Float used: typical', fNum(s.float_p50, 0))}
                 ${line('Float used: 1 in 20', fNum(s.float_p95, 0))}
-                ${line('Float used: 1 in 100', fNum(s.float_p99, 0), '', 'The float is sized on this one, plus margin and your buffer.')}
+                ${line('Float used: 1 in 100', fNum(s.float_p99, 0))}
                 ${line('Float and fees together: 1 in 100', fNum(s.capital_p99, 0), '', 'All the money that can be out at once, fees included.')}
                 ${line('Average result', fSigned(s.net_mean), s.net_mean < 0 ? 'bad' : '')}
                 ${line('Worst 1 in 20', fSigned(s.net_p05))}
                 ${line('Chains ending at a loss', pct(s.lost), s.lost > 0.1 ? 'bad' : '')}
                 ${line('Not returned by a death: 1 in 20', fNum(s.hole_p95, 0), '', 'Money a failed account leaves owed, carried into the next challenge.')}
                 ${line('Days to graduate', or(s.days_p50, 0))}
-                ${line('Margin for the hedge', fNum(p.margin, 0), '', 'At the lowest leverage you typed.')}
 
                 <h4>What to look for ${info('Changing one rule and leaving the rest. It says when the payout becomes reachable on paper; the stress test still has the last word.')}</h4>
                 ${f.works ? line('On paper', 'works as it is', 'good') : line('On paper', 'does not work', 'bad')}

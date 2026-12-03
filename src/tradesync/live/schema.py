@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 52
+SCHEMA_VERSION = 53
 
 
 class SchemaVersionError(RuntimeError):
@@ -2709,6 +2709,13 @@ V52 = [
 ]
 
 
+V53 = [
+    # Firm Lab counts the clean run only. A product saved with a friction was
+    # saved with the page's own default, so it moves with it.
+    "UPDATE firm_profile SET body = json_set(body, '$.friction', 0.0)",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2761,6 +2768,7 @@ MIGRATIONS: dict[int, list[str]] = {
     50: V50,
     51: V51,
     52: V52,
+    53: V53,
 }
 
 
