@@ -67,7 +67,7 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 50
+SCHEMA_VERSION = 51
 
 
 class SchemaVersionError(RuntimeError):
@@ -2684,6 +2684,18 @@ V50 = [
 ]
 
 
+V51 = [
+    # **WHAT THE OPERATOR ASKED TO HAVE RESERVED.** NULL or 'full' is the
+    # whole climb left to the target. 'trade' is `reserve_pct` points of
+    # climb from the last CLOSED balance -- one trade's target -- and the
+    # risk and RR it was typed as are kept so the page can say so.
+    "ALTER TABLE hedge_ledger ADD COLUMN reserve_mode TEXT",
+    "ALTER TABLE hedge_ledger ADD COLUMN reserve_pct REAL",
+    "ALTER TABLE hedge_ledger ADD COLUMN reserve_risk_pct REAL",
+    "ALTER TABLE hedge_ledger ADD COLUMN reserve_rr REAL",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2734,6 +2746,7 @@ MIGRATIONS: dict[int, list[str]] = {
     48: V48,
     49: V49,
     50: V50,
+    51: V51,
 }
 
 

@@ -2521,6 +2521,13 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
         # is "the hedge side is broken", and that is a human's call to say
         # is over, not a timer's.
         if account_id:
+            # A refusal outranks a short float: the allocator lifts its own
+            # hold, and it must not be able to lift this one.
+            conn.execute(
+                "UPDATE prop_account SET routing_lock_reason=? "
+                " WHERE account_id=? AND routing_lock_reason=?",
+                (safety.REFUSAL_LOCK_REASON, int(account_id),
+                 safety.FLOAT_SHORT_LOCK_REASON))
             safety.lock_account(conn, int(account_id),
                                 safety.REFUSAL_LOCK_REASON, actor="factory")
         safety.raise_alert(
@@ -2606,6 +2613,163 @@ ALLOC_HEARTBEAT_SECONDS = 900.0
 #: open there is nothing to compare against, and this share is the
 #: fallback.
 ALLOC_TIGHT_SHARE = 0.15
+
+
+#: How far past the float the reservations must go before it is called short.
+#: Free margin moves with the price: on 3 Dec it crossed the line seven times
+#: in ten minutes by a few dollars, and each crossing held an account.
+FLOAT_SHORT_DEADBAND = 0.02
+
+
+def _where_it_stands(conn: sqlite3.Connection, acct, firm) -> dict:
+    """How far this account is from each of its two lines, and if it is over.
+
+    **TWO MARKS, BECAUSE THERE ARE TWO QUESTIONS.** The fail line is judged on
+    the WORSE of balance and equity, which is how firms word it. What is left
+    to CLIMB is judged on equity: the float it is compared with is the
+    broker's free margin, which has already paid for an open trade's
+    progress, so measuring the climb from the balance charged it twice.
+    """
+    start = float(acct["starting_balance"] or 0.0)
+    bal = float(acct["balance"] or start)
+    eq = float(acct["equity"] or 0.0)
+    eq = eq if eq > 0 else bal
+    out = {"bal_pct": 0.0, "eq_pct": 0.0, "climb_left": 0.0,
+           "line_left": 0.0, "ended": None}
+    if not start:
+        return out
+    try:
+        p = hedger.stage_params(conn, firm, acct["phase"])
+    except Exception:
+        return out
+    target = float(p.target_points)
+    if acct["phase"] == "funded":
+        # A funded account climbs to ITS payout target, not the firm's lock.
+        target = float(_col_or(acct, "payout_target_pct") or target)
+    worst = (fleet.the_mark(bal, eq) - start) / start * 100.0
+    out["bal_pct"] = (bal - start) / start * 100.0
+    out["eq_pct"] = (eq - start) / start * 100.0
+    line = worst + float(p.mll_points)
+    out["line_left"] = max(0.0, line)
+    out["climb_left"] = max(0.0, target - out["eq_pct"])
+    if line <= 1e-9:
+        # **A DEAD ACCOUNT RESERVES NOTHING**, though it is still open here
+        # until BLOWN is pressed. It used to reserve MORE than a fresh one,
+        # the climb being measured from the bottom, and blocked live ones.
+        out["ended"], out["climb_left"] = "lost", 0.0
+    elif worst >= target - 1e-9:
+        out["ended"], out["climb_left"] = "won", 0.0
+    return out
+
+
+def float_plan(conn: sqlite3.Connection, body: dict) -> dict:
+    """What one trade would ask of the float. Writes nothing."""
+    try:
+        account_id = int(body.get("account_id"))
+        risk = abs(float(body.get("risk_pct") or 0.0))
+        rr = abs(float(body.get("rr") or 0.0))
+        reward = abs(float(body.get("reward_pct") or 0.0))
+        lots = abs(float(body.get("lots") or 0.0))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "a number is missing or not a number"}
+    if not all(math.isfinite(x) for x in (risk, rr, reward, lots)):
+        return {"ok": False, "error": "a number is missing or not a number"}
+    al = allocation(conn)
+    row = next((x for x in al["lineages"]
+                if x["account_id"] == account_id), None)
+    if row is None:
+        return {"ok": False, "error": f"account {account_id} is not open"}
+    if row["ended"]:
+        return {"ok": False, "error":
+                f"account {account_id} is finished: settle it first"}
+    if body.get("full"):
+        reward = row["climb_left"]
+    elif rr > 0:
+        if risk <= 0:
+            return {"ok": False, "error": "type the risk to use a ratio"}
+        reward = risk * rr
+    if reward <= 0:
+        return {"ok": False, "error": "type a target"}
+
+    per_point = (row["k_per_percent"] * al["excursion"]
+                 * (1.0 + row["friction"]))
+    cost = per_point * reward
+    gain = row["k_per_percent"] * risk
+    start = float(conn.execute(
+        "SELECT starting_balance FROM prop_account WHERE account_id=?",
+        (account_id,)).fetchone()[0] or 0.0)
+    ratio = row["k_per_percent"] * 100.0 / start if start else 0.0
+    margin = None
+    if lots > 0:
+        # The agent prices ONE prop lot at the ratio it last held, which need
+        # not be this account's; scale it. Unknown stays unknown, never 0.
+        each = _hedge_fact(conn, "margin_per_prop_lot")
+        held = _hedge_fact(conn, "lots_per_prop_lot")
+        if each and held and ratio:
+            margin = float(each) * ratio / float(held) * lots
+    others = al["committed"] - row["reservation"]
+    room = al["usable_equity"] - others
+    need = cost + (margin or 0.0)
+    notes = []
+    if not al["known"]:
+        notes.append("no_float")
+    if reward > row["climb_left"] + 1e-9:
+        notes.append("past_target")
+    if risk > row["line_left"] + 1e-9:
+        notes.append("past_line")
+    if row["open_pairs"]:
+        notes.append("trade_open")
+    if lots > 0 and margin is None:
+        notes.append("margin_unknown")
+    r2 = lambda v: None if v is None else round(v, 2)      # noqa: E731
+    return {
+        "ok": True, "account_id": account_id, "stage": row["stage"],
+        "k_per_percent": row["k_per_percent"],
+        "risk_pct": round(risk, 4), "reward_pct": round(reward, 4),
+        "rr": round(reward / risk, 3) if risk else None,
+        "risk_money": r2(start * risk / 100), "reward_money": r2(start * reward / 100),
+        "hedge_cost": r2(cost), "hedge_gain": r2(gain),
+        "hedge_lots": r2(lots * ratio) if lots else None,
+        "margin": r2(margin), "need": r2(need),
+        "usable": al["usable_equity"], "others": r2(others), "room": r2(room),
+        "after": r2(room - need),
+        "fits": bool(al["known"] and room - need >= 0),
+        "known": al["known"],
+        "max_reward_pct": (r2(max(0.0, room - (margin or 0.0)) / per_point)
+                           if per_point > 0 else None),
+        "max_rr": (r2(max(0.0, room - (margin or 0.0)) / per_point / risk)
+                   if per_point > 0 and risk > 0 else None),
+        "notes": notes,
+    }
+
+
+def float_reserve(conn: sqlite3.Connection, body: dict, *,
+                  actor: str = "dashboard") -> dict:
+    """Set what one account keeps reserved: the full climb, or one trade."""
+    if body.get("mode") == "full":
+        try:
+            account_id = int(body.get("account_id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "account_id is required"}
+        new = ("full", None, None, None)
+    else:
+        plan = float_plan(conn, body)
+        if not plan["ok"]:
+            return plan
+        account_id = plan["account_id"]
+        new = ("trade", plan["reward_pct"], plan["risk_pct"] or None,
+               plan["rr"])
+    if account_id not in hedger.open_lineages(conn):
+        return {"ok": False, "error": f"account {account_id} is not open"}
+    conn.execute(
+        "UPDATE hedge_ledger SET reserve_mode=?, reserve_pct=?, "
+        "       reserve_risk_pct=?, reserve_rr=?, updated_at=? "
+        " WHERE account_id=?", (*new, now(), account_id))
+    safety.audit(conn, actor, "factory.reserve", "hedge_ledger", account_id,
+                 after=dict(zip(("mode", "pct", "risk_pct", "rr"), new)))
+    _check_alloc(conn)
+    return {"ok": True, "account_id": account_id, "mode": new[0],
+            "reserve_pct": new[1]}
 
 
 def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
@@ -2708,17 +2872,16 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         k = float(led["k_per_percent"] or 0.0)
 
         # The span is what is LEFT to climb, not the whole target -- rule
-        # 2 -- and never negative: an account past its target reserves
-        # nothing more, it is waiting to be paid.
-        try:
-            p = hedger.stage_params(conn, firm, acct["phase"])
-            start = float(acct["starting_balance"] or 0.0)
-            mark = fleet.the_mark(acct["balance"], acct["equity"])
-            now_pct = ((float(mark or start) - start) / start * 100.0
-                       if start else 0.0)
-            span = max(0.0, float(p.target_points) - now_pct)
-        except Exception:
-            span = 0.0
+        # 2 -- and an account that is finished has nothing left to climb.
+        w = _where_it_stands(conn, acct, firm)
+        span = w["climb_left"]
+        full_span = span
+        mode = str(_col_or(led, "reserve_mode", "full") or "full")
+        planned = _col_or(led, "reserve_pct")
+        if mode == "trade" and planned is not None and not w["ended"]:
+            # Measured from the last CLOSED balance, so an open trade's own
+            # progress comes off it and the next trade starts it again.
+            span = max(0.0, float(planned) - (w["eq_pct"] - w["bal_pct"]))
 
         # **I10: THE BLEED IS CHARGED GROSS.** `K x span` is what the
         # cover returns; `K x span x (1 + friction)` is what carrying it
@@ -2737,6 +2900,21 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
             "excursion": excursion,
             "friction": round(friction, 4),
             "reservation": round(reservation, 2),
+            "full_reservation": round(
+                k * full_span * excursion * (1.0 + friction), 2),
+            "ended": w["ended"],
+            "login": ("" if _login_is_unset(acct["broker_login"])
+                      else str(acct["broker_login"])),
+            "climb_left": round(full_span, 4),
+            "line_left": round(w["line_left"], 4),
+            "mode": mode,
+            "reserve_pct": planned,
+            "reserve_risk_pct": _col_or(led, "reserve_risk_pct"),
+            "reserve_rr": _col_or(led, "reserve_rr"),
+            "open_pairs": conn.execute(
+                "SELECT COUNT(*) FROM hedge_position WHERE account_id=? "
+                "   AND state IN ('open','closing')", (account_id,)).fetchone()[0],
+            "short": bool(_col_or(led, "blocked_at")),
         })
 
     headroom = usable - committed
@@ -2747,6 +2925,11 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
     # reported `over` on a float whose free margin was sitting right there
     # -- a refusal, under enforcement, on data the system had.
     known = bool(cap.get("equity")) or free is not None
+    # The alert is what remembers, as in `_float_is_thin`: going short takes
+    # crossing the deadband, and coming back takes actually fitting.
+    standing = conn.execute(
+        "SELECT 1 FROM alert WHERE dedupe_key='hedge_overcommitted' "
+        "  AND cleared_at IS NULL").fetchone() is not None
     if not known:
         # **NO HEARTBEAT, NO ANSWER.** Rule 3's other half, and the one
         # that decides how this fails: silence is not safety. An unknown
@@ -2754,7 +2937,7 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         # on missing data is the direction that cannot liquidate anything.
         verdict = "over"
         note = "no float heartbeat: equity unknown, so nothing is authorised"
-    elif headroom < 0:
+    elif headroom < -(0.0 if standing else usable * FLOAT_SHORT_DEADBAND):
         verdict = "over"
         note = (f"committed {committed:,.2f} against {usable:,.2f} usable")
     else:
@@ -2770,6 +2953,7 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
 
     return {"lineages": rows, "committed": round(committed, 2),
             "usable_equity": round(usable, 2),
+            "known": known,
             "equity": round(equity, 2), "margin_used": round(margin_used, 2),
             "headroom": round(headroom, 2), "verdict": verdict, "note": note,
             "excursion": excursion,
@@ -2863,50 +3047,82 @@ def _block_the_overflow(conn: sqlite3.Connection, alloc: dict) -> None:
     equity, and no more. An over-committed float is not a reason to stop
     hedging everything -- the lineages that DO fit are still covered.
 
-    **F7 IN FULL: this is not a quiet no-op.** A blocked lineage does not
-    stop its prop account trading; the trader places what they place, on
-    a terminal this system does not gate. So the block is paired with the
-    prop-side hold decided on 1 Dec, which is the one lever this host
-    genuinely controls, and the alert is `critical` because the honest
-    description of the state is "a prop account is about to trade
-    uncovered".
+    **IT MARKS, IT DOES NOT REFUSE THE HEDGE** (decided 3 Dec). The trader
+    places what they place on a terminal this system does not gate, so
+    refusing the mirror would turn "the float may run short" into "this trade
+    is uncovered now". The hedge is placed, the prop account is held from
+    being offered anything new, and the alert says the float needs money.
     """
     usable = float(alloc["usable_equity"])
-    over = [r for r in alloc["lineages"]]
     running = float(alloc["committed"])
     blocked = []
-    for r in reversed(over):                 # newest first
+    for r in reversed(alloc["lineages"]):    # newest first
         if running <= usable:
             break
-        reason = (f"the float is short: {running:,.2f} reserved against "
-                  f"{usable:,.2f} usable")
+        # Dropping one that holds nothing gives nothing back.
+        if float(r["reservation"]) <= 0:
+            continue
+        blocked.append(int(r["account_id"]))
+        running -= float(r["reservation"])
+    reason = (f"the float is short: {alloc['committed']:,.2f} reserved against "
+              f"{usable:,.2f} usable")
+    fresh = []
+    for account_id in blocked:
+        was = conn.execute("SELECT blocked_at FROM hedge_ledger "
+                           "WHERE account_id=?", (account_id,)).fetchone()
+        if was is not None and not was["blocked_at"]:
+            fresh.append(account_id)
         conn.execute(
             "UPDATE hedge_ledger SET blocked_at=COALESCE(blocked_at, ?), "
             "       blocked_reason=?, updated_at=? WHERE account_id=?",
-            (now(), reason[:200], now(), r["account_id"]))
-        safety.lock_account(conn, int(r["account_id"]),
-                            safety.REFUSAL_LOCK_REASON, actor="allocator")
-        running -= float(r["reservation"])
-        blocked.append(r["account_id"])
-    if blocked:
+            (now(), reason[:200], now(), account_id))
+        safety.lock_account(conn, account_id,
+                            safety.FLOAT_SHORT_LOCK_REASON, actor="allocator")
+    # The set moves as reservations do; one that fits now is let go.
+    _release_blocks(conn, keep=blocked)
+    if fresh:
         safety.audit(conn, "allocator", "factory.block", "hedge_ledger", None,
                      after={"blocked": blocked,
                             "committed": alloc["committed"],
                             "usable_equity": usable})
 
 
-def _release_blocks(conn: sqlite3.Connection) -> None:
-    """The float fits again, so the flag comes off.
+def _release_blocks(conn: sqlite3.Connection, keep=()) -> None:
+    """The float fits again, so the mark and the allocator's OWN hold come off.
 
-    **The flag, and NOT the prop-side lock.** `blocked_at` describes the
-    float, and the float has recovered; the lock describes a decision
-    somebody made about an account that was about to trade uncovered, and
-    lifting that is a human's call with its own three doors. An alert
-    does not outlive its condition -- but a lock is not an alert.
+    **ONLY ITS OWN.** A hold after a hedge that was really refused is a
+    person's to lift, and so is every other lock. The allocator's hold used
+    to carry the refusal's words, so one it wrote before they were split is
+    recognised by who wrote it -- unless a refusal is standing as well.
     """
-    conn.execute("UPDATE hedge_ledger SET blocked_at=NULL, "
-                 "blocked_reason=NULL, updated_at=? "
-                 " WHERE blocked_at IS NOT NULL", (now(),))
+    for r in conn.execute(
+            "SELECT l.account_id, l.blocked_at, a.routing_lock_reason AS why "
+            "  FROM hedge_ledger l JOIN prop_account a USING (account_id) "
+            " WHERE l.blocked_at IS NOT NULL OR (a.routing_locked=1 "
+            "   AND a.routing_lock_reason IN (?,?))",
+            (safety.FLOAT_SHORT_LOCK_REASON,
+             safety.REFUSAL_LOCK_REASON)).fetchall():
+        account_id = int(r["account_id"])
+        if account_id in keep:
+            continue
+        if r["blocked_at"]:
+            conn.execute(
+                "UPDATE hedge_ledger SET blocked_at=NULL, blocked_reason=NULL, "
+                "updated_at=? WHERE account_id=?", (now(), account_id))
+        ours = r["why"] == safety.FLOAT_SHORT_LOCK_REASON
+        if r["why"] == safety.REFUSAL_LOCK_REASON:
+            wrote = conn.execute(
+                "SELECT actor FROM audit_log WHERE action='lock_account' "
+                "   AND subject_id=? ORDER BY audit_id DESC LIMIT 1",
+                (str(account_id),)).fetchone()
+            refused = conn.execute(
+                "SELECT 1 FROM alert WHERE kind='hedge_refused' "
+                "   AND account_id=? AND cleared_at IS NULL",
+                (account_id,)).fetchone()
+            ours = (wrote is not None and wrote["actor"] == "allocator"
+                    and refused is None)
+        if ours:
+            safety.unlock_account(conn, account_id, "allocator")
 
 
 def _check_alloc(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
@@ -2935,11 +3151,10 @@ def _check_alloc(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         conn, "hedge_overcommitted", "critical",
         f"the float cannot cover what is open: {out['committed']:,.2f} "
         f"reserved against {out['usable_equity']:,.2f} usable. {out['note']}. "
-        + ("The allocator is ENFORCING, so a lineage will be refused -- and a "
-           "refused hedge is an UNHEDGED prop position, not a quiet no-op."
+        + ("Hedges are still placed. Settle finished accounts, reserve less, "
+           "or add money to the hedge account."
            if out["enforcing"] else
-           "The allocator is in shadow, so nothing has been refused: the "
-           "hedges will be placed and the float is what it is."),
+           "The allocator is in shadow, so nothing is held."),
         dedupe_key=key, account_id=None,
         detail={"committed": out["committed"],
                 "usable_equity": out["usable_equity"],
@@ -6658,6 +6873,14 @@ def next_step(conn: sqlite3.Connection, lineage: dict | None,
              "already open is untouched and is yours to deal with.",
              tab="factory")
 
+    if lineage and lineage.get("routing_lock_reason") == safety.FLOAT_SHORT_LOCK_REASON:
+        step("float_short", "soon", "The float is short",
+             "The reservations do not fit in the hedge account, so account "
+             + str(lineage["account_id"]) + " is held from anything new. "
+             "Trades are still hedged. Open Float to see who reserves what; "
+             "the hold lifts itself when it fits.",
+             tab="factory")
+
     # ---- 2. THE ATTEMPT IS OVER, ONE WAY OR THE OTHER --------------------
     if lineage:
         to_fail = float(lineage.get("to_max_loss_pct") or 0.0)
@@ -6977,15 +7200,9 @@ def lineage_summaries(conn: sqlite3.Connection) -> list[dict]:
             continue
         firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
                             (a["firm_id"],)).fetchone()
-        start = float(a["starting_balance"] or 0.0)
-        mark = fleet.the_mark(a["balance"], a["equity"])
-        pct = ((float(mark or start) - start) / start * 100.0) if start else 0.0
-        try:
-            p = hedger.stage_params(conn, firm, a["phase"])
-            to_target = max(0.0, float(p.target_points) - pct)
-            to_fail = max(0.0, pct + float(p.mll_points))
-        except Exception:
-            to_target = to_fail = 0.0
+        w = _where_it_stands(conn, a, firm)
+        pct = min(w["bal_pct"], w["eq_pct"])
+        to_target, to_fail = w["climb_left"], w["line_left"]
         out.append({
             "account_id": account_id,
             "label": a["label"] or f"account {account_id}",
@@ -6999,6 +7216,7 @@ def lineage_summaries(conn: sqlite3.Connection) -> list[dict]:
             "to_max_loss_pct": round(to_fail, 3),
             "sunk_cost": round(float(led["sunk_cost"] or 0.0), 2),
             "k_per_percent": round(float(led["k_per_percent"] or 0.0), 2),
+            "ended": w["ended"],
             "blocked": bool(_col_or(led, "blocked_at")),
             "blocked_reason": _col_or(led, "blocked_reason", "") or "",
             "locked": a["routing_lock_reason"] or "",

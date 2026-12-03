@@ -82,6 +82,12 @@ TARGET_LOCK_REASON = "profit target reached -- waiting on the firm's pass"
 #: existing lock keeps a breach's own reason on the row.
 REFUSAL_LOCK_REASON = "hedge refused -- the next trade would be naked too"
 
+#: **THE FLOAT IS SHORT IS NOT A REFUSAL.** Nothing was refused: the hedge is
+#: still placed. It used to borrow the reason above, so a $20 shortfall that
+#: lasted five seconds read as a refused hedge and was held until somebody
+#: released it. This one is the allocator's own and it lifts it itself.
+FLOAT_SHORT_LOCK_REASON = "float short -- the reservations do not fit"
+
 
 def _parse(stamp: str | None) -> datetime | None:
     """Timestamps are stored as naive UTC ISO strings (see db.now)."""

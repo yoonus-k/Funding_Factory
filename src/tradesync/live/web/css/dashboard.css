@@ -3385,6 +3385,7 @@
                 border:1px solid var(--ov-12); color:var(--text-main); }
         .pill-good { border-color:rgba(95,214,164,.5); background:rgba(95,214,164,.14); }
         .pill-bad  { border-color:rgba(239,83,80,.5);  background:rgba(239,83,80,.14); }
+        .pill-warn { border-color:rgba(255,193,7,.5);  background:rgba(255,193,7,.14); }
 
         /* The bar takes its colour from the reading, not only the card tone. */
         .daily-bar.bar-danger span { background:var(--bad-soft); }
@@ -3570,7 +3571,9 @@
 }
 /* A blocked lineage is not a style choice: it is the one state where the
    button says something the card behind it might not. */
-.lineage-switch button.blocked { border-color: var(--accent-red); }
+.lineage-switch button.blocked { border-color: var(--warn); }
+.lineage-switch button.ended { border-color: var(--accent-red); }
+.lineage-switch button.won { border-color: var(--good); }
 .lineage-switch .ls-head { font-weight: 600; }
 .lineage-switch .ls-sub { font-size: .78rem; color: var(--ink-faint); }
 
@@ -3642,3 +3645,44 @@
             .ft-table .ft-row td::before { content:attr(data-label); color:var(--text-dim); }
             .ft-cols { grid-template-columns:minmax(0,1fr); gap:1rem; }
         }
+
+
+/* ---- the float: reservations and the trade calculator ---------------- */
+.float-top { padding: 1rem 1.25rem; }
+.float-bar { position: relative; display: flex; height: 1.5rem; margin-top: .8rem;
+    border-radius: 8px; overflow: hidden; background: var(--ov-08); }
+.float-bar .seg { display: flex; align-items: center; justify-content: center;
+    min-width: 2px; overflow: hidden; font-size: .72rem; font-weight: 600;
+    color: var(--bar-ink); background: var(--good);
+    border-inline-end: 1px solid var(--panel-border); }
+.float-bar .s1 { background: var(--info); }
+.float-bar .s2 { background: var(--warn-soft); }
+.float-bar .s3 { background: var(--ink-soft); }
+.float-bar i { position: absolute; top: 0; bottom: 0; width: 3px; background: var(--bad); }
+.float-calc { display: grid; gap: 1.5rem; padding: 1.1rem 1.25rem;
+    grid-template-columns: minmax(220px, 300px) 1fr; }
+.float-inputs { display: flex; flex-direction: column; gap: .8rem; }
+.float-inputs label, .float-aim { display: flex; flex-direction: column; gap: .35rem;
+    font-size: .8rem; color: var(--ink-soft); }
+.float-inputs input, .float-inputs select { width: 100%; }
+.float-answer { min-width: 0; }
+.fa-head { font-size: 1.35rem; font-weight: 700; margin-bottom: .7rem; }
+.fa-head.good, .fa-line.good b { color: var(--good); }
+.fa-head.bad, .fa-line.bad b { color: var(--bad); }
+.fa-grid { display: grid; gap: 0 2rem; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.fa-line { display: flex; justify-content: space-between; gap: 1rem; padding: .4rem 0;
+    border-bottom: 1px solid var(--ov-08); font-size: .88rem; }
+.fa-line span { color: var(--ink-soft); }
+.fa-line b { font-variant-numeric: tabular-nums; }
+.fa-note { margin: .7rem 0 0; font-size: .82rem; color: var(--warn-soft); }
+.fa-act { margin-top: 1rem; }
+@media (max-width: 760px) { .float-calc { grid-template-columns: 1fr; } }
+#fsub-float > .panel + .panel { margin-top: 1.1rem; }
+.float-inputs input, .float-inputs select { padding: .55rem .7rem; font: inherit;
+    font-size: .9rem; color: var(--text-main); background: var(--ov-08);
+    border: 1px solid var(--panel-border); border-radius: 8px; }
+.float-inputs select option { background: var(--bg-color); color: var(--text-main); }
+.float-inputs input:focus, .float-inputs select:focus {
+    outline: 2px solid var(--accent-blue); outline-offset: 1px; }
+.float-aim input[hidden] { display: none; }
+#fsub-float .data-table td { vertical-align: middle; }

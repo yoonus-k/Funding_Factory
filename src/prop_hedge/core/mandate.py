@@ -110,10 +110,8 @@ class Mandate:
     # now. Unlike `revoked` it is reversible and K is untouched -- putting
     # K back would be a mid-stage re-strike, which invariant I5 forbids.
     #
-    # An agent predating the field reads False and hedges anyway, which is
-    # why the host does not rely on it alone: the block also holds the
-    # prop account back. This field is what lets the agent stop one step
-    # earlier, before the order reaches the broker.
+    # It is information only: the agent hedges either way, because refusing
+    # the mirror would leave the trade uncovered.
     blocked: bool = False
     blocked_reason: str = ""
     # WHY THE HOST SAID THERE IS NOTHING TO HEDGE, if it did. Set by
@@ -504,11 +502,12 @@ class MandateCache:
         return m
 
     def live(self) -> dict[str, "Mandate"]:
-        """Every mandate that still authorises something: not revoked, not
-        expired, not blocked by the allocator."""
+        """Every mandate that still authorises something.
+
+        `blocked` is not asked: it means the float is short, and a short
+        float is a warning, not a reason to leave a trade uncovered."""
         return {lid: m for lid, m in self.by_lineage.items()
-                if m.version and not m.revoked and not m.expired
-                and not getattr(m, "blocked", False)}
+                if m.version and not m.revoked and not m.expired}
 
     def apply_to(self, role, guard, cfg) -> None:
         """Push the server's settings onto a running role.

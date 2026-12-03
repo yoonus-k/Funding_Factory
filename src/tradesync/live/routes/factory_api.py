@@ -322,6 +322,20 @@ def preflight(_node: str = MASTER):
         return factory.preflight(conn)
 
 
+@router.post("/factory/float/plan", dependencies=[DASHBOARD])
+def float_plan(body: dict):
+    """What one trade would ask of the float. Writes nothing."""
+    with get_db() as conn:
+        return factory.float_plan(conn, body)
+
+
+@router.post("/factory/float/reserve")
+def float_reserve(body: dict, actor: str = ACTOR):
+    """What one account keeps reserved: the full climb, or one trade."""
+    with get_db() as conn:
+        return _apply(factory.float_reserve(conn, body, actor=actor), conn)
+
+
 @router.post("/factory/lineage/edit")
 def lineage_edit(body: dict, actor: str = ACTOR):
     """Correct the fee, label or broker login on an OPEN lineage.

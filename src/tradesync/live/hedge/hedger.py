@@ -1401,11 +1401,8 @@ def mandate(conn: sqlite3.Connection,
         # `revoked` it is reversible and leaves K alone -- putting K back
         # would be a mid-stage re-strike, which I5 forbids.
         #
-        # An agent that predates this field ignores it and hedges anyway.
-        # That is why the server does not rely on it alone: the refusal
-        # also HOLDS THE PROP ACCOUNT BACK, which stops the exposure at
-        # the only point this host actually controls. The flag is what
-        # lets the agent stop one step earlier once it understands it.
+        # It is information: the agent hedges either way, because a refused
+        # mirror is an uncovered trade. See `factory._block_the_overflow`.
         "blocked": bool(_col(led, "blocked_at", None)),
         "blocked_reason": _col(led, "blocked_reason", "") or "",
         # Agent-side knobs ride along, so there is one place to change them.

@@ -1,0 +1,165 @@
+"""Who reserves what on the shared float, and what one trade would need."""
+
+import os
+import sys
+import tempfile
+
+import pytest
+
+R = os.path.join(os.path.dirname(__file__), "..", "..")
+sys.path[:0] = [os.path.join(R, "src"), os.path.join(R, "checks")]
+os.environ.setdefault("TRADESYNC_DB",
+                      os.path.join(tempfile.mkdtemp(), "float.db"))
+
+import hedgeparity  # noqa: E402
+from tradesync.live.guards import safety  # noqa: E402
+from tradesync.live.hedge import factory, hedger  # noqa: E402
+
+
+def beat(c, usable, **facts):
+    factory.heartbeat(c, {"node_id": "h", "role": "hedge",
+                          "session_alive": True, "lineage_id": "auto",
+                          "broker_login": 999, "balance": usable,
+                          "equity": usable, "margin_free": usable, **facts},
+                      node_id="h")
+
+
+def put(c, account_id, balance, equity=None):
+    c.execute("UPDATE prop_account SET balance=?, equity=? WHERE account_id=?",
+              (balance, balance if equity is None else equity, account_id))
+
+
+@pytest.fixture
+def c():
+    """Three open accounts: 100k, +2% target, -1% line, K 600, float 4,000."""
+    c = hedgeparity.fresh()
+    assert factory.set_policy(c, {"max_lineages": 5, "allocator_enforce": True,
+                                  "hedge_ratio": 1.0}, actor="t")["ok"]
+    beat(c, 50000.0)
+    for _ in range(3):
+        assert factory.open_lineage(c, {"firm_id": "wb", "carried_in": 0},
+                                    actor="t")["ok"]
+    c.execute("UPDATE firm SET eval_p1_target_pct=2, eval_fail_pct=1 "
+              "WHERE firm_id='wb'")
+    c.execute("UPDATE hedge_ledger SET k_per_percent=600, friction_allowance=0")
+    c.execute("UPDATE prop_account SET starting_balance=100000")
+    for i in (1, 2, 3):
+        put(c, i, 100000.0)
+    beat(c, 4000.0)
+    return c
+
+
+def row(c, i):
+    return next(x for x in factory.allocation(c)["lineages"]
+                if x["account_id"] == i)
+
+
+def locked(c, i):
+    return c.execute("SELECT routing_lock_reason FROM prop_account "
+                     "WHERE account_id=?", (i,)).fetchone()[0]
+
+
+def test_a_dead_account_reserves_nothing_and_blocks_nobody(c):
+    """3 Dec: two dead accounts held 3,635 and blocked the live one."""
+    put(c, 1, 98968.2)
+    put(c, 2, 98973.8)
+    out = factory._check_alloc(c)
+    assert row(c, 1)["ended"] == "lost" and row(c, 1)["reservation"] == 0
+    assert out["committed"] == 1200 and out["verdict"] == "ok"
+    assert not row(c, 3)["short"] and locked(c, 3) is None
+
+
+def test_open_profit_is_not_counted_twice(c):
+    put(c, 3, 100000.0, 101600.0)
+    assert row(c, 3)["reservation"] == pytest.approx(240)
+
+
+def test_an_open_loss_still_has_to_be_climbed_back(c):
+    put(c, 3, 100000.0, 99500.0)
+    assert row(c, 3)["reservation"] == pytest.approx(1500)
+
+
+def test_a_few_dollars_short_is_not_short(c):
+    beat(c, 3590.0)                                   # 3,600 reserved
+    assert factory._check_alloc(c)["verdict"] == "tight"
+    beat(c, 3400.0)
+    assert factory._check_alloc(c)["verdict"] == "over"
+    beat(c, 3590.0)                                   # must really fit to end
+    assert factory._check_alloc(c)["verdict"] == "over"
+    beat(c, 3700.0)
+    assert factory._check_alloc(c)["verdict"] != "over"
+
+
+def test_the_float_hold_lifts_itself_and_a_refusal_does_not(c):
+    beat(c, 2500.0)
+    factory._check_alloc(c)
+    assert locked(c, 3) == safety.FLOAT_SHORT_LOCK_REASON
+    assert locked(c, 1) is None
+    beat(c, 4000.0)
+    factory._check_alloc(c)
+    assert locked(c, 3) is None and not row(c, 3)["short"]
+
+    beat(c, 2500.0)
+    factory._check_alloc(c)
+    c.execute("UPDATE prop_account SET broker_login='300' WHERE account_id=3")
+    factory.ingest(c, [{"kind": "HEDGE_REFUSED", "key": "HEDGE_REFUSED:7",
+                        "prop_ticket": 7, "lineage_id": "3",
+                        "reason": "margin"}], node_id="h")
+    assert locked(c, 3) == safety.REFUSAL_LOCK_REASON
+    beat(c, 4000.0)
+    factory._check_alloc(c)
+    assert locked(c, 3) == safety.REFUSAL_LOCK_REASON
+
+
+def test_a_hold_the_allocator_wrote_in_the_old_words_is_lifted_too(c):
+    safety.lock_account(c, 3, safety.REFUSAL_LOCK_REASON, actor="allocator")
+    safety.lock_account(c, 2, safety.REFUSAL_LOCK_REASON, actor="factory")
+    factory._check_alloc(c)
+    assert locked(c, 3) is None
+    assert locked(c, 2) == safety.REFUSAL_LOCK_REASON
+
+
+def test_a_short_account_is_still_authorised(c):
+    beat(c, 2500.0)
+    factory._check_alloc(c)
+    m = next(m for m in hedger.mandates(c)
+             if str(m["lineage_id"]) == "3")
+    assert m["blocked"] and not m["revoked"] and m["k_per_percent"] == 600
+
+
+def test_the_calculator_prices_one_trade(c):
+    p = factory.float_plan(c, {"account_id": 3, "risk_pct": 0.5, "rr": 2})
+    assert p["hedge_cost"] == 600 and p["hedge_gain"] == 300
+    assert p["others"] == 2400 and p["after"] == 1000 and p["fits"]
+    assert p["max_reward_pct"] == pytest.approx(2.67)
+    p = factory.float_plan(c, {"account_id": 3, "risk_pct": 2, "reward_pct": 3})
+    assert not p["fits"] and p["after"] == -200
+    assert {"past_target", "past_line"} <= set(p["notes"])
+    assert factory.float_plan(c, {"account_id": 3, "full": True})["need"] == 1200
+
+
+def test_the_calculator_adds_margin_at_this_accounts_own_ratio(c):
+    beat(c, 4000.0, margin_per_prop_lot=100.0, lots_per_prop_lot=0.3)
+    p = factory.float_plan(c, {"account_id": 3, "reward_pct": 1, "lots": 2})
+    assert p["hedge_lots"] == 1.2 and p["margin"] == 400 and p["need"] == 1000
+
+
+def test_reserving_for_one_trade(c):
+    assert factory.float_reserve(c, {"account_id": 3, "risk_pct": 0.5, "rr": 2,
+                                     "mode": "trade"})["ok"]
+    assert row(c, 3)["reservation"] == 600
+    assert row(c, 3)["full_reservation"] == 1200
+    put(c, 3, 100000.0, 100400.0)                     # 0.4 of the 1.0 is paid
+    assert row(c, 3)["reservation"] == pytest.approx(360)
+    put(c, 3, 100400.0)                               # closed: next one is whole
+    assert row(c, 3)["reservation"] == 600
+    assert factory.float_reserve(c, {"account_id": 3, "mode": "full"})["ok"]
+    assert row(c, 3)["reservation"] == pytest.approx(960)
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"account_id": 99, "rr": 2, "risk_pct": 1}, {"account_id": 3},
+    {"account_id": 3, "rr": 2}, {"account_id": 3, "reward_pct": "nan"}])
+def test_nonsense_is_refused(c, body):
+    assert not factory.float_plan(c, body)["ok"]
+    assert not factory.float_reserve(c, {**body, "mode": "trade"})["ok"]

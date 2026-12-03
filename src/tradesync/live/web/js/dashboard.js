@@ -5238,13 +5238,18 @@ reset ${reset.accounts} account(s) to eval1 and `
             host.hidden = false;
             host.innerHTML = all.map(l => `<button type="button"
                 data-focus="${l.account_id}"
-                class="${l.blocked ? 'blocked' : ''}"
+                class="${l.ended === 'lost' ? 'ended' : l.ended === 'won' ? 'won'
+                    : l.blocked ? 'blocked' : ''}"
                 aria-pressed="${Number(l.account_id) === shown}"
                 title="${escapeHtml(l.blocked_reason || l.locked || '')}">
                 <span class="ls-head">#${l.account_id} \u00b7 ${escapeHtml(l.label && l.label !== 'factory' ? l.label + ' \u00b7 ' : l.login ? l.login + ' \u00b7 ' : '')}${escapeHtml(l.stage || '')}${
-                    l.blocked ? ' \u26d4' : ''}</span>
-                <span class="ls-sub">${fNum(l.to_target_pct, 2)}% to target \u00b7 ${
-                    fNum(l.to_max_loss_pct, 2)}% to the line</span>
+                    l.blocked ? ' \u00b7 float short' : ''}</span>
+                <span class="ls-sub">${l.ended === 'lost'
+                    ? 'past the max-loss line \u00b7 press \u25bc to settle'
+                    : l.ended === 'won' ? 'target reached \u00b7 press '
+                        + (l.stage === 'funded' ? '\ud83d\udcb0' : '\u25b2') + ' to book it'
+                    : `${fNum(l.to_target_pct, 2)}% to target \u00b7 ${
+                        fNum(l.to_max_loss_pct, 2)}% to the line`}</span>
             </button>`).join('');
         }
 
@@ -5591,66 +5596,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const sampled = (r.pairs_observed ?? 0) >= (r.pairs_needed ?? 20);
             const basisLoose = r.median_basis != null && r.basis_threshold != null
                                && r.median_basis > r.basis_threshold;
-            // -- the allocator, on ECONOMICS ------------------------------
-            /* **ONE ROW PER LINEAGE AND ONE VERDICT FOR THE FLOAT.** The
-               reservation is `K x span x excursion x (1 + friction)`, and
-               every one of those four is shown rather than only the
-               product -- a number nobody can take apart is a number nobody
-               argues with, which is how the -$76,717 K survived as long as
-               it did.
-
-               In shadow the card says so in its own foot, because a panel
-               that looks like a control and refuses nothing is worse than
-               no panel: it teaches you the float is being managed. */
-            const al = d.allocation || {};
-            const alLines = (al.lineages || []);
-            const alTone = al.verdict === 'over' ? 'bad'
-                         : (al.verdict === 'tight' ? 'warn' : 'good');
-            document.getElementById('factory-alloc').innerHTML = specCard(
-                '\u2696 The float, shared',
-                alLines.length === 1 ? 'one lineage'
-                                     : `${alLines.length} lineages`,
-                [
-                    spec('Usable equity', fNum(al.usable_equity),
-                         'the float\u2019s own free margin -- equity LESS what '
-                         + 'the broker already holds against what is open. '
-                         + 'Never order_calc_margin, which is blind to this '
-                         + 'broker\u2019s news cap.'),
-                    spec('Committed', fNum(al.committed),
-                         'the sum of every open lineage\u2019s reservation, '
-                         + 'recomputed on every heartbeat so it DECAYS as an '
-                         + 'account closes on its target. Pinning it at stage '
-                         + 'entry over-reserves by up to 3x and starves the '
-                         + 'queue.'),
-                    spec('Headroom', fNum(al.headroom),
-                         'what is left for the next lineage. Below zero the '
-                         + 'float cannot cover what is already open.',
-                         alTone),
-                    spec('Excursion \u00d7', fNum(al.excursion, 2),
-                         'the reservation is against the PATH, not the '
-                         + 'endpoint: margin binds on floating P&L and an '
-                         + 'account can be offside on its way to a target it '
-                         + 'then reaches. 1.5 from a measured 1.45% mean daily '
-                         + 'adverse excursion against a 3.47% worst day.'),
-                    ...alLines.map(r => spec(
-                        `#${r.account_id} · ${escapeHtml(r.stage || '')}`,
-                        `${fNum(r.reservation)}  =  ${fNum(r.k_per_percent)}`
-                        + ` × ${fNum(r.span_pct, 2)}%`
-                        + ` × ${fNum(al.excursion, 2)}`
-                        + ` × ${fNum(1 + (r.friction || 0), 4)}`,
-                        'K × the climb still to come × the excursion '
-                        + 'multiplier × one plus this lineage’s own '
-                        + 'measured friction')),
-                ],
-                al.enforcing
-                    ? (al.note || 'the allocator is ENFORCING: a lineage that '
-                       + 'does not fit is blocked, and a blocked lineage\u2019s '
-                       + 'prop account is held back with it.')
-                    : 'SHADOW \u2014 these figures are recorded and nothing acts '
-                      + 'on them. They exist to be compared with what the system '
-                      + 'actually did; the comparison is the gate in front of a '
-                      + 'second lineage.'
-                      + (al.note ? ' ' + escapeHtml(al.note) : ''));
+            renderFloat((d.readiness || {}).allocation || {});
 
             document.getElementById('factory-ready').innerHTML = specCard(
                 '⚙ The instrument',
@@ -6340,7 +6286,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         // 'agents' retired here when its table moved into Now; a browser
         // holding it falls back to 'now' rather than to a blank tab, which
         // is the rule `showSub` exists to apply.
-        const FACTORY_SUBS = ['now', 'hedge', 'journey', 'trades',
+        const FACTORY_SUBS = ['now', 'hedge', 'float', 'journey', 'trades',
                                'economics', 'log'];
         function showFactorySub(name) {
             factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
@@ -6357,6 +6303,202 @@ reset ${reset.accounts} account(s) to eval1 and `
             // back to Now once. Read below, in the boot.
             localStorage.setItem('tradesync_factory_sub', factorySub);
         }
+        // ---- the float: reservations and the trade calculator -------------
+        let fcAim = 'rr', fcSeq = 0, fcPlan = null, fcTimer = null,
+            floatLast = null;
+        const FC_NOTES = {
+            no_float: 'The hedge agent has not reported its float, so this cannot say yes.',
+            past_target: 'This trade goes past the account’s target. The account passes earlier.',
+            past_line: 'This risk is more than the account has left before its max-loss line.',
+            trade_open: 'A trade is already open on this account. What it still needs is not added here.',
+            margin_unknown: 'The hedge agent has not priced the margin, so it is left out.',
+        };
+        const floatName = r => `#${r.account_id}${r.login
+            ? ' · ' + escapeHtml(r.login) : ''}`;
+
+        function renderFloat(al) {
+            const rows = al.lineages || [];
+            floatLast = al;
+            const usable = Number(al.usable_equity || 0);
+            const tone = al.verdict === 'over' ? 'bad'
+                       : al.verdict === 'tight' ? 'warn' : 'good';
+            const v = document.getElementById('float-verdict');
+            v.textContent = !al.known ? t('float unknown')
+                : al.verdict === 'over' ? t('short')
+                : al.verdict === 'tight' ? t('tight') : t('fits');
+            v.className = 'pill pill-' + (al.known ? tone : 'warn');
+            setBadge('badge-float', al.verdict === 'over' ? 1 : 0, 'bad');
+
+            document.getElementById('float-stats').innerHTML = statRow(
+                stat(fNum(usable), 'available'),
+                stat(fNum(al.committed), 'reserved'),
+                stat(fNum(al.headroom), al.headroom < 0 ? 'short by' : 'free', tone));
+            const scale = Math.max(usable, Number(al.committed || 0)) || 1;
+            document.getElementById('float-bar').innerHTML = rows
+                .filter(r => r.reservation > 0)
+                .map((r, i) => `<span class="seg s${i % 4}" style="width:${
+                    (r.reservation / scale * 100).toFixed(2)}%" title="#${
+                    r.account_id} ${fNum(r.reservation)}">#${r.account_id}</span>`)
+                .join('') + (al.committed > usable && usable > 0
+                    ? `<i style="inset-inline-start:${
+                        (usable / scale * 100).toFixed(2)}%"></i>` : '');
+
+            document.getElementById('float-rows').innerHTML = rows.map(r => {
+                const why = r.ended === 'lost' ? '<span class="bad">past the line · settle it</span>'
+                    : r.ended === 'won' ? '<span class="good">target reached · book it</span>'
+                    : r.mode === 'trade'
+                        ? `one trade · +${fNum(r.reserve_pct, 2)}%${r.reserve_rr
+                            ? ` <span class="hint">${fNum(r.reserve_risk_pct, 2)}% × ${
+                                fNum(r.reserve_rr, 2)}R</span>` : ''}`
+                        : 'full target';
+                return `<tr>
+                    <td class="lead">${floatName(r)} <span class="hint">${
+                        escapeHtml(r.stage || '')}</span></td>
+                    <td>${why}${r.short ? ' <span class="pill pill-bad">short</span>' : ''}${
+                        r.open_pairs ? ' <span class="hint">trade open</span>' : ''}</td>
+                    <td class="num" title="${fNum(r.k_per_percent)} × ${fNum(r.span_pct, 2)}% × ${
+                        fNum(al.excursion, 2)} × ${fNum(1 + (r.friction || 0), 4)}">${
+                        fNum(r.reservation)}</td>
+                    <td class="num">${fNum(r.full_reservation)}</td>
+                    <td class="num">${fNum(r.climb_left, 2)}%</td>
+                    <td class="num">${fNum(r.line_left, 2)}%</td>
+                    <td class="num">${r.ended ? '' : `<button type="button" class="btn small" data-float-pick="${
+                        r.account_id}">Plan</button>${r.mode === 'trade'
+                        ? ` <button type="button" class="btn small" data-float-full="${
+                            r.account_id}">Full target</button>` : ''}`}</td></tr>`;
+            }).join('') || '<tr><td colspan="7" class="hint">no challenge is open</td></tr>';
+            document.getElementById('float-foot').textContent =
+                al.verdict === 'over'
+                    ? t('The float is short. Settle finished accounts, reserve less, or add money to the hedge account. Trades are still hedged.')
+                    : t('Open profit and loss is already inside Available, so an open trade only reserves what it has left to run.');
+
+            // The form is only touched when the list of accounts changes:
+            // this runs on the poll and somebody may be typing in it.
+            const pick = document.getElementById('fc-account');
+            const live = rows.filter(r => !r.ended);
+            const key = live.map(r => r.account_id + ':' + r.login).join();
+            if (pick.dataset.key !== key) {
+                const was = pick.value;
+                pick.innerHTML = live.map(r =>
+                    `<option value="${r.account_id}">${floatName(r)}</option>`).join('');
+                if (live.some(r => String(r.account_id) === was)) pick.value = was;
+                pick.dataset.key = key;
+                fcCalc();
+            } else if (factorySub === 'float') {
+                fcCalc();
+            }
+        }
+
+        function fcBody() {
+            const num = id => document.getElementById(id).value;
+            const body = { account_id: num('fc-account'),
+                           risk_pct: num('fc-risk') || 0,
+                           lots: num('fc-lots') || 0 };
+            if (fcAim === 'full') body.full = true;
+            else body[fcAim === 'rr' ? 'rr' : 'reward_pct'] = num('fc-aim-value') || 0;
+            return body;
+        }
+
+        async function fcCalc() {
+            const host = document.getElementById('fc-answer');
+            if (!document.getElementById('fc-account').value) {
+                host.innerHTML = '<p class="hint">no challenge is open</p>';
+                return;
+            }
+            const mine = ++fcSeq;
+            let p;
+            try { p = await post('/factory/float/plan', fcBody(), { quiet: true }); }
+            catch (err) { p = { ok: false, error: String(err.message || err) }; }
+            if (mine !== fcSeq) return;
+            fcPlan = p && p.ok ? p : null;
+            if (!fcPlan) {
+                host.innerHTML = `<p class="hint">${escapeHtml((p && p.error) || '')}</p>`;
+                return;
+            }
+            const line = (k, val, cls) => `<div class="fa-line${cls ? ' ' + cls : ''}">
+                <span>${k}</span><b>${val}</b></div>`;
+            const most = p.max_reward_pct == null ? '' :
+                line('Biggest target that fits', `+${fNum(p.max_reward_pct, 2)}%${
+                    p.max_rr != null ? ` · ${fNum(p.max_rr, 2)}R` : ''}`);
+            const html = `<div class="fa-head ${p.fits ? 'good' : 'bad'}">${
+                    !p.known ? 'Float unknown'
+                    : p.fits ? `Fits · ${fNum(p.after)} free after it`
+                    : `Short by ${fNum(Math.abs(p.after))}`}</div>
+                <div class="fa-grid"><div>
+                ${line('If the prop hits TP', `hedge −${fNum(p.hedge_cost)}`)}
+                ${p.risk_pct ? line('If the prop hits SL', `hedge +${fNum(p.hedge_gain)}`) : ''}
+                ${line('Prop target', `+${fNum(p.reward_pct, 2)}% · ${fNum(p.reward_money, 0)}`)}
+                ${p.hedge_lots ? line('Hedge size', `${fNum(p.hedge_lots, 2)} lots`) : ''}
+                </div><div>
+                ${line('Available', fNum(p.usable))}
+                ${line('Kept for other accounts', '−' + fNum(p.others))}
+                ${line('This trade', '−' + fNum(p.hedge_cost))}
+                ${p.margin != null ? line('Margin', '−' + fNum(p.margin)) : ''}
+                ${line('Left', fNum(p.after), p.fits ? 'good' : 'bad')}
+                ${most}
+                </div></div>
+                ${(p.notes || []).map(n => `<p class="fa-note">${FC_NOTES[n] || n}</p>`).join('')}
+                <div class="fa-act"><button type="button" class="btn good" data-fc-reserve>${
+                    fcAim === 'full' ? 'Reserve the full target' : 'Reserve for this trade'
+                }</button></div>`;
+            // The poll asks again every few seconds; only a real change redraws,
+            // so the button is never swapped out from under a click.
+            if (host.dataset.html !== html) {
+                host.innerHTML = html;
+                host.dataset.html = html;
+            }
+        }
+
+        async function floatReserve(body) {
+            const out = await post('/factory/float/reserve', body);
+            if (out && out.ok) {
+                toast('Reservation saved', 'good');
+                renderFactory();
+            }
+        }
+
+        function fcSetAim(aim) {
+            fcAim = aim;
+            document.querySelectorAll('#fc-aim .chip').forEach(b =>
+                b.classList.toggle('on', b.dataset.aim === aim));
+            document.getElementById('fc-aim-value').hidden = aim === 'full';
+            fcCalc();
+        }
+        document.getElementById('float-form').addEventListener('submit',
+            e => e.preventDefault());
+        document.getElementById('float-form').addEventListener('input', () => {
+            clearTimeout(fcTimer);
+            fcTimer = setTimeout(fcCalc, 200);
+        });
+        document.getElementById('fc-aim').addEventListener('click', e => {
+            const b = e.target.closest('[data-aim]');
+            if (b) fcSetAim(b.dataset.aim);
+        });
+        document.getElementById('fsub-float').addEventListener('click', e => {
+            const pick = e.target.closest('[data-float-pick]');
+            const full = e.target.closest('[data-float-full]');
+            if (pick) {
+                const r = ((floatLast || {}).lineages || []).find(x =>
+                    String(x.account_id) === pick.dataset.floatPick) || {};
+                document.getElementById('fc-account').value = pick.dataset.floatPick;
+                if (r.mode === 'trade') {
+                    document.getElementById('fc-risk').value = r.reserve_risk_pct || '';
+                    document.getElementById('fc-aim-value').value =
+                        r.reserve_rr || r.reserve_pct;
+                    fcSetAim(r.reserve_rr ? 'rr' : 'pct');
+                } else fcCalc();
+                document.getElementById('float-form').scrollIntoView(
+                    { behavior: 'smooth', block: 'center' });
+                document.getElementById('fc-risk').focus({ preventScroll: true });
+            } else if (full) {
+                floatReserve({ account_id: full.dataset.floatFull, mode: 'full' });
+            } else if (e.target.closest('[data-fc-reserve]') && fcPlan) {
+                const body = fcBody();
+                body.mode = fcAim === 'full' ? 'full' : 'trade';
+                floatReserve(body);
+            }
+        });
+
         // ---- trade & hedge history ----------------------------------------
         /* Its own endpoint and its own clock: the record only grows, and a
            table that redraws every two seconds cannot be read. */
