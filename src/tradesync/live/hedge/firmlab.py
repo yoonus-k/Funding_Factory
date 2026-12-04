@@ -533,6 +533,39 @@ def fixes(p: dict) -> dict:
 # The stress test
 # ---------------------------------------------------------------------------
 
+def _walk(rnd, part, prop, stake, take, boost):
+    """(won, moved, ran): a walk with no edge, stopped at -stake or +take, and
+    how far it ran the right way before it lost. Exact, and exact under an
+    intraday line too: free until the line reaches the stop, then exponential
+    in the max loss, then fixed again once the line stops at the start.
+    """
+    def fair(s, g):
+        return min(0.98, s / (s + g) * boost)
+
+    def back(s, g):
+        u, r = rnd.random(), g / s
+        return s * r * (1 - u) / (1 + u * r)
+
+    mll = part["mll"]
+    bind = math.inf
+    if part["dd"] == INTRADAY and not (part["lock"] and prop - stake >= -1e-9):
+        bind = mll - stake
+    if bind >= take:
+        if rnd.random() < fair(stake, take):
+            return True, take, take
+        return False, -stake, back(stake, take)
+    if bind > 1e-9 and rnd.random() >= fair(stake, bind):
+        return False, -stake, back(stake, bind)
+    start = max(bind, 0.0)
+    trail = start - mll * math.log(1 - rnd.random())
+    free = min(take, max(start, mll - prop if part["lock"] else math.inf))
+    if trail < free:
+        return False, trail - mll, trail
+    if free >= take - 1e-9 or rnd.random() < fair(mll, take - free):
+        return True, take, take
+    return False, -prop, free + back(mll, take - free)
+
+
 def _reach(p: dict):
     """owed -> the climb to aim for. The same answer as `payout_target`, off a
     table built once: the stress test asks it thousands of times."""
@@ -643,33 +676,19 @@ def _chain(p: dict, rnd, reach) -> dict:
                         break
                     continue
                 today += 1
-                fair = stake / (stake + take)
-                if p["win_rate"] > 0:
-                    fair = min(0.98, fair * (p["win_rate"] / 100.0)
-                               * (1.0 + rr))
-                if rnd.random() < fair:
-                    moved = -k * (take + stake * fr)
-                    prop += take
-                    day_pnl += take
-                    if part["dd"] == INTRADAY and prop > peak:
-                        peak = prop
-                        line = follow(peak, line)
-                else:
-                    # How far it ran the right way first: the exact law for a
-                    # fair walk stopped at -stake before +take.
-                    u, r = rnd.random(), take / stake
-                    ran = stake * r * (1 - u) / (1 + u * r)
+                boost = p["win_rate"] / 100.0 * (1.0 + rr)                     if p["win_rate"] > 0 else 1.0
+                won, went, ran = _walk(rnd, part, prop, stake, take, boost)
+                was = prop
+                prop += went
+                day_pnl += went
+                moved = -k * (went + stake * fr)
+                if not won:
                     dip = bal - k * (ran + stake * fr)
                     low = min(low, dip)
                     cap_low = min(cap_low, cash + dip)
-                    lost = stake
-                    if part["dd"] == INTRADAY and prop + ran > peak:
-                        peak = prop + ran
-                        line = follow(peak, line)
-                        lost = min(stake, prop - line)
-                    moved = k * (lost - stake * fr)
-                    prop -= lost
-                    day_pnl -= lost
+                if part["dd"] == INTRADAY and was + ran > peak:
+                    peak = was + ran
+                    line = follow(peak, line)
                 bal += moved
                 stage_made += moved
                 low = min(low, bal)

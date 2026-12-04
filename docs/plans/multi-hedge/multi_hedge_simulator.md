@@ -1,5 +1,7 @@
 # Expanding the simulator to a fleet on one hedge
 
+> ⚠️ **Superseded 4 Dec 2026.** Every figure below came from a simulator with 23 wrong numbers in it (`docs/audits/hedge_simulator_audit_2026-12-04.md`). The current ones are in `docs/plans/research/hedge_results.md`, written by the engine.
+
 Before any of [multi_hedge_build.md](multi_hedge_build.md) is written, the idea
 has to be shown working — and shown failing — somewhere that costs nothing.
 This is how the simulator gets there.

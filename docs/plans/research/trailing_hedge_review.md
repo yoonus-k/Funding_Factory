@@ -1,5 +1,7 @@
 # Trailing drawdown + ratcheting hedge - traced on $100,000
 
+> ⚠️ **Superseded 4 Dec 2026.** Every figure below came from a simulator with 23 wrong numbers in it (`docs/audits/hedge_simulator_audit_2026-12-04.md`). The current ones are in `docs/plans/research/hedge_results.md`, written by the engine.
+
 > ⚠️ **Written before the 30 Nov sweep, and its hedge figures are
 > superseded.** Everything here was computed with K re-struck after every
 > close and no friction charged on the bleed — the first is the policy

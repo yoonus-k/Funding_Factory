@@ -1,0 +1,855 @@
+/* The hedge simulator's engine. No page, no clock, no hidden state.
+
+   ONE ENGINE, ONE MODE. A single lineage is a fleet of one, so "one account"
+   and "a fleet" cannot disagree: they are the same function.
+
+   Units: everything on the prop side is PERCENT OF THE ACCOUNT SIZE. K is
+   dollars of hedge per 1%.
+
+     K    = ratio x owed / (room x (1 - allowance))
+     win  costs  K x (take + cost x stake)
+     loss brings K x (stake - cost x stake)
+
+   `allowance` is what K is grossed up by, once per stage (the live ledger's
+   measured shortfall). `cost` is what a trade really pays, as a share of its
+   STOP, won or lost, because spread and commission are paid on lots. They are
+   two numbers: the first is what the hedge expects and the second is what
+   happens to it.
+
+   THE MONEY. `bank` is the hedge account, less what was put in it, and
+   `cash` is the bankroll. Fees and payouts are bankroll. After a death what
+   the lineage's hedge is up is swept back to the bankroll; when a payout
+   lands it first refills what that lineage drew. So the float is hedge cover
+   and nothing else, and it always returns to its own level.
+
+   `docs/audits/hedge_simulator_audit_2026-12-04.md` is why it is written
+   this way; `tests/suites/test_hedge_engine.py` is what holds it. */
+(function (root, factory) {
+  const E = factory();
+  E.source = "(" + factory.toString() + ")";      // for a Worker, from file://
+  if (typeof module === "object" && module.exports) module.exports = E;
+  else root.HedgeEngine = E;
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+  const EPS = 1e-9;
+
+  /* ---------- random numbers --------------------------------------------
+     Scrambled seeds: neighbouring seeds must give unrelated streams, from
+     the FIRST draw. */
+  function scramble(a, b, c) {
+    let h = 0x9e3779b9;
+    for (const v of [a | 0, b | 0, c | 0]) {
+      h = Math.imul(h ^ v, 0x85ebca6b);
+      h ^= h >>> 13;
+      h = Math.imul(h, 0xc2b2ae35);
+      h ^= h >>> 16;
+    }
+    return h >>> 0;
+  }
+  function rng(a, b, c) {                          // mulberry32
+    let s = scramble(a || 0, b || 0, c || 0);
+    return () => {
+      s = (s + 0x6d2b79f5) | 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /* ---------- a product, and how it is traded ---------------------------- */
+  const PART = { target: 10, mll: 10, dll: 0, dd: "static", lock: 1, cons: 0,
+                 dayCap: 0, minDays: 0, maxDays: 0, maxRisk: 0,
+                 risk: 2, rr: 2 };
+  const FUNDED = Object.assign({}, PART, { target: 0, risk: 1, split: 80,
+                 minPay: 0, maxPay: 0, buffer: 0, cycle: 0, refund: 0 });
+  const PRODUCT = { name: "New product", size: 100000, fee: 600,
+                    activation: 0, monthly: 0,
+                    phases: [Object.assign({}, PART)],
+                    funded: Object.assign({}, FUNDED) };
+  /* `cost` 2.3 is not a guess and not a measurement: it is the cost at which
+     the simulated 2-step stages show the 4.24% the live ones did. 4.24% was
+     measured over whole stages, chop included, so charging it on every trade
+     counts the chop twice. `calibrate` is the sum. */
+  const TRADE = { ratio: 1, allowance: 4.24, cost: 2.3, kpol: "stage",
+                  grad: "first", targetMode: "track", wd: 4, cushion: 1,
+                  tpd: 2, winRate: 0, refuse: 0, gapChance: 0, gapSize: 50,
+                  lots: 0, stop: 5, price: 4000, lev: 2000, lotStep: 0.01,
+                  dllUse: 98, maxAttempts: 40 };
+  const FLEET = { n: 3, float: 8000, floor: 0, lag: 5, tpd: 2, corr: 0,
+                  policy: "block", reserve: "trade", maxDays: 2000, seed: 7,
+                  shared: true, payouts: "refill" };
+  const part = (o) => Object.assign({}, PART, o);
+  const firm = (o, phases, funded) => Object.assign({}, PRODUCT, o, {
+    phases: phases.map(part), funded: Object.assign({}, FUNDED, funded) });
+
+  /* Rules from the research notes; a firm changes them without telling. */
+  const PRESETS = {
+    ftmo: firm({ name: "FTMO 1-Step", fee: 527 },
+      [{ target: 10, dll: 3, dd: "eod", cons: 50, risk: 2.5, rr: 1.333 }],
+      { dll: 3, dd: "eod", cons: 50, risk: 1.5, rr: 1.333, split: 90,
+        cycle: 14 }),
+    fn1: firm({ name: "FundedNext Stellar 1-Step" },
+      [{ target: 10, mll: 6, dll: 3, minDays: 2, risk: 2 }],
+      { mll: 6, dll: 3, maxRisk: 3, risk: 1, cycle: 5 }),
+    fn2: firm({ name: "FundedNext Stellar 2-Step" },
+      [{ target: 8, dll: 5, minDays: 5, risk: 3 },
+       { target: 5, dll: 5, minDays: 5, risk: 3 }],
+      { dll: 5, maxRisk: 3, risk: 2, cycle: 21 }),
+    fp2: firm({ name: "FundingPips 2-Step", fee: 466 },
+      [{ target: 6, mll: 6, dll: 3, risk: 2 },
+       { target: 6, mll: 6, dll: 3, risk: 2 }],
+      { mll: 6, dll: 3, risk: 1.5, cycle: 14 }),
+  };
+
+  /* Refuse, never repair: a max loss of 0 read as something else would be an
+     answer about another product. Returns a list of {field, why}. */
+  function check(p, t, f) {
+    const bad = [];
+    const num = (v, field, lo, hi, open) => {
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        bad.push({ field, why: "is not a number" });
+      } else if (v < lo || v > hi || (open && v <= lo)) {
+        bad.push({ field, why: "must be " + (open ? "above " : "from ") + lo
+                   + " to " + hi });
+      }
+    };
+    if (!p || !Array.isArray(p.phases) || !p.funded) {
+      return [{ field: "product", why: "is missing" }];
+    }
+    num(p.size, "size", 0, 1e8, true);
+    for (const k of ["fee", "activation", "monthly"]) num(p[k], k, 0, 1e6);
+    if (p.phases.length > 3) bad.push({ field: "phases", why: "up to 3" });
+    const all = p.phases.map((x, i) => [x, "phase " + (i + 1)])
+      .concat([[p.funded, "funded"]]);
+    for (const [x, name] of all) {
+      num(x.mll, name + " max loss", 0, 99, true);
+      if (name !== "funded") num(x.target, name + " target", 0, 200, true);
+      num(x.risk, name + " risk", 0, 99, true);
+      num(x.rr, name + " RR", 0, 100, true);
+      for (const k of ["dll", "cons", "dayCap", "maxRisk"]) {
+        num(x[k], name + " " + k, 0, 100);
+      }
+      for (const k of ["minDays", "maxDays"]) num(x[k], name + " " + k, 0, 1e5);
+      if (!["static", "eod", "intraday"].includes(x.dd)) {
+        bad.push({ field: name + " drawdown", why: "is unknown" });
+      }
+    }
+    num(p.funded.split, "split", 0, 100, true);
+    for (const k of ["minPay", "maxPay", "buffer", "refund"]) {
+      num(p.funded[k], k, 0, 100);
+    }
+    num(p.funded.cycle, "cycle", 0, 1e4);
+    if (t) {
+      num(t.ratio, "ratio", 0, 2, true);
+      num(t.allowance, "allowance", 0, 50);
+      num(t.cost, "cost", 0, 100);
+      num(t.tpd, "tpd", 1, 100);
+      num(t.winRate, "winRate", 0, 99);
+      num(t.refuse, "refuse", 0, 100);
+      num(t.gapChance, "gapChance", 0, 100);
+      num(t.gapSize, "gapSize", 0, 1000);
+      num(t.cushion, "cushion", 0, 100);
+      num(t.wd, "wd", 0, 200);
+      for (const k of ["stop", "price", "lev", "lotStep"]) num(t[k], k, 0, 1e7, true);
+    }
+    if (f) {
+      num(f.n, "accounts", 1, 30);
+      num(f.float, "float", 0, 1e12, true);
+      num(f.floor, "floor", 0, 1e12);
+      num(f.lag, "lag", 0, 1000);
+      num(f.tpd, "fleet tpd", 1, 100);
+      num(f.corr, "corr", 0, 1);
+      num(f.maxDays, "maxDays", 1, 1e6);
+    }
+    return bad;
+  }
+
+  /* ---------- arithmetic ------------------------------------------------- */
+  const kFor = (t, owed, room) =>
+    t.ratio * Math.max(0, owed) / (room * (1 - t.allowance / 100));
+  const rateOf = (t) => t.ratio * (1 + t.allowance / 100) / (1 - t.allowance / 100);
+
+  function payoutAt(p, climb) {
+    const f = p.funded;
+    let pct = Math.max(0, climb - f.buffer);
+    if (f.maxPay > 0) pct = Math.min(pct, f.maxPay);
+    return pct <= 0 ? 0
+      : pct * p.size / 100 * f.split / 100 + p.fee * f.refund / 100;
+  }
+  function gainPerStrike(x, t, target) {
+    let d = x.risk * x.rr * (x.dd === "intraday" ? 1 : t.tpd);
+    if (x.cons > 0) d = Math.min(d, target * x.cons / 100);
+    return Math.max(d, 1e-6);
+  }
+  const moves = (x, t) => x.dd !== "static" && t.kpol === "dynamic";
+  const lift = (line, top, x) => {
+    const n = Math.max(line, top - x.mll);
+    return x.lock ? Math.min(n, Math.max(0, line)) : n;
+  };
+  /* What climbing `target` does to what is owed, win after win, and the odds
+     of it with no edge. Static is the one-rung case. */
+  function climbTo(p, t, x, target) {
+    const rate = rateOf(t);
+    const oddsStatic = x.mll / (x.mll + target);
+    if (x.dd === "static") {
+      return { multiple: 1 + rate * target / x.mll, odds: oddsStatic,
+               strikes: 0, last: 1, room: x.mll };
+    }
+    const d = gainPerStrike(x, t, target);
+    let at = 0, line = -x.mll, mult = 1, odds = 1, strikes = 0, last = 1,
+        room = x.mll, guard = 0;
+    while (target - at > EPS && guard++ < 5000 && mult < 1e9) {
+      const step = Math.min(d, target - at);
+      room = at - line;
+      last = mult;
+      mult *= 1 + rate * step / room;
+      odds *= room / (room + step);
+      at += step;
+      line = lift(line, at, x);
+      strikes++;
+    }
+    return { multiple: moves(x, t) ? mult : 1 + rate * target / x.mll,
+             odds, strikes: moves(x, t) ? Math.max(0, strikes - 1) : 0,
+             last: moves(x, t) ? last : 1, room: moves(x, t) ? room : x.mll };
+  }
+  /* owed -> {even, climb}: the climb whose FIRST payout returns it all. */
+  function payoutFinder(p, t) {
+    const f = p.funded;
+    const pays = p.size / 100 * f.split / 100;
+    const most = f.maxPay > 0 ? f.maxPay + f.buffer : null;
+    const floor = Math.max(f.minPay + f.buffer, 0.01);
+    const out = (even) => even == null ? { even: null, climb: null }
+      : { even, climb: most == null ? even + t.cushion
+                                    : Math.min(even + t.cushion, most) };
+    if (!moves(f, t)) {
+      return (owed) => {
+        const edge = pays - rateOf(t) * owed / f.mll;
+        if (edge <= 0) return out(null);
+        const w = Math.max((owed + f.buffer * pays - p.fee * f.refund / 100)
+                           / edge, floor);
+        return out(most != null && w > most + EPS ? null : w);
+      };
+    }
+    const ws = [], best = [];
+    let top = 0;
+    const end = most == null ? 60 : most;
+    for (let i = 0; floor + i * 0.02 <= end + EPS; i++) {
+      const w = floor + i * 0.02;
+      top = Math.max(top, payoutAt(p, w) / climbTo(p, t, f, w).multiple);
+      ws.push(w);
+      best.push(top);
+    }
+    return (owed) => {
+      let lo = 0, hi = best.length;
+      while (lo < hi) {
+        const m = (lo + hi) >> 1;
+        if (best[m] >= owed) hi = m; else lo = m + 1;
+      }
+      return out(lo < ws.length ? ws[lo] : null);
+    };
+  }
+  /* The clean run: pass every phase first time and take the first payout. */
+  function plan(p, t) {
+    let owed = p.fee, spent = 0, odds = 1;
+    const rows = [];
+    for (const x of p.phases) {
+      const c = climbTo(p, t, x, x.target);
+      const cost = owed * (c.multiple - 1);
+      rows.push({ owed, k: kFor(t, owed, x.mll),
+                  kLast: kFor(t, owed * c.last, c.room),
+                  cost, odds: c.odds, strikes: c.strikes });
+      const d = x.risk * x.rr * t.tpd;
+      const day = x.cons > 0 ? Math.min(d, x.target * x.cons / 100) : d;
+      const days = Math.max(x.minDays, Math.ceil(x.target / day - EPS));
+      spent += cost;
+      owed += cost + p.monthly * days / 21;
+      odds *= c.odds;
+    }
+    owed += p.activation;
+    const r = payoutFinder(p, t)(owed);
+    const pays = p.size / 100 * p.funded.split / 100;
+    const costs = rateOf(t) * owed / p.funded.mll;
+    const out = { rows, owed, pays, costs, score: costs > 0 ? pays / costs : Infinity,
+                  even: r.even, climb: r.climb, float: null, net: null,
+                  odds: null, oddsFunded: odds };
+    if (r.climb != null) {
+      const c = climbTo(p, t, p.funded, r.climb);
+      const cost = owed * (c.multiple - 1);
+      out.float = spent + cost;
+      out.net = payoutAt(p, r.climb) - owed - cost;
+      out.odds = odds * c.odds;
+    }
+    return out;
+  }
+
+  /* ---------- one trade -------------------------------------------------- */
+  /* A walk with no edge, stopped at -stake or +take. `ran` is how far it went
+     the right way before it lost, by the exact law. Under an intraday line
+     the stop is wherever the line has followed it to, and the law for that is
+     exact as well: free until the line reaches the stop, then an exponential
+     in the max loss, then fixed again once the line stops at the start. */
+  function walk(rand, x, prop, line, peak, stake, take, boost) {
+    const fair = (s, g) => Math.min(0.98, s / (s + g) * boost);
+    const back = (s, g) => {
+      const u = rand(), r = g / s;
+      return s * r * (1 - u) / (1 + u * r);
+    };
+    if (x.dd !== "intraday") {
+      return rand() < fair(stake, take) ? { win: true, moved: take, ran: take }
+        : { win: false, moved: -stake, ran: back(stake, take) };
+    }
+    const bind = x.lock && prop - stake >= -EPS ? Infinity : x.mll - stake;
+    if (bind >= take) {
+      return rand() < fair(stake, take) ? { win: true, moved: take, ran: take }
+        : { win: false, moved: -stake, ran: back(stake, take) };
+    }
+    if (bind > EPS && rand() >= fair(stake, bind)) {
+      return { win: false, moved: -stake, ran: back(stake, bind) };
+    }
+    const stopAt = x.lock ? x.mll - prop : Infinity;   // the line reaches 0
+    const open = Math.max(bind, 0);
+    const trail = open - x.mll * Math.log(1 - rand());
+    const free = Math.min(take, Math.max(open, stopAt));
+    if (trail < free) {
+      return { win: false, moved: trail - x.mll, ran: trail };
+    }
+    if (free >= take - EPS) return { win: true, moved: take, ran: take };
+    // The line stands at 0 now, `mll` under the price.
+    if (rand() < fair(x.mll, take - free)) {
+      return { win: true, moved: take, ran: take };
+    }
+    return { win: false, moved: -prop, ran: free + back(x.mll, take - free) };
+  }
+
+  /* ---------- an account ------------------------------------------------- */
+  const here = (A) => A.pi < A.p.phases.length ? A.p.phases[A.pi] : A.p.funded;
+  const isFunded = (A) => A.pi >= A.p.phases.length;
+  const roomOf = (A) => A.prop - A.line;
+  const owedNow = (A) => Math.max(0, A.owed - A.made);
+  const goalOf = (A) => {
+    const x = here(A);
+    return x.cons > 0 ? Math.max(A.target, Math.max(A.best, A.dayPnl) / (x.cons / 100))
+      : A.target;
+  };
+
+  function note(A, kind, label) {
+    if (!A.rec) return;
+    const x = here(A);
+    A.ev.push({ kind, label, t: A.trades, day: A.F.day, prop: A.prop,
+      peak: A.peak, line: A.line, room: roomOf(A), pi: A.pi,
+      funded: isFunded(A), target: A.target, attempt: A.attempt, k: A.k,
+      owed: owedNow(A), drawn: A.lbal, cash: A.cash,
+      cover: owedNow(A) > 0.5
+        ? A.k * Math.max(0, roomOf(A)) * (1 - A.t.allowance / 100) / owedNow(A) : null,
+      cons: x.cons, days: A.days });
+  }
+  function openStage(A, owed) {
+    const x = here(A);
+    A.owed = owed; A.made = 0;
+    A.prop = 0; A.peak = 0; A.line = -x.mll;
+    A.dayPnl = 0; A.best = 0; A.today = 0;
+    A.days = 0; A.tradeDays = 0; A.waiting = null;
+    A.staked = 0; A.struck = 0;
+    if (isFunded(A)) {
+      const r = A.find(owed);
+      A.target = A.t.targetMode === "fixed" ? A.t.wd : r.climb;
+      if (A.target == null || !(A.target > 0)) {
+        if (A.t.grad === "clear" && A.p.funded.maxPay > 0
+            && rateOf(A.t) * owed / x.mll < A.p.size / 100 * x.split / 100) {
+          A.target = A.p.funded.maxPay + A.p.funded.buffer;
+        } else {
+          A.target = null;
+          return end(A, "stuck", "no payout can win it back");
+        }
+      }
+    } else A.target = x.target;
+    A.k = kFor(A.t, owed, x.mll);
+    A.tries[A.pi]++;
+  }
+  function end(A, outcome, why) {
+    A.live = false; A.outcome = outcome; A.why = why;
+    if (outcome !== "graduated") A.hole = Math.max(A.hole, owedNow(A));
+    note(A, outcome, why);
+  }
+  function buy(A) {
+    A.attempt++;
+    spend(A, A.p.fee);
+    A.base = A.p.fee + A.carry;
+    A.got = 0;
+    A.pi = 0;
+    openStage(A, A.base);
+    if (A.p.phases.length === 0) { /* instant funded: nothing to pass */ }
+    if (A.live) note(A, A.attempt > 1 ? "rebuy" : "open",
+      "challenge " + A.attempt + " bought, " + Math.round(A.base) + " to win back");
+  }
+  function spend(A, amount) { A.cash -= amount; mark(A.F, A, 0); }
+  /* The low points, with an open trade's floating loss in them. */
+  function mark(F, A, dip) {
+    const b = A.bank;
+    b.low = Math.min(b.low, b.bal - dip);
+    A.low = Math.min(A.low, A.lbal - dip);
+    F.cash = F.accts.reduce((s, a) => s + a.cash, 0);
+    const all = F.banks.reduce((s, q) => s + q.bal - q.start, 0) + F.cash - dip;
+    F.low = Math.min(F.low, all);
+  }
+  function hedge(A, amount) {
+    A.bank.bal += amount; A.lbal += amount; A.made += amount; A.got += amount;
+  }
+  function account(F, p, t, i, bank, rec) {
+    const A = { F, p, t, i, bank, rec, ev: [], find: payoutFinder(p, t),
+      rand: rng(F.seed, i, 1), luck: rng(F.seed, i, 2),
+      live: true, outcome: "", why: "", attempt: 0, trades: 0, carry: 0,
+      cash: 0, lbal: 0, low: 0, hole: 0, payouts: 0, paid: 0, owing: 0,
+      blocked: false, blockedTurns: 0, naked: 0, lotCarry: 0, sample: [],
+      tries: new Array(p.phases.length + 1).fill(0),
+      passes: new Array(p.phases.length + 1).fill(0),
+      lane: [], got: 0, base: 0, owed: 0, made: 0, pi: 0 };
+    return A;
+  }
+
+  /* What it would trade now. `stake` 0 means it is done for the day. */
+  function nextTrade(A) {
+    const x = here(A);
+    let stake = Math.min(x.risk, roomOf(A));
+    if (x.maxRisk > 0) stake = Math.min(stake, x.maxRisk);
+    if (x.dll > 0) {
+      const left = (x.dll + A.dayPnl) * A.t.dllUse / 100;
+      stake = left < stake * 0.25 ? 0 : Math.min(stake, left);
+    }
+    let take = Math.min(stake * x.rr, goalOf(A) - A.prop);
+    const cap = x.dayCap > 0 ? x.dayCap : x.cons;
+    if (cap > 0) take = Math.min(take, A.target * cap / 100 - A.dayPnl);
+    if (stake <= EPS || take <= 1e-6) return null;
+    return { stake, take };
+  }
+  /* Lots are whole steps. The remainder is carried to the next trade, as the
+     live sizing carries it. */
+  function hedgeK(A, stake) {
+    const t = A.t;
+    if (!t.lots) return { k: A.k, lots: 0 };
+    const prop = stake * A.p.size / 100 / (t.stop * 100);
+    const want = prop * A.k * 100 / A.p.size + A.lotCarry;
+    const lots = Math.floor(want / t.lotStep + 0.5) * t.lotStep;
+    A.lotCarry = Math.max(-t.lotStep, Math.min(t.lotStep, want - lots));
+    return { k: prop > 0 ? lots / prop * A.p.size / 100 : 0, lots };
+  }
+  const marginFor = (A, stake) => {
+    const t = A.t;                // lots x 100 oz x price / leverage
+    return stake * A.k / (t.stop * 100) * 100 * t.price / t.lev;
+  };
+  /* What the bank must be able to lose on it, and still hold the margin. */
+  function needFor(A, tr) {
+    const c = A.t.cost / 100;
+    const span = A.F.C.reserve === "climb"
+      ? Math.max(tr.take, goalOf(A) - A.prop) : tr.take;
+    return A.k * (span + c * tr.stake) + (A.t.lots ? marginFor(A, tr.stake) : 0);
+  }
+
+  function take(A, tr, unhedged, tick) {
+    const x = here(A), t = A.t, c = t.cost / 100;
+    const R = tick || { u: A.rand, v: A.luck };
+    const missed = unhedged || (t.refuse > 0 && A.luck() < t.refuse / 100);
+    if (missed) A.naked++;
+    const h = missed ? { k: 0 } : hedgeK(A, tr.stake);
+    const boost = t.winRate > 0 ? t.winRate / 100 * (1 + x.rr) : 1;
+    const w = walk(R.u, x, A.prop, A.line, A.peak, tr.stake, tr.take, boost);
+    const before = A.line;
+    A.trades++; A.today++; A.staked += tr.stake;
+    let gap = 0;
+    if (t.gapChance > 0 && A.luck() < t.gapChance / 100) {
+      // Past the stop: whichever leg it stops out pays, and the other leg's
+      // limit does not give it back.
+      gap = -Math.log(1 - A.luck()) * t.gapSize / 100 * tr.stake;
+    }
+    if (w.win) {
+      A.prop += w.moved; A.dayPnl += w.moved;
+      hedge(A, -h.k * (w.moved + gap + c * tr.stake));
+      mark(A.F, A, 0);
+    } else {
+      mark(A.F, A, h.k * (w.ran + c * tr.stake));
+      hedge(A, h.k * (-w.moved - c * tr.stake));
+      A.prop += w.moved - gap; A.dayPnl += w.moved - gap;
+      mark(A.F, A, 0);
+    }
+    if (x.dd === "intraday") {
+      const top = Math.max(A.peak, (w.win ? A.prop : A.prop - w.moved + gap + w.ran));
+      if (top > A.peak) { A.peak = top; A.line = lift(A.line, top, x); }
+    } else if (x.dd === "static") A.peak = Math.max(A.peak, A.prop);
+    const gone = A.prop <= A.line + EPS;
+    if (!gone) {
+      if (t.kpol === "trade") { A.k = kFor(t, owedNow(A), roomOf(A)); A.struck++; }
+      else if (moves(x, t) && A.line > before + EPS) {
+        A.k = kFor(t, owedNow(A), roomOf(A)); A.struck++;
+      }
+    }
+    note(A, w.win ? "win" : "loss", (w.win ? "win +" : "loss −")
+      + Math.abs(w.moved).toFixed(2) + "%" + (missed ? ", unhedged" : "")
+      + (gap ? ", gapped" : "")
+      + (A.line > before + EPS && moves(x, t) ? ", line moved, K re-struck" : ""));
+    if (gone) { die(A, "hit the fail line"); return; }
+    if (A.prop >= A.target - 1e-6 && A.prop >= goalOf(A) - 1e-6) reach(A);
+  }
+  /* A settled stage, as the live ledger would measure it. */
+  function measure(A) {
+    if (A.struck) return;           // one K, or there is no one promise
+    const promised = -A.prop * A.k;
+    if (Math.abs(promised) < Math.max(25, A.k * here(A).mll * 0.25)) return;
+    A.sample.push([(promised - A.made) / Math.abs(promised),
+                   A.staked / Math.abs(A.prop)]);
+  }
+  function bill(A) {
+    const m = A.p.monthly * A.days / 21;
+    if (m > 0 && !isFunded(A)) { A.base += m; A.owed += m; spend(A, m); }
+  }
+  function die(A, why) {
+    measure(A);
+    bill(A);
+    A.carry = Math.max(0, A.base - A.got);
+    A.hole = Math.max(A.hole, A.carry);
+    note(A, "dead", why + ", " + Math.round(A.carry) + " not returned");
+    // The hedge's winnings go back, and only what stands above the float's
+    // own level: the rest is cover the other lineages are standing on.
+    const up = Math.max(0, Math.min(A.lbal, A.bank.bal - A.bank.start));
+    A.bank.bal -= up; A.cash += up; A.lbal -= up;
+    A.restart = true;             // bought next time it is this one's turn
+    A.waiting = null;
+    A.today = 0;
+    if (A.attempt >= A.t.maxAttempts) {
+      A.restart = false;
+      end(A, "gave up", A.attempt + " challenges and none graduated");
+    }
+  }
+  function reach(A) {
+    const x = here(A);
+    const need = Math.max(0, x.minDays - A.tradeDays - 1);
+    const until = isFunded(A) ? Math.max(0, x.cycle - A.days - 1) : 0;
+    A.waiting = Math.max(need, until);
+    A.heldOn = A.F.day;
+    if (A.waiting <= 0) passed(A);
+    else note(A, "hold", "target made, waiting " + A.waiting + " day(s)");
+  }
+  function passed(A) {
+    const x = here(A), t = A.t;
+    A.waiting = null;
+    A.passes[A.pi]++;
+    measure(A);
+    if (!isFunded(A)) {
+      bill(A);
+      const model = A.k * A.target;
+      const owed = moves(x, t) || t.kpol === "trade" ? owedNow(A)
+        : A.owed + Math.min(Math.max(model, -A.made), model * 3);
+      const done = A.pi + 1 >= A.p.phases.length;
+      A.pi++;
+      let carry = owed;
+      if (done && A.p.activation) {
+        A.base += A.p.activation; carry += A.p.activation;
+        spend(A, A.p.activation);
+      }
+      const days = A.F.day;
+      openStage(A, carry);
+      A.freshDay = days;
+      if (A.live) note(A, "pass", (done ? "funded, " : "phase " + A.pi + " passed, ")
+        + Math.round(carry) + " to win back");
+      return;
+    }
+    const gross = payoutAt(A.p, A.prop);
+    const left = owedNow(A) - gross;
+    A.payouts++; A.paid += gross;
+    A.F.pending.push({ day: A.F.day + A.F.C.lag, amount: gross, A });
+    if (t.grad === "first" || left <= 0.5) {
+      A.owing = Math.max(0, left);
+      A.owed = A.owing + A.made;       // what the payout did not cover
+      A.k = 0;                         // and the hedge is off
+      note(A, "payout", "payout " + Math.round(gross));
+      end(A, "graduated", A.owing > 0.5
+        ? "first payout, " + Math.round(A.owing) + " still owed"
+        : "sunk cleared, hedge off");
+      return;
+    }
+    note(A, "payout", "payout " + Math.round(gross) + ", "
+      + Math.round(left) + " still owed");
+    A.got += gross;
+    openStage(A, left);
+    A.freshDay = A.F.day;
+  }
+  function closeDay(A) {
+    if (!A.live || A.restart) return;
+    const x = here(A);
+    if (A.freshDay === A.F.day && A.today === 0) { A.freshDay = null; return; }
+    A.days++;
+    if (A.today > 0 || A.waiting != null) A.tradeDays++;
+    A.best = Math.max(A.best, A.dayPnl);
+    if (x.dd === "eod" && A.prop > A.peak && A.waiting == null) {
+      A.peak = A.prop;
+      const was = A.line;
+      A.line = lift(A.line, A.peak, x);
+      if (A.line > was + EPS) {
+        if (moves(x, A.t)) { A.k = kFor(A.t, owedNow(A), roomOf(A)); A.struck++; }
+        note(A, "line", "end of day, line moved"
+          + (moves(x, A.t) ? ", K re-struck" : ""));
+      }
+    }
+    A.dayPnl = 0; A.today = 0;
+    if (A.waiting != null) {
+      if (A.heldOn === A.F.day) return;     // today is already counted
+      A.waiting--;
+      if (A.waiting <= 0) passed(A);
+      return;
+    }
+    if (x.maxDays > 0 && A.days >= x.maxDays) die(A, "out of time");
+  }
+
+  /* ---------- the fleet -------------------------------------------------- */
+  /* C: FLEET fields. `list` is one {p, t} per account, so a fleet may mix
+     firms. */
+  function newFleet(list, C, rec) {
+    C = Object.assign({}, FLEET, C);
+    const F = { C, seed: C.seed, day: 1, pending: [], turn: 0, hist: [],
+      ev: [], rand: rng(C.seed, 777, 3), low: 0, cash: 0, idle: 0, frozen: 0,
+      done: false, ending: "", liquidated: 0, still: 0, rec: !!rec };
+    const n = list.length;
+    F.banks = C.shared ? [{ bal: C.float, start: C.float, low: C.float, dead: false }]
+      : list.map(() => ({ bal: C.float / n, start: C.float / n,
+                          low: C.float / n, dead: false }));
+    F.accts = [];
+    list.forEach((z, i) => {
+      F.accts.push(account(F, z.p, z.t, i, C.shared ? F.banks[0] : F.banks[i], rec));
+    });
+    F.accts.forEach(buy);
+    return F;
+  }
+  const live = (F) => F.accts.filter((a) => a.live);
+  function liquidate(F, b, why) {
+    if (b.dead) return;
+    b.dead = true;
+    F.liquidated++;
+    F.ev.push({ day: F.day, kind: "liq", label: why });
+    for (const A of F.accts) {
+      if (A.live && A.bank === b) end(A, "liquidated", why);
+    }
+  }
+  function broke(F) {
+    for (const b of F.banks) {
+      if (!b.dead && b.bal <= F.C.floor + EPS
+          && F.accts.some((a) => a.live && a.bank === b)) {
+        liquidate(F, b, "the hedge account reached its floor");
+      }
+    }
+  }
+  /* A rebuy is bookkeeping. It happens here, BEFORE the gate, so a fresh
+     challenge is checked like any other. */
+  function ready(A) {
+    if (!A.live || A.waiting != null) return null;
+    if (A.restart) { A.restart = false; buy(A); if (!A.live) return null; }
+    return nextTrade(A);
+  }
+  function gate(F, A, tr, reserved) {
+    const free = A.bank.bal - F.C.floor - (reserved || 0);
+    if (needFor(A, tr) < free) return true;
+    A.blocked = true; A.blockedTurns++;
+    return false;
+  }
+  function stepDay(F) {
+    for (let i = F.pending.length - 1; i >= 0; i--) {
+      const q = F.pending[i];
+      if (q.day > F.day) continue;
+      F.pending.splice(i, 1);
+      const A = q.A, back = F.C.payouts === "all" ? q.amount
+        : Math.min(q.amount, Math.max(0, -A.lbal));
+      if (!A.bank.dead) { A.bank.bal += back; A.lbal += back; A.cash += q.amount - back; }
+      else A.cash += q.amount;
+      F.ev.push({ day: F.day, kind: "landed", label: Math.round(q.amount) + " landed" });
+    }
+    if (!live(F).length) {
+      if (!F.pending.length) { F.done = true; F.ending = F.ending || "settled"; }
+      snap(F); F.day++;
+      return;
+    }
+    for (const A of F.accts) { A.blocked = false; A.traded = false; A.wasNaked = false; }
+    let traded = 0, resting = 0;
+    for (let slot = 0; slot < F.C.tpd; slot++) {
+      let took = false;
+      if (F.C.corr > 0 && F.rand() < F.C.corr) {
+        // One trade, every account, open together: each is checked against
+        // what the ones beside it have already claimed.
+        const s = scramble(F.seed, F.day, slot + 1);
+        const held = new Map(), go = [];
+        for (const A of F.accts) {
+          const tr = ready(A);
+          if (!tr) continue;
+          const had = held.get(A.bank) || 0;
+          const ok = gate(F, A, tr, had);
+          if (!ok && F.C.policy !== "naked") continue;
+          if (ok) held.set(A.bank, had + needFor(A, tr));
+          go.push([A, tr, !ok]);
+        }
+        for (const [A, tr, bare] of go) {
+          take(A, tr, bare, { u: rng(s, 5, 5), v: A.luck });
+          A.traded = true; A.wasNaked = bare; traded++; took = true;
+        }
+      } else {
+        for (let j = 0; j < F.accts.length && !took; j++) {
+          const i = (F.turn + j) % F.accts.length, A = F.accts[i];
+          const tr = ready(A);
+          if (!tr) { if (A.live) resting++; continue; }
+          const ok = gate(F, A, tr);
+          if (!ok && F.C.policy !== "naked") continue;
+          take(A, tr, !ok);
+          A.traded = true; A.wasNaked = !ok;
+          F.turn = (i + 1) % F.accts.length;
+          traded++; took = true;
+        }
+      }
+      broke(F);
+      if (!took) break;
+    }
+    for (const A of F.accts) closeDay(A);
+    broke(F);
+    if (traded === 0) {
+      F.idle++;
+      const moving = F.pending.length || F.accts.some((a) => a.live
+        && (a.waiting != null || a.restart));
+      const stuckAll = live(F).length > 0 && live(F).every((a) => a.blocked);
+      if (!moving && stuckAll) {
+        if (++F.frozen >= 2) {
+          F.done = true;
+          F.ending = "deadlocked on day " + F.day;
+          for (const A of live(F)) { A.outcome = "deadlocked"; A.why = F.ending; A.hole = Math.max(A.hole, owedNow(A)); }
+        }
+      } else F.frozen = 0;
+      if (!moving && !stuckAll && resting && live(F).length) {
+        if (++F.still >= 50) { F.done = true; F.ending = "nothing left to trade"; }
+      }
+    } else { F.frozen = 0; F.still = 0; }
+    snap(F);
+    F.day++;
+  }
+  function snap(F) {
+    if (!F.rec) return;
+    const want = (a) => {
+      if (!a.live || a.waiting != null || a.restart) return 0;
+      const tr = nextTrade(a);
+      return tr ? needFor(a, tr) : 0;
+    };
+    F.hist.push({ day: F.day, bal: F.banks.reduce((s, b) => s + b.bal, 0),
+      low: F.banks.reduce((s, b) => s + b.low, 0), cash: F.cash,
+      need: F.accts.reduce((s, a) => s + want(a), 0),
+      pending: F.pending.reduce((s, q) => s + q.amount, 0) });
+    for (const A of F.accts) {
+      A.lane.push({ s: !A.live ? A.outcome
+        : A.wasNaked ? "naked" : A.traded ? (isFunded(A) ? "funded" : "eval")
+        : A.blocked ? "blocked" : A.waiting != null ? "hold" : "waiting",
+        prop: A.prop, target: A.target, owed: owedNow(A), k: A.k,
+        need: want(A), free: A.bank.bal - F.C.floor, attempt: A.attempt,
+        funded: isFunded(A) });
+    }
+  }
+  function runFleet(list, C, rec) {
+    const F = newFleet(list, C, rec);
+    while (!F.done && F.day <= F.C.maxDays) stepDay(F);
+    if (!F.ending) {
+      F.ending = "out of calendar";
+      for (const A of live(F)) { A.outcome = "out of calendar"; A.why = F.ending; }
+    }
+    const n = F.accts.length;
+    const owedIn = F.pending.reduce((s, q) => s + q.amount, 0);
+    return { F, accts: F.accts, hist: F.hist, days: F.day - 1, ending: F.ending,
+      graduated: F.accts.filter((a) => a.outcome === "graduated").length,
+      liquidated: F.liquidated, deadlocked: /^deadlocked/.test(F.ending), n,
+      low: Math.min(...F.banks.map((b) => b.low)),
+      drawn: -Math.min(0, F.banks.reduce((s, b) => s + b.low - b.start, 0)),
+      capital: -F.low, blocked: F.accts.reduce((s, a) => s + a.blockedTurns, 0),
+      naked: F.accts.reduce((s, a) => s + a.naked, 0),
+      net: F.banks.reduce((s, b) => s + b.bal - b.start, 0)
+        + F.accts.reduce((s, a) => s + a.cash, 0) + owedIn };
+  }
+  /* One lineage on a float that cannot run out: what it draws is the answer. */
+  function runChain(p, t, seed, rec, lag) {
+    const r = runFleet([{ p, t }], { float: 1e8, tpd: t.tpd, seed,
+      lag: lag == null ? 5 : lag, maxDays: 20000 }, rec);
+    const A = r.accts[0];
+    return { A, graduated: A.outcome === "graduated", outcome: A.outcome || r.ending,
+      attempts: A.attempt, days: r.days, trades: A.trades, float: Math.max(0, -A.low),
+      capital: r.capital, net: r.net, hole: A.hole, owing: A.owing,
+      payouts: A.payouts, paid: A.paid, tries: A.tries, passes: A.passes,
+      sample: A.sample, ev: A.ev };
+  }
+
+  /* ---------- many of them ----------------------------------------------- */
+  function pct(sorted, q) {                        // nearest rank
+    return sorted.length
+      ? sorted[Math.max(0, Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1))]
+      : null;
+  }
+  const asc = (a) => a.slice().sort((x, y) => x - y);
+  const mean = (a) => a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
+
+  function mcChains(p, t, n, seed, lag, tick, keep) {
+    const xs = [], paths = [];
+    for (let i = 0; i < n; i++) {
+      const r = runChain(p, t, scramble(seed, i, 11), i < (keep || 0), lag);
+      if (i < (keep || 0)) paths.push(r.ev.map((e) => e.drawn));
+      delete r.A; delete r.ev;
+      xs.push(r);
+      if (tick && i % 50 === 49) tick((i + 1) / n);
+    }
+    const won = xs.filter((r) => r.graduated);
+    const col = (k, from) => asc((from || xs).map((r) => r[k]));
+    const ph = p.phases.length;
+    const tries = new Array(ph + 1).fill(0), passes = new Array(ph + 1).fill(0);
+    let s1 = 0, s2 = 0, sn = 0;
+    for (const r of xs) {
+      r.tries.forEach((v, i) => { tries[i] += v; passes[i] += r.passes[i]; });
+      for (const [a, b] of r.sample) { s1 += a; s2 += b; sn++; }
+    }
+    const out = {};
+    for (const r of xs) out[r.outcome] = (out[r.outcome] || 0) + 1;
+    const fl = col("float"), cp = col("capital"), nt = col("net"), ho = col("hole");
+    const bought = xs.reduce((s, r) => s + r.attempts, 0);
+    return { n, outcomes: out, graduated: won.length / n, bought,
+      attempts: bought / n, attemptsWon: col("attempts", won),
+      float: { p50: pct(fl, .5), p95: pct(fl, .95), p99: pct(fl, .99),
+               max: fl[fl.length - 1], all: fl },
+      capital: { p95: pct(cp, .95), p99: pct(cp, .99) },
+      net: { mean: mean(nt), p05: pct(nt, .05), lost: nt.filter((v) => v < -1).length / n },
+      hole: { mean: mean(ho), p95: pct(ho, .95) },
+      owing: mean(won.map((r) => r.owing)) || 0,
+      owingShare: won.length ? won.filter((r) => r.owing > 0.5).length / won.length : 0,
+      days: { p50: pct(col("days", won), .5), p90: pct(col("days", won), .9) },
+      trades: { p50: pct(col("trades", won), .5), p90: pct(col("trades", won), .9) },
+      payouts: xs.reduce((s, r) => s + r.payouts, 0), tries, passes,
+      paid: mean(xs.map((r) => r.paid)), fees: mean(xs.map((r) => r.attempts)) * p.fee,
+      shortfall: sn ? s1 / sn : null, chop: sn ? s2 / sn : null, paths };
+  }
+  function mcFleets(list, C, n, seed, tick) {
+    const N = list.length, dist = new Array(N + 1).fill(0);
+    const dead = new Array(N + 1).fill(0);
+    let g = 0, liq = 0, dl = 0, nk = 0, bl = 0;
+    const low = [], days = [], net = [];
+    for (let i = 0; i < n; i++) {
+      const r = runFleet(list, Object.assign({}, C, { seed: scramble(seed, i, 12) }));
+      g += r.graduated; dist[r.graduated]++;
+      if (r.liquidated) liq++;
+      if (r.deadlocked) { dl++; dead[r.graduated]++; }
+      nk += r.naked; bl += r.blocked;
+      low.push(r.drawn); days.push(r.days); net.push(r.net);
+      if (tick && i % 20 === 19) tick((i + 1) / n);
+    }
+    return { n, N, float: C.float, grad: g / n, dist, liq: liq / n,
+      deadlock: dl / n, dead, naked: nk / n, blocked: bl / n,
+      drawn: { p50: pct(asc(low), .5), p99: pct(asc(low), .99) },
+      days: pct(asc(days), .5), net: mean(net) };
+  }
+  /* The trade cost whose simulated stages show the shortfall the live ones
+     measured. The paths do not depend on it, so it is one division. */
+  function calibrate(p, t, shortfall, seed) {
+    const free = Object.assign({}, t, { kpol: "stage", cost: 0, lots: 0, refuse: 0, gapChance: 0 });
+    const m = mcChains(p, free, 400, seed || 7, 0);
+    return m.chop ? shortfall / m.chop : null;
+  }
+
+  return { PART, FUNDED, PRODUCT, TRADE, FLEET, PRESETS, part, firm, check,
+    rng, scramble, kFor, payoutAt, climbTo, payoutFinder, plan, walk, newFleet,
+    stepDay, runFleet, runChain, mcChains, mcFleets, calibrate, pct, needFor,
+    nextTrade, gainPerStrike };
+});

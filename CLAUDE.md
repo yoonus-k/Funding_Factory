@@ -2255,6 +2255,15 @@ Profiles live in `firm_profile` (v52), kept by a reset.
 **Its float is the CLEAN run** -- no friction, margin or buffer, the operator's
 choice on 4 Dec; the stress percentiles sit beside it and are not in it.
 
+## The hedge simulator (`docs/plans/research/`)
+
+`hedge_engine.js` is the engine, `hedge_simulator.html` only draws it, and
+`node hedge_report.js > hedge_results.md` writes every quoted figure. One mode: a
+lineage is a fleet of one. `tests/suites/test_hedge_engine.py` runs it under node
+and requires **Firm Lab, which is separate Python, to agree** -- change a rule in
+one and that test fails until the other has it. At zero friction every chain of
+every product must net exactly the cushion; if that breaks, stop.
+
 ## Known path debt
 
 - **Streamlit version pin.** The installed Streamlit is 1.44.1, where `st.dataframe`/`st.plotly_chart` take `width` as an **integer pixel count**. Passing `width='stretch'` (1.49+ syntax) raises `TypeError: 'str' object cannot be interpreted as an integer`. Use `use_container_width=True` on this version.

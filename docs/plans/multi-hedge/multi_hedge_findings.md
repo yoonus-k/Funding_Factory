@@ -1,5 +1,7 @@
 # What the fleet simulator measured
 
+> ⚠️ **Superseded 4 Dec 2026.** Every figure below came from a simulator with 23 wrong numbers in it (`docs/audits/hedge_simulator_audit_2026-12-04.md`). The current ones are in `docs/plans/research/hedge_results.md`, written by the engine.
+
 Built per [multi_hedge_simulator.md](multi_hedge_simulator.md). Every figure
 below is reproducible in the simulator's **Fleet** panel — the settings that
 produced each one are named, and the page recomputes them on any change.

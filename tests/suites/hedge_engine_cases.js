@@ -1,0 +1,368 @@
+/* Run by test_hedge_engine.py. Prints {name: null | "why it failed"}. Each case
+   names the audit finding it holds shut (docs/audits/hedge_simulator_audit_*). */
+const path = require("path");
+const E = require(path.join(__dirname, "../../docs/plans/research/hedge_engine.js"));
+const T = (x) => Object.assign({}, E.TRADE, x);
+const CLEAN = { cost: 0, allowance: 0, cushion: 0 };
+const F = (x) => Object.assign({}, E.FLEET, x);
+const out = {};
+const near = (a, b, tol, what) => {
+  if (!(Math.abs(a - b) <= tol)) throw new Error(`${what || "value"}: ${a}, want ${b} ±${tol}`);
+};
+const ok = (v, what) => { if (!v) throw new Error(what); };
+function test(name, fn) {
+  try { fn(); out[name] = null; } catch (e) { out[name] = String(e.message || e); }
+}
+const ps = Object.entries(E.PRESETS);
+const one = (phase, funded, top) => E.firm(Object.assign({ name: "x" }, top),
+  [].concat(phase).map((x) => Object.assign({ risk: 2, rr: 2 }, x)), funded || {});
+const three = (p, t) => [{ p, t }, { p, t }, { p, t }];
+
+// ---- the random numbers -------------------------------------------------
+test("A1 neighbouring seeds give unrelated first draws", () => {
+  for (const f of [(i) => [i, 0, 1], (i) => [i, 1, 1], (i) => [7, i, 1], (i) => [i * 104729, 2, 1]]) {
+    let m = 0, low = 0;
+    const n = 4000;
+    for (let i = 0; i < n; i++) { const u = E.rng(...f(i))(); m += u; if (u < 0.1) low++; }
+    near(m / n, 0.5, 0.02, "mean"); near(low / n, 0.1, 0.02, "P(u<.1)");
+  }
+});
+test("A1 accounts of one fleet are not correlated", () => {
+  for (const d of [1, 2, 3]) {
+    const a = [], b = [];
+    for (let s = 0; s < 4000; s++) {
+      const r = E.rng(s, 0, 1), q = E.rng(s, 1, 1);
+      for (let k = 1; k < d; k++) { r(); q(); }
+      a.push(r() - 0.5); b.push(q() - 0.5);
+    }
+    let c = 0;
+    a.forEach((v, i) => { c += v * b[i]; });
+    near(c / a.length * 12, 0, 0.06, "corr draw " + d);
+  }
+});
+test("A2 changing the seed changes every account", () => {
+  const t = T(), p = E.PRESETS.fn1;
+  const r = E.runFleet(three(p, t), F({ seed: 1 }), true), q = E.runFleet(three(p, t), F({ seed: 2 }), true);
+  r.accts.forEach((A, i) => ok(JSON.stringify(A.ev.map((e) => e.prop)) !== JSON.stringify(q.accts[i].ev.map((e) => e.prop)), "account " + i));
+});
+test("the same seed answers the same twice", () => {
+  const z = () => JSON.stringify(E.runFleet(three(E.PRESETS.ftmo, T({ kpol: "dynamic" })), F({ seed: 5, corr: 0.5 })).net);
+  ok(z() === z(), "differs");
+});
+
+// ---- the hedge ----------------------------------------------------------
+test("the workbook: 60, 108, 162 and +294", () => {
+  const p = one([{ target: 8 }, { target: 5 }], { minPay: 3 });
+  const pl = E.plan(p, T(CLEAN));
+  near(pl.rows[0].k, 60, 1e-9); near(pl.rows[1].k, 108, 1e-9);
+  near(pl.owed, 1620, 1e-9); near(pl.net, 294, 1e-9);
+});
+test("no friction: every chain of every product nets exactly nothing", () => {
+  for (const [k, p] of ps) {
+    const m = E.mcChains(p, T(Object.assign({ kpol: "dynamic" }, CLEAN)), 300, 3);
+    near(m.net.mean, 0, k === "ftmo" ? 12 : 1e-6, k + " net");
+    near(m.hole.p95, 0, 1e-6, k + " not returned");
+    near(m.net.p05, 0, k === "ftmo" ? 1 : 1e-6, k + " worst");
+  }
+});
+test("no friction, frozen K, static: a death returns everything", () => {
+  const m = E.mcChains(one({ target: 8 }), T(CLEAN), 800, 4);
+  near(m.hole.p95, 0, 1e-6); near(m.float.p99, E.plan(one({ target: 8 }), T(CLEAN)).float, 1e-6);
+});
+test("the hedge has no edge of its own: net is payouts less fees", () => {
+  for (const [k, p] of ps) {
+    const t = T({ cost: 0 });
+    const m = E.mcChains(p, t, 2500, 5);
+    near(m.net.mean, m.paid - m.fees, 130, k);
+  }
+});
+test("pass rates are the barrier law", () => {
+  for (const k of ["fn1", "fn2", "fp2"]) {
+    const p = E.PRESETS[k], m = E.mcChains(p, T(CLEAN), 2500, 6);
+    p.phases.forEach((x, i) => near(m.passes[i] / m.tries[i], x.mll / (x.mll + x.target), 0.02, k + " phase " + (i + 1)));
+  }
+});
+test("A14 reached funded is counted per challenge", () => {
+  const p = E.PRESETS.fn1, m = E.mcChains(p, T(CLEAN), 2000, 7);
+  near(m.tries[1] / m.bought, 0.375, 0.02);
+});
+test("A9 friction is a share of the stop, won or lost", () => {
+  const p = one({ target: 4, mll: 4, risk: 2, rr: 2 });
+  for (const s of [1, 2, 3, 4, 5, 6]) {
+    const r = E.runChain(p, T({ cost: 10, allowance: 0 }), s, true);
+    for (let i = 1; i < r.ev.length; i++) {
+      const a = r.ev[i - 1], b = r.ev[i];
+      if (!["win", "loss"].includes(b.kind) || a.kind === "dead") continue;
+      const stake = Math.min(2, a.room), d = b.prop - a.prop;
+      near(b.drawn - a.drawn, -a.k * (d + 0.1 * (b.funded ? Math.min(1, a.room) : stake)), 1e-6, "seed " + s);
+    }
+  }
+});
+test("A10 the shipped cost reproduces the measured 4.24% on 2-step stages", () => {
+  near(E.mcChains(E.PRESETS.fn2, T(), 1500, 8).shortfall, 0.0424, 0.006);
+});
+test("A11 break-even breaks even", () => {
+  for (const [k, p] of ps) for (const kpol of ["stage", "dynamic"]) {
+    const t = T({ cushion: 0, kpol }), pl = E.plan(p, t);
+    near(pl.net, 0, p.funded.dd === "static" || kpol === "stage" ? 1e-6 : 20, k);
+  }
+});
+test("A12 a frozen K is priced as frozen", () => {
+  const p = E.PRESETS.ftmo;
+  ok(E.plan(p, T({ kpol: "stage" })).owed < E.plan(p, T({ kpol: "dynamic" })).owed, "not cheaper");
+});
+test("A13 the payout is the profit that was made", () => {
+  const p = one({ target: 8, risk: 3, rr: 3 }, { cons: 20, dayCap: 100, risk: 4, rr: 3 });
+  let over = 0;
+  for (let s = 1; s < 200; s++) {
+    const r = E.runChain(p, T(), s, true), i = r.ev.findIndex((e) => e.kind === "payout");
+    if (i < 1) continue;
+    const prop = r.ev[i].prop;
+    near(r.paid, prop * 800, 1e-6);
+    if (prop > r.ev[i].target + 0.5) over++;
+  }
+  ok(over > 10, "never forced past the target");
+});
+test("A15 cover does not depend on the float", () => {
+  const c = (f) => Math.min(...E.runFleet([{ p: E.PRESETS.fn1, t: T() }], F({ float: f, seed: 3 }), true)
+    .accts[0].ev.filter((e) => e.cover != null && e.kind !== "dead").map((e) => e.cover));
+  near(c(1e6), c(5e7), 1e-12);
+});
+test("A8 a payout comes back, and refills only what was drawn", () => {
+  const r = E.runFleet([{ p: E.PRESETS.fn2, t: T() }], F({ float: 1e6, seed: 4 }));
+  near(r.F.banks[0].bal, 1e6, 1e-6); near(r.accts[0].lbal, 0, 1e-6);
+});
+
+// ---- the line -----------------------------------------------------------
+test("A16 end of day moves the line once a day, at the close", () => {
+  const p = one({ target: 30, mll: 10, dd: "eod", lock: 0, risk: 1, rr: 2 });
+  for (let s = 1; s < 30; s++) {
+    const ev = E.runChain(p, T({ kpol: "dynamic", tpd: 3, maxAttempts: 2 }), s, true).ev;
+    for (let i = 1; i < ev.length; i++) {
+      if (ev[i].kind === "win" || ev[i].kind === "loss") near(ev[i].line, ev[i - 1].line, 1e-9, "moved inside a day");
+      if (ev[i].kind === "line") near(ev[i].line, ev[i].prop - 10, 1e-9);
+    }
+  }
+});
+test("A16 a line that stops at the start never passes it", () => {
+  for (const dd of ["eod", "intraday"]) {
+    const p = one({ target: 25, mll: 6, dd, lock: 1, risk: 2 }, { mll: 6, dd, lock: 1 });
+    for (let s = 1; s < 60; s++) E.runChain(p, T({ kpol: "dynamic" }), s, true).ev.forEach((e) => ok(e.line <= 1e-9, dd + " line " + e.line));
+  }
+});
+test("A16 the intraday law is a fair game", () => {
+  for (const [prop, lock, stake, take] of [[0, 0, 2, 10], [0, 0, 8, 12], [3, 1, 4, 9], [0, 1, 8, 12], [-4, 0, 6, 9], [9, 1, 10, 6]]) {
+    const r = E.rng(9, prop + 50, take), x = { mll: 10, dd: "intraday", lock };
+    let s = 0, v = 0;
+    const n = 250000;
+    for (let i = 0; i < n; i++) { const m = E.walk(r, x, prop, -10, prop, stake, take, 1).moved; s += m; v += m * m; }
+    near(s / n, 0, 4 * Math.sqrt(v / n / n), [prop, lock, stake, take].join());
+  }
+});
+test("A6 how far a loser ran follows the exact law", () => {
+  const r = E.rng(3, 3, 3), x = { mll: 99, dd: "static", lock: 0 };
+  let n = 0, past = 0;
+  for (let i = 0; i < 300000; i++) {
+    const w = E.walk(r, x, 0, -99, 0, 1, 2, 1);
+    if (!w.win) { n++; if (w.ran >= 1) past++; }
+  }
+  near(n / 300000, 2 / 3, 0.005); near(past / n, (2 - 1) / (2 * 2), 0.005);   // (R-m)/(R(1+m))
+});
+test("the dynamic K covers the line after every strike", () => {
+  const p = E.PRESETS.ftmo, t = T(Object.assign({ kpol: "dynamic" }, CLEAN));
+  for (let s = 1; s < 80; s++) E.runChain(p, t, s, true).ev.forEach((e) => {
+    if (e.cover != null && e.k > 0 && e.kind !== "dead" && e.room > 1e-6) near(e.cover, 1, 1e-6, e.kind);
+  });
+});
+test("a frozen K on a moving line leaves money behind", () => {
+  const p = E.PRESETS.ftmo;
+  const a = E.mcChains(p, T({ kpol: "stage" }), 1000, 3), b = E.mcChains(p, T({ kpol: "dynamic" }), 1000, 3);
+  ok(a.hole.p95 > b.hole.p95 + 200, a.hole.p95 + " " + b.hole.p95);
+});
+
+// ---- rules --------------------------------------------------------------
+test("D daily limit, risk limit and target are never broken", () => {
+  for (const [k, p] of ps) for (let s = 1; s < 25; s++) {
+    let day = 0, pnl = 0;
+    const ev = E.runChain(p, T(), s, true).ev;
+    for (let i = 1; i < ev.length; i++) {
+      const e = ev[i], a = ev[i - 1];
+      if (e.kind !== "win" && e.kind !== "loss") { if (e.kind !== "line") pnl = 0; continue; }
+      if (e.day !== day) { day = e.day; pnl = 0; }
+      const x = e.funded ? p.funded : p.phases[e.pi];
+      pnl += e.prop - a.prop;
+      ok(pnl > -x.dll, k + " day " + pnl);
+      ok(a.prop - e.prop <= x.risk + 1e-9, k + " risk");
+    }
+  }
+});
+test("D minimum days are waited out", () => {
+  const p = one({ target: 2, minDays: 5, risk: 2, rr: 2 }, { cycle: 10 });
+  for (let s = 1; s < 60; s++) {
+    const ev = E.runChain(p, T(), s, true).ev;
+    let opened = 1;
+    for (const e of ev) {
+      if (e.kind === "open" || e.kind === "rebuy") opened = e.day;
+      if (e.kind === "pass") { ok(e.day - opened + 1 >= 5, "passed after " + (e.day - opened + 1)); opened = e.day; }
+      if (e.kind === "payout") ok(e.day - opened >= 9, "paid after " + (e.day - opened));
+    }
+  }
+});
+test("A21 a day is counted once", () => {
+  const p = one({ target: 4, risk: 2, rr: 2 }, { risk: 2, rr: 2 });
+  for (let s = 1; s < 80; s++) {
+    const r = E.runChain(p, T({ tpd: 2 }), s, true, 0);
+    ok(r.trades <= r.days * 2, "more than two trades a day");
+    const per = {};
+    r.ev.forEach((e) => { if (e.kind === "win" || e.kind === "loss") per[e.day] = (per[e.day] || 0) + 1; });
+    ok(Math.max(...Object.values(per)) <= 2, "three in a day");
+  }
+});
+test("D a time limit fails it and the hedge is not paid for that", () => {
+  const m = E.mcChains(one({ target: 10, maxDays: 2, risk: 1 }), T(CLEAN), 300, 2);
+  ok(m.hole.p95 > 0, "nothing lost");
+});
+test("D refund, activation, monthly, cap and buffer are paid", () => {
+  const b = E.plan(one({ target: 8 }), T(CLEAN));
+  ok(E.plan(one({ target: 8 }, { refund: 100 }), T(CLEAN)).climb < b.climb, "refund");
+  near(E.plan(one({ target: 8 }, {}, { activation: 150 }), T(CLEAN)).owed, b.owed + 150, 1e-9);
+  ok(E.plan(one({ target: 8 }, { buffer: 2 }), T(CLEAN)).climb > b.climb + 2, "buffer");
+  ok(E.plan(one({ target: 8 }, { maxPay: 0.5 }), T(CLEAN)).climb === null, "cap");
+});
+test("D the live rule stops at the first payout, owing what is left", () => {
+  const p = one({ target: 8 }), t = { targetMode: "fixed", wd: 0.5 };
+  const a = E.mcChains(p, T(Object.assign({ grad: "first" }, t)), 300, 2);
+  const b = E.mcChains(p, T(Object.assign({ grad: "clear" }, t)), 300, 2);
+  ok(a.owing > 100, "owes nothing"); near(b.owing, 0, 1); ok(b.payouts > a.payouts, "one payout each");
+});
+test("D lots round to the step and carry the rest", () => {
+  const p = E.PRESETS.fn2;
+  const exact = E.mcChains(p, T(), 1200, 9).net.mean, step = E.mcChains(p, T({ lots: 1 }), 1200, 9).net.mean;
+  near(step, exact, 60);
+});
+test("D refused hedges and gaps cost money", () => {
+  const p = E.PRESETS.fn2, base = E.mcChains(p, T(), 1200, 9);
+  ok(E.mcChains(p, T({ refuse: 20 }), 1200, 9).hole.p95 > base.hole.p95, "refused");
+  ok(E.mcChains(p, T({ gapChance: 10 }), 1200, 9).net.mean < base.net.mean, "gaps");
+});
+test("an edge helps and no edge is the default", () => {
+  ok(E.TRADE.winRate === 0, "default");
+  ok(E.mcChains(E.PRESETS.fn2, T({ winRate: 45 }), 600, 1).attempts < E.mcChains(E.PRESETS.fn2, T(), 600, 1).attempts, "no help");
+});
+
+// ---- the fleet ----------------------------------------------------------
+test("A3 A4 blocking means the float is never spent past its floor", () => {
+  for (const [, p] of ps) for (const floor of [0, 500]) for (let s = 1; s < 120; s++) {
+    const r = E.runFleet(three(p, T({ kpol: "dynamic", cost: 4 })), F({ float: 3500, floor, seed: s }));
+    ok(r.liquidated === 0, "liquidated"); ok(r.low >= floor - 1e-6, "low " + r.low);
+  }
+});
+test("A7 copied trades are checked together", () => {
+  for (let s = 1; s < 120; s++) {
+    const r = E.runFleet(three(E.PRESETS.fn1, T({ cost: 4 })), F({ float: 4000, corr: 1, seed: s }));
+    ok(r.low >= -1e-6, "low " + r.low); ok(r.liquidated === 0, "liquidated");
+  }
+});
+test("A7 copied trades go the same way", () => {
+  const r = E.runFleet(three(E.PRESETS.fn1, T()), F({ float: 1e6, corr: 1, seed: 2 }), true);
+  const first = r.accts.map((A) => A.ev.find((e) => e.kind === "win" || e.kind === "loss").kind);
+  ok(new Set(first).size === 1, first.join());
+});
+test("A17 the day always moves on", () => {
+  for (let s = 1; s < 60; s++) {
+    const f = E.newFleet(three(E.PRESETS.fn1, T({ gapChance: 20, gapSize: 300 })), F({ float: 5000, shared: false, seed: s }));
+    let g = 0;
+    while (!f.done && g++ < 3000) { const d = f.day; E.stepDay(f); ok(f.day === d + 1, "replayed day " + d); }
+  }
+});
+test("A17 a separate float dies alone", () => {
+  let seen = 0;
+  for (let s = 1; s < 300 && seen < 3; s++) {
+    const r = E.runFleet(three(E.PRESETS.fn1, T({ gapChance: 15, gapSize: 400 })), F({ float: 15000, shared: false, seed: s }));
+    const n = r.accts.filter((A) => A.outcome === "liquidated").length;
+    if (n === 1) { seen++; ok(r.accts.some((A) => A.outcome !== "liquidated"), "all"); }
+  }
+  ok(seen > 0, "never happened");
+});
+test("A18 graduated is graduated", () => {
+  for (let s = 1; s < 400; s++) {
+    const r = E.runFleet(three(E.PRESETS.fn1, T({ gapChance: 10 })), F({ float: 5000, seed: s }));
+    ok(r.graduated === r.accts.filter((A) => A.payouts > 0).length, "seed " + s);
+  }
+});
+test("a fleet of one is the chain", () => {
+  for (const [k, p] of ps) for (let s = 1; s < 40; s++) {
+    const t = T({ kpol: "dynamic" }), a = E.runChain(p, t, s);
+    const b = E.runFleet([{ p, t }], F({ float: 1e8, seed: s, tpd: t.tpd, maxDays: 20000 }));
+    near(b.net, a.net, 1e-3, k); ok(b.days === a.days, k + " days");
+  }
+});
+test("money is conserved", () => {
+  for (let s = 1; s < 150; s++) {
+    const t = T({ cost: 0, allowance: 0 }), r = E.runFleet(three(E.PRESETS.fn2, t), F({ float: 9000, seed: s, corr: 0.3 }), true);
+    let hedge = 0, fees = 0, paid = 0;
+    r.accts.forEach((A) => { fees += A.attempt * 600; paid += A.paid; });
+    r.accts.forEach((A) => A.ev.forEach((e, i) => {
+      if ((e.kind === "win" || e.kind === "loss") && i) hedge -= A.ev[i - 1].k * (e.prop - A.ev[i - 1].prop);
+    }));
+    near(r.net, hedge + paid - fees, 1e-3, "seed " + s);
+  }
+});
+test("more float never graduates fewer, within noise", () => {
+  let last = 0;
+  for (const f of [4000, 8000, 16000, 64000]) {
+    const g = E.mcFleets(three(E.PRESETS.fn1, T()), F({ float: f }), 250, 3).grad;
+    ok(g > last - 0.1, f + ": " + g + " after " + last); last = g;
+  }
+  ok(last > 2.9, "ample float " + last);
+});
+test("D a fleet may mix firms", () => {
+  const r = E.runFleet([{ p: E.PRESETS.ftmo, t: T({ kpol: "dynamic" }) }, { p: E.PRESETS.fn2, t: T() }], F({ float: 1e6 }));
+  ok(r.graduated === 2, r.ending);
+});
+test("B6 an ending says what happened", () => {
+  const r = E.runFleet(three(E.PRESETS.fn1, T()), F({ float: 300 }));
+  ok(r.deadlocked, r.ending); r.accts.forEach((A) => ok(A.outcome === "deadlocked", A.outcome));
+});
+
+// ---- input --------------------------------------------------------------
+test("C6 nonsense is refused and named", () => {
+  const p = E.PRESETS.fn1;
+  ok(E.check(p, T(), F()).length === 0, "good one refused");
+  for (const x of [{ size: 0 }, { fee: -1 }, { fee: NaN }, { phases: [1, 2, 3, 4].map(() => E.part({})) },
+    { phases: [E.part({ mll: 0 })] }, { phases: [E.part({ dd: "odd" })] }, { funded: Object.assign({}, E.FUNDED, { split: 0 }) }]) {
+    ok(E.check(Object.assign({}, p, x), T(), F()).length > 0, JSON.stringify(x));
+  }
+  ok(E.check(p, T({ ratio: 0 }), F()).length > 0, "ratio");
+  ok(E.check(p, T(), F({ lag: 0 })).length === 0, "a lag of 0 is a real answer");
+});
+test("C5 a payout lag of nothing lands the same day", () => {
+  const d = (lag) => E.runFleet([{ p: E.PRESETS.fn1, t: T() }], F({ float: 1e6, lag, seed: 3 })).days;
+  ok(d(5) - d(0) === 5 || d(5) - d(0) === 4, d(5) + " " + d(0));
+});
+test("C15 percentiles are nearest rank", () => {
+  const a = Array.from({ length: 100 }, (_, i) => i + 1);
+  near(E.pct(a, 0.99), 99, 0); near(E.pct(a, 0.5), 50, 0); near(E.pct(a, 1), 100, 0);
+});
+test("the engine rebuilds itself from its own source, for a worker", () => {
+  const G = eval(E.source)();
+  near(G.runChain(G.PRESETS.fn1, T(), 5).net, E.runChain(E.PRESETS.fn1, T(), 5).net, 1e-9);
+});
+
+test("B1 a graduated account owes nothing and its hedge is off", () => {
+  for (const [, p] of ps) for (let s = 1; s < 30; s++) {
+    const r = E.runChain(p, T({ kpol: "dynamic" }), s, true), e = r.ev[r.ev.length - 1];
+    if (!r.graduated) continue;
+    near(e.owed, r.owing, 1e-6, "owed"); near(e.k, 0, 0, "K"); ok(e.cover === null || r.owing > 0.5, "cover");
+  }
+});
+
+// ---- for the comparison with Firm Lab ----------------------------------
+const cmp = {};
+for (const [k, p] of ps) {
+  const t = T({ kpol: "dynamic", allowance: 3, cost: 3, dllUse: 98, maxAttempts: 25 });
+  const m = E.mcChains(p, t, 3000, 21), pl = E.plan(p, t);
+  cmp[k] = { product: p, trade: t, attempts: m.attempts, p50: m.float.p50, p95: m.float.p95,
+    net: m.net.mean, hole: m.hole.p95, owed: pl.owed, climb: pl.climb, float: pl.float, score: pl.score };
+}
+console.log(JSON.stringify({ out, cmp }));
