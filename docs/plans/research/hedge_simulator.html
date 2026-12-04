@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
 <title>Hedge Factory Simulator</title>
 <style>
 :root{
@@ -19,14 +20,24 @@
   --s1:#3987e5; --s2:#e07a3a; --s3:#22b07a; --good:#22b422; --warn:#fab219;
   --crit:#e05252; --wait:#34383f; color-scheme:dark;
 }}
+:root[data-theme="dark"]{
+  --bg:#0d0d0d; --panel:#1a1a19; --sunk:#131312; --ink:#f0efec; --ink2:#c3c2b7;
+  --ink3:#95938b; --line:#2c2c2a; --line2:#3d3d3a; --accent:#3987e5;
+  --s1:#3987e5; --s2:#e07a3a; --s3:#22b07a; --good:#22b422; --warn:#fab219;
+  --crit:#e05252; --wait:#34383f; color-scheme:dark;
+}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);
   line-height:1.45;font-size:14px}
-.wrap{max-width:1500px;margin:0 auto;padding:18px 16px 40px}
+.wrap{max-width:1500px;margin:0 auto;padding-block:18px 40px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px))}
 h1{font-size:1.3rem;margin:0}
 h2{font-size:.95rem;margin:0 0 .6rem;display:flex;align-items:center;gap:.4rem}
 .top{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
 .top .grow{flex:1}
+.cols>*{min-width:0}
+.tabs{max-width:100%;overflow-x:auto!important}
 .cols{display:grid;grid-template-columns:minmax(340px,400px) minmax(0,1fr);gap:16px;
   align-items:start}
 @media (max-width:1000px){.cols{grid-template-columns:minmax(0,1fr)}}
@@ -350,7 +361,11 @@ $("profiles").addEventListener("click", (e) => {
   if (!b) return;
   if (b.dataset.del) {
     const k = b.dataset.del;
-    if (!confirm("Delete " + D.list[k].p.name + "?")) return;
+    if (b.dataset.sure !== "1") {           // a second press deletes
+      b.dataset.sure = "1"; b.textContent = "Delete?";
+      setTimeout(() => { if (b.isConnected) { b.dataset.sure = ""; b.textContent = "✕"; } }, 3000);
+      return;
+    }
     delete D.list[k];
     D.mix = D.mix.map((m) => m === k ? "" : m);
     if (D.active === k) D.active = "fn2";
@@ -824,6 +839,7 @@ $("tabs").onclick = (e) => { const b = e.target.closest("button"); if (b) showTa
 let rz = null;
 addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(redraw, 120); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
+new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
 load();
 $("rseed").value = 7; $("fseed").value = D.f.seed;
