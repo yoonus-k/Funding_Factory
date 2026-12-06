@@ -1192,12 +1192,37 @@ function openDay(row, i) {
     + `<div class="lines">${lines.map(([k, v]) => `<div class="ln"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>`
     + `<h2 style="margin-top:14px">Up to day ${h.day}</h2><div class="legend"><span><i style="background:var(--s1)"></i>hedge balance (left)</span>`
     + `<span>${dashSwatch(acol(A.i))}A${A.i + 1} balance (right)</span><span><i style="background:var(--crit)"></i>fail line</span><span><i style="background:var(--good)"></i>target</span><span><i style="background:var(--ink3)"></i>today</span></div>`
+    + `<div class="legend">${STAGE_KEY.map(([k, t]) => `<span><i style="height:10px;background:${stageFill(k, 0.35)}"></i>${t}</span>`).join("")}<span><i style="background:var(--good)"></i>passed</span><span><i style="background:var(--crit)"></i>failed, next bought</span></div>`
     + `<canvas id="dChart" data-h="230"></canvas>`
     + (ev.length ? `<h2 style="margin-top:14px">What happened, in order</h2><div class="scroll"><table class="tbl"><tr><th>#</th><th>event</th><th>stage</th><th>risk / aim</th><th>prop</th><th>hedge</th><th>profit after</th><th>fail line</th><th>to win back</th></tr>${rows}</table></div>`
       + `<p class="muted">Profit, risk and the fail line are % of the account. A pass or a death starts a new stage at 0, so the profit in the hover box can drop from one day to the next without a losing trade.</p>` : "");
   $("day").hidden = false;
   drawDayChart();
   $("dClose").focus();
+}
+/* The stage an account is in on a day, as a band behind the chart. */
+const STAGE_KEY = [["p1", "phase 1"], ["p2", "phase 2"], ["funded", "funded"], ["off", "done or waiting"]];
+const stageOf = (A, q) => ENDED.has(q.s) ? "off" : q.funded ? "funded" : q.pi >= 1 ? "p2" : "p1";
+const stageFill = (k, a) => { const c = CSS({ p1: "--s1", p2: "--a3", funded: "--good", off: "--ink3" }[k]); return hexMix(c, c, 0).replace("rgb(", "rgba(").replace(")", "," + a + ")"); };
+function drawStages(f, A, n, upto) {
+  const cw = span(f.w) / n, x0 = (i) => PAD.l + i * cw, top = PAD.t, bot = f.h - PAD.b;
+  let start = 0;
+  f.x.font = "10px " + CSS("--font"); f.x.textBaseline = "top"; f.x.textAlign = "left";
+  for (let i = 1; i <= upto + 1; i++) {
+    const q = A.lane[i], p = A.lane[i - 1];
+    const same = i <= upto && q && stageOf(A, q) === stageOf(A, p) && q.attempt === p.attempt;
+    if (same) continue;
+    const k = stageOf(A, p);
+    f.x.fillStyle = stageFill(k, k === "off" ? 0.06 : 0.11);
+    f.x.fillRect(x0(start), top, (i - start) * cw, bot - top);
+    const w = (i - start) * cw, name = k === "off" ? "" : (k === "funded" ? "Funded" : k === "p2" ? "P2" : "P1") + " · #" + p.attempt;
+    if (name && w > f.x.measureText(name).width + 8) { f.x.fillStyle = CSS("--ink2"); f.x.fillText(name, x0(start) + 4, top + 3); }
+    if (i <= upto && q) {
+      const failed = q.attempt !== p.attempt || ENDED.has(q.s) && q.s !== "graduated";
+      stroke(f.x, [[x0(i), top], [x0(i), bot]], CSS(failed ? "--crit" : "--good"), 1.6);
+    }
+    start = i;
+  }
 }
 /* The float and this account from day 1 to the day shown. The axes cover the
    whole run, so stepping through the days the lines grow into a fixed frame. */
@@ -1211,6 +1236,7 @@ function drawDayChart() {
     const X = (i) => midX(i, n, f.w), live = (q) => !ENDED.has(q.s);
     const rv = [];
     A.lane.forEach((q) => { if (live(q)) { rv.push(dollars(A, q.prop), dollars(A, q.line)); if (q.target != null) rv.push(dollars(A, q.target)); } });
+    drawStages(f, A, n, at);
     stroke(f.x, [[X(at), PAD.t], [X(at), f.h - PAD.b]], CSS("--ink3"), 1.2, [3, 3]);
     if (rv.length) {
       const Y2 = rightAxis(f, Math.min(...rv), Math.max(...rv), usd), upto = A.lane.slice(0, at + 1);
