@@ -468,6 +468,19 @@ test("the record: a pass and a payout touch the target, a death touches the line
   }
   ok(passes > 50 && deaths > 50, "too little to look at: " + passes + " passes, " + deaths + " deaths");
 });
+test("overlap: trades open together never take the float under its floor", () => {
+  for (let seed = 1; seed < 30; seed++) {
+    const r = E.runFleet([1, 2, 3, 4].map(() => ({ p: E.PRESETS.fn1, t: T() })), F({ float: 3000, overlap: 1, tpd: 3, order: "adaptive", seed }));
+    ok(r.liquidated === 0 && r.low >= -1e-6, "seed " + seed + " low " + r.low);
+  }
+});
+test("overlap: one account cannot take a second signal while its trade is open", () => {
+  const one = E.runFleet([{ p: E.PRESETS.fn1, t: T() }], F({ float: 1e6, overlap: 1, seed: 3 }));
+  ok(one.missed > 0, "a lone account took overlapping signals");
+  const skip = E.runFleet(three(E.PRESETS.fn1, T()), F({ float: 1e6, overlap: 1, whileOpen: "skip", seed: 3 }));
+  const other = E.runFleet(three(E.PRESETS.fn1, T()), F({ float: 1e6, overlap: 1, seed: 3 }));
+  ok(skip.missed > other.missed, "skipping should miss more than passing it on");
+});
 test("routing: unknown rules are refused", () => {
   ok(E.check(E.PRESETS.fn1, T(), F({ order: "best" })).some((b) => b.field === "routing"), "order");
   ok(E.check(E.PRESETS.fn1, T(), F({ fanout: 0 })).some((b) => b.field === "copies"), "fanout");

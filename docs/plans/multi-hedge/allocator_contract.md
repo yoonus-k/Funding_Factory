@@ -281,6 +281,41 @@ the accounts furthest from finishing); *shrink the trade to fit* changes nothing
 In live trading this is a recommendation: the dashboard shows **"Trade next: #3"**
 and the ranked list. The trader may override; the gate still applies.
 
+### 4.5.1 A signal while a trade is still open *(sim as `overlap` / `whileOpen`; new live)*
+"Trades a day" in the simulator counts SIGNALS. Up to 7 Dec it assumed each
+trade closed before the next signal came; live, an Asia trade can still be open
+at the New York signal. The procedure:
+
+1. **One position per prop account, always.** A second signal never goes to an
+   account that holds a position or a resting order; stacking changes that
+   account's risk and its firm's rules.
+2. **The signal goes to another account**, chosen by the routing rule (§4.5)
+   among the accounts that are flat. Accounts holding a position are skipped
+   like blocked ones.
+3. **It is gated against everything open.** Free float = hedge equity − floor −
+   the reservations of EVERY open pair (§4.3), not only of the account being
+   considered. Two open hedges can both lose at once, so their reservations add.
+4. **No flat account can afford it: the signal is skipped** and recorded as
+   missed, with the reason (all busy, or float short).
+5. "Tight" for adaptive routing counts the open reservations as used float.
+
+Measured 7 Dec, 5 accounts, adaptive routing, 400 fleets, deadlocked / day
+all five graduated / missed signals per fleet:
+
+| case | FN 1-Step 2%/RR 3, $5,000 | FTMO, $6,000 | FN 2-Step, $4,000 | FundingPips 2-Step, $12,000 |
+|---|---|---|---|---|
+| one after another (old assumption) | 0% / 82 / 0 | 0% / 127 / 0 | 1.5% / 118 / 0 | 0.8% / 182 / 0 |
+| half still open, **another account** | 0% / 85 / 13 | 0% / 129 / 17 | 1.0% / 119 / 13 | 0.5% / 191 / 24 |
+| always open, **another account** | 0% / 85 / 29 | 0% / 134 / 41 | 0.8% / 126 / 34 | 0.5% / 201 / 60 |
+| half still open, skip the signal | 0% / 104 / 53 | 0% / 161 / 81 | 1.0% / 141 / 60 | 0.5% / 241 / 125 |
+| always open, skip the signal | 0% / 138 / 145 | 0% / 230 / 235 | 0.3% / 186 / 173 | 0.5% / 334 / 355 |
+
+The float a fleet draws with no limit moved by under 3% at two signals a day:
+two hedges open at once is two trades' reservation, small beside the drift of
+a whole climb. **Another account costs 0–10% in time; skipping costs 25–85%.**
+Recommended: another account (steps 1–5). Waiting for the operator's
+confirmation, with the routing rule.
+
 ### 4.6 Buying the next challenge *(sim as `admit`; new live)*
 Only when the free float carries the new challenge's first trade on top of the
 next trade of every account already on it. Otherwise the purchase form says how

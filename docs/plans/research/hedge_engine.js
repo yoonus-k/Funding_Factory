@@ -78,7 +78,7 @@
   const FLEET = { n: 3, float: 8000, floor: 0, lag: 5, tpd: 2, corr: 0,
                   policy: "block", reserve: "trade", maxDays: 2000, seed: 7,
                   shared: true, payouts: "refill",
-                  order: "turns", streak: 3, tightAt: 3, fanout: 1, admit: 0, fit: "skip" };
+                  order: "turns", streak: 3, tightAt: 3, overlap: 0, whileOpen: "another", fanout: 1, admit: 0, fit: "skip" };
   /* Who gets the next trade. Each one is a rule the live router could run. */
   const ORDERS = ["turns", "closest", "capped", "spread", "least-need",
                   "funded-first", "random", "adaptive"];
@@ -166,6 +166,8 @@
       num(f.maxDays, "maxDays", 1, 1e6);
       if (f.order != null && !ORDERS.includes(f.order)) bad.push({ field: "routing", why: "is unknown" });
       if (f.tightAt != null) num(f.tightAt, "tight below", 0, 20);
+      if (f.overlap != null) num(f.overlap, "overlap", 0, 1);
+      if (f.whileOpen != null && !["another", "skip"].includes(f.whileOpen)) bad.push({ field: "while a trade is open", why: "is unknown" });
       if (f.streak != null) num(f.streak, "streak", 1, 1000);
       if (f.fanout != null) num(f.fanout, "copies", 1, 30);
       if (f.fit != null && !["skip", "shrink"].includes(f.fit)) bad.push({ field: "fit", why: "is unknown" });
@@ -475,11 +477,14 @@
       // limit does not give it back.
       gap = -Math.log(1 - A.luck()) * t.gapSize / 100 * tr.stake;
     }
+    let dip;
     if (w.win) {
+      dip = h.k * (w.moved + gap + c * tr.stake);
       A.prop += w.moved; A.dayPnl += w.moved;
       hedge(A, -h.k * (w.moved + gap + c * tr.stake));
       mark(A.F, A, 0);
     } else {
+      dip = h.k * (w.ran + c * tr.stake);
       mark(A.F, A, h.k * (w.ran + c * tr.stake));
       hedge(A, h.k * (-w.moved - c * tr.stake));
       A.prop += w.moved - gap; A.dayPnl += w.moved - gap;
@@ -506,8 +511,9 @@
       + (A.line > before + EPS && moves(x, t) ? ", line moved, K re-struck" : ""),
       { stake: tr.stake, aim: tr.take, pnl: A.prop - p0, hedge: A.lbal - lb0,
         unhedged: !!missed, kUsed: h.k, lineBefore: before });
-    if (gone) { die(A, "hit the fail line"); return; }
+    if (gone) { die(A, "hit the fail line"); return dip; }
     if (A.prop >= A.target - 1e-6 && A.prop >= goalOf(A) - 1e-6) reach(A);
+    return dip;
   }
   /* A settled stage, as the live ledger would measure it. */
   function measure(A) {
@@ -626,7 +632,7 @@
     C = Object.assign({}, FLEET, C);
     const F = { C, seed: C.seed, day: 1, pending: [], turn: 0, hist: [],
       ev: [], rand: rng(C.seed, 777, 3), low: 0, cash: 0, idle: 0, frozen: 0,
-      done: false, ending: "", liquidated: 0, still: 0, rec: !!rec,
+      done: false, ending: "", liquidated: 0, still: 0, rec: !!rec, open: { list: [], busy: new Set(), held: new Map() }, missed: 0,
       pick: rng(C.seed, 778, 4), last: null, run: 0 };
     const n = list.length;
     F.banks = C.shared ? [{ bal: C.float, start: C.float, low: C.float, dead: false }]
@@ -759,6 +765,27 @@
     }
     return out;
   }
+  /* Close every trade open together. They are resolved one after another,
+     and the low the float saw is the sum of their worst points from the
+     moment they opened: a bound, since they did not all bottom at once. */
+  function settle(F) {
+    const list = F.open.list;
+    F.open = { list: [], busy: new Set(), held: new Map() };
+    if (!list.length) return;
+    const start = new Map(F.banks.map((b) => [b, b.bal]));
+    const all0 = F.banks.reduce((s, q) => s + q.bal - q.start, 0) + F.cash;
+    const dips = new Map();
+    for (const [A, tr, bare, tick] of list) {
+      const d = take(A, tr, bare, tick) || 0;
+      dips.set(A.bank, (dips.get(A.bank) || 0) + d);
+    }
+    if (list.length < 2) return;
+    let sum = 0;
+    for (const [b, d] of dips) { b.low = Math.min(b.low, start.get(b) - d); sum += d; }
+    F.low = Math.min(F.low, all0 - sum);
+    const now = F.banks.reduce((s, q) => s + start.get(q), 0) - sum;
+    F.dayLow = F.dayLow == null ? now : Math.min(F.dayLow, now);
+  }
   function stepDay(F) {
     for (let i = F.pending.length - 1; i >= 0; i--) {
       const q = F.pending[i];
@@ -782,6 +809,7 @@
       if (F.C.corr > 0 && F.rand() < F.C.corr) {
         // One trade, every account, open together: each is checked against
         // what the ones beside it have already claimed.
+        settle(F);
         const s = scramble(F.seed, F.day, slot + 1);
         const held = new Map(), go = [];
         for (const A of F.accts) {
@@ -800,10 +828,17 @@
       } else {
         // One trade, to the first `fanout` accounts in routing order that
         // can afford it. Copies open together and go the same way.
+        // `overlap` is the chance the trades before it are still open: then
+        // it is checked against their reservations, goes to an account that
+        // holds no position, and their floating losses add up.
+        const joins = slot > 0 && F.C.overlap > 0 && F.rand() < F.C.overlap;
+        if (!joins) settle(F);
+        if (joins && F.C.whileOpen === "skip") { F.missed++; continue; }
         const want = Math.max(1, Math.floor(F.C.fanout || 1));
-        const order = rank(F), go = [], held = new Map();
+        const order = rank(F), go = [], held = F.open.held;
         for (let j = 0; j < order.length && go.length < want; j++) {
           const A = order[j];
+          if (F.open.busy.has(A)) continue;
           const tr = ready(A);
           if (!tr) { if (A.live && !A.queued) resting++; continue; }
           const had = held.get(A.bank) || 0;
@@ -812,9 +847,11 @@
           if (g) held.set(A.bank, had + needFor(A, g));
           go.push([A, g || tr, !g]);
         }
+        if (!go.length && joins && F.open.list.length) F.missed++;
         const s = go.length > 1 ? scramble(F.seed, F.day, 1000 + slot) : 0;
         for (const [A, tr, bare] of go) {
-          take(A, tr, bare, go.length > 1 ? { u: rng(s, 5, 5), v: A.luck } : undefined);
+          F.open.busy.add(A);
+          F.open.list.push([A, tr, bare, go.length > 1 ? { u: rng(s, 5, 5), v: A.luck } : undefined]);
           A.traded = true; A.wasNaked = bare; traded++; took = true;
           F.turn = (A.i + 1) % F.accts.length;
         }
@@ -822,10 +859,13 @@
           if (F.last === go[0][0]) F.run++;
           else { F.last = go[0][0]; F.run = 1; }
         } else if (go.length) { F.last = null; F.run = 0; }
+        if (!F.C.overlap) settle(F);
       }
       broke(F);
-      if (!took) break;
+      if (!took && !(F.C.overlap > 0 && F.open.list.length)) break;
     }
+    settle(F);
+    broke(F);
     for (const A of F.accts) closeDay(A);
     broke(F);
     if (traded === 0) {
@@ -885,7 +925,7 @@
       low: Math.min(...F.banks.map((b) => b.low)),
       drawn: -Math.min(0, F.banks.reduce((s, b) => s + b.low - b.start, 0)),
       capital: -F.low, blocked: F.accts.reduce((s, a) => s + a.blockedTurns, 0),
-      naked: F.accts.reduce((s, a) => s + a.naked, 0),
+      naked: F.accts.reduce((s, a) => s + a.naked, 0), missed: F.missed,
       shrunk: F.accts.reduce((s, a) => s + a.shrunk, 0),
       firstGrad: gd.length ? Math.min(...gd) : null,
       allGrad: gd.length === n ? Math.max(...gd) : null,
@@ -953,14 +993,14 @@
   function mcFleets(list, C, n, seed, tick) {
     const N = list.length, dist = new Array(N + 1).fill(0);
     const dead = new Array(N + 1).fill(0);
-    let g = 0, liq = 0, dl = 0, nk = 0, bl = 0, sk = 0, dsum = 0;
+    let g = 0, liq = 0, dl = 0, nk = 0, bl = 0, sk = 0, dsum = 0, ms = 0;
     const low = [], days = [], net = [], first = [], all = [];
     for (let i = 0; i < n; i++) {
       const r = runFleet(list, Object.assign({}, C, { seed: scramble(seed, i, 12) }));
       g += r.graduated; dist[r.graduated]++;
       if (r.liquidated) liq++;
       if (r.deadlocked) { dl++; dead[r.graduated]++; }
-      nk += r.naked; bl += r.blocked; sk += r.shrunk; dsum += r.days;
+      nk += r.naked; bl += r.blocked; sk += r.shrunk; dsum += r.days; ms += r.missed;
       if (r.firstGrad != null) first.push(r.firstGrad);
       if (r.allGrad != null) all.push(r.allGrad);
       low.push(r.drawn); days.push(r.days); net.push(r.net);
@@ -969,7 +1009,7 @@
     return { n, N, float: C.float, grad: g / n, dist, liq: liq / n,
       deadlock: dl / n, dead, naked: nk / n, blocked: bl / n,
       drawn: { p50: pct(asc(low), .5), p99: pct(asc(low), .99) },
-      days: pct(asc(days), .5), net: mean(net), shrunk: sk / n,
+      days: pct(asc(days), .5), net: mean(net), shrunk: sk / n, missed: ms / n,
       first: pct(asc(first), .5), all: pct(asc(all), .5),
       allShare: all.length / n,
       perGrad: g ? dsum / g : null };
