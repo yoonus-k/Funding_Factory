@@ -859,7 +859,7 @@
       A.lane.push({ s: !A.live ? A.outcome
         : A.wasNaked ? "naked" : A.traded ? (isFunded(A) ? "funded" : "eval")
         : A.queued ? "queued" : A.blocked ? "blocked" : A.waiting != null ? "hold" : "waiting",
-        prop: A.prop, target: A.target, owed: owedNow(A), k: A.k,
+        prop: A.prop, line: A.line, target: A.target, owed: owedNow(A), k: A.k,
         need: want(A), free: A.bank.bal - F.C.floor, attempt: A.attempt,
         funded: isFunded(A) });
     }

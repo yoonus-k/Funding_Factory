@@ -77,10 +77,11 @@ def test_firm_lab_and_the_simulator_agree(ran, name):
 
 
 def test_the_page_loads():
-    """Runs the page's scripts top to bottom on a fake DOM. A syntax check
-    cannot see a name used before it is defined, and that blanks the page."""
+    """Runs the page's scripts on a fake DOM and presses its main buttons. A
+    syntax check cannot see a name used before it is defined, and that blanks
+    the page."""
     page = os.path.join(HERE, "..", "..", "docs", "plans", "research",
                         "hedge_simulator.html")
-    r = subprocess.run(["node", os.path.join(HERE, "hedge_page_load.js"), page],
-                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    r = subprocess.run(["node", os.path.join(HERE, "hedge_page_load.js"), page, "--smoke"],
+                       capture_output=True, text=True, encoding="utf-8", timeout=300)
     assert r.returncode == 0, r.stderr[-2000:]
