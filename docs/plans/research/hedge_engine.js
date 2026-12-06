@@ -78,10 +78,10 @@
   const FLEET = { n: 3, float: 8000, floor: 0, lag: 5, tpd: 2, corr: 0,
                   policy: "block", reserve: "trade", maxDays: 2000, seed: 7,
                   shared: true, payouts: "refill",
-                  order: "turns", streak: 3, fanout: 1, admit: 0, fit: "skip" };
+                  order: "turns", streak: 3, tightAt: 2, fanout: 1, admit: 0, fit: "skip" };
   /* Who gets the next trade. Each one is a rule the live router could run. */
   const ORDERS = ["turns", "closest", "capped", "spread", "least-need",
-                  "funded-first", "random"];
+                  "funded-first", "random", "adaptive"];
   const part = (o) => Object.assign({}, PART, o);
   const firm = (o, phases, funded) => Object.assign({}, PRODUCT, o, {
     phases: phases.map(part), funded: Object.assign({}, FUNDED, funded) });
@@ -165,6 +165,7 @@
       num(f.corr, "corr", 0, 1);
       num(f.maxDays, "maxDays", 1, 1e6);
       if (f.order != null && !ORDERS.includes(f.order)) bad.push({ field: "routing", why: "is unknown" });
+      if (f.tightAt != null) num(f.tightAt, "tight below", 0, 20);
       if (f.streak != null) num(f.streak, "streak", 1, 1000);
       if (f.fanout != null) num(f.fanout, "copies", 1, 30);
       if (f.fit != null && !["skip", "shrink"].includes(f.fit)) bad.push({ field: "fit", why: "is unknown" });
@@ -709,9 +710,25 @@
     }
     return 1e4 + n;
   }
+  function tight(F) {
+    const want = new Map();
+    for (const A of F.accts) {
+      if (!A.live || A.restart || A.waiting != null) continue;
+      const tr = nextTrade(A);
+      if (tr) want.set(A.bank, (want.get(A.bank) || 0) + needFor(A, tr));
+    }
+    for (const [b, w] of want) if (b.bal - F.C.floor < w * F.C.tightAt) return true;
+    return false;
+  }
   function rank(F) {
-    const n = F.accts.length, o = F.C.order || "turns";
+    const n = F.accts.length;
+    let o = F.C.order || "turns";
     const turns = Array.from({ length: n }, (_, j) => F.accts[(F.turn + j) % n]);
+    /* adaptive: turns while the free float is at least `tightAt` times what
+       every waiting account's next trade needs, closest to done below that.
+       2 measured best on 6 Dec across five product settings. Finishing
+       a challenge is what brings money back, so a tight float goes to it. */
+    if (o === "adaptive") o = tight(F) ? "closest" : "turns";
     if (o === "turns") return turns;
     if (o === "random") {
       const a = turns.slice();

@@ -171,6 +171,7 @@ account and offer the trade to the next one in their order.
 | `least-need` | smallest need first |
 | `funded-first` | funded accounts first, then turns |
 | `random` | shuffled each trade |
+| `adaptive` | `turns` while the free float is at least `tight_at` (default 2) times the sum of every waiting account's next-trade need; `closest` below that. Recomputed before every trade |
 
 Two more settings change the routing: `copies` (send one trade to that many
 accounts at once, needs summed) and `admit` (§4.6). `fit: shrink` was measured
@@ -195,6 +196,7 @@ Measured 6 Dec, 5 accounts, 2 trades a day, 300 fleets a row:
 | least-need | 18.0% / 39 / 174 / 40 | 9.3% / 44 / 125 / 29 | 0% / 38 / 132 / 29 | 0.3% / 48 / 226 / 51 |
 | **funded-first** | **7.3% / 26 / 145 / 32** | **1.7% / 38 / 118 / 26** | **0% / 31 / 126 / 28** | **0.7% / 44 / 186 / 41** |
 | random | 39.3% / 42 / 159 / 40 | 7.3% / 40 / 119 / 26 | 0% / 37 / 126 / 28 | 0.7% / 50 / 191 / 43 |
+| **adaptive (2)** | **4.0% / 25 / 144 / 32** | **1.3% / 37 / 118 / 26** | **0.3% / 37 / 130 / 28** | **0% / 46 / 178 / 40** |
 | closest, 2 copies | 82.7% / 18 / 89 / 40 | 26.3% / 33 / 101 / 23 | 0% / 26 / 79 / 19 | 0.3% / 40 / 135 / 32 |
 
 Days are fleet days; "all five" counts only fleets where all five graduated.
@@ -202,6 +204,25 @@ Reading it: turns and spread deadlock a tight float; closest and capped fix that
 **funded-first fixes it almost as well and keeps the fleet's pace** (fewest days
 per graduation on all four). Two copies is the fastest when the float is big
 enough (FTMO all five in 79 days against 126) and the worst when it is not.
+
+**adaptive is the strongest candidate** (measured 6 Dec, added after the table
+above). It finishes at turns' pace and avoids the deadlock that turns hits: the
+lowest or near-lowest deadlock on every product, without closest's slow last
+graduation. Why it works: when the float is tight, the money comes back only
+when a challenge finishes, so the trade goes to the account nearest the
+finish. When the float is comfortable, sharing the trades evenly finishes the
+whole fleet sooner. The threshold was tried at 1, 1.5 and 2, and 2 measured
+best. On the operator's FN 1-Step settings (risk 2%, RR 3, $4,000, 5
+accounts, 600 fleets), deadlocked / first / all five / days per graduation /
+result:
+turns 8.0% / 18 / 80 / 18 / $2,073; closest 0% / 14 / 103 / 23 / $2,775;
+capped 0% / 14 / 92 / 21 / $2,795; funded-first 1.2% / 17 / 85 / 19 / $2,680;
+**adaptive 0% / 14 / 88 / 19 / $2,800**.
+
+Live, `tight` is computed from the same reservation the gate uses (§4.3): free
+float = hedge equity less the floor less open reservations; need = Σ the next
+trade's reservation of every account that is live, not waiting and not
+blocked by its own daily limit.
 
 **Decision pending.** Compare in the simulator (Fleet Monte Carlo → Compare
 routing rules) at the real float and account count, then write the chosen

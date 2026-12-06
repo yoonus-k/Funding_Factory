@@ -432,6 +432,17 @@ test("routing: a held purchase is not a deadlock in disguise", () => {
     ok(r.ending !== "out of calendar", "seed " + s + " ran out the calendar");
   }
 });
+test("routing: adaptive is turns when the float is never tight", () => {
+  for (let s = 1; s < 6; s++) {
+    const a = E.runFleet(three(E.PRESETS.fn1, T()), F({ float: 1e7, seed: s })), b = E.runFleet(three(E.PRESETS.fn1, T()), F({ float: 1e7, seed: s, order: "adaptive" }));
+    near(b.net, a.net, 1e-9, "seed " + s);
+  }
+});
+test("routing: adaptive deadlocks less than turns on a tight float", () => {
+  const list = [1, 2, 3, 4, 5].map(() => ({ p: E.PRESETS.fn1, t: T() }));
+  const a = E.mcFleets(list, F({ float: 3000, n: 5 }), 200, 3), b = E.mcFleets(list, F({ float: 3000, n: 5, order: "adaptive" }), 200, 3);
+  ok(b.deadlock < a.deadlock, "adaptive " + b.deadlock + " against turns " + a.deadlock);
+});
 test("routing: unknown rules are refused", () => {
   ok(E.check(E.PRESETS.fn1, T(), F({ order: "best" })).some((b) => b.field === "routing"), "order");
   ok(E.check(E.PRESETS.fn1, T(), F({ fanout: 0 })).some((b) => b.field === "copies"), "fanout");

@@ -201,12 +201,18 @@ canvas{display:block;width:100%;touch-action:pan-y}
             <div><h2>At every other float</h2><canvas id="cSweep" data-h="210"></canvas></div>
           </div>
           <p class="muted"><b>Shared</b>: one hedge account carries every challenge, so a quiet account's room covers a busy one. <b>Split</b>: the same money cut into equal pieces, one hedge account per challenge, none able to borrow from another. Split is the baseline that shows what sharing buys. Its line barely moves because each piece blocks its own account long before the total is short.</p></div>
-        <div class="card"><h2>Float needed by number of accounts <i class="i" data-tip="Each fleet size runs on a float that cannot run out, so what it draws is what it needs. The dashed line is every account carrying its own float: one account's need times N. The gap between the two lines is what sharing saves.">i</i>
+        <div class="card"><h2>Float, accounts and deadlock <i class="i" data-tip="Every fleet size from 1 to 20 accounts is run at 16 floats, with your products and your other fleet settings, including the routing rule. A cell is the share of fleets that deadlocked or were liquidated.">i</i>
             <span style="flex:1"></span>
             <button class="go" id="bCurve">Run</button></h2>
           <div class="prog"><i id="cuProg"></i></div>
-          <div id="cuBody"><p class="muted">Press Run. It runs 1 to 20 accounts of your products with your other fleet settings.</p></div>
-          <canvas id="cCurve" data-h="240" style="margin-top:10px"></canvas></div>
+          <div id="cuBody"><p class="muted">Press Run, about 20 seconds. It maps deadlock against both the float and the number of accounts.</p></div>
+          <h2 style="margin-top:14px">Deadlocked or liquidated, by accounts and float</h2>
+          <div class="legend" id="heatLegend"></div>
+          <canvas id="cHeat" data-h="290"></canvas>
+          <h2 style="margin-top:14px">Float needed as accounts are added</h2>
+          <div class="legend"><span><i style="background:var(--s1)"></i>deadlock under 1 in 100</span><span><i style="background:var(--s3)"></i>under 1 in 20</span>
+            <span><i style="background:var(--ink3)"></i>drawn with no limit, 1 in 100</span><span><i style="background:var(--s2)"></i>each account its own float</span><span><i style="background:var(--warn)"></i>your float</span></div>
+          <canvas id="cCurve" data-h="240"></canvas></div>
         <div class="card"><h2>Compare routing rules <i class="i" data-tip="Every rule, with all your other settings, on the same fleets.">i</i>
             <span style="flex:1"></span>
             <button class="go" id="bRules">Compare</button></h2>
@@ -305,8 +311,9 @@ const FLEETF = [["n", "Accounts"], ["float", "Float $"], ["floor", "Floor $"], [
   ["payouts", "A payout", "", [["refill", "refills what was drawn"], ["all", "all stays in the float"]]],
   ["shared", "Float", "", [[true, "shared"], [false, "split"]]], ["maxDays", "Max days"],
   ["order", "Next trade goes to", "", [["turns", "turns"], ["closest", "closest to done"], ["capped", "closest, max streak"],
-    ["spread", "furthest from done"], ["least-need", "least float needed"], ["funded-first", "funded first, then turns"], ["random", "random"]],
+    ["spread", "furthest from done"], ["least-need", "least float needed"], ["funded-first", "funded first, then turns"], ["random", "random"], ["adaptive", "turns, closest when float is tight"]],
     "Which account gets the trade. If it cannot afford it, the next one in this order does."],
+  ["tightAt", "Tight below, × next trades", "Adaptive only. The float counts as tight when what is free is under this many times what every waiting account's next trade needs. Then the trade goes to the account closest to done."],
   ["streak", "Max streak", "For 'closest, max streak': after this many trades in a row, the others go first once."],
   ["fanout", "Copies per trade", "1 = one account per trade. 2 or more copies the same trade to that many accounts, together."],
   ["admit", "Buy a new challenge", "", [[0, "at once"], [1, "only when the float can carry it"]]],
@@ -771,7 +778,7 @@ $("fmN").onchange = () => paintFM();
 
 /* ---------- routing rules, side by side ----------------------------------- */
 const RULE_NAME = { turns: "Turns", closest: "Closest to done", capped: "Closest, max streak",
-  spread: "Furthest from done", "least-need": "Least float needed", "funded-first": "Funded first, then turns", random: "Random" };
+  spread: "Furthest from done", "least-need": "Least float needed", "funded-first": "Funded first, then turns", random: "Random", adaptive: "Turns, closest when tight" };
 let RU = null, ruStop = null;
 const ruKey = () => stamp([fleetList(), D.f, $("fmN").value]);
 $("bRules").onclick = () => {
@@ -843,27 +850,31 @@ function drawFM() {
 }
 
 
-/* ---------- float needed by number of accounts --------------------------- */
+/* ---------- float, accounts and deadlock ---------------------------------- */
 const CURVE_N = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20];
 let CU = null, cuStop = null;
 const cuKey = () => stamp([fleetList(), D.f]);
+function curveJob(E2, a, post) {
+  const mk = (N) => { const l = []; for (let i = 0; i < N; i++) l.push(a.list[i % a.list.length]); return l; };
+  const cfg = (N, float) => Object.assign({}, a.f, { float, n: N, shared: true });
+  const units = a.ns.reduce((s, N) => s + N, 0), total = units * (a.m1 + a.m2 * a.cols);
+  let done = 0;
+  const run = (N, float, m) => { const r = E2.mcFleets(mk(N), cfg(N, float), m, 7, (v) => post((done + v * N * m) / total)); done += N * m; return r; };
+  const free = a.ns.map((N) => { const r = run(N, 1e9, a.m1); return { N, p50: r.drawn.p50, p99: r.drawn.p99, perGrad: r.perGrad }; });
+  const lo = Math.max(250, Math.floor(Math.min(...free.map((q) => q.p50)) * 0.5 / 250) * 250);
+  const hi = Math.max(lo + 1000, Math.ceil(Math.max(...free.map((q) => q.p99), a.f.float) * 1.15 / 250) * 250);
+  const floats = []; for (let c = 0; c < a.cols; c++) floats.push(Math.round((lo + c * (hi - lo) / (a.cols - 1)) / 50) * 50);
+  const grid = a.ns.map((N) => floats.map((float) => { const r = run(N, float, a.m2); return { bad: Math.min(1, r.deadlock + r.liq), grad: r.grad / N, perGrad: r.perGrad }; }));
+  const mine = a.ns.map((N) => { const r = run(N, a.f.float, a.m2); return { bad: Math.min(1, r.deadlock + r.liq), perGrad: r.perGrad }; });
+  return { free, floats, grid, mine };
+}
+
 $("bCurve").onclick = () => {
   if (cuStop) { cuStop(); cuStop = null; $("bCurve").textContent = "Run"; $("cuProg").style.width = "0"; return; }
   if (problems().length) return;
   const key = cuKey();
   $("bCurve").textContent = "Stop";
-  cuStop = worker((E2, a, post) => {
-    const out = [], total = a.ns.reduce((s, n) => s + n, 0) * 2;
-    let done = 0;
-    for (const N of a.ns) {
-      const list = []; for (let i = 0; i < N; i++) list.push(a.list[i % a.list.length]);
-      const run = (float) => { const r = E2.mcFleets(list, Object.assign({}, a.f, { float, n: N, shared: true }), a.m, 7, (v) => post((done + v * N) / total)); done += N; return r; };
-      const free = run(1e9), mine = run(a.f.float);
-      out.push({ N, p50: free.drawn.p50, p99: free.drawn.p99, days: free.days, perGrad: free.perGrad,
-        dead: mine.deadlock, liq: mine.liq, grad: mine.grad });
-    }
-    return out;
-  }, { list: fleetList(), f: D.f, ns: CURVE_N, m: 200 },
+  cuStop = worker(curveJob, { list: fleetList(), f: D.f, ns: CURVE_N, m1: 400, m2: 150, cols: 16 },
   (v) => { $("cuProg").style.width = 100 * v + "%"; },
   (r, err) => {
     cuStop = null; $("bCurve").textContent = "Run"; $("cuProg").style.width = err ? "0" : "100%";
@@ -871,43 +882,104 @@ $("bCurve").onclick = () => {
     CU = { key, r }; paintCurve();
   });
 };
-/* float ~ a x N^b, least squares on the logs, from 2 accounts up. */
+/* The smallest float whose deadlock share is at or under `lim`, read between
+   the two grid floats either side of it. */
+function needAt(r, row, lim) {
+  const g = r.grid[row], F = r.floats;
+  const c = g.findIndex((z) => z.bad <= lim);
+  if (c < 0) return null;
+  if (c === 0) return F[0];
+  const a = g[c - 1].bad, b = g[c].bad;
+  return F[c - 1] + (a - lim) / Math.max(1e-9, a - b) * (F[c] - F[c - 1]);
+}
 function powerFit(pts) {
-  const xs = pts.filter((q) => q.N >= 2 && q.p99 > 0);
+  const xs = pts.filter((q) => q.N >= 2 && q.v > 0);
   if (xs.length < 2) return null;
-  const L = xs.map((q) => [Math.log(q.N), Math.log(q.p99)]);
-  const mx = mean(L.map((v) => v[0])), my = mean(L.map((v) => v[1]));
+  const L = xs.map((q) => [Math.log(q.N), Math.log(q.v)]);
+  const avg = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+  const mx = avg(L.map((v) => v[0])), my = avg(L.map((v) => v[1]));
   const b = L.reduce((s, v) => s + (v[0] - mx) * (v[1] - my), 0) / L.reduce((s, v) => s + (v[0] - mx) ** 2, 0);
   return { a: Math.exp(my - b * mx), b };
 }
-const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+const curveRows = () => CU.r.free.map((q, i) => Object.assign({}, q, { n1: needAt(CU.r, i, 0.01), n5: needAt(CU.r, i, 0.05), mine: CU.r.mine[i] }));
 function paintCurve() {
   if (!CU) return;
-  const r = CU.r, one = r[0].p99, fit = powerFit(r), stale = CU.key !== cuKey();
-  const enough = r.find((q) => q.p99 > D.f.float);
+  const rows = curveRows(), stale = CU.key !== cuKey(), hiF = CU.r.floats[CU.r.floats.length - 1];
+  const fit = powerFit(rows.map((q) => ({ N: q.N, v: q.n1 })));
+  const ok = rows.filter((q) => q.n1 != null && q.n1 <= D.f.float).map((q) => q.N).pop();
+  const more = (v) => v == null ? "over " + usd(hiF) : usd(v);
   $("cuBody").innerHTML = (stale ? '<div class="alert w">Settings have changed since this ran.</div>' : "")
-    + (fit ? `<p><b>Float ≈ ${usd(fit.a)} × N<sup>${fit.b.toFixed(2)}</sup></b> for 1 in 100 fleets. An exponent of 1 would mean every account needs its own float; ${fit.b.toFixed(2)} means each account added costs less than the one before.`
-      + (enough ? ` Your ${usd(D.f.float)} covers up to ${r.filter((q) => q.p99 <= D.f.float).map((q) => q.N).pop() || 0} accounts at 1 in 100.` : ` Your ${usd(D.f.float)} covers all 20 at 1 in 100.`) + `</p>` : "")
-    + `<div class="scroll"><table class="tbl"><tr><th>accounts</th><th>float needed, typical</th><th>1 in 100</th><th>per account</th><th>if each had its own</th><th>deadlocked at ${usd(D.f.float)}</th><th>liquidated</th><th>days per graduation</th></tr>${
-      r.map((q) => `<tr><td>${q.N}</td><td>${usd(q.p50)}</td><td>${usd(q.p99)}</td><td>${usd(q.p99 / q.N)}</td><td>${usd(one * q.N)}</td><td class="${q.dead > 0.05 ? "bad" : ""}">${pc(q.dead)}</td><td>${pc(q.liq)}</td><td>${n0(q.perGrad)}</td></tr>`).join("")}</table></div>`;
+    + `<p>${fit ? `<b>Float for deadlock under 1 in 100 ≈ ${usd(fit.a)} × N<sup>${fit.b.toFixed(2)}</sup></b>. An exponent of 1 would mean every account needs its own float. ` : ""}`
+    + `Your ${usd(D.f.float)} keeps deadlock under 1 in 100 for ${ok ? "up to " + ok + " account" + (ok > 1 ? "s" : "") : "no fleet size tried"}.</p>`
+    + `<div class="scroll"><table class="tbl"><tr><th>accounts</th><th>deadlock under 1 in 20</th><th>under 1 in 100</th><th>per account</th><th>drawn with no limit, 1 in 100</th><th>at ${usd(D.f.float)}: deadlocked</th><th>days per graduation</th></tr>${
+      rows.map((q) => `<tr><td>${q.N}</td><td>${more(q.n5)}</td><td><b>${more(q.n1)}</b></td><td>${q.n1 == null ? "—" : usd(q.n1 / q.N)}</td><td>${usd(q.p99)}</td><td class="${q.mine.bad > 0.05 ? "bad" : q.mine.bad > 0.01 ? "warn" : "good"}">${pc(q.mine.bad)}</td><td>${n0(q.mine.perGrad)}</td></tr>`).join("")}</table></div>`
+    + `<p class="muted">With no limit an account never waits, so it draws more than it needs: the gate makes it wait for room instead. That is why the float needed is below what is drawn with no limit. Each fleet size takes the trades a day you set for the whole fleet, so extra accounts queue for the same trades. Cells are 150 fleets each, so a single cell can be a few points off.</p>`;
   drawCurve();
 }
-function drawCurve() {
-  if (!CU) { blank($("cCurve"), "Press Run"); return; }
-  const r = CU.r, one = r[0].p99, hiN = r[r.length - 1].N, fit = powerFit(r);
-  const top = Math.max(...r.map((q) => q.p99), D.f.float) * 1.08;
-  const f = frame($("cCurve"), 0, Math.max(top, Math.min(one * hiN, top * 1.6)), usd,
-    (w) => r.map((q) => [PAD.l + (q.N - 1) / (hiN - 1) * span(w), String(q.N)]));
-  if (!f) return;
-  const X = (n) => PAD.l + (n - 1) / (hiN - 1) * span(f.w), Yc = (v) => f.Y(Math.min(v, f.hi || v));
-  stroke(f.x, [[PAD.l, f.Y(D.f.float)], [f.w - PAD.r, f.Y(D.f.float)]], CSS("--ink3"), 1.2, [4, 3]);
-  stroke(f.x, r.map((q) => [X(q.N), Yc(one * q.N)]), CSS("--s2"), 1.6, [6, 4]);
-  if (fit) { const pts = []; for (let n = 1; n <= hiN; n += 0.25) pts.push([X(n), Yc(fit.a * n ** fit.b)]); stroke(f.x, pts, CSS("--good"), 1.2, [2, 3]); }
-  stroke(f.x, r.map((q) => [X(q.N), f.Y(q.p50)]), CSS("--s3"), 1.8);
-  stroke(f.x, r.map((q) => [X(q.N), f.Y(q.p99)]), CSS("--s1"), 2.4);
-  f.x.font = "11px " + CSS("--font"); f.x.textBaseline = "bottom"; f.x.textAlign = "left";
-  [["1 in 100", "--s1"], ["typical", "--s3"], ["each its own", "--s2"], ["fit", "--good"], ["your float", "--ink3"]].forEach(([t, c], i) => { f.x.fillStyle = CSS(c); f.x.fillText(t, PAD.l + 8 + i * 84, PAD.t + 14); });
+function hexMix(a, b, t) {
+  const p = (h) => { h = h.replace("#", ""); if (h.length === 3) h = h.split("").map((c) => c + c).join(""); return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)); };
+  const A = p(a), B = p(b);
+  return "rgb(" + A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(",") + ")";
 }
+const heatColor = (v) => v <= 0.01 ? hexMix(CSS("--good"), CSS("--warn"), v / 0.01 * 0.15)
+  : v <= 0.05 ? hexMix(CSS("--good"), CSS("--warn"), 0.15 + (v - 0.01) / 0.04 * 0.85)
+  : hexMix(CSS("--warn"), CSS("--crit"), Math.min(1, (v - 0.05) / 0.25));
+const HEAT_H = 22;
+$("heatLegend").innerHTML = [[0, "under 1%"], [0.03, "1 to 5%"], [0.1, "5 to 30%"], [0.5, "30% or more"]]
+  .map(([v, t]) => `<span><i data-heat="${v}"></i>${t}</span>`).join("");
+function drawCurve() {
+  document.querySelectorAll("#heatLegend i").forEach((i) => { i.style.background = heatColor(Number(i.dataset.heat)); });
+  if (!CU) { blank($("cHeat"), "Press Run"); blank($("cCurve"), "Press Run"); return; }
+  const r = CU.r, F = r.floats, rows = curveRows(), hiN = rows[rows.length - 1].N;
+  const hv = $("cHeat");
+  hv.dataset.h = rows.length * HEAT_H + 34;
+  const c = canvas(hv);
+  if (c) {
+    const cw = span(c.w) / F.length;
+    c.x.clearRect(0, 0, c.w, c.h);
+    c.x.font = "10px " + CSS("--mono"); c.x.textBaseline = "middle";
+    r.grid.forEach((g, i) => {
+      const y = 4 + i * HEAT_H;
+      c.x.fillStyle = CSS("--ink3"); c.x.textAlign = "right";
+      c.x.fillText(rows[i].N + " acc", PAD.l - 8, y + HEAT_H / 2);
+      g.forEach((z, j) => {
+        c.x.fillStyle = heatColor(z.bad);
+        c.x.fillRect(PAD.l + j * cw, y, cw - 1, HEAT_H - 1);
+        if (cw > 30) { c.x.fillStyle = z.bad > 0.05 ? "#fff" : "#000"; c.x.textAlign = "center"; c.x.fillText(z.bad < 0.005 ? "0" : z.bad >= 0.995 ? "100" : (100 * z.bad).toFixed(0), PAD.l + j * cw + cw / 2, y + HEAT_H / 2); }
+      });
+    });
+    const xf = PAD.l + (D.f.float - F[0]) / (F[F.length - 1] - F[0]) * (F.length - 1) * cw + cw / 2;
+    if (xf >= PAD.l && xf <= c.w - PAD.r) {
+      c.x.strokeStyle = CSS("--ink"); c.x.lineWidth = 2; c.x.setLineDash([4, 3]);
+      c.x.beginPath(); c.x.moveTo(xf, 2); c.x.lineTo(xf, 4 + rows.length * HEAT_H); c.x.stroke(); c.x.setLineDash([]);
+    }
+    c.x.fillStyle = CSS("--ink3"); c.x.textBaseline = "top";
+    const every = Math.max(1, Math.ceil(F.length / Math.max(2, Math.floor(span(c.w) / 70))));
+    F.forEach((v, j) => { if (j % every === 0 || j === F.length - 1) { c.x.textAlign = "center"; c.x.fillText(usd(v), PAD.l + j * cw + cw / 2, c.h - 24); } });
+  }
+  const top = Math.max(...rows.map((q) => Math.max(q.p99, q.n1 || 0)), D.f.float) * 1.1;
+  const f = frame($("cCurve"), 0, top, usd, (w) => rows.map((q) => [PAD.l + (q.N - 1) / (hiN - 1) * span(w), String(q.N)]));
+  if (!f) return;
+  const X = (n) => PAD.l + (n - 1) / (hiN - 1) * span(f.w);
+  f.x.save(); f.x.beginPath(); f.x.rect(PAD.l, PAD.t, span(f.w), f.h - PAD.t - PAD.b); f.x.clip();
+  const line = (get, col, w, dash) => stroke(f.x, rows.map((q) => get(q) == null ? null : [X(q.N), f.Y(get(q))]), CSS(col), w, dash);
+  stroke(f.x, [[PAD.l, f.Y(D.f.float)], [f.w - PAD.r, f.Y(D.f.float)]], CSS("--warn"), 1.4, [4, 3]);
+  line((q) => rows[0].n1 == null ? null : rows[0].n1 * q.N, "--s2", 1.6, [6, 4]);
+  line((q) => q.p99, "--ink3", 1.4, [2, 3]);
+  line((q) => q.n5, "--s3", 1.8);
+  line((q) => q.n1, "--s1", 2.6);
+  f.x.restore();
+}
+$("cHeat").addEventListener("pointermove", (e) => {
+  if (!CU) return;
+  const r = CU.r, cv = $("cHeat"), b = cv.getBoundingClientRect();
+  const j = Math.floor((e.clientX - b.left - PAD.l) / (span(b.width) / r.floats.length)), i = Math.floor((e.clientY - b.top - 4) / HEAT_H);
+  if (i < 0 || i >= r.grid.length || j < 0 || j >= r.floats.length) { hideTip(); return; }
+  const z = r.grid[i][j];
+  showTip(`<div class="h">${CURVE_N[i]} accounts on ${usd(r.floats[j])}</div>` + kv("deadlocked or liquidated", pc(z.bad)) + kv("graduate", pc(z.grad, 0)) + kv("days per graduation", n0(z.perGrad)), e);
+});
+$("cHeat").addEventListener("pointerleave", hideTip);
+
 /* ---------- hover --------------------------------------------------------- */
 function showTip(html, e) {
   const t = $("tip");
