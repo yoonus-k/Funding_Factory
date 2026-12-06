@@ -340,10 +340,10 @@
       : A.target;
   };
 
-  function note(A, kind, label) {
+  function note(A, kind, label, extra) {
     if (!A.rec) return;
     const x = here(A);
-    A.ev.push({ kind, label, t: A.trades, day: A.F.day, prop: A.prop,
+    A.ev.push({ ...(extra || {}), kind, label, t: A.trades, day: A.F.day, prop: A.prop,
       peak: A.peak, line: A.line, room: roomOf(A), pi: A.pi,
       funded: isFunded(A), target: A.target, attempt: A.attempt, k: A.k,
       owed: owedNow(A), drawn: A.lbal, cash: A.cash,
@@ -463,7 +463,7 @@
     const h = missed ? { k: 0 } : hedgeK(A, tr.stake);
     const boost = t.winRate > 0 ? t.winRate / 100 * (1 + x.rr) : 1;
     const w = walk(R.u, x, A.prop, A.line, A.peak, tr.stake, tr.take, boost);
-    const before = A.line;
+    const before = A.line, lb0 = A.lbal, p0 = A.prop;
     A.trades++; A.today++; A.staked += tr.stake;
     let gap = 0;
     if (t.gapChance > 0 && A.luck() < t.gapChance / 100) {
@@ -499,7 +499,9 @@
     note(A, w.win ? "win" : "loss", (w.win ? "win +" : "loss −")
       + Math.abs(w.moved).toFixed(2) + "%" + (missed ? ", unhedged" : "")
       + (gap ? ", gapped" : "")
-      + (A.line > before + EPS && moves(x, t) ? ", line moved, K re-struck" : ""));
+      + (A.line > before + EPS && moves(x, t) ? ", line moved, K re-struck" : ""),
+      { stake: tr.stake, aim: tr.take, pnl: A.prop - p0, hedge: A.lbal - lb0,
+        unhedged: !!missed, kUsed: h.k, lineBefore: before });
     if (gone) { die(A, "hit the fail line"); return; }
     if (A.prop >= A.target - 1e-6 && A.prop >= goalOf(A) - 1e-6) reach(A);
   }

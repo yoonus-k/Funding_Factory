@@ -101,6 +101,14 @@ canvas{display:block;width:100%;touch-action:pan-y}
 #tip div{display:flex;justify-content:space-between;gap:16px}
 #tip div.h{font-weight:700;display:block;margin-bottom:3px}
 [hidden]{display:none!important}
+#day{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;
+  padding:max(16px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) max(16px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+#day .box{background:var(--panel);border:1px solid var(--line2);border-radius:12px;max-width:820px;width:100%;
+  max-height:100%;overflow:auto;padding:14px 16px;box-shadow:0 12px 40px rgba(0,0,0,.35)}
+#day .hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+#day .hd h2{margin:0;flex:1;font-size:1rem}
+#day .tbl td,#day .tbl th{white-space:normal}
+#cLanes{cursor:pointer}
 </style>
 </head>
 <body>
@@ -173,7 +181,7 @@ canvas{display:block;width:100%;touch-action:pan-y}
             <label class="row muted">seed <input type="number" id="fseed" style="width:110px"></label>
             <span id="fleetNote" style="flex:1"></span></div></div>
         <div class="card"><div id="fleetRows"></div></div>
-        <div class="card"><h2>One row per account, one cell per day</h2>
+        <div class="card"><h2>One row per account, one cell per day <span class="muted" style="font-weight:400">click a square for that day's trades</span></h2>
           <div class="legend" id="laneLegend"></div><canvas id="cLanes" data-h="140"></canvas></div>
         <div class="card"><h2>The hedge account</h2>
           <div class="legend"><span><i style="background:var(--s1)"></i>balance</span>
@@ -191,7 +199,14 @@ canvas{display:block;width:100%;touch-action:pan-y}
           <div class="two" style="margin-top:14px">
             <div><h2>How many graduate</h2><canvas id="cDist" data-h="210"></canvas></div>
             <div><h2>At every other float</h2><canvas id="cSweep" data-h="210"></canvas></div>
-          </div></div>
+          </div>
+          <p class="muted"><b>Shared</b>: one hedge account carries every challenge, so a quiet account's room covers a busy one. <b>Split</b>: the same money cut into equal pieces, one hedge account per challenge, none able to borrow from another. Split is the baseline that shows what sharing buys. Its line barely moves because each piece blocks its own account long before the total is short.</p></div>
+        <div class="card"><h2>Float needed by number of accounts <i class="i" data-tip="Each fleet size runs on a float that cannot run out, so what it draws is what it needs. The dashed line is every account carrying its own float: one account's need times N. The gap between the two lines is what sharing saves.">i</i>
+            <span style="flex:1"></span>
+            <button class="go" id="bCurve">Run</button></h2>
+          <div class="prog"><i id="cuProg"></i></div>
+          <div id="cuBody"><p class="muted">Press Run. It runs 1 to 20 accounts of your products with your other fleet settings.</p></div>
+          <canvas id="cCurve" data-h="240" style="margin-top:10px"></canvas></div>
         <div class="card"><h2>Compare routing rules <i class="i" data-tip="Every rule, with all your other settings, on the same fleets.">i</i>
             <span style="flex:1"></span>
             <button class="go" id="bRules">Compare</button></h2>
@@ -202,6 +217,12 @@ canvas{display:block;width:100%;touch-action:pan-y}
   </div>
 </div>
 <div id="tip" hidden></div>
+<div id="day" hidden role="dialog" aria-modal="true" aria-label="One account, one day"><div class="box">
+  <div class="hd"><h2 id="dayTitle"></h2>
+    <button id="dPrevA" title="Account above">▲</button><button id="dNextA" title="Account below">▼</button>
+    <button id="dPrev" title="Day before">◀</button><button id="dNext" title="Day after">▶</button>
+    <button id="dClose" title="Close (Esc)">✕</button></div>
+  <div id="dayBody"></div></div></div>
 <script src="hedge_engine.js"></script>
 <script>
 (function () {
@@ -437,7 +458,7 @@ function frame(cv, ylo, yhi, fmt, xt) {
   }
   x.textBaseline = "top"; x.fillStyle = CSS("--ink3");
   for (const [px, label] of xt(w)) { x.textAlign = px < PAD.l + 12 ? "left" : px > w - PAD.r - 12 ? "right" : "center"; x.fillText(label, px, h - PAD.b + 7); }
-  return { x, w, h, Y };
+  return { x, w, h, Y, hi: n.hi };
 }
 const span = (w) => w - PAD.l - PAD.r;
 function ticks(n, label, w) {
@@ -672,6 +693,7 @@ $("meas").onclick = (e) => {
 
 /* ---------- pane: the fleet ----------------------------------------------- */
 let FL = null;
+const LANE_H = 24;
 const LANE = { eval: ["evaluation", "--s1"], funded: ["funded", "--s3"], waiting: ["not its turn", "--wait"],
   hold: ["target made, waiting days", "--ink3"], blocked: ["float short", "--warn"], queued: ["waiting to buy", "--wait"], naked: ["traded unhedged", "--s2"],
   graduated: ["graduated", "--good"], liquidated: ["liquidated", "--crit"], stuck: ["stuck", "--crit"], "gave up": ["gave up", "--crit"],
@@ -679,6 +701,7 @@ const LANE = { eval: ["evaluation", "--s1"], funded: ["funded", "--s3"], waiting
 $("laneLegend").innerHTML = ["eval", "funded", "waiting", "hold", "blocked", "queued", "naked", "graduated", "liquidated"]
   .map((k) => `<span><i style="background:var(${LANE[k][1]})"></i>${LANE[k][0]}</span>`).join("");
 function runFleetOnce() {
+  if (DAY) closeDay();
   FL = E.runFleet(fleetList(), Object.assign({}, D.f, { seed: Math.floor(Number($("fseed").value)) || 0 }), true);
   $("fleetNote").textContent = FL.graduated + " of " + FL.n + " graduated in " + FL.days + " days. "
     + (FL.ending === "settled" ? "" : "Ended: " + FL.ending + ". ") + "Float drawn " + usd(FL.drawn) + ", result " + usd(FL.net) + ".";
@@ -688,7 +711,7 @@ function runFleetOnce() {
 }
 function drawFleet() {
   if (!FL || !FL.hist.length) return;
-  const H = FL.hist, n = H.length, cv = $("cLanes"), rowH = 24;
+  const H = FL.hist, n = H.length, cv = $("cLanes"), rowH = LANE_H;
   cv.dataset.h = FL.n * (rowH + 6) + 34;
   const c = canvas(cv);
   if (c) {
@@ -819,6 +842,72 @@ function drawFM() {
   f.x.fillStyle = CSS("--s2"); f.x.fillText("split", f.w - 70, f.h - PAD.b - 20);
 }
 
+
+/* ---------- float needed by number of accounts --------------------------- */
+const CURVE_N = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20];
+let CU = null, cuStop = null;
+const cuKey = () => stamp([fleetList(), D.f]);
+$("bCurve").onclick = () => {
+  if (cuStop) { cuStop(); cuStop = null; $("bCurve").textContent = "Run"; $("cuProg").style.width = "0"; return; }
+  if (problems().length) return;
+  const key = cuKey();
+  $("bCurve").textContent = "Stop";
+  cuStop = worker((E2, a, post) => {
+    const out = [], total = a.ns.reduce((s, n) => s + n, 0) * 2;
+    let done = 0;
+    for (const N of a.ns) {
+      const list = []; for (let i = 0; i < N; i++) list.push(a.list[i % a.list.length]);
+      const run = (float) => { const r = E2.mcFleets(list, Object.assign({}, a.f, { float, n: N, shared: true }), a.m, 7, (v) => post((done + v * N) / total)); done += N; return r; };
+      const free = run(1e9), mine = run(a.f.float);
+      out.push({ N, p50: free.drawn.p50, p99: free.drawn.p99, days: free.days, perGrad: free.perGrad,
+        dead: mine.deadlock, liq: mine.liq, grad: mine.grad });
+    }
+    return out;
+  }, { list: fleetList(), f: D.f, ns: CURVE_N, m: 200 },
+  (v) => { $("cuProg").style.width = 100 * v + "%"; },
+  (r, err) => {
+    cuStop = null; $("bCurve").textContent = "Run"; $("cuProg").style.width = err ? "0" : "100%";
+    if (err) { $("cuBody").innerHTML = `<div class="alert">${esc(err)}</div>`; return; }
+    CU = { key, r }; paintCurve();
+  });
+};
+/* float ~ a x N^b, least squares on the logs, from 2 accounts up. */
+function powerFit(pts) {
+  const xs = pts.filter((q) => q.N >= 2 && q.p99 > 0);
+  if (xs.length < 2) return null;
+  const L = xs.map((q) => [Math.log(q.N), Math.log(q.p99)]);
+  const mx = mean(L.map((v) => v[0])), my = mean(L.map((v) => v[1]));
+  const b = L.reduce((s, v) => s + (v[0] - mx) * (v[1] - my), 0) / L.reduce((s, v) => s + (v[0] - mx) ** 2, 0);
+  return { a: Math.exp(my - b * mx), b };
+}
+const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+function paintCurve() {
+  if (!CU) return;
+  const r = CU.r, one = r[0].p99, fit = powerFit(r), stale = CU.key !== cuKey();
+  const enough = r.find((q) => q.p99 > D.f.float);
+  $("cuBody").innerHTML = (stale ? '<div class="alert w">Settings have changed since this ran.</div>' : "")
+    + (fit ? `<p><b>Float ≈ ${usd(fit.a)} × N<sup>${fit.b.toFixed(2)}</sup></b> for 1 in 100 fleets. An exponent of 1 would mean every account needs its own float; ${fit.b.toFixed(2)} means each account added costs less than the one before.`
+      + (enough ? ` Your ${usd(D.f.float)} covers up to ${r.filter((q) => q.p99 <= D.f.float).map((q) => q.N).pop() || 0} accounts at 1 in 100.` : ` Your ${usd(D.f.float)} covers all 20 at 1 in 100.`) + `</p>` : "")
+    + `<div class="scroll"><table class="tbl"><tr><th>accounts</th><th>float needed, typical</th><th>1 in 100</th><th>per account</th><th>if each had its own</th><th>deadlocked at ${usd(D.f.float)}</th><th>liquidated</th><th>days per graduation</th></tr>${
+      r.map((q) => `<tr><td>${q.N}</td><td>${usd(q.p50)}</td><td>${usd(q.p99)}</td><td>${usd(q.p99 / q.N)}</td><td>${usd(one * q.N)}</td><td class="${q.dead > 0.05 ? "bad" : ""}">${pc(q.dead)}</td><td>${pc(q.liq)}</td><td>${n0(q.perGrad)}</td></tr>`).join("")}</table></div>`;
+  drawCurve();
+}
+function drawCurve() {
+  if (!CU) { blank($("cCurve"), "Press Run"); return; }
+  const r = CU.r, one = r[0].p99, hiN = r[r.length - 1].N, fit = powerFit(r);
+  const top = Math.max(...r.map((q) => q.p99), D.f.float) * 1.08;
+  const f = frame($("cCurve"), 0, Math.max(top, Math.min(one * hiN, top * 1.6)), usd,
+    (w) => r.map((q) => [PAD.l + (q.N - 1) / (hiN - 1) * span(w), String(q.N)]));
+  if (!f) return;
+  const X = (n) => PAD.l + (n - 1) / (hiN - 1) * span(f.w), Yc = (v) => f.Y(Math.min(v, f.hi || v));
+  stroke(f.x, [[PAD.l, f.Y(D.f.float)], [f.w - PAD.r, f.Y(D.f.float)]], CSS("--ink3"), 1.2, [4, 3]);
+  stroke(f.x, r.map((q) => [X(q.N), Yc(one * q.N)]), CSS("--s2"), 1.6, [6, 4]);
+  if (fit) { const pts = []; for (let n = 1; n <= hiN; n += 0.25) pts.push([X(n), Yc(fit.a * n ** fit.b)]); stroke(f.x, pts, CSS("--good"), 1.2, [2, 3]); }
+  stroke(f.x, r.map((q) => [X(q.N), f.Y(q.p50)]), CSS("--s3"), 1.8);
+  stroke(f.x, r.map((q) => [X(q.N), f.Y(q.p99)]), CSS("--s1"), 2.4);
+  f.x.font = "11px " + CSS("--font"); f.x.textBaseline = "bottom"; f.x.textAlign = "left";
+  [["1 in 100", "--s1"], ["typical", "--s3"], ["each its own", "--s2"], ["fit", "--good"], ["your float", "--ink3"]].forEach(([t, c], i) => { f.x.fillStyle = CSS(c); f.x.fillText(t, PAD.l + 8 + i * 84, PAD.t + 14); });
+}
 /* ---------- hover --------------------------------------------------------- */
 function showTip(html, e) {
   const t = $("tip");
@@ -846,13 +935,81 @@ const kv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
   const q = RUN.ev[AT];
   showTip(`<div class="h">${esc(q.label)}</div>` + kv("day", q.day) + kv("profit", pt(q.prop)) + kv("fail line", pt(q.line)) + kv("to win back", usd(q.owed)) + kv("K", q.k.toFixed(1)) + kv("hedge money", usd(q.drawn)), e);
 }));
+const cellAt = (e) => {
+  const cv = $("cLanes"), r = cv.getBoundingClientRect(), n = FL.hist.length;
+  const i = Math.floor((e.clientX - r.left - PAD.l) / (span(r.width) / n));
+  const row = Math.floor((e.clientY - r.top - 6 + 3) / (LANE_H + 6));
+  return { i: Math.max(0, Math.min(n - 1, i)), row: row >= 0 && row < FL.n ? row : null, inside: i >= 0 && i < n };
+};
 ["cLanes", "cFloat"].forEach((id) => $(id).addEventListener("pointermove", (e) => {
   if (!FL) return;
-  const i = pos($(id), e, FL.hist.length), h = FL.hist[i];
+  const i = id === "cLanes" ? cellAt(e).i : pos($(id), e, FL.hist.length), h = FL.hist[i];
   showTip(`<div class="h">day ${h.day}, float ${usd(h.bal)}</div>` + (h.pending > 0 ? kv("payouts on the way", usd(h.pending)) : "")
     + FL.accts.map((A) => { const q = A.lane[i]; return q ? kv("A" + (A.i + 1) + " " + (LANE[q.s] || [q.s])[0], q.s === "blocked" ? "needs " + usd(q.need) + ", free " + usd(q.free) : pt(q.prop) + " of " + pt(q.target)) : ""; }).join(""), e);
 }));
 document.querySelectorAll("canvas").forEach((c) => c.addEventListener("pointerleave", hideTip));
+
+/* ---------- one account, one day ----------------------------------------- */
+let DAY = null;
+const pc2 = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2) + "%";
+const sgn = (v) => (v >= 0 ? "+" : "−") + usd(Math.abs(v));
+function openDay(row, i) {
+  if (!FL) return;
+  DAY = { row: Math.max(0, Math.min(FL.n - 1, row)), i: Math.max(0, Math.min(FL.hist.length - 1, i)) };
+  hideTip();
+  const A = FL.accts[DAY.row], h = FL.hist[DAY.i], q = A.lane[DAY.i], prev = A.lane[DAY.i - 1];
+  const ev = A.ev.filter((e) => e.day === h.day);
+  const trades = ev.filter((e) => e.kind === "win" || e.kind === "loss");
+  const stage = (e) => e.funded ? "funded" : "phase " + (e.pi + 1);
+  const pnl = trades.reduce((s, e) => s + e.pnl, 0), hdg = trades.reduce((s, e) => s + e.hedge, 0);
+  $("dayTitle").textContent = "A" + (A.i + 1) + " · " + A.p.name + " · day " + h.day;
+  const why = {
+    waiting: "No trade: it was not this account's turn. The day's trades went to the others.",
+    blocked: "No trade: the float was short. The next trade needed " + usd(q.need) + " and " + usd(q.free) + " was free.",
+    queued: "No trade: waiting to buy a new challenge until the float can carry it.",
+    hold: "No trade: the target is made and it is waiting out the minimum days or the payout cycle." };
+  const lines = [
+    ["State at the end of the day", (LANE[q.s] || [q.s])[0]],
+    ["Challenge", "#" + q.attempt + (q.funded ? ", funded" : "")],
+    ["Profit at the end of the day", q.target != null ? pt(q.prop) + " of " + pt(q.target) : pt(q.prop)],
+    ["Profit the day before", prev && prev.attempt === q.attempt && prev.funded === q.funded && prev.target === q.target ? pt(prev.prop) : "new stage"],
+    ["Trades today", String(trades.length)],
+    ["Prop result today", trades.length ? pc2(pnl) + " (" + sgn(pnl * A.p.size / 100) + ")" : "—"],
+    ["Hedge result today", trades.length ? sgn(hdg) : "—"],
+    ["Still to win back", usd(q.owed)],
+    ["K at the end of the day", q.k.toFixed(1) + " per 1%"],
+    ["Shared float, end of day", usd(h.bal) + (h.pending > 0 ? ", " + usd(h.pending) + " in payouts on the way" : "")]];
+  const rows = ev.map((e, j) => {
+    const tr = e.kind === "win" || e.kind === "loss";
+    const cls = e.kind === "win" ? "good" : e.kind === "loss" || e.kind === "dead" ? "bad" : "";
+    return `<tr><td>${j + 1}</td><td class="${cls}">${esc(e.label)}</td><td>${esc(stage(e))}</td>`
+      + `<td>${tr ? e.stake.toFixed(2) + "% / " + e.aim.toFixed(2) + "%" : ""}</td>`
+      + `<td>${tr ? pc2(e.pnl) : ""}</td><td>${tr ? (e.unhedged ? "unhedged" : sgn(e.hedge) + " at K " + e.kUsed.toFixed(1)) : ""}</td>`
+      + `<td>${pt(e.prop)}</td><td>${pt(e.line)}</td><td>${usd(e.owed)}</td></tr>`;
+  }).join("");
+  $("dayBody").innerHTML = (ev.length ? "" : `<p class="muted">${esc(why[q.s] || "Nothing happened on this account today.")}</p>`)
+    + `<div class="lines">${lines.map(([k, v]) => `<div class="ln"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>`
+    + (ev.length ? `<h2 style="margin-top:14px">What happened, in order</h2><div class="scroll"><table class="tbl"><tr><th>#</th><th>event</th><th>stage</th><th>risk / aim</th><th>prop</th><th>hedge</th><th>profit after</th><th>fail line</th><th>to win back</th></tr>${rows}</table></div>`
+      + `<p class="muted">Profit, risk and the fail line are % of the account. A pass or a death starts a new stage at 0, so the profit in the hover box can drop from one day to the next without a losing trade.</p>` : "");
+  $("day").hidden = false;
+  $("dClose").focus();
+}
+const closeDay = () => { $("day").hidden = true; DAY = null; };
+$("cLanes").addEventListener("click", (e) => { if (!FL) return; const c = cellAt(e); if (c.row != null && c.inside) openDay(c.row, c.i); });
+$("dClose").onclick = closeDay;
+$("day").addEventListener("click", (e) => { if (e.target === $("day")) closeDay(); });
+$("dPrev").onclick = () => DAY && openDay(DAY.row, DAY.i - 1);
+$("dNext").onclick = () => DAY && openDay(DAY.row, DAY.i + 1);
+$("dPrevA").onclick = () => DAY && openDay(DAY.row - 1, DAY.i);
+$("dNextA").onclick = () => DAY && openDay(DAY.row + 1, DAY.i);
+document.addEventListener("keydown", (e) => {
+  if (!DAY) return;
+  if (e.key === "Escape") closeDay();
+  else if (e.key === "ArrowLeft") openDay(DAY.row, DAY.i - 1);
+  else if (e.key === "ArrowRight") openDay(DAY.row, DAY.i + 1);
+  else if (e.key === "ArrowUp") { e.preventDefault(); openDay(DAY.row - 1, DAY.i); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); openDay(DAY.row + 1, DAY.i); }
+});
 
 /* ---------- one change, everything answers -------------------------------- */
 let later = null;
@@ -878,6 +1035,7 @@ function answer() {
   if (D.tab === "sum") { paintMC(); if (!MC || MC.key !== mcKey()) runMC(); }
   paintFM();
   paintRules();
+  paintCurve();
 }
 function showTab(name) {
   if (!["sum", "run", "fleet", "mc"].includes(name)) name = "sum";
@@ -891,7 +1049,7 @@ function redraw() {
   if (D.tab === "sum") { if (MC) paintMC(); }
   else if (D.tab === "run") drawRun();
   else if (D.tab === "fleet") drawFleet();
-  else drawFM();
+  else { drawFM(); drawCurve(); }
 }
 $("tabs").onclick = (e) => { const b = e.target.closest("button"); if (b) showTab(b.dataset.tab); };
 let rz = null;
