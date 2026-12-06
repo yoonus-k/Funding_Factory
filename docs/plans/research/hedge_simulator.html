@@ -185,7 +185,7 @@ canvas{display:block;width:100%;touch-action:pan-y}
             <span id="fleetNote" style="flex:1"></span></div></div>
         <div class="card"><div id="fleetRows"></div></div>
         <div class="card"><h2>One row per account, one cell per day <span class="muted" style="font-weight:400">click a square for that day's trades</span></h2>
-          <div class="legend" id="laneLegend"></div><canvas id="cLanes" data-h="140"></canvas></div>
+          <div class="legend" id="laneLegend"></div><div class="legend" id="markLegend"></div><canvas id="cLanes" data-h="140"></canvas></div>
         <div class="card"><h2>The hedge account, and each prop account</h2>
           <div class="legend" id="floatLegend"></div>
           <canvas id="cFloat" data-h="320"></canvas></div>
@@ -504,6 +504,51 @@ function rightAxis(f, lo, hi, fmt) {
   return Y2;
 }
 const acol = (k) => CSS("--a" + (k % 8 + 1));
+/* The events worth seeing on a chart, drawn the same way everywhere: a ring
+   of the page colour keeps them readable on any fill. */
+const EVMARK = { payout: ["--good", "payout"], dead: ["--crit", "challenge blown"], pass: ["pass", "phase passed"],
+  rebuy: ["plus", "new challenge bought"], landed: ["--good", "payout landed in the float"], liq: ["--crit", "float liquidated"],
+  deadlock: ["--crit", "fleet deadlocked"] };
+function glyph(x, kind, cx, cy, r) {
+  // Fixed colours, not theme tokens: they sit on mid-tone cells in both themes.
+  const ring = "#ffffff", ink = "#151515";
+  x.save(); x.lineWidth = 1.6; x.strokeStyle = ring;
+  if (kind === "pass") {
+    x.beginPath(); x.moveTo(cx, cy - r); x.lineTo(cx + r, cy + r * 0.8); x.lineTo(cx - r, cy + r * 0.8); x.closePath();
+    x.fillStyle = ink; x.fill(); x.stroke();
+  } else if (kind === "rebuy") {
+    x.lineWidth = 2.4; x.strokeStyle = ring; x.beginPath(); x.moveTo(cx - r, cy); x.lineTo(cx + r, cy); x.moveTo(cx, cy - r); x.lineTo(cx, cy + r); x.stroke();
+    x.lineWidth = 1.4; x.strokeStyle = ink; x.stroke();
+  } else if (kind === "deadlock") {
+    x.fillStyle = CSS("--crit"); x.fillRect(cx - r, cy - r, 2 * r, 2 * r); x.strokeRect(cx - r, cy - r, 2 * r, 2 * r);
+  } else {
+    x.beginPath(); x.arc(cx, cy, r, 0, 7); x.fillStyle = CSS(EVMARK[kind][0]); x.fill(); x.stroke();
+    if (kind === "landed" || kind === "payout") { x.fillStyle = ring; x.font = "bold " + Math.round(r * 1.5) + "px " + CSS("--font"); x.textAlign = "center"; x.textBaseline = "middle"; x.fillText("$", cx, cy + 0.5); }
+  }
+  x.restore();
+}
+const markLegend = (kinds) => kinds.map((k) => `<span><canvas class="mk" data-mk="${k}" width="14" height="14" style="width:14px;height:14px;display:inline-block;vertical-align:middle;margin-inline-end:5px"></canvas>${EVMARK[k][1]}</span>`).join("");
+function paintMarkLegends() {
+  document.querySelectorAll("canvas.mk").forEach((cv) => { const x = cv.getContext("2d"); x.clearRect(0, 0, 14, 14); glyph(x, cv.dataset.mk, 7, 7, 4.5); });
+}
+/* Each day's events for one account, in order, deduplicated by kind. */
+function dayMarks(A) {
+  const out = new Map(), keep = ["pass", "payout", "dead", "rebuy"];
+  for (const e of A.ev) if (keep.includes(e.kind)) { const a = out.get(e.day) || []; if (!a.includes(e.kind)) a.push(e.kind); out.set(e.day, a); }
+  return out;
+}
+function dayEventsTip(day) {
+  const rows = [];
+  FL.accts.forEach((A) => (dayMarks(A).get(day) || []).forEach((k) => rows.push(["A" + (A.i + 1), EVMARK[k][1]])));
+  (fleetMarks().get(day) || []).forEach((k) => rows.push(["float", EVMARK[k][1]]));
+  return rows.length ? '<div class="h" style="margin-top:6px">Today</div>' + rows.map(([a, t]) => kv(a, esc(t))).join("") : "";
+}
+function fleetMarks() {
+  const out = new Map(), add = (d, k) => { const a = out.get(d) || []; if (!a.includes(k)) a.push(k); out.set(d, a); };
+  for (const e of FL.F.ev) if (e.kind === "landed" || e.kind === "liq") add(e.day, e.kind);
+  const m = /deadlocked on day (\d+)/.exec(FL.ending || ""); if (m) add(Number(m[1]), "deadlock");
+  return out;
+}
 const ENDED = new Set(["graduated", "liquidated", "stuck", "gave up", "deadlocked", "out of calendar"]);
 const dollars = (A, pctv) => A.p.size * (1 + pctv / 100);
 const dashSwatch = (v) => `<i style="background:repeating-linear-gradient(90deg,${v} 0 4px,transparent 4px 7px)"></i>`;
@@ -751,6 +796,8 @@ const LANE = { eval: ["evaluation", "--s1"], funded: ["funded", "--s3"], waiting
   hold: ["target made, waiting days", "--ink3"], blocked: ["float short", "--warn"], queued: ["waiting to buy", "--wait"], naked: ["traded unhedged", "--s2"],
   graduated: ["graduated", "--good"], liquidated: ["liquidated", "--crit"], stuck: ["stuck", "--crit"], "gave up": ["gave up", "--crit"],
   deadlocked: ["deadlocked", "--crit"], "out of calendar": ["out of calendar", "--ink3"] };
+$("markLegend").innerHTML = markLegend(["payout", "dead", "pass", "rebuy", "landed", "liq", "deadlock"]);
+paintMarkLegends();
 $("laneLegend").innerHTML = ["eval", "funded", "waiting", "hold", "blocked", "queued", "naked", "graduated", "liquidated"]
   .map((k) => `<span><i style="background:var(${LANE[k][1]})"></i>${LANE[k][0]}</span>`).join("");
 function runFleetOnce() {
@@ -768,23 +815,38 @@ function drawFleet() {
 }
 function drawFleetWide() {
   const H = FL.hist, n = H.length, cv = $("cLanes"), rowH = LANE_H;
-  cv.dataset.h = FL.n * (rowH + 6) + 34;
+  cv.dataset.h = FL.n * (rowH + 6) + 34 + 22;
   const c = canvas(cv);
   if (c) {
     c.x.clearRect(0, 0, c.w, c.h);
     c.x.font = "11px " + CSS("--mono");
-    const cw = span(c.w) / n;
+    const cw = span(c.w) / n, idx = new Map(H.map((q, i) => [q.day, i]));
+    const r0 = Math.min(6, rowH / 4);
+    const put = (marks, y, h) => marks.forEach((kinds, day) => {
+      const i = idx.get(day); if (i == null) return;
+      const step = Math.min(cw / (kinds.length + 1), 2.6 * r0);
+      kinds.forEach((k, j) => glyph(c.x, k, PAD.l + i * cw + cw / 2 + (j - (kinds.length - 1) / 2) * step, y + h / 2, r0));
+    });
     FL.accts.forEach((A, r) => {
       const y = 6 + r * (rowH + 6);
       c.x.fillStyle = acol(r); c.x.textAlign = "right"; c.x.textBaseline = "middle";
       c.x.fillText("A" + (r + 1), PAD.l - 8, y + rowH / 2);
       A.lane.forEach((q, i) => { c.x.fillStyle = CSS((LANE[q.s] || ["", "--ink3"])[1]); c.x.fillRect(PAD.l + i * cw, y, Math.max(1, cw - 0.5), rowH); });
+      put(dayMarks(A), y, rowH);
     });
+    const yF = 6 + FL.n * (rowH + 6), hF = 14;
+    c.x.fillStyle = CSS("--ink3"); c.x.textAlign = "right"; c.x.textBaseline = "middle"; c.x.font = "10px " + CSS("--mono");
+    c.x.fillText("float", PAD.l - 8, yF + hF / 2);
+    c.x.fillStyle = CSS("--sunk"); c.x.fillRect(PAD.l, yF, n * cw, hF);
+    put(fleetMarks(), yF, hF);
+    c.x.font = "11px " + CSS("--mono");
     c.x.textBaseline = "top"; c.x.fillStyle = CSS("--ink3");
     dayTicks(n, (i) => "d" + H[i].day, c.w).forEach(([px, s]) => { c.x.textAlign = px > c.w - 40 ? "right" : "center"; c.x.fillText(s, px, c.h - 18); });
   }
   $("floatLegend").innerHTML = `<span><i style="background:var(--s1)"></i>hedge balance (left)</span><span><i style="background:repeating-linear-gradient(90deg,var(--s1) 0 2px,transparent 2px 5px)"></i>lowest in the day</span><span><i style="background:var(--warn)"></i>needed for the next trades</span><span><i style="background:var(--crit)"></i>floor</span>`
-    + FL.accts.map((A, k) => `<span>${dashSwatch(acol(k))}A${k + 1} balance, every trade (right)</span>`).join("");
+    + FL.accts.map((A, k) => `<span>${dashSwatch(acol(k))}A${k + 1} balance, every trade (right)</span>`).join("")
+    + markLegend(["landed", "liq", "deadlock"]) + `<span><canvas class="mk" data-mk="payout" width="14" height="14" style="width:14px;height:14px;display:inline-block;vertical-align:middle;margin-inline-end:5px"></canvas>a payout claimed (bottom)</span>`;
+  paintMarkLegends();
   const vs = H.map((q) => q.bal).concat(H.map((q) => q.need), H.map((q) => q.dayLow), [D.f.floor]);
   const f = frame($("cFloat"), Math.min(0, ...vs), Math.max(...vs), usd, (w) => dayTicks(n, (i) => "d" + H[i].day, w));
   if (!f) return;
@@ -799,6 +861,9 @@ function drawFleetWide() {
   stroke(f.x, [[PAD.l, f.Y(D.f.floor)], [f.w - PAD.r, f.Y(D.f.floor)]], CSS("--crit"), 1.4, [5, 4]);
   stroke(f.x, H.map((q, i) => [X(i), f.Y(q.need)]), CSS("--warn"), 1.5);
   stroke(f.x, H.map((q, i) => [X(i), f.Y(q.bal)]), CSS("--s1"), 2.6);
+  const idx = new Map(H.map((q, i) => [q.day, i]));
+  fleetMarks().forEach((kinds, day) => { const i = idx.get(day); if (i != null) kinds.forEach((k, j) => glyph(f.x, k, X(i) + j * 12, f.Y(H[i].bal), 6)); });
+  FL.accts.forEach((A) => dayMarks(A).forEach((kinds, day) => { const i = idx.get(day); if (i != null && kinds.includes("payout")) glyph(f.x, "payout", X(i), f.h - PAD.b - 8, 4); }));
 }
 $("bFleet").onclick = () => { $("fseed").value = randomSeed(); if (!problems().length) runFleetOnce(); };
 $("fseed").onchange = () => { if (!problems().length) runFleetOnce(); };
@@ -1149,7 +1214,7 @@ const cellAt = (e, id) => wide(() => {
   if (!FL) return;
   const i = cellAt(e, id).i, h = FL.hist[i];
   showTip(`<div class="h">day ${h.day}, float ${usd(h.bal)}</div>` + (h.pending > 0 ? kv("payouts on the way", usd(h.pending)) : "")
-    + FL.accts.map((A) => { const q = A.lane[i]; return q ? kv("A" + (A.i + 1) + " " + (LANE[q.s] || [q.s])[0], q.s === "blocked" ? "needs " + usd(q.need) + ", free " + usd(q.free) : ENDED.has(q.s) ? "" : usd(dollars(A, q.prop)) + " · " + pt(q.prop) + " of " + pt(q.target)) : ""; }).join("") + '<div class="muted" style="display:block;margin-top:4px">Click a square for the day in full.</div>', e);
+    + FL.accts.map((A) => { const q = A.lane[i]; return q ? kv("A" + (A.i + 1) + " " + (LANE[q.s] || [q.s])[0], q.s === "blocked" ? "needs " + usd(q.need) + ", free " + usd(q.free) : ENDED.has(q.s) ? "" : usd(dollars(A, q.prop)) + " · " + pt(q.prop) + " of " + pt(q.target)) : ""; }).join("") + dayEventsTip(h.day) + '<div class="muted" style="display:block;margin-top:4px">Click a square for the day in full.</div>', e);
 }));
 document.querySelectorAll("canvas").forEach((c) => c.addEventListener("pointerleave", hideTip));
 
@@ -1195,11 +1260,12 @@ function openDay(row, i) {
     + `<div class="lines">${lines.map(([k, v]) => `<div class="ln"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>`
     + `<h2 style="margin-top:14px">Up to day ${h.day}</h2><div class="legend"><span><i style="background:var(--s1)"></i>hedge balance (left)</span>`
     + `<span><i style="background:repeating-linear-gradient(90deg,var(--s1) 0 2px,transparent 2px 5px)"></i>hedge, lowest in the day</span><span><i style="background:${acol(A.i)}"></i>A${A.i + 1} balance, every trade (right)</span><span><i style="background:var(--crit)"></i>fail line</span><span><i style="background:var(--good)"></i>target</span><span><i style="background:var(--ink3)"></i>today</span></div>`
-    + `<div class="legend">${STAGE_KEY.map(([k, t]) => `<span><i style="height:10px;background:${stageFill(k, 0.35)}"></i>${t}</span>`).join("")}<span><i style="background:var(--good)"></i>passed</span><span><i style="background:var(--crit)"></i>failed, next bought</span></div>`
+    + `<div class="legend">${STAGE_KEY.map(([k, t]) => `<span><i style="height:10px;background:${stageFill(k, 0.35)}"></i>${t}</span>`).join("")}<span><i style="background:var(--good)"></i>passed</span><span><i style="background:var(--crit)"></i>failed, next bought</span>${markLegend(["payout", "dead", "pass", "rebuy"])}</div>`
     + `<canvas id="dChart" data-h="230"></canvas>`
     + (ev.length ? `<h2 style="margin-top:14px">What happened, in order</h2><div class="scroll"><table class="tbl"><tr><th>#</th><th>event</th><th>stage</th><th>risk / aim</th><th>prop</th><th>hedge</th><th>profit after</th><th>fail line</th><th>to win back</th></tr>${rows}</table></div>`
       + `<p class="muted">Profit, risk and the fail line are % of the account. A pass or a death starts a new stage at 0, so the profit in the hover box can drop from one day to the next without a losing trade.</p>` : "");
   $("day").hidden = false;
+  paintMarkLegends();
   drawDayChart();
   $("dClose").focus();
 }
@@ -1281,6 +1347,14 @@ function drawDayChart() {
           if (p.kind === "win" || p.kind === "loss") { f.x.fillStyle = acol(A.i); f.x.beginPath(); f.x.arc(p.x, Y2(dollars(A, p.prop)), 2.5, 0, 7); f.x.fill(); }
         });
       });
+      segs.forEach((g, j) => {
+        const prev = j > 0 ? segs[j - 1].pts[segs[j - 1].pts.length - 1] : null;
+        g.pts.forEach((p, k) => {
+          if (p.kind === "pass" && prev) glyph(f.x, "pass", p.x, Y2(dollars(A, prev.prop)), 6);
+          else if (p.kind === "rebuy") glyph(f.x, "rebuy", p.x, Y2(dollars(A, p.prop)), 5);
+          else if (p.kind === "dead" || p.kind === "payout") glyph(f.x, p.kind, p.x, Y2(dollars(A, p.prop)), 6);
+        });
+      });
     }
     stroke(f.x, H.slice(0, at + 1).map((q, i) => [X(i), f.Y(q.dayLow)]), CSS("--s1"), 1, [2, 3]);
     stroke(f.x, H.slice(0, at + 1).map((q, i) => [X(i), f.Y(q.bal)]), CSS("--s1"), 2.4);
@@ -1338,6 +1412,7 @@ function showTab(name) {
   if (name === "sum" && !problems().length && (!MC || MC.key !== mcKey()) && !mcStop) runMC();
 }
 function redraw() {
+  paintMarkLegends();
   if (D.tab === "sum") { if (MC) paintMC(); }
   else if (D.tab === "run") drawRun();
   else if (D.tab === "fleet") { drawFleet(); drawDayChart(); }
