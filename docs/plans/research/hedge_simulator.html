@@ -978,7 +978,7 @@ $("cHeat").addEventListener("pointermove", (e) => {
   const z = r.grid[i][j];
   showTip(`<div class="h">${CURVE_N[i]} accounts on ${usd(r.floats[j])}</div>` + kv("deadlocked or liquidated", pc(z.bad)) + kv("graduate", pc(z.grad, 0)) + kv("days per graduation", n0(z.perGrad)), e);
 });
-$("cHeat").addEventListener("pointerleave", hideTip);
+$("cHeat").addEventListener("pointerleave", () => hideTip());
 
 /* ---------- hover --------------------------------------------------------- */
 function showTip(html, e) {

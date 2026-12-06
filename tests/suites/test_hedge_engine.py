@@ -74,3 +74,13 @@ def test_firm_lab_and_the_simulator_agree(ran, name):
     assert s["float_p95"] == pytest.approx(x["p95"], rel=0.12)
     assert s["net_mean"] == pytest.approx(x["net"], abs=90)
     assert s["hole_p95"] == pytest.approx(x["hole"], rel=0.3, abs=30)
+
+
+def test_the_page_loads():
+    """Runs the page's scripts top to bottom on a fake DOM. A syntax check
+    cannot see a name used before it is defined, and that blanks the page."""
+    page = os.path.join(HERE, "..", "..", "docs", "plans", "research",
+                        "hedge_simulator.html")
+    r = subprocess.run(["node", os.path.join(HERE, "hedge_page_load.js"), page],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr[-2000:]
