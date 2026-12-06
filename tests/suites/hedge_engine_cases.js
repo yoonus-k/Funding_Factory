@@ -443,6 +443,31 @@ test("routing: adaptive deadlocks less than turns on a tight float", () => {
   const a = E.mcFleets(list, F({ float: 3000, n: 5 }), 200, 3), b = E.mcFleets(list, F({ float: 3000, n: 5, order: "adaptive" }), 200, 3);
   ok(b.deadlock < a.deadlock, "adaptive " + b.deadlock + " against turns " + a.deadlock);
 });
+test("the record: a pass and a payout touch the target, a death touches the line", () => {
+  const dd = (p, d) => Object.assign({}, p, { phases: p.phases.map((x) => Object.assign({}, x, { dd: d })), funded: Object.assign({}, p.funded, { dd: d }) });
+  const prods = Object.values(E.PRESETS).concat([dd(E.PRESETS.fn2, "close"), dd(E.PRESETS.fn2, "intraday")]);
+  let passes = 0, deaths = 0;
+  for (const p of prods) for (const order of ["turns", "adaptive"]) for (let seed = 1; seed <= 4; seed++) {
+    const r = E.runFleet(three(p, T({ kpol: "dynamic" })), F({ float: 6000, order, seed }), true);
+    for (const A of r.accts) {
+      let last = null, key = null, line = null;
+      for (const e of A.ev) {
+        const k = e.attempt + "|" + e.pi + "|" + e.funded;
+        if (k !== key) { key = k; line = e.line; }
+        ok(e.line >= line - 1e-9, "the fail line moved down inside a stage");
+        line = e.line;
+        if (e.kind === "win" || e.kind === "loss") {
+          last = e;
+          if (!e.unhedged && e.kUsed > 0) ok(e.kind === "win" ? e.hedge <= 1e-9 : e.hedge >= -1e-9, "the hedge moved with the prop");
+        }
+        if (e.kind === "pass" || e.kind === "payout") { passes++; ok(last && last.kind === "win" && last.prop >= last.target - 1e-6, e.kind + " without touching the target"); }
+        if (e.kind === "dead" && !/out of time/.test(e.label)) { deaths++; ok(last && last.prop <= last.line + 1e-6, "a death above the line"); }
+      }
+    }
+    ok(r.hist.every((h) => h.dayLow <= h.bal + 1e-9), "the day's low above its close");
+  }
+  ok(passes > 50 && deaths > 50, "too little to look at: " + passes + " passes, " + deaths + " deaths");
+});
 test("routing: unknown rules are refused", () => {
   ok(E.check(E.PRESETS.fn1, T(), F({ order: "best" })).some((b) => b.field === "routing"), "order");
   ok(E.check(E.PRESETS.fn1, T(), F({ fanout: 0 })).some((b) => b.field === "copies"), "fanout");

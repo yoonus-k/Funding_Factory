@@ -781,18 +781,19 @@ function drawFleetWide() {
     c.x.textBaseline = "top"; c.x.fillStyle = CSS("--ink3");
     dayTicks(n, (i) => "d" + H[i].day, c.w).forEach(([px, s]) => { c.x.textAlign = px > c.w - 40 ? "right" : "center"; c.x.fillText(s, px, c.h - 18); });
   }
-  $("floatLegend").innerHTML = `<span><i style="background:var(--s1)"></i>hedge balance (left)</span><span><i style="background:var(--warn)"></i>needed for the next trades</span><span><i style="background:var(--crit)"></i>floor</span>`
-    + FL.accts.map((A, k) => `<span>${dashSwatch(acol(k))}A${k + 1} balance (right)</span>`).join("");
-  const vs = H.map((q) => q.bal).concat(H.map((q) => q.need), [D.f.floor]);
+  $("floatLegend").innerHTML = `<span><i style="background:var(--s1)"></i>hedge balance (left)</span><span><i style="background:repeating-linear-gradient(90deg,var(--s1) 0 2px,transparent 2px 5px)"></i>lowest in the day</span><span><i style="background:var(--warn)"></i>needed for the next trades</span><span><i style="background:var(--crit)"></i>floor</span>`
+    + FL.accts.map((A, k) => `<span>${dashSwatch(acol(k))}A${k + 1} balance, every trade (right)</span>`).join("");
+  const vs = H.map((q) => q.bal).concat(H.map((q) => q.need), H.map((q) => q.dayLow), [D.f.floor]);
   const f = frame($("cFloat"), Math.min(0, ...vs), Math.max(...vs), usd, (w) => dayTicks(n, (i) => "d" + H[i].day, w));
   if (!f) return;
   const X = (i) => midX(i, n, f.w);
-  const rv = [];
-  FL.accts.forEach((A) => A.lane.forEach((q) => { if (!ENDED.has(q.s)) rv.push(dollars(A, q.prop)); }));
+  const segsOf = FL.accts.map((A) => propSteps(A, n, f.w, n - 1)), rv = [];
+  segsOf.forEach((segs, k) => segs.forEach((g) => g.pts.forEach((p) => rv.push(dollars(FL.accts[k], p.prop)))));
   if (rv.length) {
     const Y2 = rightAxis(f, Math.min(...rv), Math.max(...rv), usd);
-    FL.accts.forEach((A, k) => stroke(f.x, A.lane.map((q, i) => ENDED.has(q.s) ? null : [X(i), Y2(dollars(A, q.prop))]), acol(k), 1.5, [5, 4]));
+    segsOf.forEach((segs, k) => segs.forEach((g) => stroke(f.x, stepPath(g, (p) => dollars(FL.accts[k], p.prop), Y2, true), acol(k), 1.5, [5, 4])));
   }
+  stroke(f.x, H.map((q, i) => [X(i), f.Y(q.dayLow)]), CSS("--s1"), 1, [2, 3]);
   stroke(f.x, [[PAD.l, f.Y(D.f.floor)], [f.w - PAD.r, f.Y(D.f.floor)]], CSS("--crit"), 1.4, [5, 4]);
   stroke(f.x, H.map((q, i) => [X(i), f.Y(q.need)]), CSS("--warn"), 1.5);
   stroke(f.x, H.map((q, i) => [X(i), f.Y(q.bal)]), CSS("--s1"), 2.6);
@@ -1191,7 +1192,7 @@ function openDay(row, i) {
   $("dayBody").innerHTML = (ev.length ? "" : `<p class="muted">${esc(why[q.s] || "Nothing happened on this account today.")}</p>`)
     + `<div class="lines">${lines.map(([k, v]) => `<div class="ln"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>`
     + `<h2 style="margin-top:14px">Up to day ${h.day}</h2><div class="legend"><span><i style="background:var(--s1)"></i>hedge balance (left)</span>`
-    + `<span>${dashSwatch(acol(A.i))}A${A.i + 1} balance (right)</span><span><i style="background:var(--crit)"></i>fail line</span><span><i style="background:var(--good)"></i>target</span><span><i style="background:var(--ink3)"></i>today</span></div>`
+    + `<span><i style="background:repeating-linear-gradient(90deg,var(--s1) 0 2px,transparent 2px 5px)"></i>hedge, lowest in the day</span><span><i style="background:${acol(A.i)}"></i>A${A.i + 1} balance, every trade (right)</span><span><i style="background:var(--crit)"></i>fail line</span><span><i style="background:var(--good)"></i>target</span><span><i style="background:var(--ink3)"></i>today</span></div>`
     + `<div class="legend">${STAGE_KEY.map(([k, t]) => `<span><i style="height:10px;background:${stageFill(k, 0.35)}"></i>${t}</span>`).join("")}<span><i style="background:var(--good)"></i>passed</span><span><i style="background:var(--crit)"></i>failed, next bought</span></div>`
     + `<canvas id="dChart" data-h="230"></canvas>`
     + (ev.length ? `<h2 style="margin-top:14px">What happened, in order</h2><div class="scroll"><table class="tbl"><tr><th>#</th><th>event</th><th>stage</th><th>risk / aim</th><th>prop</th><th>hedge</th><th>profit after</th><th>fail line</th><th>to win back</th></tr>${rows}</table></div>`
@@ -1204,46 +1205,82 @@ function openDay(row, i) {
 const STAGE_KEY = [["p1", "phase 1"], ["p2", "phase 2"], ["funded", "funded"], ["off", "done or waiting"]];
 const stageOf = (A, q) => ENDED.has(q.s) ? "off" : q.funded ? "funded" : q.pi >= 1 ? "p2" : "p1";
 const stageFill = (k, a) => { const c = CSS({ p1: "--s1", p2: "--a3", funded: "--good", off: "--ink3" }[k]); return hexMix(c, c, 0).replace("rgb(", "rgba(").replace(")", "," + a + ")"); };
-function drawStages(f, A, n, upto) {
-  const cw = span(f.w) / n, x0 = (i) => PAD.l + i * cw, top = PAD.t, bot = f.h - PAD.b;
-  let start = 0;
-  f.x.font = "10px " + CSS("--font"); f.x.textBaseline = "top"; f.x.textAlign = "left";
-  for (let i = 1; i <= upto + 1; i++) {
-    const q = A.lane[i], p = A.lane[i - 1];
-    const same = i <= upto && q && stageOf(A, q) === stageOf(A, p) && q.attempt === p.attempt;
-    if (same) continue;
-    const k = stageOf(A, p);
-    f.x.fillStyle = stageFill(k, k === "off" ? 0.06 : 0.11);
-    f.x.fillRect(x0(start), top, (i - start) * cw, bot - top);
-    const w = (i - start) * cw, name = k === "off" ? "" : (k === "funded" ? "Funded" : k === "p2" ? "P2" : "P1") + " · #" + p.attempt;
-    if (name && w > f.x.measureText(name).width + 8) { f.x.fillStyle = CSS("--ink2"); f.x.fillText(name, x0(start) + 4, top + 3); }
-    if (i <= upto && q) {
-      const failed = q.attempt !== p.attempt || ENDED.has(q.s) && q.s !== "graduated";
-      stroke(f.x, [[x0(i), top], [x0(i), bot]], CSS(failed ? "--crit" : "--good"), 1.6);
+/* An account trade by trade, from its events, so a target touched and passed
+   in the same moment still shows: an end-of-day point is already the next
+   stage. Each day's events sit inside that day's cell, in order. Returns the
+   stages as segments of steps. `last` is the last day index drawn. */
+function propSteps(A, n, w, last) {
+  const H = FL.hist, cw = span(w) / n, idx = new Map(H.map((q, i) => [q.day, i]));
+  const ev = A.ev.filter((e) => idx.has(e.day) && idx.get(e.day) <= last);
+  const perDay = new Map();
+  ev.forEach((e) => perDay.set(e.day, (perDay.get(e.day) || 0) + 1));
+  const seen = new Map(), segs = [];
+  let cur = null;
+  for (const e of ev) {
+    const i = idx.get(e.day), k = seen.get(e.day) || 0;
+    seen.set(e.day, k + 1);
+    const x = PAD.l + i * cw + cw * (k + 1) / (perDay.get(e.day) + 1);
+    const key = e.attempt + "|" + e.pi + "|" + e.funded;
+    if (!cur || cur.key !== key) {
+      cur = { key, attempt: e.attempt, pi: e.pi, funded: e.funded, x0: x, pts: [], ended: false, from: cur };
+      segs.push(cur);
     }
-    start = i;
+    cur.pts.push({ x, prop: e.prop, line: e.line, target: e.target, kind: e.kind });
+    if (e.kind === "dead" || e.kind === "graduated" || e.kind === "liquidated" || e.kind === "stuck" || e.kind === "gave up") cur.ended = true;
   }
+  const right = PAD.l + (last + 1) * cw;
+  segs.forEach((g, j) => { g.x1 = j + 1 < segs.length ? segs[j + 1].x0 : right; });
+  return segs;
 }
-/* The float and this account from day 1 to the day shown. The axes cover the
-   whole run, so stepping through the days the lines grow into a fixed frame. */
+/* Steps: the value holds until the next trade changes it. */
+function stepPath(g, get, Y, toEnd) {
+  const out = [];
+  g.pts.forEach((p, j) => {
+    const v = get(p);
+    if (v == null) { out.push(null); return; }
+    if (j > 0 && out.length && out[out.length - 1]) out.push([p.x, out[out.length - 1][1]]);
+    out.push([p.x, Y(v)]);
+  });
+  if (toEnd && !g.ended && out.length && out[out.length - 1]) out.push([g.x1, out[out.length - 1][1]]);
+  return out;
+}
+const segStage = (g) => g.funded ? "funded" : g.pi >= 1 ? "p2" : "p1";
+function drawStages(f, segs) {
+  const top = PAD.t, bot = f.h - PAD.b;
+  f.x.font = "10px " + CSS("--font"); f.x.textBaseline = "top"; f.x.textAlign = "left";
+  segs.forEach((g, j) => {
+    const k = segStage(g), end = g.ended ? g.pts[g.pts.length - 1].x : g.x1;
+    f.x.fillStyle = stageFill(k, 0.11); f.x.fillRect(g.x0, top, end - g.x0, bot - top);
+    if (g.ended && g.x1 > end) { f.x.fillStyle = stageFill("off", 0.06); f.x.fillRect(end, top, g.x1 - end, bot - top); }
+    const name = (k === "funded" ? "Funded" : k === "p2" ? "P2" : "P1") + " · #" + g.attempt;
+    if (end - g.x0 > f.x.measureText(name).width + 8) { f.x.fillStyle = CSS("--ink2"); f.x.fillText(name, g.x0 + 4, top + 3); }
+    if (j > 0) stroke(f.x, [[g.x0, top], [g.x0, bot]], CSS(g.attempt !== segs[j - 1].attempt ? "--crit" : "--good"), 1.6);
+  });
+}
 function drawDayChart() {
   if (!DAY || !FL) return;
   wide(() => {
     const H = FL.hist, n = H.length, A = FL.accts[DAY.row], at = DAY.i;
-    const vs = H.map((q) => q.bal).concat([D.f.floor]);
+    const vs = H.map((q) => q.dayLow).concat(H.map((q) => q.bal), [D.f.floor]);
     const f = frame($("dChart"), Math.min(0, ...vs), Math.max(...vs), usd, (w) => dayTicks(n, (i) => "d" + H[i].day, w));
     if (!f) return;
-    const X = (i) => midX(i, n, f.w), live = (q) => !ENDED.has(q.s);
-    const rv = [];
-    A.lane.forEach((q) => { if (live(q)) { rv.push(dollars(A, q.prop), dollars(A, q.line)); if (q.target != null) rv.push(dollars(A, q.target)); } });
-    drawStages(f, A, n, at);
+    const X = (i) => midX(i, n, f.w);
+    const all = propSteps(A, n, f.w, n - 1), segs = propSteps(A, n, f.w, at), rv = [];
+    all.forEach((g) => g.pts.forEach((p) => { rv.push(dollars(A, p.prop), dollars(A, p.line)); if (p.target != null) rv.push(dollars(A, p.target)); }));
+    drawStages(f, segs);
     stroke(f.x, [[X(at), PAD.t], [X(at), f.h - PAD.b]], CSS("--ink3"), 1.2, [3, 3]);
     if (rv.length) {
-      const Y2 = rightAxis(f, Math.min(...rv), Math.max(...rv), usd), upto = A.lane.slice(0, at + 1);
-      stroke(f.x, upto.map((q, i) => live(q) && q.target != null ? [X(i), Y2(dollars(A, q.target))] : null), CSS("--good"), 1.2, [6, 4]);
-      stroke(f.x, upto.map((q, i) => live(q) ? [X(i), Y2(dollars(A, q.line))] : null), CSS("--crit"), 1.4);
-      stroke(f.x, upto.map((q, i) => live(q) ? [X(i), Y2(dollars(A, q.prop))] : null), acol(A.i), 2, [5, 4]);
+      const Y2 = rightAxis(f, Math.min(...rv), Math.max(...rv), usd);
+      segs.forEach((g) => {
+        stroke(f.x, stepPath(g, (p) => p.target == null ? null : dollars(A, p.target), Y2, true), CSS("--good"), 1.2, [6, 4]);
+        stroke(f.x, stepPath(g, (p) => dollars(A, p.line), Y2, true), CSS("--crit"), 1.4);
+        stroke(f.x, stepPath(g, (p) => dollars(A, p.prop), Y2, true), acol(A.i), 2);
+        g.pts.forEach((p) => {
+          if (p.kind === "win" || p.kind === "loss") { f.x.fillStyle = acol(A.i); f.x.beginPath(); f.x.arc(p.x, Y2(dollars(A, p.prop)), 2.5, 0, 7); f.x.fill(); }
+        });
+      });
     }
+    stroke(f.x, H.slice(0, at + 1).map((q, i) => [X(i), f.Y(q.dayLow)]), CSS("--s1"), 1, [2, 3]);
     stroke(f.x, H.slice(0, at + 1).map((q, i) => [X(i), f.Y(q.bal)]), CSS("--s1"), 2.4);
   });
 }

@@ -401,6 +401,9 @@
     F.cash = F.accts.reduce((s, a) => s + a.cash, 0);
     const all = F.banks.reduce((s, q) => s + q.bal - q.start, 0) + F.cash - dip;
     F.low = Math.min(F.low, all);
+    // The day's own low, open trades included: an end-of-day balance hides it.
+    const now = F.banks.reduce((s, q) => s + q.bal, 0) - dip;
+    F.dayLow = F.dayLow == null ? now : Math.min(F.dayLow, now);
   }
   function hedge(A, amount) {
     A.bank.bal += amount; A.lbal += amount; A.made += amount; A.got += amount;
@@ -851,10 +854,12 @@
       const tr = nextTrade(a);
       return tr ? needFor(a, tr) : 0;
     };
-    F.hist.push({ day: F.day, bal: F.banks.reduce((s, b) => s + b.bal, 0),
+    const bal = F.banks.reduce((s, b) => s + b.bal, 0);
+    F.hist.push({ day: F.day, bal, dayLow: Math.min(bal, F.dayLow == null ? bal : F.dayLow),
       low: F.banks.reduce((s, b) => s + b.low, 0), cash: F.cash,
       need: F.accts.reduce((s, a) => s + want(a), 0),
       pending: F.pending.reduce((s, q) => s + q.amount, 0) });
+    F.dayLow = null;
     for (const A of F.accts) {
       A.lane.push({ s: !A.live ? A.outcome
         : A.wasNaked ? "naked" : A.traded ? (isFunded(A) ? "funded" : "eval")
