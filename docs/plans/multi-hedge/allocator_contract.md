@@ -171,7 +171,7 @@ account and offer the trade to the next one in their order.
 | `least-need` | smallest need first |
 | `funded-first` | funded accounts first, then turns |
 | `random` | shuffled each trade |
-| `adaptive` | `turns` while the free float is at least `tight_at` (default 2) times the sum of every waiting account's next-trade need; `closest` below that. Recomputed before every trade |
+| `adaptive` | `turns` while the free float is at least `tight_at` (default 3) times the sum of every waiting account's next-trade need; `closest` below that. Recomputed before every trade |
 
 Two more settings change the routing: `copies` (send one trade to that many
 accounts at once, needs summed) and `admit` (§4.6). `fit: shrink` was measured
@@ -223,6 +223,39 @@ Live, `tight` is computed from the same reservation the gate uses (§4.3): free
 float = hedge equity less the floor less open reservations; need = Σ the next
 trade's reservation of every account that is live, not waiting and not
 blocked by its own daily limit.
+
+**Sweep, 7 Dec: the recommendation.** 45 scenarios, each 300 fleets: five
+products (FTMO 1-Step, FN 1-Step, FN 1-Step at risk 2 / RR 3, FN 2-Step,
+FundingPips 2-Step) × 3, 5 and 10 accounts × three floats (0.8, 1.0 and 1.3
+times the typical float that fleet draws with no limit). Every rule was ranked
+in every scenario by deadlock, then days per graduation.
+
+| rule | deadlocked, mean | worst scenario | mean rank | result vs best | days per grad vs best |
+|---|---:|---:|---:|---:|---:|
+| **adaptive, tight_at 3** | **3.3%** | **22%** | **2.5** | **−$28** | +3.1% |
+| adaptive, tight_at 2 | 4.0% | 30% | 2.8 | −$64 | +2.0% |
+| adaptive, tight_at 1.5 | 4.8% | 41% | 3.2 | −$112 | +1.6% |
+| funded-first | 6.1% | 36% | 4.4 | −$297 | +2.4% |
+| capped | 4.8% | 42% | 4.5 | −$144 | +7.5% |
+| closest | 4.0% | 27% | 4.6 | −$111 | +16.1% |
+| turns | 19.2% | 65% | 7.6 | −$1,854 | +6.0% |
+| least-need | 14.4% | 46% | 7.8 | −$1,332 | +22.0% |
+| random | 18.7% | 65% | 8.1 | −$1,778 | +10.1% |
+| spread | 22.1% | 64% | 9.4 | −$2,305 | +26.0% |
+
+tight_at 4 and 5 were then tried on the same 45: a little safer on a tight
+float (7.3% and 7.1% against 7.7%) and a little slower everywhere (all
+accounts done on day 169 and 173 against 167 on a tight float). 3 is the
+balance: almost all of the safety, almost none of the delay.
+
+By float, mean deadlocked for adaptive 3 / closest / turns:
+tight 7.7% / 9.2% / 39.7%, medium 1.9% / 2.2% / 15.6%, ample 0.3% / 0.5% / 2.4%.
+**The float matters more than the rule.** Size it from the simulator's
+"Float vs accounts" tab first (deadlock under 1 in 100 at the account count
+planned); the rule then removes most of what is left.
+
+**Recommended: `routing = adaptive`, `tight_at = 3`.** Waiting for the
+operator's confirmation before it is written as decided.
 
 **Decision pending.** Compare in the simulator (Fleet Monte Carlo → Compare
 routing rules) at the real float and account count, then write the chosen

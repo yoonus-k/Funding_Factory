@@ -78,7 +78,7 @@
   const FLEET = { n: 3, float: 8000, floor: 0, lag: 5, tpd: 2, corr: 0,
                   policy: "block", reserve: "trade", maxDays: 2000, seed: 7,
                   shared: true, payouts: "refill",
-                  order: "turns", streak: 3, tightAt: 2, fanout: 1, admit: 0, fit: "skip" };
+                  order: "turns", streak: 3, tightAt: 3, fanout: 1, admit: 0, fit: "skip" };
   /* Who gets the next trade. Each one is a rule the live router could run. */
   const ORDERS = ["turns", "closest", "capped", "spread", "least-need",
                   "funded-first", "random", "adaptive"];
@@ -726,7 +726,7 @@
     const turns = Array.from({ length: n }, (_, j) => F.accts[(F.turn + j) % n]);
     /* adaptive: turns while the free float is at least `tightAt` times what
        every waiting account's next trade needs, closest to done below that.
-       2 measured best on 6 Dec across five product settings. Finishing
+       3 measured best on 7 Dec across 45 scenarios (allocator_contract.md 4.5). Finishing
        a challenge is what brings money back, so a tight float goes to it. */
     if (o === "adaptive") o = tight(F) ? "closest" : "turns";
     if (o === "turns") return turns;
