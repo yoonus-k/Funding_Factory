@@ -23,7 +23,8 @@ Status of each rule: **live** = built, **sim** = in the simulator only,
 | K | hedge dollars per 1% of the prop account's size |
 | room | prop balance minus the fail line, in % |
 | need | what the float must be able to lose on the next trade, margin included |
-| line | the fail line; static, end of day (eod) or intraday |
+| line | the fail line; static, end of day (eod), on each close (close) or intraday |
+| flat | the account holds no position and no resting order |
 | strike | setting K |
 
 All prop figures are % of the account's starting size. Money is the hedge
@@ -83,12 +84,55 @@ target is the payout target (§4.7).
   start). If the line moved, re-strike
   `K = ratio × owed_now ÷ (room × (1 − allowance))`, with
   `owed_now = owed − made`.
+- **On each close line** (the firm trails the closed BALANCE, not equity): when
+  a trade closes and the account is flat, if the balance is a new peak, move the
+  line to `peak − mll` (capped at 0 when it stops at the start) and re-strike.
+  The line never moves while a trade is open, so this is as exact as end of
+  day: a fall to the line returns `owed`, nothing is kept. It is end of day with
+  the day shortened to one trade. See §4.2.1.
 - **Intraday line:** the line follows equity inside a trade, where K cannot
   change. Re-strike after each trade closes, if the line moved. A trade that runs
   far and reverses to the line keeps a piece of it; show the worst case per
   account (simulator: up to about one full win × K).
 - **Open trades are not resized.** A re-strike applies to the next trade. If the
   account holds a position at the close, the re-strike waits until it is flat.
+
+#### 4.2.1 On each close, step by step *(sim; new live)*
+1. The prop agent reports the close (the pair settles). The server reads the
+   prop balance **from the broker's report**, not from our sum of closes.
+2. If the account is not flat (another position or a resting order on it), stop
+   here: the line has moved at the firm, but K waits. Mark the account
+   `restrike_pending`. The gate (§4.4) refuses any new entry on it until flat.
+3. Flat: `peak = max(peak, balance)`, `line = max(line, peak − mll)`, capped at 0
+   when the firm stops the line at the start.
+4. If the line moved: `K = ratio × owed_now ÷ ((balance − line) × (1 −
+   allowance))`, rounded DOWN to the lot step, written as a new mandate version
+   with old K, new K, balance, line, owed and the closing ticket.
+5. The next entry uses the new mandate. The agent must have it before it hedges:
+   an entry whose mandate version is older than the last close is refused, not
+   hedged at the old K (old K is too BIG after a win: over-cover, invariant 4).
+6. A losing close never moves the line and never re-strikes.
+7. A partial close realises profit and can move the firm's line; treat it like
+   step 2 (wait until flat).
+
+Measured, FTMO 1-Step rules with each line type, 2,000 chains, defaults
+(2.3% cost, 4.24% allowance):
+
+| line | K | clean float | 1 in 100 float | not returned, 1 in 20 |
+|---|---|---:|---:|---:|
+| end of day | frozen | 863 | 3,275 | 673 |
+| end of day | dynamic | 1,122 | 1,883 | 72 |
+| on each close | frozen | 863 | 3,715 | 803 |
+| **on each close** | **dynamic** | **1,243** | **1,957** | **71** |
+| intraday | frozen | 863 | 5,856 | 1,111 |
+| intraday | dynamic | 1,243 | 3,729 | 91 |
+
+On each close with the dynamic K costs about what end of day does. Frozen K on
+any trailing line leaves 10× more behind; never run one frozen. The clean float
+is higher than end of day because K is re-struck after every winning trade
+rather than once a day: many small wins compound the owed more than a few
+large ones. A product with a tight line and small trades can price itself out
+entirely (no payout wins it back): Firm Lab says so before it is bought.
 - **Each re-strike is a new mandate version**, written with the old K, new K,
   room, owed and reason, in the audit log.
 - **Guards:** no re-strike when room ≤ 0 (the account is dead); none when the
@@ -114,12 +158,57 @@ trade goes to the next account in the order (§4.5); A is not held, it waits. If
 account can trade, nothing trades (§4.9). Copied trades open together, so their
 needs are summed before any of them goes.
 
-### 4.5 Who trades next *(new; measured 6 Dec)*
-**Closest to done first.** Rank every account that can trade now by
-`(remaining climb ÷ this trade's take)`, funded accounts before evaluations; ties
-go to the oldest. Skip a blocked one and offer the trade to the next.
+### 4.5 Who trades next *(sim; new live; rule not yet chosen)*
+The rule is a setting, `routing`, with these values. All of them skip a blocked
+account and offer the trade to the next one in their order.
 
-Measured, 300 fleets a row, no edge:
+| value | order |
+|---|---|
+| `turns` | round robin (what the simulator did first) |
+| `closest` | fewest trades left to done; funded before evaluations; phase 2 before phase 1 |
+| `capped` | `closest`, but after `streak` trades in a row (default 3) the same account goes last once |
+| `spread` | most trades left first (keeps every account level) |
+| `least-need` | smallest need first |
+| `funded-first` | funded accounts first, then turns |
+| `random` | shuffled each trade |
+
+Two more settings change the routing: `copies` (send one trade to that many
+accounts at once, needs summed) and `admit` (§4.6). `fit: shrink` was measured
+and does nothing useful; it stays in the simulator only.
+
+**Routing cannot create trades.** The trader takes a fixed number a day; every
+rule spends the same trades. What a rule changes is which account finishes
+first and whether the float locks up. So `closest` is close to trading one
+account at a time: a win makes it nearer, and it gets the next trade again.
+That gives the first graduation soonest and the last one latest, and the days
+per graduation barely move. **Only `copies` makes the fleet faster**, and it
+needs more float.
+
+Measured 6 Dec, 5 accounts, 2 trades a day, 300 fleets a row:
+
+| rule | FN 1-Step $4,000: deadlocked / first / all five / days per grad | FN 2-Step $4,000 | FTMO $6,000 | FundingPips 2-Step $12,000 |
+|---|---|---|---|---|
+| turns | 44.0% / 38 / 144 / 37 | 4.3% / 39 / 116 / 26 | 0% / 37 / 131 / 28 | 0% / 47 / 177 / 40 |
+| closest | 5.0% / 24 / 166 / 38 | 2.0% / 34 / 126 / 27 | 0% / 24 / 128 / 29 | 0.3% / 40 / 233 / 51 |
+| capped (3) | 6.7% / 24 / 149 / 35 | 2.0% / 34 / 120 / 26 | 0% / 25 / 128 / 28 | 1.0% / 38 / 197 / 44 |
+| spread | 35.3% / 41 / 178 / 43 | 16.0% / 46 / 134 / 30 | 0% / 42 / 132 / 29 | 0% / 48 / 233 / 51 |
+| least-need | 18.0% / 39 / 174 / 40 | 9.3% / 44 / 125 / 29 | 0% / 38 / 132 / 29 | 0.3% / 48 / 226 / 51 |
+| **funded-first** | **7.3% / 26 / 145 / 32** | **1.7% / 38 / 118 / 26** | **0% / 31 / 126 / 28** | **0.7% / 44 / 186 / 41** |
+| random | 39.3% / 42 / 159 / 40 | 7.3% / 40 / 119 / 26 | 0% / 37 / 126 / 28 | 0.7% / 50 / 191 / 43 |
+| closest, 2 copies | 82.7% / 18 / 89 / 40 | 26.3% / 33 / 101 / 23 | 0% / 26 / 79 / 19 | 0.3% / 40 / 135 / 32 |
+
+Days are fleet days; "all five" counts only fleets where all five graduated.
+Reading it: turns and spread deadlock a tight float; closest and capped fix that;
+**funded-first fixes it almost as well and keeps the fleet's pace** (fewest days
+per graduation on all four). Two copies is the fastest when the float is big
+enough (FTMO all five in 79 days against 126) and the worst when it is not.
+
+**Decision pending.** Compare in the simulator (Fleet Monte Carlo → Compare
+routing rules) at the real float and account count, then write the chosen
+value here. Until then the simulator default stays `turns` so old figures still
+reproduce.
+
+Earlier measurement, closest against turns, 300 fleets a row:
 
 | product, accounts, float | turns (today) | closest to done |
 |---|---|---|
@@ -138,10 +227,12 @@ the accounts furthest from finishing); *shrink the trade to fit* changes nothing
 In live trading this is a recommendation: the dashboard shows **"Trade next: #3"**
 and the ranked list. The trader may override; the gate still applies.
 
-### 4.6 Buying the next challenge *(new)*
-Only when `free ≥ clean-run float of that product` (Firm Lab). Otherwise the
-purchase form says how much is short. Measured: cuts deadlock by about a third on
-its own; with §4.5 it adds little, so it is a guard, not the main fix.
+### 4.6 Buying the next challenge *(sim as `admit`; new live)*
+Only when the free float carries the new challenge's first trade on top of the
+next trade of every account already on it. Otherwise the purchase form says how
+much is short. Measured: cuts deadlock by about a third with `turns`; with
+`closest` or `capped` it changes nothing (5.0% → 7.3% on FN 1-Step, noise), so
+it is a guard, not the fix.
 
 ### 4.7 Funded target and payout *(live; graduation live)*
 Target = break-even climb + cushion, tracked off owed. A payout lands after the
@@ -196,10 +287,11 @@ product it was not measured on.
 | allocator, reservations, float short hold | `factory.allocation`, `_check_alloc` | live, reserves the whole climb, not the next trade |
 | need per trade with cost and margin | — | new: replace the climb reservation as the default |
 | gate before each prop trade | — | new: the prop agent asks `POST /factory/may-trade` with account, stake, take; answer yes / blocked with free and need |
-| routing order (§4.5) | — | new: `GET /factory/next`, a card on Now and in the window |
+| routing order (§4.5) | — | new: `GET /factory/next` ranks by the chosen `routing` value; a card on Now and in the window |
+| re-strike on close (§4.2.1) | settle path, agent | new: `restrike_pending` per account; mandate version checked at entry |
 | purchase admission (§4.6) | `open_lineage` | new check |
 | dynamic K (§4.2) | `hedger`, agent | new; shadow first: compute and log, do not apply |
-| firm line type per phase | `firm` table | new columns: `dd_kind` per phase (static / eod / intraday), `dd_lock` |
+| firm line type per phase | `firm` table | new columns: `dd_kind` per phase (static / eod / close / intraday), `dd_lock`. Firm Lab already takes all four |
 | deadlock alert (§4.9) | `notify` | new |
 | payout refill and sweep (§4.7, §4.8) | `transfer_offer`, steps | live as prompts; amounts should come from `drawn` |
 
@@ -231,6 +323,14 @@ product it was not measured on.
 18. Payout cap below owed: the first payout graduates owing; say so before buying.
 19. Account reconnects with a different login: identity is the login (live).
 20. Clock: the firm's day close, not UTC midnight, for eod lines and daily limits.
+21. On each close, a close report arrives late (telemetry gap): the account is
+    `restrike_pending` until it lands; no entry is hedged at the old K.
+22. On each close, two positions on one account: the line may move at the firm
+    when the first closes; K waits until both are closed (§4.2.1 step 2).
+23. On each close, our balance and the broker's differ: use the broker's, and
+    raise the reconciliation alert; never strike off our own sum.
+24. A firm that says "trailing" without saying which: treat it as intraday (the
+    dearest) until its rules or its dashboard prove otherwise.
 
 ---
 
@@ -249,11 +349,13 @@ simulator's defaults stand and are labelled as defaults.
 ## 9. Order of work
 
 1. Simulator: the three plan items (curve, day detail, routing), so the numbers
-   above are on the page.
+   above are on the page. Routing rules and the on-close line are done (6 Dec);
+   choose the routing value (§4.5).
 2. Live, shadow: need per trade, `GET /factory/next`, dynamic K computed and
    logged but not applied.
 3. Live, compare a week of shadow against what happened.
-4. Live, on: gate per trade, routing card, dynamic K on eod lines.
+4. Live, on: gate per trade, routing card, dynamic K on eod AND on-close lines
+   (equally exact; on-close needs §4.2.1's mandate-version check).
 5. Intraday lines last.
 
 ## 10. Tests that must exist before each step ships
@@ -263,5 +365,9 @@ simulator's defaults stand and are labelled as defaults.
 - At zero friction a death returns everything, static and dynamic.
 - A re-strike never raises K above the exact figure; never happens on own P&L.
 - The gate never lets the float go below its floor, with copied trades.
-- Routing order matches the simulator's on a fixed snapshot of accounts.
+- Routing order matches the simulator's on a fixed snapshot of accounts, for
+  every `routing` value.
+- On each close: the line moves only on a flat, winning close; an entry with a
+  mandate older than the last close is refused; a death returns everything at
+  zero friction (simulator and Firm Lab both hold this).
 - Deadlock alert fires with the right amount.

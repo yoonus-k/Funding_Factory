@@ -31,8 +31,11 @@ the max loss again, so climbing `d` multiplies what is owed by `1 + g x d / room
 and it COMPOUNDS: (1 + g x d / M) ^ (T / d), or e ^ (g x T / M) in many small
 steps, against the static 1 + g x T / M. A death at the line still returns
 everything. Fewer, bigger winning days cost less. End of day it moves once a
-day; intraday it moves inside a trade, where nothing can be re-struck, so a
-trade that runs far and reverses to the line keeps a piece of it.
+day; on each close (balance trailing) it moves when a trade closes at a new
+best, so K is re-struck after that trade, exactly like end of day but once
+per winning trade; intraday it moves inside a trade, where nothing can be
+re-struck, so a trade that runs far and reverses to the line keeps a piece
+of it.
 
 **WHAT IS STILL NOT COVERED**: a daily limit or a time limit kills somewhere
 the hedge was not sized for. Those losses are shown before they are paid.
@@ -47,7 +50,7 @@ import math
 import random
 import time
 
-STATIC, EOD, INTRADAY = "static", "eod", "intraday"
+STATIC, EOD, CLOSE, INTRADAY = "static", "eod", "close", "intraday"
 MAX_STEPS = 3
 MAX_ATTEMPTS = 25
 
@@ -135,7 +138,7 @@ def clean(body: dict) -> dict:
         for k, base in default.items():
             v = src.get(k, base)
             if k == "dd":
-                if v not in (STATIC, EOD, INTRADAY):
+                if v not in (STATIC, EOD, CLOSE, INTRADAY):
                     raise BadProfile(f"{label}: unknown drawdown type")
                 d[k] = v
             else:
@@ -200,7 +203,7 @@ def _gain(p: dict, part: dict, target: float) -> float:
     """How far one step of a clean climb goes before K can be re-struck: a
     day when the line moves at the end of one, else a trade."""
     d = part["risk"] * part["rr"]
-    if part["dd"] != INTRADAY:
+    if part["dd"] not in (INTRADAY, CLOSE):
         d *= p["trades_per_day"]
     if part["consistency"] > 0:
         d = min(d, target * part["consistency"] / 100.0)
@@ -688,6 +691,11 @@ def _chain(p: dict, rnd, reach) -> dict:
                     cap_low = min(cap_low, cash + dip)
                 if part["dd"] == INTRADAY and was + ran > peak:
                     peak = was + ran
+                    line = follow(peak, line)
+                elif part["dd"] == CLOSE and prop > peak:
+                    # The closed balance is a new best: the line follows it
+                    # now, while the account is flat.
+                    peak = prop
                     line = follow(peak, line)
                 bal += moved
                 stage_made += moved

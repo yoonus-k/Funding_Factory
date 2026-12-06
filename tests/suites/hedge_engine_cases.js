@@ -357,6 +357,86 @@ test("B1 a graduated account owes nothing and its hedge is off", () => {
   }
 });
 
+// ---- trailing on each close --------------------------------------------
+const closeP = () => one({ target: 8, mll: 10, dd: "close", lock: 1, risk: 3 },
+  { mll: 10, dd: "close", lock: 1, risk: 2 });
+test("close: the line moves when a trade closes at a new best, and only then", () => {
+  const p = one({ target: 30, mll: 10, dd: "close", lock: 0, risk: 1, rr: 2 });
+  let moved = 0;
+  for (let s = 1; s < 30; s++) {
+    const ev = E.runChain(p, T({ kpol: "dynamic", tpd: 3, maxAttempts: 2 }), s, true).ev;
+    for (let i = 1; i < ev.length; i++) {
+      const e = ev[i], b = ev[i - 1];
+      if (b.kind === "dead") continue;
+      if (e.kind === "loss") near(e.line, b.line, 1e-9, "moved on a loss");
+      if (e.kind === "win") {
+        near(e.line, Math.max(b.line, e.prop - 10), 1e-9, "win");
+        if (e.line > b.line + 1e-9) moved++;
+      }
+    }
+  }
+  ok(moved > 20, "never moved");
+});
+test("close: no friction, the dynamic K returns everything", () => {
+  const m = E.mcChains(closeP(), T(Object.assign({ kpol: "dynamic" }, CLEAN)), 400, 3);
+  // Like FTMO: the last trade to the payout is cut short, so a few dollars
+  // of the climb are owed after it. Nothing is lost to a death.
+  near(m.net.mean, 0, 12, "net"); near(m.hole.p95, 0, 1e-6, "not returned");
+  ok(m.outcomes.graduated === 400, JSON.stringify(m.outcomes));
+  for (let s = 1; s < 60; s++) E.runChain(closeP(), T(Object.assign({ kpol: "dynamic" }, CLEAN)), s, true).ev.forEach((e) => {
+    if (e.cover != null && e.k > 0 && e.kind !== "dead" && e.room > 1e-6) near(e.cover, 1, 1e-6, e.kind);
+  });
+});
+test("close: small trades re-strike often and can price a product out", () => {
+  const p = one({ target: 10, mll: 6, dd: "close", lock: 1, risk: 2 }, { mll: 6, dd: "close", lock: 1, risk: 1 });
+  const t = T(Object.assign({ kpol: "dynamic" }, CLEAN));
+  ok(E.plan(p, t).climb == null, "a climb was found");
+  const q = one({ target: 10, mll: 6, dd: "eod", lock: 1, risk: 2 }, { mll: 6, dd: "eod", lock: 1, risk: 1 });
+  ok(E.plan(q, t).climb != null, "end of day has no climb either");
+});
+test("close: a frozen K leaves money behind", () => {
+  const a = E.mcChains(closeP(), T({ kpol: "stage" }), 1000, 3), b = E.mcChains(closeP(), T({ kpol: "dynamic" }), 1000, 3);
+  ok(a.hole.p95 > b.hole.p95 + 100, a.hole.p95 + " " + b.hole.p95);
+});
+
+// ---- routing ------------------------------------------------------------
+test("routing: closest first, spread last, capped after a streak", () => {
+  const f = E.newFleet(three(E.PRESETS.fn1, T()), F({ float: 1e6, order: "closest" }));
+  f.accts[1].prop = 9;
+  ok(E.rank(f)[0] === f.accts[1], "closest");
+  f.C.order = "spread"; ok(E.rank(f)[2] === f.accts[1], "spread");
+  f.C.order = "capped"; f.last = f.accts[1]; f.run = 3; ok(E.rank(f)[2] === f.accts[1], "capped");
+  f.run = 2; ok(E.rank(f)[0] === f.accts[1], "capped too soon");
+  f.C.order = "least-need"; ok(E.rank(f)[0] === f.accts[1], "least need");
+});
+test("routing: every rule keeps the float off its floor", () => {
+  for (const order of E.ORDERS) for (const x of [{}, { admit: 1 }, { fit: "shrink" }, { fanout: 2 }]) {
+    for (let s = 1; s < 25; s++) {
+      const r = E.runFleet(three(E.PRESETS.fn1, T({ cost: 4 })), F(Object.assign({ float: 3500, floor: 300, seed: s, order }, x)));
+      ok(r.liquidated === 0, order + " liquidated"); ok(r.low >= 300 - 1e-6, order + " low " + r.low);
+    }
+  }
+});
+test("routing: copies open together and go the same way", () => {
+  const r = E.runFleet(three(E.PRESETS.fn1, T()), F({ float: 1e6, fanout: 3, order: "closest", seed: 2 }), true);
+  const first = r.accts.map((A) => A.ev.find((e) => e.kind === "win" || e.kind === "loss").kind);
+  ok(new Set(first).size === 1, first.join());
+});
+test("routing: a fleet of one is the same under every rule", () => {
+  const p = E.PRESETS.fn2, t = T(), a = E.runFleet([{ p, t }], F({ float: 1e6, seed: 5 })).net;
+  for (const order of E.ORDERS) near(E.runFleet([{ p, t }], F({ float: 1e6, seed: 5, order })).net, a, 1e-9, order);
+});
+test("routing: a held purchase is not a deadlock in disguise", () => {
+  for (let s = 1; s < 40; s++) {
+    const r = E.runFleet(three(E.PRESETS.fn1, T()), F({ float: 2500, admit: 1, order: "closest", seed: s, maxDays: 3000 }));
+    ok(r.ending !== "out of calendar", "seed " + s + " ran out the calendar");
+  }
+});
+test("routing: unknown rules are refused", () => {
+  ok(E.check(E.PRESETS.fn1, T(), F({ order: "best" })).some((b) => b.field === "routing"), "order");
+  ok(E.check(E.PRESETS.fn1, T(), F({ fanout: 0 })).some((b) => b.field === "copies"), "fanout");
+});
+
 // ---- for the comparison with Firm Lab ----------------------------------
 const cmp = {};
 for (const [k, p] of ps) {

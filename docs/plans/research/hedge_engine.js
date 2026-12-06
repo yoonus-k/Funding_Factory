@@ -77,7 +77,11 @@
                   dllUse: 98, maxAttempts: 40 };
   const FLEET = { n: 3, float: 8000, floor: 0, lag: 5, tpd: 2, corr: 0,
                   policy: "block", reserve: "trade", maxDays: 2000, seed: 7,
-                  shared: true, payouts: "refill" };
+                  shared: true, payouts: "refill",
+                  order: "turns", streak: 3, fanout: 1, admit: 0, fit: "skip" };
+  /* Who gets the next trade. Each one is a rule the live router could run. */
+  const ORDERS = ["turns", "closest", "capped", "spread", "least-need",
+                  "funded-first", "random"];
   const part = (o) => Object.assign({}, PART, o);
   const firm = (o, phases, funded) => Object.assign({}, PRODUCT, o, {
     phases: phases.map(part), funded: Object.assign({}, FUNDED, funded) });
@@ -130,7 +134,7 @@
         num(x[k], name + " " + k, 0, 100);
       }
       for (const k of ["minDays", "maxDays"]) num(x[k], name + " " + k, 0, 1e5);
-      if (!["static", "eod", "intraday"].includes(x.dd)) {
+      if (!["static", "eod", "close", "intraday"].includes(x.dd)) {
         bad.push({ field: name + " drawdown", why: "is unknown" });
       }
     }
@@ -160,6 +164,10 @@
       num(f.tpd, "fleet tpd", 1, 100);
       num(f.corr, "corr", 0, 1);
       num(f.maxDays, "maxDays", 1, 1e6);
+      if (f.order != null && !ORDERS.includes(f.order)) bad.push({ field: "routing", why: "is unknown" });
+      if (f.streak != null) num(f.streak, "streak", 1, 1000);
+      if (f.fanout != null) num(f.fanout, "copies", 1, 30);
+      if (f.fit != null && !["skip", "shrink"].includes(f.fit)) bad.push({ field: "fit", why: "is unknown" });
     }
     return bad;
   }
@@ -177,7 +185,7 @@
       : pct * p.size / 100 * f.split / 100 + p.fee * f.refund / 100;
   }
   function gainPerStrike(x, t, target) {
-    let d = x.risk * x.rr * (x.dd === "intraday" ? 1 : t.tpd);
+    let d = x.risk * x.rr * (x.dd === "intraday" || x.dd === "close" ? 1 : t.tpd);
     if (x.cons > 0) d = Math.min(d, target * x.cons / 100);
     return Math.max(d, 1e-6);
   }
@@ -368,6 +376,7 @@
   }
   function end(A, outcome, why) {
     A.live = false; A.outcome = outcome; A.why = why;
+    if (outcome === "graduated") A.gradDay = A.F.day;
     if (outcome !== "graduated") A.hole = Math.max(A.hole, owedNow(A));
     note(A, outcome, why);
   }
@@ -401,6 +410,7 @@
       live: true, outcome: "", why: "", attempt: 0, trades: 0, carry: 0,
       cash: 0, lbal: 0, low: 0, hole: 0, payouts: 0, paid: 0, owing: 0,
       blocked: false, blockedTurns: 0, naked: 0, lotCarry: 0, sample: [],
+      shrunk: 0, queued: false, gradDay: null,
       tries: new Array(p.phases.length + 1).fill(0),
       passes: new Array(p.phases.length + 1).fill(0),
       lane: [], got: 0, base: 0, owed: 0, made: 0, pi: 0 };
@@ -474,6 +484,10 @@
     if (x.dd === "intraday") {
       const top = Math.max(A.peak, (w.win ? A.prop : A.prop - w.moved + gap + w.ran));
       if (top > A.peak) { A.peak = top; A.line = lift(A.line, top, x); }
+    } else if (x.dd === "close") {
+      // Trailing on the closed balance: the line stands still while a trade
+      // is open and moves when it closes at a new best. K follows it here.
+      if (A.prop > A.peak) { A.peak = A.prop; A.line = lift(A.line, A.peak, x); }
     } else if (x.dd === "static") A.peak = Math.max(A.peak, A.prop);
     const gone = A.prop <= A.line + EPS;
     if (!gone) {
@@ -606,7 +620,8 @@
     C = Object.assign({}, FLEET, C);
     const F = { C, seed: C.seed, day: 1, pending: [], turn: 0, hist: [],
       ev: [], rand: rng(C.seed, 777, 3), low: 0, cash: 0, idle: 0, frozen: 0,
-      done: false, ending: "", liquidated: 0, still: 0, rec: !!rec };
+      done: false, ending: "", liquidated: 0, still: 0, rec: !!rec,
+      pick: rng(C.seed, 778, 4), last: null, run: 0 };
     const n = list.length;
     F.banks = C.shared ? [{ bal: C.float, start: C.float, low: C.float, dead: false }]
       : list.map(() => ({ bal: C.float / n, start: C.float / n,
@@ -639,15 +654,88 @@
   /* A rebuy is bookkeeping. It happens here, BEFORE the gate, so a fresh
      challenge is checked like any other. */
   function ready(A) {
+    A.queued = false;
     if (!A.live || A.waiting != null) return null;
-    if (A.restart) { A.restart = false; buy(A); if (!A.live) return null; }
+    if (A.restart) {
+      if (A.F.C.admit && !admits(A)) { A.queued = true; A.blocked = true; return null; }
+      A.restart = false; buy(A); if (!A.live) return null;
+    }
     return nextTrade(A);
   }
+  /* Buy a new challenge only when the float can carry its first trade on
+     top of the next trade of every account already on it. */
+  function admits(A) {
+    const F = A.F, t = A.t, x = A.p.phases.length ? A.p.phases[0] : A.p.funded;
+    let others = 0;
+    for (const a of F.accts) {
+      if (a === A || a.bank !== A.bank || !a.live || a.restart || a.waiting != null) continue;
+      const tr = nextTrade(a);
+      if (tr) others += needFor(a, tr);
+    }
+    const stake = Math.min(x.risk, x.mll);
+    const take = Math.min(stake * x.rr, x.target > 0 ? x.target : stake * x.rr);
+    const need = kFor(t, A.p.fee + A.carry, x.mll) * (take + t.cost / 100 * stake);
+    return A.bank.bal - F.C.floor - others > need;
+  }
+  /* The trade if it fits, a smaller one if the fleet shrinks to fit, or
+     null. */
   function gate(F, A, tr, reserved) {
     const free = A.bank.bal - F.C.floor - (reserved || 0);
-    if (needFor(A, tr) < free) return true;
+    const need = needFor(A, tr);
+    if (need < free) return tr;
+    if (F.C.fit === "shrink" && free > 0) {
+      const f = free / need * 0.999;
+      if (f >= 0.25) {
+        const s = { stake: tr.stake * f, take: tr.take * f };
+        if (needFor(A, s) < free) { A.shrunk++; return s; }
+      }
+    }
     A.blocked = true; A.blockedTurns++;
-    return false;
+    return null;
+  }
+  /* Trades still to go before this account is done: its own stage, then
+     every evaluation after it. A funded account is nearest of all, since its
+     payout ends it. */
+  function left(A) {
+    if (!A.live || A.restart || A.waiting != null) return 1e9;
+    const x = here(A), per = Math.max(1e-6, x.risk * x.rr);
+    let n = Math.max(0, goalOf(A) - A.prop) / per;
+    if (isFunded(A)) return n;
+    for (let i = A.pi + 1; i < A.p.phases.length; i++) {
+      const y = A.p.phases[i];
+      n += y.target / Math.max(1e-6, y.risk * y.rr);
+    }
+    return 1e4 + n;
+  }
+  function rank(F) {
+    const n = F.accts.length, o = F.C.order || "turns";
+    const turns = Array.from({ length: n }, (_, j) => F.accts[(F.turn + j) % n]);
+    if (o === "turns") return turns;
+    if (o === "random") {
+      const a = turns.slice();
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(F.pick() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+      }
+      return a;
+    }
+    const key = (A) => {
+      if (o === "funded-first") return A.live && isFunded(A) ? 0 : 1;
+      if (o === "least-need") {
+        if (!A.live || A.restart || A.waiting != null) return 1e12;
+        const tr = nextTrade(A);
+        return tr ? needFor(A, tr) : 1e11;
+      }
+      const d = left(A);
+      return o === "spread" && d < 1e9 ? -d : d;
+    };
+    const out = turns.map((A, j) => [A, key(A), j])
+      .sort((p, q) => p[1] - q[1] || p[2] - q[2]).map((z) => z[0]);
+    if (o === "capped" && F.last && F.run >= F.C.streak) {
+      out.splice(out.indexOf(F.last), 1);
+      out.push(F.last);
+    }
+    return out;
   }
   function stepDay(F) {
     for (let i = F.pending.length - 1; i >= 0; i--) {
@@ -678,27 +766,40 @@
           const tr = ready(A);
           if (!tr) continue;
           const had = held.get(A.bank) || 0;
-          const ok = gate(F, A, tr, had);
-          if (!ok && F.C.policy !== "naked") continue;
-          if (ok) held.set(A.bank, had + needFor(A, tr));
-          go.push([A, tr, !ok]);
+          const g = gate(F, A, tr, had);
+          if (!g && F.C.policy !== "naked") continue;
+          if (g) held.set(A.bank, had + needFor(A, g));
+          go.push([A, g || tr, !g]);
         }
         for (const [A, tr, bare] of go) {
           take(A, tr, bare, { u: rng(s, 5, 5), v: A.luck });
           A.traded = true; A.wasNaked = bare; traded++; took = true;
         }
       } else {
-        for (let j = 0; j < F.accts.length && !took; j++) {
-          const i = (F.turn + j) % F.accts.length, A = F.accts[i];
+        // One trade, to the first `fanout` accounts in routing order that
+        // can afford it. Copies open together and go the same way.
+        const want = Math.max(1, Math.floor(F.C.fanout || 1));
+        const order = rank(F), go = [], held = new Map();
+        for (let j = 0; j < order.length && go.length < want; j++) {
+          const A = order[j];
           const tr = ready(A);
-          if (!tr) { if (A.live) resting++; continue; }
-          const ok = gate(F, A, tr);
-          if (!ok && F.C.policy !== "naked") continue;
-          take(A, tr, !ok);
-          A.traded = true; A.wasNaked = !ok;
-          F.turn = (i + 1) % F.accts.length;
-          traded++; took = true;
+          if (!tr) { if (A.live && !A.queued) resting++; continue; }
+          const had = held.get(A.bank) || 0;
+          const g = gate(F, A, tr, had);
+          if (!g && F.C.policy !== "naked") continue;
+          if (g) held.set(A.bank, had + needFor(A, g));
+          go.push([A, g || tr, !g]);
         }
+        const s = go.length > 1 ? scramble(F.seed, F.day, 1000 + slot) : 0;
+        for (const [A, tr, bare] of go) {
+          take(A, tr, bare, go.length > 1 ? { u: rng(s, 5, 5), v: A.luck } : undefined);
+          A.traded = true; A.wasNaked = bare; traded++; took = true;
+          F.turn = (A.i + 1) % F.accts.length;
+        }
+        if (go.length === 1) {
+          if (F.last === go[0][0]) F.run++;
+          else { F.last = go[0][0]; F.run = 1; }
+        } else if (go.length) { F.last = null; F.run = 0; }
       }
       broke(F);
       if (!took) break;
@@ -708,7 +809,7 @@
     if (traded === 0) {
       F.idle++;
       const moving = F.pending.length || F.accts.some((a) => a.live
-        && (a.waiting != null || a.restart));
+        && (a.waiting != null || (a.restart && !a.queued)));
       const stuckAll = live(F).length > 0 && live(F).every((a) => a.blocked);
       if (!moving && stuckAll) {
         if (++F.frozen >= 2) {
@@ -738,7 +839,7 @@
     for (const A of F.accts) {
       A.lane.push({ s: !A.live ? A.outcome
         : A.wasNaked ? "naked" : A.traded ? (isFunded(A) ? "funded" : "eval")
-        : A.blocked ? "blocked" : A.waiting != null ? "hold" : "waiting",
+        : A.queued ? "queued" : A.blocked ? "blocked" : A.waiting != null ? "hold" : "waiting",
         prop: A.prop, target: A.target, owed: owedNow(A), k: A.k,
         need: want(A), free: A.bank.bal - F.C.floor, attempt: A.attempt,
         funded: isFunded(A) });
@@ -753,6 +854,7 @@
     }
     const n = F.accts.length;
     const owedIn = F.pending.reduce((s, q) => s + q.amount, 0);
+    const gd = F.accts.filter((a) => a.outcome === "graduated").map((a) => a.gradDay);
     return { F, accts: F.accts, hist: F.hist, days: F.day - 1, ending: F.ending,
       graduated: F.accts.filter((a) => a.outcome === "graduated").length,
       liquidated: F.liquidated, deadlocked: /^deadlocked/.test(F.ending), n,
@@ -760,6 +862,9 @@
       drawn: -Math.min(0, F.banks.reduce((s, b) => s + b.low - b.start, 0)),
       capital: -F.low, blocked: F.accts.reduce((s, a) => s + a.blockedTurns, 0),
       naked: F.accts.reduce((s, a) => s + a.naked, 0),
+      shrunk: F.accts.reduce((s, a) => s + a.shrunk, 0),
+      firstGrad: gd.length ? Math.min(...gd) : null,
+      allGrad: gd.length === n ? Math.max(...gd) : null,
       net: F.banks.reduce((s, b) => s + b.bal - b.start, 0)
         + F.accts.reduce((s, a) => s + a.cash, 0) + owedIn };
   }
@@ -824,21 +929,26 @@
   function mcFleets(list, C, n, seed, tick) {
     const N = list.length, dist = new Array(N + 1).fill(0);
     const dead = new Array(N + 1).fill(0);
-    let g = 0, liq = 0, dl = 0, nk = 0, bl = 0;
-    const low = [], days = [], net = [];
+    let g = 0, liq = 0, dl = 0, nk = 0, bl = 0, sk = 0, dsum = 0;
+    const low = [], days = [], net = [], first = [], all = [];
     for (let i = 0; i < n; i++) {
       const r = runFleet(list, Object.assign({}, C, { seed: scramble(seed, i, 12) }));
       g += r.graduated; dist[r.graduated]++;
       if (r.liquidated) liq++;
       if (r.deadlocked) { dl++; dead[r.graduated]++; }
-      nk += r.naked; bl += r.blocked;
+      nk += r.naked; bl += r.blocked; sk += r.shrunk; dsum += r.days;
+      if (r.firstGrad != null) first.push(r.firstGrad);
+      if (r.allGrad != null) all.push(r.allGrad);
       low.push(r.drawn); days.push(r.days); net.push(r.net);
       if (tick && i % 20 === 19) tick((i + 1) / n);
     }
     return { n, N, float: C.float, grad: g / n, dist, liq: liq / n,
       deadlock: dl / n, dead, naked: nk / n, blocked: bl / n,
       drawn: { p50: pct(asc(low), .5), p99: pct(asc(low), .99) },
-      days: pct(asc(days), .5), net: mean(net) };
+      days: pct(asc(days), .5), net: mean(net), shrunk: sk / n,
+      first: pct(asc(first), .5), all: pct(asc(all), .5),
+      allShare: all.length / n,
+      perGrad: g ? dsum / g : null };
   }
   /* The trade cost whose simulated stages show the shortfall the live ones
      measured. The paths do not depend on it, so it is one division. */
@@ -848,8 +958,8 @@
     return m.chop ? shortfall / m.chop : null;
   }
 
-  return { PART, FUNDED, PRODUCT, TRADE, FLEET, PRESETS, part, firm, check,
+  return { PART, FUNDED, PRODUCT, TRADE, FLEET, ORDERS, PRESETS, part, firm, check,
     rng, scramble, kFor, payoutAt, climbTo, payoutFinder, plan, walk, newFleet,
     stepDay, runFleet, runChain, mcChains, mcFleets, calibrate, pct, needFor,
-    nextTrade, gainPerStrike };
+    nextTrade, gainPerStrike, rank };
 });

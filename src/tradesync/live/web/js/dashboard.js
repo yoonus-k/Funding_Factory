@@ -6697,7 +6697,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             ['target', 'Profit target %', 'What the step must make. The funded one is worked out for you.', 's'],
             ['mll', 'Max loss % (MLL)', 'The total loss that ends the account. The most important number on the page.', 'sf'],
             ['dll', 'Daily loss % (DLL)', '0 if the firm has none.', 'sf'],
-            ['dd', 'Drawdown type', 'Static never moves. Trailing follows your best balance (end of day) or your best equity (intraday).', 'sf'],
+            ['dd', 'Drawdown type', 'Static never moves. Trailing follows your best balance at the day close (end of day), your best balance after each closed trade (on each close), or your best equity (intraday).', 'sf'],
             ['lock', 'Trailing stops at start', 'Yes if the line stops moving once it reaches the starting balance. Ignored when static.', 'sf'],
             ['consistency', 'Consistency %', 'The most one day may be of the total profit. 0 if the firm has no such rule.', 'sf'],
             ['min_days', 'Min trading days', '', 'sf'],
@@ -6801,6 +6801,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             const cell = (path, part, key) => {
                 if (key === 'dd') return `<select data-lab-f="${path}.dd">${
                     [['static', 'Static'], ['eod', 'Trailing, end of day'],
+                     ['close', 'Trailing, on each close'],
                      ['intraday', 'Trailing, intraday']].map(([v, l]) =>
                         opt(v, l, part.dd === v)).join('')}</select>`;
                 if (key === 'lock') return `<select data-lab-f="${path}.lock"${
@@ -6938,7 +6939,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <code>to win back = fee × (1 + g × target ÷ max loss), once per step</code>
                 ${p.dynamic ? `<code>trailing: K = owed now ÷ (room × (1 − friction)), re-struck each time the line moves</code>
                 <code>trailing: to win back = fee × (1 + g × gain ÷ room), once per winning ${
-                    a.profile.steps.concat([a.profile.funded]).some(x => x.dd === 'intraday') ? 'trade' : 'day'}</code>` : ''}
+                    a.profile.steps.concat([a.profile.funded]).some(x => x.dd === 'intraday' || x.dd === 'close') ? 'trade' : 'day'}</code>` : ''}
                 <code>g = (1 + friction) ÷ (1 − friction) = ${fNum(p.g, 3)}</code></div>
                 ${line('About 2 or more', 'works', 'good')}${line('1 to 2', 'payout is too far')}${line('1 or less', 'can never pay', 'bad')}
                 </div>`;

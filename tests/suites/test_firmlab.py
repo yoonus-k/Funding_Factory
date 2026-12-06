@@ -177,7 +177,7 @@ def test_intraday_keeps_a_piece_and_the_page_says_how_much():
 
 
 def test_a_trailing_payout_really_clears_what_is_owed():
-    for kind in (lab.EOD, lab.INTRADAY):
+    for kind in (lab.EOD, lab.CLOSE, lab.INTRADAY):
         for cons in (0.0, 40.0):
             p = trail(kind=kind, rr=2.0, funded={"consistency": cons})
             pl = lab.plan(p)
@@ -282,3 +282,21 @@ def test_saved_products_are_moved_to_the_clean_run():
     c.execute(schema.V53[0])
     assert json.loads(c.execute("SELECT body FROM firm_profile").fetchone()[0]) \
         == {"friction": 0.0, "fee": 600}
+
+
+def test_on_each_close_strikes_per_trade_and_returns_everything():
+    """Balance trailing: the line stands still inside a trade, so a death
+    returns everything, and K is re-struck once per winning TRADE -- the
+    same clean climb as intraday, dearer than end of day at 2 a day."""
+    p = trail(kind=lab.CLOSE, rr=2.0)
+    s = lab.simulate(p, chains=1500)
+    assert s["hole_p95"] == pytest.approx(0, abs=1e-6)
+    a = lab.judge(p)
+    assert a["plan"]["verdict"] == "dynamic"
+    assert a["plan"]["rows"][0]["trailing"] == pytest.approx(0)
+    assert not any("inside a trade" in w["title"] for w in a["plan"]["warnings"])
+    def owed(kind):
+        return lab.plan(lab.clean(dict(trail(kind=kind, rr=2.0),
+                                       trades_per_day=2)))["owed"]
+    assert owed(lab.CLOSE) == pytest.approx(owed(lab.INTRADAY))
+    assert owed(lab.CLOSE) > owed(lab.EOD)

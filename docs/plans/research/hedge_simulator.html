@@ -192,6 +192,11 @@ canvas{display:block;width:100%;touch-action:pan-y}
             <div><h2>How many graduate</h2><canvas id="cDist" data-h="210"></canvas></div>
             <div><h2>At every other float</h2><canvas id="cSweep" data-h="210"></canvas></div>
           </div></div>
+        <div class="card"><h2>Compare routing rules <i class="i" data-tip="Every rule, with all your other settings, on the same fleets.">i</i>
+            <span style="flex:1"></span>
+            <button class="go" id="bRules">Compare</button></h2>
+          <div class="prog"><i id="ruProg"></i></div>
+          <div id="ruBody"><p class="muted">Press Compare. Each rule decides which account gets the next trade.</p></div></div>
       </section>
     </div>
   </div>
@@ -250,7 +255,7 @@ const stamp = (what) => JSON.stringify(what);
 const RULES = [
   ["target", "Profit target %", "s"], ["mll", "Max loss %", "sf"],
   ["dll", "Daily loss %", "sf", "0 = none. The account never trades past it."],
-  ["dd", "Drawdown", "sf", "Static never moves. End of day follows the best closing balance. Intraday follows the best equity, inside a trade."],
+  ["dd", "Drawdown", "sf", "Static never moves. End of day follows the best balance at the day close. On each close follows the best balance after every closed trade. Intraday follows the best equity, inside a trade."],
   ["lock", "Line stops at start", "sf"],
   ["cons", "Consistency %", "sf", "The most one day may be of the profit. 0 = none."],
   ["dayCap", "Day cap %", "sf", "Stop for the day at this share of the target. 0 uses the consistency limit."],
@@ -277,7 +282,15 @@ const FLEETF = [["n", "Accounts"], ["float", "Float $"], ["floor", "Floor $"], [
   ["policy", "Float is short", "", [["block", "wait"], ["naked", "trade unhedged"]]],
   ["reserve", "Must afford", "", [["trade", "its next trade"], ["climb", "all still to climb"]]],
   ["payouts", "A payout", "", [["refill", "refills what was drawn"], ["all", "all stays in the float"]]],
-  ["shared", "Float", "", [[true, "shared"], [false, "split"]]], ["maxDays", "Max days"]];
+  ["shared", "Float", "", [[true, "shared"], [false, "split"]]], ["maxDays", "Max days"],
+  ["order", "Next trade goes to", "", [["turns", "turns"], ["closest", "closest to done"], ["capped", "closest, max streak"],
+    ["spread", "furthest from done"], ["least-need", "least float needed"], ["funded-first", "funded first, then turns"], ["random", "random"]],
+    "Which account gets the trade. If it cannot afford it, the next one in this order does."],
+  ["streak", "Max streak", "For 'closest, max streak': after this many trades in a row, the others go first once."],
+  ["fanout", "Copies per trade", "1 = one account per trade. 2 or more copies the same trade to that many accounts, together."],
+  ["admit", "Buy a new challenge", "", [[0, "at once"], [1, "only when the float can carry it"]]],
+  ["fit", "Trade does not fit", "", [["skip", "pass it on"], ["shrink", "make it smaller"]],
+    "Smaller: down to a quarter of the size, so it fits the float."]];
 
 function control(path, v, kind) {
   if (Array.isArray(kind)) {
@@ -296,7 +309,7 @@ function paintForm() {
   const cols = p.phases.map((x, i) => ["p.phases." + i + ".", x, "s", "P" + (i + 1)])
     .concat([["p.funded.", p.funded, "f", "Funded"]]);
   const cell = (c, k) => k === "dd"
-    ? control(c[0] + k, c[1][k], [["static", "static"], ["eod", "end of day"], ["intraday", "intraday"]])
+    ? control(c[0] + k, c[1][k], [["static", "static"], ["eod", "end of day"], ["close", "on each close"], ["intraday", "intraday"]])
     : k === "lock" ? control(c[0] + k, c[1][k], [[1, "yes"], [0, "no"]]) : control(c[0] + k, c[1][k]);
   const open = new Set([...document.querySelectorAll("#form details[open]")].map((d) => d.dataset.k));
   const first = !document.querySelector("#form details");
@@ -660,10 +673,10 @@ $("meas").onclick = (e) => {
 /* ---------- pane: the fleet ----------------------------------------------- */
 let FL = null;
 const LANE = { eval: ["evaluation", "--s1"], funded: ["funded", "--s3"], waiting: ["not its turn", "--wait"],
-  hold: ["target made, waiting days", "--ink3"], blocked: ["float short", "--warn"], naked: ["traded unhedged", "--s2"],
+  hold: ["target made, waiting days", "--ink3"], blocked: ["float short", "--warn"], queued: ["waiting to buy", "--wait"], naked: ["traded unhedged", "--s2"],
   graduated: ["graduated", "--good"], liquidated: ["liquidated", "--crit"], stuck: ["stuck", "--crit"], "gave up": ["gave up", "--crit"],
   deadlocked: ["deadlocked", "--crit"], "out of calendar": ["out of calendar", "--ink3"] };
-$("laneLegend").innerHTML = ["eval", "funded", "waiting", "hold", "blocked", "naked", "graduated", "liquidated"]
+$("laneLegend").innerHTML = ["eval", "funded", "waiting", "hold", "blocked", "queued", "naked", "graduated", "liquidated"]
   .map((k) => `<span><i style="background:var(${LANE[k][1]})"></i>${LANE[k][0]}</span>`).join("");
 function runFleetOnce() {
   FL = E.runFleet(fleetList(), Object.assign({}, D.f, { seed: Math.floor(Number($("fseed").value)) || 0 }), true);
@@ -732,6 +745,50 @@ $("bFleetMC").onclick = () => {
   });
 };
 $("fmN").onchange = () => paintFM();
+
+/* ---------- routing rules, side by side ----------------------------------- */
+const RULE_NAME = { turns: "Turns", closest: "Closest to done", capped: "Closest, max streak",
+  spread: "Furthest from done", "least-need": "Least float needed", "funded-first": "Funded first, then turns", random: "Random" };
+let RU = null, ruStop = null;
+const ruKey = () => stamp([fleetList(), D.f, $("fmN").value]);
+$("bRules").onclick = () => {
+  if (ruStop) { ruStop(); ruStop = null; $("bRules").textContent = "Compare"; $("ruProg").style.width = "0"; return; }
+  if (problems().length) return;
+  const key = ruKey();
+  $("bRules").textContent = "Stop";
+  ruStop = worker((E2, a, post) => E2.ORDERS.map((order, i) =>
+    [order, E2.mcFleets(a.list, Object.assign({}, a.f, { order }), a.n, 7, (v) => post((i + v) / E2.ORDERS.length))]),
+  { list: fleetList(), f: D.f, n: Math.min(600, Number($("fmN").value)) },
+  (v) => { $("ruProg").style.width = 100 * v + "%"; },
+  (r, err) => {
+    ruStop = null; $("bRules").textContent = "Compare"; $("ruProg").style.width = err ? "0" : "100%";
+    if (err) { $("ruBody").innerHTML = `<div class="alert">${esc(err)}</div>`; return; }
+    RU = { key, r };
+    paintRules();
+  });
+};
+function paintRules() {
+  if (!RU) return;
+  const stale = RU.key !== ruKey(), rows = RU.r, N = rows[0][1].N;
+  const best = (f, lo) => { const v = rows.map(([, m]) => f(m)).filter((x) => x != null); return lo ? Math.min(...v) : Math.max(...v); };
+  const cols = [
+    ["Graduate", (m) => m.grad, (v) => v.toFixed(2) + " of " + N, false],
+    ["Deadlocked", (m) => m.deadlock, (v) => pc(v), true],
+    ["Liquidated", (m) => m.liq, (v) => pc(v), true],
+    ["First graduation, day", (m) => m.first, n0, true],
+    ["All graduated, day", (m) => m.all, n0, true],
+    ["Days per graduation", (m) => m.perGrad, n0, true],
+    ["Float drawn, 1 in 100", (m) => m.drawn.p99, usd, true],
+    ["Result", (m) => m.net, usd, false]];
+  const marks = cols.map(([, f, , lo]) => best(f, lo));
+  $("ruBody").innerHTML = (stale ? '<div class="alert w">Settings have changed since this ran.</div>' : "")
+    + `<div class="scroll"><table class="tbl"><tr><th>${n0(rows[0][1].n)} fleets, ${usd(D.f.float)}</th>${cols.map((c) => `<th>${c[0]}</th>`).join("")}</tr>${
+      rows.map(([o, m]) => `<tr><td>${esc(RULE_NAME[o] || o)}${o === D.f.order ? " ◀" : ""}</td>${cols.map(([, f, fmt], i) => {
+        const v = f(m);
+        return `<td${v != null && Math.abs(v - marks[i]) < 1e-9 ? ' class="good"' : ""}>${fmt(v)}</td>`;
+      }).join("")}</tr>`).join("")}</table></div>`
+    + `<p class="muted">Green is the best in its column. "All graduated" counts only the fleets where every account did. Days per graduation is the fleet's days over its graduations.</p>`;
+}
 function paintFM() {
   if (!FM) return;
   const { sh, sp, sweep } = FM.r, stale = FM.key !== fmKey();
@@ -820,6 +877,7 @@ function answer() {
   runFleetOnce();
   if (D.tab === "sum") { paintMC(); if (!MC || MC.key !== mcKey()) runMC(); }
   paintFM();
+  paintRules();
 }
 function showTab(name) {
   if (!["sum", "run", "fleet", "mc"].includes(name)) name = "sum";
