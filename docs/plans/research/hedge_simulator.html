@@ -314,7 +314,8 @@ const RULES = [
   ["risk", "Your risk %", "sf"], ["rr", "Your RR", "sf"]];
 const TOP = [["size", "Size $"], ["fee", "Fee $"], ["activation", "Activation $"], ["monthly", "Monthly $"]];
 const PAY = [["split", "Split %"], ["minPay", "Min payout %"], ["maxPay", "Max payout %", "0 = no cap."],
-  ["buffer", "Must stay %"], ["cycle", "Days to payout"], ["refund", "Fee refund %"]];
+  ["buffer", "Must stay %"], ["cycle", "Days before a payout", "How long after going funded the firm lets a payout be asked for. 0 = on demand."],
+  ["payLag", "Days to receive it", "From asking to the money arriving: it then refills what the hedge drew from the float. 0 = the same day."], ["refund", "Fee refund %"]];
 const HEDGE = [
   ["kpol", "K is struck", "", [["stage", "once per stage (live)"], ["dynamic", "when the line moves"], ["trade", "after every trade (wrong)"]],
     "The live hedge strikes K once per stage. A trailing line needs it re-struck each time it moves."],
@@ -323,12 +324,12 @@ const HEDGE = [
   ["wd", "Fixed target %"], ["cushion", "Cushion %", "Climbed past break-even."],
   ["ratio", "Hedge ratio"], ["allowance", "K allowance %", "What K is grossed up by: the shortfall the live stages measured."],
   ["cost", "Cost per trade, % of stop", "Spread, slippage and commission, paid on every trade, won or lost."],
-  ["tpd", "Trades a day"], ["winRate", "Win rate %", "0 = no edge, which is the honest setting."],
+  ["tpd", "Trades a day, one account", "This account alone: One lineage and Float and result. A fleet uses the fleet's own trades a day; this then only prices the funded target on an end-of-day line."], ["winRate", "Win rate %", "0 = no edge, which is the honest setting."],
   ["refuse", "Hedges refused %"], ["gapChance", "Trades that gap %"], ["gapSize", "Gap, % of stop", "The mean. A gap costs whichever leg it stops out."],
   ["lots", "Whole lots", "", [[0, "no"], [1, "0.01 steps, and margin"]]],
   ["stop", "Stop $"], ["price", "Gold price"], ["lev", "Leverage"]];
-const FLEETF = [["n", "Accounts"], ["float", "Float $"], ["floor", "Floor $"], ["tpd", "Trades a day, all"],
-  ["lag", "Payout lag, days"], ["corr", "Copied to all, 0–1", "The share of trades every account takes at once."],
+const FLEETF = [["n", "Accounts"], ["float", "Float $"], ["floor", "Floor $"], ["tpd", "Trades a day, whole fleet", "Signals a day for all the accounts together."],
+  ["corr", "Copied to all, 0–1", "The share of trades every account takes at once."],
   ["policy", "Float is short", "", [["block", "wait"], ["naked", "trade unhedged"]]],
   ["reserve", "Must afford", "", [["trade", "its next trade"], ["climb", "all still to climb"]]],
   ["payouts", "A payout", "", [["refill", "refills what was drawn"], ["all", "all stays in the float"]]],
@@ -622,7 +623,7 @@ function worker(body, args, onTick, done) {
 
 /* ---------- pane: float and result ---------------------------------------- */
 let MC = null, mcStop = null, mcTimer = null;
-const mcKey = () => stamp([cur().p, cur().t, D.f.lag, $("mcN").value]);
+const mcKey = () => stamp([cur().p, cur().t, $("mcN").value]);
 function paintPlan() {
   const { p, t } = cur(), pl = E.plan(p, t);
   const trailing = p.phases.concat([p.funded]).some((x) => x.dd !== "static");
@@ -654,8 +655,8 @@ function runMC() {
   if (mcStop) { mcStop(); mcStop = null; }
   const key = mcKey(), n = Number($("mcN").value);
   $("mcProg").style.width = "0"; $("bStop").disabled = false;
-  mcStop = worker((E2, a, post) => E2.mcChains(a.p, a.t, a.n, 7, a.lag, post, 120),
-    { p: cur().p, t: cur().t, n, lag: D.f.lag },
+  mcStop = worker((E2, a, post) => E2.mcChains(a.p, a.t, a.n, 7, undefined, post, 120),
+    { p: cur().p, t: cur().t, n },
     (v) => { $("mcProg").style.width = (100 * v) + "%"; },
     (r, err) => {
       mcStop = null; $("bStop").disabled = true;
@@ -726,7 +727,7 @@ let RUN = null, AT = 0, play = null, MEAS = "drawn";
 const randomSeed = () => 1 + Math.floor(Math.random() * 999999);
 function runOne() {
   halt();
-  RUN = E.runChain(cur().p, cur().t, Math.floor(Number($("rseed").value)) || 0, true, D.f.lag);
+  RUN = E.runChain(cur().p, cur().t, Math.floor(Number($("rseed").value)) || 0, true);
   AT = RUN.ev.length - 1;
   $("runNote").textContent = (RUN.graduated ? "Graduated" : "Ended: " + RUN.outcome) + " after " + RUN.attempts
     + " challenge" + (RUN.attempts > 1 ? "s" : "") + " and " + RUN.days + " days. Float drawn " + usd(RUN.float)

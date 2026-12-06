@@ -60,8 +60,10 @@
   const PART = { target: 10, mll: 10, dll: 0, dd: "static", lock: 1, cons: 0,
                  dayCap: 0, minDays: 0, maxDays: 0, maxRisk: 0,
                  risk: 2, rr: 2 };
+  /* `cycle` is when the firm lets a payout be asked for; `payLag` is how long
+     the money then takes to arrive. Both are the firm's, so both live here. */
   const FUNDED = Object.assign({}, PART, { target: 0, risk: 1, split: 80,
-                 minPay: 0, maxPay: 0, buffer: 0, cycle: 0, refund: 0 });
+                 minPay: 0, maxPay: 0, buffer: 0, cycle: 0, refund: 0, payLag: 5 });
   const PRODUCT = { name: "New product", size: 100000, fee: 600,
                     activation: 0, monthly: 0,
                     phases: [Object.assign({}, PART)],
@@ -75,7 +77,7 @@
                   tpd: 2, winRate: 0, refuse: 0, gapChance: 0, gapSize: 50,
                   lots: 0, stop: 5, price: 4000, lev: 2000, lotStep: 0.01,
                   dllUse: 98, maxAttempts: 40 };
-  const FLEET = { n: 3, float: 8000, floor: 0, lag: 5, tpd: 2, corr: 0,
+  const FLEET = { n: 3, float: 8000, floor: 0, tpd: 2, corr: 0,
                   policy: "block", reserve: "trade", maxDays: 2000, seed: 7,
                   shared: true, payouts: "refill",
                   order: "turns", streak: 3, tightAt: 3, overlap: 0, whileOpen: "another", fanout: 1, admit: 0, fit: "skip" };
@@ -143,6 +145,7 @@
       num(p.funded[k], k, 0, 100);
     }
     num(p.funded.cycle, "cycle", 0, 1e4);
+    if (p.funded.payLag != null) num(p.funded.payLag, "days to receive a payout", 0, 1000);
     if (t) {
       num(t.ratio, "ratio", 0, 2, true);
       num(t.allowance, "allowance", 0, 50);
@@ -160,7 +163,7 @@
       num(f.n, "accounts", 1, 30);
       num(f.float, "float", 0, 1e12, true);
       num(f.floor, "floor", 0, 1e12);
-      num(f.lag, "lag", 0, 1000);
+      if (f.lag != null) num(f.lag, "lag", 0, 1000);   // only for a product without payLag
       num(f.tpd, "fleet tpd", 1, 100);
       num(f.corr, "corr", 0, 1);
       num(f.maxDays, "maxDays", 1, 1e6);
@@ -581,7 +584,10 @@
     const gross = payoutAt(A.p, A.prop);
     const left = owedNow(A) - gross;
     A.payouts++; A.paid += gross;
-    A.F.pending.push({ day: A.F.day + A.F.C.lag, amount: gross, A });
+    const lag = A.p.funded.payLag != null ? A.p.funded.payLag : A.F.C.lag != null ? A.F.C.lag : 5;
+    const q = { day: A.F.day + lag, amount: gross, A };
+    if (lag <= 0) land(A.F, q);      // on demand: in the float the same day
+    else A.F.pending.push(q);
     if (t.grad === "first" || left <= 0.5) {
       A.owing = Math.max(0, left);
       A.owed = A.owing + A.made;       // what the payout did not cover
@@ -786,16 +792,20 @@
     const now = F.banks.reduce((s, q) => s + start.get(q), 0) - sum;
     F.dayLow = F.dayLow == null ? now : Math.min(F.dayLow, now);
   }
+  /* A payout arrives: it first refills what its lineage drew from the float. */
+  function land(F, q) {
+    const A = q.A, back = F.C.payouts === "all" ? q.amount
+      : Math.min(q.amount, Math.max(0, -A.lbal));
+    if (!A.bank.dead) { A.bank.bal += back; A.lbal += back; A.cash += q.amount - back; }
+    else A.cash += q.amount;
+    F.ev.push({ day: F.day, kind: "landed", label: Math.round(q.amount) + " landed" });
+  }
   function stepDay(F) {
     for (let i = F.pending.length - 1; i >= 0; i--) {
       const q = F.pending[i];
       if (q.day > F.day) continue;
       F.pending.splice(i, 1);
-      const A = q.A, back = F.C.payouts === "all" ? q.amount
-        : Math.min(q.amount, Math.max(0, -A.lbal));
-      if (!A.bank.dead) { A.bank.bal += back; A.lbal += back; A.cash += q.amount - back; }
-      else A.cash += q.amount;
-      F.ev.push({ day: F.day, kind: "landed", label: Math.round(q.amount) + " landed" });
+      land(F, q);
     }
     if (!live(F).length) {
       if (!F.pending.length) { F.done = true; F.ending = F.ending || "settled"; }

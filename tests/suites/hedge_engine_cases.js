@@ -337,8 +337,21 @@ test("C6 nonsense is refused and named", () => {
   ok(E.check(p, T(), F({ lag: 0 })).length === 0, "a lag of 0 is a real answer");
 });
 test("C5 a payout lag of nothing lands the same day", () => {
-  const d = (lag) => E.runFleet([{ p: E.PRESETS.fn1, t: T() }], F({ float: 1e6, lag, seed: 3 })).days;
-  ok(d(5) - d(0) === 5 || d(5) - d(0) === 4, d(5) + " " + d(0));
+  const withLag = (payLag) => Object.assign({}, E.PRESETS.fn1, { funded: Object.assign({}, E.PRESETS.fn1.funded, { payLag }) });
+  const run = (payLag) => E.runFleet([{ p: withLag(payLag), t: T() }], F({ float: 1e6, seed: 3 }), true);
+  const at = (r) => ({ paid: r.accts[0].ev.find((e) => e.kind === "payout").day, landed: r.F.ev.find((e) => e.kind === "landed").day });
+  const a = at(run(0)), b = at(run(5)), c = at(run(1));
+  ok(a.landed === a.paid, "on demand landed on day " + a.landed + ", paid on " + a.paid);
+  ok(b.landed === b.paid + 5, "5 days landed on day " + b.landed + ", paid on " + b.paid);
+  ok(c.landed === c.paid + 1, "1 day landed on day " + c.landed + ", paid on " + c.paid);
+});
+test("the payout lag is the product's: two firms in one fleet land on their own days", () => {
+  const firm = (payLag) => Object.assign({}, E.PRESETS.fn1, { funded: Object.assign({}, E.PRESETS.fn1.funded, { payLag }) });
+  const r = E.runFleet([{ p: firm(0), t: T() }, { p: firm(7), t: T() }], F({ float: 1e6, seed: 4 }), true);
+  const paid = r.accts.map((A) => (A.ev.find((e) => e.kind === "payout") || {}).day);
+  const landed = r.F.ev.filter((e) => e.kind === "landed").map((e) => e.day).sort((x, y) => x - y);
+  ok(paid.every((d) => d != null), "both should graduate");
+  ok(JSON.stringify(landed) === JSON.stringify([paid[0], paid[1] + 7].sort((x, y) => x - y)), "landed " + landed + " paid " + paid);
 });
 test("C15 percentiles are nearest rank", () => {
   const a = Array.from({ length: 100 }, (_, i) => i + 1);

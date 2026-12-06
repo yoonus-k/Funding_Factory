@@ -85,3 +85,16 @@ def test_the_page_loads():
     r = subprocess.run(["node", os.path.join(HERE, "hedge_page_load.js"), page, "--smoke"],
                        capture_output=True, text=True, encoding="utf-8", timeout=300)
     assert r.returncode == 0, r.stderr[-2000:]
+
+
+ENGINE = os.path.join(HERE, "..", "..", "docs", "plans", "research", "hedge_engine.js")
+
+
+@pytest.mark.parametrize("script", ["hedge_settings_inert.js", "hedge_firm_rules.js"])
+def test_settings_are_wired_and_rules_hold(script):
+    """Every setting on the page must move a result where it should, and every
+    firm rule must hold in what the engine actually did. A lever that is not
+    connected, or one connected to the wrong thing, looks fine on the page."""
+    r = subprocess.run(["node", os.path.join(HERE, script), os.path.abspath(ENGINE)],
+                       capture_output=True, text=True, encoding="utf-8", timeout=600)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-2000:]
