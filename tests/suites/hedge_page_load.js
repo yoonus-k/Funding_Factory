@@ -76,7 +76,7 @@ if (smoke) {
   $("bSwGo").onclick();
   if (/class="alert/.test(String($("swErr").innerHTML))) throw new Error("sweep: " + $("swErr").innerHTML);
   if (!/#3/.test(String($("cmpList").innerHTML))) throw new Error("the sweep made no scenarios");
-  $("cmpAcc").value = "quick"; $("cmpAcc").onchange();
+  $("cmpAcc").value = "test"; $("cmpAcc").onchange();
   $("bCmpRun").onclick(); drain(); must("cmpBody", "compare");
   const cb = String($("cmpBody").innerHTML);
   if (!/Deadlocked or liquidated/.test(cb) || !/Deadlock under 1 in 100/.test(cb)) throw new Error("the comparison did not paint");
@@ -86,6 +86,36 @@ if (smoke) {
   $("cCmpCurve").fire("pointermove", ev(300, 40)); $("cCmpPareto").fire("pointermove", ev(300, 40));
   $("cmpIO").hidden = true; $("bCmpIO").onclick(); $("bCmpImport").onclick();
   if (!/Imported 3/.test(String($("cmpIONote").textContent))) throw new Error("import: " + $("cmpIONote").textContent);
+  // every view draws
+  const view = (v) => $("cmpViews").onclick({ target: { closest: () => ({ dataset: { v } }) } });
+  ["time", "spread", "curve", "rules", "sens", "sum"].forEach(view);
+  ["cTimeBal", "cSpNet", "cMap", "cSensN1"].forEach((id) => $(id).fire("pointermove", ev(200, 30)));
+  // the studies, at the test accuracy
+  $("stBase").value = "0"; $("bSens").onclick(); drain();
+  if (!/Sensitivity of/.test(String($("sensHead").textContent))) throw new Error("sensitivity: " + $("sensHead").textContent);
+  for (const id of ["cSensN1", "cSensAll", "cSensNet"]) if (!($(id)._rows && $(id)._rows.length >= 5)) throw new Error(id + " drew no bars");
+  $("bStress").onclick(); drain();
+  if (!/Float that survives every single stress/.test(String($("stressRead").innerHTML))) throw new Error("stress: " + $("stressRead").innerHTML);
+  if (!/turns negative at/.test(String($("stressRead").innerHTML))) throw new Error("no break points");
+  { // the float for every single stress is the largest single one, never the combined one
+    const h = String($("stressRead").innerHTML);
+    const a = /every single stress, 1 in 100<\/span><b[^>]*>(\$[\d,]+)/.exec(h), b = /Everything at once<\/span><b[^>]*>(\$[\d,]+)/.exec(h);
+    const num = (x) => Number(x.replace(/[^0-9]/g, ""));
+    if (!a || !b) throw new Error("the stress summary has no float figures");
+    if (num(a[1]) === num(b[1])) throw new Error("the single-stress float is the combined one: " + a[1]);
+  }
+  $("whyA").value = "0"; $("whyB").value = "1"; $("bWhy").onclick(); drain();
+  if (!/A = #1/.test(String($("whyHead").textContent))) throw new Error("why: " + $("whyHead").textContent);
+  if (!($("cWhyN1")._rows && $("cWhyN1")._rows.length)) throw new Error("why drew no bars");
+  // the edge sweep and the measured-live version join the list and run
+  $("bEdge").onclick(); $("bLive").onclick();
+  if (!/as measured live/.test(String($("cmpList").innerHTML))) throw new Error("live: " + $("stNote").textContent);
+  $("bCmpRun").onclick(); drain();
+  if (/>not run<|out of date/.test(String($("cmpList").innerHTML))) throw new Error("the new scenarios did not run");
+  view("curve");
+  if (!/Win rate/.test(String($("crvNote").textContent)) || !/Shape/.test(String($("crvRead").innerHTML))) throw new Error("curve: " + $("crvNote").textContent);
+  $("crvX").value = "40"; $("crvX").oninput(); $("crvY").oninput();
+  ["time", "spread", "rules"].forEach(view);
 
 }
 console.log(smoke ? "page loads and its main buttons work" : "page loads without errors");

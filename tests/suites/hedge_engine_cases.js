@@ -544,6 +544,47 @@ test("compare: a mixed fleet trades what its mix says, and a bad scenario is ref
   ok(E.checkScenario(Object.assign({}, sc, { f: F({ sessions: 2, perSession: 0 }) })).length > 0, "0 trades a session passed");
   ok(E.checkScenario({ prods: [] }).length > 0, "an empty scenario passed");
 });
+test("detail: keeping the paths changes no figure, and the paths add up", () => {
+  const list = [1, 2, 3].map(() => ({ p: E.PRESETS.fn2, t: T() }));
+  const C = F({ n: 3, float: 4000, sessions: 2, perSession: 3, order: "adaptive" });
+  const a = E.mcFleets(list, C, 60, 7), b = E.mcFleets(list, C, 60, 7, null, true), d = b.detail;
+  delete b.detail;
+  ok(JSON.stringify(a) === JSON.stringify(b), "the detail run is not the same run");
+  ok(d.grid.every((x, k) => !k || x > d.grid[k - 1]), "days not in order");
+  for (const s of [d.bal, d.wealth, d.grads]) for (const q of s) if (q) ok(q[0] <= q[1] && q[1] <= q[2] && q[2] <= q[3] && q[3] <= q[4], "bands out of order");
+  ok(Object.values(d.outcomes).reduce((x, y) => x + y, 0) === 3 * 60, "outcomes do not add up to the accounts");
+  ok(d.attempts.reduce((x, y) => x + y, 0) === 3 * 60, "challenges bought do not add up");
+  ok(d.stages.every((st) => st.passes <= st.tries), "more passes than tries");
+  ok(Math.abs(d.lost + (1 - d.lost) - 1) < 1e-12 && d.backShare <= 1 - d.lost + 1e-12, "a fleet that lost money got back to even");
+  ok(d.net.q.every((v, k) => !k || v >= d.net.q[k - 1]), "the spread is not in order");
+  ok(Math.abs(d.net.mean - a.net) < 1e-6, "the spread's mean is not the result");
+  ok(d.hole.q[0] >= 0, "a cash hole below zero");
+});
+test("detail: the gate never holds more than the float has free, and the sizing keeps a day under its limit", () => {
+  for (let seed = 1; seed < 12; seed++) {
+    const r = E.runFleet([1, 2, 3, 4].map(() => ({ p: E.PRESETS.fn2, t: T() })), F({ n: 4, float: 3000, floor: 500, sessions: 2, perSession: 3, seed }));
+    ok(r.peakHeld <= 3000 - 500 + 1e-6, "held " + r.peakHeld + " of 2500 free, seed " + seed);
+    ok(r.dllUsed <= 1 + 1e-9, "a day used " + r.dllUsed + " of its limit, seed " + seed);
+  }
+});
+test("compare: the range holds the float it found, and the live side adds up", () => {
+  const sc = { prods: [{ p: E.PRESETS.fn1, t: T({ lots: 1 }) }], mix: [], main: 0, f: F({ n: 4, float: 3000, sessions: 2, perSession: 3, order: "adaptive" }) };
+  const r = E.compare(sc, { chains: 150, fleets: 80, search: 80 });
+  ok(r.need.n1 == null || (r.need.n1lo <= r.need.n1 + 1e-9 && r.need.n1 <= r.need.n1hi + 1e-9), "range " + r.need.n1lo + " " + r.need.n1 + " " + r.need.n1hi);
+  // the range is where the deadlock curve crosses 1 in 100 give or take its sampling error
+  const e1 = 1.96 * Math.sqrt(0.01 * 0.99 / 80), c = r.curve;
+  const cross = (lv) => { for (let i = c.length - 1; i >= 0; i--) if (c[i][1] > lv + 1e-12) return i === c.length - 1 ? null : c[i][0] + (c[i][1] - lv) / (c[i][1] - c[i + 1][1]) * (c[i + 1][0] - c[i][0]); return c[0][0]; };
+  if (r.need.n1 != null) {
+    near(r.need.n1lo, Math.min(r.need.n1, cross(0.01 + e1) ?? r.need.n1), 1e-6, "low end of the range");
+    near(r.need.n1hi, Math.max(r.need.n1, cross(Math.max(0, 0.01 - e1)) ?? r.need.n1), 1e-6, "high end of the range");
+    ok(r.need.n1lo < r.need.n1hi, "a range of nothing");
+  }
+  near(r.live.peakLots, r.live.lots * r.live.together, 1e-9, "peak lots");
+  ok(r.live.together === 3, "three trades a session on four accounts is three open together");
+  near(r.live.margin, r.live.peakLots * 100 * 4000 / 2000, 1e-6, "margin");
+  ok(r.fleet.value == null || Math.abs(r.fleet.value - r.fleet.net / 3 / (r.fleet.days / 30)) < 1e-6, "result per $1,000 a month");
+  ok(r.detail && r.detail.grid.length > 1, "no paths");
+});
 test("routing: unknown rules are refused", () => {
   ok(E.check(E.PRESETS.fn1, T(), F({ order: "best" })).some((b) => b.field === "routing"), "order");
   ok(E.check(E.PRESETS.fn1, T(), F({ fanout: 0 })).some((b) => b.field === "copies"), "fanout");

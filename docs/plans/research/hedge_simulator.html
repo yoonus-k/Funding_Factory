@@ -129,8 +129,10 @@ textarea{width:100%;font:.74rem/1.4 var(--mono);background:var(--bg);color:var(-
 .cmp td small{display:block;font-size:.68rem;color:var(--ink3);font-weight:400}
 .cmp tr.grp td{font-weight:700;color:var(--ink2);text-align:start;padding-top:.9rem;border-bottom:1px solid var(--line2)}
 .cmp td.best{font-weight:700;color:var(--good)}
-#cmpVerdict .lines{margin-bottom:12px;grid-template-columns:minmax(0,1fr)}
-#cmpVerdict .ln b{white-space:normal;text-align:end;font-family:var(--font);font-weight:600}
+.cmp td.diff{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+#cmpViews{max-width:100%}
+#cmpVerdict .lines,#crvRead .lines,#stressRead .lines{margin-bottom:12px;grid-template-columns:minmax(0,1fr)}
+#cmpVerdict .ln b,#crvRead .ln b,#stressRead .ln b{white-space:normal;text-align:end;font-family:var(--font);font-weight:600}
 </style>
 </head>
 <body>
@@ -291,17 +293,102 @@ textarea{width:100%;font:.74rem/1.4 var(--mono);background:var(--bg);color:var(-
           </div>
           <p class="muted" id="cmpNote"></p>
           <div id="cmpList"></div></div>
-        <div class="card"><h2>Results</h2>
-          <div id="cmpVerdict"></div>
-          <div id="cmpBody"><p class="muted">Add two or more scenarios, then Run.</p></div></div>
-        <div class="two">
-          <div class="card"><h2>Deadlocked, at every float</h2>
-            <div class="legend" id="cmpLegend"></div>
-            <canvas id="cCmpCurve" data-h="270"></canvas>
-            <p class="muted">Each line is one scenario on the same seeds. The dot is the float it needs for 1 in 100. The dashed lines are 1 in 100 and 1 in 20; above 30% is cut off.</p></div>
-          <div class="card"><h2>Float against time</h2>
-            <canvas id="cCmpPareto" data-h="270"></canvas>
-            <p class="muted">Across: the float each needs for deadlock under 1 in 100. Up: the day every account has graduated, at that float. Lower left is better. A hollow dot is beaten: another scenario needs no more float and finishes no later.</p></div>
+        <div class="card"><h2>Results <span style="flex:1"></span>
+            <span class="tabs" id="cmpViews" role="tablist"><button data-v="sum" class="on">Summary</button><button data-v="time">Over time</button><button data-v="spread">Spread</button><button data-v="curve">Curves and maps</button><button data-v="sens">Sensitivity and stress</button><button data-v="rules">Settings</button></span></h2>
+          <div id="cv-sum">
+            <div id="cmpVerdict"></div>
+            <div id="cmpBody"><p class="muted">Add two or more scenarios, then Run.</p></div>
+            <div class="two" style="margin-top:14px">
+              <div><h2>Deadlocked, at every float</h2>
+                <div class="legend" id="cmpLegend"></div>
+                <canvas id="cCmpCurve" data-h="270"></canvas>
+                <p class="muted">Each line is one scenario on the same seeds. The dot is the float it needs for 1 in 100. The dashed lines are 1 in 100 and 1 in 20; above 30% is cut off.</p></div>
+              <div><h2>Float against time</h2>
+                <canvas id="cCmpPareto" data-h="270"></canvas>
+                <p class="muted">Across: the float each needs for deadlock under 1 in 100. Up: the day every account has graduated, at that float. Lower left is better. A hollow dot is beaten: another scenario needs no more float and finishes no later.</p></div>
+            </div>
+          </div>
+          <div id="cv-time" hidden>
+            <div class="row" style="margin-bottom:6px"><label class="row muted">Shade the range of <select id="cmpFocus" style="width:auto" aria-label="scenario whose range is shaded"></select></label></div>
+            <div class="legend" id="timeLegend"></div>
+            <p class="muted">Every scenario at its own float, across all its fleets. The line is the typical fleet; the shading, for the scenario chosen above, is 1 in 10 to 9 in 10 (darker) and 1 in 100 to 99 in 100 (lighter). A fleet that has ended keeps its last figure.</p>
+            <div class="two">
+              <div><h2>The float's balance</h2><canvas id="cTimeBal" data-h="240"></canvas><p class="muted">How deep it dips and when payouts refill it.</p></div>
+              <div><h2>Your money, float and fees together</h2><canvas id="cTimeCash" data-h="240"></canvas><p class="muted">Below zero you are out of pocket. The dot is the typical day it is back to even.</p></div>
+              <div><h2>Accounts graduated</h2><canvas id="cTimeGrad" data-h="240"></canvas><p class="muted">The line is the average; the shading the spread.</p></div>
+              <div><h2>Fleets short of float</h2><canvas id="cTimeRoom" data-h="240"></canvas><p class="muted">Of the fleets still trading, the share whose free float could not cover every waiting trade that day, so some waited. High and early: the float is tight at the start. Left blank once too few fleets are still trading to say.</p></div>
+              <div><h2>When deadlocks happen</h2><canvas id="cTimeDead" data-h="240"></canvas><p class="muted">Share of fleets that deadlocked (or were liquidated), by day. Early means the float is short at the start; late means payouts come too slowly.</p></div>
+            </div>
+          </div>
+          <div id="cv-spread" hidden>
+            <div class="legend" id="spreadLegend"></div>
+            <p class="muted">Every fleet of each scenario. Faint: lowest to highest. Thin: 1 in 20 either end. Thick: the middle half. White tick: typical. Dot: average.</p>
+            <div class="stack">
+              <div><h2>Result per fleet</h2><canvas id="cSpNet" data-h="160"></canvas></div>
+              <div><h2>Float drawn</h2><canvas id="cSpDrawn" data-h="160"></canvas></div>
+              <div><h2>Deepest cash hole, fees and float together</h2><canvas id="cSpHole" data-h="160"></canvas></div>
+              <div><h2>Day back to even</h2><canvas id="cSpBack" data-h="160"></canvas><p class="muted">Fleets that never got back are not in it; the table says how many.</p></div>
+              <div><h2>Day every account graduated</h2><canvas id="cSpAll" data-h="160"></canvas></div>
+              <div><h2>What became of each account</h2><div class="legend" id="outLegend"></div><canvas id="cSpOut" data-h="160"></canvas></div>
+            </div>
+            <div class="two" style="margin-top:14px">
+              <div><h2>Challenges bought per account</h2><canvas id="cSpAtt" data-h="220"></canvas><p class="muted">The share of accounts that bought 1, 2, 3 … challenges: the real fee bill.</p></div>
+              <div><h2>Where challenges fail</h2><canvas id="cSpStage" data-h="220"></canvas><p class="muted">The share of challenges entering each stage that pass it (funded: that reach a payout).</p></div>
+            </div>
+          </div>
+          <div id="cv-curve" hidden>
+            <div class="row" style="margin-bottom:8px"><label class="row muted" style="flex:1">Figure <select id="crvMetric" style="flex:1" aria-label="figure"></select></label></div>
+            <p class="muted" id="crvNote"></p>
+            <div id="crv-c1"><canvas id="cCurveFit" data-h="290"></canvas>
+              <p class="muted">Dots are the scenarios with their ranges. The line only rises or only falls (a fit that cannot wiggle) and is smooth between the points; the shading joins the ranges.</p>
+              <div id="crvRead"></div></div>
+            <div id="crv-c2" hidden>
+              <div class="row" style="margin-bottom:6px"><label class="row muted">Draw a line where it crosses <input type="number" step="any" id="mapLevel" style="width:180px" placeholder="e.g. your float"></label></div>
+              <canvas id="cMap" data-h="260"></canvas><p class="muted" id="mapNote"></p></div>
+            <h2 style="margin-top:14px">The best choice at every float</h2>
+            <div class="legend" id="decLegend"></div>
+            <canvas id="cDecide" data-h="260"></canvas>
+            <p class="muted" id="decNote"></p>
+          </div>
+          <div id="cv-sens" hidden>
+            <div class="row"><label class="row muted">Scenario <select id="stBase" style="width:auto" aria-label="scenario to study"></select></label>
+              <button type="button" class="go" id="bSens" data-study="sens" data-label="Sensitivity">Sensitivity</button>
+              <button type="button" class="go" id="bStress" data-study="stress" data-label="Stress test">Stress test</button>
+              <button type="button" id="bLive">+ As measured live</button>
+              <button type="button" id="bEdge">+ Edge sweep</button></div>
+            <div class="prog"><i id="stProg"></i></div>
+            <p class="muted" id="stNote">Sensitivity moves each setting a little either way. The stress test pushes costs, correlation, refusals, gaps and payout delays, and finds where it breaks. They run at the accuracy chosen above.</p>
+            <p class="muted" id="stSkipped"></p>
+            <h2>Sensitivity</h2><p class="muted" id="sensHead"></p>
+            <div class="stack">
+              <div><h2>Float it needs</h2><canvas id="cSensN1" data-h="200"></canvas></div>
+              <div><h2>Day all graduated, at that float</h2><canvas id="cSensAll" data-h="200"></canvas></div>
+              <div><h2>Result per fleet, at that float</h2><canvas id="cSensNet" data-h="200"></canvas></div>
+            </div>
+            <p class="muted">Green is better, red worse; the middle line is the scenario as it is. A setting with a long bar is one to measure carefully live.</p>
+            <h2 style="margin-top:14px">Stress test</h2><p class="muted" id="stressHead"></p>
+            <div id="stressRead"></div>
+            <div class="stack">
+              <div><h2>Float it needs</h2><canvas id="cStressN1" data-h="200"></canvas></div>
+              <div><h2>Day all graduated, at that float</h2><canvas id="cStressAll" data-h="200"></canvas></div>
+              <div><h2>Result per fleet, at that float</h2><canvas id="cStressNet" data-h="200"></canvas></div>
+            </div>
+            <h2 style="margin-top:14px">Why one product wins</h2>
+            <div class="row"><label class="row muted">A <select id="whyA" style="width:auto" aria-label="scenario A"></select></label>
+              <label class="row muted">B <select id="whyB" style="width:auto" aria-label="scenario B"></select></label>
+              <button type="button" class="go" id="bWhy" data-study="why" data-label="Compare rules">Compare rules</button></div>
+            <p class="muted" id="whyHead"></p>
+            <div class="stack">
+              <div><h2>Float it needs</h2><canvas id="cWhyN1" data-h="200"></canvas></div>
+              <div><h2>Day all graduated, at that float</h2><canvas id="cWhyAll" data-h="200"></canvas></div>
+              <div><h2>Result per fleet, at that float</h2><canvas id="cWhyNet" data-h="200"></canvas></div>
+            </div>
+            <p class="muted">Each bar is A with one group of B's rules. The longest bar is where most of the difference comes from; "B's product, in A's fleet" is the whole gap.</p>
+          </div>
+          <div id="cv-rules" hidden>
+            <label class="row muted"><input type="checkbox" id="rulesOnly" checked> only the settings that differ</label>
+            <div id="rulesBody" style="margin-top:8px"></div>
+          </div>
         </div>
       </section>
     </div>
@@ -337,7 +424,8 @@ const shipped = () => Object.fromEntries(Object.entries(E.PRESETS).map(([k, p]) 
 /* The page plans live trading: two sessions (Asia, NY), three trades each,
    routed by the rule decided on 7 Dec (contract 4.5): adaptive, tight at 3. */
 const fleetDefaults = () => Object.assign(clone(E.FLEET), { sessions: 2, perSession: 3, order: "adaptive", tightAt: 3 });
-let D = { active: "fn2", list: shipped(), f: fleetDefaults(), mix: [], tab: "sum", cmp: { list: [], res: {}, acc: "normal" } };
+let D = { active: "fn2", list: shipped(), f: fleetDefaults(), mix: [], tab: "sum",
+  cmp: { list: [], res: {}, acc: "normal", studies: {}, view: "sum", focus: 0, metric: "n1", sweepSid: null } };
 /* One account trades at most once a session, so its trades a day is the
    number of sessions, for every product. */
 function syncT() {
@@ -1265,16 +1353,18 @@ $("cuMax").onchange = () => paintCurve();
    which account trades which, and the fleet). All of them run on the SAME
    seeds, so a difference between two is the settings, not the luck. */
 const ACC = { quick: { chains: 500, fleets: 300, search: 150 }, normal: { chains: 2000, fleets: 600, search: 300 },
-  precise: { chains: 5000, fleets: 2000, search: 800 } };
+  precise: { chains: 5000, fleets: 2000, search: 800 },
+  test: { chains: 80, fleets: 40, search: 40 } };   // the page's own smoke test; not offered
 const MAX_SCN = 16;
 const DD_OPTS = [["static", "static"], ["eod", "end of day"], ["close", "on each close"], ["intraday", "intraday"]];
 const LOCK_OPTS = [[1, "yes"], [0, "no"]];
-let cmpJobs = null, CMPG = null;
+let CMPG = null;
 const newId = () => "s" + Date.now().toString(36) + Math.floor(Math.random() * 1e9).toString(36);
 /* Key order is not meaning: two copies of one setting must read the same. */
 const canon = (o) => JSON.stringify(o, (k, v) => v && typeof v === "object" && !Array.isArray(v)
   ? Object.keys(v).sort().reduce((a, x) => { a[x] = v[x]; return a; }, {}) : v);
-const rkey = (sc) => canon([sc.prods, sc.mix, sc.main, sc.f, ACC[D.cmp.acc]]);
+const RESULT_V = 4;   // a result made by an older page lacks what this one draws
+const rkey = (sc) => canon([RESULT_V, sc.prods, sc.mix, sc.main, sc.f, ACC[D.cmp.acc]]);
 const setKey = (sc) => canon([sc.prods, sc.mix, sc.main, sc.f]);
 function normScn(s) {
   if (!s || !Array.isArray(s.prods) || !s.prods.length || !s.f || typeof s.f !== "object") throw new Error("incomplete");
@@ -1288,12 +1378,21 @@ function normScn(s) {
   const n = prods.length, ok = (j) => Number.isInteger(j) && j >= 0 && j < n;
   return { id: typeof s.id === "string" && s.id ? s.id : newId(), name: String(s.name || "Scenario").slice(0, 80), prods,
     mix: Array.isArray(s.mix) ? s.mix.map((j) => ok(j) ? j : null) : [], main: ok(s.main) ? s.main : 0,
-    f: Object.assign(clone(E.FLEET), clone(s.f)) };
+    f: Object.assign(clone(E.FLEET), clone(s.f)),
+    sweep: s.sweep && typeof s.sweep === "object" && Array.isArray(s.sweep.ids) ? clone(s.sweep) : undefined };
 }
 function readCmp(c) {
-  const out = { list: [], res: {}, acc: "normal" };
+  const out = { list: [], res: {}, acc: "normal", studies: {}, view: "sum", focus: 0, metric: "n1", sweepSid: null };
   if (!c || !Array.isArray(c.list)) return out;
   out.acc = ACC[c.acc] ? c.acc : "normal";
+  out.view = typeof c.view === "string" ? c.view : "sum";
+  out.focus = Number.isInteger(c.focus) ? c.focus : 0;
+  out.metric = typeof c.metric === "string" ? c.metric : "n1";
+  out.sweepSid = typeof c.sweepSid === "string" ? c.sweepSid : null;
+  if (c.studies && typeof c.studies === "object") for (const k of ["sens", "stress", "why"]) {
+    const st = c.studies[k];
+    if (st && Array.isArray(st.rows) && st.res && typeof st.res === "object") out.studies[k] = st;
+  }
   for (const s of c.list.slice(0, MAX_SCN)) { try { out.list.push(normScn(s)); } catch (e) { /* skip it */ } }
   if (c.res && typeof c.res === "object") for (const sc of out.list) if (c.res[sc.id]) out.res[sc.id] = c.res[sc.id];
   return out;
@@ -1487,9 +1586,12 @@ $("bSwGo").onclick = () => {
   if (problems().length) { cmpNote("Fix the settings marked in red first: the sweep starts from them."); return; }
   const b = countSweep();
   if (b.err) return;
-  const base = capture(""), made = [], bad = [];
+  const base = capture(""), made = [], bad = [], sid = newId();
+  const first = b.combos[0];
   for (const c of b.combos) {
     const sc = clone(base); sc.id = newId();
+    sc.sweep = { sid, ids: first.map(([d]) => d.id), labels: first.map(([d]) => d.label),
+      kinds: first.map(([d]) => d.opts ? "opt" : "num"), vals: c.map(([, [v]]) => v), text: c.map(([, [, l]]) => l) };
     // A product is chosen first, so the other setting is changed on it.
     [...c.filter(([d]) => d.id === "product"), ...c.filter(([d]) => d.id !== "product")].forEach(([d, [v]]) => d.apply(sc, v));
     sc.name = c.map(([d, [, l]]) => d.id === "product" ? l : `${d.label} ${l}`).join(" · ").slice(0, 80);
@@ -1500,21 +1602,21 @@ $("bSwGo").onclick = () => {
   // All or nothing: half an experiment reads as a whole one.
   if (bad.length) { $("swErr").innerHTML = `<div class="alert">Nothing made. ${bad.map(esc).join("<br>")}</div>`; return; }
   if ($("swRep").checked === true) { cmpStopAll(); D.cmp.list = []; D.cmp.res = {}; }
-  D.cmp.list.push(...made);
+  D.cmp.list.push(...made); D.cmp.sweepSid = sid;
   save(); paintCmp();
-  cmpNote(`Made ${made.length} scenario${made.length > 1 ? "s" : ""}. Press Run.`);
+  cmpNote(`Made ${made.length} scenario${made.length > 1 ? "s" : ""}. Press Run; Curves and maps then reads them.`);
 };
 
 /* ---- the list ---- */
 const cmpNote = (s) => { $("cmpNote").textContent = s; };
 function cmpRes(sc) { const x = D.cmp.res[sc.id]; return x && x.r ? { r: x.r, stale: x.key !== rkey(sc) } : null; }
 function statusOf(sc) {
-  if (cmpJobs && cmpJobs.prog.has(sc.id) && cmpJobs.prog.get(sc.id) < 1)
-    return cmpJobs.stops.has(sc.id) ? `running ${Math.round(100 * cmpJobs.prog.get(sc.id))}%` : "waiting";
+  if (BUSY && BUSY.kind === "scn" && BUSY.prog.has(sc.id) && BUSY.prog.get(sc.id) < 1)
+    return BUSY.stops.has(sc.id) ? `running ${Math.round(100 * BUSY.prog.get(sc.id))}%` : "waiting";
   const x = D.cmp.res[sc.id];
   if (!x) return "not run";
   if (x.err) return '<span class="bad">' + esc(x.err) + "</span>";
-  if (x.key !== rkey(sc)) return '<span class="warn">run at another accuracy</span>';
+  if (x.key !== rkey(sc)) return '<span class="warn">out of date: run again</span>';
   return '<span class="good">done</span>';
 }
 function paintCmpList() {
@@ -1542,7 +1644,7 @@ $("cmpList").addEventListener("input", (e) => {
   const sc = id && D.cmp.list.find((x) => x.id === id);
   if (!sc) return;
   sc.name = String(e.target.value).slice(0, 80);
-  save(); paintCmpTable(); if (D.tab === "cmp") drawCmp();
+  save(); paintCmpTable(); drawCmpView();
 });
 $("cmpList").addEventListener("click", (e) => {
   const b = e.target.closest && e.target.closest("button");
@@ -1558,13 +1660,13 @@ $("cmpList").addEventListener("click", (e) => {
     }
     const i = find(b.dataset.cd);
     if (i < 0) return;
-    if (cmpJobs && cmpJobs.stops.has(L[i].id)) { cmpJobs.stops.get(L[i].id)(); cmpJobs.stops.delete(L[i].id); }
+    if (BUSY) { cmpNote("Wait for the run to finish, or stop it, before deleting."); return; }
     delete D.cmp.res[L[i].id]; L.splice(i, 1);
     save(); paintCmp();
   }
 });
 function loadScenario(sc, i) {
-  if (cmpJobs) { cmpNote("Wait for the run to finish, or stop it, before loading."); return; }
+  if (BUSY) { cmpNote("Wait for the run to finish, or stop it, before loading."); return; }
   const sig = (z) => canon([Object.assign({}, z.p, { name: "" }), Object.assign({}, z.t, { tpd: 0 })]);
   const keys = sc.prods.map((z) => {
     const hit = Object.keys(D.list).find((k) => sig(D.list[k]) === sig(z) && D.list[k].p.name === z.p.name)
@@ -1639,57 +1741,80 @@ $("bCmpImport").onclick = () => {
   $("cmpIONote").textContent = `Imported ${made.length}. Press Run.`;
 };
 
-/* ---- running ---- */
-function cmpStopAll() {
-  if (cmpJobs) for (const stop of cmpJobs.stops.values()) stop();
-  cmpJobs = null;
-  $("bCmpRun").textContent = "Run"; $("cmpProg").style.width = "0";
+/* ---- running: one batch at a time, the scenarios or a study ---- */
+let BUSY = null;
+const POOL = () => Math.max(1, Math.min(4, ((typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 2) - 1));
+/* Numbers are kept to what they can mean, so a page of results fits. */
+const slim = (r) => JSON.parse(JSON.stringify(r, (k, v) => typeof v !== "number" || Number.isInteger(v) ? v
+  : Math.abs(v) >= 100 ? Math.round(v * 10) / 10 : Math.round(v * 1e5) / 1e5));
+const thin = (r) => { const x = slim(r); delete x.detail; delete x.curve; return x; };
+function setRunButtons() {
+  const k = BUSY && BUSY.kind;
+  $("bCmpRun").textContent = k === "scn" ? "Stop" : "Run";
+  $("bCmpRun").disabled = !!k && k !== "scn";
+  document.querySelectorAll("[data-study]").forEach((b) => {
+    b.disabled = !!k && k !== b.dataset.study;
+    b.textContent = k === b.dataset.study ? "Stop" : b.dataset.label;
+  });
 }
-function cmpProgress() {
-  if (!cmpJobs) return;
+function progress() {
+  if (!BUSY) return;
   let s = 0;
-  for (const v of cmpJobs.prog.values()) s += v;
-  $("cmpProg").style.width = 100 * s / Math.max(1, cmpJobs.prog.size) + "%";
-  for (const id of cmpJobs.prog.keys()) {
-    const sc = D.cmp.list.find((x) => x.id === id), el = $("st-" + id);
-    if (sc && el) el.innerHTML = statusOf(sc);
-  }
+  for (const v of BUSY.prog.values()) s += v;
+  const w = 100 * s / Math.max(1, BUSY.prog.size) + "%";
+  if (BUSY.kind === "scn") {
+    $("cmpProg").style.width = w;
+    for (const id of BUSY.prog.keys()) {
+      const sc = D.cmp.list.find((x) => x.id === id), el = document.getElementById("st-" + id);
+      if (sc && el) el.innerHTML = statusOf(sc);
+    }
+  } else $("stProg").style.width = w;
 }
+function runBatch(kind, items, o, onEach, onEnd) {
+  const queue = items.slice(), job = { kind, stops: new Map(), prog: new Map(items.map((it) => [it.id, 0])) };
+  BUSY = job; setRunButtons();
+  const next = () => {
+    if (BUSY !== job) return;
+    const it = queue.shift();
+    if (!it) {
+      if (!job.stops.size) { BUSY = null; setRunButtons(); onEnd(); }
+      return;
+    }
+    const stop = worker((E2, a, post) => E2.compare(a.sc, a.o, post), { sc: it.sc, o },
+      (v) => { if (BUSY !== job) return; job.prog.set(it.id, v); progress(); },
+      (r, err) => {
+        if (BUSY !== job) return;
+        job.stops.delete(it.id); job.prog.set(it.id, 1);
+        onEach(it, r, err); progress(); next();
+      });
+    if (BUSY === job && job.prog.get(it.id) < 1) job.stops.set(it.id, stop);
+  };
+  for (let i = 0; i < Math.min(POOL(), items.length); i++) next();
+  return job;
+}
+function stopBatch() {
+  if (BUSY) for (const s of BUSY.stops.values()) s();
+  BUSY = null; setRunButtons();
+  $("cmpProg").style.width = "0"; $("stProg").style.width = "0";
+}
+const cmpStopAll = () => { if (BUSY && BUSY.kind === "scn") stopBatch(); };
 $("bCmpRun").onclick = () => {
-  if (cmpJobs) { cmpStopAll(); paintCmp(); cmpNote("Stopped. What finished is kept."); return; }
+  if (BUSY) { if (BUSY.kind === "scn") { stopBatch(); paintCmp(); cmpNote("Stopped. What finished is kept."); } return; }
   const todo = D.cmp.list.filter((sc) => { const x = D.cmp.res[sc.id]; return !x || x.err || x.key !== rkey(sc); });
   if (!todo.length) { cmpNote(D.cmp.list.length ? "Every scenario is up to date at this accuracy." : "Add scenarios first."); return; }
   const o = ACC[D.cmp.acc], queue = [];
   for (const sc of todo) {
     const e = E.checkScenario(sc);
     if (e.length) D.cmp.res[sc.id] = { key: rkey(sc), err: e.map((x) => x.field + " " + x.why).join(", ") };
-    else queue.push(sc);
+    else queue.push({ id: sc.id, sc, key: rkey(sc) });
   }
   if (!queue.length) { save(); paintCmp(); return; }
-  const P = Math.max(1, Math.min(4, ((typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 2) - 1));
-  cmpJobs = { stops: new Map(), prog: new Map(queue.map((sc) => [sc.id, 0])) };
-  const jobs = cmpJobs;
-  $("bCmpRun").textContent = "Stop";
-  cmpNote(`Running ${queue.length} scenario${queue.length > 1 ? "s" : ""}${Math.min(P, queue.length) > 1 ? ", " + Math.min(P, queue.length) + " at a time" : ""}, on the same seeds.`);
-  const next = () => {
-    if (cmpJobs !== jobs) return;
-    const sc = queue.shift();
-    if (!sc) {
-      if (!jobs.stops.size) { cmpJobs = null; $("bCmpRun").textContent = "Run"; $("cmpProg").style.width = "100%"; paintCmp(); cmpNote("Done. Every scenario ran on the same seeds."); }
-      return;
-    }
-    const key = rkey(sc), id = sc.id;
-    const stop = worker((E2, a, post) => E2.compare(a.sc, a.o, post), { sc, o },
-      (v) => { if (cmpJobs !== jobs) return; jobs.prog.set(id, v); cmpProgress(); },
-      (r, err) => {
-        if (cmpJobs !== jobs) return;
-        jobs.stops.delete(id); jobs.prog.set(id, 1);
-        if (D.cmp.list.some((x) => x.id === id)) D.cmp.res[id] = err ? { key, err } : { key, r };
-        save(); paintCmp(); next();
-      });
-    if (cmpJobs === jobs && jobs.prog.get(id) < 1) jobs.stops.set(id, stop);
-  };
-  for (let i = 0; i < P; i++) next();
+  const P = Math.min(POOL(), queue.length);
+  cmpNote(`Running ${queue.length} scenario${queue.length > 1 ? "s" : ""}${P > 1 ? ", " + P + " at a time" : ""}, on the same seeds.`);
+  runBatch("scn", queue, o, (it, r, err) => {
+    if (D.cmp.list.some((x) => x.id === it.id)) D.cmp.res[it.id] = err ? { key: it.key, err } : { key: it.key, r: slim(r) };
+    save(); paintCmp();
+  }, () => { $("cmpProg").style.width = "100%"; paintCmp(); cmpNote("Done. Every scenario ran on the same seeds."); });
   paintCmpList();
 };
 
@@ -1732,14 +1857,29 @@ const CROWS = [
   ["Result per fleet", (r) => r.fleet.net, "usd", 1, "Payouts less fees and hedge cost, average per fleet."],
   ["Signals not taken, per fleet", (r) => r.fleet.missed, "num", -1, "Setups no free account could take: every account was in a trade, waiting, or done."],
   ["Unhedged trades, per fleet", (r) => r.fleet.naked, "num", -1],
+  ["Fleets that lose money", (r) => r.fleet.lost, "pct", -1, "The share of fleets that end below where they started, fees and float together."],
+  ["Day back to even, typical", (r) => r.fleet.back, "day", -1, "The day the money (float and fees together) is back to where it started and stays there. Under it, 1 in 10 is later than this.", "back"],
+  ["Deepest cash hole, typical", (r) => r.fleet.hole50, "usd", -1, "The most the fleet is ever down: fees paid and float drawn together."],
+  ["Deepest cash hole, 1 in 20", (r) => r.fleet.hole95, "usd", -1],
+  ["Result per $1,000 of float a month", (r) => r.fleet.value, "usd", 1, "Result per fleet over its float in thousands, over its typical days in months. A float twice the size must earn twice as much."],
+  ["Graduations per $1,000 of float", (r) => r.fleet.gradsPerK, "x", 1],
   ["The float it needs"],
-  ["Deadlock under 1 in 100", (r) => r.need.n1, "usd", -1, "The smallest float where at most 1 fleet in 100 deadlocks. Found by halving on the same seeds.", "never"],
+  ["Deadlock under 1 in 100", (r) => r.need.n1, "usd", -1, "The smallest float where at most 1 fleet in 100 deadlocks. Found by halving on the same seeds. Under it, the range its own sampling error allows.", "range"],
   ["Deadlock under 1 in 20", (r) => r.need.n5, "usd", -1, "", "never"],
   ["Per account", (r) => r.need.n1 == null ? null : r.need.n1 / r.N, "usd", -1],
   ["Drawn with no limit, 1 in 100", (r) => r.need.free99, "usd", -1, "On a float that never runs short, what it would draw. With the gate, accounts wait instead, so less is needed."],
   ["At that float: all graduated, day", (r) => r.need.at && r.need.at.all, "day", -1, "", "shareAt"],
   ["At that float: days per graduation", (r) => r.need.at && r.need.at.perGrad, "day", -1],
   ["At that float: result per fleet", (r) => r.need.at && r.need.at.net, "usd", 1],
+  ["At that float: result per $1,000 a month", (r) => r.need.at && r.need.at.value, "usd", 1],
+  ["At that float: graduations per $1,000", (r) => r.need.at && r.need.at.gradsPerK, "x", 1],
+  ["The live side"],
+  ["Hedge lots on one trade, at most", (r) => r.live.lots, "x", -1, "The largest K this product reaches, on your largest risk and your stop."],
+  ["Trades open together, at most", (r) => r.live.together, "int", 0],
+  ["Hedge lots open at once, at most", (r) => r.live.peakLots, "x", -1],
+  ["Margin for them", (r) => r.live.margin, "usd", -1, "Lots × 100 oz × gold price ÷ leverage. Exness raises margin around news, so leave room above this."],
+  ["Most held for open trades at once", (r) => r.live.held, "usd", -1, "The most any fleet had reserved at one moment for trades open together: what the gate needed free."],
+  ["Worst day on one prop account", (r) => r.live.dll, "pct", -1, "The largest share of a daily loss limit any account used in a day. The sizing keeps it under the limit."],
 ];
 const tag = (i) => `#${i + 1}`;
 function cmpPoints(R) {
@@ -1756,7 +1896,7 @@ function paintCmpTable() {
   const head = `<tr><th></th>${L.map((sc, i) => `<th${R[i] && R[i].stale ? ' class="stale"' : ""}><span class="dot" style="background:${acol(i)}"></span> ${tag(i)}<br><span class="hn">${esc(sc.name)}</span></th>`).join("")}</tr>`;
   const body = CROWS.map(([label, get, kind, better, why, extra]) => {
     if (!get) return `<tr class="grp"><td colspan="${L.length + 1}">${esc(label)}</td></tr>`;
-    const vals = R.map((x) => { if (!x) return null; const v = get(x.r); return v == null || !Number.isFinite(v) ? null : v; });
+    const vals = R.map((x) => { if (!x) return null; let v = null; try { v = get(x.r); } catch (e) { v = null; } return v == null || !Number.isFinite(v) ? null : v; });
     const live = vals.filter((v, i) => v != null && !R[i].stale);
     let best = null;
     if (better && live.length > 1) {
@@ -1771,6 +1911,9 @@ function paintCmpTable() {
       if (extra === "ci" && v != null) s += `<small>${pc(x.r.fleet.ci[0])} – ${pc(x.r.fleet.ci[1])}</small>`;
       if (extra === "share" && v != null && x.r.fleet.allShare < 0.995) s += `<small>in ${pc(x.r.fleet.allShare, 0)} of fleets</small>`;
       if (extra === "shareAt" && v != null && x.r.need.at.allShare < 0.995) s += `<small>in ${pc(x.r.need.at.allShare, 0)} of fleets</small>`;
+      if (extra === "range" && v != null && x.r.need.n1lo != null) s += `<small>${usd(x.r.need.n1lo)} – ${usd(x.r.need.n1hi)}</small>`;
+      if (extra === "range" && v == null) s = "never";
+      if (extra === "back" && v != null) s += `<small>1 in 10: day ${n0(x.r.fleet.back90)}${x.r.fleet.backShare < 0.995 ? `, ${pc(1 - x.r.fleet.backShare, 0)} never` : ""}</small>`;
       if (i > 0 && !x.stale && v != null && b0 != null && !near(kind, v - b0)) {
         const d = v - b0, good = better && !tie(kind, v, b0) ? (d > 0) === (better > 0) : null;
         s += `<small class="${good == null ? "" : good ? "good" : "bad"}">${dlt(kind, d)} vs #1</small>`;
@@ -1912,8 +2055,861 @@ $("cCmpPareto").addEventListener("pointermove", (e) => {
 function paintCmp() {
   $("cmpAcc").value = D.cmp.acc;
   paintCmpList(); paintCmpTable();
-  if (D.tab === "cmp") drawCmp();
+  drawCmpView();
 }
+
+/* ---- the views: summary, over time, spread, curves and maps, sensitivity
+   and stress, rules. One scenario is one colour on every chart. ---- */
+const VIEWS = ["sum", "time", "spread", "curve", "sens", "rules"];
+function showView(v) {
+  if (!VIEWS.includes(v)) v = "sum";
+  D.cmp.view = v; save();
+  VIEWS.forEach((k) => { $("cv-" + k).hidden = k !== v; });
+  document.querySelectorAll("#cmpViews button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  drawCmpView();
+}
+$("cmpViews").onclick = (e) => { const b = e.target.closest && e.target.closest("button"); if (b && b.dataset.v) showView(b.dataset.v); };
+function drawCmpView() {
+  if (D.tab !== "cmp") return;
+  const v = D.cmp.view || "sum";
+  if (v === "sum") drawCmp();
+  else if (v === "time") drawTime();
+  else if (v === "spread") drawSpread();
+  else if (v === "curve") drawCurves();
+  else if (v === "sens") drawStudies();
+  else if (v === "rules") paintRules2();
+}
+/* Fresh results, each with its place in the list. */
+const freshRes = () => D.cmp.list.map((sc, i) => { const x = cmpRes(sc); return x && !x.stale && x.r.detail ? { i, sc, r: x.r } : null; }).filter(Boolean);
+const legendHtml = (F) => F.map((q) => `<span><i style="background:${acol(q.i)}"></i>${tag(q.i)} ${esc(q.sc.name)}</span>`).join("");
+const hexA = (hex, a) => {
+  const h = String(hex).trim().replace("#", "");
+  if (h.length !== 6) return hex;
+  return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)},${a})`;
+};
+function xTicks(lo, hi, fmt) {
+  const n = nice(lo, hi);
+  return (w) => { const out = []; for (let v = n.lo; v <= n.hi + n.step / 2; v += n.step) out.push([PAD.l + (v - n.lo) / (n.hi - n.lo) * span(w), fmt(v)]); return out; };
+}
+
+/* ---- over time ---- */
+/* idx: which of [1%, 10%, 50%, 90%, 99%, mean, count] each line is. */
+function timeChart(id, F, pick, fmt, o) {
+  o = o || {};
+  const cv = $(id);
+  if (!F.length) { blank(cv, "Run the scenarios first"); return null; }
+  const rows = F.map((q) => ({ q, d: q.r.detail, s: pick(q.r.detail) }));
+  let hiX = 1, lo = Infinity, hi = -Infinity;
+  const focus = Number(D.cmp.focus) || 0;
+  for (const { q, d, s } of rows) {
+    if (!s) continue;
+    hiX = Math.max(hiX, d.grid[d.grid.length - 1]);
+    s.forEach((b) => {
+      if (!b) return;
+      const ks = q.i === focus ? [0, 1, 2, 3, 4] : [o.line == null ? 2 : o.line];
+      for (const k of ks) { if (Number.isFinite(b[k])) { lo = Math.min(lo, b[k]); hi = Math.max(hi, b[k]); } }
+    });
+  }
+  if (o.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+  if (o.lo != null) lo = o.lo;
+  if (o.hi != null) hi = Math.min(hi, o.hi);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) { blank(cv, "Nothing to draw"); return null; }
+  if (hi - lo < 1e-9) hi = lo + 1;
+  const nx = nice(0, hiX);
+  const f = frame(cv, lo, hi, fmt, xTicks(0, hiX, (v) => "day " + n0(v)));
+  if (!f) return null;
+  const X = (d) => PAD.l + (d - nx.lo) / (nx.hi - nx.lo) * span(f.w);
+  f.x.save(); f.x.beginPath(); f.x.rect(PAD.l, PAD.t, span(f.w), f.h - PAD.t - PAD.b); f.x.clip();
+  if (o.zero) stroke(f.x, [[PAD.l, f.Y(0)], [f.w - PAD.r, f.Y(0)]], CSS("--ink3"), 1.2);
+  (o.hlines || []).forEach((v) => stroke(f.x, [[PAD.l, f.Y(v)], [f.w - PAD.r, f.Y(v)]], CSS("--ink3"), 1.1, [4, 3]));
+  for (const { q, d, s } of rows) {
+    if (!s || q.i !== focus) continue;
+    const col = acol(q.i), pts = d.grid.map((x, k) => s[k] ? [x, s[k]] : null).filter(Boolean);
+    const area = (a, b, alpha) => {
+      if (pts.length < 2) return;
+      f.x.beginPath();
+      pts.forEach(([x, v], k) => { const px = X(x), py = f.Y(v[a]); if (k) f.x.lineTo(px, py); else f.x.moveTo(px, py); });
+      for (let k = pts.length - 1; k >= 0; k--) f.x.lineTo(X(pts[k][0]), f.Y(pts[k][1][b]));
+      f.x.closePath(); f.x.fillStyle = hexA(col, alpha); f.x.fill();
+    };
+    area(0, 4, 0.10); area(1, 3, 0.20);
+  }
+  // the shaded scenario's line last, so it is on top
+  for (const { q, d, s } of rows.slice().sort((a, b) => (a.q.i === focus) - (b.q.i === focus))) {
+    if (!s) continue;
+    const pts = d.grid.map((x, k) => s[k] ? [X(x), f.Y(s[k][o.line == null ? 2 : o.line])] : null);
+    stroke(f.x, pts, acol(q.i), q.i === focus ? 2.6 : 1.6);
+  }
+  if (o.after) o.after(f, X, rows);
+  f.x.restore();
+  return f;
+}
+function drawTime() {
+  const F = freshRes();
+  $("timeLegend").innerHTML = legendHtml(F);
+  const sel = $("cmpFocus");
+  sel.innerHTML = F.map((q) => `<option value="${q.i}"${q.i === Number(D.cmp.focus) ? " selected" : ""}>${tag(q.i)} ${esc(q.sc.name)}</option>`).join("");
+  if (F.length && !F.some((q) => q.i === Number(D.cmp.focus))) { D.cmp.focus = F[0].i; sel.value = String(F[0].i); }
+  timeChart("cTimeBal", F, (d) => d.bal, usd, {});
+  timeChart("cTimeCash", F, (d) => d.wealth, usd, { zero: true, after: (f, X, rows) => {
+    for (const { q, d } of rows) {
+      const b = d.back && d.back.q[10];
+      if (b == null) continue;
+      f.x.fillStyle = acol(q.i); f.x.strokeStyle = CSS("--panel"); f.x.lineWidth = 1.5;
+      f.x.beginPath(); f.x.arc(X(b), f.Y(0), 5, 0, 7); f.x.fill(); f.x.stroke();
+    }
+  } });
+  timeChart("cTimeGrad", F, (d) => d.grads, (v) => n0(v), { lo: 0, line: 5 });
+  timeChart("cTimeRoom", F, (d) => d.short && d.short.map((v) => v == null ? null : [v, v, v, v, v, v]), (v) => pc(v, 0), { lo: 0 });
+  // when deadlocks happen: share of fleets, by stretch of days
+  const cv = $("cTimeDead"), all = F.flatMap((q) => q.r.detail.deadDays.concat(q.r.detail.liqDays));
+  if (!all.length) { blank(cv, F.length ? "No fleet deadlocked or was liquidated" : "Run the scenarios first"); return; }
+  const top = Math.max(...all), B = Math.min(14, Math.max(4, Math.ceil(top / 10))), w = Math.max(1, Math.ceil(top / B));
+  const series = F.map((q) => {
+    const h = new Array(B).fill(0), n = q.r.counts ? q.r.counts.fleets : 1;
+    q.r.detail.deadDays.concat(q.r.detail.liqDays).forEach((d) => { h[Math.min(B - 1, Math.floor((d - 1) / w))]++; });
+    return { q, h: h.map((v) => v / n) };
+  });
+  const f = frame(cv, 0, Math.max(0.005, ...series.flatMap((s) => s.h)), (v) => pc(v, 1), (wd) => {
+    const out = [], every = Math.ceil(B / Math.max(2, Math.floor(span(wd) / 70)));
+    for (let k = 0; k < B; k += every) out.push([PAD.l + (k + 0.5) / B * span(wd), "day " + (k * w + 1)]);
+    return out;
+  });
+  if (!f) return;
+  const bw = span(f.w) / B, gw = Math.max(1, (bw - 4) / series.length);
+  series.forEach((s, j) => s.h.forEach((v, k) => {
+    if (!v) return;
+    f.x.fillStyle = acol(s.q.i);
+    f.x.fillRect(PAD.l + k * bw + 2 + j * gw, f.Y(v), Math.max(1, gw - 1), f.Y(0) - f.Y(v));
+  }));
+}
+$("cmpFocus").onchange = () => { D.cmp.focus = Number($("cmpFocus").value); save(); drawTime(); };
+
+/* ---- spread ---- */
+/* One row per scenario: the full range faint, 5-95% thin, 25-75% thick,
+   the median a tick and the mean a dot. */
+function rangeChart(id, F, pick, fmt, why) {
+  const cv = $(id), rows = F.map((q) => ({ q, s: pick(q.r) })).filter((x) => x.s);
+  if (!rows.length) { blank(cv, F.length ? "No figure to show" : "Run the scenarios first"); return; }
+  const RH = 26;
+  cv.dataset.h = rows.length * RH + 34;
+  let lo = Math.min(...rows.map((x) => x.s.q[0])), hi = Math.max(...rows.map((x) => x.s.q[20]));
+  if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+  const n = nice(lo, hi), c = canvas(cv);
+  if (!c) return;
+  const { x, w, h } = c, X = (v) => PAD.l + (v - n.lo) / (n.hi - n.lo) * span(w);
+  x.clearRect(0, 0, w, h); x.font = "11px " + CSS("--mono");
+  for (let v = n.lo; v <= n.hi + n.step / 2; v += n.step) {
+    const px = Math.round(X(v)) + 0.5;
+    x.strokeStyle = CSS("--line"); x.lineWidth = 1; x.beginPath(); x.moveTo(px, 4); x.lineTo(px, h - 24); x.stroke();
+    x.fillStyle = CSS("--ink3"); x.textBaseline = "top";
+    x.textAlign = px > w - PAD.r - 30 ? "right" : px < PAD.l + 20 ? "left" : "center";
+    x.fillText(fmt(v), x.textAlign === "right" ? Math.min(px, w - 2) : px, h - 18);
+  }
+  rows.forEach(({ q, s }, k) => {
+    const y = 6 + k * RH + RH / 2, col = acol(q.i);
+    x.fillStyle = CSS("--ink2"); x.textAlign = "right"; x.textBaseline = "middle"; x.fillText(tag(q.i), PAD.l - 8, y);
+    const seg = (a, b, t, alpha) => { x.fillStyle = hexA(col, alpha); x.fillRect(X(a), y - t / 2, Math.max(1.5, X(b) - X(a)), t); };
+    seg(s.q[0], s.q[20], 2, 0.45); seg(s.q[1], s.q[19], 5, 0.7); seg(s.q[5], s.q[15], 12, 1);
+    x.fillStyle = CSS("--panel"); x.fillRect(X(s.q[10]) - 1.5, y - 8, 3, 16);
+    x.beginPath(); x.arc(X(s.mean), y, 3.5, 0, 7); x.fillStyle = CSS("--ink"); x.fill();
+  });
+  cv._rows = rows; cv._fmt = fmt; cv._why = why;
+}
+function stackChart(id, F) {
+  const cv = $(id), KINDS = [["graduated", "--good", "graduated"], ["running", "--s1", "still going"], ["out of calendar", "--s1", "ran out of days"],
+    ["deadlocked", "--crit", "deadlocked"], ["liquidated", "--crit", "float liquidated"], ["gave up", "--warn", "gave up"], ["stuck", "--a6", "cannot be won back"]];
+  if (!F.length) { blank(cv, "Run the scenarios first"); return; }
+  const RH = 26;
+  cv.dataset.h = F.length * RH + 30;
+  const c = canvas(cv);
+  if (!c) return;
+  const { x, w, h } = c;
+  x.clearRect(0, 0, w, h); x.font = "11px " + CSS("--mono");
+  F.forEach((q, k) => {
+    const d = q.r.detail, tot = Math.max(1, d.accounts), y = 6 + k * RH;
+    x.fillStyle = CSS("--ink2"); x.textAlign = "right"; x.textBaseline = "middle"; x.fillText(tag(q.i), PAD.l - 8, y + RH / 2);
+    let at = PAD.l;
+    for (const [key, col] of KINDS) {
+      const v = (d.outcomes[key] || 0) / tot, ww = v * span(w);
+      if (ww <= 0) continue;
+      x.fillStyle = CSS(col); x.fillRect(at, y + 4, ww, RH - 8);
+      if (ww > 34) { x.fillStyle = "#fff"; x.textAlign = "center"; x.fillText(pc(v, 0), at + ww / 2, y + RH / 2); }
+      at += ww;
+    }
+  });
+  x.fillStyle = CSS("--ink3"); x.textAlign = "left"; x.textBaseline = "top";
+  x.fillText("0%", PAD.l, h - 18); x.textAlign = "right"; x.fillText("100% of the accounts", w - PAD.r, h - 18);
+  $("outLegend").innerHTML = KINDS.filter(([k]) => F.some((q) => q.r.detail.outcomes[k])).map(([, col, l]) => `<span><i style="background:var(${col})"></i>${l}</span>`).join("");
+}
+function drawSpread() {
+  const F = freshRes();
+  $("spreadLegend").innerHTML = legendHtml(F);
+  rangeChart("cSpNet", F, (r) => r.detail.net, usd);
+  rangeChart("cSpDrawn", F, (r) => r.detail.drawn, usd);
+  rangeChart("cSpHole", F, (r) => r.detail.hole, usd);
+  rangeChart("cSpBack", F, (r) => r.detail.back, (v) => "day " + n0(v));
+  rangeChart("cSpAll", F, (r) => r.detail.all, (v) => "day " + n0(v));
+  stackChart("cSpOut", F);
+  // challenges bought per account
+  const cv = $("cSpAtt");
+  if (!F.length) blank(cv, "Run the scenarios first");
+  else {
+    const top = Math.max(...F.flatMap((q) => q.r.detail.attempts.map((v, k) => v ? k : 0)), 2);
+    const share = (q, k) => q.r.detail.attempts[k] / Math.max(1, q.r.detail.accounts);
+    const f = frame(cv, 0, Math.max(0.01, ...F.flatMap((q) => q.r.detail.attempts.map((_, k) => share(q, k)))), (v) => pc(v, 0),
+      (wd) => Array.from({ length: top }, (_, k) => [PAD.l + (k + 0.5) / top * span(wd), k + 1 === 11 ? "11+" : String(k + 1)]));
+    if (f) {
+      const bw = span(f.w) / top, gw = Math.max(1, (bw - 4) / F.length);
+      F.forEach((q, j) => { for (let k = 1; k <= top; k++) { const v = share(q, k); if (!v) continue; f.x.fillStyle = acol(q.i); f.x.fillRect(PAD.l + (k - 1) * bw + 2 + j * gw, f.Y(v), Math.max(1, gw - 1), f.Y(0) - f.Y(v)); } });
+    }
+  }
+  // where challenges fail: the share of each stage that is passed
+  const cs = $("cSpStage"), names = [...new Set(F.flatMap((q) => q.r.detail.stages.map((s) => s.name)))];
+  if (!F.length || !names.length) blank(cs, "Run the scenarios first");
+  else {
+    const f = frame(cs, 0, 1, (v) => pc(v, 0), (wd) => names.map((nm, k) => [PAD.l + (k + 0.5) / names.length * span(wd), nm === "Funded" ? "Funded: paid out" : nm + ": passed"]));
+    if (f) {
+      const bw = span(f.w) / names.length, gw = Math.max(1, (bw - 8) / F.length);
+      F.forEach((q, j) => names.forEach((nm, k) => {
+        const s = q.r.detail.stages.find((z) => z.name === nm);
+        if (!s || !s.tries) return;
+        const v = s.passes / s.tries;
+        f.x.fillStyle = acol(q.i); f.x.fillRect(PAD.l + k * bw + 4 + j * gw, f.Y(v), Math.max(1, gw - 1), f.Y(0) - f.Y(v));
+      }));
+    }
+  }
+}
+["cSpNet", "cSpDrawn", "cSpHole", "cSpBack", "cSpAll"].forEach((id) => {
+  $(id).addEventListener("pointermove", (e) => {
+    const cv = $(id), rows = cv._rows;
+    if (!rows || !rows.length) return;
+    const b = cv.getBoundingClientRect(), k = Math.floor((e.clientY - b.top - 6) / 26);
+    if (k < 0 || k >= rows.length) { hideTip(); return; }
+    const { q, s } = rows[k], f = cv._fmt;
+    showTip(`<div class="h">${tag(q.i)} ${esc(q.sc.name)}</div>` + kv("lowest", f(s.q[0])) + kv("1 in 20 low", f(s.q[1])) + kv("1 in 4 low", f(s.q[5]))
+      + kv("typical", f(s.q[10])) + kv("average", f(s.mean)) + kv("1 in 4 high", f(s.q[15])) + kv("1 in 20 high", f(s.q[19])) + kv("highest", f(s.q[20]))
+      + kv("fleets", n0(s.n)), e);
+  });
+  $(id).addEventListener("pointerleave", () => hideTip());
+});
+
+/* ---- curves and maps: what a sweep says between its points ---- */
+/* [id, label, value, range, kind, better] */
+const METRICS = [
+  ["n1", "Float needed, deadlock under 1 in 100", (r) => r.need.n1, (r) => r.need.n1 == null ? null : [r.need.n1lo, r.need.n1hi], "usd", -1],
+  ["n5", "Float needed, deadlock under 1 in 20", (r) => r.need.n5, null, "usd", -1],
+  ["per", "Float needed per account", (r) => r.need.n1 == null ? null : r.need.n1 / r.N, null, "usd", -1],
+  ["atAll", "Day all graduated, at the float it needs", (r) => r.need.at && r.need.at.all, null, "day", -1],
+  ["atPer", "Days per graduation, at the float it needs", (r) => r.need.at && r.need.at.perGrad, null, "day", -1],
+  ["atNet", "Result per fleet, at the float it needs", (r) => r.need.at && r.need.at.net, null, "usd", 1],
+  ["atValue", "Result per $1,000 of float a month, at the float it needs", (r) => r.need.at && r.need.at.value, null, "usd", 1],
+  ["bad", "Deadlocked, at its own float", (r) => r.fleet.bad, (r) => r.fleet.ci, "pct", -1],
+  ["all", "Day all graduated, at its own float", (r) => r.fleet.all, (r) => r.detail && r.detail.ci.all, "day", -1],
+  ["perGrad", "Days per graduation, at its own float", (r) => r.fleet.perGrad, (r) => r.detail && r.detail.ci.perGrad, "day", -1],
+  ["net", "Result per fleet, at its own float", (r) => r.fleet.net, (r) => r.detail && r.detail.ci.net, "usd", 1],
+  ["back", "Day back to even, typical", (r) => r.fleet.back, (r) => r.detail && r.detail.ci.back, "day", -1],
+  ["lost", "Fleets that lose money", (r) => r.fleet.lost, null, "pct", -1],
+  ["hole", "Deepest cash hole, typical", (r) => r.fleet.hole50, null, "usd", -1],
+  ["missed", "Signals not taken, per fleet", (r) => r.fleet.missed, null, "num", -1],
+  ["lineFloat", "One lineage: float, 1 in 100", (r) => r.lineage.f99, null, "usd", -1],
+];
+const metric = (id) => METRICS.find((m) => m[0] === id) || METRICS[0];
+const safeGet = (fn, r) => { try { const v = fn(r); return v == null || !Number.isFinite(v) ? null : v; } catch (e) { return null; } };
+const safeRange = (fn, r) => { if (!fn) return null; try { const v = fn(r); return v && Number.isFinite(v[0]) && Number.isFinite(v[1]) ? v : null; } catch (e) { return null; } };
+/* A fit that only rises or only falls (pool adjacent violators), then a
+   smooth curve that keeps that shape between the points (Fritsch-Carlson). */
+function isotonic(ys, up) {
+  const blocks = [];
+  for (const y of ys) {
+    blocks.push({ v: up ? y : -y, n: 1 });
+    while (blocks.length > 1 && blocks[blocks.length - 2].v > blocks[blocks.length - 1].v) {
+      const b = blocks.pop(), a = blocks.pop();
+      blocks.push({ v: (a.v * a.n + b.v * b.n) / (a.n + b.n), n: a.n + b.n });
+    }
+  }
+  const out = [];
+  for (const b of blocks) for (let k = 0; k < b.n; k++) out.push(up ? b.v : -b.v);
+  return out;
+}
+function monoFit(xs, ys) {
+  const sse = (f) => f.reduce((s, v, k) => s + (v - ys[k]) ** 2, 0);
+  const a = isotonic(ys, true), b = isotonic(ys, false);
+  return sse(a) <= sse(b) ? { fit: a, up: true } : { fit: b, up: false };
+}
+function pchip(xs, ys) {
+  const n = xs.length;
+  if (n < 2) return (x) => ys[0];
+  const h = [], d = [], m = new Array(n).fill(0);
+  for (let k = 0; k < n - 1; k++) { h.push(xs[k + 1] - xs[k]); d.push((ys[k + 1] - ys[k]) / h[k]); }
+  m[0] = d[0]; m[n - 1] = d[n - 2];
+  for (let k = 1; k < n - 1; k++) {
+    if (d[k - 1] * d[k] <= 0) m[k] = 0;
+    else { const w1 = 2 * h[k] + h[k - 1], w2 = h[k] + 2 * h[k - 1]; m[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k]); }
+  }
+  return (x) => {
+    if (x <= xs[0]) return ys[0];
+    if (x >= xs[n - 1]) return ys[n - 1];
+    let k = 0;
+    while (k < n - 2 && x > xs[k + 1]) k++;
+    const t = (x - xs[k]) / h[k], t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * ys[k] + (t3 - 2 * t2 + t) * h[k] * m[k] + (-2 * t3 + 3 * t2) * ys[k + 1] + (t3 - t2) * h[k] * m[k + 1];
+  };
+}
+/* Where the gains flatten: the point furthest from the straight line
+   between the two ends (Kneedle). */
+function knee(xs, ys) {
+  if (xs.length < 4) return null;
+  const x0 = xs[0], x1 = xs[xs.length - 1], y0 = ys[0], y1 = ys[ys.length - 1];
+  if (x1 - x0 <= 0 || Math.abs(y1 - y0) < 1e-9) return null;
+  let best = null, bd = 0.08;
+  xs.forEach((x, k) => {
+    const nx = (x - x0) / (x1 - x0), ny = (ys[k] - y0) / (y1 - y0), dd = Math.abs(ny - nx);
+    if (k && k < xs.length - 1 && dd > bd) { bd = dd; best = k; }
+  });
+  return best;
+}
+/* The scenarios of the last sweep, that have results. */
+function sweepGroup() {
+  const sid = D.cmp.sweepSid;
+  if (!sid) return null;
+  const items = D.cmp.list.map((sc, i) => ({ sc, i, x: cmpRes(sc) })).filter((q) => q.sc.sweep && q.sc.sweep.sid === sid);
+  if (!items.length) return null;
+  const meta = items[0].sc.sweep;
+  return { meta, items, done: items.filter((q) => q.x && !q.x.stale).map((q) => Object.assign(q, { r: q.x.r })) };
+}
+function drawCurves() {
+  const G = sweepGroup(), msel = $("crvMetric");
+  if (!msel.options || !msel.options.length || msel.dataset.filled !== "1") {
+    msel.innerHTML = METRICS.map((m) => `<option value="${m[0]}">${esc(m[1])}</option>`).join("");
+    msel.dataset.filled = "1";
+  }
+  msel.value = D.cmp.metric || "n1";
+  const note = $("crvNote");
+  ["c1", "c2"].forEach((k) => { $("crv-" + k).hidden = true; });
+  if (!G) { note.textContent = "Sweep one or two settings first. The curves and maps read the latest sweep."; blank($("cCurveFit"), "No sweep yet"); return; }
+  if (!G.done.length) { note.textContent = `The latest sweep (${G.meta.labels.join(" × ")}) has not been run yet. Press Run above.`; return; }
+  const m = metric(msel.value);
+  note.textContent = `Latest sweep: ${G.meta.labels.join(" × ")}, ${G.done.length} of ${G.items.length} run.`;
+  if (G.meta.ids.length === 1) { $("crv-c1").hidden = false; drawCurve1(G, m); }
+  else { $("crv-c2").hidden = false; drawMap(G, m); }
+  drawDecision(G);
+}
+$("crvMetric").onchange = () => { D.cmp.metric = $("crvMetric").value; save(); drawCurves(); };
+let CRV = null;
+function drawCurve1(G, m) {
+  const cv = $("cCurveFit"), numeric = G.meta.kinds[0] === "num";
+  const pts = G.done.map((q) => ({ q, x: q.sc.sweep.vals[0], lab: q.sc.sweep.text[0], y: safeGet(m[2], q.r), band: safeRange(m[3], q.r) }))
+    .filter((p) => p.y != null);
+  CRV = null;
+  $("crvRead").innerHTML = "";
+  if (!pts.length) { blank(cv, "No values for this figure"); return; }
+  const fmt = CMP_FMT[m[4]];
+  if (!numeric) {
+    // A choice, not a number: bars, with their ranges.
+    const hi = Math.max(...pts.map((p) => p.band ? p.band[1] : p.y), 0), lo = Math.min(0, ...pts.map((p) => p.band ? p.band[0] : p.y));
+    const f = frame(cv, lo, hi, fmt, (w) => pts.map((p, k) => [PAD.l + (k + 0.5) / pts.length * span(w), p.lab]));
+    if (!f) return;
+    const bw = span(f.w) / pts.length;
+    pts.forEach((p, k) => {
+      f.x.fillStyle = acol(p.q.i); f.x.fillRect(PAD.l + k * bw + bw * 0.2, f.Y(Math.max(0, p.y)), bw * 0.6, Math.abs(f.Y(p.y) - f.Y(0)));
+      if (p.band) stroke(f.x, [[PAD.l + (k + 0.5) * bw, f.Y(p.band[0])], [PAD.l + (k + 0.5) * bw, f.Y(p.band[1])]], CSS("--ink"), 1.6);
+    });
+    const best = m[5] > 0 ? pts.reduce((a, b) => b.y > a.y ? b : a) : pts.reduce((a, b) => b.y < a.y ? b : a);
+    $("crvRead").innerHTML = `<div class="lines">${ln("Best", `${esc(best.lab)} · ${fmt(best.y)}`, "good")}</div>`;
+    return;
+  }
+  pts.sort((a, b) => a.x - b.x);
+  // equal x (should not happen) are averaged
+  const xs = [], ys = [];
+  for (const p of pts) { if (xs.length && Math.abs(xs[xs.length - 1] - p.x) < 1e-12) { ys[ys.length - 1] = (ys[ys.length - 1] + p.y) / 2; } else { xs.push(p.x); ys.push(p.y); } }
+  const mf = monoFit(xs, ys), fn = pchip(xs, mf.fit);
+  const kn = knee(xs, mf.fit);
+  let lo = Math.min(...pts.map((p) => p.band ? p.band[0] : p.y)), hi = Math.max(...pts.map((p) => p.band ? p.band[1] : p.y));
+  if (m[4] === "pct") lo = Math.min(lo, 0);
+  const xr = xs[xs.length - 1] - xs[0] || 1, xlo = xs[0] - xr * 0.04, xhi = xs[xs.length - 1] + xr * 0.04;
+  const f = frame(cv, lo, hi, fmt, xTicks(xlo, xhi, (v) => valText(Math.round(v * 1000) / 1000)));
+  if (!f) return;
+  const nx = nice(xlo, xhi), X = (v) => PAD.l + (v - nx.lo) / (nx.hi - nx.lo) * span(f.w);
+  // the band through the points' own ranges
+  const bp = pts.filter((p) => p.band);
+  if (bp.length >= 2) {
+    f.x.beginPath();
+    bp.forEach((p, k) => { if (k) f.x.lineTo(X(p.x), f.Y(p.band[1])); else f.x.moveTo(X(p.x), f.Y(p.band[1])); });
+    for (let k = bp.length - 1; k >= 0; k--) f.x.lineTo(X(bp[k].x), f.Y(bp[k].band[0]));
+    f.x.closePath(); f.x.fillStyle = hexA(CSS("--s1"), 0.13); f.x.fill();
+  }
+  const line = [];
+  for (let k = 0; k <= 120; k++) { const x = xs[0] + (xs[xs.length - 1] - xs[0]) * k / 120; line.push([X(x), f.Y(fn(x))]); }
+  stroke(f.x, line, CSS("--s1"), 2.4);
+  pts.forEach((p) => {
+    if (p.band) stroke(f.x, [[X(p.x), f.Y(p.band[0])], [X(p.x), f.Y(p.band[1])]], acol(p.q.i), 1.4);
+    f.x.beginPath(); f.x.arc(X(p.x), f.Y(p.y), 5, 0, 7); f.x.fillStyle = acol(p.q.i); f.x.fill();
+    f.x.strokeStyle = CSS("--panel"); f.x.lineWidth = 1.5; f.x.stroke();
+  });
+  if (kn != null) {
+    const px = X(xs[kn]);
+    stroke(f.x, [[px, PAD.t], [px, f.h - PAD.b]], CSS("--warn"), 1.4, [5, 4]);
+    f.x.fillStyle = CSS("--warn"); f.x.textAlign = px > f.w - 120 ? "right" : "left"; f.x.textBaseline = "top";
+    f.x.fillText("gains flatten here", px + (px > f.w - 120 ? -5 : 5), PAD.t + 2);
+  }
+  CRV = { xs, fn, fit: mf.fit, up: mf.up, m, G, X, f };
+  // The plain sentences the curve allows.
+  const lines = [];
+  const unit = G.meta.labels[0];
+  lines.push(ln("Shape", `${m[1]} ${mf.up ? "rises" : "falls"} as ${esc(unit)} goes up`));
+  if (kn != null) lines.push(ln("Gains flatten after", `${esc(unit)} ≈ ${esc(valText(xs[kn]))}`, "", "The point furthest from the straight line between the two ends: past it, each step buys less."));
+  if (G.meta.ids[0] === "f.n" && m[0] === "n1") {
+    const pf = powerFit(pts.map((p) => ({ N: p.x, v: p.y })));
+    if (pf) {
+      const N = xs[xs.length - 1], next = pf.a * (N + 1) ** pf.b - pf.a * N ** pf.b;
+      lines.push(ln("Fitted rule", `float ≈ ${usd(pf.a)} × accounts^${pf.b.toFixed(2)}; account ${N + 1} adds about ${usd(next)}`));
+    }
+  }
+  $("crvRead").innerHTML = `<div class="lines">${lines.join("")}</div>
+    <div class="row" style="margin-top:8px"><label class="row muted">At ${esc(unit)} <input type="number" step="any" id="crvX" style="width:110px" value="${xs[Math.floor(xs.length / 2)]}"></label><b id="crvXo"></b></div>
+    <div class="row" style="margin-top:6px"><label class="row muted">For ${esc(m[1].toLowerCase())} of <input type="number" step="any" id="crvY" style="width:110px" value="${Math.round(mf.fit[Math.floor(mf.fit.length / 2)] * 100) / 100}"></label><b id="crvYo"></b></div>`;
+  $("crvX").oninput = readX; $("crvY").oninput = readY; readX(); readY();
+}
+function readX() {
+  if (!CRV) return;
+  const x = Number($("crvX").value), { xs, fn, m } = CRV, fmt = CMP_FMT[m[4]];
+  if (!Number.isFinite(x)) { $("crvXo").textContent = ""; return; }
+  const out = x < xs[0] || x > xs[xs.length - 1];
+  $("crvXo").textContent = (out ? "outside the sweep, so not read: " : "") + (out ? "" : `${m[1].toLowerCase()} ≈ ${fmt(fn(x))}`);
+}
+function readY() {
+  if (!CRV) return;
+  const y = Number($("crvY").value), { xs, fn, m, G } = CRV;
+  if (!Number.isFinite(y)) { $("crvYo").textContent = ""; return; }
+  const a = fn(xs[0]), b = fn(xs[xs.length - 1]);
+  if ((y - a) * (y - b) > 0) { $("crvYo").textContent = "not reached inside the sweep"; return; }
+  let lo = xs[0], hi = xs[xs.length - 1];
+  for (let k = 0; k < 60; k++) { const mid = (lo + hi) / 2; if ((fn(mid) - y) * (a - y) > 0) lo = mid; else hi = mid; }
+  $("crvYo").textContent = `${G.meta.labels[0]} ≈ ${valText(Math.round((lo + hi) / 2 * 100) / 100)}`;
+}
+/* A colour from best (green) to worst (red), by where a value sits. */
+const goodColor = (t) => t <= 0.5 ? hexMix(CSS("--good"), CSS("--warn"), t * 2) : hexMix(CSS("--warn"), CSS("--crit"), (t - 0.5) * 2);
+function drawMap(G, m) {
+  const cv = $("cMap"), A = G.meta, xsv = [...new Set(G.items.map((q) => q.sc.sweep.vals[0]))], ysv = [...new Set(G.items.map((q) => q.sc.sweep.vals[1]))];
+  const lab = (k, v) => { const q = G.items.find((z) => z.sc.sweep.vals[k] === v); return q ? q.sc.sweep.text[k] : String(v); };
+  if (A.kinds[0] === "num") xsv.sort((a, b) => a - b);
+  if (A.kinds[1] === "num") ysv.sort((a, b) => a - b);
+  const cell = new Map(); G.done.forEach((q) => cell.set(q.sc.sweep.vals[0] + "|" + q.sc.sweep.vals[1], q));
+  const val = (x, y) => { const q = cell.get(x + "|" + y); return q ? safeGet(m[2], q.r) : null; };
+  const all = []; xsv.forEach((x) => ysv.forEach((y) => { const v = val(x, y); if (v != null) all.push(v); }));
+  if (!all.length) { blank(cv, "No values for this figure"); return; }
+  const lo = Math.min(...all), hi = Math.max(...all), fmt = CMP_FMT[m[4]];
+  const CH = 30;
+  cv.dataset.h = ysv.length * CH + 44;
+  const c = canvas(cv);
+  if (!c) return;
+  const { x, w, h } = c, cw = span(w) / xsv.length;
+  x.clearRect(0, 0, w, h); x.font = "11px " + CSS("--mono");
+  const tval = (v) => hi - lo < 1e-12 ? 0.5 : (m[5] < 0 ? (v - lo) / (hi - lo) : (hi - v) / (hi - lo));
+  const cx = (k) => PAD.l + (k + 0.5) * cw, cy = (j) => 6 + (ysv.length - 1 - j) * CH + CH / 2;
+  ysv.forEach((y, j) => {
+    x.fillStyle = CSS("--ink2"); x.textAlign = "right"; x.textBaseline = "middle"; x.fillText(lab(1, y).slice(0, 9), PAD.l - 6, cy(j));
+    xsv.forEach((xv, k) => {
+      const v = val(xv, y), px = PAD.l + k * cw, py = cy(j) - CH / 2;
+      x.fillStyle = v == null ? CSS("--sunk") : goodColor(tval(v));
+      x.fillRect(px + 1, py + 1, cw - 2, CH - 2);
+      if (v != null && cw > 46) { x.fillStyle = tval(v) > 0.35 ? "#fff" : "#000"; x.textAlign = "center"; x.fillText(fmt(v), px + cw / 2, cy(j)); }
+    });
+  });
+  x.fillStyle = CSS("--ink3"); x.textBaseline = "top";
+  const every = Math.max(1, Math.ceil(xsv.length / Math.max(2, Math.floor(span(w) / 60))));
+  xsv.forEach((xv, k) => { if (k % every === 0) { x.textAlign = "center"; x.fillText(lab(0, xv).slice(0, 10), cx(k), h - 34); } });
+  x.textAlign = "center"; x.fillText(A.labels[0] + " →", PAD.l + span(w) / 2, h - 18);
+  // The boundary: where the figure crosses its line, read between the cells.
+  // An empty box means the obvious line: your float for a float, 1 in 100 for deadlock.
+  const typed = String($("mapLevel").value || "").trim();
+  const level = typed !== "" ? Number(typed) : ["n1", "n5"].includes(m[0]) ? D.f.float : m[0] === "bad" ? 0.01 : NaN;
+  $("mapLevel").placeholder = ["n1", "n5"].includes(m[0]) ? "your float, " + usd(D.f.float) : m[0] === "bad" ? "0.01 (1 in 100)" : "a value";
+  if (Number.isFinite(level) && xsv.length > 1 && ysv.length > 1) {
+    x.strokeStyle = CSS("--ink"); x.lineWidth = 2.4; x.setLineDash([6, 4]);
+    for (let j = 0; j < ysv.length - 1; j++) for (let k = 0; k < xsv.length - 1; k++) {
+      const v = [val(xsv[k], ysv[j]), val(xsv[k + 1], ysv[j]), val(xsv[k + 1], ysv[j + 1]), val(xsv[k], ysv[j + 1])];
+      if (v.some((z) => z == null)) continue;
+      const P = [[cx(k), cy(j)], [cx(k + 1), cy(j)], [cx(k + 1), cy(j + 1)], [cx(k), cy(j + 1)]];
+      const hits = [];
+      for (let e = 0; e < 4; e++) {
+        const a = v[e], b = v[(e + 1) % 4];
+        if ((a - level) * (b - level) < 0) {
+          const t = (level - a) / (b - a), p = P[e], q = P[(e + 1) % 4];
+          hits.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+        }
+      }
+      for (let e = 0; e + 1 < hits.length; e += 2) { x.beginPath(); x.moveTo(hits[e][0], hits[e][1]); x.lineTo(hits[e + 1][0], hits[e + 1][1]); x.stroke(); }
+    }
+    x.setLineDash([]);
+  }
+  cv._map = { xsv, ysv, val, lab, cw, CH, fmt, m };
+  $("mapNote").textContent = `Across: ${A.labels[0].toLowerCase()}. Up: ${A.labels[1].toLowerCase()}. Green is better and red worse for ${m[1].toLowerCase()}. `
+    + (Number.isFinite(level) ? `The dashed line is where it crosses ${fmt(level)}, read between the squares.` : "Type a value above to draw where it crosses it.");
+}
+$("mapLevel").oninput = () => drawCurves();
+$("cMap").addEventListener("pointermove", (e) => {
+  const cv = $("cMap"), M = cv._map;
+  if (!M) return;
+  const b = cv.getBoundingClientRect(), k = Math.floor((e.clientX - b.left - PAD.l) / M.cw), jj = Math.floor((e.clientY - b.top - 6) / M.CH);
+  const j = M.ysv.length - 1 - jj;
+  if (k < 0 || k >= M.xsv.length || j < 0 || j >= M.ysv.length) { hideTip(); return; }
+  const v = M.val(M.xsv[k], M.ysv[j]);
+  showTip(`<div class="h">${esc(M.lab(0, M.xsv[k]))} · ${esc(M.lab(1, M.ysv[j]))}</div>` + kv(esc(M.m[1]), v == null ? "not run" : M.fmt(v)), e);
+});
+$("cMap").addEventListener("pointerleave", () => hideTip());
+/* At every float, which choice is safe (deadlock under 1 in 100) and has
+   every account graduated soonest. A column per value of the other setting. */
+function drawDecision(G) {
+  const cv = $("cDecide"), A = G.meta;
+  const opt = A.ids.length === 1 ? 0 : (A.kinds[0] !== "num" || A.kinds[1] === "num" ? 0 : 1), col = A.ids.length === 1 ? null : 1 - opt;
+  const opts = [...new Set(G.items.map((q) => q.sc.sweep.vals[opt]))];
+  const cols = col == null ? [null] : [...new Set(G.items.map((q) => q.sc.sweep.vals[col]))];
+  if (col != null && A.kinds[col] === "num") cols.sort((a, b) => a - b);
+  const ok = G.done.filter((q) => q.r.need.n1 != null && q.r.need.at && q.r.need.at.all != null);
+  if (!ok.length) { blank(cv, "No choice keeps deadlock under 1 in 100"); $("decLegend").innerHTML = ""; return; }
+  const top = Math.max(...ok.map((q) => q.r.need.n1)) * 1.35, R = 40;
+  const optLab = (v) => {
+    const q = G.items.find((z) => z.sc.sweep.vals[opt] === v), t = q ? q.sc.sweep.text[opt] : String(v);
+    return A.ids[opt] === "product" ? t : A.labels[opt] + " " + t;
+  };
+  const colLab = (v) => { const q = G.items.find((z) => z.sc.sweep.vals[col] === v); return q ? q.sc.sweep.text[col] : ""; };
+  const f = frame(cv, 0, top, usd, (w) => cols.map((v, k) => [PAD.l + (k + 0.5) / cols.length * span(w), col == null ? "every float" : colLab(v).slice(0, 10)]));
+  if (!f) return;
+  const bw = span(f.w) / cols.length, used = new Map();
+  cols.forEach((cvv, k) => {
+    for (let s = 0; s < R; s++) {
+      const fl0 = top * s / R, fl1 = top * (s + 1) / R, mid = (fl0 + fl1) / 2;
+      const cand = ok.filter((q) => (col == null || q.sc.sweep.vals[col] === cvv) && q.r.need.n1 <= mid);
+      let pick = null;
+      for (const q of cand) if (!pick || q.r.need.at.all < pick.r.need.at.all || (q.r.need.at.all === pick.r.need.at.all && q.r.need.n1 < pick.r.need.n1)) pick = q;
+      const oi = pick ? opts.indexOf(pick.sc.sweep.vals[opt]) : -1;
+      if (pick) used.set(oi, optLab(pick.sc.sweep.vals[opt]));
+      f.x.fillStyle = pick ? acol(oi) : CSS("--sunk");
+      const y0 = f.Y(fl1), y1 = f.Y(fl0);
+      f.x.fillRect(PAD.l + k * bw + 2, y0, bw - 4, Math.max(1, y1 - y0 + 0.6));
+    }
+  });
+  stroke(f.x, [[PAD.l, f.Y(D.f.float)], [f.w - PAD.r, f.Y(D.f.float)]], CSS("--ink"), 1.6, [5, 4]);
+  $("decLegend").innerHTML = [...used].sort((a, b) => a[0] - b[0]).map(([k, l]) => `<span><i style="background:${acol(k)}"></i>${esc(l)}</span>`).join("")
+    + `<span><i style="background:var(--sunk)"></i>nothing is safe yet</span><span>${dashSwatch(CSS("--ink"))}your float</span>`;
+  $("decNote").textContent = `For each ${col == null ? "float" : A.labels[col].toLowerCase() + " and float"}: the ${A.labels[opt].toLowerCase()} that keeps deadlock under 1 in 100 there and has every account graduated soonest. Each choice's time is the one measured at the float it needs; more float only makes it sooner.`;
+}
+
+/* ---- sensitivity, stress, why one product wins: studies ---- */
+/* A study runs variants of one scenario and keeps only their headline
+   figures. One study of each kind is kept. */
+const STUDY_LABEL = { sens: "Sensitivity", stress: "Stress test", why: "Compare rules" };
+function studyBase(sel) {
+  const i = Number($(sel).value), sc = D.cmp.list[Number.isFinite(i) ? i : 0];
+  return sc ? { sc, i } : null;
+}
+const variant = (sc, label, fn) => { const v = clone(sc); v.id = newId(); fn(v); return { id: v.id, label, sc: normScn(v) }; };
+const eachProd = (fn) => (v) => v.prods.forEach((z) => fn(z));
+const stages = (z) => z.p.phases.concat([z.p.funded]);
+const fair = (z) => { const x = z.p.phases[0] || z.p.funded; return 100 / (1 + x.rr); };
+function sensVariants(sc) {
+  const out = [], rel = (k, d) => (z) => { z.t[k] = z.t[k] * (1 + d); };
+  const add = (label, group, fn) => out.push(Object.assign(variant(sc, label, eachProd(fn)), { group }));
+  const pair = (group, lo, hi) => { add(group + " " + lo[0], group, lo[1]); add(group + " " + hi[0], group, hi[1]); };
+  out.push(Object.assign(variant(sc, "As it is", () => {}), { group: "base" }));
+  pair("Cost per trade", ["−10%", rel("cost", -0.1)], ["+10%", rel("cost", 0.1)]);
+  pair("K allowance", ["−10%", rel("allowance", -0.1)], ["+10%", rel("allowance", 0.1)]);
+  pair("Your risk", ["−10%", (z) => stages(z).forEach((x) => { x.risk *= 0.9; })], ["+10%", (z) => stages(z).forEach((x) => { x.risk *= 1.1; })]);
+  pair("Your RR", ["−10%", (z) => stages(z).forEach((x) => { x.rr *= 0.9; })], ["+10%", (z) => stages(z).forEach((x) => { x.rr *= 1.1; })]);
+  pair("Win rate", ["2 points under fair", (z) => { z.t.winRate = Math.max(0.5, fair(z) - 2); }], ["2 points over fair", (z) => { z.t.winRate = Math.min(98, fair(z) + 2); }]);
+  pair("Fee", ["−10%", (z) => { z.p.fee *= 0.9; }], ["+10%", (z) => { z.p.fee *= 1.1; }]);
+  pair("Split", ["−10%", (z) => { z.p.funded.split *= 0.9; }], ["+10%", (z) => { z.p.funded.split = Math.min(100, z.p.funded.split * 1.1); }]);
+  pair("Max loss", ["−10%", (z) => stages(z).forEach((x) => { x.mll *= 0.9; })], ["+10%", (z) => stages(z).forEach((x) => { x.mll *= 1.1; })]);
+  pair("Profit target", ["−10%", (z) => z.p.phases.forEach((x) => { x.target *= 0.9; })], ["+10%", (z) => z.p.phases.forEach((x) => { x.target *= 1.1; })]);
+  pair("Days to receive a payout", ["−3 days", (z) => { z.p.funded.payLag = Math.max(0, z.p.funded.payLag - 3); }], ["+3 days", (z) => { z.p.funded.payLag += 3; }]);
+  pair("Days before a payout", ["−5 days", (z) => { z.p.funded.cycle = Math.max(0, z.p.funded.cycle - 5); }], ["+5 days", (z) => { z.p.funded.cycle += 5; }]);
+  add("Hedges refused +5 points", "Hedges refused", (z) => { z.t.refuse = Math.min(99, z.t.refuse + 5); });
+  add("Trades that gap +10 points", "Trades that gap", (z) => { z.t.gapChance = Math.min(99, z.t.gapChance + 10); });
+  out.push(Object.assign(variant(sc, "Copied to all +0.2", (v) => { v.f.corr = Math.min(1, (v.f.corr || 0) + 0.2); }), { group: "Copied to all" }));
+  if (sc.f.sessions > 0) {
+    out.push(Object.assign(variant(sc, "Trades a session −1", (v) => { v.f.perSession = Math.max(1, v.f.perSession - 1); }), { group: "Trades a session" }));
+    out.push(Object.assign(variant(sc, "Trades a session +1", (v) => { v.f.perSession += 1; }), { group: "Trades a session" }));
+  }
+  return out;
+}
+function stressVariants(sc) {
+  const lam = 5.13;   // the 2026 run's measured median friction, % of the stop
+  const out = [];
+  const add = (label, group, fn) => out.push(Object.assign(variant(sc, label, fn), { group }));
+  add("As it is", "base", () => {});
+  add("Trades move together 0.3", "stress", (v) => { v.f.corr = 0.3; });
+  add("Trades move together 0.6", "stress", (v) => { v.f.corr = 0.6; });
+  add("Costs × 1.5", "stress", eachProd((z) => { z.t.cost *= 1.5; }));
+  add("Costs × 2", "stress", eachProd((z) => { z.t.cost *= 2; }));
+  add(`Costs at the 2026 measure, ${lam}% of the stop`, "stress", eachProd((z) => { z.t.cost = lam; }));
+  add("Hedges refused 5%", "stress", eachProd((z) => { z.t.refuse = 5; }));
+  add("Payouts 10 days later", "stress", eachProd((z) => { z.p.funded.payLag += 10; }));
+  add("Trades that gap 10%", "stress", eachProd((z) => { z.t.gapChance = 10; z.t.gapSize = Math.max(z.t.gapSize, 50); }));
+  add("Everything at once", "stress", (v) => { v.f.corr = 0.3; v.prods.forEach((z) => { z.t.cost *= 1.5; z.t.refuse = 5; z.p.funded.payLag += 10; z.t.gapChance = 10; }); });
+  for (const k of [1.5, 2, 3, 4]) add("Costs × " + k, "cost", eachProd((z) => { z.t.cost *= k; }));
+  for (const c of [0.2, 0.4, 0.6, 0.8]) add("Trades move together " + c, "corr", (v) => { v.f.corr = c; });
+  // the same label twice is one run: keep the first
+  const seen = new Set();
+  return out.filter((q) => { const k = canon(q.sc.prods) + canon(q.sc.f); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+const RULE_GROUPS = [
+  ["Fee and size", (a, b) => { ["size", "fee", "activation", "monthly"].forEach((k) => { a.p[k] = b.p[k]; }); }],
+  ["Profit targets", (a, b) => { a.p.phases.forEach((x, j) => { if (b.p.phases[j]) x.target = b.p.phases[j].target; }); }],
+  ["Max loss", (a, b) => { stagesPair(a, b, ["mll"]); }],
+  ["Daily loss", (a, b) => { stagesPair(a, b, ["dll"]); }],
+  ["Drawdown type", (a, b) => { stagesPair(a, b, ["dd", "lock"]); }],
+  ["Consistency and day cap", (a, b) => { stagesPair(a, b, ["cons", "dayCap"]); }],
+  ["Minimum days and time limit", (a, b) => { stagesPair(a, b, ["minDays", "maxDays"]); }],
+  ["Risk limits, your risk and RR", (a, b) => { stagesPair(a, b, ["maxRisk", "risk", "rr"]); }],
+  ["Payout terms", (a, b) => { ["split", "minPay", "maxPay", "buffer", "cycle", "payLag", "refund"].forEach((k) => { a.p.funded[k] = b.p.funded[k]; }); }],
+  ["Number of phases, and their rules", (a, b) => { a.p.phases = clone(b.p.phases); }],
+];
+function stagesPair(a, b, keys) {
+  a.p.phases.forEach((x, j) => { if (b.p.phases[j]) keys.forEach((k) => { if (k in b.p.phases[j]) x[k] = b.p.phases[j][k]; }); });
+  keys.forEach((k) => { if (k in b.p.funded) a.p.funded[k] = b.p.funded[k]; });
+}
+function whyVariants(A, B) {
+  const pa = A.prods[A.main] || A.prods[0], pb = B.prods[B.main] || B.prods[0];
+  const out = [Object.assign(variant(A, "A as it is", () => {}), { group: "base" })];
+  for (const [name, fn] of RULE_GROUPS) {
+    if (name.startsWith("Number of phases") && pa.p.phases.length === pb.p.phases.length) continue;
+    out.push(Object.assign(variant(A, "B's " + name[0].toLowerCase() + name.slice(1), (v) => v.prods.forEach((z) => fn(z, pb))), { group: name }));
+  }
+  out.push(Object.assign(variant(A, "B's product, in A's fleet", (v) => { v.prods = [clone(pb)]; v.mix = []; v.main = 0; }), { group: "all" }));
+  return out;
+}
+function startStudy(kind) {
+  if (BUSY) { if (BUSY.kind === kind) { stopBatch(); stNote("Stopped."); drawStudies(); } return; }
+  let items, meta;
+  if (kind === "why") {
+    const a = studyBase("whyA"), b = studyBase("whyB");
+    if (!a || !b || a.i === b.i) { stNote("Choose two different scenarios."); return; }
+    items = whyVariants(a.sc, b.sc); meta = { a: a.i, b: b.i, an: a.sc.name, bn: b.sc.name };
+  } else {
+    const base = studyBase("stBase");
+    if (!base) { stNote("Add a scenario first."); return; }
+    items = kind === "sens" ? sensVariants(base.sc) : stressVariants(base.sc);
+    meta = { base: base.i, name: base.sc.name, corr: base.sc.f.corr || 0 };
+  }
+  const bad = items.filter((it) => E.checkScenario(it.sc).length);
+  items = items.filter((it) => !bad.includes(it));
+  const st = { kind, meta, acc: D.cmp.acc, at: Date.now(), rows: items.map((it) => ({ id: it.id, label: it.label, group: it.group })), res: {}, skipped: bad.map((it) => it.label) };
+  D.cmp.studies[kind] = st; save();
+  stNote(`${STUDY_LABEL[kind]}: ${items.length} runs${bad.length ? ", " + bad.length + " skipped as invalid (" + bad.map((b) => b.label).join(", ") + ")" : ""}.`);
+  runBatch(kind, items.map((it) => ({ id: it.id, sc: it.sc })), ACC[D.cmp.acc], (it, r, err) => {
+    st.res[it.id] = err ? { err } : thin(r); save(); drawStudies();
+  }, () => { $("stProg").style.width = "100%"; save(); drawStudies(); stNote(`${STUDY_LABEL[kind]} done.`); });
+  drawStudies();
+}
+const stNote = (s) => { $("stNote").textContent = s; };
+$("bSens").onclick = () => startStudy("sens");
+$("bStress").onclick = () => startStudy("stress");
+$("bWhy").onclick = () => startStudy("why");
+function fillStudySelects() {
+  const opts = (sel) => D.cmp.list.map((sc, i) => `<option value="${i}"${i === sel ? " selected" : ""}>${tag(i)} ${esc(sc.name)}</option>`).join("");
+  const keep = (id, d) => { const raw = String($(id).value ?? ""); const v = Number(raw); return raw !== "" && Number.isInteger(v) && v < D.cmp.list.length ? v : d; };
+  const a = keep("stBase", 0), x = keep("whyA", 0), y = keep("whyB", Math.min(1, D.cmp.list.length - 1));
+  $("stBase").innerHTML = opts(a); $("whyA").innerHTML = opts(x); $("whyB").innerHTML = opts(y);
+}
+const fit = (x, t, w) => { if (x.measureText(t).width <= w) return t; while (t.length > 1 && x.measureText(t + "…").width > w) t = t.slice(0, -1); return t + "…"; };
+/* Bars either side of the scenario's own figure, longest swing first. */
+function tornado(id, st, get, kind, better) {
+  const cv = $(id), base = st.rows.find((r) => r.group === "base");
+  const b0 = base && st.res[base.id] && !st.res[base.id].err ? safeGet(get, st.res[base.id]) : null;
+  if (b0 == null) { blank(cv, "Not run yet"); return; }
+  const groups = new Map();
+  for (const row of st.rows) {
+    if (row.group === "base") continue;
+    const r = st.res[row.id];
+    if (!r || r.err) continue;
+    const v = safeGet(get, r);
+    if (v == null) continue;
+    const g = groups.get(row.group) || []; g.push({ label: row.label, d: v - b0 }); groups.set(row.group, g);
+  }
+  const rows = [...groups].map(([g, a]) => ({ g, a, swing: Math.max(...a.map((q) => Math.abs(q.d))) })).sort((p, q) => q.swing - p.swing);
+  if (!rows.length) { blank(cv, "Not run yet"); return; }
+  const RH = 24, LW = Math.min(200, Math.max(120, cv.clientWidth * 0.32));
+  cv.dataset.h = rows.length * RH + 34;
+  const c = canvas(cv);
+  if (!c) return;
+  const { x, w, h } = c, M = Math.max(1e-9, ...rows.map((r) => r.swing)), fmt = CMP_FMT[kind];
+  const mid = LW + (w - LW - 14) / 2, sc = (w - LW - 14) / 2 / M;
+  x.clearRect(0, 0, w, h); x.font = "11px " + CSS("--font");
+  rows.forEach((r, k) => {
+    const y = 4 + k * RH;
+    x.fillStyle = CSS("--ink2"); x.textAlign = "right"; x.textBaseline = "middle"; x.fillText(fit(x, r.g, LW - 12), LW - 8, y + RH / 2);
+    r.a.forEach((q) => {
+      const good = better ? (q.d > 0) === (better > 0) : null, wv = q.d * sc;
+      x.fillStyle = good == null ? CSS("--s1") : good ? CSS("--good") : CSS("--crit");
+      x.fillRect(Math.min(mid, mid + wv), y + 4, Math.max(1, Math.abs(wv)), RH - 8);
+    });
+  });
+  stroke(x, [[mid, 0], [mid, h - 22]], CSS("--ink"), 1.2);
+  x.font = "11px " + CSS("--mono"); x.fillStyle = CSS("--ink3"); x.textBaseline = "top";
+  x.textAlign = "center"; x.fillText(fmt(b0), mid, h - 18);
+  x.textAlign = "left"; x.fillText("−" + fmt(M).replace(/^[−-]/, ""), LW, h - 18);
+  x.textAlign = "right"; x.fillText("+" + fmt(M).replace(/^[−-]/, ""), w - 14, h - 18);
+  cv._rows = rows; cv._fmt = fmt;
+}
+function stressBars(id, st, get, kind, better, group) {
+  const cv = $(id), rows = st.rows.filter((r) => r.group === group || r.group === "base").map((r) => ({ r, v: st.res[r.id] && !st.res[r.id].err ? safeGet(get, st.res[r.id]) : null }));
+  const vals = rows.filter((q) => q.v != null);
+  if (!vals.length) { blank(cv, "Not run yet"); return; }
+  const RH = 24, LW = Math.min(240, Math.max(140, cv.clientWidth * 0.38));
+  cv.dataset.h = rows.length * RH + 30;
+  const c = canvas(cv);
+  if (!c) return;
+  const { x, w, h } = c, fmt = CMP_FMT[kind], M = Math.max(1e-9, ...vals.map((q) => Math.abs(q.v)));
+  const b0 = (rows.find((q) => q.r.group === "base") || {}).v;
+  x.clearRect(0, 0, w, h); x.font = "11px " + CSS("--font");
+  rows.forEach((q, k) => {
+    const y = 4 + k * RH;
+    x.fillStyle = CSS("--ink2"); x.textAlign = "right"; x.textBaseline = "middle"; x.fillText(fit(x, q.r.label, LW - 12), LW - 8, y + RH / 2);
+    if (q.v == null) { x.fillStyle = CSS("--ink3"); x.textAlign = "left"; x.fillText(st.res[q.r.id] ? "never" : "…", LW + 4, y + RH / 2); return; }
+    const ww = Math.abs(q.v) / M * (w - LW - 90);
+    const worse = b0 != null && q.r.group !== "base" && (better > 0 ? q.v < b0 - Math.abs(b0) * 0.02 : q.v > b0 + Math.abs(b0) * 0.02);
+    x.fillStyle = q.r.group === "base" ? CSS("--s1") : worse ? CSS("--crit") : CSS("--ink3");
+    x.fillRect(LW, y + 4, Math.max(1, ww), RH - 8);
+    x.fillStyle = CSS("--ink"); x.textAlign = "left"; x.font = "11px " + CSS("--mono");
+    x.fillText(fmt(q.v), LW + ww + 6, y + RH / 2); x.font = "11px " + CSS("--font");
+  });
+}
+function drawStudies() {
+  fillStudySelects();
+  const S = D.cmp.studies || {};
+  // sensitivity
+  const se = S.sens;
+  $("sensHead").textContent = se ? `Sensitivity of ${tag(se.meta.base)} ${se.meta.name}: each setting moved a little either way, everything else held. Longest bar first.${se.acc !== D.cmp.acc ? " (run at " + se.acc + ")" : ""}` : "Not run yet.";
+  if (se) {
+    tornado("cSensN1", se, (r) => r.need.n1, "usd", -1);
+    tornado("cSensAll", se, (r) => r.need.at && r.need.at.all, "day", -1);
+    tornado("cSensNet", se, (r) => r.need.at && r.need.at.net, "usd", 1);
+  } else ["cSensN1", "cSensAll", "cSensNet"].forEach((id) => blank($(id), "Not run yet"));
+  // stress
+  const sr = S.stress;
+  $("stressHead").textContent = sr ? `Stress test of ${tag(sr.meta.base)} ${sr.meta.name}.${sr.acc !== D.cmp.acc ? " (run at " + sr.acc + ")" : ""}` : "Not run yet.";
+  if (sr) {
+    stressBars("cStressN1", sr, (r) => r.need.n1, "usd", -1, "stress");
+    stressBars("cStressAll", sr, (r) => r.need.at && r.need.at.all, "day", -1, "stress");
+    stressBars("cStressNet", sr, (r) => r.need.at && r.need.at.net, "usd", 1, "stress");
+    // every SINGLE stress: the combined one is reported on its own line
+    const got = sr.rows.filter((r) => (r.group === "stress" && r.label !== "Everything at once") || r.group === "base").map((r) => sr.res[r.id]).filter((r) => r && !r.err);
+    const n1s = got.map((r) => r.need.n1);
+    const lines = [];
+    if (got.length) {
+      lines.push(ln("Float that survives every single stress, 1 in 100", n1s.some((v) => v == null) ? "none: one of them never gets there" : usd(Math.max(...n1s)), n1s.some((v) => v == null) ? "bad" : ""));
+      const all = sr.rows.find((r) => r.label === "Everything at once"), ar = all && sr.res[all.id];
+      if (ar && !ar.err) lines.push(ln("Everything at once", ar.need.n1 == null ? "no float found" : usd(ar.need.n1) + (ar.need.at ? ", result " + usd(ar.need.at.net) : ""), ar.need.n1 == null || (ar.need.at && ar.need.at.net < 0) ? "bad" : ""));
+    }
+    // Break points: the first step along a ladder where the test holds,
+    // read between that step and the one before it.
+    const crossing = (pts, fn, test, level) => {
+      let prev = null;
+      for (const [x, r] of pts) {
+        const v = fn(r), hit = v == null || test(v);
+        if (hit) {
+          if (!prev || v == null || prev.v == null) return x;
+          const t = (prev.v - level) / ((prev.v - v) || 1);
+          return prev.x + (x - prev.x) * Math.min(1, Math.max(0, t));
+        }
+        prev = { x, v };
+      }
+      return null;
+    };
+    const ladder = (group, name, unit, x0) => {
+      const base = sr.rows.find((r) => r.group === "base"), b = base && sr.res[base.id];
+      const rows = sr.rows.filter((r) => r.group === group).map((r) => [Number(r.label.split(" ").pop()), sr.res[r.id]]).filter(([, r]) => r && !r.err);
+      if (!b || b.err || !rows.length) return;
+      const pts = [[x0, b]].concat(rows.filter(([x]) => x > x0)).sort((p, q) => p[0] - q[0]);
+      const n0v = b.need.n1, top = pts[pts.length - 1][0];
+      const l1 = crossing(pts, (r) => r.need.at ? r.need.at.net : null, (v) => v < 0, 0);
+      const l2 = n0v == null ? null : crossing(pts, (r) => r.need.n1, (v) => v >= 2 * n0v, 2 * n0v);
+      const say = (v) => v == null ? `not within ${unit}${top}` : `${unit}${Math.round(v * 100) / 100}`;
+      lines.push(ln(name + ": the result turns negative at", say(l1), l1 == null ? "good" : "bad"));
+      if (n0v != null) lines.push(ln(name + ": the float needed doubles at", say(l2), l2 == null ? "good" : "warn"));
+    };
+    ladder("cost", "Costs", "× ", 1);
+    ladder("corr", "Trades moving together", "", sr.meta.corr || 0);
+    $("stressRead").innerHTML = `<div class="lines">${lines.join("")}</div>`;
+  } else { ["cStressN1", "cStressAll", "cStressNet"].forEach((id) => blank($(id), "Not run yet")); $("stressRead").innerHTML = ""; }
+  // why one wins
+  const wy = S.why;
+  $("whyHead").textContent = wy ? `A = ${tag(wy.meta.a)} ${wy.meta.an}, B = ${tag(wy.meta.b)} ${wy.meta.bn}. Each bar is A with one of B's rules, against A as it is.` : "Not run yet.";
+  if (wy) {
+    tornado("cWhyN1", Object.assign({}, wy, { rows: wy.rows.map((r) => Object.assign({}, r, { group: r.group === "base" ? "base" : r.label })) }), (r) => r.need.n1, "usd", -1);
+    tornado("cWhyAll", Object.assign({}, wy, { rows: wy.rows.map((r) => Object.assign({}, r, { group: r.group === "base" ? "base" : r.label })) }), (r) => r.need.at && r.need.at.all, "day", -1);
+    tornado("cWhyNet", Object.assign({}, wy, { rows: wy.rows.map((r) => Object.assign({}, r, { group: r.group === "base" ? "base" : r.label })) }), (r) => r.need.at && r.need.at.net, "usd", 1);
+  } else ["cWhyN1", "cWhyAll", "cWhyNet"].forEach((id) => blank($(id), "Not run yet"));
+  $("stSkipped").textContent = ["sens", "stress", "why"].map((k) => S[k] && S[k].skipped && S[k].skipped.length ? STUDY_LABEL[k] + " skipped: " + S[k].skipped.join(", ") : "").filter(Boolean).join(" · ");
+}
+["cSensN1", "cSensAll", "cSensNet", "cWhyN1", "cWhyAll", "cWhyNet"].forEach((id) => {
+  $(id).addEventListener("pointermove", (e) => {
+    const cv = $(id), rows = cv._rows;
+    if (!rows) return;
+    const b = cv.getBoundingClientRect(), k = Math.floor((e.clientY - b.top - 4) / 24);
+    if (k < 0 || k >= rows.length) { hideTip(); return; }
+    const r = rows[k], f = cv._fmt;
+    showTip(`<div class="h">${esc(r.g)}</div>` + r.a.map((q) => kv(esc(q.label), (q.d >= 0 ? "+" : "−") + f(Math.abs(q.d)))).join(""), e);
+  });
+  $(id).addEventListener("pointerleave", () => hideTip());
+});
+/* The measured-live version and the edge sweep go into the list itself. */
+$("bLive").onclick = () => {
+  const base = studyBase("stBase");
+  if (!base) { stNote("Add a scenario first."); return; }
+  if (D.cmp.list.length >= MAX_SCN) { stNote(`At most ${MAX_SCN} scenarios.`); return; }
+  const v = clone(base.sc); v.id = newId();
+  v.prods.forEach((z) => {
+    z.t.allowance = 4.24;                       // the live ledger's measured shortfall
+    const c = E.calibrate(z.p, z.t, 4.24, 7);  // the cost that reproduces it on these rules
+    if (c != null) z.t.cost = Math.round(c * 100) / 100;
+    z.t.lots = 1; z.t.stop = 6.24;              // whole lots, and the measured median stop
+  });
+  v.name = base.sc.name.slice(0, 60) + " · as measured live";
+  delete v.sweep;
+  const sc = normScn(v), e = E.checkScenario(sc);
+  if (e.length) { stNote("Cannot make it: " + e.map((x) => x.field + " " + x.why).join(", ")); return; }
+  D.cmp.list.push(sc); save(); paintCmp();
+  stNote(`Added ${tag(D.cmp.list.length - 1)}: K allowance 4.24% and the cost per trade that reproduces it, whole lots with margin, a $6.24 stop. Press Run.`);
+};
+$("bEdge").onclick = () => {
+  const base = studyBase("stBase");
+  if (!base) { stNote("Add a scenario first."); return; }
+  const z = base.sc.prods[base.sc.main] || base.sc.prods[0], fr = fair(z);
+  const vals = [-5, -2, 0, 2, 5, 10].map((d) => Math.round(Math.min(98, Math.max(0.5, fr + d)) * 100) / 100);
+  if (D.cmp.list.length + vals.length > MAX_SCN) { stNote(`That needs ${vals.length} places; there is room for ${MAX_SCN - D.cmp.list.length}.`); return; }
+  const sid = newId();
+  const made = vals.map((wv, k) => {
+    const v = clone(base.sc); v.id = newId();
+    v.prods.forEach((q) => { q.t.winRate = wv; });
+    v.name = `Win rate ${wv}%${k === 2 ? " (fair, no edge)" : ""}`;
+    v.sweep = { sid, ids: ["t.winRate"], labels: ["Win rate %"], kinds: ["num"], vals: [wv], text: [String(wv)] };
+    return normScn(v);
+  });
+  D.cmp.list.push(...made); D.cmp.sweepSid = sid; save(); paintCmp();
+  stNote(`Added ${made.length} scenarios from 5 points under fair (${Math.round(fr * 10) / 10}% at RR ${(z.p.phases[0] || z.p.funded).rr}) to 10 over. Press Run, then see Curves and maps.`);
+};
+
+/* ---- every setting, side by side ---- */
+function paintRules2() {
+  const L = D.cmp.list, only = $("rulesOnly").checked !== false;
+  if (!L.length) { $("rulesBody").innerHTML = '<p class="muted">No scenarios yet.</p>'; return; }
+  const V = L.map(view), keys = [...new Set(V.flatMap((o) => Object.keys(o)))];
+  const order = (k) => k === "product" ? 0 : k === "fleet" ? 1 : k.startsWith("p.phases") ? 3 : k.startsWith("p.funded") ? 4 : k.startsWith("p.") ? 2 : k.startsWith("t.") ? 5 : 6;
+  keys.sort((a, b) => order(a) - order(b) || a.localeCompare(b, undefined, { numeric: true }));
+  const rows = keys.filter((k) => !only || V.some((o) => String(o[k]) !== String(V[0][k])));
+  const group = (k) => ["Product", "Product", "Product", "Phases", "Funded and payout", "Trading and hedge", "Fleet"][order(k)];
+  let last = "";
+  $("rulesBody").innerHTML = rows.length ? `<div class="scroll"><table class="tbl cmp"><tr><th></th>${L.map((sc, i) => `<th><span class="dot" style="background:${acol(i)}"></span> ${tag(i)}<br><span class="hn">${esc(sc.name)}</span></th>`).join("")}</tr>${
+    rows.map((k) => {
+      const [l, o] = pathInfo(k), g = group(k), head = g !== last ? `<tr class="grp"><td colspan="${L.length + 1}">${g}</td></tr>` : "";
+      last = g;
+      return head + `<tr><td>${esc(l)}</td>${V.map((v, i) => `<td class="${i && String(v[k]) !== String(V[0][k]) ? "diff" : ""}">${esc(valText(v[k], o))}</td>`).join("")}</tr>`;
+    }).join("")}</table></div><p class="muted">Highlighted where it differs from #1.</p>` : '<p class="muted">Every scenario has the same settings.</p>';
+}
+$("rulesOnly").onchange = () => paintRules2();
 
 /* ---------- hover --------------------------------------------------------- */
 function showTip(html, e) {
@@ -2157,7 +3153,7 @@ function redraw() {
   else if (D.tab === "fleet") { drawFleet(); drawDayChart(); }
   else if (D.tab === "curve") drawCurve();
   else if (D.tab === "rules") drawRules();
-  else if (D.tab === "cmp") drawCmp();
+  else if (D.tab === "cmp") drawCmpView();
   else drawFM();
 }
 $("tabs").onclick = (e) => { const b = e.target.closest("button"); if (b) showTab(b.dataset.tab); };
@@ -2169,7 +3165,7 @@ new MutationObserver(redraw).observe(document.documentElement, { attributes: tru
 load();
 $("rseed").value = 7; $("fseed").value = D.f.seed;
 $("bStop").disabled = true;
-paintProfiles(); paintForm(); paintCmp(); showTab(D.tab); answer();
+paintProfiles(); paintForm(); paintCmp(); showView(D.cmp.view || "sum"); showTab(D.tab); answer();
 })();
 </script>
 </body>

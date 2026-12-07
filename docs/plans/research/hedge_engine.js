@@ -429,7 +429,7 @@
       live: true, outcome: "", why: "", attempt: 0, trades: 0, carry: 0,
       cash: 0, lbal: 0, low: 0, hole: 0, payouts: 0, paid: 0, owing: 0,
       blocked: false, blockedTurns: 0, naked: 0, lotCarry: 0, sample: [],
-      shrunk: 0, queued: false, gradDay: null,
+      shrunk: 0, queued: false, gradDay: null, dllUsed: 0,
       tries: new Array(p.phases.length + 1).fill(0),
       passes: new Array(p.phases.length + 1).fill(0),
       lane: [], got: 0, base: 0, owed: 0, made: 0, pi: 0 };
@@ -503,6 +503,7 @@
       A.prop += w.moved - gap; A.dayPnl += w.moved - gap;
       mark(A.F, A, 0);
     }
+    if (x.dll > 0 && A.dayPnl < 0) A.dllUsed = Math.max(A.dllUsed, -A.dayPnl / x.dll);
     if (x.dd === "intraday") {
       const top = Math.max(A.peak, (w.win ? A.prop : A.prop - w.moved + gap + w.ran));
       if (top > A.peak) { A.peak = top; A.line = lift(A.line, top, x); }
@@ -655,7 +656,7 @@
     C = sessionsOf(Object.assign({}, FLEET, C));
     const F = { C, seed: C.seed, day: 1, pending: [], turn: 0, hist: [],
       ev: [], rand: rng(C.seed, 777, 3), low: 0, cash: 0, idle: 0, frozen: 0,
-      done: false, ending: "", liquidated: 0, still: 0, rec: !!rec, open: { list: [], busy: new Set(), held: new Map() }, missed: 0,
+      done: false, ending: "", liquidated: 0, still: 0, rec: !!rec, peakHeld: 0, open: { list: [], busy: new Set(), held: new Map() }, missed: 0,
       pick: rng(C.seed, 778, 4), last: null, run: 0 };
     const n = list.length;
     F.banks = C.shared ? [{ bal: C.float, start: C.float, low: C.float, dead: false }]
@@ -851,6 +852,7 @@
           if (g) held.set(A.bank, had + needFor(A, g));
           go.push([A, g || tr, !g]);
         }
+        { let hs = 0; for (const v of held.values()) hs += v; F.peakHeld = Math.max(F.peakHeld, hs); }
         for (const [A, tr, bare] of go) {
           take(A, tr, bare, { u: rng(s, 5, 5), v: A.luck });
           A.traded = true; A.wasNaked = bare; traded++; took = true;
@@ -882,6 +884,7 @@
           go.push([A, g || tr, !g]);
         }
         if (!go.length && joins && F.open.list.length) F.missed++;
+        { let hs = 0; for (const v of held.values()) hs += v; F.peakHeld = Math.max(F.peakHeld, hs); }
         const s = go.length > 1 ? scramble(F.seed, F.day, 1000 + slot) : 0;
         for (const [A, tr, bare] of go) {
           F.open.busy.add(A);
@@ -943,9 +946,10 @@
         funded: isFunded(A) });
     }
   }
-  function runFleet(list, C, rec) {
+  /* `watch(F)`, if given, sees the fleet after every day. It must only read. */
+  function runFleet(list, C, rec, watch) {
     const F = newFleet(list, C, rec);
-    while (!F.done && F.day <= F.C.maxDays) stepDay(F);
+    while (!F.done && F.day <= F.C.maxDays) { stepDay(F); if (watch) watch(F); }
     if (!F.ending) {
       F.ending = "out of calendar";
       for (const A of live(F)) { A.outcome = "out of calendar"; A.why = F.ending; }
@@ -961,6 +965,7 @@
       capital: -F.low, blocked: F.accts.reduce((s, a) => s + a.blockedTurns, 0),
       naked: F.accts.reduce((s, a) => s + a.naked, 0), missed: F.missed,
       shrunk: F.accts.reduce((s, a) => s + a.shrunk, 0),
+      peakHeld: F.peakHeld, dllUsed: Math.max(0, ...F.accts.map((a) => a.dllUsed)),
       firstGrad: gd.length ? Math.min(...gd) : null,
       allGrad: gd.length === n ? Math.max(...gd) : null,
       net: F.banks.reduce((s, b) => s + b.bal - b.start, 0)
@@ -1024,13 +1029,55 @@
       paid: mean(xs.map((r) => r.paid)), fees: mean(xs.map((r) => r.attempts)) * p.fee,
       shortfall: sn ? s1 / sn : null, chop: sn ? s2 / sn : null, paths };
   }
-  function mcFleets(list, C, n, seed, tick) {
+  /* The whole spread of one figure: 21 quantiles, 0% to 100%. */
+  function shape(a) {
+    const v = asc(a.filter((x) => x != null && Number.isFinite(x)));
+    if (!v.length) return null;
+    const q = [];
+    for (let k = 0; k <= 20; k++) q.push(k === 0 ? v[0] : pct(v, k / 20));
+    return { n: v.length, mean: mean(v), q };
+  }
+  /* A 90% range for a statistic of the fleets, by resampling them. */
+  function boot(a, stat, reps, seed) {
+    if (a.length < 10) return null;
+    const r = rng(seed, 91, 9), out = [];
+    for (let b = 0; b < reps; b++) {
+      const x = new Array(a.length);
+      for (let i = 0; i < a.length; i++) x[i] = a[Math.floor(r() * a.length)];
+      const v = stat(x);
+      if (v != null && Number.isFinite(v)) out.push(v);
+    }
+    const v = asc(out);
+    return v.length ? [pct(v, 0.05), pct(v, 0.95)] : null;
+  }
+  const medianOf = (x) => { const v = asc(x.filter((y) => y != null)); return v.length ? pct(v, 0.5) : null; };
+  const BANDS = [0.01, 0.1, 0.5, 0.9, 0.99];
+  /* `detail`: also keep every fleet's day-by-day path, so the result can say
+     how it got there. The draws are the same either way. */
+  function mcFleets(list, C, n, seed, tick, detail) {
     const N = list.length, dist = new Array(N + 1).fill(0);
     const dead = new Array(N + 1).fill(0);
     let g = 0, liq = 0, dl = 0, nk = 0, bl = 0, sk = 0, dsum = 0, ms = 0;
     const low = [], days = [], net = [], first = [], all = [];
+    const D = detail ? { fleets: [], bal: [], wealth: [], grads: [], room: [], outcomes: {}, stages: new Map(), attempts: [] } : null;
     for (let i = 0; i < n; i++) {
-      const r = runFleet(list, Object.assign({}, C, { seed: scramble(seed, i, 12) }));
+      let b, w, gr, rm, watch;
+      if (D) {
+        b = []; w = []; gr = []; rm = [];
+        watch = (F) => {
+          let bal = 0, start = 0, free = 0;
+          for (const q of F.banks) { bal += q.bal; start += q.start; free += q.bal - F.C.floor; }
+          let cash = 0, done = 0, need = 0;
+          for (const A of F.accts) {
+            cash += A.cash;
+            if (A.outcome === "graduated") done++;
+            if (A.live && A.waiting == null && !A.restart) { const tr = nextTrade(A); if (tr) need += needFor(A, tr); }
+          }
+          b.push(bal); w.push(bal - start + cash); gr.push(done);
+          rm.push(need > 0 ? free / need : NaN);
+        };
+      }
+      const r = runFleet(list, Object.assign({}, C, { seed: scramble(seed, i, 12) }), false, watch);
       g += r.graduated; dist[r.graduated]++;
       if (r.liquidated) liq++;
       if (r.deadlocked) { dl++; dead[r.graduated]++; }
@@ -1038,15 +1085,90 @@
       if (r.firstGrad != null) first.push(r.firstGrad);
       if (r.allGrad != null) all.push(r.allGrad);
       low.push(r.drawn); days.push(r.days); net.push(r.net);
+      if (D) {
+        let last = -1, lo = 0;
+        for (let d = 0; d < w.length; d++) { if (w[d] < -0.5) last = d; lo = Math.min(lo, w[d]); }
+        // the day the money is back to even and stays there; null if it never is
+        const back = r.net < -0.5 ? null : last < 0 ? 1 : last + 1 < w.length ? last + 2 : w.length + 1;
+        D.fleets.push({ net: r.net, drawn: r.drawn, days: r.days, all: r.allGrad, grads: r.graduated,
+          dead: r.deadlocked ? r.days : null, liq: r.liquidated ? r.days : null, back, hole: -lo,
+          held: r.peakHeld, dll: r.dllUsed });
+        D.bal.push(b); D.wealth.push(w); D.grads.push(gr); D.room.push(rm);
+        for (const A of r.accts) {
+          const k = A.outcome || "running";
+          D.outcomes[k] = (D.outcomes[k] || 0) + 1;
+          D.attempts.push(A.attempt);
+          A.tries.forEach((v, j) => {
+            const nm = j < A.p.phases.length ? "Phase " + (j + 1) : "Funded";
+            const st = D.stages.get(nm) || { tries: 0, passes: 0 };
+            st.tries += v; st.passes += A.passes[j]; D.stages.set(nm, st);
+          });
+        }
+      }
       if (tick && i % 20 === 19) tick((i + 1) / n);
     }
-    return { n, N, float: C.float, grad: g / n, dist, liq: liq / n,
+    const out = { n, N, float: C.float, grad: g / n, dist, liq: liq / n,
       deadlock: dl / n, dead, naked: nk / n, blocked: bl / n,
       drawn: { p50: pct(asc(low), .5), p99: pct(asc(low), .99) },
       days: pct(asc(days), .5), net: mean(net), shrunk: sk / n, missed: ms / n,
       first: pct(asc(first), .5), all: pct(asc(all), .5),
       allShare: all.length / n,
       perGrad: g ? dsum / g : null };
+    if (D) out.detail = summarise(D, N, seed);
+    return out;
+  }
+  function summarise(D, N, seed) {
+    const fl = D.fleets, col = (k) => fl.map((f) => f[k]);
+    const H = Math.max(1, ...col("days")), G = Math.min(H, 160), grid = [];
+    for (let k = 0; k < G; k++) grid.push(G === 1 ? 1 : Math.round(1 + k * (H - 1) / (G - 1)));
+    // A fleet that has ended keeps its last value: the money is what it is.
+    // `room` is a running fleet's only: an ended one has nothing to trade.
+    // `room` swings day to day, so each point takes every day since the one
+    // before it; the money is read on the day itself.
+    const band = (arr, carry) => grid.map((d, gi) => {
+      const v = [], from = carry ? d : (gi ? grid[gi - 1] + 1 : 1);
+      for (const a of arr) {
+        if (!a.length) continue;
+        if (carry) { const x = a[Math.min(d, a.length) - 1]; if (Number.isFinite(x)) v.push(x); continue; }
+        for (let t = from; t <= Math.min(d, a.length); t++) { const x = a[t - 1]; if (Number.isFinite(x)) v.push(Math.min(x, 50)); }
+      }
+      if (!v.length) return null;
+      const s = asc(v);
+      return BANDS.map((q) => pct(s, q)).concat([mean(s), v.length]);
+    });
+    // The share of fleet-days, among fleets still trading, on which the free
+    // float could not cover every waiting trade. Too few fleets left: no figure.
+    const short = grid.map((d, gi) => {
+      const from = gi ? grid[gi - 1] + 1 : 1;
+      let k = 0, m = 0, alive = 0;
+      for (const a of D.room) {
+        if (a.length >= d) alive++;
+        for (let t = from; t <= Math.min(d, a.length); t++) { const x = a[t - 1]; if (Number.isFinite(x)) { m++; if (x < 1) k++; } }
+      }
+      return alive >= Math.max(5, fl.length * 0.05) && m ? k / m : null;
+    });
+    const hist = new Array(12).fill(0);
+    for (const a of D.attempts) hist[Math.min(11, Math.max(0, a))]++;
+    const perGrad = (x) => { let d = 0, k = 0; for (const f of x) { d += f.days; k += f.grads; } return k ? d / k : null; };
+    const backs = col("back"), alls = col("all"), seen = (x) => x.filter((v) => v != null);
+    return {
+      grid, bal: band(D.bal, true), wealth: band(D.wealth, true), grads: band(D.grads, true), room: band(D.room, false), short,
+      deadDays: seen(col("dead")), liqDays: seen(col("liq")),
+      net: shape(col("net")), drawn: shape(col("drawn")), all: shape(alls), back: shape(backs),
+      hole: shape(col("hole")), held: shape(col("held")),
+      lost: fl.filter((f) => f.net < -0.5).length / fl.length,
+      backShare: seen(backs).length / fl.length,
+      dll: Math.max(0, ...col("dll")),
+      outcomes: D.outcomes, accounts: D.attempts.length, attempts: hist,
+      stages: [...D.stages].map(([name, st]) => ({ name, tries: st.tries, passes: st.passes }))
+        .sort((a, b) => (a.name === "Funded") - (b.name === "Funded") || a.name.localeCompare(b.name)),
+      ci: {
+        net: boot(col("net"), mean, 200, seed),
+        all: boot(seen(alls), medianOf, 200, seed),
+        back: boot(seen(backs), medianOf, 200, seed),
+        perGrad: boot(fl, perGrad, 200, seed),
+      },
+    };
   }
   /* The trade cost whose simulated stages show the shortfall the live ones
      measured. The paths do not depend on it, so it is one division. */
@@ -1096,7 +1218,7 @@
     const bad = (m) => Math.min(1, m.deadlock + m.liq);
     const pl = plan(main.p, main.t);
     const mc = mcChains(main.p, main.t, o.chains, o.seed, undefined, (v) => post(0.12 * v));
-    const own = mcFleets(list, f, o.fleets, o.seed, (v) => post(0.12 + 0.2 * v));
+    const own = mcFleets(list, f, o.fleets, o.seed, (v) => post(0.12 + 0.2 * v), true);
     const free = mcFleets(list, Object.assign({}, f, { float: 1e9 }), o.search, o.seed);
     // Every float tried is kept: they are the deadlock curve.
     const seen = new Map(), BUDGET = 28;
@@ -1131,6 +1253,32 @@
     const atNeed = n1 == null ? null : at(n1);
     post(1);
     const k = (m) => Math.round(bad(m) * m.n);
+    const curve = [...seen.entries()].sort((a, b) => a[0] - b[0]).map(([x, m]) => [x, bad(m), m.n]);
+    // How sure the float it needs is: where the curve crosses 1 in 100 give or
+    // take its own sampling error at that count of fleets.
+    const e1 = 1.96 * Math.sqrt(0.01 * 0.99 / o.search);
+    const cross = (lv) => {
+      for (let i = curve.length - 1; i >= 0; i--) {
+        if (curve[i][1] > lv + 1e-12) {
+          if (i === curve.length - 1) return null;
+          const [x0, y0] = curve[i], [x1, y1] = curve[i + 1];
+          return x0 + (y0 - lv) / Math.max(1e-12, y0 - y1) * (x1 - x0);
+        }
+      }
+      return curve.length ? curve[0][0] : null;
+    };
+    const n1lo = n1 == null ? null : Math.min(n1, cross(0.01 + e1) ?? n1);
+    const n1hi = n1 == null ? null : Math.max(n1, cross(Math.max(0, 0.01 - e1)) ?? n1);
+    // Live side: the hedge a trade needs, and how much of it is open at once.
+    const ph = main.p.phases.concat([main.p.funded]);
+    const kMax = Math.max(...pl.rows.map((r) => Math.max(r.k, r.kLast)), kFor(main.t, pl.owed, main.p.funded.mll));
+    const risk = Math.max(...ph.map((x) => x.maxRisk > 0 ? Math.min(x.risk, x.maxRisk) : x.risk));
+    const propLots = risk * main.p.size / 100 / (main.t.stop * 100);
+    const lots = propLots * kMax * 100 / main.p.size;
+    const together = Math.min(list.length, f.session > 1 ? f.session : 1) * Math.max(1, Math.floor(f.fanout || 1));
+    const margin = (l) => l * 100 * main.t.price / main.t.lev;
+    const D = own.detail;
+    const perMonth = (net, float, days) => net == null || !(float > 0) || !(days > 0) ? null : net / (float / 1000) / (days / 30);
     return {
       N: list.length, float: f.float, tpd: f.tpd,
       lineage: { clean: pl.float, score: Number.isFinite(pl.score) ? pl.score : null, payAt: pl.climb,
@@ -1138,11 +1286,18 @@
         days: mc.days.p50, net: mc.net.mean, lost: mc.net.lost },
       fleet: { bad: bad(own), ci: wilson(k(own), own.n), grad: own.grad, all: own.all, allShare: own.allShare,
         perGrad: own.perGrad, d50: own.drawn.p50, d99: own.drawn.p99, net: own.net,
-        missed: own.missed, naked: own.naked, days: own.days },
-      need: { n1, n5, free50: free.drawn.p50, free99: free.drawn.p99,
+        missed: own.missed, naked: own.naked, days: own.days,
+        lost: D.lost, back: D.back && D.back.q[10], back90: D.back && D.back.q[18], backShare: D.backShare,
+        hole50: D.hole && D.hole.q[10], hole95: D.hole && D.hole.q[19],
+        value: perMonth(own.net, f.float, own.days), gradsPerK: f.float > 0 ? own.grad / (f.float / 1000) : null },
+      need: { n1, n5, n1lo, n1hi, free50: free.drawn.p50, free99: free.drawn.p99,
         at: atNeed && { bad: bad(atNeed), all: atNeed.all, allShare: atNeed.allShare,
-                        perGrad: atNeed.perGrad, net: atNeed.net } },
-      curve: [...seen.entries()].sort((a, b) => a[0] - b[0]).map(([x, m]) => [x, bad(m)]),
+                        perGrad: atNeed.perGrad, net: atNeed.net, days: atNeed.days,
+                        value: perMonth(atNeed.net, n1, atNeed.days), gradsPerK: n1 > 0 ? atNeed.grad / (n1 / 1000) : null } },
+      live: { kMax, lots, together, peakLots: lots * together, margin: margin(lots * together),
+        held: D.held && D.held.q[20], held50: D.held && D.held.q[10], dll: D.dll },
+      detail: D,
+      curve,
       counts: { chains: o.chains, fleets: o.fleets, search: o.search } };
   }
 
