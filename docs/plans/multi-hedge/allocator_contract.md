@@ -158,7 +158,7 @@ trade goes to the next account in the order (§4.5); A is not held, it waits. If
 account can trade, nothing trades (§4.9). Copied trades open together, so their
 needs are summed before any of them goes.
 
-### 4.5 Who trades next *(sim; new live; rule not yet chosen)*
+### 4.5 Who trades next *(sim; new live; DECIDED 7 Dec: adaptive, tight_at 3)*
 The rule is a setting, `routing`, with these values. All of them skip a blocked
 account and offer the trade to the next one in their order.
 
@@ -254,13 +254,10 @@ tight 7.7% / 9.2% / 39.7%, medium 1.9% / 2.2% / 15.6%, ample 0.3% / 0.5% / 2.4%.
 "Float vs accounts" tab first (deadlock under 1 in 100 at the account count
 planned); the rule then removes most of what is left.
 
-**Recommended: `routing = adaptive`, `tight_at = 3`.** Waiting for the
-operator's confirmation before it is written as decided.
-
-**Decision pending.** Compare in the simulator (Fleet Monte Carlo → Compare
-routing rules) at the real float and account count, then write the chosen
-value here. Until then the simulator default stays `turns` so old figures still
-reproduce.
+**DECIDED, 7 Dec 2026, by the operator: `routing = adaptive`, `tight_at = 3`.**
+Live implements this rule and no other; `tight_at` is a policy setting with 3
+as its default. The other values stay in the simulator for comparison only.
+The simulator's own default stays `turns` so older figures still reproduce.
 
 Earlier measurement, closest against turns, 300 fleets a row:
 
@@ -281,7 +278,7 @@ the accounts furthest from finishing); *shrink the trade to fit* changes nothing
 In live trading this is a recommendation: the dashboard shows **"Trade next: #3"**
 and the ranked list. The trader may override; the gate still applies.
 
-### 4.5.1 A signal while a trade is still open *(sim as `overlap` / `whileOpen`; new live)*
+### 4.5.1 A signal while a trade is still open *(sim as `overlap` / `whileOpen`; new live; DECIDED 7 Dec: another account)*
 "Trades a day" in the simulator counts SIGNALS. Up to 7 Dec it assumed each
 trade closed before the next signal came; live, an Asia trade can still be open
 at the New York signal. The procedure:
@@ -313,8 +310,58 @@ all five graduated / missed signals per fleet:
 The float a fleet draws with no limit moved by under 3% at two signals a day:
 two hedges open at once is two trades' reservation, small beside the drift of
 a whole climb. **Another account costs 0–10% in time; skipping costs 25–85%.**
-Recommended: another account (steps 1–5). Waiting for the operator's
-confirmation, with the routing rule.
+**DECIDED, 7 Dec 2026, by the operator: another account (steps 1–5).** Live
+never stacks a second position on an account and never skips a signal that a
+flat, affordable account could take.
+
+### 4.5.2 Several trades at once, on different instruments *(sim as `session`; PROPOSED, not decided)*
+With many accounts, one session can carry k signals on k different
+instruments (gold on A1, GBPJPY on A2, ...), each on its own flat account,
+open together, each with its own outcome. Routing cannot create trades
+(§4.5); this does. Measured 7 Dec, FN 1-Step 2%/RR 3, 10 accounts, two
+sessions a day, adaptive routing, 200 fleets, outcomes assumed independent:
+
+| per session | float | deadlocked | all ten graduated, day | days per graduation |
+|---:|---:|---:|---:|---:|
+| 1 (today) | $4,000 | 0% | 180 | 19 |
+| 3 | $4,000 | 0.5% | 84 | 9 |
+| 3 | $6,000 | 0% | 79 | 8 |
+| 5 | $6,000 | 0% | 67 | 7 |
+| 5 | $8,000 | 0% | 64 | 7 |
+
+Smallest float for deadlock under 1 in 100 at k = 1 / 2 / 3 / 5, 10 accounts:
+FN 1-Step $4k / $4k / $4k / $5k; FTMO $3k / $4k / $4k / $4k; FN 2-Step
+$5k / $6k / $7k / $8k. `session_sweep.js` reproduces it.
+
+**About 2.3 times faster at 3 per session, 2.7 times at 5, for a float about
+50% larger.** The gain flattens past 3: the minimum days, the payout cycle and
+accounts that have already graduated set a floor on the days per graduation.
+The float stays modest because the gate (§4.5.1 step 3) only opens what the
+float can carry, so the fleet slows itself rather than overdrawing.
+
+What the simulator does NOT know, and live must answer before this is decided:
+1. **Correlation.** Independent outcomes are the best case. Gold, GBPJPY and
+   indices share risk-on/risk-off moves; correlated trades make the hedges lose
+   together. The gate stays safe (it sums every open reservation), but the speed
+   gain shrinks and the float is drawn harder. Proposed guard: at most one open
+   trade per instrument, and a cap per correlated group.
+2. **A firm forbids hedging between its own accounts.** Two accounts at the
+   same firm must never hold opposite positions on the same instrument.
+3. **The hedge per instrument.** Each prop trade needs its mirror on the same
+   symbol at the hedge broker. Sizing is instrument-free (K per 1% of the
+   account, turned into lots by the stop distance), but the symbol's contract
+   size, minimum lot, margin and news windows must be known, and the friction
+   allowance is measured on gold only: each new symbol needs its own.
+4. **Real setups.** The simulator assumes no edge, so it cannot see a trader
+   forcing extra trades to fill slots. k is the number of genuine setups a
+   session offers, not a quota.
+5. **Live work.** The master places several orders a session; routing gives
+   each to a different flat account (already the §4.5.1 rule); the agent hedges
+   more than one symbol. Today it hedges gold only.
+
+Proposed path: keep gold only until the decided rules (§4.5, §4.5.1) run clean
+live; then add one low-correlation instrument, measure its friction, and raise k
+to 2; then 3.
 
 ### 4.6 Buying the next challenge *(sim as `admit`; new live)*
 Only when the free float carries the new challenge's first trade on top of the

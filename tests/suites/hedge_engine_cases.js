@@ -494,6 +494,17 @@ test("overlap: one account cannot take a second signal while its trade is open",
   const other = E.runFleet(three(E.PRESETS.fn1, T()), F({ float: 1e6, overlap: 1, seed: 3 }));
   ok(skip.missed > other.missed, "skipping should miss more than passing it on");
 });
+test("sessions: k trades open together, on k different accounts, never under the floor", () => {
+  for (let seed = 1; seed < 15; seed++) {
+    const r = E.runFleet([1, 2, 3, 4, 5, 6].map(() => ({ p: E.PRESETS.fn1, t: T() })), F({ float: 5000, tpd: 6, session: 3, order: "adaptive", seed }), true);
+    ok(r.liquidated === 0 && r.low >= -1e-6, "seed " + seed + " low " + r.low);
+    const perDay = new Map();
+    for (const A of r.accts) for (const e of A.ev) if (e.kind === "win" || e.kind === "loss") {
+      const k = A.i + "|" + e.day; perDay.set(k, (perDay.get(k) || 0) + 1);
+    }
+    ok([...perDay.values()].every((c) => c <= 2), "an account took more than one trade in a session");
+  }
+});
 test("routing: unknown rules are refused", () => {
   ok(E.check(E.PRESETS.fn1, T(), F({ order: "best" })).some((b) => b.field === "routing"), "order");
   ok(E.check(E.PRESETS.fn1, T(), F({ fanout: 0 })).some((b) => b.field === "copies"), "fanout");

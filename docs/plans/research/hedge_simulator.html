@@ -342,6 +342,7 @@ const FLEETF = [["n", "Accounts"], ["float", "Float $"], ["floor", "Floor $"], [
   ["fanout", "Copies per trade", "1 = one account per trade. 2 or more copies the same trade to that many accounts, together."],
   ["overlap", "Still open at next signal, 0–1", "The chance a trade has not closed when the next signal comes. 0 = one after another, as every figure before 7 Dec assumed."],
   ["whileOpen", "Signal while a trade is open", "", [["another", "another account takes it"], ["skip", "skip the signal"]]],
+  ["session", "Trades open together per session", "0 = use 'still open at next signal'. k = the day's signals come in sessions of k, the k of a session on different accounts and instruments, open together, each with its own outcome. Set trades a day to sessions × k."],
   ["admit", "Buy a new challenge", "", [[0, "at once"], [1, "only when the float can carry it"]]],
   ["fit", "Trade does not fit", "", [["skip", "pass it on"], ["shrink", "make it smaller"]],
     "Smaller: down to a quarter of the size, so it fits the float."]];

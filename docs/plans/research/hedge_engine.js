@@ -80,7 +80,7 @@
   const FLEET = { n: 3, float: 8000, floor: 0, tpd: 2, corr: 0,
                   policy: "block", reserve: "trade", maxDays: 2000, seed: 7,
                   shared: true, payouts: "refill",
-                  order: "turns", streak: 3, tightAt: 3, overlap: 0, whileOpen: "another", fanout: 1, admit: 0, fit: "skip" };
+                  order: "turns", streak: 3, tightAt: 3, overlap: 0, session: 0, whileOpen: "another", fanout: 1, admit: 0, fit: "skip" };
   /* Who gets the next trade. Each one is a rule the live router could run. */
   const ORDERS = ["turns", "closest", "capped", "spread", "least-need",
                   "funded-first", "random", "adaptive"];
@@ -170,6 +170,7 @@
       if (f.order != null && !ORDERS.includes(f.order)) bad.push({ field: "routing", why: "is unknown" });
       if (f.tightAt != null) num(f.tightAt, "tight below", 0, 20);
       if (f.overlap != null) num(f.overlap, "overlap", 0, 1);
+      if (f.session != null) num(f.session, "trades per session", 0, 100);
       if (f.whileOpen != null && !["another", "skip"].includes(f.whileOpen)) bad.push({ field: "while a trade is open", why: "is unknown" });
       if (f.streak != null) num(f.streak, "streak", 1, 1000);
       if (f.fanout != null) num(f.fanout, "copies", 1, 30);
@@ -841,7 +842,11 @@
         // `overlap` is the chance the trades before it are still open: then
         // it is checked against their reservations, goes to an account that
         // holds no position, and their floating losses add up.
-        const joins = slot > 0 && F.C.overlap > 0 && F.rand() < F.C.overlap;
+        // `session` k: the day's signals come in sessions of k, the k of a
+        // session open together (different instruments, independent), and a
+        // session's trades have closed before the next session starts.
+        const joins = F.C.session > 1 ? slot % F.C.session !== 0
+          : slot > 0 && F.C.overlap > 0 && F.rand() < F.C.overlap;
         if (!joins) settle(F);
         if (joins && F.C.whileOpen === "skip") { F.missed++; continue; }
         const want = Math.max(1, Math.floor(F.C.fanout || 1));
@@ -869,10 +874,10 @@
           if (F.last === go[0][0]) F.run++;
           else { F.last = go[0][0]; F.run = 1; }
         } else if (go.length) { F.last = null; F.run = 0; }
-        if (!F.C.overlap) settle(F);
+        if (!F.C.overlap && !(F.C.session > 1)) settle(F);
       }
       broke(F);
-      if (!took && !(F.C.overlap > 0 && F.open.list.length)) break;
+      if (!took && !((F.C.overlap > 0 || F.C.session > 1) && F.open.list.length)) break;
     }
     settle(F);
     broke(F);
