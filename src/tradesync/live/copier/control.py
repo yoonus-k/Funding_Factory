@@ -68,6 +68,13 @@ FIRM_SETTABLE: dict[str, type] = {
     # kind decides the arithmetic, not just the label.
     "eval1_dd_kind": str, "eval2_dd_kind": str, "funded_dd_kind": str,
     "dd_stops_at_start": int,
+    # v55. The rules that fail accounts, per phase, and the payout terms.
+    "eval_consistency_pct": float, "funded_consistency_pct": float,
+    "consistency_basis": str, "funded_min_trading_days": int,
+    "eval_max_days": int, "eval_max_risk_pct": float,
+    "funded_max_risk_pct": float, "day_cap_pct": float,
+    "payout_lag_days": int, "min_payout_pct": float, "max_payout_pct": float,
+    "payout_keep_pct": float, "activation_fee": float,
 }
 
 #: The line types `hedger.dd_kind` understands.
@@ -291,6 +298,10 @@ def firm_set(conn: sqlite3.Connection, firm_id: str, changes: dict) -> dict:
         return _fail("nothing to set")
     if conn.execute("SELECT 1 FROM firm WHERE firm_id=?", (firm_id,)).fetchone() is None:
         return _fail(f"no firm {firm_id!r}")
+    if "consistency_basis" in clean:
+        clean["consistency_basis"] = str(clean["consistency_basis"]).strip().lower()
+        if clean["consistency_basis"] not in ("day", "trade"):
+            return _fail("consistency_basis: 'day' or 'trade'")
     kinds = [k for k in ("eval1_dd_kind", "eval2_dd_kind", "funded_dd_kind")
              if k in clean]
     for k in kinds:

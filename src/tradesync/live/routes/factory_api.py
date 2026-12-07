@@ -381,6 +381,24 @@ def route_override(body: dict, actor: str = ACTOR):
                                               actor=actor), conn)
 
 
+@router.get("/factory/measured", dependencies=[DASHBOARD])
+def measured(days: int = 90):
+    """Cost per trade, refusals, gaps and payout lag, measured on this box,
+    and the same figures in the simulator's import form."""
+    from tradesync.live.hedge import measure
+    with get_db() as conn:
+        return measure.measured(conn, days=max(1, min(int(days), 3650)))
+
+
+@router.get("/factory/rules", dependencies=[DASHBOARD])
+def account_rules():
+    """Every open account against its firm's rules: consistency, trading
+    days, time limit, risk cap, day cap, payout cycle."""
+    from tradesync.live.hedge import rules
+    with get_db() as conn:
+        return {"ok": True, "accounts": rules.all_rules(conn)}
+
+
 @router.post("/factory/plan")
 def plan_set(body: dict, actor: str = ACTOR):
     """One account's next trade: risk % and RR, typed on its card."""

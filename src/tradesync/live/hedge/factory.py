@@ -371,6 +371,23 @@ def open_lineage(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # blank login is the honest starting state, and two blanks would collide.
     # Placeholders keep lineages distinct until `control.account_credentials`
     # fills in the real ones.
+    # **ONLY IF THE FLOAT CARRIES ITS FIRST TRADE** (contract 4.6, v55),
+    # when `admit_next_trade` is on: the first trade's need on top of every
+    # open trade's. Off by default -- the simulator measured it changes
+    # nothing under adaptive routing -- and the dialog shows the answer
+    # either way.
+    if hedger.open_lineages(conn):
+        from tradesync.live.hedge import fleetroute
+        adm = fleetroute.admission(conn, firm, stage, sunk=sunk, start=start)
+        if adm["enforced"] and not adm["fits"]:
+            return _refuse(
+                f"the float carries {adm['free']:,.2f} free and this "
+                f"challenge's first trade needs {adm['need']:,.2f}"
+                + (f" -- {adm['short_by']:,.2f} short" if adm["known"]
+                   else " -- and the float reading is stale")
+                + ". Add money to the hedge account, or switch off 'buy only "
+                "when the float carries the first trade' in the settings.")
+
     login = str(body.get("broker_login") or "").strip()
     server = str(body.get("broker_server") or "").strip()
     if (bad := _login_problem(conn, login)):
@@ -608,6 +625,20 @@ def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
     blocked = blocked or _login_problem(
         conn, str(body.get("broker_login") or "").strip()) or None
 
+    # The float's answer for this challenge's first trade (contract 4.6).
+    admit = None
+    if hedger.open_lineages(conn):
+        from tradesync.live.hedge import fleetroute
+        try:
+            admit = fleetroute.admission(conn, firm, stage, sunk=sunk,
+                                         start=start)
+        except Exception as exc:                    # noqa: BLE001
+            admit = {"error": str(exc)}
+        if admit and admit.get("enforced") and not admit.get("fits"):
+            blocked = blocked or (
+                f"the float carries {admit['free']:,.2f} free and the first "
+                f"trade needs {admit['need']:,.2f}")
+
     p = hedger.stage_params(conn, firm, stage)
     # The quote already carries stage, sunk_cost, starting_balance and
     # entry_balance, so they are spread in rather than named twice -- two
@@ -617,7 +648,7 @@ def open_preview(conn: sqlite3.Connection, body: dict) -> dict:
         target_pct=p.target_points, max_loss_pct=p.mll_points,
         list_fee=float(firm["eval_fee"] or 0),
         bankroll=bank.get("available"),
-        blocked=blocked,
+        blocked=blocked, admission=admit,
         funded=hedger.funded_outlook(conn, firm, stage, sunk_cost=sunk,
                                      start_balance=start,
                                      entry_balance=opening),
@@ -1287,6 +1318,11 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # Credit at ACCRUAL, netted against the funded stage's own premium in the
     # same step. Booking the premium without the earnings it bought is what made
     # sunk cost, and therefore K, compound 1.3x per lock.
+    # **THE PAYOUT REFILLS WHAT THIS LINEAGE DREW FIRST** (contract 4.7). An
+    # offer, never a transfer: the money lands at the firm's bank, and moving
+    # it to the hedge account is a person's act at two institutions.
+    from tradesync.live.hedge import fleetroute
+    split = fleetroute.refill(conn, int(account_id), abs(net))
     credited = hedger.credit_payout(conn, int(account_id), abs(net))
     # 'passed' to the LEDGER, because the funded premium books the same way;
     # 'paid_out' to the journey, because nothing follows this stage.
@@ -1333,6 +1369,7 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                                         "k": cycle["k_per_percent"]})
         return {"ok": True, "account_id": account_id, "gross": gross,
                 "net": net, "graduated": False, "net_result": so_far,
+                "refill": split,
                 "still_owed": round(-so_far, 2), "payouts_taken": taken,
                 "k_per_percent": cycle["k_per_percent"],
                 **credited, **settled}
@@ -1423,7 +1460,7 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                  after={"gross": gross, "net": net, "net_result": net_result,
                         "unrecovered": shortfall, "awaiting_seating": True})
     return {"ok": True, "account_id": account_id, "gross": gross, "net": net,
-            "graduated": True,
+            "graduated": True, "refill": split,
             "net_result": net_result, "awaiting_seating": True,
             "unrecovered": shortfall, "carry_into_next": shortfall,
             **credited, **settled}
@@ -1639,6 +1676,17 @@ def set_policy(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                        "or the mandate expires before it is ever refreshed")
     if float(cur["hedge_ratio"]) < 0:
         return _refuse("hedge_ratio cannot be negative")
+    from tradesync.live.hedge import fleetrules
+    if str(cur["routing"]) not in fleetrules.ORDERS:
+        return _refuse(f"routing must be one of {', '.join(fleetrules.ORDERS)}")
+    if str(cur["factory_route_mode"]) not in ("on", "shadow", "off"):
+        return _refuse("factory_route_mode is on, shadow or off")
+    if str(cur["restrike_mode"]) == "on":
+        cur["restrike_mode"] = "auto"
+    if str(cur["restrike_mode"]) not in ("auto", "shadow", "off"):
+        return _refuse("restrike_mode is auto, shadow or off")
+    if float(cur["tight_at"]) < 0 or int(cur["route_fanout"]) < 1:
+        return _refuse("tight_at cannot be negative and fanout is at least 1")
 
     cols = list(hedger.POLICY_DEFAULTS)
     vals = [int(bool(cur[c])) if isinstance(hedger.POLICY_DEFAULTS[c], bool)

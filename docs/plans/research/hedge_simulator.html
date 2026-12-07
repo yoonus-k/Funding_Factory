@@ -393,7 +393,11 @@ textarea{width:100%;font:.74rem/1.4 var(--mono);background:var(--bg);color:var(-
               <button type="button" class="go" id="bSens" data-study="sens" data-label="Sensitivity">Sensitivity</button>
               <button type="button" class="go" id="bStress" data-study="stress" data-label="Stress test">Stress test</button>
               <button type="button" id="bLive">+ As measured live</button>
+              <button type="button" id="bBox">+ From the live box</button>
               <button type="button" id="bEdge">+ Edge sweep</button></div>
+            <div class="row" id="boxRow" hidden style="margin-top:6px"><textarea id="boxText" rows="2" style="flex:1"
+                placeholder="Paste what the dashboard's “Copy for the simulator” gave you (Factory → Float &amp; routing → Measured live)"></textarea>
+              <button type="button" id="bBoxGo">Add it</button></div>
             <div class="prog"><i id="stProg"></i></div>
             <p class="muted" id="stNote">Sensitivity moves each setting a little either way. The stress test pushes costs, correlation, refusals, gaps and payout delays, and finds where it breaks. They run at the accuracy chosen above.</p>
             <p class="muted" id="stSkipped"></p>
@@ -3543,6 +3547,33 @@ $("bLive").onclick = () => {
   if (e.length) { stNote("Cannot make it: " + e.map((x) => x.field + " " + x.why).join(", ")); return; }
   D.cmp.list.push(sc); save(); paintCmp();
   stNote(`Added ${tag(D.cmp.list.length - 1)}: K allowance 4.24% and the cost per trade that reproduces it, whole lots with margin, a $6.24 stop. Press Run.`);
+};
+/* The four numbers the live box measures (dashboard, Factory > Float &
+   routing > Measured live), pasted in: cost per trade, refusals, gaps and
+   payout lag. Only what was measured changes; the rest stays as it was. */
+$("bBox").onclick = () => { $("boxRow").hidden = !$("boxRow").hidden; };
+$("bBoxGo").onclick = () => {
+  const base = studyBase("stBase");
+  if (!base) { stNote("Add a scenario first."); return; }
+  if (D.cmp.list.length >= MAX_SCN) { stNote(`At most ${MAX_SCN} scenarios.`); return; }
+  let m;
+  try { m = JSON.parse($("boxText").value); } catch (e) { stNote("That is not what the dashboard copies."); return; }
+  if (!m || m.source !== "live" || typeof m.t !== "object") { stNote("That is not what the dashboard copies."); return; }
+  const allowed = ["cost", "refuse", "gapChance", "gapSize"];
+  const v = clone(base.sc); v.id = newId();
+  const said = [];
+  v.prods.forEach((z, k) => {
+    for (const key of allowed) if (Number.isFinite(m.t[key])) { z.t[key] = m.t[key]; if (!k) said.push(key + " " + m.t[key]); }
+    if (m.funded && Number.isFinite(m.funded.payLag)) { z.p.funded.payLag = m.funded.payLag; if (!k) said.push("payout lag " + m.funded.payLag); }
+  });
+  if (!said.length) { stNote("Nothing in it was measured yet."); return; }
+  v.name = base.sc.name.slice(0, 60) + " · from the live box";
+  delete v.sweep;
+  const sc = normScn(v), e = E.checkScenario(sc);
+  if (e.length) { stNote("Cannot make it: " + e.map((x) => x.field + " " + x.why).join(", ")); return; }
+  D.cmp.list.push(sc); save(); paintCmp();
+  $("boxRow").hidden = true; $("boxText").value = "";
+  stNote(`Added ${tag(D.cmp.list.length - 1)} with what the box measured: ${said.join(", ")}. Press Run.`);
 };
 $("bEdge").onclick = () => {
   const base = studyBase("stBase");

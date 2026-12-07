@@ -110,6 +110,11 @@ if (smoke) {
   // the edge sweep and the measured-live version join the list and run
   $("bEdge").onclick(); $("bLive").onclick();
   if (!/as measured live/.test(String($("cmpList").innerHTML))) throw new Error("live: " + $("stNote").textContent);
+  // what the dashboard measures, pasted in
+  $("boxText").value = JSON.stringify({ source: "live", t: { cost: 3.1, refuse: 2 }, funded: { payLag: 7 } });
+  $("bBoxGo").onclick();
+  if (!/from the live box/.test(String($("cmpList").innerHTML))) throw new Error("box: " + $("stNote").textContent);
+  if (!/cost 3\.1, refuse 2, payout lag 7/.test(String($("stNote").textContent))) throw new Error("box note: " + $("stNote").textContent);
   $("bCmpRun").onclick(); drain();
   if (/>not run<|out of date/.test(String($("cmpList").innerHTML))) throw new Error("the new scenarios did not run");
   view("curve");

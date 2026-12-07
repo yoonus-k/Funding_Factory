@@ -55,13 +55,13 @@ MAX_STEPS = 3
 MAX_ATTEMPTS = 25
 
 STEP = {"target": 8.0, "mll": 10.0, "dll": 5.0, "dd": STATIC, "lock": 1,
-        "consistency": 0.0, "min_days": 0, "max_days": 0, "max_risk": 0.0,
-        "risk": 2.0, "rr": 2.0}
+        "consistency": 0.0, "day_cap": 0.0, "min_days": 0, "max_days": 0,
+        "max_risk": 0.0, "risk": 2.0, "rr": 2.0}
 FUNDED = {"mll": 10.0, "dll": 5.0, "dd": STATIC, "lock": 1,
-          "consistency": 0.0, "min_days": 0, "max_risk": 0.0,
+          "consistency": 0.0, "day_cap": 0.0, "min_days": 0, "max_risk": 0.0,
           "risk": 1.0, "rr": 2.0,
           "split": 80.0, "min_payout": 0.0, "max_payout": 0.0, "buffer": 0.0,
-          "cycle_days": 14, "refund": 0.0}
+          "cycle_days": 14, "pay_lag_days": 0.0, "refund": 0.0}
 DEFAULT = {
     "name": "New product", "note": "", "size": 100000.0, "fee": 500.0,
     "activation_fee": 0.0, "monthly_fee": 0.0,
@@ -71,6 +71,15 @@ DEFAULT = {
     "win_rate": 0.0, "trades_per_day": 2,
     "hedge_ratio": 1.0, "friction": 0.0, "payout_cushion": 1.0,
     "accounts": 1, "float_have": 0.0,
+    # **WHAT THE SIMULATOR MODELS AND THIS DID NOT** (v55). How consistency
+    # is counted -- the best DAY or the best single TRADE against the total
+    # -- and three things that cost the float in the stress test only:
+    # a hedge refused (that trade runs naked), a stop that gaps (the prop
+    # leg loses past its stop and the mirror pays only to the stop), and how
+    # many challenges a chain may buy before it is called stuck.
+    "consistency_basis": "day",
+    "refuse_pct": 0.0, "gap_chance_pct": 0.0, "gap_size_pct": 50.0,
+    "max_attempts": 25,
 }
 
 #: Starting points from the research notes. A firm changes its rules without
@@ -125,6 +134,8 @@ def clean(body: dict) -> dict:
         v = body.get(key, default)
         if key == "dll_breach":
             out[key] = "pause" if v == "pause" else "fail"
+        elif key == "consistency_basis":
+            out[key] = "trade" if v == "trade" else "day"
         elif isinstance(default, str):
             out[key] = str(v or "").strip()[:200]
         else:
@@ -170,6 +181,9 @@ def clean(body: dict) -> dict:
         raise BadProfile("the hedge ratio must be above 0 and up to 2")
     if out["win_rate"] >= 100:
         raise BadProfile("the win rate must be under 100")
+    if out["refuse_pct"] >= 100 or out["gap_chance_pct"] >= 100:
+        raise BadProfile("refusals and gaps are percentages under 100")
+    out["max_attempts"] = max(1.0, min(100.0, round(out["max_attempts"] or 25)))
     out["accounts"] = max(1.0, round(out["accounts"]))
     out["trades_per_day"] = max(1.0, round(out["trades_per_day"]))
     return out
@@ -412,8 +426,9 @@ def warnings(p: dict, out: dict, even: dict) -> list[dict]:
     elif even["capped"]:
         say("bad", "The payout cap is too low",
             f"The first payout may be at most {f['max_payout']:g}%, which does "
-            f"not cover the {owed:,.2f} owed. The factory retires the hedge at "
-            f"the first payout.")
+            f"not cover the {owed:,.2f} owed, so it takes more than one "
+            f"payout: the factory keeps the hedge on until the losses and "
+            f"fees are back, and each payout waits a full cycle.")
     elif climb > f["mll"]:
         say("warn", "The payout is far away",
             f"It needs +{climb:.2f}% on an account that dies at "
@@ -481,6 +496,23 @@ def warnings(p: dict, out: dict, even: dict) -> list[dict]:
     if p["copy_forbidden"]:
         say("warn", "EAs or copy trading are not allowed",
             "The prop side must be traded by hand.")
+    if p.get("refuse_pct"):
+        say("warn", f"{p['refuse_pct']:g}% of hedges refused",
+            "A refused hedge leaves that trade naked: what it loses is not "
+            "returned. The stress test charges it; the clean run cannot.")
+    if p.get("gap_chance_pct"):
+        say("warn", f"{p['gap_chance_pct']:g}% of stops gap",
+            f"A loss that runs past its stop costs the prop account about "
+            f"{p['gap_size_pct']:g}% of a stop more, and the mirror -- closed at "
+            f"the stop -- pays none of it back.")
+    if f.get("pay_lag_days"):
+        say("info", f"Payouts land {f['pay_lag_days']:g} days after asking",
+            "The money is late, not smaller: the days to graduate include it.")
+    if p.get("consistency_basis") == "trade" and any(
+            x["consistency"] for x in [*p["steps"], f]):
+        say("info", "Consistency counts single trades",
+            "No one trade may be more than the limit of the total profit, so "
+            "one big winner forces more trading before a pass or a payout.")
     return warn
 
 
@@ -617,7 +649,12 @@ def _chain(p: dict, rnd, reach) -> dict:
                 "capital": -cap_low, "net": cash + bal,
                 "attempts": attempts, "days": days, "hole": hole}
 
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    refuse = p.get("refuse_pct", 0.0) / 100.0
+    gap_p = p.get("gap_chance_pct", 0.0) / 100.0
+    gap_mean = p.get("gap_size_pct", 50.0) / 100.0
+    by_trade = p.get("consistency_basis") == "trade"
+    tries = int(p.get("max_attempts") or MAX_ATTEMPTS)
+    for attempt in range(1, tries + 1):
         cash -= p["fee"]
         cap_low = min(cap_low, cash + bal)
         owed = base = p["fee"] + carry      # base: everything put in
@@ -662,11 +699,17 @@ def _chain(p: dict, rnd, reach) -> dict:
                     stake = 0.0 if left < stake * 0.25 else min(stake, left)
                 take = min(stake * rr, goal - prop)
                 if cons:
-                    take = min(take, target * cons - day_pnl)
+                    # A trade-counted rule caps one trade; a day-counted one,
+                    # what is left of the day.
+                    take = min(take, target * cons - (0.0 if by_trade
+                                                      else day_pnl))
+                if part.get("day_cap"):
+                    take = min(take, target * part["day_cap"] / 100.0 - day_pnl)
                 if stake <= 1e-9 or take <= 1e-6 or today >= per_day:
                     if today == 0:
                         break                   # nothing left it may do
-                    best = max(best, day_pnl)
+                    if not by_trade:
+                        best = max(best, day_pnl)
                     if part["dd"] == EOD and prop > peak:
                         peak = prop
                         line = follow(peak, line)
@@ -681,11 +724,21 @@ def _chain(p: dict, rnd, reach) -> dict:
                 today += 1
                 boost = p["win_rate"] / 100.0 * (1.0 + rr)                     if p["win_rate"] > 0 else 1.0
                 won, went, ran = _walk(rnd, part, prop, stake, take, boost)
+                # The hedge mirrors the prop leg up to the stop. A gap takes
+                # the prop past it and the mirror, closed at the stop, pays
+                # nothing for the rest. A refused hedge moves nothing at all.
+                hedged = went
+                if gap_p and not won and went <= -stake + 1e-9                         and rnd.random() < gap_p:
+                    went = -stake * (1.0 - gap_mean * math.log(
+                        1.0 - rnd.random()))
+                naked = bool(refuse) and rnd.random() < refuse
                 was = prop
                 prop += went
                 day_pnl += went
-                moved = -k * (went + stake * fr)
-                if not won:
+                if by_trade and won:
+                    best = max(best, went)
+                moved = 0.0 if naked else -k * (hedged + stake * fr)
+                if not won and not naked:
                     dip = bal - k * (ran + stake * fr)
                     low = min(low, dip)
                     cap_low = min(cap_low, cash + dip)
@@ -706,7 +759,8 @@ def _chain(p: dict, rnd, reach) -> dict:
                 if line > moved_line:
                     k = strike(owed - stage_made, prop - line, k)
                 if prop >= target - 1e-6 and (
-                        not cons or prop >= max(best, day_pnl) / cons - 1e-6):
+                        not cons or prop >= (best if by_trade else max(best, day_pnl))
+                        / cons - 1e-6):
                     passed = True
                     break
             if today:
@@ -730,6 +784,7 @@ def _chain(p: dict, rnd, reach) -> dict:
                 break
             if funded:
                 days += max(0, int(part["cycle_days"]) - stage_days)
+                days += int(part.get("pay_lag_days") or 0)
                 cash += payout_at(p, prop)
                 return done(True, False, attempt)
             # What the live ledger books for a pass: the larger of the model
@@ -739,7 +794,7 @@ def _chain(p: dict, rnd, reach) -> dict:
                 owed += min(max(model, -stage_made), model * 3.0)
             else:
                 owed = max(0.0, owed - stage_made)
-    return done(False, False, MAX_ATTEMPTS)
+    return done(False, False, tries)
 
 
 def _pct(xs, q):
@@ -866,7 +921,27 @@ def firm_row(p: dict) -> dict:
         "funded_fail_pct": f["mll"], "funded_profit_split_pct": f["split"],
         "daily_loss_pct": min(limits) if limits else None,
         "drawdown_is_trailing": int(any(x["dd"] != STATIC for x in [*s, f])),
-        "min_trading_days": int(max(x["min_days"] for x in [*s, f])) or None,
+        # v55: every rule the live firm row can now hold, per phase.
+        "eval1_dd_kind": first["dd"] if s else None,
+        "eval2_dd_kind": s[1]["dd"] if len(s) > 1 else None,
+        "funded_dd_kind": f["dd"],
+        "dd_stops_at_start": int(bool(next((x["lock"] for x in [*s, f]
+                                             if x["dd"] != STATIC), 1))),
+        "min_trading_days": int(max([x["min_days"] for x in s] or [0])) or None,
+        "funded_min_trading_days": int(f["min_days"]) or None,
+        "eval_consistency_pct": max([x["consistency"] for x in s] or [0]) or None,
+        "funded_consistency_pct": f["consistency"] or None,
+        "consistency_basis": p.get("consistency_basis", "day"),
+        "eval_max_days": int(max([x["max_days"] for x in s] or [0])) or None,
+        "eval_max_risk_pct": max([x["max_risk"] for x in s] or [0]) or None,
+        "funded_max_risk_pct": f["max_risk"] or None,
+        "day_cap_pct": max([x.get("day_cap", 0) for x in [*s, f]]) or None,
+        "payout_cycle_days": int(f["cycle_days"]) or None,
+        "payout_lag_days": int(f.get("pay_lag_days") or 0) or None,
+        "min_payout_pct": f["min_payout"] or None,
+        "max_payout_pct": f["max_payout"] or None,
+        "payout_keep_pct": f["buffer"] or None,
+        "activation_fee": p["activation_fee"] or None,
         "eval_fee_refundable": int(f["refund"] > 0),
     }
 

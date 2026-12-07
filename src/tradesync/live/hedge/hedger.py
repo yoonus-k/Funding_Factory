@@ -241,8 +241,15 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     "max_open_per_symbol": 1,
     "plan_default_rr": 2.0,
     # Dynamic K on a trailing line, decided 7 Dec: trailing products are
-    # accepted and K follows the line. off / shadow / on.
-    "restrike_mode": "on",
+    # accepted and K follows the line. **auto** re-strikes only where the
+    # firm's line trails -- a static account is never touched, whatever this
+    # says -- `shadow` logs what it would do, `off` never re-strikes. `on`
+    # is the old spelling of auto and is read as it.
+    "restrike_mode": "auto",
+    # Buy a challenge only when the float carries its first trade on top of
+    # every open one (contract 4.6). Off by default: the simulator measured
+    # it changes nothing under adaptive routing.
+    "admit_next_trade": False,
     "symbol_contracts": "",
 }
 
@@ -1380,7 +1387,9 @@ def restrike_check(conn: sqlite3.Connection, account_id: int, *,
     if kind == "static":
         return None
     pol = pol or policy(conn)
-    mode = str(pol.get("restrike_mode") or "on")
+    mode = str(pol.get("restrike_mode") or "auto")
+    if mode == "on":
+        mode = "auto"
     if mode == "off":
         return None
 
@@ -1435,7 +1444,7 @@ def restrike_check(conn: sqlite3.Connection, account_id: int, *,
     new_k = restrike_k(owed=owed, balance=bal, line=new_line, start=start,
                        allowance=float(led["friction_allowance"] or 0.0),
                        ratio=float(led["hedge_ratio"] or 0.0))
-    applied = mode == "on" and bal > new_line
+    applied = mode == "auto" and bal > new_line
     reason = (f"{kind} line moved to {new_line:,.2f} (peak {new_peak:,.2f}); "
               f"owed {owed:,.2f} over {bal - new_line:,.2f} of room")
     conn.execute(

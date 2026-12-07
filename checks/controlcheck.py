@@ -327,7 +327,12 @@ def check_dashboard_renders() -> None:
         for suffix, extra in runs:
             done = subprocess.run(
                 ["node", str(probe), str(page), str(scratch)],
-                capture_output=True, text=True, timeout=120,
+                # node writes UTF-8. Without saying so, Windows decodes it as
+                # cp1252, which has five undefined bytes -- so whether this
+                # check ran at all depended on whether the Arabic text on the
+                # page happened to encode to one of them.
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=120,
                 env={**os.environ, **extra})
             for line in done.stdout.splitlines():
                 if line.startswith(("PASS ", "FAIL ")):

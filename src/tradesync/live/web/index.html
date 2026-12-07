@@ -1012,6 +1012,8 @@
         <div class="subtabbar" id="factory-subtabs">
             <span class="subtab-brand" id="factory-ready-title">🏭 Funding Factory</span>
             <button class="subtab active" data-sub="now">⚡ Now</button>
+            <button class="subtab" data-sub="routing">⚖ Float &amp; routing
+                <span class="badge" id="badge-routing" style="display:none"></span></button>
             <button class="subtab" data-sub="hedge">💰 Hedge
                 <span class="badge" id="badge-hedge" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
@@ -1038,7 +1040,6 @@
              a switcher with one option is a control that teaches you
              nothing and takes a row of the page to do it. -->
         <div id="factory-switch" class="lineage-switch" hidden></div>
-        <section id="factory-route" class="route-panel" hidden aria-label="Routing"></section>
 
         <!-- ============== NOW: can the next prop trade be hedged ========== -->
         <div class="sub-panel active" id="fsub-now">
@@ -1105,6 +1106,12 @@
             <div id="factory-now" style="display:contents"></div>
             <div id="factory-daily" style="display:contents"></div>
             <div id="factory-header" style="display:contents"></div>
+        </div>
+        <!-- THE FIRM'S RULES, AGAINST THIS ACCOUNT'S OWN RECORD. -->
+        <div class="glass-panel panel rules-panel" id="factory-rules-panel" hidden style="margin-bottom:1.5rem;">
+            <div class="panel-head"><span class="panel-title">📐 Firm rules</span>
+                <span class="hint" id="factory-rules-note"></span></div>
+            <div class="rules-grid" id="factory-rules"></div>
         </div>
 
 
@@ -1173,6 +1180,109 @@
         </div>
 
         </div><!-- /fsub-now -->
+
+        <!-- ============== FLOAT & ROUTING: who takes the next signal ======
+             The shared float and what decides who may use it, on one page:
+             the routing rule's answer for the next signal, every account's
+             next trade against the free float, what is reserved, a trade
+             calculator, what went wrong (missed signals, re-strikes) and the
+             four numbers measured live. The settings are in the ⚙ dialog. -->
+        <div class="sub-panel" id="fsub-routing">
+            <div class="portfolio-grid" id="route-summary" style="margin-bottom:1.5rem;"></div>
+            <div id="route-alarm"></div>
+            <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+                <div class="panel-head">
+                    <span class="panel-title">🔀 Who takes the next signal</span>
+                    <span class="hint">each signal goes to one account: the first, in this order, that is flat and whose trade fits the free float</span>
+                    <span class="spacer"></span>
+                    <button class="icon-btn" id="btn-route-settings" title="Routing and float settings">⚙</button>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table route-table">
+                        <thead><tr>
+                            <th>#</th><th>account</th><th>stage</th><th>drawdown</th>
+                            <th>state</th><th class="num">next trade</th>
+                            <th class="num">needs</th><th class="num">holding</th>
+                            <th class="num">drawn</th><th class="num">trades left</th>
+                            <th></th>
+                        </tr></thead>
+                        <tbody id="route-rows"></tbody>
+                    </table>
+                </div>
+                <div class="panel-foot hint" id="route-foot"></div>
+            </div>
+        <!-- WHO RESERVES WHAT OF THAT MONEY, AND WHAT A TRADE WOULD NEED. -->
+        <div id="hedge-float">
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">⚖ Reservations</span>
+                <span class="hint">What the hedge account is keeping for each account. Open profit and loss is already inside Available, so an open trade only reserves what it has left to run.</span>
+                <span class="spacer"></span>
+                <span class="pill" id="float-verdict"></span>
+            </div>
+            <div class="float-top">
+                <div id="float-stats"></div>
+                <div class="float-bar" id="float-bar"></div>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>account</th><th>reserving for</th>
+                        <th class="num">reserved</th>
+                        <th class="num">full target would need</th>
+                        <th class="num">left to target</th>
+                        <th class="num">left to the line</th><th></th>
+                    </tr></thead>
+                    <tbody id="float-rows"></tbody>
+                </table>
+            </div>
+            <div class="panel-foot hint" id="float-foot"></div>
+        </div>
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🧮 Hedge calculator</span>
+                <span class="hint">what one trade would cost the hedge account, before you open it</span>
+            </div>
+            <div class="float-calc">
+                <form id="float-form" class="float-inputs" autocomplete="off">
+                    <label>Account<select id="fc-account"></select></label>
+                    <label>Risk %<input id="fc-risk" type="number" min="0" step="any" value="1"></label>
+                    <div class="float-aim">
+                        <span class="float-label">Target</span>
+                        <span class="chip-row" id="fc-aim">
+                            <button type="button" class="chip on" data-aim="rr">RR</button>
+                            <button type="button" class="chip" data-aim="pct">% gain</button>
+                            <button type="button" class="chip" data-aim="full">Full target</button>
+                        </span>
+                        <input id="fc-aim-value" type="number" min="0" step="any" value="2" aria-label="Target">
+                    </div>
+                    <label>Prop lots (optional)<input id="fc-lots" type="number" min="0" step="any"
+                        placeholder="adds the margin"></label>
+                </form>
+                <div class="float-answer" id="fc-answer"></div>
+            </div>
+        </div>
+        </div><!-- /hedge-float -->
+            <div class="route-logs">
+                <div class="glass-panel panel">
+                    <div class="panel-head"><span class="panel-title">📏 Measured live</span>
+                        <span class="hint">the four numbers that size the float, from this box's own record</span>
+                        <span class="spacer"></span>
+                        <button class="btn small" id="btn-measured-copy" title="Copy for the simulator's “From the live box”">Copy for the simulator</button></div>
+                    <div id="route-measured"></div>
+                </div>
+                <div class="glass-panel panel">
+                    <div class="panel-head"><span class="panel-title">📭 Missed signals</span>
+                        <span class="hint">signals no account could take</span></div>
+                    <div id="route-missed"></div>
+                </div>
+                <div class="glass-panel panel">
+                    <div class="panel-head"><span class="panel-title">🎯 Dynamic K</span>
+                        <span class="hint">K re-struck when a trailing line moved</span></div>
+                    <div id="route-strikes"></div>
+                </div>
+            </div>
+        </div><!-- /fsub-routing -->
 
         <!-- **A TABLE THAT GROWS FOR EVER IS NOT A CARD ON A STATUS
              PAGE.** `Now` answers "what is happening", and every row of
@@ -1295,58 +1405,7 @@
             <div class="panel-foot hint" id="hedge-accounts-empty"></div>
         </div>
 
-        <!-- WHO RESERVES WHAT OF THAT MONEY, AND WHAT A TRADE WOULD NEED. -->
-        <div id="hedge-float">
-        <div class="glass-panel panel">
-            <div class="panel-head">
-                <span class="panel-title">⚖ Reservations</span>
-                <span class="hint">What the hedge account is keeping for each account. Open profit and loss is already inside Available, so an open trade only reserves what it has left to run.</span>
-                <span class="spacer"></span>
-                <span class="pill" id="float-verdict"></span>
-            </div>
-            <div class="float-top">
-                <div id="float-stats"></div>
-                <div class="float-bar" id="float-bar"></div>
-            </div>
-            <div class="table-scroll">
-                <table class="data-table">
-                    <thead><tr>
-                        <th>account</th><th>reserving for</th>
-                        <th class="num">reserved</th>
-                        <th class="num">full target would need</th>
-                        <th class="num">left to target</th>
-                        <th class="num">left to the line</th><th></th>
-                    </tr></thead>
-                    <tbody id="float-rows"></tbody>
-                </table>
-            </div>
-            <div class="panel-foot hint" id="float-foot"></div>
-        </div>
-        <div class="glass-panel panel">
-            <div class="panel-head">
-                <span class="panel-title">🧮 Hedge calculator</span>
-                <span class="hint">what one trade would cost the hedge account, before you open it</span>
-            </div>
-            <div class="float-calc">
-                <form id="float-form" class="float-inputs" autocomplete="off">
-                    <label>Account<select id="fc-account"></select></label>
-                    <label>Risk %<input id="fc-risk" type="number" min="0" step="any" value="1"></label>
-                    <div class="float-aim">
-                        <span class="float-label">Target</span>
-                        <span class="chip-row" id="fc-aim">
-                            <button type="button" class="chip on" data-aim="rr">RR</button>
-                            <button type="button" class="chip" data-aim="pct">% gain</button>
-                            <button type="button" class="chip" data-aim="full">Full target</button>
-                        </span>
-                        <input id="fc-aim-value" type="number" min="0" step="any" value="2" aria-label="Target">
-                    </div>
-                    <label>Prop lots (optional)<input id="fc-lots" type="number" min="0" step="any"
-                        placeholder="adds the margin"></label>
-                </form>
-                <div class="float-answer" id="fc-answer"></div>
-            </div>
-        </div>
-        </div><!-- /hedge-float -->
+
 
         </div><!-- /fsub-hedge -->
 
@@ -1772,8 +1831,14 @@
                             UTC; most firms use their server's midnight, which is 21 or 22
                             here. Getting it wrong charges a loss to the wrong day</span>
                     </label>
-                    <label>Min trading days<input name="min_trading_days" type="number"
+                    <label>Min trading days, evaluation<input name="min_trading_days" type="number"
                            step="1" placeholder="none"></label>
+                    <label>Min trading days, funded<input name="funded_min_trading_days" type="number"
+                           step="1" placeholder="none"></label>
+                    <label>Time limit, days<input name="eval_max_days" type="number"
+                           step="1" placeholder="none">
+                        <span class="hint">how long an evaluation may run before the firm ends it</span>
+                    </label>
                     <!-- v54. HOW each phase's fail line moves. A trailing line
                          re-strikes the hedge's K when it moves, so the kind
                          decides the arithmetic -- not just the label. -->
@@ -1799,6 +1864,40 @@
                         <option value="1">yes — never above the starting balance</option>
                         <option value="0">no — keeps trailing up</option>
                     </select></label>
+                    <p class="form-section">Consistency and limits</p>
+                    <label>Consistency, evaluation %<input name="eval_consistency_pct" type="number"
+                           step="any" placeholder="none">
+                        <span class="hint">the most one day (or one trade) may be of the total profit</span>
+                    </label>
+                    <label>Consistency, funded %<input name="funded_consistency_pct" type="number"
+                           step="any" placeholder="none"></label>
+                    <label>Consistency counts<select name="consistency_basis">
+                        <option value="day">the best trading day</option>
+                        <option value="trade">the best single trade</option>
+                    </select></label>
+                    <label>Max risk per trade, evaluation %<input name="eval_max_risk_pct" type="number"
+                           step="any" placeholder="none">
+                        <span class="hint">the firm's own cap; the copier never sizes past it</span>
+                    </label>
+                    <label>Max risk per trade, funded %<input name="funded_max_risk_pct" type="number"
+                           step="any" placeholder="none"></label>
+                    <label>Day cap, % of the target<input name="day_cap_pct" type="number"
+                           step="any" placeholder="none">
+                        <span class="hint">the most one day may make</span>
+                    </label>
+                    <p class="form-section">Payouts</p>
+                    <label>Days to the first payout<input name="payout_cycle_days" type="number"
+                           step="1" placeholder="none"></label>
+                    <label>Days for the money to land<input name="payout_lag_days" type="number"
+                           step="1" placeholder="none"></label>
+                    <label>Smallest payout, % of the account<input name="min_payout_pct" type="number"
+                           step="any" placeholder="none"></label>
+                    <label>Largest first payout, %<input name="max_payout_pct" type="number"
+                           step="any" placeholder="none"></label>
+                    <label>Profit the firm keeps, %<input name="payout_keep_pct" type="number"
+                           step="any" placeholder="none"></label>
+                    <label>Activation fee $<input name="activation_fee" type="number"
+                           step="any" placeholder="none"></label>
                     <label>Fee refunded on first payout<select name="eval_fee_refundable">
                         <option value="0">no</option>
                         <option value="1">yes</option>
@@ -2312,20 +2411,11 @@
                     actually happening.
                 </p>
 
-                <p class="form-section">Alerts and safety</p>
+                <!-- v54/v55. WHO TAKES A SIGNAL, AND MAY IT GO. The page
+                     shows the answer on Float & routing; the knobs live here,
+                     with the rest of the factory's settings. -->
+                <p class="form-section" id="fp-routing-section">Routing and the float</p>
                 <div class="form-grid">
-                    <label>Basis alarm, points<input name="basis_alert_points" id="fp-basis"
-                           type="number" step="25" min="0" style="width:7rem">
-                        <span class="hint">raised on <b>each fill</b> whose entry basis is
-                            wider than this. 500 pts = $0.50, about a sixth of a median stop.
-                            <details><summary>how 500 was chosen</summary>Measured over 88
-                            pairs: median 160, p90 325, max 693 — so 500 fires on the top 3%,
-                            where 300 would fire on one fill in seven, and background noise is
-                            how the one alert that matters gets muted. This hint once read
-                            &ldquo;30 pts ≈ $0.30&rdquo;, which is the units error itself:
-                            <code>XAUUSDr</code> quotes to three decimals, so a point is
-                            $0.001 and thirty of them are three cents.</details></span>
-                    </label>
                     <!-- MULTI-HEDGE. Three settings, and the order they are
                          listed in is the order they may be changed in. -->
                     <label>Lineages at once<input name="max_lineages" id="fp-maxlineages"
@@ -2353,10 +2443,72 @@
                             already the most a lineage can cost the float: the
                             hedge bleeds as the account climbs, and the climb
                             stops at the target where the payout is taken. It
-                            came’s own record down from 1.5, which reserved that journey
+                            came down from 1.5, which reserved that journey
                             twice &mdash; for every lineage at once, which is
                             the correlation a shared float exists to avoid
                             paying for.</span>
+                    </label>
+                    <label>Routing<select id="fp-routemode" style="width:100%;max-width:22rem">
+                            <option value="on">on — one account per signal</option>
+                            <option value="shadow">shadow — record, copy to all</option>
+                            <option value="off">off — copy to all</option>
+                        </select>
+                        <span class="hint">each copier signal goes to ONE factory account. Hand
+                            trades are never refused either way.</span></label>
+                    <label>Routing rule<select id="fp-routing" style="width:100%;max-width:22rem"></select>
+                        <span class="hint">who is offered the signal first. Adaptive: in turns while
+                            the float is comfortable, to the account closest to done when it is
+                            tight.</span></label>
+                    <label>Tight below, × next trades<input id="fp-tightat" type="number" step="0.5" min="0" style="width:7rem">
+                        <span class="hint">the float is tight when it cannot cover this many times
+                            every account's next trade. 3 measured best.</span></label>
+                    <label>Max streak<input id="fp-streak" type="number" step="1" min="1" style="width:7rem">
+                        <span class="hint">for “closest, max streak”: after this many in a row,
+                            the others go first once.</span></label>
+                    <label>Open trades per symbol<input id="fp-persymbol" type="number" step="1" min="0" style="width:7rem">
+                        <span class="hint">factory trades open at once on one instrument. 1 keeps a
+                            session's trades on different instruments.</span></label>
+                    <label>Float floor $<input id="fp-floor" type="number" step="any" min="0" style="width:7rem">
+                        <span class="hint">the float is never committed below this.</span></label>
+                    <label>Cost per trade, % of stop<input id="fp-gatecost" type="number" step="0.1" min="0" style="width:7rem">
+                        <span class="hint">spread, slippage and commission. Float &amp; routing shows
+                            what this box measures.</span></label>
+                    <label>Margin leverage<input id="fp-gatelev" type="number" step="1" min="1" style="width:7rem">
+                        <span class="hint">what a new hedge's margin is priced at.</span></label>
+                    <label>Default RR<input id="fp-planrr" type="number" step="0.1" min="0" style="width:7rem">
+                        <span class="hint">for an account whose next trade has no RR typed.</span></label>
+                    <label>Float reading may be<input id="fp-stale" type="number" step="10" min="10" style="width:7rem">
+                        <span class="hint">seconds old before nothing is routed on it.</span></label>
+                    <label>Dynamic K<select id="fp-restrike" style="width:100%;max-width:22rem">
+                            <option value="auto">auto — on trailing accounts</option>
+                            <option value="shadow">shadow — log only</option>
+                            <option value="off">off</option>
+                        </select>
+                        <span class="hint">re-strikes K when a TRAILING line moves. A static
+                            account is never touched, whatever this says.</span></label>
+                    <label>Buying a challenge<select id="fp-admit" style="width:100%;max-width:22rem">
+                            <option value="0">always allowed</option>
+                            <option value="1">only if the float carries its first trade</option>
+                        </select>
+                        <span class="hint">the purchase dialog shows the answer either way.</span></label>
+                    <label>Contract sizes<input id="fp-contracts" type="text" placeholder="XAUUSD:100,EURUSD:100000" style="width:16rem">
+                        <span class="hint">per symbol, for the margin and the need of a trade.
+                            Unlisted symbols are 100 (gold).</span></label>
+                </div>
+
+                <p class="form-section">Alerts and safety</p>
+                <div class="form-grid">
+                    <label>Basis alarm, points<input name="basis_alert_points" id="fp-basis"
+                           type="number" step="25" min="0" style="width:7rem">
+                        <span class="hint">raised on <b>each fill</b> whose entry basis is
+                            wider than this. 500 pts = $0.50, about a sixth of a median stop.
+                            <details><summary>how 500 was chosen</summary>Measured over 88
+                            pairs: median 160, p90 325, max 693 — so 500 fires on the top 3%,
+                            where 300 would fire on one fill in seven, and background noise is
+                            how the one alert that matters gets muted. This hint once read
+                            &ldquo;30 pts ≈ $0.30&rdquo;, which is the units error itself:
+                            <code>XAUUSDr</code> quotes to three decimals, so a point is
+                            $0.001 and thirty of them are three cents.</details></span>
                     </label>
                     <label>Phase 0 gate, points<input name="basis_ready_points" id="fp-ready"
                            type="number" step="5" min="0" style="width:7rem">

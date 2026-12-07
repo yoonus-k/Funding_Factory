@@ -3925,7 +3925,8 @@ function closeOtherFloaters(source) {
             for (const [name, value] of new FormData(form).entries()) {
                 if (value === '') continue;          // "the firm has no such rule"
                 body[name] = name === 'firm_id' || name === 'label'
-                    || name.endsWith('_dd_kind') ? value : Number(value);
+                    || name.endsWith('_dd_kind') || name === 'consistency_basis'
+                    ? value : Number(value);
             }
             const editing = form.dataset.editing;
             const result = editing
@@ -5401,36 +5402,41 @@ reset ${reset.accounts} account(s) to eval1 and `
         }
 
         /* **EVERY ACCOUNT CARRIES ITS NEXT TRADE** (v54). Under each account
-           chip: the risk and RR the next trade is planned at, and what that
-           trade would ask of the float -- for the copier, which routes by it,
-           and for a trade placed by hand, which nothing refuses. The answer
-           comes from `/factory/route`, the same code the router runs. */
-        let routeCard = null;
+           chip: the risk and RR the next trade is planned at, what that trade
+           would ask of the float, and whether it is next -- for the copier,
+           which routes by it, and for a trade placed by hand, which nothing
+           refuses. The answer comes from `/factory/route`, the same code the
+           router runs. */
+        let routeCard = null, measuredLast = null;
         const routeRow = (id) => ((routeCard && routeCard.accounts) || [])
             .find(r => Number(r.account_id) === Number(id));
+        const fixed = (v, d) => (v == null || !isFinite(v)) ? '' : Number(v).toFixed(d);
+
+        /* One word for where an account stands, and its tone. */
+        function routeState(r) {
+            if (!r.live) return [r.ended === 'won' ? 'target reached'
+                : r.ended === 'lost' ? 'past the line' : r.locked ? 'held'
+                : 'not trading', 'mute'];
+            if (r.busy) return ['in a trade', 'mute'];
+            if (r.next) return ['next', 'good'];
+            return r.fits ? ['fits', 'good'] : ['float short', 'bad'];
+        }
 
         function planRow(id) {
             const r = routeRow(id);
             if (!r) return '';
-            const state = !r.live ? (r.ended ? t('finished') : r.locked ? t('held')
-                    : t('not trading'))
-                : r.busy ? t('in a trade')
-                : r.next ? t('takes the next signal')
-                : r.fits ? t('fits') : t('float short');
-            const cls = !r.live ? 'muted' : r.busy ? 'muted' : r.next ? 'good'
-                : r.fits ? 'good' : 'bad';
-            const need = r.need == null ? '\u2014' : fNum(r.need);
+            const [word, tone] = routeState(r);
+            const need = r.need == null ? '—' : fNum(r.need);
             return `<div class="ls-plan" data-plan="${r.account_id}">
-                <label>${t('risk')} <input type="number" step="0.1" min="0"
-                    data-plan-risk value="${r.risk_pct}"${r.typed ? '' : ' class="dflt"'}>%</label>
-                <label>${t('RR')} <input type="number" step="0.1" min="0"
-                    data-plan-rr value="${r.rr}"${r.typed ? '' : ' class="dflt"'}></label>
-                <span class="ls-calc"><span class="ls-need" title="${escapeHtml(
+                <span class="ls-plan-k">${t('Next trade')}</span>
+                <label class="ls-in" title="${escapeHtml(t(r.typed ? 'typed for this account' : 'the default: type to set this account’s own'))}">
+                    <input type="number" step="0.1" min="0" data-plan-risk
+                        value="${fixed(r.risk_pct, 2)}"${r.typed ? '' : ' class="dflt"'}><span>% ${t('risk')}</span></label>
+                <label class="ls-in"><input type="number" step="0.1" min="0" data-plan-rr
+                        value="${fixed(r.rr, 1)}"${r.typed ? '' : ' class="dflt"'}><span>R</span></label>
+                <span class="ls-need" title="${escapeHtml(
                     t('What the float must be able to lose on this trade: K x the reward, the cost on the stake, and the margin.'))}">${
-                    t('need')} ${need}</span> <b class="${cls}">${state}</b>${
-                    r.short_by != null && r.live && !r.busy
-                        ? ` <span class="bad">\u2212${fNum(r.short_by)}</span>` : ''}${
-                    r.rank ? ` <span class="ls-rank">#${r.rank}</span>` : ''}</span>
+                    t('needs')} <b>${need}</b></span>
             </div>`;
         }
 
@@ -5455,7 +5461,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (all.length < 2) factoryFocus = null;
             const shown = d.lineage ? Number(d.lineage.account_id) : null;
             host.hidden = false;
-            host.innerHTML = all.map(l => `<div class="ls-card${
+            const html = all.map(l => `<div class="ls-card${
+                Number(l.account_id) === shown ? ' ls-on' : ''}${
                 (routeRow(l.account_id) || {}).next ? ' ls-next' : ''}"><button type="button"
                 data-focus="${l.account_id}"
                 class="${l.ended === 'lost' ? 'ended' : l.ended === 'won' ? 'won'
@@ -5466,16 +5473,26 @@ reset ${reset.accounts} account(s) to eval1 and `
                     && Number(r.claimed_by) === Number(l.account_id)
                     && r.status === 'online')
                     || (d.roles || []).find(r => r.role === 'prop'
-                    && Number(r.claimed_by) === Number(l.account_id)))}#${l.account_id} \u00b7 ${escapeHtml(l.label && l.label !== 'factory' ? l.label + ' \u00b7 ' : l.login ? l.login + ' \u00b7 ' : '')}${escapeHtml(l.stage || '')}${
-                    l.blocked ? ' <em class="ls-short">float short</em>' : ''}</span>
+                    && Number(r.claimed_by) === Number(l.account_id)))}<span>#${l.account_id} · ${
+                    escapeHtml(l.label && l.label !== 'factory' ? l.label : l.login || '')}</span>
+                    <span class="ls-stage">${escapeHtml(l.stage || '')}</span>${(() => {
+                        const r = routeRow(l.account_id);
+                        if (!r) return '';
+                        const [w, tone] = routeState(r);
+                        return `<span class="pill pill-${tone}">${escapeHtml(t(w))}</span>`;
+                    })()}</span>
                 <span class="ls-sub">${l.ended === 'lost'
-                    ? 'past the max-loss line \u00b7 press \u25bc to settle'
-                    : l.ended === 'won' ? 'target reached \u00b7 press '
-                        + (l.stage === 'funded' ? '\ud83d\udcb0' : '\u25b2') + ' to book it'
-                    : `${fNum(l.to_target_pct, 2)}% to target \u00b7 ${
+                    ? 'past the max-loss line · press ▼ to settle'
+                    : l.ended === 'won' ? 'target reached · press '
+                        + (l.stage === 'funded' ? '💰' : '▲') + ' to book it'
+                    : `${fNum(l.to_target_pct, 2)}% to target · ${
                         fNum(l.to_max_loss_pct, 2)}% to the line`}</span>
             </button>${planRow(l.account_id)}</div>`).join('');
-            translateTree(host);
+            if (host.dataset.html !== html) {
+                host.innerHTML = html;
+                host.dataset.html = html;
+                translateTree(host);
+            }
         }
 
         document.getElementById('factory-switch')
@@ -5485,41 +5502,34 @@ reset ${reset.accounts} account(s) to eval1 and `
                 focusLineage(Number(b.dataset.focus));
             });
 
+        async function savePlan(row, field) {
+            const risk = Number(row.querySelector('[data-plan-risk]').value);
+            const rr = Number(row.querySelector('[data-plan-rr]').value);
+            if (!(risk > 0) || !(rr > 0)) return;
+            const out = await post('/factory/plan', {
+                account_id: Number(row.dataset.plan), risk_pct: risk, rr });
+            if (out && out.ok) {
+                toast(t('Next trade saved'), 'good');
+                if (field) field.blur();
+                renderFactory();
+            }
+        }
         document.getElementById('factory-switch')
-            .addEventListener('change', async (event) => {
+            .addEventListener('change', (event) => {
                 const row = event.target.closest('[data-plan]');
-                if (!row) return;
-                const risk = Number(row.querySelector('[data-plan-risk]').value);
-                const rr = Number(row.querySelector('[data-plan-rr]').value);
-                if (!(risk > 0) || !(rr > 0)) return;
-                const out = await post('/factory/plan', {
-                    account_id: Number(row.dataset.plan), risk_pct: risk, rr });
-                if (out && out.ok) {
-                    toast(t('Next trade saved'), 'good');
-                    event.target.blur();
-                    renderFactory();
-                }
+                if (row) savePlan(row, event.target);
+            });
+        document.getElementById('factory-switch')
+            .addEventListener('keydown', (event) => {
+                if (event.key !== 'Enter') return;
+                const row = event.target.closest('[data-plan]');
+                if (row) { event.preventDefault(); savePlan(row, event.target); }
             });
 
-        /* **WHO TAKES THE NEXT SIGNAL** (v54). The routing rule, its
-           settings, the operator's pick for the next signal, the ranked
-           fleet, and what went wrong: signals nobody could take, a deadlock
-           with the money to add, and every dynamic-K re-strike. */
-        const ROUTE_SETTINGS = [
-            ['routing', 'Routing rule', 'select'],
-            ['factory_route_mode', 'Mode', 'select'],
-            ['tight_at', 'Tight below, x next trades', 'number'],
-            ['route_streak', 'Max streak', 'number'],
-            ['max_open_per_symbol', 'Open per symbol', 'number'],
-            ['float_floor', 'Float floor $', 'number'],
-            ['gate_cost_pct', 'Cost, % of stop', 'number'],
-            ['restrike_mode', 'Dynamic K', 'select'],
-        ];
-        const ROUTE_MODES = [['on', 'on: one account per signal'],
-                             ['shadow', 'shadow: record, copy to all'],
-                             ['off', 'off: copy to all']];
-        const RESTRIKE_MODES = [['on', 'on'], ['shadow', 'shadow: log only'],
-                                ['off', 'off']];
+        /* **FLOAT & ROUTING** (v54, v55). Who takes the next signal and why,
+           every account's next trade against the free float, what each has
+           drawn, the signals nobody could take, the re-strikes, and the four
+           numbers measured live. The settings are in the ⚙ dialog. */
         const MISSED_WORDS = {
             float_short: 'the float could not carry it',
             all_busy: 'every account was in a trade',
@@ -5527,126 +5537,183 @@ reset ${reset.accounts} account(s) to eval1 and `
             factory_symbol_cap: 'enough open on that symbol',
             factory_firm_opposite: 'opposite side open at the same firm',
         };
+        const DD_WORDS = { static: 'static', eod: 'trails, end of day',
+                           close: 'trails, each close', intraday: 'trails, intraday' };
+        const MODE_WORDS = { on: 'one account per signal',
+                             shadow: 'shadow: recorded, copied to all',
+                             off: 'off: copied to all' };
+        const RULE_SHORT = { turns: 'Turns', closest: 'Closest', capped: 'Capped',
+                             spread: 'Spread', 'least-need': 'Least need',
+                             'funded-first': 'Funded first', random: 'Random',
+                             adaptive: 'Adaptive' };
+        const rtWhen = s => escapeHtml(String(s || '').replace('T', ' ').slice(5, 16));
 
-        function renderRoutePanel() {
-            const host = document.getElementById('factory-route');
-            if (!host) return;
+        function renderRouting() {
             const c = routeCard;
-            if (!c || !c.ok || !(c.accounts || []).length) {
-                host.hidden = true;
+            const sum = document.getElementById('route-summary');
+            const badge = document.getElementById('badge-routing');
+            if (!c || !c.ok) {
+                sum.innerHTML = '';
+                document.getElementById('route-rows').innerHTML =
+                    `<tr><td colspan="11" class="hint">${t('no open challenges')}</td></tr>`;
                 return;
             }
-            if (host.contains(document.activeElement)
-                && ['INPUT', 'SELECT'].includes(document.activeElement.tagName)) return;
-            const pol = (factoryCache && factoryCache.policy) || {};
-            const val = (k) => k === 'routing' ? c.routing
-                : k === 'factory_route_mode' ? c.mode
-                : k === 'tight_at' ? c.tight_at
-                : k === 'route_streak' ? c.streak
-                : k === 'max_open_per_symbol' ? c.max_open_per_symbol
-                : k === 'float_floor' ? c.floor
-                : k === 'gate_cost_pct' ? c.cost_pct
-                : k === 'restrike_mode' ? c.restrike_mode : pol[k];
-            const opts = (k) => k === 'routing'
-                ? c.orders.map(o => [o.value, o.label])
-                : k === 'factory_route_mode' ? ROUTE_MODES : RESTRIKE_MODES;
-            const field = ([k, label, kind]) => `<label class="rp-field"><span>${
-                escapeHtml(t(label))}</span>${kind === 'select'
-                ? `<select data-rp="${k}">${opts(k).map(([v, l]) =>
-                    `<option value="${v}"${String(val(k)) === v ? ' selected' : ''}>${
-                    escapeHtml(t(l))}</option>`).join('')}</select>`
-                : `<input type="number" step="any" data-rp="${k}" value="${
-                    val(k) == null ? '' : val(k)}">`}</label>`;
-            const nxt = c.accounts.find(r => r.next);
-            const name = (r) => `#${r.account_id}${r.login ? ' \u00b7 ' + escapeHtml(r.login) : ''}`;
-            const head = c.mode === 'off'
-                ? `<b class="bad">${t('Routing is off: every signal is copied to every factory account.')}</b>`
-                : !c.known ? `<b class="bad">${t('No fresh float reading: the copier sends nothing to the factory until the hedge agent reports.')}</b>`
-                : nxt ? `${t('Next signal goes to')} <b class="good">${name(nxt)}</b>`
-                : `<b class="bad">${t('No account can take the next signal.')}</b>`;
-            const rule = c.orders.find(o => o.value === c.rule_now) || {};
-            const rows = c.accounts.map(r => `<tr class="${r.next ? 'rp-next' : ''}">
-                <td>${r.rank || ''}</td><td>${name(r)}</td><td>${escapeHtml(r.phase)}</td>
-                <td>${escapeHtml(t(!r.live ? (r.ended ? 'finished' : r.locked ? 'held' : 'not trading')
-                    : r.busy ? 'in a trade' : r.next ? 'takes the next signal'
-                    : r.fits ? 'fits' : 'float short'))}</td>
-                <td class="num">${fNum(r.risk_pct, 2)}% \u00d7 ${fNum(r.rr, 2)}</td>
-                <td class="num">${r.need == null ? '\u2014' : fNum(r.need)}</td>
-                <td class="num">${r.busy ? fNum(r.open_need) : '\u2014'}</td>
-                <td class="num">${r.trades_left == null ? '\u2014' : fNum(r.trades_left, 1)}</td>
-                <td><button type="button" class="btn small" data-rp-override="${r.account_id}"${
-                    !r.live || r.busy ? ' disabled' : ''}>${c.override === r.account_id
-                    ? '\u2713' : '\u25b6'}</button></td></tr>`).join('');
-            const missed = (c.missed || []).slice(0, 5).map(m => `<li>${
-                escapeHtml(String(m.at_ts || '').replace('T', ' ').slice(0, 16))} \u00b7 ${
-                escapeHtml(t(MISSED_WORDS[m.reason] || String(m.reason).replace(/_/g, ' ')))}${
-                m.min_need != null ? ` \u00b7 ${t('need')} ${fNum(m.min_need)} / ${t('free')} ${fNum(m.free)}` : ''}</li>`).join('');
-            const strikes = (c.restrikes || []).slice(0, 5).map(x => `<li>#${x.account_id} \u00b7 ${
-                escapeHtml(x.kind || '')} \u00b7 K ${fNum(x.old_k, 2)} \u2192 ${fNum(x.new_k, 2)}${
-                x.applied ? '' : ' (' + t('shadow') + ')'}</li>`).join('');
-            const html = `<div class="rp-head">${head}
-                <span class="rp-rule">${escapeHtml(t(rule.label || c.rule_now || ''))}${
-                    c.tight ? ` \u00b7 <b class="bad">${t('float tight')}</b>` : ''}</span>
-                <span class="rp-float">${t('free')} <b>${fNum(c.free)}</b> = ${fNum(c.usable)} \u2212 ${
-                    fNum(c.held)} ${t('open')}${c.floor ? ` \u2212 ${fNum(c.floor)} ${t('floor')}` : ''}</span></div>
-                ${c.deadlock_add != null ? `<p class="rp-dead">${t('Float short: add')} $${fNum(c.deadlock_add)}. ${
-                    t('No account\'s next trade fits and nothing open will bring money back.')}</p>` : ''}
-                ${c.override ? `<p class="rp-over">${t('The next signal is sent to')} #${c.override} ${
-                    t('if it fits.')} <button type="button" class="btn small" data-rp-override="">${t('Clear')}</button></p>` : ''}
-                <div class="table-scroll"><table class="rp-table"><thead><tr>
-                    <th>#</th><th>${t('Account')}</th><th>${t('Stage')}</th><th>${t('State')}</th>
-                    <th>${t('Next trade')}</th><th>${t('Need')}</th><th>${t('Holding')}</th>
-                    <th>${t('Trades left')}</th><th>${t('Send next')}</th></tr></thead>
-                    <tbody>${rows}</tbody></table></div>
-                <details class="rp-settings"><summary>${t('Routing settings')}</summary>
-                    <div class="rp-grid">${ROUTE_SETTINGS.map(field).join('')}</div>
-                    <button type="button" class="btn good" data-rp-save>${t('Save routing')}</button>
-                </details>
-                <div class="rp-logs">
-                    <div><h4>${t('Missed signals')} \u00b7 ${c.missed_week} ${t('this week')}</h4>
-                        <ul>${missed || `<li class="muted">${t('none')}</li>`}</ul></div>
-                    <div><h4>${t('Dynamic K')}</h4>
-                        <ul>${strikes || `<li class="muted">${t('no re-strikes yet')}</li>`}</ul></div>
-                </div>`;
-            if (host.dataset.html === html) { host.hidden = false; return; }
-            const open = host.querySelector('details.rp-settings');
-            const wasOpen = !!(open && open.open);
-            host.innerHTML = html;
-            host.dataset.html = html;
-            if (wasOpen) host.querySelector('details.rp-settings').open = true;
-            host.hidden = false;
+            const rows = c.accounts || [];
+            const nxt = rows.find(r => r.next);
+            const rule = (c.orders.find(o => o.value === c.routing) || {}).label || c.routing;
+            const now = (c.orders.find(o => o.value === c.rule_now) || {}).label || c.rule_now;
+            const used = c.usable > 0 ? Math.min(100, Math.max(0, (c.held + c.floor) / c.usable * 100)) : 0;
+            sum.innerHTML = [
+                fCard(t('Next signal'), nxt ? `#${nxt.account_id}` : '—',
+                      nxt ? escapeHtml(nxt.login || '') + ' · ' + t('needs') + ' ' + fNum(nxt.need)
+                          : c.mode === 'off' ? t('routing is off')
+                          : !c.known ? t('no fresh float reading') : t('no account can take it'),
+                      nxt ? 'good' : 'bad'),
+                fCard(t('Free float'), fNum(c.free),
+                      `${fNum(c.usable)} ${t('usable')} − ${fNum(c.held)} ${t('open')}${
+                          c.floor ? ` − ${fNum(c.floor)} ${t('floor')}` : ''}
+                       <div class="daily-bar ${c.tight ? 'bar-warn' : 'bar-good'}"><span style="width:${100 - used}%"></span></div>`,
+                      c.known ? (c.tight ? 'warn' : '') : 'bad'),
+                fCard(t('Routing'), escapeHtml(t(RULE_SHORT[c.routing] || c.routing)),
+                      `${escapeHtml(t(MODE_WORDS[c.mode] || c.mode))}${c.routing === 'adaptive'
+                          ? ` · ${t('now')}: ${escapeHtml(t(RULE_SHORT[c.rule_now] || c.rule_now))}${c.tight ? ', ' + t('float tight') : ''}` : ''}`,
+                      c.mode === 'on' ? '' : 'warn'),
+                fCard(t('Missed this week'), String(c.missed_week || 0),
+                      c.restrike_mode === 'off' ? t('dynamic K off')
+                      : `${t('dynamic K')}: ${escapeHtml(t(c.restrike_mode))} · ${c.trailing_accounts} ${t('trailing account(s)')}`,
+                      c.missed_week ? 'warn' : ''),
+            ].join('');
+            document.getElementById('route-alarm').innerHTML = c.deadlock_add != null
+                ? `<div class="route-alarm bad"><b>${t('Float short: add')} ${fNum(c.deadlock_add)}</b> — ${
+                    t('no account’s next trade fits and nothing open will bring money back. Nothing is traded unhedged to break it.')}</div>`
+                : c.override ? `<div class="route-alarm"><span>${t('The next signal goes to')} <b>#${c.override}</b> ${
+                    t('if it fits.')}</span> <button type="button" class="btn small" data-rp-override="">${t('Clear')}</button></div>` : '';
+            document.getElementById('route-rows').innerHTML = rows.map(r => {
+                const [word, tone] = routeState(r);
+                return `<tr class="${r.next ? 'route-next' : ''}">
+                    <td class="num">${r.rank || ''}</td>
+                    <td class="lead">#${r.account_id}<span class="hint"> ${escapeHtml(r.login || '')}</span></td>
+                    <td>${escapeHtml(r.phase)}</td>
+                    <td>${escapeHtml(t(DD_WORDS[r.dd_kind] || r.dd_kind || '—'))}</td>
+                    <td><span class="pill pill-${tone}">${escapeHtml(t(word))}</span></td>
+                    <td class="num">${fixed(r.risk_pct, 2)}% × ${fixed(r.rr, 1)}R</td>
+                    <td class="num">${r.need == null ? '—' : fNum(r.need)}</td>
+                    <td class="num">${r.busy ? fNum(r.open_need) : '—'}</td>
+                    <td class="num">${r.drawn ? fNum(r.drawn) : '—'}</td>
+                    <td class="num">${r.trades_left == null ? '—' : fixed(r.trades_left, 1)}</td>
+                    <td><button type="button" class="btn small${c.override === r.account_id ? ' good' : ''}"
+                        data-rp-override="${r.account_id}"${!r.live || r.busy ? ' disabled' : ''}
+                        title="${escapeHtml(t('Send the next signal to this account, if it fits'))}">${
+                        c.override === r.account_id ? t('next ✓') : t('send next')}</button></td></tr>`;
+            }).join('') || `<tr><td colspan="11" class="hint">${t('no open challenges')}</td></tr>`;
+            document.getElementById('route-foot').textContent = t(
+                'Needs: what the float must be able to lose on that account’s next trade. Holding: what an open trade still holds. Drawn: what its hedges have taken from the float; a payout refills it first.');
+            document.getElementById('route-missed').innerHTML = (c.missed || []).length
+                ? `<table class="data-table compact"><tbody>${c.missed.slice(0, 8).map(m => `<tr>
+                    <td>${rtWhen(m.at_ts)}</td><td>${escapeHtml(t(MISSED_WORDS[m.reason] || String(m.reason).replace(/_/g, ' ')))}</td>
+                    <td class="num">${m.min_need != null ? fNum(m.min_need) + ' / ' + fNum(m.free) : ''}</td></tr>`).join('')}</tbody></table>`
+                : `<p class="hint">${t('none')}</p>`;
+            document.getElementById('route-strikes').innerHTML = (c.restrikes || []).length
+                ? `<table class="data-table compact"><tbody>${c.restrikes.slice(0, 8).map(x => `<tr>
+                    <td>${rtWhen(x.at_ts)}</td><td>#${x.account_id} · ${escapeHtml(t(DD_WORDS[x.kind] || x.kind || ''))}</td>
+                    <td class="num">K ${fNum(x.old_k, 2)} → ${fNum(x.new_k, 2)}${x.applied ? '' : ' (' + t('shadow') + ')'}</td></tr>`).join('')}</tbody></table>`
+                : `<p class="hint">${c.trailing_accounts
+                    ? t('no re-strikes yet')
+                    : t('every account is on a static drawdown, so K never moves.')}</p>`;
+            const alarms = (c.deadlock_add != null ? 1 : 0) + (c.mode !== 'on' ? 1 : 0);
+            badge.style.display = alarms ? '' : 'none';
+            badge.textContent = alarms ? String(alarms) : '';
+            translateTree(document.getElementById('fsub-routing'));
+        }
+
+        function renderMeasured(m) {
+            const host = document.getElementById('route-measured');
+            if (!m || m.days == null) { host.innerHTML = `<p class="hint">${t('not measured yet')}</p>`; return; }
+            const row = (k, v, n, def, why) => `<tr><td>${t(k)}${why ? info(t(why)) : ''}</td>
+                <td class="num"><b>${v == null ? '—' : v}</b></td>
+                <td class="num hint">${v == null ? t('default') + ' ' + def : n + ' ' + t('samples')}</td></tr>`;
+            host.innerHTML = `<table class="data-table compact"><tbody>
+                ${row('Cost per trade, % of stop', m.cost_pct == null ? null : fixed(m.cost_pct, 2) + '%', m.cost_n, '2.3%', 'Commission and swap per round turn, over what the hedge stood to lose at the stop.')}
+                ${row('Hedges refused', m.refuse_pct == null ? null : fixed(m.refuse_pct, 1) + '%', m.refuse_n, '0%')}
+                ${row('Stops that gapped', m.gap_chance_pct == null ? null : fixed(m.gap_chance_pct, 1) + '%', m.gap_n, '0%', 'Losing trades that closed more than 2% of a stop past it.')}
+                ${row('Gap size, % of a stop', m.gap_size_pct == null ? null : fixed(m.gap_size_pct, 0) + '%', m.gap_n, '50%')}
+                ${row('Payout lag, days', m.payout_lag_days == null ? null : fixed(m.payout_lag_days, 1), m.payout_n, '5')}
+                ${row('Trades per day', m.trades_per_day == null ? null : fixed(m.trades_per_day, 1), m.trades_n, '2')}
+                </tbody></table>
+                <p class="hint">${t('Last')} ${m.days} ${t('days. “Copy for the simulator” puts the measured ones into its “From the live box” box.')}</p>`;
             translateTree(host);
         }
 
-        document.getElementById('factory-route')
+        document.getElementById('btn-measured-copy').addEventListener('click', async () => {
+            const m = measuredLast || await getJSON('/factory/measured').catch(() => null);
+            if (!m) return;
+            const text = JSON.stringify(m.simulator);
+            try { await navigator.clipboard.writeText(text); toast(t('Copied for the simulator'), 'good'); }
+            catch (e) { toast(text, 'info'); }
+        });
+
+        /* The firm's rules against the shown account's own record. */
+        function renderRules() {
+            const panel = document.getElementById('factory-rules-panel');
+            const id = factoryCache && factoryCache.lineage ? factoryCache.lineage.account_id : null;
+            const r = id ? (routeRow(id) || {}).rules : null;
+            if (!r) { panel.hidden = true; return; }
+            const tile = (k, v, note, tone, bar) => `<div class="rule-tile${tone ? ' tone-' + tone : ''}">
+                <span class="rule-k">${t(k)}</span><span class="rule-v">${v}</span>
+                ${bar == null ? '' : `<div class="daily-bar ${tone === 'bad' ? 'bar-danger' : tone === 'warn' ? 'bar-warn' : 'bar-good'}"><span style="width:${Math.max(0, Math.min(100, bar))}%"></span></div>`}
+                <span class="rule-n">${note || ''}</span></div>`;
+            const tiles = [];
+            const c = r.consistency;
+            if (c) tiles.push(tile('Consistency',
+                c.score_pct == null ? '—' : fixed(c.score_pct, 1) + '%',
+                c.score_pct == null
+                    ? `${t('limit')} ${fixed(c.limit_pct, 0)}% ${t(c.basis === 'trade' ? 'of the best trade' : 'of the best day')} · ${t('no profit yet this stage')}`
+                    : `${t('limit')} ${fixed(c.limit_pct, 0)}% · ${t(c.basis === 'trade' ? 'best trade' : 'best day')} ${fNum(c.best)} ${t('of')} ${fNum(c.total)}${
+                    c.ok ? '' : ` · <b>${t('make')} ${fNum(c.more_needed)} ${t('more')}</b>`}`,
+                c.ok ? 'good' : 'bad', c.score_pct == null ? 0 : c.score_pct / c.limit_pct * 100));
+            const d = r.trading_days;
+            tiles.push(tile('Trading days', d.min ? `${d.done} / ${d.min}` : String(d.done),
+                d.min ? (d.ok ? t('minimum met') : `${d.min - d.done} ${t('more needed')}`) : t('no minimum'),
+                d.min ? (d.ok ? 'good' : 'warn') : '', d.min ? d.done / d.min * 100 : null));
+            if (r.time_limit) tiles.push(tile('Time left', `${fixed(r.time_limit.left, 1)} ${t('days')}`,
+                `${t('of')} ${r.time_limit.days}`, r.time_limit.left < 3 ? 'bad' : '',
+                (1 - r.time_limit.left / r.time_limit.days) * 100));
+            if (r.max_risk) tiles.push(tile('Max risk per trade', `${fixed(r.max_risk.limit_pct, 2)}%`,
+                `${t('your plan')} ${fixed(r.max_risk.plan_pct, 2)}%`, r.max_risk.ok ? 'good' : 'bad'));
+            if (r.day_cap) tiles.push(tile('Day cap', fNum(r.day_cap.cap),
+                `${t('today')} ${fNum(r.day_cap.today)} · ${t('left')} ${fNum(r.day_cap.left)}`,
+                r.day_cap.ok ? '' : 'bad', r.day_cap.cap ? r.day_cap.today / r.day_cap.cap * 100 : null));
+            if (r.payout) tiles.push(tile('Payout cycle', `${fixed(r.payout.left, 1)} ${t('days')}`,
+                `${t('of')} ${r.payout.cycle_days}${r.payout.lag_days ? ` · ${t('lands')} ${r.payout.lag_days} ${t('days later')}` : ''}`,
+                '', (1 - r.payout.left / r.payout.cycle_days) * 100));
+            tiles.push(tile('Drawdown', escapeHtml(t(DD_WORDS[r.rules.dd_kind] || r.rules.dd_kind)),
+                r.rules.dd_kind === 'static' ? t('K is fixed for the stage') : t('K follows the line')));
+            panel.hidden = false;
+            document.getElementById('factory-rules').innerHTML = tiles.join('');
+            document.getElementById('factory-rules-note').innerHTML =
+                `#${id} · ${escapeHtml(r.phase)} · ${t('this stage')}: ${fSigned(r.stage_profit)}${
+                    (r.warnings || []).length ? ` · <span class="bad">${escapeHtml(r.warnings.join(' · '))}</span>` : ''}`;
+            translateTree(panel);
+        }
+
+        document.getElementById('fsub-routing')
             .addEventListener('click', async (event) => {
                 const o = event.target.closest('[data-rp-override]');
-                if (o) {
-                    const id = o.dataset.rpOverride;
-                    const out = await post('/factory/route/override',
-                        { account_id: id ? Number(id) : null });
-                    if (out && out.ok) {
-                        toast(id ? t('The next signal goes to') + ' #' + id
-                            : t('Override cleared'), 'good');
-                        renderFactory();
-                    }
-                    return;
-                }
-                if (event.target.closest('[data-rp-save]')) {
-                    const host = document.getElementById('factory-route');
-                    const body = {};
-                    host.querySelectorAll('[data-rp]').forEach(el => {
-                        const k = el.dataset.rp;
-                        if (el.tagName === 'SELECT') body[k] = el.value;
-                        else if (el.value !== '') body[k] = Number(el.value);
-                    });
-                    const out = await post('/factory/policy', body);
-                    if (out && out.ok) {
-                        toast(t('Routing saved'), 'good');
-                        renderFactory();
-                    }
+                if (!o) return;
+                const id = o.dataset.rpOverride;
+                const out = await post('/factory/route/override',
+                    { account_id: id ? Number(id) : null });
+                if (out && out.ok) {
+                    toast(id ? t('The next signal goes to') + ' #' + id
+                        : t('Override cleared'), 'good');
+                    renderFactory();
                 }
             });
+        document.getElementById('btn-route-settings').addEventListener('click', () => {
+            document.getElementById('btn-factory-settings').click();
+            setTimeout(() => document.getElementById('fp-routing-section')
+                .scrollIntoView({ block: 'start' }), 150);
+        });
 
         /* **TWO RENDERS RACE AND THE SLOWER ONE WINS.** `renderFactory`
            is called by the 2-second poll AND by the lineage switcher, so
@@ -5718,7 +5785,15 @@ reset ${reset.accounts} account(s) to eval1 and `
             routeCard = rc;
             renderLineageSwitch(d);
             factoryCache = d;
-            renderRoutePanel();
+            renderRouting();
+            renderRules();
+            // Measured once a minute: it reads the whole trade record.
+            if (!measuredLast || Date.now() - (measuredLast._at || 0) > 60000) {
+                getJSON('/factory/measured').then(m => {
+                    if (m) { m._at = Date.now(); measuredLast = m; }
+                    renderMeasured(measuredLast);
+                }).catch(() => renderMeasured(measuredLast));
+            }
             lineageButtons();
             renderNextSteps(d);
             const L = d.lineage, pol = d.policy || {}, eff = d.effectiveness || {};
@@ -6693,7 +6768,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         // 'agents' retired here when its table moved into Now; a browser
         // holding it falls back to 'now' rather than to a blank tab, which
         // is the rule `showSub` exists to apply.
-        const FACTORY_SUBS = ['now', 'hedge', 'journey', 'trades',
+        const FACTORY_SUBS = ['now', 'routing', 'hedge', 'journey', 'trades',
                                'economics', 'log'];
         function showFactorySub(name) {
             factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
@@ -6914,7 +6989,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             ['dll', 'Daily loss % (DLL)', '0 if the firm has none.', 'sf'],
             ['dd', 'Drawdown type', 'Static never moves. Trailing follows your best balance at the day close (end of day), your best balance after each closed trade (on each close), or your best equity (intraday).', 'sf'],
             ['lock', 'Trailing stops at start', 'Yes if the line stops moving once it reaches the starting balance. Ignored when static.', 'sf'],
-            ['consistency', 'Consistency %', 'The most one day may be of the total profit. 0 if the firm has no such rule.', 'sf'],
+            ['consistency', 'Consistency %', 'The most one day (or one trade, see Terms) may be of the total profit. 0 if the firm has no such rule.', 'sf'],
+            ['day_cap', 'Day cap %', 'The most one day may make, as % of the target. 0 if none.', 'sf'],
             ['min_days', 'Min trading days', '', 'sf'],
             ['max_days', 'Time limit (days)', '0 if there is none.', 's'],
             ['max_risk', 'Firm max risk per trade %', '0 if the firm sets no limit.', 'sf'],
@@ -6927,6 +7003,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             ['max_payout', 'Max first payout %', '', '0 if there is no cap.'],
             ['buffer', 'Profit that must stay %', '', 'A safety net the firm keeps in the account. 0 if none.'],
             ['cycle_days', 'Days to first payout'],
+            ['pay_lag_days', 'Days for the money to land', '', 'After asking. The money is late, not smaller.'],
             ['refund', 'Fee refunded %', '', 'How much of the fee comes back with the first payout.'],
         ];
         const LAB_TERMS = [
@@ -6943,6 +7020,10 @@ reset ${reset.accounts} account(s) to eval1 and `
             ['payout_cushion', 'Payout cushion %', '', 'Climbed beyond break-even before the payout is taken.'],
             ['win_rate', 'Win rate % at your RR', '', 'Leave 0 for no edge. That is the honest setting: an edge you do not have makes every number here too good.'],
             ['trades_per_day', 'Trades per day'],
+            ['refuse_pct', 'Hedges refused %', '', 'A refused hedge leaves its trade naked. Measured live on Factory → Float & routing.'],
+            ['gap_chance_pct', 'Stops that gap %', '', 'Losing trades that close past their stop. The mirror pays only to the stop.'],
+            ['gap_size_pct', 'Gap size, % of a stop', '', 'How far past the stop, on average.'],
+            ['max_attempts', 'Challenges before giving up', '', 'A chain that has not graduated after this many is counted stuck.'],
         ];
         const LAB_VERDICT = { good: ['Works', 'good'], warn: ['Tight', 'warn'],
                               bad: ['Do not use', 'bad'],
@@ -7051,7 +7132,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                     `<label><input type="checkbox" data-lab-f="${k}"${p[k] ? ' checked' : ''}> ${l}</label>`).join('')}
                     <label>Breaking the daily limit <select data-lab-f="dll_breach">${
                         opt('fail', 'fails the account', p.dll_breach === 'fail')}${
-                        opt('pause', 'only stops the day', p.dll_breach === 'pause')}</select></label></div>
+                        opt('pause', 'only stops the day', p.dll_breach === 'pause')}</select></label>
+                    <label>Consistency counts <select data-lab-f="consistency_basis">${
+                        opt('day', 'the best day', p.consistency_basis !== 'trade')}${
+                        opt('trade', 'the best single trade', p.consistency_basis === 'trade')}</select></label></div>
                 <h4>Hedge and trading</h4>
                 <div class="lab-fields">${fields(LAB_HEDGE, p, '')}</div>
                 </div>`;
@@ -7174,7 +7258,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             keys.slice(0, -1).forEach(k => { at = at[k]; });
             const last = keys[keys.length - 1];
             at[last] = el.type === 'checkbox' ? (el.checked ? 1 : 0)
-                : ['name', 'dd', 'dll_breach'].includes(last) ? el.value
+                : ['name', 'dd', 'dll_breach', 'consistency_basis'].includes(last) ? el.value
                 : el.value === '' ? 0 : Number(el.value);
             if (last === 'dd') labForm();
             labChanged();
@@ -9802,6 +9886,25 @@ reset ${reset.accounts} account(s) to eval1 and `
             set('fp-capshare', pol.hedge_capacity_equity_share);
             set('fp-deadman', pol.deadman_seconds);
             set('fp-alpha', pol.friction_alpha);
+            // Routing and the float (v54, v55).
+            const orders = (routeCard && routeCard.orders) || [
+                { value: 'adaptive', label: 'adaptive: turns, closest when the float is tight' }];
+            document.getElementById('fp-routing').innerHTML = orders.map(o =>
+                `<option value="${o.value}">${escapeHtml(t(o.label))}</option>`).join('');
+            document.getElementById('fp-routing').value = pol.routing || 'adaptive';
+            document.getElementById('fp-routemode').value = pol.factory_route_mode || 'on';
+            document.getElementById('fp-restrike').value =
+                pol.restrike_mode === 'on' ? 'auto' : (pol.restrike_mode || 'auto');
+            document.getElementById('fp-admit').value = pol.admit_next_trade ? '1' : '0';
+            set('fp-tightat', pol.tight_at);
+            set('fp-streak', pol.route_streak);
+            set('fp-persymbol', pol.max_open_per_symbol);
+            set('fp-floor', pol.float_floor);
+            set('fp-gatecost', pol.gate_cost_pct);
+            set('fp-gatelev', pol.gate_leverage);
+            set('fp-planrr', pol.plan_default_rr);
+            set('fp-stale', pol.gate_stale_seconds);
+            set('fp-contracts', pol.symbol_contracts);
             set('fp-ttl', pol.mandate_ttl_seconds);
             set('fp-refresh', pol.mandate_refresh_seconds);
             document.getElementById('fp-execute').checked = !!pol.execute;
@@ -9845,11 +9948,21 @@ reset ${reset.accounts} account(s) to eval1 and `
              ['fp-capmove', 'hedge_capacity_excursion'],
              ['fp-floattarget', 'hedge_float_target'],
              ['fp-deadmargin', 'lineage_dead_margin_pct'],
-             ['fp-capshare', 'hedge_capacity_equity_share']].forEach(([id, key]) => {
+             ['fp-capshare', 'hedge_capacity_equity_share'],
+             ['fp-tightat', 'tight_at'], ['fp-streak', 'route_streak'],
+             ['fp-persymbol', 'max_open_per_symbol'], ['fp-floor', 'float_floor'],
+             ['fp-gatecost', 'gate_cost_pct'], ['fp-gatelev', 'gate_leverage'],
+             ['fp-planrr', 'plan_default_rr'],
+             ['fp-stale', 'gate_stale_seconds']].forEach(([id, key]) => {
                 const v = document.getElementById(id).value;
                 if (v !== '') body[key] = Number(v);
             });
             body.symbol_map = document.getElementById('fp-symbols').value.trim();
+            body.routing = document.getElementById('fp-routing').value || 'adaptive';
+            body.factory_route_mode = document.getElementById('fp-routemode').value;
+            body.restrike_mode = document.getElementById('fp-restrike').value;
+            body.admit_next_trade = document.getElementById('fp-admit').value === '1';
+            body.symbol_contracts = document.getElementById('fp-contracts').value.trim();
             body.execute = document.getElementById('fp-execute').checked;
             body.require_confirm = document.getElementById('fp-confirm').checked;
             body.cost_aware_sizing = document.getElementById('fp-costaware').checked;

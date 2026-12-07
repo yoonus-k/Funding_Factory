@@ -632,6 +632,13 @@ def card(conn: sqlite3.Connection) -> dict:
                fanout=int(_f(pol.get("route_fanout"), 1)),
                override=override, rnd=random.Random(0))
     rank_of = {aid: j + 1 for j, aid in enumerate(p.order)}
+    took = drawn(conn)
+    from tradesync.live.hedge import rules as rules_mod
+    try:
+        standing = rules_mod.all_rules(conn)
+    except Exception as exc:                        # noqa: BLE001
+        standing = {}
+        print(f"[fleetroute] rules failed: {exc}")
     rows = []
     for a in sorted(accounts, key=lambda a: rank_of.get(a.account_id, 99)):
         inf = snap["info"][a.account_id]
@@ -663,6 +670,11 @@ def card(conn: sqlite3.Connection) -> dict:
             "line_left": round(inf["line_left"], 4),
             "open": [{k: t[k] for k in ("source", "symbol", "need")}
                      for t in inf["trades"]],
+            "drawn": took.get(a.account_id, {}).get("drawn"),
+            "hedge_net": took.get(a.account_id, {}).get("net"),
+            "dd_kind": (standing.get(a.account_id) or {}).get(
+                "rules", {}).get("dd_kind"),
+            "rules": standing.get(a.account_id),
         })
     missed = [dict(r) for r in conn.execute(
         "SELECT signal_id, at_ts, reason, free, min_need FROM factory_missed "
@@ -692,7 +704,10 @@ def card(conn: sqlite3.Connection) -> dict:
         "accounts": rows, "missed": missed, "missed_week": week,
         "deadlock_add": None if dl is None else round(dl, 2),
         "restrikes": restrikes,
-        "restrike_mode": str(pol.get("restrike_mode")),
+        "restrike_mode": ("auto" if str(pol.get("restrike_mode")) == "on"
+                          else str(pol.get("restrike_mode"))),
+        "trailing_accounts": sum(1 for r in rows
+                                 if (r["dd_kind"] or "static") != "static"),
         "max_open_per_symbol": int(_f(pol.get("max_open_per_symbol"), 1)),
     }
 
@@ -727,3 +742,67 @@ def set_plan(conn: sqlite3.Connection, body: dict, *,
     safety.audit(conn, actor, "factory.plan", "hedge_ledger", aid,
                  after={"risk_pct": risk, "rr": rr})
     return {"ok": True, "account_id": aid, "risk_pct": risk, "rr": rr}
+
+
+# ---------------------------------------------------------------------------
+# Buying the next challenge (contract 4.6)
+# ---------------------------------------------------------------------------
+
+def admission(conn: sqlite3.Connection, firm, stage: str, *, sunk: float,
+              start: float, risk_pct: float | None = None) -> dict:
+    """Would the float carry this challenge's FIRST trade on top of every
+    open one? The simulator's `admits`. Answered for the purchase dialog
+    always; refused on only when `admit_next_trade` is on."""
+    pol = hedger.policy(conn)
+    q = hedger.quote(conn, firm, stage, sunk_cost=sunk, start_balance=start)
+    p = hedger.stage_params(conn, firm, stage)
+    risk = float(risk_pct) if risk_pct else 1.0
+    rr = _f(pol.get("plan_default_rr"), 2.0) or 2.0
+    stake = min(risk, p.mll_points)
+    take = min(stake * rr, p.target_points if stage != "funded" else stake * rr)
+    price, stop = _last_geometry(conn)
+    lev = _f(pol.get("gate_leverage"), 2000.0) or 2000.0
+    need = R.need(q["k_per_percent"], stake, take, _f(pol.get("gate_cost_pct"), 2.3),
+                  R.margin_for(q["k_per_percent"], stake, stop, price, lev))
+    snap = snapshot(conn, pol)
+    fits = bool(snap["known"] and need < snap["free"])
+    return {"need": round(need, 2), "free": round(snap["free"], 2),
+            "known": snap["known"], "fits": fits,
+            "enforced": bool(pol.get("admit_next_trade")),
+            "risk_pct": stake, "rr": rr, "k_per_percent": q["k_per_percent"],
+            "short_by": None if fits else round(max(0.0, need - snap["free"]), 2)}
+
+
+# ---------------------------------------------------------------------------
+# What each account has drawn from the float (contract 4.7, 4.8)
+# ---------------------------------------------------------------------------
+
+def drawn(conn: sqlite3.Connection) -> dict[int, dict]:
+    """Per open lineage: what its hedges have taken out of the float, net.
+
+    The hedge loses while a prop account climbs, so a lineage on its way to a
+    payout has DRAWN on the shared float; one that died has had its hedge pay
+    out and returned money. **A payout first refills what its lineage drew**,
+    the rest is the bankroll's -- the simulator's `land`. Nothing moves money
+    by itself: the dashboard offers the transfer, a person makes it.
+    """
+    out: dict[int, dict] = {}
+    for aid in hedger.open_lineages(conn):
+        r = conn.execute(
+            "SELECT COALESCE(SUM(realised_pnl),0) pnl, "
+            "       COALESCE(SUM(exec_cost),0) cost, COUNT(*) n "
+            "  FROM hedge_position WHERE account_id=? AND state='closed'",
+            (aid,)).fetchone()
+        net = _f(r["pnl"]) - _f(r["cost"])
+        out[aid] = {"net": round(net, 2), "drawn": round(max(0.0, -net), 2),
+                    "returned": round(max(0.0, net), 2), "pairs": int(r["n"])}
+    return out
+
+
+def refill(conn: sqlite3.Connection, account_id: int, payout_net: float) -> dict:
+    """How a payout of `payout_net` splits: back to the float first, up to
+    what this lineage drew, and the rest to the bankroll."""
+    d = drawn(conn).get(int(account_id), {"drawn": 0.0})
+    back = round(min(max(0.0, payout_net), d["drawn"]), 2)
+    return {"drawn": d["drawn"], "to_float": back,
+            "to_bankroll": round(max(0.0, payout_net) - back, 2)}

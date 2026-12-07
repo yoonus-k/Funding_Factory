@@ -69,7 +69,7 @@ import sqlite3
 #     restricted news releases because nothing on the box knew when one was.
 # v54 multi-hedge routing live: one factory account per signal, the per-trade
 #     gate, missed signals, dynamic K on trailing lines, per-phase line types.
-SCHEMA_VERSION = 54
+SCHEMA_VERSION = 55
 
 
 class SchemaVersionError(RuntimeError):
@@ -2813,6 +2813,48 @@ V54 = [
 ]
 
 
+V55 = [
+    # **THE RULES THAT FAIL ACCOUNTS, PER PHASE** (v55). The firm table had
+    # one consistency number, one minimum-days number and nothing at all for
+    # the time limit, the firm's own cap on risk per trade, the day cap or
+    # the payout terms -- so none of them could be shown against an
+    # account's own record, and the dashboard could not say "this account
+    # is at 62% consistency against a 40% rule". Firm Lab has had all of
+    # them; these are the same rules on the firm real accounts are held to.
+    #
+    # Consistency is the most ONE unit may be of the stage's total profit,
+    # and the unit is the firm's: a trading DAY (most firms) or a single
+    # closed TRADE. NULL phase figures fall back to
+    # `consistency_max_day_pct`, which is what the one column meant.
+    "ALTER TABLE firm ADD COLUMN eval_consistency_pct REAL",
+    "ALTER TABLE firm ADD COLUMN funded_consistency_pct REAL",
+    "ALTER TABLE firm ADD COLUMN consistency_basis TEXT",
+    "ALTER TABLE firm ADD COLUMN funded_min_trading_days INTEGER",
+    # Calendar days an evaluation may run before the firm ends it.
+    "ALTER TABLE firm ADD COLUMN eval_max_days INTEGER",
+    # The firm's own cap on what ONE trade may risk, % of the account.
+    "ALTER TABLE firm ADD COLUMN eval_max_risk_pct REAL",
+    "ALTER TABLE firm ADD COLUMN funded_max_risk_pct REAL",
+    # The most one day may make, % of the target.
+    "ALTER TABLE firm ADD COLUMN day_cap_pct REAL",
+    # Payout terms: days for the money to land, the smallest and largest
+    # payout (% of the account), the profit the firm keeps in the account.
+    "ALTER TABLE firm ADD COLUMN payout_lag_days INTEGER",
+    "ALTER TABLE firm ADD COLUMN min_payout_pct REAL",
+    "ALTER TABLE firm ADD COLUMN max_payout_pct REAL",
+    "ALTER TABLE firm ADD COLUMN payout_keep_pct REAL",
+    "ALTER TABLE firm ADD COLUMN activation_fee REAL",
+    # Buy the next challenge only when the float carries its first trade on
+    # top of every open one (contract 4.6). Off: the simulator measured it
+    # changes nothing under adaptive routing, so it is a guard to switch on,
+    # not a default.
+    "ALTER TABLE factory_policy ADD COLUMN admit_next_trade INTEGER",
+    # `on` became `auto`: it only ever re-strikes where the firm's line
+    # trails, which `on` did not say.
+    "UPDATE factory_policy SET restrike_mode='auto' WHERE restrike_mode='on'",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2867,6 +2909,7 @@ MIGRATIONS: dict[int, list[str]] = {
     52: V52,
     53: V53,
     54: V54,
+    55: V55,
 }
 
 

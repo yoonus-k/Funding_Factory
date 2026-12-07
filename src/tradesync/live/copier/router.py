@@ -641,6 +641,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
                f.eval2_fail_pct,
                f.funded_lock_pct, f.funded_fail_pct, f.daily_reset_hour_utc,
                f.news_blackout_minutes,
+               f.eval_max_risk_pct, f.funded_max_risk_pct,
                o.seat_index, o.start_seq, o.phase AS seat_phase,
                n.node_id, n.last_ping
           FROM prop_account a
@@ -782,6 +783,14 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
         base = float(row["starting_balance"] or 0.0)
         balance = float(row["balance"] or 0.0) or base
         risk_amount = risk_amount_for(row, policy)
+        # **THE FIRM'S OWN CAP ON ONE TRADE** (v55). A firm that allows at
+        # most 3% on a trade fails or refuses a payout on a 4% one, whatever
+        # our policy says; the copier sizes to the smaller of the two.
+        firm_cap = row["funded_max_risk_pct" if str(phase) == "funded"
+                       else "eval_max_risk_pct"]
+        if firm_cap and base and risk_amount > base * float(firm_cap) / 100.0:
+            risk_amount = base * float(firm_cap) / 100.0
+            verdict["firm_capped"] = float(firm_cap)
 
         # **A TRADE THAT CANNOT GIVE THE TARGET BACK MAY PASS THE TARGET
         # LOCK.** `room["target"]` is the distance still to go and is NEGATIVE
