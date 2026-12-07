@@ -208,6 +208,42 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # line. Raise this only if a measured climb is seen to cost the float
     # more than `K x span`.
     "reservation_excursion": 1.0,
+
+    # **WHO GETS A SIGNAL, AND MAY IT GO** (v54). See `fleetrules` and
+    # `docs/plans/multi-hedge/allocator_contract.md` 4.3-4.5.1.
+    #
+    # `on`: each signal goes to exactly ONE factory account, chosen by
+    # `routing` among the flat ones whose next trade fits the free float.
+    # `shadow` records that choice and still copies to all; `off` is the old
+    # copy-all. ON by default because the operator decided it on 7 Dec --
+    # "each signal is copied exactly to one account" -- and copy-all on two
+    # lineages is the simulator's worst case.
+    "factory_route_mode": "on",
+    # One of `fleetrules.ORDERS`. adaptive / tight_at 3, decided 7 Dec; every
+    # other rule is here too so they can be compared live.
+    "routing": "adaptive",
+    "tight_at": 3.0,
+    "route_streak": 3,
+    # Accounts per signal. 1, decided 7 Dec.
+    "route_fanout": 1,
+    "float_floor": 0.0,
+    # Spread, slippage and commission per trade, % of the stop. The
+    # simulator's default until the box measures its own.
+    "gate_cost_pct": 2.3,
+    "gate_stale_seconds": 120.0,
+    # The leverage the gate prices a new hedge's margin at. The broker's
+    # ordinary 1:2000; around news it caps gold at 1:200, which the hedge
+    # news guard already handles, and free margin carries what is open.
+    "gate_leverage": 2000.0,
+    # Open trades on one symbol across the factory. Trades of one session go
+    # to different accounts on DIFFERENT instruments; two on the same symbol
+    # are one correlated bet.
+    "max_open_per_symbol": 1,
+    "plan_default_rr": 2.0,
+    # Dynamic K on a trailing line, decided 7 Dec: trailing products are
+    # accepted and K follows the line. off / shadow / on.
+    "restrike_mode": "on",
+    "symbol_contracts": "",
 }
 
 # Stage ordering, and the firm columns each stage reads its numbers from.
@@ -920,7 +956,7 @@ def quote(conn: sqlite3.Connection, firm, stage: str, *,
 def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
                 sunk_cost: float | None = None,
                 entry_balance: float | None = None,
-                actor: str = "system") -> dict:
+                actor: str = "system", fresh: bool = False) -> dict:
     """Freeze K for a stage. The ONLY place K is computed.
 
     `sunk_cost` None carries the ledger's current figure forward, which is the
@@ -1029,6 +1065,22 @@ def start_stage(conn: sqlite3.Connection, account_id: int, stage: str, *,
     """, (account_id, stage, sunk, k, allowance, q["lambda_exec"],
           q["lambda_basis"], q["friction_state"], ratio, version,
           cover_points, climb_points, now()))
+
+    # **WHERE A TRAILING LINE STARTS** (v54). Reset at a real boundary --
+    # a new stage, or `fresh` (a new funded cycle after a payout that did not
+    # clear what is owed) -- and left alone on a re-freeze, which corrects a
+    # fee and must not throw away how far the line has already moved.
+    if prev is None or prev["stage"] != stage or fresh:
+        p_now = stage_params(conn, firm, stage)
+        mll_amt = start_balance * p_now.mll_points / 100.0
+        entry_now = float(entry if entry else start_balance)
+        conn.execute(
+            "UPDATE hedge_ledger SET dd_kind=?, dd_peak=?, dd_line=?, "
+            "       restrike_pending=0, restrikes=0, last_eod_day=?, "
+            "       last_restrike_at=NULL WHERE account_id=?",
+            (dd_kind(firm, stage), entry_now, entry_now - mll_amt,
+             fleet.trading_day(now(), _col(firm, "daily_reset_hour_utc", 0)),
+             account_id))
 
     # The journey's row for this stage, from the numbers just decided. Here
     # rather than in the callers because this is the one function that knows
@@ -1233,6 +1285,183 @@ def _stage_terms(conn: sqlite3.Connection, account_id: int,
 
 
 # ---------------------------------------------------------------------------
+# Dynamic K: a trailing line (contract 4.2, 4.2.1)
+# ---------------------------------------------------------------------------
+
+DD_KINDS = ("static", "eod", "close", "intraday")
+_DD_COLUMN = {"eval1": "eval1_dd_kind", "eval2": "eval2_dd_kind",
+              "funded": "funded_dd_kind"}
+
+
+def dd_kind(firm, stage: str) -> str:
+    """How this stage's fail line moves: static / eod / close / intraday.
+
+    The per-phase column first; phase 2 falls back to phase 1's, since most
+    firms publish one evaluation rule. With no kind on file, the old flag
+    decides -- and **a firm that says only "trailing" is read as intraday**,
+    the dearest of the three, until its rules say otherwise (contract 7.24).
+    """
+    v = _col(firm, _DD_COLUMN.get(stage, ""), None)
+    if v is None and stage == "eval2":
+        v = _col(firm, "eval1_dd_kind", None)
+    v = str(v or "").strip().lower()
+    if v in DD_KINDS:
+        return v
+    return "intraday" if _col(firm, "drawdown_is_trailing", 0) else "static"
+
+
+def _dynamic(conn, account_id: int, led) -> bool:
+    """Read off the FIRM, not the ledger's cached kind: a firm edited to
+    trailing must reach the agent on its next mandate, not on the next prop
+    snapshot that happens to refresh the cache."""
+    acct = conn.execute("SELECT firm_id FROM prop_account WHERE account_id=?",
+                        (account_id,)).fetchone()
+    if acct is None:
+        return False
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (acct["firm_id"],)).fetchone()
+    return firm is not None and dd_kind(firm, led["stage"]) != "static"
+
+
+def restrike_k(*, owed: float, balance: float, line: float, start: float,
+               allowance: float, ratio: float) -> float:
+    """K from where the account stands now -- `quote`'s own arithmetic with
+    the fall measured from the balance to the line that has moved:
+
+        K = ratio x owed now / (room - allowance),   room = balance - line
+
+    floored at half the room exactly as `quote` floors it, so no caller can
+    reach the runaway-K shape. A fall to the line then returns `owed` --
+    nothing kept, nothing over-covered (invariant 4)."""
+    if start <= 0 or balance <= line:
+        return 0.0
+    cover = (balance - line) / start * 100.0
+    denom = max(cover - allowance, cover * 0.5)
+    return max(0.0, ratio) * max(0.0, owed) / denom if denom > 0 else 0.0
+
+
+def restrike_check(conn: sqlite3.Connection, account_id: int, *,
+                   flat: bool, pol: dict | None = None,
+                   at: str | None = None) -> dict | None:
+    """Move a trailing line and re-strike K when it moves (contract 4.2.1).
+
+    Called on every prop snapshot, with the BROKER's balance -- never our sum
+    of closes (contract 7.23).
+
+    * **eod** -- once per firm trading day: if the balance at the roll is a
+      new peak, the line moves to `peak - max loss`.
+    * **close** -- the firm trails the CLOSED balance: a new peak moves it.
+    * **intraday** -- it trails equity; the best this host sees is the
+      snapshot, so the line follows the highest balance or equity seen.
+
+    The line moves at the firm whatever we do; K may only follow when the
+    account is FLAT. Not flat: `restrike_pending`, and the agent keeps
+    re-fetching (the mandate says `restrike_due`). A losing close never moves
+    the line, so it never re-strikes. The line stops at the starting balance
+    when the firm says it does (`dd_stops_at_start`, the default).
+
+    Under `restrike_mode = shadow` the new K is computed and logged and not
+    applied. Returns what it did, or None when there is nothing to do.
+    """
+    led = read_ledger(conn, account_id)
+    if led is None or led["revoked"] or _col(led, "retired_at", None):
+        return None
+    acct = conn.execute("SELECT * FROM prop_account WHERE account_id=?",
+                        (account_id,)).fetchone()
+    if acct is None or acct["closed_at"]:
+        return None
+    firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
+                        (acct["firm_id"],)).fetchone()
+    stage = led["stage"]
+    kind = dd_kind(firm, stage)
+    if _col(led, "dd_kind", None) != kind:
+        conn.execute("UPDATE hedge_ledger SET dd_kind=? WHERE account_id=?",
+                     (kind, account_id))
+    if kind == "static":
+        return None
+    pol = pol or policy(conn)
+    mode = str(pol.get("restrike_mode") or "on")
+    if mode == "off":
+        return None
+
+    start = float(acct["starting_balance"] or 0.0)
+    bal = float(acct["balance"] or 0.0)
+    eq = float(acct["equity"] or 0.0) or bal
+    if start <= 0 or bal <= 0:
+        return None
+    p = stage_params(conn, firm, stage)
+    mll_amt = start * p.mll_points / 100.0
+    lock = bool(_col(firm, "dd_stops_at_start", 1))
+    peak = float(_col(led, "dd_peak", None) or start)
+    line = _col(led, "dd_line", None)
+    line = float(line) if line is not None else peak - mll_amt
+
+    stamp = at or now()
+    day = fleet.trading_day(stamp, _col(firm, "daily_reset_hour_utc", 0))
+    new_peak = peak
+    if kind == "eod":
+        if _col(led, "last_eod_day", None) != day:
+            # The first snapshot of a new firm day carries the balance the
+            # day closed on (nothing trades across the roll in between).
+            new_peak = max(peak, bal)
+            conn.execute("UPDATE hedge_ledger SET last_eod_day=? "
+                         " WHERE account_id=?", (day, account_id))
+    elif kind == "close":
+        new_peak = max(peak, bal)
+    else:                                              # intraday
+        new_peak = max(peak, bal, eq)
+
+    trail = new_peak - mll_amt
+    if lock:
+        trail = min(trail, start)
+    new_line = max(line, trail)
+    moved = new_line > line + 0.005
+    if new_peak != peak or moved:
+        conn.execute("UPDATE hedge_ledger SET dd_peak=?, dd_line=? "
+                     " WHERE account_id=?", (new_peak, new_line, account_id))
+    pending = bool(_col(led, "restrike_pending", 0))
+    if not (moved or pending):
+        return None
+    if not flat:
+        # The line has moved at the firm; K waits until nothing is open.
+        conn.execute("UPDATE hedge_ledger SET restrike_pending=1 "
+                     " WHERE account_id=?", (account_id,))
+        return {"account_id": account_id, "pending": True, "line": new_line}
+
+    old_k = float(led["k_per_percent"] or 0.0)
+    owed = float(led["sunk_cost"] or 0.0) - (
+        float(led["stage_hedge_pnl"] or 0.0)
+        - float(led["friction_accrued"] or 0.0))
+    new_k = restrike_k(owed=owed, balance=bal, line=new_line, start=start,
+                       allowance=float(led["friction_allowance"] or 0.0),
+                       ratio=float(led["hedge_ratio"] or 0.0))
+    applied = mode == "on" and bal > new_line
+    reason = (f"{kind} line moved to {new_line:,.2f} (peak {new_peak:,.2f}); "
+              f"owed {owed:,.2f} over {bal - new_line:,.2f} of room")
+    conn.execute(
+        "INSERT INTO hedge_restrike (account_id, stage, at_ts, kind, old_k, "
+        " new_k, balance, line, peak, owed, applied, reason) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (account_id, stage, stamp, kind, old_k, new_k, bal, new_line,
+         new_peak, owed, int(applied), reason))
+    if applied:
+        cover = (bal - new_line) / start * 100.0
+        conn.execute(
+            "UPDATE hedge_ledger SET k_per_percent=?, "
+            "       mandate_version=mandate_version+1, "
+            "       restrikes=COALESCE(restrikes,0)+1, restrike_pending=0, "
+            "       last_restrike_at=?, cover_points=?, updated_at=? "
+            " WHERE account_id=?",
+            (new_k, stamp, cover, stamp, account_id))
+    else:
+        conn.execute("UPDATE hedge_ledger SET restrike_pending=0 "
+                     " WHERE account_id=?", (account_id,))
+    return {"account_id": account_id, "pending": False, "applied": applied,
+            "old_k": old_k, "new_k": new_k, "line": new_line,
+            "peak": new_peak, "owed": owed, "kind": kind}
+
+
+# ---------------------------------------------------------------------------
 # The mandate
 # ---------------------------------------------------------------------------
 
@@ -1405,6 +1634,10 @@ def mandate(conn: sqlite3.Connection,
         # mirror is an uncovered trade. See `factory._block_the_overflow`.
         "blocked": bool(_col(led, "blocked_at", None)),
         "blocked_reason": _col(led, "blocked_reason", "") or "",
+        # **K FOLLOWS THIS LINEAGE'S LINE** (v54): the agent re-fetches this
+        # mandate after a prop close, before hedging the next entry.
+        "dynamic_k": _dynamic(conn, account_id, led),
+        "restrike_due": bool(_col(led, "restrike_pending", 0)),
         # Agent-side knobs ride along, so there is one place to change them.
         "execute": bool(pol["execute"]),
         "require_confirm": bool(pol["require_confirm"]),

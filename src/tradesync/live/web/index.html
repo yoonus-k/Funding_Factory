@@ -1038,6 +1038,7 @@
              a switcher with one option is a control that teaches you
              nothing and takes a row of the page to do it. -->
         <div id="factory-switch" class="lineage-switch" hidden></div>
+        <section id="factory-route" class="route-panel" hidden aria-label="Routing"></section>
 
         <!-- ============== NOW: can the next prop trade be hedged ========== -->
         <div class="sub-panel active" id="fsub-now">
@@ -1773,9 +1774,30 @@
                     </label>
                     <label>Min trading days<input name="min_trading_days" type="number"
                            step="1" placeholder="none"></label>
-                    <label>Trailing drawdown<select name="drawdown_is_trailing">
-                        <option value="0">no — measured from the starting balance</option>
-                        <option value="1">yes — measured from the peak</option>
+                    <!-- v54. HOW each phase's fail line moves. A trailing line
+                         re-strikes the hedge's K when it moves, so the kind
+                         decides the arithmetic -- not just the label. -->
+                    <label>Phase 1 drawdown<select name="eval1_dd_kind">
+                        <option value="static">static — from the starting balance</option>
+                        <option value="eod">trails at the end of the day</option>
+                        <option value="close">trails on each closed trade</option>
+                        <option value="intraday">trails intraday, on equity</option>
+                    </select></label>
+                    <label class="two-step-only">Phase 2 drawdown<select name="eval2_dd_kind">
+                        <option value="static">static — from the starting balance</option>
+                        <option value="eod">trails at the end of the day</option>
+                        <option value="close">trails on each closed trade</option>
+                        <option value="intraday">trails intraday, on equity</option>
+                    </select></label>
+                    <label>Funded drawdown<select name="funded_dd_kind">
+                        <option value="static">static — from the starting balance</option>
+                        <option value="eod">trails at the end of the day</option>
+                        <option value="close">trails on each closed trade</option>
+                        <option value="intraday">trails intraday, on equity</option>
+                    </select></label>
+                    <label>Trailing stops at the start<select name="dd_stops_at_start">
+                        <option value="1">yes — never above the starting balance</option>
+                        <option value="0">no — keeps trailing up</option>
                     </select></label>
                     <label>Fee refunded on first payout<select name="eval_fee_refundable">
                         <option value="0">no</option>

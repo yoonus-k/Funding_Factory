@@ -422,19 +422,26 @@ The full audit and the build order (7 Dec 2026) are in
 finding there is that the copier sends a signal to every eligible factory
 account; with two lineages that is "copies = N", not this contract.
 
+**Built 8 Dec 2026, live schema v54.** Each signal goes to exactly one
+factory account; the operator's answers to D1-D7 are in
+[live_implementation_plan.md](live_implementation_plan.md) section 0.
+
 | piece | where | status |
 |---|---|---|
 | K, stage freeze, mandate versions | `hedger.start_stage`, `mandate` | live |
-| allocator, reservations, float short hold | `factory.allocation`, `_check_alloc` | live, reserves the whole climb, not the next trade |
-| need per trade with cost and margin | — | new: replace the climb reservation as the default |
-| gate before each prop trade | — | new: the prop agent asks `POST /factory/may-trade` with account, stake, take; answer yes / blocked with free and need |
-| routing order (§4.5) | — | new: `GET /factory/next` ranks by the chosen `routing` value; a card on Now and in the window |
-| re-strike on close (§4.2.1) | settle path, agent | new: `restrike_pending` per account; mandate version checked at entry |
-| purchase admission (§4.6) | `open_lineage` | new check |
-| dynamic K (§4.2) | `hedger`, agent | new; shadow first: compute and log, do not apply |
-| firm line type per phase | `firm` table | new columns: `dd_kind` per phase (static / eod / close / intraday), `dd_lock`. Firm Lab already takes all four |
-| deadlock alert (§4.9) | `notify` | new |
+| allocator, reservations | `factory.allocation`, `_check_alloc` | live, as the ALARM for what is open; with routing on it no longer holds an account (the gate decides per signal) |
+| need per trade with cost and margin | `fleetrules.need`, `fleetroute.signal_need` | **live** (v54): `K x (take + cost x stake) + margin` from the signal's own entry, stop and take profit |
+| gate before each copier trade | `router.evaluate` -> `fleetroute.route_signal` | **live** (v54): need < free float less every open trade's need; a stale float reading approves nothing |
+| routing order (§4.5), all eight rules | `fleetrules.rank`, policy `routing` | **live** (v54), parity-tested against the simulator (`test_fleet_parity.py`); adaptive / tight_at 3 by default; the operator's override for the next signal, still gated |
+| one position per account (§4.5.1) | `fleetroute.open_trades` | **live** (v54): pairs, copier executions and in-flight decisions |
+| several instruments a session (§4.5.2) | `fleetroute._route` | **live** (v54): one open trade per symbol (`max_open_per_symbol`), never the opposite side at the same firm; contract sizes per symbol in `symbol_contracts` |
+| missed signals, deadlock (§4.9) | `factory_missed`, alerts `factory_missed`, `factory_deadlock` | **live** (v54): "Float short: add $X" |
+| dynamic K (§4.2, §4.2.1) | `hedger.restrike_check`, agent re-fetch after a close | **live** (v54) for eod, close and intraday (intraday on the snapshot's equity); `restrike_mode` on / shadow / off; every re-strike in `hedge_restrike` |
+| firm line type per phase | `firm.eval1_dd_kind`, `eval2_dd_kind`, `funded_dd_kind`, `dd_stops_at_start` | **live** (v54); the firm form sets them, and the old flag follows |
+| graduation (§4.7) | `factory.graduate` | **live** (v54): a payout that has not won back the losses and fees keeps the hedge and starts a new funded cycle on what is owed |
+| purchase admission (§4.6) | `open_lineage` | the allocator's climb check, unchanged; the next-trade admit is not built (the simulator measured it changes nothing under adaptive) |
 | payout refill and sweep (§4.7, §4.8) | `transfer_offer`, steps | live as prompts; amounts should come from `drawn` |
+| hand-placed trades | the agent hedges them as always | never refused; the account card shows the next trade's need beforehand |
 
 ---
 

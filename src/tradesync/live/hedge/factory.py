@@ -1292,6 +1292,51 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
     # 'paid_out' to the journey, because nothing follows this stage.
     settled = hedger.close_stage(conn, int(account_id), outcome="passed",
                                  record_as="paid_out")
+
+    # **A PAYOUT THAT HAS NOT WON EVERYTHING BACK DOES NOT GRADUATE** (the
+    # operator's rule, 7 Dec 2026). The account graduates once its losses,
+    # its fees and the buffer are back; until then it stays a lineage, the
+    # hedge stays on, and the next funded cycle is struck on what is still
+    # owed. The payout target already aims `payout_buffer_pct` above break-
+    # even, so on most products the first payout clears it and this branch
+    # never runs; it is the product whose payout cap or consistency rule
+    # stops one payout clearing the stake that needs it.
+    #
+    # A cycle boundary, so re-striking K here is allowed (I5): the ledger's
+    # stage accumulators restart, the stage row the payout closed stays
+    # closed, and a fresh funded stage opens on the remaining sunk cost.
+    owed_left = float(settled.get("sunk_cost") or 0.0)
+    so_far = _lineage_net(conn, int(account_id))
+    if so_far < -0.005 and owed_left > 0.005:
+        conn.execute(
+            "UPDATE hedge_ledger SET stage_hedge_pnl=0, friction_accrued=0, "
+            "       stage_trades=0, "
+            "       payouts_taken=COALESCE(payouts_taken,0)+1, updated_at=? "
+            " WHERE account_id=?", (now(), account_id))
+        cycle = hedger.start_stage(conn, int(account_id), "funded",
+                                   actor=actor, fresh=True)
+        refresh_payout_target(conn, int(account_id))
+        taken = int(conn.execute(
+            "SELECT payouts_taken FROM hedge_ledger WHERE account_id=?",
+            (account_id,)).fetchone()[0] or 0)
+        safety.raise_alert(
+            conn, "payout_not_graduated", "info",
+            f"account {account_id} took payout {taken} ({abs(net):,.2f} net) "
+            f"and still owes {-so_far:,.2f}: it keeps its hedge and climbs "
+            f"to the next payout at K {cycle['k_per_percent']:,.2f}",
+            dedupe_key=f"payout_not_graduated:{account_id}:{taken}",
+            account_id=int(account_id))
+        safety.audit(conn, actor, "factory.payout_cycle", "prop_account",
+                     account_id, after={"gross": gross, "net": net,
+                                        "net_result": so_far,
+                                        "owed": owed_left, "payout": taken,
+                                        "k": cycle["k_per_percent"]})
+        return {"ok": True, "account_id": account_id, "gross": gross,
+                "net": net, "graduated": False, "net_result": so_far,
+                "still_owed": round(-so_far, 2), "payouts_taken": taken,
+                "k_per_percent": cycle["k_per_percent"],
+                **credited, **settled}
+
     hedger.revoke(conn, int(account_id), "graduated: first payout taken")
     # **GRADUATING RETIRES THE COVER TOO.** Same rule as a blow-up and
     # for a stronger reason: hedging is over by this function's own
@@ -1378,6 +1423,7 @@ def graduate(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
                  after={"gross": gross, "net": net, "net_result": net_result,
                         "unrecovered": shortfall, "awaiting_seating": True})
     return {"ok": True, "account_id": account_id, "gross": gross, "net": net,
+            "graduated": True,
             "net_result": net_result, "awaiting_seating": True,
             "unrecovered": shortfall, "carry_into_next": shortfall,
             **credited, **settled}
@@ -2578,6 +2624,18 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
         # read path for the reason every other check in this function is:
         # a read path only answers while somebody has the page open.
         _check_alloc(conn)
+        # **A TRAILING LINE MOVES ON THE BROKER'S BALANCE** (v54, contract
+        # 4.2.1), so this is asked on the snapshot that carries it. Flat is
+        # the broker's own answer -- no open ticket and no resting order --
+        # plus nothing routed to it that has not reached the terminal yet.
+        try:
+            from tradesync.live.hedge import fleetroute
+            flat = (not (ev.get("open_tickets") or [])
+                    and not (ev.get("pending_tickets") or [])
+                    and not fleetroute.in_flight(conn, account_id))
+            hedger.restrike_check(conn, account_id, flat=flat)
+        except Exception as exc:              # noqa: BLE001
+            print(f"[factory] restrike check failed for {account_id}: {exc}")
 
     # Stamp the stage ONCE, here, rather than in each of the four inserts above:
     # COALESCE means a pair keeps the stage it was opened in, so a HEDGE_CLOSED
@@ -3151,8 +3209,17 @@ def _check_alloc(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         safety.clear_alert(conn, key)
         _release_blocks(conn)
         return out
-    if out["enforcing"]:
+    pol = pol or hedger.policy(conn)
+    routed = str(pol.get("factory_route_mode") or "off") == "on"
+    if out["enforcing"] and not routed:
         _block_the_overflow(conn, out)
+    elif routed:
+        # **WITH ROUTING ON, THE GATE DECIDES, PER TRADE** (v54). Holding the
+        # newest lineage on a heartbeat judged the whole CLIMB, not the next
+        # trade, and held the account the routing rule would have skipped --
+        # two different answers to one question. `fleetroute` asks it per
+        # signal now; this stays the alarm for what is already open.
+        _release_blocks(conn)
     safety.raise_alert(
         conn, "hedge_overcommitted", "critical",
         f"the float cannot cover what is open: {out['committed']:,.2f} "
@@ -3232,13 +3299,24 @@ def ledger_reconciliation(conn: sqlite3.Connection) -> dict:
                      for r in dupes))
 
     # ---- I5 --------------------------------------------------------------
+    # **A TRAILING LINE RE-STRIKES K INSIDE A STAGE, ON PURPOSE** (v54,
+    # contract 4.2). Each applied re-strike is one more K the stage may
+    # legitimately carry, and it is recorded in `hedge_restrike`; anything
+    # beyond that count is still the drift this check exists for.
     split_k = conn.execute(
-        """SELECT stage_id, COUNT(DISTINCT k_at_open) n,
-                  MIN(k_at_open) lo, MAX(k_at_open) hi
-             FROM hedge_position
-            WHERE stage_id IS NOT NULL AND k_at_open IS NOT NULL
-              AND k_at_open > 0
-            GROUP BY stage_id HAVING n > 1""").fetchall()
+        """SELECT p.stage_id, COUNT(DISTINCT p.k_at_open) n,
+                  MIN(p.k_at_open) lo, MAX(p.k_at_open) hi
+             FROM hedge_position p
+             JOIN hedge_stage hs ON hs.stage_id = p.stage_id
+            WHERE p.stage_id IS NOT NULL AND p.k_at_open IS NOT NULL
+              AND p.k_at_open > 0
+            GROUP BY p.stage_id
+           HAVING n > 1 + (SELECT COUNT(*) FROM hedge_restrike r
+                            WHERE r.account_id = hs.account_id
+                              AND r.applied = 1
+                              AND r.at_ts >= hs.opened_at
+                              AND (hs.closed_at IS NULL
+                                   OR r.at_ts <= hs.closed_at))""").fetchall()
     record("K is one number inside a stage", "I5", not split_k, len(split_k),
            "; ".join(f"stage {r['stage_id']}: {r['lo']} .. {r['hi']}"
                      for r in split_k))

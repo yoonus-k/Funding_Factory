@@ -9,8 +9,48 @@ rules in [allocator_contract.md](allocator_contract.md). Status words:
 - **partial**: built, but not the rule the simulator measures;
 - **missing**: not built.
 
-**Nothing here is built yet. This is the plan.** The order and the decisions
-in §5 are what to agree on before any code.
+## 0. Decided 8 Dec 2026, and built (live schema v54)
+
+The operator's answers to §5:
+
+| # | decision | answer |
+|---|---|---|
+| D1 | copier only? | **Both.** Copier and hand-traded accounts. Each account card carries the next trade's risk and RR and shows its need, whether it fits, and its rank before the trade is placed. A hand trade is never refused. |
+| D2 | instruments | Gold first, but **built for several instruments and several hedges at once in a session**. |
+| D3 | trailing firms | **Accepted, with dynamic K.** No refusal. |
+| D4 | graduating while owing | An account **graduates once its losses, fees and buffer are back**; a payout short of that keeps the hedge and starts a new funded cycle. |
+| D5 | stale float | Manual accounts: warn, never refuse. (The copier sends nothing to the factory on a stale reading; that is routing, not a refusal of a hedge.) |
+| D6 | copies | **One account per signal**; several trades on different instruments and accounts at once is allowed. |
+| D7 | routing | Every rule selectable; the operator's override for the next signal. |
+
+What was built, in order of the gaps in §4:
+
+- **G1, G2, G3, G4, G5**: `hedge/fleetrules.py` (the rules, parity-tested
+  against the simulator) and `hedge/fleetroute.py` (the snapshot, the gate,
+  the routing, missed signals, deadlock), called from `router.evaluate` and
+  recorded by `router.route`. Policy: `factory_route_mode` (on), `routing`
+  (adaptive), `tight_at` 3, `route_streak` 3, `route_fanout` 1,
+  `float_floor` 0, `gate_cost_pct` 2.3, `gate_leverage` 2000,
+  `gate_stale_seconds` 120, `max_open_per_symbol` 1, `plan_default_rr` 2.
+- **G6, G7**: per-phase line types on `firm`, `hedger.restrike_check` on every
+  prop snapshot, `restrike_mode` (on), `hedge_restrike` log; the mandate
+  carries `dynamic_k` / `restrike_due` and the agent re-fetches a lineage's
+  mandate after a close before hedging its next entry. The daily
+  reconciliation's I5 allows one K per applied re-strike.
+- **G9**: one open factory trade per symbol, never the opposite side at the
+  same firm, contract size per symbol. Instrument-free sizing was already
+  live.
+- **G10**: `factory.graduate` keeps the lineage open while it still owes.
+- **G14**: account cards with the plan fields; the routing panel on
+  Factory > Now (next signal, ranked fleet, override, settings, missed
+  signals, re-strikes); per-phase line types on the firm form; Arabic for
+  every new string.
+- **G15**: `tests/suites/test_fleet_parity.py`, `test_fleet_routing.py`.
+
+Not built, and why: the next-trade purchase admission (G11; the simulator
+measured it changes nothing under adaptive), per-account `drawn` (G12), and
+the measurement export (G13). The rest of this document is the plan as it was
+written on 7 Dec.
 
 ---
 

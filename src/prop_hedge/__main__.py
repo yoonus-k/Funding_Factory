@@ -256,7 +256,9 @@ def run_hedge(cfg) -> int:
     # for why a single shared set is dangerous the moment two prop roles
     # report into it.
     state = {"prop_tickets": None, "prop_pendings": None, "prop_seen": None,
-             "by_lineage": {}, "seen_by_lineage": {}, "open_by_lineage": {}}
+             "by_lineage": {}, "seen_by_lineage": {}, "open_by_lineage": {},
+             # Lineages whose K may have been re-struck since we cached it.
+             "stale_k": set()}
 
     asked: dict = {}
 
@@ -378,6 +380,38 @@ def run_hedge(cfg) -> int:
             want = str(getattr(ev, "lineage_id", "") or "")
             held = str(getattr(role.mandate, "lineage_id", "") or "")
             swapped = False
+            # **A TRAILING LINE MOVES K AFTER A CLOSE** (contract 4.2.1). The
+            # host re-strikes when the account is flat at a new peak, and the
+            # old K is too BIG after a win -- over-cover, the one direction
+            # this must never drift in. So a close on a dynamic-K lineage
+            # marks its cached mandate stale, and the next entry on it is
+            # sized from a mandate fetched NOW. If the fetch fails the cached
+            # one is used and said so: a refused mirror is a naked trade.
+            if want and ev.kind in (Kind.PROP_CLOSED, Kind.PROP_SETTLED):
+                cached = mandates.for_lineage(want)
+                if cached is not None and cached.dynamic_k:
+                    state["stale_k"].add(want)
+            if (want and want in state["stale_k"]
+                    and ev.kind in (Kind.PROP_ORDER_PLACED,
+                                    Kind.PROP_ORDER_FILLED)):
+                fetch = getattr(bus, "fetch_mandates", None)
+                every = None
+                try:
+                    every = fetch() if fetch else None
+                except Exception as exc:          # noqa: BLE001
+                    log.warning("re-fetching lineage %s's K failed: %s",
+                                want, exc)
+                if every is not None:
+                    mandates.accept_many(every)
+                    fresh = mandates.for_lineage(want)
+                    if fresh is not None and not fresh.restrike_due:
+                        state["stale_k"].discard(want)
+                    if fresh is not None and want == held:
+                        role.mandate = fresh
+                else:
+                    log.warning("lineage %s: K may have moved since the last "
+                                "close and the host did not answer - hedging "
+                                "from the cached mandate", want)
             # Two open and the fill names neither: there is no K to size it by.
             if (not want and ev.kind in (Kind.PROP_ORDER_PLACED,
                                          Kind.PROP_ORDER_FILLED)

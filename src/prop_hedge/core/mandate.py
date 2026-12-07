@@ -148,6 +148,15 @@ class Mandate:
     #: At or below this many PROP lots a trade is a day-count trade: tagged,
     #: never hedged, never alerted.
     token_trade_max_lots: float = 0.02
+    #: **K FOLLOWS A TRAILING LINE ON THIS LINEAGE** (v54). The control host
+    #: re-strikes K when the firm's line moves (contract 4.2), so after a prop
+    #: close the cached K may be the old one -- and after a WIN the old K is
+    #: too big, which is over-cover. The role re-fetches this lineage's
+    #: mandate before hedging its next entry. See `__main__.handle`.
+    dynamic_k: bool = False
+    #: The host has seen the line move but has not re-struck yet (the account
+    #: was not flat, or its balance report has not landed). Keep re-fetching.
+    restrike_due: bool = False
 
     # ------------------------------------------------------------------ #
     @property
@@ -220,6 +229,8 @@ class Mandate:
                 d.get("mirror_bracket_buffer_pct", 0.01)),
             hedge_closes_with_prop=bool(d.get("hedge_closes_with_prop", False)),
             token_trade_max_lots=float(d.get("token_trade_max_lots", 0.02)),
+            dynamic_k=bool(d.get("dynamic_k", False)),
+            restrike_due=bool(d.get("restrike_due", False)),
         )
 
     def to_json(self) -> str:
@@ -245,6 +256,8 @@ class Mandate:
             "mirror_bracket_buffer_pct": self.mirror_bracket_buffer_pct,
             "hedge_closes_with_prop": self.hedge_closes_with_prop,
             "token_trade_max_lots": self.token_trade_max_lots,
+            "dynamic_k": self.dynamic_k,
+            "restrike_due": self.restrike_due,
         })
 
 

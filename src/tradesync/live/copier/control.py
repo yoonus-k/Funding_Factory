@@ -63,7 +63,15 @@ FIRM_SETTABLE: dict[str, type] = {
     "eval2_fail_pct": float,
     "funded_start_balance": float, "funded_lock_pct": float,
     "funded_fail_pct": float, "funded_profit_split_pct": float,
+    # v54. HOW each phase's fail line moves: static / eod / close / intraday.
+    # The hedge re-strikes K when a trailing line moves (contract 4.2), so the
+    # kind decides the arithmetic, not just the label.
+    "eval1_dd_kind": str, "eval2_dd_kind": str, "funded_dd_kind": str,
+    "dd_stops_at_start": int,
 }
+
+#: The line types `hedger.dd_kind` understands.
+DD_KINDS = ("static", "eod", "close", "intraday")
 
 # NOT NULL in the schema, and rightly: these are the lines an evaluation lives
 # between. A default here would be a fail line guessed on your behalf, and an
@@ -283,6 +291,23 @@ def firm_set(conn: sqlite3.Connection, firm_id: str, changes: dict) -> dict:
         return _fail("nothing to set")
     if conn.execute("SELECT 1 FROM firm WHERE firm_id=?", (firm_id,)).fetchone() is None:
         return _fail(f"no firm {firm_id!r}")
+    kinds = [k for k in ("eval1_dd_kind", "eval2_dd_kind", "funded_dd_kind")
+             if k in clean]
+    for k in kinds:
+        clean[k] = str(clean[k]).strip().lower()
+        if clean[k] not in DD_KINDS:
+            return _fail(f"{k}: {clean[k]!r} is not one of {', '.join(DD_KINDS)}")
+    if kinds and "drawdown_is_trailing" not in clean:
+        # ONE ANSWER TO "DOES IT TRAIL". `fleet.headroom` measures the fail
+        # line from the peak when this flag is set, so a kind saying "eod"
+        # beside a flag saying "static" would put the account's line in two
+        # places. Any trailing phase sets it.
+        merged = dict(conn.execute(
+            "SELECT eval1_dd_kind, eval2_dd_kind, funded_dd_kind FROM firm "
+            " WHERE firm_id=?", (firm_id,)).fetchone())
+        merged.update({k: clean[k] for k in kinds})
+        clean["drawdown_is_trailing"] = int(any(
+            (v or "static") != "static" for v in merged.values()))
     before = conn.execute("SELECT daily_reset_hour_utc FROM firm WHERE firm_id=?",
                           (firm_id,)).fetchone()
     assignments = ", ".join(f"{k}=?" for k in clean)
@@ -2152,6 +2177,11 @@ RESET_TABLES: tuple[tuple[str, str, str], ...] = (
     # against a float, per lineage. Every one of them names an `account_id`
     # and a K that the reset removes.
     ("hedge_allocation", "moving", "what the allocator reserved, per lineage"),
+    # v54. All three name an `account_id` the reset removes, like the
+    # allocator's snapshots above.
+    ("factory_route_state", "moving", "who had the last factory signal"),
+    ("factory_missed", "moving", "signals no factory account could take"),
+    ("hedge_restrike", "moving", "every dynamic-K re-strike"),
     # Same dedupe argument as `notification`: keys are `HEDGE_PLACED:{ticket}` and
     # tickets restart with the record, so rows left behind would make the first
     # event after a reset look like one already applied -- and the hedge for it

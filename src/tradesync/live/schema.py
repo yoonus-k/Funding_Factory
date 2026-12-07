@@ -67,7 +67,9 @@ import sqlite3
 #     about to send could fit in what was left.
 # v18 `news_event` and `routing_decision.withdrawn_at`. The fleet copied into
 #     restricted news releases because nothing on the box knew when one was.
-SCHEMA_VERSION = 53
+# v54 multi-hedge routing live: one factory account per signal, the per-trade
+#     gate, missed signals, dynamic K on trailing lines, per-phase line types.
+SCHEMA_VERSION = 54
 
 
 class SchemaVersionError(RuntimeError):
@@ -2716,6 +2718,101 @@ V53 = [
 ]
 
 
+V54 = [
+    # **MULTI-HEDGE ROUTING, LIVE.** See
+    # `docs/plans/multi-hedge/live_implementation_plan.md` and
+    # `hedge/fleetrules.py`. Before this the copier gave EVERY eligible
+    # factory account a `copy` verdict, so a second lineage made it
+    # copy-all -- the simulator's "copies = N", its worst case for the float.
+    #
+    # The routing rule and its settings. `factory_route_mode` is off (the old
+    # copy-all), shadow (compute and record, change nothing) or on.
+    "ALTER TABLE factory_policy ADD COLUMN factory_route_mode TEXT",
+    "ALTER TABLE factory_policy ADD COLUMN routing TEXT",
+    "ALTER TABLE factory_policy ADD COLUMN tight_at REAL",
+    "ALTER TABLE factory_policy ADD COLUMN route_streak INTEGER",
+    "ALTER TABLE factory_policy ADD COLUMN route_fanout INTEGER",
+    # The float is never gated below this.
+    "ALTER TABLE factory_policy ADD COLUMN float_floor REAL",
+    # Spread, slippage and commission per trade, % of the stop, until measured.
+    "ALTER TABLE factory_policy ADD COLUMN gate_cost_pct REAL",
+    # An older float reading approves nothing.
+    "ALTER TABLE factory_policy ADD COLUMN gate_stale_seconds REAL",
+    "ALTER TABLE factory_policy ADD COLUMN gate_leverage REAL",
+    "ALTER TABLE factory_policy ADD COLUMN max_open_per_symbol INTEGER",
+    # The RR a next trade is assumed to aim for when nobody has typed one.
+    "ALTER TABLE factory_policy ADD COLUMN plan_default_rr REAL",
+    # Dynamic K on a trailing line: off / shadow / on.
+    "ALTER TABLE factory_policy ADD COLUMN restrike_mode TEXT",
+    # Contract size per symbol, "XAUUSD:100,EURUSD:100000". Unlisted = 100.
+    "ALTER TABLE factory_policy ADD COLUMN symbol_contracts TEXT",
+    # Each signal goes to exactly ONE account, and these remember who had the
+    # last one: the turns pointer and the capped rule's streak. One row.
+    """CREATE TABLE IF NOT EXISTS factory_route_state (
+        id            INTEGER PRIMARY KEY CHECK (id = 1),
+        last_account  INTEGER,
+        run           INTEGER NOT NULL DEFAULT 0,
+        -- The operator's pick for the NEXT signal only; still gated.
+        override_account INTEGER,
+        updated_at    TEXT)""",
+    # A signal no factory account could take, and why. The simulator counts
+    # these; live never recorded them.
+    """CREATE TABLE IF NOT EXISTS factory_missed (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        signal_id  INTEGER,
+        at_ts      TEXT NOT NULL,
+        reason     TEXT NOT NULL,
+        free       REAL,
+        min_need   REAL,
+        detail     TEXT)""",
+    "CREATE INDEX IF NOT EXISTS factory_missed_at ON factory_missed (at_ts)",
+    # What the gate decided, on the decision itself.
+    "ALTER TABLE routing_decision ADD COLUMN factory_need REAL",
+    "ALTER TABLE routing_decision ADD COLUMN factory_free REAL",
+    "ALTER TABLE routing_decision ADD COLUMN factory_rule TEXT",
+    "ALTER TABLE routing_decision ADD COLUMN factory_shadow INTEGER",
+    # **THE LINE TYPE IS PER PHASE.** `drawdown_is_trailing` was one flag for
+    # every phase and said nothing about HOW it trails, which decides how K
+    # must move (contract 4.2). static / eod / close / intraday; NULL falls
+    # back to the flag (trailing with no kind reads as intraday, the dearest).
+    "ALTER TABLE firm ADD COLUMN eval1_dd_kind TEXT",
+    "ALTER TABLE firm ADD COLUMN eval2_dd_kind TEXT",
+    "ALTER TABLE firm ADD COLUMN funded_dd_kind TEXT",
+    # The firm stops the trailing line at the starting balance.
+    "ALTER TABLE firm ADD COLUMN dd_stops_at_start INTEGER",
+    # Where the trailing line stands for this stage, and whether a re-strike
+    # is waiting for the account to be flat.
+    "ALTER TABLE hedge_ledger ADD COLUMN dd_kind TEXT",
+    "ALTER TABLE hedge_ledger ADD COLUMN dd_peak REAL",
+    "ALTER TABLE hedge_ledger ADD COLUMN dd_line REAL",
+    "ALTER TABLE hedge_ledger ADD COLUMN restrike_pending INTEGER",
+    "ALTER TABLE hedge_ledger ADD COLUMN restrikes INTEGER",
+    "ALTER TABLE hedge_ledger ADD COLUMN last_eod_day TEXT",
+    "ALTER TABLE hedge_ledger ADD COLUMN last_restrike_at TEXT",
+    # Every re-strike, applied or shadow, with what it was computed from.
+    """CREATE TABLE IF NOT EXISTS hedge_restrike (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id  INTEGER NOT NULL,
+        stage       TEXT,
+        at_ts       TEXT NOT NULL,
+        kind        TEXT,
+        old_k       REAL,
+        new_k       REAL,
+        balance     REAL,
+        line        REAL,
+        peak        REAL,
+        owed        REAL,
+        applied     INTEGER NOT NULL DEFAULT 0,
+        reason      TEXT)""",
+    "CREATE INDEX IF NOT EXISTS hedge_restrike_account "
+    "ON hedge_restrike (account_id, at_ts)",
+    # **A PAYOUT THAT DOES NOT CLEAR WHAT IS OWED DOES NOT GRADUATE.** The
+    # operator's rule, 7 Dec: an account graduates once its losses, fees and
+    # the buffer are back. Counted so the card can say which payout this is.
+    "ALTER TABLE hedge_ledger ADD COLUMN payouts_taken INTEGER",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2769,6 +2866,7 @@ MIGRATIONS: dict[int, list[str]] = {
     51: V51,
     52: V52,
     53: V53,
+    54: V54,
 }
 
 

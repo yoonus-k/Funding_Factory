@@ -2235,6 +2235,32 @@ account, not just one login -- `mt5.initialize(login=...)` SWITCHES the
 terminal's account, so two agents on one path log each other out and it reads
 as a flaky connection.
 
+**ONE FACTORY ACCOUNT PER SIGNAL (v54, 8 Dec 2026).** `router.evaluate` used
+to give every eligible factory account a `copy` verdict, so two lineages made
+the copier copy-all -- the simulator's "copies = N", its worst case for a
+shared float. `fleetroute.route_signal` now runs at the end of `evaluate`:
+among the factory accounts that passed every safety gate, the routing rule
+(`fleetrules`, all eight of the simulator's, parity-tested in
+`test_fleet_parity.py`; adaptive / `tight_at` 3 by default) offers the signal
+to the first that is FLAT and whose need for THIS signal (`K x (take + cost x
+stake) + margin`, from the signal's own entry, stop and take profit) fits the
+free float less every open trade's need. The rest become `factory_*` skips;
+a signal nobody takes is a `factory_missed` row, and a fleet that cannot
+trade at all raises `factory_deadlock` ("Float short: add $X"). One open
+factory trade per symbol, never the opposite side at one firm.
+`factory_route_mode` off / shadow / on is the switch. **Hand trades are never
+refused**: the account card shows the next trade's need before it is placed.
+
+**A trailing line re-strikes K** (`hedger.restrike_check`, on every prop
+snapshot, only when flat; `hedge_restrike` logs each one). The line type is
+per phase on `firm` (`eval1_dd_kind` ...: static / eod / close / intraday).
+The agent re-fetches a lineage's mandate after a prop close when the mandate
+says `dynamic_k`, because an old K after a win is over-cover. The daily
+reconciliation's I5 allows one extra K per applied re-strike.
+
+**A payout that has not won everything back does not graduate**: the lineage
+keeps its hedge and a new funded cycle is struck on what is still owed.
+
 ---
 
 ## Firm Lab (`hedge/firmlab.py`)

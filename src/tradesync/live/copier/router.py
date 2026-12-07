@@ -104,6 +104,15 @@ REASON_LABEL = {
     SKIP_AWAITING_RECON: "not reconciled since restart",
     SKIP_FLEET_RISK_CAP: "fleet risk cap reached",
     SKIP_FACTORY_UNWATCHED: "hedged, but the prop agent is not on it",
+    # v54: one factory account per signal. The words live with the rules in
+    # `hedge/fleetroute.py`; these are the short forms for the calendar.
+    "factory_not_chosen": "another factory account took it",
+    "factory_busy": "already in a trade",
+    "factory_float_short": "the float cannot carry it",
+    "factory_symbol_cap": "enough open on this symbol",
+    "factory_firm_opposite": "opposite side open at the same firm",
+    "factory_float_unknown": "no fresh float reading",
+    "factory_no_ledger": "no hedge ledger",
     COPY_ON_DUTY: "on duty",
 }
 
@@ -917,6 +926,13 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
                 float(policy["target_buffer_pct"] or 0.0), base)
         verdicts.append(verdict)
 
+    # **ONE FACTORY ACCOUNT PER SIGNAL** (v54). Every factory account that
+    # survived the safety gates above is a candidate; the routing rule picks
+    # exactly one whose need fits the free float, and the rest become skips
+    # with the reason named. Before this they ALL copied -- copy-all, the
+    # simulator's worst case on a shared float. See `hedge/fleetroute.py`.
+    from tradesync.live.hedge import fleetroute
+    verdicts = fleetroute.route_signal(conn, verdicts, signal, factory_ids)
     return _apply_fleet_cap(verdicts, policy)
 
 
@@ -971,13 +987,19 @@ def route(conn: sqlite3.Connection, signal_id: int, seq: int) -> dict:
             INSERT INTO routing_decision
                 (signal_id, seq, account_id, node_id, decision, reason, phase,
                  seat_index, rotation_offset, computed_volume, computed_risk_pct,
-                 tp_override, policy_id, decided_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 tp_override, policy_id, decided_at,
+                 factory_need, factory_free, factory_rule, factory_shadow)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(signal_id, account_id) DO NOTHING
         """, (signal_id, seq, v["account_id"], v["node_id"], v["decision"], v["reason"],
               v["phase"], v["seat_index"], v["rotation_offset"], v["computed_volume"],
               v["computed_risk_pct"], v.get("tp_override"),
-              policy["policy_id"], stamp))
+              policy["policy_id"], stamp,
+              v.get("factory_need"), v.get("factory_free"),
+              v.get("factory_rule"), v.get("factory_shadow")))
+    # The turns pointer, the override, and a signal nobody could take.
+    from tradesync.live.hedge import fleetroute
+    fleetroute.record(conn, signal_id, verdicts)
     _announce(conn, signal, verdicts)
     conn.commit()
 
@@ -988,7 +1010,14 @@ def route(conn: sqlite3.Connection, signal_id: int, seq: int) -> dict:
 
 #: Skips that are the strategy working rather than something to go and fix.
 #: An alert per rotation step is how an operator learns to ignore alerts.
-QUIET_SKIPS = frozenset({SKIP_RESTING, SKIP_PENDING_LADDER, SKIP_NOT_SEATED})
+QUIET_SKIPS = frozenset({SKIP_RESTING, SKIP_PENDING_LADDER, SKIP_NOT_SEATED,
+                         # One factory account per signal: the others not
+                         # taking it is routing working, not a fault. A
+                         # signal NOBODY took is `factory_missed`, raised
+                         # by `fleetroute.record`.
+                         "factory_not_chosen", "factory_busy",
+                         "factory_float_short", "factory_symbol_cap",
+                         "factory_firm_opposite", "factory_float_unknown"})
 
 
 def _announce(conn: sqlite3.Connection, signal, verdicts: list[dict]) -> None:

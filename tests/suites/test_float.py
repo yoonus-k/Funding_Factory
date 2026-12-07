@@ -90,7 +90,14 @@ def test_a_few_dollars_short_is_not_short(c):
     assert factory._check_alloc(c)["verdict"] != "over"
 
 
+def legacy_hold(c):
+    """The heartbeat hold is the routing-off behaviour (v54): with routing on,
+    the per-trade gate in `fleetroute` decides instead."""
+    assert factory.set_policy(c, {"factory_route_mode": "off"}, actor="t")["ok"]
+
+
 def test_the_float_hold_lifts_itself_and_a_refusal_does_not(c):
+    legacy_hold(c)
     beat(c, 2500.0)
     factory._check_alloc(c)
     assert locked(c, 3) == safety.FLOAT_SHORT_LOCK_REASON
@@ -111,6 +118,17 @@ def test_the_float_hold_lifts_itself_and_a_refusal_does_not(c):
     assert locked(c, 3) == safety.REFUSAL_LOCK_REASON
 
 
+def test_routing_on_holds_nobody_on_the_heartbeat(c):
+    """With routing on, a short float holds no account: the gate decides per
+    signal, and the alert still says the float is short."""
+    beat(c, 2500.0)
+    out = factory._check_alloc(c)
+    assert out["verdict"] == "over"
+    assert locked(c, 3) is None and not row(c, 3)["short"]
+    assert c.execute("SELECT 1 FROM alert WHERE dedupe_key='hedge_overcommitted'"
+                     " AND cleared_at IS NULL").fetchone() is not None
+
+
 def test_a_hold_the_allocator_wrote_in_the_old_words_is_lifted_too(c):
     safety.lock_account(c, 3, safety.REFUSAL_LOCK_REASON, actor="allocator")
     safety.lock_account(c, 2, safety.REFUSAL_LOCK_REASON, actor="factory")
@@ -120,6 +138,7 @@ def test_a_hold_the_allocator_wrote_in_the_old_words_is_lifted_too(c):
 
 
 def test_a_short_account_is_still_authorised(c):
+    legacy_hold(c)
     beat(c, 2500.0)
     factory._check_alloc(c)
     m = next(m for m in hedger.mandates(c)

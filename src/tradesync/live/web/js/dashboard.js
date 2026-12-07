@@ -3853,6 +3853,13 @@ function closeOtherFloaters(source) {
                one-step firm is stored -- an evaluation you can clear without
                making a dollar is not an evaluation. Same test the server
                makes, so the form and the ladder cannot disagree. */
+            // No line type on file: show what `hedger.dd_kind` will read --
+            // the old flag, where "trailing" with no kind means intraday.
+            for (const k of ['eval1_dd_kind', 'eval2_dd_kind', 'funded_dd_kind']) {
+                if (existing && !existing[k]) form.elements[k].value =
+                    (k === 'eval2_dd_kind' && existing.eval1_dd_kind) ? existing.eval1_dd_kind
+                    : Number(existing.drawdown_is_trailing) ? 'intraday' : 'static';
+            }
             document.getElementById('firm-steps').value =
                 (existing && !Number(existing.eval_p2_target_pct)) ? '1' : '2';
             applyFirmSteps();
@@ -3917,7 +3924,8 @@ function closeOtherFloaters(source) {
             const body = {};
             for (const [name, value] of new FormData(form).entries()) {
                 if (value === '') continue;          // "the firm has no such rule"
-                body[name] = name === 'firm_id' || name === 'label' ? value : Number(value);
+                body[name] = name === 'firm_id' || name === 'label'
+                    || name.endsWith('_dd_kind') ? value : Number(value);
             }
             const editing = form.dataset.editing;
             const result = editing
@@ -5392,24 +5400,63 @@ reset ${reset.accounts} account(s) to eval1 and `
                 escapeHtml(why || 'online')}" aria-label="${escapeHtml(why || 'online')}"></i>`;
         }
 
+        /* **EVERY ACCOUNT CARRIES ITS NEXT TRADE** (v54). Under each account
+           chip: the risk and RR the next trade is planned at, and what that
+           trade would ask of the float -- for the copier, which routes by it,
+           and for a trade placed by hand, which nothing refuses. The answer
+           comes from `/factory/route`, the same code the router runs. */
+        let routeCard = null;
+        const routeRow = (id) => ((routeCard && routeCard.accounts) || [])
+            .find(r => Number(r.account_id) === Number(id));
+
+        function planRow(id) {
+            const r = routeRow(id);
+            if (!r) return '';
+            const state = !r.live ? (r.ended ? t('finished') : r.locked ? t('held')
+                    : t('not trading'))
+                : r.busy ? t('in a trade')
+                : r.next ? t('takes the next signal')
+                : r.fits ? t('fits') : t('float short');
+            const cls = !r.live ? 'muted' : r.busy ? 'muted' : r.next ? 'good'
+                : r.fits ? 'good' : 'bad';
+            const need = r.need == null ? '\u2014' : fNum(r.need);
+            return `<div class="ls-plan" data-plan="${r.account_id}">
+                <label>${t('risk')} <input type="number" step="0.1" min="0"
+                    data-plan-risk value="${r.risk_pct}"${r.typed ? '' : ' class="dflt"'}>%</label>
+                <label>${t('RR')} <input type="number" step="0.1" min="0"
+                    data-plan-rr value="${r.rr}"${r.typed ? '' : ' class="dflt"'}></label>
+                <span class="ls-calc"><span class="ls-need" title="${escapeHtml(
+                    t('What the float must be able to lose on this trade: K x the reward, the cost on the stake, and the margin.'))}">${
+                    t('need')} ${need}</span> <b class="${cls}">${state}</b>${
+                    r.short_by != null && r.live && !r.busy
+                        ? ` <span class="bad">\u2212${fNum(r.short_by)}</span>` : ''}${
+                    r.rank ? ` <span class="ls-rank">#${r.rank}</span>` : ''}</span>
+            </div>`;
+        }
+
         function renderLineageSwitch(d) {
             const host = document.getElementById('factory-switch');
             const all = (d && d.lineages) || [];
+            // Typing in a plan field: the 2-second poll must not redraw it away.
+            if (host.contains(document.activeElement)
+                && document.activeElement.tagName === 'INPUT') return;
             // The one asked for has ended, so the card is describing another.
             if (factoryFocus && d.lineage
                 && Number(d.lineage.account_id) !== factoryFocus) {
                 factoryFocus = Number(d.lineage.account_id);
             }
-            // One open lineage is the ordinary case and needs no control.
-            if (all.length < 2) {
+            if (!all.length) {
                 host.hidden = true;
                 host.innerHTML = '';
                 factoryFocus = null;
                 return;
             }
+            // One open lineage needs no switch, but still carries its plan.
+            if (all.length < 2) factoryFocus = null;
             const shown = d.lineage ? Number(d.lineage.account_id) : null;
             host.hidden = false;
-            host.innerHTML = all.map(l => `<button type="button"
+            host.innerHTML = all.map(l => `<div class="ls-card${
+                (routeRow(l.account_id) || {}).next ? ' ls-next' : ''}"><button type="button"
                 data-focus="${l.account_id}"
                 class="${l.ended === 'lost' ? 'ended' : l.ended === 'won' ? 'won'
                     : l.blocked ? 'blocked' : ''}"
@@ -5427,7 +5474,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                         + (l.stage === 'funded' ? '\ud83d\udcb0' : '\u25b2') + ' to book it'
                     : `${fNum(l.to_target_pct, 2)}% to target \u00b7 ${
                         fNum(l.to_max_loss_pct, 2)}% to the line`}</span>
-            </button>`).join('');
+            </button>${planRow(l.account_id)}</div>`).join('');
+            translateTree(host);
         }
 
         document.getElementById('factory-switch')
@@ -5435,6 +5483,169 @@ reset ${reset.accounts} account(s) to eval1 and `
                 const b = event.target.closest('button[data-focus]');
                 if (!b) return;
                 focusLineage(Number(b.dataset.focus));
+            });
+
+        document.getElementById('factory-switch')
+            .addEventListener('change', async (event) => {
+                const row = event.target.closest('[data-plan]');
+                if (!row) return;
+                const risk = Number(row.querySelector('[data-plan-risk]').value);
+                const rr = Number(row.querySelector('[data-plan-rr]').value);
+                if (!(risk > 0) || !(rr > 0)) return;
+                const out = await post('/factory/plan', {
+                    account_id: Number(row.dataset.plan), risk_pct: risk, rr });
+                if (out && out.ok) {
+                    toast(t('Next trade saved'), 'good');
+                    event.target.blur();
+                    renderFactory();
+                }
+            });
+
+        /* **WHO TAKES THE NEXT SIGNAL** (v54). The routing rule, its
+           settings, the operator's pick for the next signal, the ranked
+           fleet, and what went wrong: signals nobody could take, a deadlock
+           with the money to add, and every dynamic-K re-strike. */
+        const ROUTE_SETTINGS = [
+            ['routing', 'Routing rule', 'select'],
+            ['factory_route_mode', 'Mode', 'select'],
+            ['tight_at', 'Tight below, x next trades', 'number'],
+            ['route_streak', 'Max streak', 'number'],
+            ['max_open_per_symbol', 'Open per symbol', 'number'],
+            ['float_floor', 'Float floor $', 'number'],
+            ['gate_cost_pct', 'Cost, % of stop', 'number'],
+            ['restrike_mode', 'Dynamic K', 'select'],
+        ];
+        const ROUTE_MODES = [['on', 'on: one account per signal'],
+                             ['shadow', 'shadow: record, copy to all'],
+                             ['off', 'off: copy to all']];
+        const RESTRIKE_MODES = [['on', 'on'], ['shadow', 'shadow: log only'],
+                                ['off', 'off']];
+        const MISSED_WORDS = {
+            float_short: 'the float could not carry it',
+            all_busy: 'every account was in a trade',
+            float_unknown: 'no fresh float reading',
+            factory_symbol_cap: 'enough open on that symbol',
+            factory_firm_opposite: 'opposite side open at the same firm',
+        };
+
+        function renderRoutePanel() {
+            const host = document.getElementById('factory-route');
+            if (!host) return;
+            const c = routeCard;
+            if (!c || !c.ok || !(c.accounts || []).length) {
+                host.hidden = true;
+                return;
+            }
+            if (host.contains(document.activeElement)
+                && ['INPUT', 'SELECT'].includes(document.activeElement.tagName)) return;
+            const pol = (factoryCache && factoryCache.policy) || {};
+            const val = (k) => k === 'routing' ? c.routing
+                : k === 'factory_route_mode' ? c.mode
+                : k === 'tight_at' ? c.tight_at
+                : k === 'route_streak' ? c.streak
+                : k === 'max_open_per_symbol' ? c.max_open_per_symbol
+                : k === 'float_floor' ? c.floor
+                : k === 'gate_cost_pct' ? c.cost_pct
+                : k === 'restrike_mode' ? c.restrike_mode : pol[k];
+            const opts = (k) => k === 'routing'
+                ? c.orders.map(o => [o.value, o.label])
+                : k === 'factory_route_mode' ? ROUTE_MODES : RESTRIKE_MODES;
+            const field = ([k, label, kind]) => `<label class="rp-field"><span>${
+                escapeHtml(t(label))}</span>${kind === 'select'
+                ? `<select data-rp="${k}">${opts(k).map(([v, l]) =>
+                    `<option value="${v}"${String(val(k)) === v ? ' selected' : ''}>${
+                    escapeHtml(t(l))}</option>`).join('')}</select>`
+                : `<input type="number" step="any" data-rp="${k}" value="${
+                    val(k) == null ? '' : val(k)}">`}</label>`;
+            const nxt = c.accounts.find(r => r.next);
+            const name = (r) => `#${r.account_id}${r.login ? ' \u00b7 ' + escapeHtml(r.login) : ''}`;
+            const head = c.mode === 'off'
+                ? `<b class="bad">${t('Routing is off: every signal is copied to every factory account.')}</b>`
+                : !c.known ? `<b class="bad">${t('No fresh float reading: the copier sends nothing to the factory until the hedge agent reports.')}</b>`
+                : nxt ? `${t('Next signal goes to')} <b class="good">${name(nxt)}</b>`
+                : `<b class="bad">${t('No account can take the next signal.')}</b>`;
+            const rule = c.orders.find(o => o.value === c.rule_now) || {};
+            const rows = c.accounts.map(r => `<tr class="${r.next ? 'rp-next' : ''}">
+                <td>${r.rank || ''}</td><td>${name(r)}</td><td>${escapeHtml(r.phase)}</td>
+                <td>${escapeHtml(t(!r.live ? (r.ended ? 'finished' : r.locked ? 'held' : 'not trading')
+                    : r.busy ? 'in a trade' : r.next ? 'takes the next signal'
+                    : r.fits ? 'fits' : 'float short'))}</td>
+                <td class="num">${fNum(r.risk_pct, 2)}% \u00d7 ${fNum(r.rr, 2)}</td>
+                <td class="num">${r.need == null ? '\u2014' : fNum(r.need)}</td>
+                <td class="num">${r.busy ? fNum(r.open_need) : '\u2014'}</td>
+                <td class="num">${r.trades_left == null ? '\u2014' : fNum(r.trades_left, 1)}</td>
+                <td><button type="button" class="btn small" data-rp-override="${r.account_id}"${
+                    !r.live || r.busy ? ' disabled' : ''}>${c.override === r.account_id
+                    ? '\u2713' : '\u25b6'}</button></td></tr>`).join('');
+            const missed = (c.missed || []).slice(0, 5).map(m => `<li>${
+                escapeHtml(String(m.at_ts || '').replace('T', ' ').slice(0, 16))} \u00b7 ${
+                escapeHtml(t(MISSED_WORDS[m.reason] || String(m.reason).replace(/_/g, ' ')))}${
+                m.min_need != null ? ` \u00b7 ${t('need')} ${fNum(m.min_need)} / ${t('free')} ${fNum(m.free)}` : ''}</li>`).join('');
+            const strikes = (c.restrikes || []).slice(0, 5).map(x => `<li>#${x.account_id} \u00b7 ${
+                escapeHtml(x.kind || '')} \u00b7 K ${fNum(x.old_k, 2)} \u2192 ${fNum(x.new_k, 2)}${
+                x.applied ? '' : ' (' + t('shadow') + ')'}</li>`).join('');
+            const html = `<div class="rp-head">${head}
+                <span class="rp-rule">${escapeHtml(t(rule.label || c.rule_now || ''))}${
+                    c.tight ? ` \u00b7 <b class="bad">${t('float tight')}</b>` : ''}</span>
+                <span class="rp-float">${t('free')} <b>${fNum(c.free)}</b> = ${fNum(c.usable)} \u2212 ${
+                    fNum(c.held)} ${t('open')}${c.floor ? ` \u2212 ${fNum(c.floor)} ${t('floor')}` : ''}</span></div>
+                ${c.deadlock_add != null ? `<p class="rp-dead">${t('Float short: add')} $${fNum(c.deadlock_add)}. ${
+                    t('No account\'s next trade fits and nothing open will bring money back.')}</p>` : ''}
+                ${c.override ? `<p class="rp-over">${t('The next signal is sent to')} #${c.override} ${
+                    t('if it fits.')} <button type="button" class="btn small" data-rp-override="">${t('Clear')}</button></p>` : ''}
+                <div class="table-scroll"><table class="rp-table"><thead><tr>
+                    <th>#</th><th>${t('Account')}</th><th>${t('Stage')}</th><th>${t('State')}</th>
+                    <th>${t('Next trade')}</th><th>${t('Need')}</th><th>${t('Holding')}</th>
+                    <th>${t('Trades left')}</th><th>${t('Send next')}</th></tr></thead>
+                    <tbody>${rows}</tbody></table></div>
+                <details class="rp-settings"><summary>${t('Routing settings')}</summary>
+                    <div class="rp-grid">${ROUTE_SETTINGS.map(field).join('')}</div>
+                    <button type="button" class="btn good" data-rp-save>${t('Save routing')}</button>
+                </details>
+                <div class="rp-logs">
+                    <div><h4>${t('Missed signals')} \u00b7 ${c.missed_week} ${t('this week')}</h4>
+                        <ul>${missed || `<li class="muted">${t('none')}</li>`}</ul></div>
+                    <div><h4>${t('Dynamic K')}</h4>
+                        <ul>${strikes || `<li class="muted">${t('no re-strikes yet')}</li>`}</ul></div>
+                </div>`;
+            if (host.dataset.html === html) { host.hidden = false; return; }
+            const open = host.querySelector('details.rp-settings');
+            const wasOpen = !!(open && open.open);
+            host.innerHTML = html;
+            host.dataset.html = html;
+            if (wasOpen) host.querySelector('details.rp-settings').open = true;
+            host.hidden = false;
+            translateTree(host);
+        }
+
+        document.getElementById('factory-route')
+            .addEventListener('click', async (event) => {
+                const o = event.target.closest('[data-rp-override]');
+                if (o) {
+                    const id = o.dataset.rpOverride;
+                    const out = await post('/factory/route/override',
+                        { account_id: id ? Number(id) : null });
+                    if (out && out.ok) {
+                        toast(id ? t('The next signal goes to') + ' #' + id
+                            : t('Override cleared'), 'good');
+                        renderFactory();
+                    }
+                    return;
+                }
+                if (event.target.closest('[data-rp-save]')) {
+                    const host = document.getElementById('factory-route');
+                    const body = {};
+                    host.querySelectorAll('[data-rp]').forEach(el => {
+                        const k = el.dataset.rp;
+                        if (el.tagName === 'SELECT') body[k] = el.value;
+                        else if (el.value !== '') body[k] = Number(el.value);
+                    });
+                    const out = await post('/factory/policy', body);
+                    if (out && out.ok) {
+                        toast(t('Routing saved'), 'good');
+                        renderFactory();
+                    }
+                }
             });
 
         /* **TWO RENDERS RACE AND THE SLOWER ONE WINS.** `renderFactory`
@@ -5499,11 +5710,15 @@ reset ${reset.accounts} account(s) to eval1 and `
         async function renderFactory() {
             if (actionMenuFor) return;            // same rule as the fleet table
             const mine = ++factoryRenderSeq;
-            const d = await getJSON('/factory/state'
-                + (factoryFocus ? '?account_id=' + factoryFocus : ''));
+            const [d, rc] = await Promise.all([
+                getJSON('/factory/state'
+                    + (factoryFocus ? '?account_id=' + factoryFocus : '')),
+                getJSON('/factory/route').catch(() => null)]);
             if (mine !== factoryRenderSeq) return;   // superseded mid-flight
+            routeCard = rc;
             renderLineageSwitch(d);
             factoryCache = d;
+            renderRoutePanel();
             lineageButtons();
             renderNextSteps(d);
             const L = d.lineage, pol = d.policy || {}, eff = d.effectiveness || {};

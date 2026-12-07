@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse
 
 from tradesync.live.copier import wiring
 from tradesync.live.guards import news, safety
-from tradesync.live.hedge import factory, firmlab, hedger, trades
+from tradesync.live.hedge import factory, firmlab, fleetroute, hedger, trades
 from tradesync.live.routes.auth import ACTOR, DASHBOARD, MASTER
 from tradesync.live.db import get_db, now
 
@@ -359,6 +359,33 @@ def float_reserve(body: dict, actor: str = ACTOR):
     """What one account keeps reserved: the full climb, or one trade."""
     with get_db() as conn:
         return _apply(factory.float_reserve(conn, body, actor=actor), conn)
+
+
+# ---------------------------------------------------------------------------
+# Routing: who takes the next signal (v54)
+# ---------------------------------------------------------------------------
+
+@router.get("/factory/route", dependencies=[DASHBOARD])
+def route_card():
+    """Who would take the next signal, every account's next-trade need
+    against the free float, missed signals and recent re-strikes."""
+    with get_db() as conn:
+        return fleetroute.card(conn)
+
+
+@router.post("/factory/route/override")
+def route_override(body: dict, actor: str = ACTOR):
+    """Send the NEXT signal to this account (still gated). null clears."""
+    with get_db() as conn:
+        return _apply(fleetroute.set_override(conn, body.get("account_id"),
+                                              actor=actor), conn)
+
+
+@router.post("/factory/plan")
+def plan_set(body: dict, actor: str = ACTOR):
+    """One account's next trade: risk % and RR, typed on its card."""
+    with get_db() as conn:
+        return _apply(fleetroute.set_plan(conn, body, actor=actor), conn)
 
 
 @router.post("/factory/lineage/edit")

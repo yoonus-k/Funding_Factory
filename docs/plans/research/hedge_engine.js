@@ -1301,8 +1301,38 @@
       counts: { chains: o.chains, fleets: o.fleets, search: o.search } };
   }
 
+  /* **THE PARITY PROBE.** The live router (`src/tradesync/live/hedge/
+     fleetrules.py`) must order a fleet exactly as `rank` does. This builds
+     the smallest fleet `rank`, `tight` and `needFor` read, from plain
+     numbers, and returns what they say. It changes nothing the simulator
+     does; `tests/suites/test_fleet_parity.py` is its only caller.
+     spec: { order, tightAt, streak, floor, bal, cost, last, run,
+             accounts: [{ id, pi, phases: [{target, risk, rr}],
+                          funded: {risk, rr}, prop, target, k, live }] } */
+  function _routeProbe(spec) {
+    const C = Object.assign({}, FLEET, { order: spec.order, tightAt: spec.tightAt,
+      streak: spec.streak, floor: spec.floor || 0, reserve: "trade" });
+    const bank = { bal: spec.bal };
+    const accts = spec.accounts.slice().sort((a, b) => a.id - b.id);
+    const F = { C, accts: [], turn: 0, last: null, run: spec.run || 0, pick: () => 0.5 };
+    accts.forEach((s, i) => {
+      const ph = s.phases.map((x) => Object.assign({}, PART, { cons: 0, dll: 0, dayCap: 0, maxRisk: 0 }, x));
+      const fu = Object.assign({}, FUNDED, { cons: 0, dll: 0, dayCap: 0, maxRisk: 0 }, s.funded);
+      F.accts.push({ F, i, id: s.id, bank, live: s.live !== false, restart: false, waiting: null,
+        pi: s.pi, p: { phases: ph, funded: fu }, prop: s.prop, line: -1000, target: s.target,
+        best: 0, dayPnl: 0, k: s.k, t: Object.assign({}, TRADE, { cost: spec.cost, lots: 0 }) });
+    });
+    const li = F.accts.findIndex((a) => a.id === spec.last);
+    if (li >= 0) { F.turn = (li + 1) % F.accts.length; F.last = F.accts[li]; }
+    const out = rank(F);
+    const needs = {};
+    for (const A of F.accts) { const tr = nextTrade(A); needs[A.id] = tr ? needFor(A, tr) : null; }
+    return { order: out.map((a) => a.id), needs };
+  }
+
   return { PART, FUNDED, PRODUCT, TRADE, FLEET, ORDERS, PRESETS, part, firm, check,
     rng, scramble, kFor, payoutAt, climbTo, payoutFinder, plan, walk, newFleet,
     stepDay, runFleet, runChain, mcChains, mcFleets, calibrate, pct, needFor,
-    nextTrade, gainPerStrike, rank, sessionsOf, wilson, scenario, checkScenario, compare };
+    nextTrade, gainPerStrike, rank, sessionsOf, wilson, scenario, checkScenario, compare,
+    _routeProbe };
 });
