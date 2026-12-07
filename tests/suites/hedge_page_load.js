@@ -113,8 +113,17 @@ if (smoke) {
   $("bCmpRun").onclick(); drain();
   if (/>not run<|out of date/.test(String($("cmpList").innerHTML))) throw new Error("the new scenarios did not run");
   view("curve");
-  if (!/Win rate/.test(String($("crvNote").textContent)) || !/Shape/.test(String($("crvRead").innerHTML))) throw new Error("curve: " + $("crvNote").textContent);
+  if (!/win rate/i.test(String($("crvNote").textContent)) || !/Shape/.test(String($("crvRead").innerHTML))) throw new Error("curve: " + $("crvNote").textContent);
   $("crvX").value = "40"; $("crvX").oninput(); $("crvY").oninput();
+  // plain scenarios, no sweep: every scenario in the list, side by side
+  $("crvSrc").value = "list"; $("crvSrc").onchange();
+  if (!/every scenario in the list/.test(String($("crvNote").textContent))) throw new Error("list curve: " + $("crvNote").textContent);
+  if (!/Best/.test(String($("crvRead").innerHTML)) || !/#1 /.test(String($("crvRead").innerHTML))) throw new Error("list curve read: " + $("crvRead").innerHTML);
+  if (!/#\d/.test(String($("decLegend").innerHTML)) && !/nothing is safe/.test(String($("decLegend").innerHTML))) throw new Error("list decision: " + $("decLegend").innerHTML);
+  // the rule comparison of two scenarios that differ only in the fleet runs the fleet group, not ten zero bars
+  { const g = ($("cWhyN1")._rows || []).map((r) => r.g).join(" | ");
+    if (!/B's sessions and trades a session/.test(g) || /B's fee and size/.test(g)) throw new Error("why groups: " + g); }
+  if (!/same in both, so not run: fee and size/.test(String($("whyHead").textContent))) throw new Error("why did not say what is the same: " + $("whyHead").textContent);
   ["time", "spread", "rules"].forEach(view);
 
 }
