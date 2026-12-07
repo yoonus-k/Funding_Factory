@@ -520,6 +520,30 @@ test("sessions a day x trades a session: 2 x 3 on 3 accounts is two trades each,
   }
   ok(E.check(E.PRESETS.fn1, T(), F({ sessions: 2, perSession: 0 })).length > 0, "0 trades a session refused");
 });
+test("compare: same seeds give the same answer, and the float it finds keeps deadlock under 1 in 100", () => {
+  const sc = { prods: [{ p: E.PRESETS.fn1, t: T() }], mix: [], main: 0,
+    f: F({ n: 3, float: 3000, sessions: 2, perSession: 2, order: "adaptive" }) };
+  const o = { chains: 200, fleets: 120, search: 120 };
+  const a = E.compare(sc, o), b = E.compare(JSON.parse(JSON.stringify(sc)), o);
+  ok(JSON.stringify(a) === JSON.stringify(b), "two runs of one scenario differ");
+  ok(a.need.n1 != null && a.need.at.bad <= 0.01 + 1e-9, "at the float found, deadlock is " + (a.need.at && a.need.at.bad));
+  ok(a.need.n5 == null || a.need.n5 <= a.need.n1, "1 in 20 needs more float than 1 in 100");
+  // the float a step below what it found deadlocks more often than 1 in 100
+  const below = E.mcFleets(E.scenario(sc).list, Object.assign({}, E.scenario(sc).f, { float: a.need.n1 - Math.max(50, Math.round(a.need.n1 / 200 / 50) * 50) }), o.search, 7);
+  ok(below.deadlock + below.liq > 0.01 || a.need.n1 <= 50, "a smaller float would have done");
+  ok(a.curve.length >= 8 && a.curve.every((q, i) => !i || q[0] > a.curve[i - 1][0]), "the curve is not sorted by float");
+  ok(a.N === 3 && a.tpd === 4, "sessions 2 x 2 is 4 trades a day on 3 accounts");
+});
+test("compare: a mixed fleet trades what its mix says, and a bad scenario is refused", () => {
+  const sc = { prods: [{ p: E.PRESETS.fn1, t: T({ tpd: 9 }) }, { p: E.PRESETS.ftmo, t: T() }], mix: [0, 1, 1], main: 0,
+    f: F({ n: 4, sessions: 3, perSession: 1 }) };
+  const v = E.scenario(sc);
+  ok(v.list.map((z) => z.p.name).join() === [E.PRESETS.fn1.name, E.PRESETS.ftmo.name, E.PRESETS.ftmo.name, E.PRESETS.fn1.name].join(), "mix");
+  ok(v.list.every((z) => z.t.tpd === 3), "one account's trades a day is the sessions");
+  ok(E.checkScenario(sc).length === 0, "a good scenario refused");
+  ok(E.checkScenario(Object.assign({}, sc, { f: F({ sessions: 2, perSession: 0 }) })).length > 0, "0 trades a session passed");
+  ok(E.checkScenario({ prods: [] }).length > 0, "an empty scenario passed");
+});
 test("routing: unknown rules are refused", () => {
   ok(E.check(E.PRESETS.fn1, T(), F({ order: "best" })).some((b) => b.field === "routing"), "order");
   ok(E.check(E.PRESETS.fn1, T(), F({ fanout: 0 })).some((b) => b.field === "copies"), "fanout");

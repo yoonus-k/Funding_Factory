@@ -1056,8 +1056,98 @@
     return m.chop ? shortfall / m.chop : null;
   }
 
+  /* ---------- comparing scenarios -------------------------------------- */
+  /* A scenario is everything a run reads: `prods`, one {p, t} per distinct
+     product; `mix`, which product each account trades, by index; `main`,
+     the product the one-lineage figures are for; and `f`, the fleet. Every
+     scenario is run on the SAME seeds (common random numbers), so a
+     difference between two is the settings, not the luck. */
+  function wilson(k, n) {                          // 95% interval of k in n
+    if (!n) return [0, 1];
+    const z = 1.96, q = k / n, d = 1 + z * z / n;
+    const c = (q + z * z / (2 * n)) / d, h = z * Math.sqrt(q * (1 - q) / n + z * z / (4 * n * n)) / d;
+    return [Math.max(0, c - h), Math.min(1, c + h)];
+  }
+  function scenario(sc) {
+    const f = sessionsOf(Object.assign({}, FLEET, sc.f));
+    const s = f.sessions > 0 ? Math.floor(f.sessions) : 0;
+    const prods = sc.prods.map((z) => ({ p: z.p, t: s ? Object.assign({}, z.t, { tpd: s }) : z.t }));
+    const mi = prods[sc.main] ? sc.main : 0, main = prods[mi];
+    const n = Math.max(1, Math.floor(f.n) || 1);
+    const list = Array.from({ length: n }, (_, i) => {
+      const j = sc.mix ? sc.mix[i] : null;
+      return j != null && prods[j] ? prods[j] : main;
+    });
+    return { f, main, list, prods };
+  }
+  function checkScenario(sc) {
+    if (!sc || !Array.isArray(sc.prods) || !sc.prods.length || !sc.f) return [{ field: "scenario", why: "is incomplete" }];
+    const { f, main, prods } = scenario(sc);
+    const bad = check(main.p, main.t, f);
+    for (const z of prods) if (z !== main) for (const b of check(z.p, z.t)) bad.push(b);
+    return bad;
+  }
+  /* o: chains (one lineage), fleets (at its own float), search (each float
+     tried while looking for the float it needs), seed. */
+  function compare(sc, o, tick) {
+    o = Object.assign({ chains: 2000, fleets: 600, search: 300, seed: 7 }, o);
+    const { f, main, list } = scenario(sc);
+    const post = (v) => { if (tick) tick(Math.max(0, Math.min(1, v))); };
+    const bad = (m) => Math.min(1, m.deadlock + m.liq);
+    const pl = plan(main.p, main.t);
+    const mc = mcChains(main.p, main.t, o.chains, o.seed, undefined, (v) => post(0.12 * v));
+    const own = mcFleets(list, f, o.fleets, o.seed, (v) => post(0.12 + 0.2 * v));
+    const free = mcFleets(list, Object.assign({}, f, { float: 1e9 }), o.search, o.seed);
+    // Every float tried is kept: they are the deadlock curve.
+    const seen = new Map(), BUDGET = 28;
+    const at = (x) => {
+      x = Math.max(0, Math.round(x / 50) * 50);
+      if (!seen.has(x)) {
+        seen.set(x, mcFleets(list, Object.assign({}, f, { float: x }), o.search, o.seed));
+        post(0.32 + 0.68 * Math.min(1, seen.size / BUDGET));
+      }
+      return seen.get(x);
+    };
+    const floor = Math.max(0, f.floor || 0);
+    const top = Math.max(floor + 500, Math.ceil((floor + free.drawn.p99 * 1.25) / 50) * 50);
+    // The smallest float whose deadlock share is at or under `lim`: a bisection
+    // on the same seeds, so the share moves with the float and not with luck.
+    const need = (lim, start) => {
+      let hi = start || top, k = 0;
+      while (bad(at(hi)) > lim && k < 6) { hi *= 2; k++; }
+      if (bad(at(hi)) > lim) return null;
+      let lo = floor;
+      const res = Math.max(50, Math.round(hi / 200 / 50) * 50);
+      while (hi - lo > res) {
+        const mid = Math.round((lo + hi) / 2 / 50) * 50;
+        if (mid <= lo || mid >= hi) break;
+        if (bad(at(mid)) <= lim) hi = mid; else lo = mid;
+      }
+      return hi;
+    };
+    const n1 = need(0.01), n5 = need(0.05, n1 || top);
+    const hiC = Math.max(n1 || 0, top);
+    for (let j = 1; j <= 8; j++) at(floor + (hiC - floor) * j / 8);
+    const atNeed = n1 == null ? null : at(n1);
+    post(1);
+    const k = (m) => Math.round(bad(m) * m.n);
+    return {
+      N: list.length, float: f.float, tpd: f.tpd,
+      lineage: { clean: pl.float, score: Number.isFinite(pl.score) ? pl.score : null, payAt: pl.climb,
+        f50: mc.float.p50, f95: mc.float.p95, f99: mc.float.p99, attempts: mc.attempts, grad: mc.graduated,
+        days: mc.days.p50, net: mc.net.mean, lost: mc.net.lost },
+      fleet: { bad: bad(own), ci: wilson(k(own), own.n), grad: own.grad, all: own.all, allShare: own.allShare,
+        perGrad: own.perGrad, d50: own.drawn.p50, d99: own.drawn.p99, net: own.net,
+        missed: own.missed, naked: own.naked, days: own.days },
+      need: { n1, n5, free50: free.drawn.p50, free99: free.drawn.p99,
+        at: atNeed && { bad: bad(atNeed), all: atNeed.all, allShare: atNeed.allShare,
+                        perGrad: atNeed.perGrad, net: atNeed.net } },
+      curve: [...seen.entries()].sort((a, b) => a[0] - b[0]).map(([x, m]) => [x, bad(m)]),
+      counts: { chains: o.chains, fleets: o.fleets, search: o.search } };
+  }
+
   return { PART, FUNDED, PRODUCT, TRADE, FLEET, ORDERS, PRESETS, part, firm, check,
     rng, scramble, kFor, payoutAt, climbTo, payoutFinder, plan, walk, newFleet,
     stepDay, runFleet, runChain, mcChains, mcFleets, calibrate, pct, needFor,
-    nextTrade, gainPerStrike, rank, sessionsOf };
+    nextTrade, gainPerStrike, rank, sessionsOf, wilson, scenario, checkScenario, compare };
 });

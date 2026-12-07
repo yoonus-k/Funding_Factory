@@ -110,6 +110,27 @@ canvas{display:block;width:100%;touch-action:pan-y}
 #day .hd h2{margin:0;flex:1;font-size:1rem}
 #day .tbl td,#day .tbl th{white-space:normal}
 #cLanes{cursor:pointer}
+.scn{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.scn .nm{flex:1 1 160px;width:auto}
+.scn .st{font-size:.74rem;color:var(--ink3)}
+.scn .why{flex:1 1 100%;font-size:.74rem;color:var(--ink3);min-width:0;overflow-wrap:anywhere}
+.scn .why b{color:var(--ink);font-weight:600}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:0 0 auto}
+.sweep{border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:10px;display:grid;gap:8px}
+.swrow{display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr);gap:8px;align-items:start}
+@media (max-width:600px){.swrow{grid-template-columns:minmax(0,1fr)}}
+.swrow label,.swrow .to{display:flex;flex-direction:column;gap:3px;font-size:.72rem;color:var(--ink2);min-width:0}
+.opts{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:.8rem;color:var(--ink)}
+.opts label{display:flex;gap:4px;align-items:center}
+code{font-family:var(--mono);font-size:.74rem;background:var(--sunk);padding:0 .25rem;border-radius:3px}
+textarea{width:100%;font:.74rem/1.4 var(--mono);background:var(--bg);color:var(--ink);border:1px solid var(--line2);border-radius:6px;padding:.4rem;resize:vertical}
+.cmp th{white-space:normal;min-width:104px;vertical-align:bottom}
+.cmp th .hn{font-weight:400;color:var(--ink2)}
+.cmp td small{display:block;font-size:.68rem;color:var(--ink3);font-weight:400}
+.cmp tr.grp td{font-weight:700;color:var(--ink2);text-align:start;padding-top:.9rem;border-bottom:1px solid var(--line2)}
+.cmp td.best{font-weight:700;color:var(--good)}
+#cmpVerdict .lines{margin-bottom:12px;grid-template-columns:minmax(0,1fr)}
+#cmpVerdict .ln b{white-space:normal;text-align:end;font-family:var(--font);font-weight:600}
 </style>
 </head>
 <body>
@@ -124,6 +145,7 @@ canvas{display:block;width:100%;touch-action:pan-y}
       <button data-tab="mc" role="tab">Fleet Monte Carlo</button>
       <button data-tab="curve" role="tab">Float vs accounts</button>
       <button data-tab="rules" role="tab">Routing rules</button>
+      <button data-tab="cmp" role="tab">Compare</button>
     </div>
   </div>
   <div class="cols">
@@ -242,6 +264,46 @@ canvas{display:block;width:100%;touch-action:pan-y}
           <div class="card"><h2>Result per fleet</h2><canvas id="cRuleNet" data-h="230"></canvas><p class="muted">Payouts less fees and hedge cost.</p></div>
         </div>
       </section>
+      <section data-pane="cmp" class="stack" hidden>
+        <div class="card"><h2>Scenarios <i class="i" data-tip="A scenario is a frozen copy of every setting: the product or products, the hedge, the fleet. Every scenario runs on the same seeds, so a difference between two comes from the settings, not from luck. Up to 16.">i</i>
+            <span style="flex:1"></span>
+            <select id="cmpAcc" aria-label="accuracy" style="width:auto"><option value="quick">Quick</option><option value="normal" selected>Normal</option><option value="precise">Precise</option></select>
+            <button class="go" id="bCmpRun">Run</button></h2>
+          <div class="prog"><i id="cmpProg"></i></div>
+          <div class="row"><input type="text" id="cmpName" maxlength="80" placeholder="name (optional)" aria-label="scenario name" style="flex:1;min-width:140px;width:auto">
+            <button type="button" id="bCmpAdd">+ Add the current settings</button>
+            <button type="button" id="bCmpSweep">Sweep a setting</button>
+            <button type="button" id="bCmpIO">Export / import</button>
+            <button type="button" id="bCmpClear">Clear all</button></div>
+          <div id="cmpSweep" class="sweep" hidden>
+            <p class="muted" style="margin:0">Starts from the settings in the panel and makes one scenario for every value, or every pair of values with a second setting. Numbers: <code>1, 2, 3</code>, a range <code>1-5</code>, or <code>start:end:step</code> such as <code>2000:8000:1000</code>.</p>
+            <div class="swrow"><label><span>Change</span><select id="sw1" aria-label="setting to change"></select></label>
+              <div class="to"><span>to</span><input type="text" id="swv1" aria-label="values"><div id="swo1" class="opts"></div></div></div>
+            <div class="swrow"><label><span>and also</span><select id="sw2" aria-label="second setting"></select></label>
+              <div class="to"><span>to</span><input type="text" id="swv2" aria-label="values of the second setting"><div id="swo2" class="opts"></div></div></div>
+            <div class="row"><label class="row muted"><input type="checkbox" id="swRep"> replace the scenarios already here</label>
+              <span class="muted" id="swCount" style="flex:1"></span><button type="button" class="go" id="bSwGo">Make them</button></div>
+            <div id="swErr"></div>
+          </div>
+          <div id="cmpIO" class="sweep" hidden>
+            <textarea id="cmpText" rows="5" aria-label="scenarios as text" spellcheck="false"></textarea>
+            <div class="row"><button type="button" id="bCmpCopy">Copy</button><button type="button" id="bCmpImport">Import what is in the box</button><span class="muted" id="cmpIONote"></span></div>
+          </div>
+          <p class="muted" id="cmpNote"></p>
+          <div id="cmpList"></div></div>
+        <div class="card"><h2>Results</h2>
+          <div id="cmpVerdict"></div>
+          <div id="cmpBody"><p class="muted">Add two or more scenarios, then Run.</p></div></div>
+        <div class="two">
+          <div class="card"><h2>Deadlocked, at every float</h2>
+            <div class="legend" id="cmpLegend"></div>
+            <canvas id="cCmpCurve" data-h="270"></canvas>
+            <p class="muted">Each line is one scenario on the same seeds. The dot is the float it needs for 1 in 100. The dashed lines are 1 in 100 and 1 in 20; above 30% is cut off.</p></div>
+          <div class="card"><h2>Float against time</h2>
+            <canvas id="cCmpPareto" data-h="270"></canvas>
+            <p class="muted">Across: the float each needs for deadlock under 1 in 100. Up: the day every account has graduated, at that float. Lower left is better. A hollow dot is beaten: another scenario needs no more float and finishes no later.</p></div>
+        </div>
+      </section>
     </div>
   </div>
 </div>
@@ -272,9 +334,10 @@ const KEY = "hedgesim.v3";
 const shipped = () => Object.fromEntries(Object.entries(E.PRESETS).map(([k, p]) => [k,
   { p: clone(p), t: Object.assign(clone(E.TRADE),
     { kpol: p.funded.dd === "static" ? "stage" : "dynamic" }) }]));
-/* The page plans live trading: two sessions (Asia, NY), three trades each. */
-const fleetDefaults = () => Object.assign(clone(E.FLEET), { sessions: 2, perSession: 3 });
-let D = { active: "fn2", list: shipped(), f: fleetDefaults(), mix: [], tab: "sum" };
+/* The page plans live trading: two sessions (Asia, NY), three trades each,
+   routed by the rule decided on 7 Dec (contract 4.5): adaptive, tight at 3. */
+const fleetDefaults = () => Object.assign(clone(E.FLEET), { sessions: 2, perSession: 3, order: "adaptive", tightAt: 3 });
+let D = { active: "fn2", list: shipped(), f: fleetDefaults(), mix: [], tab: "sum", cmp: { list: [], res: {}, acc: "normal" } };
 /* One account trades at most once a session, so its trades a day is the
    number of sessions, for every product. */
 function syncT() {
@@ -304,7 +367,7 @@ function load() {
       list[k] = q;
     }
     D = { active: list[s.active] ? s.active : "fn2", list,
-      f: Object.assign(fleetDefaults(), s.f), mix: Array.isArray(s.mix) ? s.mix : [], tab: s.tab || "sum" };
+      f: Object.assign(fleetDefaults(), s.f), mix: Array.isArray(s.mix) ? s.mix : [], tab: s.tab || "sum", cmp: readCmp(s.cmp) };
   } catch (e) { /* a page that cannot remember still works */ }
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(D)); } catch (e) { /* private window */ } }
@@ -1197,6 +1260,661 @@ $("cHeat").addEventListener("pointermove", (e) => {
 $("cHeat").addEventListener("pointerleave", () => hideTip());
 $("cuMax").onchange = () => paintCurve();
 
+/* ---------- compare: scenarios side by side ------------------------------- */
+/* A scenario is a frozen copy of every setting (each product the fleet trades,
+   which account trades which, and the fleet). All of them run on the SAME
+   seeds, so a difference between two is the settings, not the luck. */
+const ACC = { quick: { chains: 500, fleets: 300, search: 150 }, normal: { chains: 2000, fleets: 600, search: 300 },
+  precise: { chains: 5000, fleets: 2000, search: 800 } };
+const MAX_SCN = 16;
+const DD_OPTS = [["static", "static"], ["eod", "end of day"], ["close", "on each close"], ["intraday", "intraday"]];
+const LOCK_OPTS = [[1, "yes"], [0, "no"]];
+let cmpJobs = null, CMPG = null;
+const newId = () => "s" + Date.now().toString(36) + Math.floor(Math.random() * 1e9).toString(36);
+/* Key order is not meaning: two copies of one setting must read the same. */
+const canon = (o) => JSON.stringify(o, (k, v) => v && typeof v === "object" && !Array.isArray(v)
+  ? Object.keys(v).sort().reduce((a, x) => { a[x] = v[x]; return a; }, {}) : v);
+const rkey = (sc) => canon([sc.prods, sc.mix, sc.main, sc.f, ACC[D.cmp.acc]]);
+const setKey = (sc) => canon([sc.prods, sc.mix, sc.main, sc.f]);
+function normScn(s) {
+  if (!s || !Array.isArray(s.prods) || !s.prods.length || !s.f || typeof s.f !== "object") throw new Error("incomplete");
+  const prods = s.prods.map((z) => {
+    if (!z || !z.p || !z.t) throw new Error("incomplete product");
+    const p = Object.assign(clone(E.PRODUCT), clone(z.p));
+    p.phases = (Array.isArray(z.p.phases) ? z.p.phases : []).map(E.part);
+    p.funded = Object.assign({}, E.FUNDED, clone(z.p.funded || {}));
+    return { p, t: Object.assign(clone(E.TRADE), clone(z.t)) };
+  });
+  const n = prods.length, ok = (j) => Number.isInteger(j) && j >= 0 && j < n;
+  return { id: typeof s.id === "string" && s.id ? s.id : newId(), name: String(s.name || "Scenario").slice(0, 80), prods,
+    mix: Array.isArray(s.mix) ? s.mix.map((j) => ok(j) ? j : null) : [], main: ok(s.main) ? s.main : 0,
+    f: Object.assign(clone(E.FLEET), clone(s.f)) };
+}
+function readCmp(c) {
+  const out = { list: [], res: {}, acc: "normal" };
+  if (!c || !Array.isArray(c.list)) return out;
+  out.acc = ACC[c.acc] ? c.acc : "normal";
+  for (const s of c.list.slice(0, MAX_SCN)) { try { out.list.push(normScn(s)); } catch (e) { /* skip it */ } }
+  if (c.res && typeof c.res === "object") for (const sc of out.list) if (c.res[sc.id]) out.res[sc.id] = c.res[sc.id];
+  return out;
+}
+function capture(name) {
+  syncT();
+  const prods = [], idx = new Map();
+  const add = (z) => { const k = canon(z); if (!idx.has(k)) { idx.set(k, prods.length); prods.push(clone(z)); } return idx.get(k); };
+  const main = add(cur());
+  const mix = fleetList().map(add);
+  const sc = normScn({ name: "x", prods, mix, main, f: clone(D.f) });
+  sc.name = (name || summary(sc)).slice(0, 80);
+  return sc;
+}
+function mixText(sc) {
+  const c = new Map();
+  E.scenario(sc).list.forEach((z) => c.set(z.p.name, (c.get(z.p.name) || 0) + 1));
+  return [...c].map(([k, v]) => `${v} × ${k}`).join(", ");
+}
+function summary(sc) {
+  const { f, main, list } = E.scenario(sc), mixed = new Set(list).size > 1;
+  const day = f.sessions > 0 ? `${f.sessions} × ${f.perSession} a day` : `${f.tpd} a day`;
+  return `${mixed ? mixText(sc) : main.p.name} · ${list.length} acc · ${usd(f.float)} · ${day} · ${RULE_NAME[f.order] || f.order}`;
+}
+
+/* What makes a scenario different from #1, in the words of the settings. */
+function flat(o, pre, out) {
+  for (const [k, v] of Object.entries(o)) {
+    if (v && typeof v === "object") flat(v, pre + k + ".", out); else out[pre + k] = v;
+  }
+  return out;
+}
+function view(sc) {
+  const m = sc.prods[sc.main] || sc.prods[0], o = flat({ p: m.p, t: m.t, f: sc.f }, "", {});
+  delete o["p.name"];
+  o["p.phases"] = m.p.phases.length;
+  if (sc.f.sessions > 0) ["t.tpd", "f.tpd", "f.session", "f.overlap", "f.whileOpen"].forEach((k) => { delete o[k]; });
+  o.product = m.p.name; o.fleet = mixText(sc);
+  return o;
+}
+function differs(sc, base) {
+  const a = view(sc), b = view(base), out = [], other = a.product !== b.product;
+  for (const k of [...new Set([...Object.keys(a), ...Object.keys(b)])]) {
+    if (a[k] === b[k]) continue;
+    if (other && (k.startsWith("p.") || k.startsWith("t."))) continue;
+    if (k === "fleet" && (other || !/,/.test(a.fleet + b.fleet))) continue;
+    out.push([k, a[k], b[k]]);
+  }
+  const rank = (k) => k === "product" ? 0 : k === "fleet" ? 1 : 2;
+  return out.sort((x, y) => rank(x[0]) - rank(y[0]));
+}
+const optsFor = (k) => k === "dd" ? DD_OPTS : k === "lock" ? LOCK_OPTS : null;
+function pathInfo(path) {
+  let m;
+  if (path === "product") return ["Product"];
+  if (path === "fleet") return ["Fleet"];
+  if (path === "p.phases") return ["Phases"];
+  if ((m = /^p\.phases\.(\d+)\.(\w+)$/.exec(path))) {
+    const r = RULES.find((x) => x[0] === m[2]);
+    return [(r ? r[1] : m[2]) + ", phase " + (Number(m[1]) + 1), optsFor(m[2])];
+  }
+  if ((m = /^p\.funded\.(\w+)$/.exec(path))) {
+    const r = RULES.find((x) => x[0] === m[1]);
+    if (r) return [r[1] + ", funded", optsFor(m[1])];
+    const q = PAY.find((x) => x[0] === m[1]);
+    return [q ? q[1] : "Funded " + m[1]];
+  }
+  const tbl = { p: TOP, t: HEDGE, f: FLEETF }[path[0]], d = tbl && tbl.find((x) => x[0] === path.slice(2));
+  return d ? [d[1], Array.isArray(d[3]) ? d[3] : null] : [path];
+}
+function valText(v, opts) {
+  if (opts) { const o = opts.find(([a]) => String(a) === String(v)); if (o) return o[1]; }
+  if (typeof v === "number") return String(Math.round(v * 1e4) / 1e4);
+  return v == null ? "—" : String(v);
+}
+
+/* ---- the sweep: one or two settings, every value, every combination ---- */
+const allProds = (fn) => (sc, v) => sc.prods.forEach((z) => fn(z, v));
+function dims() {
+  const c = cur(), out = [];
+  out.push({ id: "product", group: "Product", label: "Product", opts: Object.entries(D.list).map(([k, z]) => [k, z.p.name]),
+    get: () => D.active, apply: (sc, v) => { sc.prods = [clone(D.list[v])]; sc.mix = []; sc.main = 0; } });
+  TOP.forEach(([k, l]) => out.push({ id: "p." + k, group: "Product", label: l, get: () => c.p[k], apply: allProds((z, v) => { z.p[k] = v; }) }));
+  RULES.forEach(([k, l, w]) => {
+    const opts = optsFor(k);
+    out.push({ id: "r." + k, group: "Rules", label: l + ", every stage", opts,
+      get: () => (c.p.phases[0] || c.p.funded)[k],
+      apply: allProds((z, v) => { if (w.includes("s")) z.p.phases.forEach((x) => { x[k] = v; }); if (w.includes("f")) z.p.funded[k] = v; }) });
+    if (w.includes("s")) c.p.phases.forEach((_, i) => out.push({ id: `p.phases.${i}.${k}`, group: "Rules", label: `${l}, phase ${i + 1}`, opts,
+      get: () => c.p.phases[i][k], apply: allProds((z, v) => { if (z.p.phases[i]) z.p.phases[i][k] = v; }) }));
+    if (w.includes("f")) out.push({ id: "p.funded." + k, group: "Rules", label: l + ", funded", opts,
+      get: () => c.p.funded[k], apply: allProds((z, v) => { z.p.funded[k] = v; }) });
+  });
+  PAY.forEach(([k, l]) => out.push({ id: "p.funded." + k, group: "Payout", label: l, get: () => c.p.funded[k], apply: allProds((z, v) => { z.p.funded[k] = v; }) }));
+  HEDGE.forEach((d) => out.push({ id: "t." + d[0], group: "Trading and hedge", label: d[1], opts: Array.isArray(d[3]) ? d[3] : null,
+    get: () => c.t[d[0]], apply: allProds((z, v) => { z.t[d[0]] = v; }) }));
+  FLEETF.forEach((d) => out.push({ id: "f." + d[0], group: "Fleet", label: d[1], opts: Array.isArray(d[3]) ? d[3] : null,
+    get: () => D.f[d[0]], apply: (sc, v) => { sc.f[d[0]] = v; } }));
+  return out;
+}
+const dimById = (id) => dims().find((d) => d.id === id) || null;
+function parseVals(s) {
+  const out = [];
+  for (const raw of String(s || "").split(/[,;]/)) {
+    const tok = raw.trim();
+    if (!tok) continue;
+    let m;
+    if ((m = /^(-?\d*\.?\d+)\s*:\s*(-?\d*\.?\d+)\s*:\s*(\d*\.?\d+)$/.exec(tok))) {
+      const a = Number(m[1]), b = Number(m[2]), st = Number(m[3]);
+      if (!(st > 0) || b < a) return { err: `"${tok}" is start:end:step, with the end at or above the start` };
+      for (let i = 0; i <= 100; i++) { const v = a + i * st; if (v > b + st * 1e-9) break; out.push(Math.round(v * 1e6) / 1e6); }
+    } else if ((m = /^(\d+)\s*-\s*(\d+)$/.exec(tok))) {
+      const a = Number(m[1]), b = Number(m[2]);
+      if (b < a) return { err: `"${tok}": the end is below the start` };
+      for (let v = a; v <= b && out.length <= 100; v++) out.push(v);
+    } else {
+      for (const w of tok.split(/\s+/)) {
+        const v = Number(w);
+        if (w === "" || !Number.isFinite(v)) return { err: `"${w}" is not a number` };
+        out.push(v);
+      }
+    }
+  }
+  const vals = [...new Set(out)];
+  if (!vals.length) return { err: "type at least one value" };
+  if (vals.length > MAX_SCN) return { err: `${vals.length} values, at most ${MAX_SCN}` };
+  return { vals };
+}
+function sweepSide(which) {
+  const d = dimById($("sw" + which).value);
+  if (!d) return { d: null, vals: [] };
+  if (d.opts) {
+    const vals = [...document.querySelectorAll(`#swo${which} input:checked`)].map((el) => d.opts[Number(el.value)]).filter(Boolean);
+    return { d, vals, err: vals.length ? null : "tick at least one choice for " + d.label };
+  }
+  const r = parseVals($("swv" + which).value);
+  return { d, vals: r.vals ? r.vals.map((v) => [v, valText(v)]) : [], err: r.err ? d.label + ": " + r.err : null };
+}
+function buildSweep() {
+  const one = sweepSide(1), two = $("sw2").value ? sweepSide(2) : null;
+  if (!one.d) return { err: "choose a setting to change" };
+  if (one.err) return { err: one.err };
+  if (two) {
+    if (two.err) return { err: two.err };
+    if (two.d.id === one.d.id) return { err: "the two settings are the same" };
+  }
+  let combos = one.vals.map((a) => [[one.d, a]]);
+  if (two) combos = combos.flatMap((c) => two.vals.map((b) => c.concat([[two.d, b]])));
+  const room = MAX_SCN - ($("swRep").checked === true ? 0 : D.cmp.list.length);
+  if (combos.length > room) return { err: `that makes ${combos.length} scenarios and there is room for ${room} (at most ${MAX_SCN})` };
+  return { combos };
+}
+function paintVals(which) {
+  const d = dimById($("sw" + which).value), inp = $("swv" + which), box = $("swo" + which);
+  if (!d) { inp.hidden = true; box.innerHTML = ""; return; }
+  if (d.opts) {
+    inp.hidden = true;
+    box.innerHTML = d.opts.map(([, l], i) => `<label><input type="checkbox" value="${i}" checked>${esc(l)}</label>`).join("");
+  } else {
+    inp.hidden = false; box.innerHTML = "";
+    if (!String(inp.value).trim()) inp.value = which === 1 && d.id === "f.perSession" ? "1, 2, 3, 4, 5" : valText(d.get());
+  }
+}
+function dimOptions(sel, none) {
+  const ds = dims(), groups = [...new Set(ds.map((d) => d.group))];
+  return (none ? `<option value=""${sel ? "" : " selected"}>nothing else</option>` : "") + groups.map((g) =>
+    `<optgroup label="${esc(g)}">${ds.filter((d) => d.group === g).map((d) =>
+      `<option value="${esc(d.id)}"${d.id === sel ? " selected" : ""}>${esc(d.label)}</option>`).join("")}</optgroup>`).join("");
+}
+function paintSweep() {
+  const s1 = dimById($("sw1").value) ? $("sw1").value : "f.perSession";
+  const s2 = dimById($("sw2").value) ? $("sw2").value : "";
+  $("sw1").innerHTML = dimOptions(s1, false); $("sw1").value = s1;
+  $("sw2").innerHTML = dimOptions(s2, true); $("sw2").value = s2;
+  paintVals(1); paintVals(2); countSweep();
+}
+function countSweep() {
+  const b = buildSweep();
+  $("swCount").textContent = b.err ? "" : `makes ${b.combos.length} scenario${b.combos.length > 1 ? "s" : ""}, each with your other settings`;
+  $("swErr").innerHTML = b.err ? `<div class="alert w">${esc(b.err)}</div>` : "";
+  return b;
+}
+[1, 2].forEach((w) => {
+  $("sw" + w).onchange = () => { $("swv" + w).value = ""; paintVals(w); countSweep(); };
+  $("swv" + w).addEventListener("input", countSweep);
+  $("swo" + w).addEventListener("change", countSweep);
+});
+$("swRep").onchange = () => countSweep();
+$("bCmpSweep").onclick = () => { const el = $("cmpSweep"); el.hidden = !el.hidden; if (!el.hidden) paintSweep(); };
+$("bSwGo").onclick = () => {
+  if (problems().length) { cmpNote("Fix the settings marked in red first: the sweep starts from them."); return; }
+  const b = countSweep();
+  if (b.err) return;
+  const base = capture(""), made = [], bad = [];
+  for (const c of b.combos) {
+    const sc = clone(base); sc.id = newId();
+    // A product is chosen first, so the other setting is changed on it.
+    [...c.filter(([d]) => d.id === "product"), ...c.filter(([d]) => d.id !== "product")].forEach(([d, [v]]) => d.apply(sc, v));
+    sc.name = c.map(([d, [, l]]) => d.id === "product" ? l : `${d.label} ${l}`).join(" · ").slice(0, 80);
+    const e = E.checkScenario(sc);
+    if (e.length) bad.push(sc.name + ": " + e.map((x) => x.field + " " + x.why).join(", "));
+    else made.push(normScn(sc));
+  }
+  // All or nothing: half an experiment reads as a whole one.
+  if (bad.length) { $("swErr").innerHTML = `<div class="alert">Nothing made. ${bad.map(esc).join("<br>")}</div>`; return; }
+  if ($("swRep").checked === true) { cmpStopAll(); D.cmp.list = []; D.cmp.res = {}; }
+  D.cmp.list.push(...made);
+  save(); paintCmp();
+  cmpNote(`Made ${made.length} scenario${made.length > 1 ? "s" : ""}. Press Run.`);
+};
+
+/* ---- the list ---- */
+const cmpNote = (s) => { $("cmpNote").textContent = s; };
+function cmpRes(sc) { const x = D.cmp.res[sc.id]; return x && x.r ? { r: x.r, stale: x.key !== rkey(sc) } : null; }
+function statusOf(sc) {
+  if (cmpJobs && cmpJobs.prog.has(sc.id) && cmpJobs.prog.get(sc.id) < 1)
+    return cmpJobs.stops.has(sc.id) ? `running ${Math.round(100 * cmpJobs.prog.get(sc.id))}%` : "waiting";
+  const x = D.cmp.res[sc.id];
+  if (!x) return "not run";
+  if (x.err) return '<span class="bad">' + esc(x.err) + "</span>";
+  if (x.key !== rkey(sc)) return '<span class="warn">run at another accuracy</span>';
+  return '<span class="good">done</span>';
+}
+function paintCmpList() {
+  const L = D.cmp.list, base = L[0];
+  $("cmpList").innerHTML = L.length ? L.map((sc, i) => {
+    let why;
+    if (!i) why = "The one the others are compared with. " + esc(summary(sc));
+    else {
+      const d = differs(sc, base);
+      why = d.length ? "Against #1: " + d.slice(0, 6).map(([k, a, b]) => {
+        const [l, o] = pathInfo(k);
+        return `${esc(l)} <b>${esc(valText(a, o))}</b> (was ${esc(valText(b, o))})`;
+      }).join("; ") + (d.length > 6 ? `; and ${d.length - 6} more` : "") : "The same settings as #1.";
+    }
+    return `<div class="scn"><span class="dot" style="background:${acol(i)}"></span><b>#${i + 1}</b>
+      <input type="text" class="nm" data-cn="${esc(sc.id)}" value="${esc(sc.name)}" maxlength="80" aria-label="name of #${i + 1}">
+      <span class="st" id="st-${esc(sc.id)}">${statusOf(sc)}</span>
+      <button type="button" data-cl="${esc(sc.id)}" title="Put these settings in the panel, so every other tab shows them">Load</button>${
+      i ? `<button type="button" data-cb="${esc(sc.id)}" title="Make it #1, the one the others are compared with">Make #1</button>` : ""}<button type="button" data-cd="${esc(sc.id)}" aria-label="delete #${i + 1}">✕</button>
+      <div class="why">${why}</div></div>`;
+  }).join("") : '<p class="muted">No scenarios yet. Add the settings in the panel, change something and add again, or sweep a setting.</p>';
+}
+$("cmpList").addEventListener("input", (e) => {
+  const id = e.target.dataset && e.target.dataset.cn;
+  const sc = id && D.cmp.list.find((x) => x.id === id);
+  if (!sc) return;
+  sc.name = String(e.target.value).slice(0, 80);
+  save(); paintCmpTable(); if (D.tab === "cmp") drawCmp();
+});
+$("cmpList").addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("button");
+  if (!b) return;
+  const L = D.cmp.list, find = (id) => L.findIndex((x) => x.id === id);
+  if (b.dataset.cl) { const i = find(b.dataset.cl); if (i >= 0) loadScenario(L[i], i); return; }
+  if (b.dataset.cb) { const i = find(b.dataset.cb); if (i > 0) { L.unshift(L.splice(i, 1)[0]); save(); paintCmp(); } return; }
+  if (b.dataset.cd) {
+    if (b.dataset.sure !== "1") {
+      b.dataset.sure = "1"; b.textContent = "Delete?";
+      setTimeout(() => { if (b.isConnected) { b.dataset.sure = ""; b.textContent = "✕"; } }, 3000);
+      return;
+    }
+    const i = find(b.dataset.cd);
+    if (i < 0) return;
+    if (cmpJobs && cmpJobs.stops.has(L[i].id)) { cmpJobs.stops.get(L[i].id)(); cmpJobs.stops.delete(L[i].id); }
+    delete D.cmp.res[L[i].id]; L.splice(i, 1);
+    save(); paintCmp();
+  }
+});
+function loadScenario(sc, i) {
+  if (cmpJobs) { cmpNote("Wait for the run to finish, or stop it, before loading."); return; }
+  const sig = (z) => canon([Object.assign({}, z.p, { name: "" }), Object.assign({}, z.t, { tpd: 0 })]);
+  const keys = sc.prods.map((z) => {
+    const hit = Object.keys(D.list).find((k) => sig(D.list[k]) === sig(z) && D.list[k].p.name === z.p.name)
+      || Object.keys(D.list).find((k) => sig(D.list[k]) === sig(z));
+    if (hit) return hit;
+    const k = "u" + newId(), q = clone(z);
+    if (Object.values(D.list).some((y) => y.p.name === q.p.name)) q.p.name = (q.p.name + " · " + sc.name).slice(0, 60);
+    D.list[k] = q;
+    return k;
+  });
+  D.active = keys[sc.main] || keys[0];
+  D.f = Object.assign(fleetDefaults(), clone(sc.f));
+  const n = Math.max(1, Math.floor(D.f.n) || 1);
+  D.mix = Array.from({ length: n }, (_, j) => {
+    const m = sc.mix[j], k = m != null && keys[m] ? keys[m] : D.active;
+    return k === D.active ? "" : k;
+  });
+  syncT(); paintProfiles(); paintForm(); changed();
+  cmpNote(`#${i + 1} is in the settings now, so every other tab shows it. A product it needed that you did not have was saved under its own name.`);
+}
+$("bCmpAdd").onclick = () => {
+  if (problems().length) { cmpNote("Fix the settings marked in red first."); return; }
+  if (D.cmp.list.length >= MAX_SCN) { cmpNote(`At most ${MAX_SCN} scenarios. Delete one first.`); return; }
+  const sc = capture(String($("cmpName").value || "").trim());
+  const same = D.cmp.list.findIndex((x) => setKey(x) === setKey(sc));
+  if (same >= 0) { cmpNote(`These settings are already #${same + 1}. Change something first.`); return; }
+  D.cmp.list.push(sc); $("cmpName").value = "";
+  save(); paintCmp();
+  cmpNote(`Added as #${D.cmp.list.length}. Change a setting and add again, or sweep one.`);
+};
+$("bCmpClear").onclick = () => {
+  const b = $("bCmpClear");
+  if (!D.cmp.list.length) return;
+  if (b.dataset.sure !== "1") {
+    b.dataset.sure = "1"; b.textContent = "Clear them all?";
+    setTimeout(() => { b.dataset.sure = ""; b.textContent = "Clear all"; }, 3000);
+    return;
+  }
+  b.dataset.sure = ""; b.textContent = "Clear all";
+  cmpStopAll(); D.cmp.list = []; D.cmp.res = {}; save(); paintCmp(); cmpNote("Cleared.");
+};
+$("cmpAcc").onchange = () => { D.cmp.acc = ACC[$("cmpAcc").value] ? $("cmpAcc").value : "normal"; save(); paintCmp(); };
+$("bCmpIO").onclick = () => {
+  const el = $("cmpIO");
+  el.hidden = !el.hidden;
+  if (!el.hidden) $("cmpText").value = JSON.stringify({ hedgeSimScenarios: 1,
+    scenarios: D.cmp.list.map((s) => ({ name: s.name, prods: s.prods, mix: s.mix, main: s.main, f: s.f })) });
+};
+$("bCmpCopy").onclick = () => {
+  const t = $("cmpText");
+  const fallback = () => { try { t.select(); } catch (e) { /* nothing to select */ } $("cmpIONote").textContent = "Selected: press Ctrl+C."; };
+  try {
+    navigator.clipboard.writeText(t.value).then(() => { $("cmpIONote").textContent = "Copied."; }, fallback);
+  } catch (e) { fallback(); }
+};
+$("bCmpImport").onclick = () => {
+  let j;
+  try { j = JSON.parse($("cmpText").value); } catch (e) { $("cmpIONote").textContent = "That is not valid JSON."; return; }
+  const arr = Array.isArray(j) ? j : j && Array.isArray(j.scenarios) ? j.scenarios : null;
+  if (!arr || !arr.length) { $("cmpIONote").textContent = "No scenarios in it."; return; }
+  const made = [], bad = [];
+  arr.forEach((s, k) => {
+    try {
+      const sc = normScn(Object.assign({}, s, { id: "" }));
+      const e = E.checkScenario(sc);
+      if (e.length) bad.push(`#${k + 1} ${sc.name}: ` + e.map((x) => x.field + " " + x.why).join(", ")); else made.push(sc);
+    } catch (e) { bad.push(`#${k + 1}: cannot be read`); }
+  });
+  if (bad.length) { $("cmpIONote").textContent = "Nothing imported. " + bad.join(" | "); return; }
+  if (D.cmp.list.length + made.length > MAX_SCN) { $("cmpIONote").textContent = `That would make ${D.cmp.list.length + made.length}; at most ${MAX_SCN}.`; return; }
+  D.cmp.list.push(...made); save(); paintCmp();
+  $("cmpIONote").textContent = `Imported ${made.length}. Press Run.`;
+};
+
+/* ---- running ---- */
+function cmpStopAll() {
+  if (cmpJobs) for (const stop of cmpJobs.stops.values()) stop();
+  cmpJobs = null;
+  $("bCmpRun").textContent = "Run"; $("cmpProg").style.width = "0";
+}
+function cmpProgress() {
+  if (!cmpJobs) return;
+  let s = 0;
+  for (const v of cmpJobs.prog.values()) s += v;
+  $("cmpProg").style.width = 100 * s / Math.max(1, cmpJobs.prog.size) + "%";
+  for (const id of cmpJobs.prog.keys()) {
+    const sc = D.cmp.list.find((x) => x.id === id), el = $("st-" + id);
+    if (sc && el) el.innerHTML = statusOf(sc);
+  }
+}
+$("bCmpRun").onclick = () => {
+  if (cmpJobs) { cmpStopAll(); paintCmp(); cmpNote("Stopped. What finished is kept."); return; }
+  const todo = D.cmp.list.filter((sc) => { const x = D.cmp.res[sc.id]; return !x || x.err || x.key !== rkey(sc); });
+  if (!todo.length) { cmpNote(D.cmp.list.length ? "Every scenario is up to date at this accuracy." : "Add scenarios first."); return; }
+  const o = ACC[D.cmp.acc], queue = [];
+  for (const sc of todo) {
+    const e = E.checkScenario(sc);
+    if (e.length) D.cmp.res[sc.id] = { key: rkey(sc), err: e.map((x) => x.field + " " + x.why).join(", ") };
+    else queue.push(sc);
+  }
+  if (!queue.length) { save(); paintCmp(); return; }
+  const P = Math.max(1, Math.min(4, ((typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 2) - 1));
+  cmpJobs = { stops: new Map(), prog: new Map(queue.map((sc) => [sc.id, 0])) };
+  const jobs = cmpJobs;
+  $("bCmpRun").textContent = "Stop";
+  cmpNote(`Running ${queue.length} scenario${queue.length > 1 ? "s" : ""}${Math.min(P, queue.length) > 1 ? ", " + Math.min(P, queue.length) + " at a time" : ""}, on the same seeds.`);
+  const next = () => {
+    if (cmpJobs !== jobs) return;
+    const sc = queue.shift();
+    if (!sc) {
+      if (!jobs.stops.size) { cmpJobs = null; $("bCmpRun").textContent = "Run"; $("cmpProg").style.width = "100%"; paintCmp(); cmpNote("Done. Every scenario ran on the same seeds."); }
+      return;
+    }
+    const key = rkey(sc), id = sc.id;
+    const stop = worker((E2, a, post) => E2.compare(a.sc, a.o, post), { sc, o },
+      (v) => { if (cmpJobs !== jobs) return; jobs.prog.set(id, v); cmpProgress(); },
+      (r, err) => {
+        if (cmpJobs !== jobs) return;
+        jobs.stops.delete(id); jobs.prog.set(id, 1);
+        if (D.cmp.list.some((x) => x.id === id)) D.cmp.res[id] = err ? { key, err } : { key, r };
+        save(); paintCmp(); next();
+      });
+    if (cmpJobs === jobs && jobs.prog.get(id) < 1) jobs.stops.set(id, stop);
+  };
+  for (let i = 0; i < P; i++) next();
+  paintCmpList();
+};
+
+/* ---- the results ---- */
+const CMP_FMT = { usd, pct: (v) => pc(v), day: n0, int: n0, num: (v) => v.toFixed(1), x: (v) => v.toFixed(2) };
+const CMP_EPS = { usd: 0.5, pct: 0.0005, x: 0.005, num: 0.05, day: 0.5, int: 0.5 };
+const near = (kind, d) => Math.abs(d) < CMP_EPS[kind];
+/* A gap smaller than this is not a difference at these sample sizes: 2% of
+   the figure, or half a point of a share. */
+const tie = (kind, a, b) => kind === "pct" ? Math.abs(a - b) < 0.005 : Math.abs(a - b) <= 0.02 * Math.max(Math.abs(a), Math.abs(b), 1e-9) || near(kind, a - b);
+function dlt(kind, d) {
+  const s = d > 0 ? "+" : "−", a = Math.abs(d);
+  if (kind === "usd") return s + "$" + Math.round(a).toLocaleString("en-US");
+  if (kind === "pct") return s + (100 * a).toFixed(1) + " pt";
+  if (kind === "x") return s + a.toFixed(2);
+  if (kind === "num") return s + a.toFixed(1);
+  return s + Math.round(a);
+}
+/* [label, value, kind, better (+1 higher, -1 lower, 0 neither), why, extra] */
+const CROWS = [
+  ["One lineage: the main product on its own"],
+  ["Float, clean run", (r) => r.lineage.clean, "usd", -1, "What one clean run draws, with no friction."],
+  ["Score", (r) => r.lineage.score, "x", 1, "What a funded 1% pays over what hedging it costs. 1 or less can never pay."],
+  ["Float, typical", (r) => r.lineage.f50, "usd", -1],
+  ["Float, 1 in 100", (r) => r.lineage.f99, "usd", -1],
+  ["Challenges bought, average", (r) => r.lineage.attempts, "num", -1],
+  ["Graduates", (r) => r.lineage.grad, "pct", 1],
+  ["Days to graduate, typical", (r) => r.lineage.days, "day", -1],
+  ["Average result", (r) => r.lineage.net, "usd", 1, "Payouts less fees and hedge cost, per lineage."],
+  ["The fleet at its own float"],
+  ["Accounts", (r) => r.N, "int", 0],
+  ["Float", (r) => r.float, "usd", 0],
+  ["Trades a day", (r) => r.tpd, "int", 0],
+  ["Deadlocked or liquidated", (r) => r.fleet.bad, "pct", -1, "Under it, the 95% range. Two scenarios whose ranges overlap may not really differ: run Precise to tell them apart.", "ci"],
+  ["Accounts that graduate", (r) => r.fleet.grad / r.N, "pct", 1],
+  ["All graduated, day", (r) => r.fleet.all, "day", -1, "The typical day the last account graduated, in fleets where every account did.", "share"],
+  ["Days per graduation", (r) => r.fleet.perGrad, "day", -1],
+  ["Float drawn, typical", (r) => r.fleet.d50, "usd", -1],
+  ["Float drawn, 1 in 100", (r) => r.fleet.d99, "usd", -1],
+  ["Result per fleet", (r) => r.fleet.net, "usd", 1, "Payouts less fees and hedge cost, average per fleet."],
+  ["Signals not taken, per fleet", (r) => r.fleet.missed, "num", -1, "Setups no free account could take: every account was in a trade, waiting, or done."],
+  ["Unhedged trades, per fleet", (r) => r.fleet.naked, "num", -1],
+  ["The float it needs"],
+  ["Deadlock under 1 in 100", (r) => r.need.n1, "usd", -1, "The smallest float where at most 1 fleet in 100 deadlocks. Found by halving on the same seeds.", "never"],
+  ["Deadlock under 1 in 20", (r) => r.need.n5, "usd", -1, "", "never"],
+  ["Per account", (r) => r.need.n1 == null ? null : r.need.n1 / r.N, "usd", -1],
+  ["Drawn with no limit, 1 in 100", (r) => r.need.free99, "usd", -1, "On a float that never runs short, what it would draw. With the gate, accounts wait instead, so less is needed."],
+  ["At that float: all graduated, day", (r) => r.need.at && r.need.at.all, "day", -1, "", "shareAt"],
+  ["At that float: days per graduation", (r) => r.need.at && r.need.at.perGrad, "day", -1],
+  ["At that float: result per fleet", (r) => r.need.at && r.need.at.net, "usd", 1],
+];
+const tag = (i) => `#${i + 1}`;
+function cmpPoints(R) {
+  const pts = [];
+  R.forEach((x, i) => { if (x && !x.stale && x.r.need.n1 != null && x.r.need.at && x.r.need.at.all != null) pts.push({ i, x: x.r.need.n1, y: x.r.need.at.all }); });
+  for (const p of pts) p.by = pts.filter((q) => q !== p && q.x <= p.x && q.y <= p.y && (q.x < p.x || q.y < p.y)).map((q) => q.i);
+  return pts;
+}
+function paintCmpTable() {
+  const L = D.cmp.list;
+  if (!L.length) { $("cmpBody").innerHTML = '<p class="muted">Add two or more scenarios, then Run.</p>'; $("cmpVerdict").innerHTML = ""; return; }
+  const R = L.map(cmpRes);
+  if (!R.some(Boolean)) { $("cmpBody").innerHTML = '<p class="muted">Press Run. Every scenario runs on the same seeds.</p>'; $("cmpVerdict").innerHTML = ""; return; }
+  const head = `<tr><th></th>${L.map((sc, i) => `<th${R[i] && R[i].stale ? ' class="stale"' : ""}><span class="dot" style="background:${acol(i)}"></span> ${tag(i)}<br><span class="hn">${esc(sc.name)}</span></th>`).join("")}</tr>`;
+  const body = CROWS.map(([label, get, kind, better, why, extra]) => {
+    if (!get) return `<tr class="grp"><td colspan="${L.length + 1}">${esc(label)}</td></tr>`;
+    const vals = R.map((x) => { if (!x) return null; const v = get(x.r); return v == null || !Number.isFinite(v) ? null : v; });
+    const live = vals.filter((v, i) => v != null && !R[i].stale);
+    let best = null;
+    if (better && live.length > 1) {
+      const b = better > 0 ? Math.max(...live) : Math.min(...live);
+      if (live.some((v) => !tie(kind, v, b))) best = b;
+    }
+    const b0 = R[0] && !R[0].stale ? vals[0] : null;
+    return `<tr><td>${esc(label)}${tip(why)}</td>${vals.map((v, i) => {
+      const x = R[i];
+      if (!x) return '<td class="muted">—</td>';
+      let s = v == null ? (extra === "never" ? "never" : "—") : CMP_FMT[kind](v);
+      if (extra === "ci" && v != null) s += `<small>${pc(x.r.fleet.ci[0])} – ${pc(x.r.fleet.ci[1])}</small>`;
+      if (extra === "share" && v != null && x.r.fleet.allShare < 0.995) s += `<small>in ${pc(x.r.fleet.allShare, 0)} of fleets</small>`;
+      if (extra === "shareAt" && v != null && x.r.need.at.allShare < 0.995) s += `<small>in ${pc(x.r.need.at.allShare, 0)} of fleets</small>`;
+      if (i > 0 && !x.stale && v != null && b0 != null && !near(kind, v - b0)) {
+        const d = v - b0, good = better && !tie(kind, v, b0) ? (d > 0) === (better > 0) : null;
+        s += `<small class="${good == null ? "" : good ? "good" : "bad"}">${dlt(kind, d)} vs #1</small>`;
+      }
+      const cls = [best != null && !x.stale && v != null && tie(kind, v, best) ? "best" : "", x.stale ? "stale" : ""].filter(Boolean).join(" ");
+      return `<td${cls ? ` class="${cls}"` : ""}>${s}</td>`;
+    }).join("")}</tr>`;
+  }).join("");
+  const o = ACC[D.cmp.acc], err = (n) => (196 * Math.sqrt(0.01 * 0.99 / n)).toFixed(1);
+  $("cmpBody").innerHTML = `<div class="scroll"><table class="tbl cmp">${head}${body}</table></div>
+    <p class="muted">Green is the best in its row, and every figure within 2% of it (half a point for a share), because a gap that small is not a difference at these sample sizes. Under a figure, its change against #1; grey when it is that small. ${esc(D.cmp.acc[0].toUpperCase() + D.cmp.acc.slice(1))}: ${n0(o.chains)} lineages, ${n0(o.fleets)} fleets at each scenario's float, and ${n0(o.search)} fleets at every float tried while looking for the float it needs. At ${n0(o.search)} fleets, 1 in 100 is ±${err(o.search)} points, so floats within a step or two of each other are a tie.</p>`;
+  paintVerdict(R);
+}
+function paintVerdict(R) {
+  const L = D.cmp.list, pts = cmpPoints(R), name = (i) => `${tag(i)} ${esc(L[i].name)}`;
+  const fresh = R.map((x, i) => x && !x.stale ? i : -1).filter((i) => i >= 0);
+  if (fresh.length < 2) { $("cmpVerdict").innerHTML = ""; return; }
+  const lines = [];
+  // Every scenario within a tie of the best, not just the first one found.
+  const pick = (get, dir, kind) => {
+    const vs = fresh.map((i) => [i, get(R[i].r)]).filter(([, v]) => v != null);
+    if (!vs.length) return [];
+    const bv = dir < 0 ? Math.min(...vs.map((q) => q[1])) : Math.max(...vs.map((q) => q[1]));
+    return vs.filter(([, v]) => tie(kind, v, bv)).map(([i]) => i);
+  };
+  const say = (ids, fmt) => ids.map((i) => `${name(i)} · ${fmt(R[i].r)}`).join("; ");
+  const f1 = pick((r) => r.need.n1, -1, "usd");
+  if (f1.length) lines.push(ln("Least float, deadlock under 1 in 100", say(f1, (r) => usd(r.need.n1))));
+  const t1 = pick((r) => r.need.at && r.need.at.all, -1, "day");
+  if (t1.length) lines.push(ln("Soonest all graduated, at the float it needs", say(t1, (r) => "day " + n0(r.need.at.all))));
+  const g1 = pick((r) => r.need.at && r.need.at.net, 1, "usd");
+  if (g1.length) lines.push(ln("Best result per fleet, at that float", say(g1, (r) => usd(r.need.at.net))));
+  const top = pts.filter((p) => !p.by.length), low = pts.filter((p) => p.by.length);
+  if (top.length) lines.push(ln("Not beaten on float and time", top.map((p) => name(p.i)).join(", "), "good",
+    "No other scenario needs less float AND has every account graduated sooner. Choosing among these is choosing how much float a day saved is worth."));
+  if (low.length) lines.push(ln("Beaten", low.map((p) => `${tag(p.i)} by ${p.by.map(tag).join(", ")}`).join("; "), "bad",
+    "Another scenario needs no more float and finishes no later, and is better on at least one."));
+  const never = fresh.filter((i) => R[i].r.need.n1 == null);
+  if (never.length) lines.push(ln("No float keeps deadlock under 1 in 100", never.map(name).join(", "), "bad"));
+  $("cmpVerdict").innerHTML = lines.length ? `<div class="lines">${lines.join("")}</div>` : "";
+}
+function drawCmp() {
+  const L = D.cmp.list;
+  $("cmpLegend").innerHTML = L.map((sc, i) => `<span><i style="background:${acol(i)}"></i>${tag(i)} ${esc(sc.name)}</span>`).join("");
+  const R = L.map((sc) => { const x = cmpRes(sc); return x && !x.stale ? x.r : null; });
+  CMPG = null;
+  if (!R.some(Boolean)) { blank($("cCmpCurve"), "Press Run"); blank($("cCmpPareto"), "Press Run"); return; }
+  // Up to a little past the largest float any scenario needs: where the lines part.
+  const ends = R.filter(Boolean).map((r) => r.curve.length ? r.curve[r.curve.length - 1][0] : 1);
+  const needs = R.filter((r) => r && r.need.n1 != null).map((r) => r.need.n1);
+  const YT = 0.3, maxX = Math.max(1, needs.length ? Math.min(Math.max(...ends), Math.max(...needs) * 1.6) : Math.max(...ends));
+  const nx = nice(0, maxX);
+  const f = frame($("cCmpCurve"), 0, YT, (v) => pc(v, 0), (w) => {
+    const out = [];
+    for (let v = 0; v <= nx.hi + nx.step / 2; v += nx.step) out.push([PAD.l + v / nx.hi * span(w), usd(v)]);
+    return out;
+  });
+  if (f) {
+    const X = (v) => PAD.l + v / nx.hi * span(f.w);
+    f.x.save(); f.x.beginPath(); f.x.rect(PAD.l, PAD.t, span(f.w), f.h - PAD.t - PAD.b); f.x.clip();
+    [0.01, 0.05].forEach((v) => stroke(f.x, [[PAD.l, f.Y(v)], [f.w - PAD.r, f.Y(v)]], CSS("--ink3"), 1.1, [4, 3]));
+    R.forEach((r, i) => { if (r) stroke(f.x, r.curve.map(([x, b]) => [X(x), f.Y(b)]), acol(i), 2.2); });
+    R.forEach((r, i) => {
+      if (!r || r.need.n1 == null) return;
+      f.x.fillStyle = acol(i); f.x.strokeStyle = CSS("--panel"); f.x.lineWidth = 1.5;
+      f.x.beginPath(); f.x.arc(X(r.need.n1), f.Y(r.need.at ? r.need.at.bad : 0.01), 4.5, 0, 7); f.x.fill(); f.x.stroke();
+    });
+    f.x.restore();
+    CMPG = { hi: nx.hi };
+  }
+  const pts = cmpPoints(L.map(cmpRes)), cv = $("cCmpPareto");
+  if (!pts.length) { blank(cv, "No scenario has every account graduating at the float it needs"); return; }
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  const px = Math.max(250, (Math.max(...xs) - Math.min(...xs)) * 0.15), py = Math.max(5, (Math.max(...ys) - Math.min(...ys)) * 0.18);
+  const gx = nice(Math.max(0, Math.min(...xs) - px), Math.max(...xs) + px);
+  const g = frame(cv, Math.max(0, Math.min(...ys) - py), Math.max(...ys) + py, (v) => n0(v), (w) => {
+    const out = [];
+    for (let v = gx.lo; v <= gx.hi + gx.step / 2; v += gx.step) out.push([PAD.l + (v - gx.lo) / (gx.hi - gx.lo) * span(w), usd(v)]);
+    return out;
+  });
+  if (!g) return;
+  const X = (v) => PAD.l + (v - gx.lo) / (gx.hi - gx.lo) * span(g.w);
+  g.x.font = "11px " + CSS("--font"); g.x.textBaseline = "middle";
+  for (const p of pts) {
+    p.px = X(p.x); p.py = g.Y(p.y);
+    g.x.beginPath(); g.x.arc(p.px, p.py, 7, 0, 7);
+    g.x.lineWidth = 2.2; g.x.strokeStyle = acol(p.i);
+    g.x.fillStyle = p.by.length ? CSS("--panel") : acol(p.i);
+    g.x.fill(); g.x.stroke();
+  }
+  // Labels go where they cover neither a dot nor another label.
+  const boxes = pts.map((p) => [p.px - 8, p.py - 8, p.px + 8, p.py + 8]);
+  const hit = (b) => boxes.some((q) => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]);
+  g.x.fillStyle = CSS("--ink2");
+  for (const p of pts) {
+    const t = tag(p.i), tw = g.x.measureText(t).width;
+    const tries = [];
+    for (const dy of [0, -13, 13, -26, 26, -39, 39]) for (const side of [1, -1]) tries.push([side, dy]);
+    let put = null;
+    for (const [side, dy] of tries) {
+      const x0 = side > 0 ? p.px + 10 : p.px - 10 - tw, b = [x0, p.py + dy - 6, x0 + tw, p.py + dy + 6];
+      if (x0 < PAD.l || x0 + tw > g.w - 2 || hit(b)) continue;
+      put = [x0, dy, b]; break;
+    }
+    if (!put) { const x0 = p.px + 10; put = [x0, 0, [x0, p.py - 6, x0 + tw, p.py + 6]]; }
+    boxes.push(put[2]);
+    g.x.textAlign = "left";
+    if (put[1]) stroke(g.x, [[p.px, p.py], [put[0] + (put[0] > p.px ? 0 : tw), p.py + put[1]]], CSS("--line2"), 1);
+    g.x.fillText(t, put[0], p.py + put[1]);
+  }
+  if (CMPG) CMPG.pts = pts; else CMPG = { pts };
+}
+$("cCmpCurve").addEventListener("pointermove", (e) => {
+  if (!CMPG || !CMPG.hi) return;
+  const b = $("cCmpCurve").getBoundingClientRect(), x = (e.clientX - b.left - PAD.l) / span(b.width) * CMPG.hi;
+  if (x < 0) { hideTip(); return; }
+  const at = (c) => {
+    if (!c.length) return null;
+    if (x <= c[0][0]) return c[0][1];
+    for (let k = 1; k < c.length; k++) if (x <= c[k][0]) return c[k - 1][1] + (c[k][1] - c[k - 1][1]) * (x - c[k - 1][0]) / Math.max(1e-9, c[k][0] - c[k - 1][0]);
+    return c[c.length - 1][1];
+  };
+  const rows = D.cmp.list.map((sc, i) => { const r = cmpRes(sc); return r && !r.stale ? kv(`${tag(i)} ${esc(sc.name)}`, pc(at(r.r.curve))) : ""; }).join("");
+  showTip(`<div class="h">deadlocked at ${usd(x)}</div>` + rows, e);
+});
+$("cCmpPareto").addEventListener("pointermove", (e) => {
+  if (!CMPG || !CMPG.pts) return;
+  const b = $("cCmpPareto").getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top;
+  let best = null, bd = 26 * 26;
+  for (const p of CMPG.pts) { const d = (p.px - mx) ** 2 + (p.py - my) ** 2; if (d < bd) { bd = d; best = p; } }
+  if (!best) { hideTip(); return; }
+  const sc = D.cmp.list[best.i], r = cmpRes(sc).r;
+  showTip(`<div class="h">${tag(best.i)} ${esc(sc.name)}</div>` + kv("float, deadlock under 1 in 100", usd(r.need.n1))
+    + kv("all graduated, day", n0(r.need.at.all)) + kv("days per graduation", n0(r.need.at.perGrad))
+    + kv("result per fleet", usd(r.need.at.net)) + kv("accounts", r.N)
+    + (best.by.length ? kv("beaten by", best.by.map(tag).join(", ")) : kv("beaten", "no")), e);
+});
+["cCmpCurve", "cCmpPareto"].forEach((id) => $(id).addEventListener("pointerleave", () => hideTip()));
+function paintCmp() {
+  $("cmpAcc").value = D.cmp.acc;
+  paintCmpList(); paintCmpTable();
+  if (D.tab === "cmp") drawCmp();
+}
+
 /* ---------- hover --------------------------------------------------------- */
 function showTip(html, e) {
   const t = $("tip");
@@ -1425,7 +2143,7 @@ function answer() {
   paintCurve();
 }
 function showTab(name) {
-  if (!["sum", "run", "fleet", "mc", "curve", "rules"].includes(name)) name = "sum";
+  if (!["sum", "run", "fleet", "mc", "curve", "rules", "cmp"].includes(name)) name = "sum";
   D.tab = name; save();
   document.querySelectorAll("[data-pane]").forEach((el) => { el.hidden = el.dataset.pane !== name; });
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
@@ -1439,6 +2157,7 @@ function redraw() {
   else if (D.tab === "fleet") { drawFleet(); drawDayChart(); }
   else if (D.tab === "curve") drawCurve();
   else if (D.tab === "rules") drawRules();
+  else if (D.tab === "cmp") drawCmp();
   else drawFM();
 }
 $("tabs").onclick = (e) => { const b = e.target.closest("button"); if (b) showTab(b.dataset.tab); };
@@ -1450,7 +2169,7 @@ new MutationObserver(redraw).observe(document.documentElement, { attributes: tru
 load();
 $("rseed").value = 7; $("fseed").value = D.f.seed;
 $("bStop").disabled = true;
-paintProfiles(); paintForm(); showTab(D.tab); answer();
+paintProfiles(); paintForm(); paintCmp(); showTab(D.tab); answer();
 })();
 </script>
 </body>

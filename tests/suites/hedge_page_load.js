@@ -68,6 +68,24 @@ if (smoke) {
   ["cPer", "cDead", "cDays", "cCurve", "cHeat"].forEach((id) => $(id).fire("pointermove", ev(200, 30)));
   $("fmN").value = "200"; $("bRules").onclick(); drain(); must("ruBody", "rules");
   if (!/Closest to done/.test(String($("ruBody").innerHTML))) throw new Error("the rules did not paint");
+  // Compare: the current settings, then a sweep of trades a session, on Quick.
+  $("bCmpAdd").onclick();
+  if (!/#1/.test(String($("cmpList").innerHTML))) throw new Error("adding a scenario listed nothing");
+  $("cmpSweep").hidden = true; $("bCmpSweep").onclick();
+  $("sw1").value = "f.perSession"; $("swv1").value = "1, 3"; $("sw2").value = ""; $("swRep").checked = false;
+  $("bSwGo").onclick();
+  if (/class="alert/.test(String($("swErr").innerHTML))) throw new Error("sweep: " + $("swErr").innerHTML);
+  if (!/#3/.test(String($("cmpList").innerHTML))) throw new Error("the sweep made no scenarios");
+  $("cmpAcc").value = "quick"; $("cmpAcc").onchange();
+  $("bCmpRun").onclick(); drain(); must("cmpBody", "compare");
+  const cb = String($("cmpBody").innerHTML);
+  if (!/Deadlocked or liquidated/.test(cb) || !/Deadlock under 1 in 100/.test(cb)) throw new Error("the comparison did not paint");
+  if (!/Not beaten|Beaten/.test(String($("cmpVerdict").innerHTML))) throw new Error("no verdict");
+  if (/>not run</.test(String($("cmpList").innerHTML))) throw new Error("a scenario did not run");
+  $("tabs").onclick({ target: { closest: () => ({ dataset: { tab: "cmp" } }) } });
+  $("cCmpCurve").fire("pointermove", ev(300, 40)); $("cCmpPareto").fire("pointermove", ev(300, 40));
+  $("cmpIO").hidden = true; $("bCmpIO").onclick(); $("bCmpImport").onclick();
+  if (!/Imported 3/.test(String($("cmpIONote").textContent))) throw new Error("import: " + $("cmpIONote").textContent);
 
 }
 console.log(smoke ? "page loads and its main buttons work" : "page loads without errors");
