@@ -66,6 +66,17 @@ details>summary{cursor:pointer;font-size:.8rem;font-weight:600;color:var(--ink2)
 .rules td:first-child{white-space:nowrap}
 .rules input,.rules select{padding:.24rem .3rem;font-size:.76rem;min-width:58px}
 .scroll{overflow-x:auto}
+.mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+.mcard{border:1px solid var(--line);border-radius:10px;padding:8px 10px 6px;background:var(--sunk);cursor:pointer;min-width:0}
+.mcard:hover{border-color:var(--line2)}
+.mcard.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.mcard h3{margin:0 0 2px;font-size:.78rem;font-weight:650;line-height:1.25}
+.mcard .mb{font-size:.72rem;color:var(--ink3);margin-bottom:2px;min-height:1em}
+.mcard .mb b{color:var(--good);font-weight:650}
+.score td,.score th{min-width:86px}
+.score td:first-child{min-width:220px;white-space:normal}
+.score td.sc{color:#fff;font-weight:600}
+.score tr.tot td{border-top:2px solid var(--line2);font-weight:700}
 .i{display:inline-flex;width:14px;height:14px;border:1px solid currentColor;border-radius:50%;
   align-items:center;justify-content:center;font-size:9px;font-weight:700;opacity:.55;cursor:help;
   flex:0 0 auto;font-style:normal;margin-inline-start:4px;vertical-align:middle}
@@ -102,14 +113,25 @@ canvas{display:block;width:100%;touch-action:pan-y}
 #tip div{display:flex;justify-content:space-between;gap:16px}
 #tip div.h{font-weight:700;display:block;margin-bottom:3px}
 [hidden]{display:none!important}
-#day{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;
+#day{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);display:flex;align-items:flex-start;justify-content:center;
   padding:max(16px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) max(16px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
 #day .box{background:var(--panel);border:1px solid var(--line2);border-radius:12px;max-width:820px;width:100%;
-  max-height:100%;overflow:auto;padding:14px 16px;box-shadow:0 12px 40px rgba(0,0,0,.35)}
-#day .hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+  overflow:auto;padding:0 16px 14px;box-shadow:0 12px 40px rgba(0,0,0,.35);margin-top:4vh;max-height:calc(100% - 4vh)}
+/* The box opens at a fixed height from the top and grows DOWN only; its
+   title and buttons stay put while what is under them scrolls. */
+#day .hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 -16px 10px;padding:14px 16px 10px;
+  position:sticky;top:0;z-index:2;background:var(--panel);border-bottom:1px solid var(--line)}
 #day .hd h2{margin:0;flex:1;font-size:1rem}
 #day .tbl td,#day .tbl th{white-space:normal}
 #cLanes{cursor:pointer}
+canvas{touch-action:pan-y}
+canvas.zon{outline:1px dashed var(--line2);outline-offset:2px}
+body.zdrag,body.zdrag canvas{cursor:grabbing!important;user-select:none}
+#zbadge{position:fixed;z-index:70;font-size:.72rem;background:var(--panel);border:1px solid var(--line2);border-radius:7px;
+  padding:3px 4px 3px 8px;color:var(--ink2);font-variant-numeric:tabular-nums;display:flex;gap:8px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+#zbadge button{font-size:.72rem;padding:2px 8px}
+#zhint{position:fixed;z-index:70;max-width:290px;font-size:.74rem;background:var(--panel);border:1px solid var(--line2);border-radius:8px;
+  padding:6px 9px;color:var(--ink2);box-shadow:0 6px 18px rgba(0,0,0,.3);pointer-events:none}
 .scn{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
 .scn .nm{flex:1 1 160px;width:auto}
 .scn .st{font-size:.74rem;color:var(--ink3)}
@@ -337,11 +359,26 @@ textarea{width:100%;font:.74rem/1.4 var(--mono);background:var(--bg);color:var(-
             </div>
           </div>
           <div id="cv-curve" hidden>
-            <div class="row" style="margin-bottom:8px"><label class="row muted" style="flex:1">Read <select id="crvSrc" style="flex:1" aria-label="which scenarios"></select></label>
-              <label class="row muted" style="flex:1">Figure <select id="crvMetric" style="flex:1" aria-label="figure"></select></label></div>
+            <div class="row" style="margin-bottom:8px"><label class="row muted" style="flex:1">Read <select id="crvSrc" style="flex:1" aria-label="which scenarios"></select></label></div>
             <p class="muted" id="crvNote"></p>
+            <div class="legend" id="crvLegend"></div>
+            <h2>Every figure at once</h2>
+            <p class="muted" id="gridNote"></p>
+            <div class="mgrid" id="crvGrid"></div>
+            <h2 style="margin-top:16px">Scorecard</h2>
+            <p class="muted" id="scoreNote"></p>
+            <div class="scroll"><table class="tbl score" id="crvScore"></table></div>
+            <div class="two" style="margin-top:16px">
+              <div><h2>Profile</h2><canvas id="cRadar" data-h="360"></canvas><p class="muted" id="radarNote"></p></div>
+              <div><h2>Trade-off</h2>
+                <div class="row" style="margin-bottom:6px"><label class="row muted">Across <select id="toX" style="width:auto" aria-label="across"></select></label>
+                  <label class="row muted">Up <select id="toY" style="width:auto" aria-label="up"></select></label></div>
+                <canvas id="cTrade" data-h="320"></canvas><p class="muted" id="tradeNote"></p></div>
+            </div>
+            <h2 style="margin-top:16px">Close-up</h2>
+            <div class="row" style="margin-bottom:8px"><label class="row muted" style="flex:1">Figure <select id="crvMetric" style="flex:1" aria-label="figure"></select></label></div>
+            <p class="muted" id="crvCap"></p>
             <div id="crv-c1"><canvas id="cCurveFit" data-h="290"></canvas>
-              <p class="muted" id="crvCap"></p>
               <div id="crvRead"></div></div>
             <div id="crv-c2" hidden>
               <div class="row" style="margin-bottom:6px"><label class="row muted">Draw a line where it crosses <input type="number" step="any" id="mapLevel" style="width:180px" placeholder="e.g. your float"></label></div>
@@ -396,6 +433,8 @@ textarea{width:100%;font:.74rem/1.4 var(--mono);background:var(--bg);color:var(-
   </div>
 </div>
 <div id="tip" hidden></div>
+<div id="zbadge" hidden></div>
+<div id="zhint" hidden>Click the chart, then scroll to zoom (Shift: the value axis). Drag to move, drag an axis to stretch it, double-click to reset. Ctrl + scroll or a pinch zooms without clicking.</div>
 <div id="day" hidden role="dialog" aria-modal="true" aria-label="One account, one day"><div class="box">
   <div class="hd"><h2 id="dayTitle"></h2>
     <button id="dPrevA" title="Account above">▲</button><button id="dNextA" title="Account below">▼</button>
@@ -630,6 +669,16 @@ $("bReset").onclick = () => {
 };
 
 /* ---------- charts -------------------------------------------------------- */
+/* Every chart is drawn through canvas(), so every chart can be zoomed and
+   dragged. Zoomed, the chart lays itself out on a bigger VIRTUAL canvas
+   (w × zx, h × zy) - text stays its size, the data spreads out - and what it
+   draws is recorded and replayed four times through clips: the plot at the
+   pan offset, and the left, right and bottom axes at the offsets that keep
+   them pinned to the edges, like a trading chart. */
+const ZVIEWS = new Map();
+const viewKey = (cv) => cv.id || (cv._vk = cv._vk || "v" + Math.random());
+const viewOf = (cv) => ZVIEWS.get(viewKey(cv));
+const zoomed = (v) => v && (v.zx > 1.0001 || v.zy > 1.0001);
 function canvas(cv) {
   const h = Number(cv.dataset.h) || 200, w = cv.clientWidth, r = window.devicePixelRatio || 1;
   if (!w) return null;
@@ -637,8 +686,194 @@ function canvas(cv) {
   cv.width = Math.round(w * r); cv.height = Math.round(h * r);
   const x = cv.getContext("2d");
   x.setTransform(r, 0, 0, r, 0, 0);
-  return { x, w, h };
+  const v = viewOf(cv);
+  if (!zoomed(v)) { cv._rec = null; return { x, w, h, vh: h }; }
+  const W = w * v.zx, H = h * v.zy;
+  v.ox = Math.min(Math.max(0, v.ox), W - w); v.oy = Math.min(Math.max(0, v.oy), H - h);
+  const rec = { ops: [], vw: w, vh: h, W, H, r, axL: PAD.l, axR: PAD.r, axB: PAD.b };
+  cv._rec = rec;
+  if (!cv._rectPatched) {
+    // Hover code reads positions off the canvas's box: give it the virtual one.
+    cv._rectPatched = true;
+    cv.getBoundingClientRect = function () {
+      const b = Element.prototype.getBoundingClientRect.call(this), vv = viewOf(this), rr = this._rec;
+      if (!rr || !zoomed(vv)) return b;
+      const left = b.left - vv.ox, top = b.top - vv.oy;
+      return { left, top, x: left, y: top, width: rr.W, height: rr.H, right: left + rr.W, bottom: top + rr.H };
+    };
+  }
+  queueMicrotask(() => { if (cv._rec === rec) replay(cv); });
+  return { x: recorder(rec.ops), w: W, h: H, vh: h };
 }
+let SCRATCH = null;
+const RETURNS = new Set(["measureText", "createLinearGradient", "createRadialGradient", "createPattern", "getLineDash", "isPointInPath", "getTransform"]);
+function recorder(ops) {
+  if (!SCRATCH) SCRATCH = document.createElement("canvas").getContext("2d");
+  const s = SCRATCH;
+  s.setTransform(1, 0, 0, 1, 0, 0); s.setLineDash([]);
+  return new Proxy(s, {
+    get(t, k) {
+      const v = t[k];
+      if (typeof v !== "function") return v;
+      if (RETURNS.has(k)) return v.bind(t);
+      return (...a) => { ops.push([k, a, false]); return v.apply(t, a); };
+    },
+    set(t, k, val) { ops.push([k, val, true]); t[k] = val; return true; },
+  });
+}
+function replay(cv) {
+  const rec = cv._rec, v = viewOf(cv);
+  if (!rec || !v) return;
+  const x = cv.getContext("2d"), { vw, vh, W, H, r, axL, axR, axB } = rec;
+  x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, cv.width, cv.height);
+  const passes = [
+    [axL, 0, vw - axL - axR, vh - axB, v.ox, v.oy],        // the plot
+    [0, 0, axL, vh - axB + 7, 0, v.oy],                     // left axis, pinned (and its lowest label)
+    [vw - axR, 0, axR, vh - axB + 7, W - vw, v.oy],         // right axis, pinned
+    [axL, vh - axB, vw - axL - axR, axB, v.ox, H - vh],     // bottom axis, pinned
+  ];
+  for (const [cx, cy, cw, ch, tx, ty] of passes) {
+    if (cw <= 0 || ch <= 0) continue;
+    x.save(); x.setTransform(r, 0, 0, r, 0, 0);
+    x.beginPath(); x.rect(cx, cy, cw, ch); x.clip();
+    x.translate(-tx, -ty);
+    x.save();
+    try { for (const [k, a, prop] of rec.ops) { if (prop) x[k] = a; else x[k](...a); } } catch (e) { /* a bad op must not blank the page */ }
+    x.restore(); x.restore();
+  }
+}
+/* Charts that share a day axis move together. */
+const VIEW_LINKS = [["cLanes", "cFloat"], ["cProp", "cHedge"], ["cTimeBal", "cTimeCash", "cTimeGrad", "cTimeRoom", "cTimeDead"]];
+function setView(cv, v, rerender) {
+  const k = viewKey(cv);
+  ZVIEWS.set(k, v);
+  for (const g of VIEW_LINKS) if (g.includes(k)) for (const o of g) if (o !== k) {
+    const ov = ZVIEWS.get(o) || { zx: 1, zy: 1, ox: 0, oy: 0 };
+    ZVIEWS.set(o, Object.assign({}, ov, { zx: v.zx, ox: v.ox }));
+  }
+  if (rerender) zoomRedraw(cv); else {
+    replay(cv);
+    for (const g of VIEW_LINKS) if (g.includes(k)) for (const o of g) { const el = document.getElementById(o); if (el && o !== k) { if (el._rec) replay(el); else zoomRedraw(el); } }
+  }
+}
+let zRaf = 0, zPending = new Set();
+function zoomRedraw(cv) {
+  zPending.add(cv);
+  if (zRaf) return;
+  zRaf = requestAnimationFrame(() => {
+    zRaf = 0;
+    const s = [...zPending]; zPending.clear();
+    if (s.some((c) => c.id === "dChart")) drawDayChart();
+    if (s.some((c) => c.id !== "dChart")) redraw();
+    showZoomBadge(s[0]);
+  });
+}
+function resetView(cv) {
+  const k = viewKey(cv);
+  ZVIEWS.delete(k);
+  for (const g of VIEW_LINKS) if (g.includes(k)) g.forEach((o) => ZVIEWS.delete(o));
+  zoomRedraw(cv);
+}
+/* The mouse: click a chart, then scroll to zoom the time axis (Shift: the
+   value axis; Ctrl or a pinch works without clicking). Drag to move. Drag
+   an axis to stretch it. Double-click to reset. */
+let ZACTIVE = null, ZDRAG = null, ZDRAGGED = false;
+const canvasAt = (e) => e.target && e.target.tagName === "CANVAS" ? e.target : null;
+function zoneOf(cv, e) {
+  const b = Element.prototype.getBoundingClientRect.call(cv), lx = e.clientX - b.left, ly = e.clientY - b.top;
+  const rec = cv._rec, axL = rec ? rec.axL : PAD.l, axR = rec ? rec.axR : PAD.r, axB = rec ? rec.axB : PAD.b;
+  const zone = ly > b.height - axB ? "x" : lx < axL || lx > b.width - axR ? "y" : "plot";
+  return { lx, ly, w: b.width, h: b.height, zone, axL, axR, axB };
+}
+function zoomAt(cv, fx, fy, lx, ly) {
+  const old = viewOf(cv) || { zx: 1, zy: 1, ox: 0, oy: 0 }, z = zoneOf(cv, { clientX: 0, clientY: 0, target: cv });
+  const w = z.w, h = z.h, v = Object.assign({}, old);
+  v.zx = Math.min(60, Math.max(1, old.zx * fx)); v.zy = Math.min(30, Math.max(1, old.zy * fy));
+  // keep the point under the cursor where it is
+  const W0 = w * old.zx, W1 = w * v.zx, H0 = h * old.zy, H1 = h * v.zy, pl = z.axL, pr = z.axR;
+  const f = (old.ox + lx - pl) / Math.max(1, W0 - pl - pr);
+  v.ox = pl + f * (W1 - pl - pr) - lx;
+  const g = (old.oy + ly - PAD.t) / Math.max(1, H0 - PAD.t - z.axB);
+  v.oy = PAD.t + g * (H1 - PAD.t - z.axB) - ly;
+  v.ox = Math.min(Math.max(0, v.ox), W1 - w); v.oy = Math.min(Math.max(0, v.oy), H1 - h);
+  setView(cv, v, true);
+}
+document.addEventListener("wheel", (e) => {
+  const cv = canvasAt(e);
+  if (!cv) return;
+  if (!(e.ctrlKey || e.metaKey || ZACTIVE === cv)) { zoomHint(e); return; }
+  e.preventDefault();
+  const z = zoneOf(cv, e), v = viewOf(cv);
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && zoomed(v)) {   // a sideways swipe pans
+    setView(cv, Object.assign({}, v, { ox: v.ox + e.deltaX }), false); clampView(cv); return;
+  }
+  const k = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0018));
+  if (e.shiftKey || z.zone === "y") zoomAt(cv, 1, k, z.lx, z.ly);
+  else zoomAt(cv, k, 1, z.lx, z.ly);
+}, { passive: false });
+function clampView(cv) {
+  const v = viewOf(cv), rec = cv._rec;
+  if (!v || !rec) return;
+  v.ox = Math.min(Math.max(0, v.ox), rec.W - rec.vw); v.oy = Math.min(Math.max(0, v.oy), rec.H - rec.vh);
+  replay(cv);
+}
+document.addEventListener("pointerdown", (e) => {
+  const cv = canvasAt(e);
+  if (ZACTIVE && ZACTIVE !== cv) ZACTIVE.classList.remove("zon");
+  ZACTIVE = cv;
+  if (!cv) return;
+  cv.classList.add("zon");
+  if (e.button !== 0) return;
+  const z = zoneOf(cv, e);
+  ZDRAG = { cv, x: e.clientX, y: e.clientY, zone: z.zone, v0: Object.assign({ zx: 1, zy: 1, ox: 0, oy: 0 }, viewOf(cv)), z, id: e.pointerId };
+  ZDRAGGED = false;
+}, true);
+document.addEventListener("pointermove", (e) => {
+  if (ZDRAG && e.pointerId === ZDRAG.id) {
+    const dx = e.clientX - ZDRAG.x, dy = e.clientY - ZDRAG.y, d = ZDRAG, cv = d.cv;
+    if (!ZDRAGGED && Math.hypot(dx, dy) < 4) return;
+    if (!ZDRAGGED) { ZDRAGGED = true; try { cv.setPointerCapture(e.pointerId); } catch (er) { /* fine */ } document.body.classList.add("zdrag"); }
+    hideTip();
+    if (d.zone === "plot") {
+      if (!zoomed(d.v0)) return;
+      setView(cv, Object.assign({}, d.v0, { ox: d.v0.ox - dx, oy: d.v0.oy - dy }), false); clampView(cv);
+    } else if (d.zone === "x") {
+      const k = Math.exp(dx * 0.006), lx = d.z.lx;
+      const v = viewOf(cv) || { zx: 1, zy: 1, ox: 0, oy: 0 }, want = Math.min(60, Math.max(1, d.v0.zx * k));
+      zoomAt(cv, want / v.zx, 1, lx, d.z.ly);
+    } else {
+      const k = Math.exp(-dy * 0.006), v = viewOf(cv) || { zx: 1, zy: 1, ox: 0, oy: 0 }, want = Math.min(30, Math.max(1, d.v0.zy * k));
+      zoomAt(cv, 1, want / v.zy, d.z.lx, d.z.ly);
+    }
+    return;
+  }
+  const cv = canvasAt(e);
+  if (cv) { const z = zoneOf(cv, e); cv.style.cursor = z.zone === "x" ? "ew-resize" : z.zone === "y" ? "ns-resize" : zoomed(viewOf(cv)) ? "grab" : ""; showZoomBadge(cv); }
+}, true);
+document.addEventListener("pointerup", () => { if (ZDRAG) { ZDRAG = null; document.body.classList.remove("zdrag"); setTimeout(() => { ZDRAGGED = false; }, 0); } }, true);
+document.addEventListener("click", (e) => { if (ZDRAGGED && canvasAt(e)) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+document.addEventListener("dblclick", (e) => { const cv = canvasAt(e); if (cv && zoomed(viewOf(cv))) { e.preventDefault(); resetView(cv); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && ZACTIVE) { ZACTIVE.classList.remove("zon"); ZACTIVE = null; } });
+function showZoomBadge(cv) {
+  const bd = document.getElementById("zbadge");
+  if (!bd) return;
+  const v = cv && viewOf(cv);
+  if (!cv || !zoomed(v) || !cv.isConnected) { bd.hidden = true; return; }
+  const b = Element.prototype.getBoundingClientRect.call(cv);
+  bd.hidden = false; bd._cv = cv;
+  bd.innerHTML = `${v.zx > 1.0001 ? "time ×" + v.zx.toFixed(1) : ""}${v.zx > 1.0001 && v.zy > 1.0001 ? " · " : ""}${v.zy > 1.0001 ? "value ×" + v.zy.toFixed(1) : ""} <button type="button">Reset</button>`;
+  bd.style.top = Math.max(4, b.top + 4) + "px"; bd.style.left = Math.max(4, b.right - bd.offsetWidth - 6) + "px";
+}
+let zHintAt = 0;
+function zoomHint(e) {
+  const now = Date.now(), el = document.getElementById("zhint");
+  if (!el || now - zHintAt < 4000) return;
+  zHintAt = now;
+  el.hidden = false; el.style.left = Math.min(innerWidth - 300, e.clientX + 12) + "px"; el.style.top = (e.clientY + 12) + "px";
+  clearTimeout(el._t); el._t = setTimeout(() => { el.hidden = true; }, 2600);
+}
+$("zbadge").addEventListener("click", (e) => { if (e.target.tagName === "BUTTON" && $("zbadge")._cv) { resetView($("zbadge")._cv); $("zbadge").hidden = true; } });
+addEventListener("scroll", () => { $("zbadge").hidden = true; }, true);
 function nice(lo, hi, want) {
   if (!(hi - lo > 1e-9)) { hi = lo + 1; }
   const raw = (hi - lo) / (want || 4), mag = Math.pow(10, Math.floor(Math.log10(raw)));
@@ -649,7 +884,8 @@ const PAD = { l: 64, r: 14, t: 12, b: 26 };
 function frame(cv, ylo, yhi, fmt, xt) {
   const c = canvas(cv);
   if (!c) return null;
-  const { x, w, h } = c, n = nice(ylo, yhi);
+  // a value axis stretched taller gets more grid lines, not fatter gaps
+  const { x, w, h } = c, n = nice(ylo, yhi, Math.max(4, Math.round(4 * h / (c.vh || h))));
   const Y = (v) => PAD.t + (n.hi - v) / (n.hi - n.lo) * (h - PAD.t - PAD.b);
   x.font = "11px " + CSS("--mono");
   x.lineWidth = 1;
@@ -662,7 +898,7 @@ function frame(cv, ylo, yhi, fmt, xt) {
   }
   x.textBaseline = "top"; x.fillStyle = CSS("--ink3");
   for (const [px, label] of xt(w)) { x.textAlign = px < PAD.l + 12 ? "left" : px > w - PAD.r - 12 ? "right" : "center"; x.fillText(label, px, h - PAD.b + 7); }
-  return { x, w, h, Y, hi: n.hi };
+  return { x, w, h, vh: c.vh, Y, hi: n.hi };
 }
 const span = (w) => w - PAD.l - PAD.r;
 /* Charts with a right-hand axis need room for it. The lanes are drawn with the
@@ -670,7 +906,7 @@ const span = (w) => w - PAD.l - PAD.r;
 const WIDE_R = 74;
 function wide(fn) { const o = PAD.r; PAD.r = WIDE_R; try { return fn(); } finally { PAD.r = o; } }
 function rightAxis(f, lo, hi, fmt) {
-  const n = nice(lo, hi), Y2 = (v) => PAD.t + (n.hi - v) / (n.hi - n.lo) * (f.h - PAD.t - PAD.b);
+  const n = nice(lo, hi, Math.max(4, Math.round(4 * f.h / (f.vh || f.h)))), Y2 = (v) => PAD.t + (n.hi - v) / (n.hi - n.lo) * (f.h - PAD.t - PAD.b);
   f.x.font = "11px " + CSS("--mono"); f.x.fillStyle = CSS("--ink3"); f.x.textAlign = "left"; f.x.textBaseline = "middle";
   for (let v = n.lo; v <= n.hi + n.step / 2; v += n.step) f.x.fillText(fmt(v), f.w - PAD.r + 6, Y2(v));
   return Y2;
@@ -727,12 +963,12 @@ const dashSwatch = (v) => `<i style="background:repeating-linear-gradient(90deg,
 /* x at the middle of day i of n, so a line sits over its square. */
 const midX = (i, n, w) => PAD.l + (i + 0.5) / n * span(w);
 function dayTicks(n, label, w) {
-  const want = Math.max(2, Math.min(8, Math.floor(span(w) / 80), n)), out = [], seen = new Set();
+  const want = Math.max(2, Math.min(Math.max(8, Math.floor(span(w) / 110)), Math.floor(span(w) / 80), n)), out = [], seen = new Set();
   for (let j = 0; j < want; j++) { const i = Math.round(j * (n - 1) / Math.max(1, want - 1)); if (seen.has(i)) continue; seen.add(i); out.push([midX(i, n, w), label(i)]); }
   return out;
 }
 function ticks(n, label, w) {
-  const want = Math.max(2, Math.min(8, Math.floor(span(w) / 80), n)), out = [], seen = new Set();
+  const want = Math.max(2, Math.min(Math.max(8, Math.floor(span(w) / 110)), Math.floor(span(w) / 80), n)), out = [], seen = new Set();
   for (let j = 0; j < want; j++) {
     const i = want < 2 ? 0 : Math.round(j * (n - 1) / (want - 1));
     const s = label(i);
@@ -751,6 +987,7 @@ function stroke(x, pts, color, width, dash) {
   x.stroke(); x.restore();
 }
 function blank(cv, text) {
+  ZVIEWS.delete(viewKey(cv));
   const c = canvas(cv);
   if (!c) return;
   c.x.clearRect(0, 0, c.w, c.h);
@@ -2089,8 +2326,15 @@ const hexA = (hex, a) => {
   return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)},${a})`;
 };
 function xTicks(lo, hi, fmt) {
+  // more labels when the chart is stretched wider than the screen
+  // The range stays the one callers map with (nice's default); only the step
+  // gets finer, so a tick never drifts off the value it names.
   const n = nice(lo, hi);
-  return (w) => { const out = []; for (let v = n.lo; v <= n.hi + n.step / 2; v += n.step) out.push([PAD.l + (v - n.lo) / (n.hi - n.lo) * span(w), fmt(v)]); return out; };
+  return (w) => {
+    const want = Math.max(4, Math.round(span(w) / 90)), step = want > 4 ? Math.min(n.step, nice(n.lo, n.hi, want).step) : n.step, out = [];
+    for (let v = Math.ceil(n.lo / step - 1e-9) * step + 0; v <= n.hi + step / 2; v += step) out.push([PAD.l + (v - n.lo) / (n.hi - n.lo) * span(w), fmt(Math.round(v / step) * step + 0)]);
+    return out;
+  };
 }
 
 /* ---- over time ---- */
@@ -2415,25 +2659,343 @@ function drawCurves() {
   const note = $("crvNote");
   ["c1", "c2"].forEach((k) => { $("crv-" + k).hidden = true; });
   CRV = null;
-  if (!G) {
-    note.textContent = "Add scenarios and press Run first. A sweep gives a curve or a map; plain scenarios are drawn side by side.";
-    blank($("cDecide"), "Nothing to read yet"); $("decLegend").innerHTML = ""; $("decNote").textContent = "";
-    return;
-  }
+  const empty = (why) => {
+    note.textContent = why;
+    $("crvLegend").innerHTML = ""; $("crvGrid").innerHTML = ""; $("crvGrid").dataset.sig = "";
+    $("gridNote").textContent = ""; $("crvScore").innerHTML = ""; $("scoreNote").textContent = "";
+    $("radarNote").textContent = ""; $("tradeNote").textContent = ""; $("crvCap").textContent = "";
+    ["cRadar", "cTrade", "cDecide"].forEach((id) => blank($(id), "Nothing to read yet"));
+    $("decLegend").innerHTML = ""; $("decNote").textContent = "";
+  };
+  if (!G) { empty("Add scenarios and press Run first. A sweep gives curves and maps; plain scenarios are drawn side by side."); return; }
   const what = key === "list" ? "every scenario in the list" : "the sweep of " + G.meta.labels.join(" × ").toLowerCase();
-  if (!G.done.length) {
-    note.textContent = `Nothing in ${what} has been run at this accuracy yet. Press Run above.`;
-    blank($("cDecide"), "Not run yet"); $("decLegend").innerHTML = ""; $("decNote").textContent = "";
-    return;
-  }
+  if (!G.done.length) { empty(`Nothing in ${what} has been run at this accuracy yet. Press Run above.`); return; }
   const m = metric(msel.value);
   note.textContent = `Reading ${what}: ${G.done.length} of ${G.items.length} run.` + (G.done.length < G.items.length ? " The rest are left out until they run." : "");
+  paintCrvLegend(G);
+  drawGrid(G, m);
+  paintScore(G);
+  drawRadar(G);
+  drawTrade(G);
   if (G.meta.ids.length === 1) { $("crv-c1").hidden = false; drawCurve1(G, m); }
-  else { $("crv-c2").hidden = false; drawMap(G, m); }
+  else { $("crv-c2").hidden = false; $("crvCap").textContent = ""; drawMap(G, m); }
   drawDecision(G);
 }
 $("crvMetric").onchange = () => { D.cmp.metric = $("crvMetric").value; save(); drawCurves(); };
 $("crvSrc").onchange = () => { D.cmp.crvSrc = $("crvSrc").value; save(); drawCurves(); };
+
+/* ---- every figure at once ---- */
+const better = (m, a, b) => m[5] > 0 ? a > b : a < b;
+/* Where each value sits between the best (0) and the worst (1) of its figure. */
+function spread01(m, vals) {
+  const ok = vals.filter((v) => v != null);
+  if (!ok.length) return vals.map(() => null);
+  const lo = Math.min(...ok), hi = Math.max(...ok), best = m[5] > 0 ? hi : lo, worst = m[5] > 0 ? lo : hi;
+  // a value within 2% of the best IS the best, here as everywhere else
+  if (tie(m[4], lo, hi)) return vals.map((v) => v == null ? null : 0);
+  return vals.map((v) => v == null ? null : tie(m[4], v, best) ? 0 : tie(m[4], v, worst) ? 1 : m[5] > 0 ? (hi - v) / (hi - lo) : (v - lo) / (hi - lo));
+}
+/* The best item of a figure, and every item that ties with it. */
+function bestSet(m, G) {
+  const pts = G.done.map((q) => ({ q, y: safeGet(m[2], q.r) })).filter((p) => p.y != null);
+  if (!pts.length) return { best: null, ties: [] };
+  const best = pts.reduce((a, b) => better(m, b.y, a.y) ? b : a);
+  return { best, ties: pts.filter((p) => tie(m[4], p.y, best.y)) };
+}
+const itemName = (G, q) => G.meta.ids.length === 1 ? q.long[0] : q.long.join(" · ");
+const itemShort = (G, q) => G.meta.ids.length === 1 ? q.text[0] : q.text.join("·");
+function paintCrvLegend(G) {
+  const list = G.done.slice(0, 40);
+  $("crvLegend").innerHTML = list.map((q) => `<span title="${esc(q.sc.name)}"><i style="background:${acol(q.i)}"></i>${esc(itemName(G, q))}</span>`).join("")
+    + (G.done.length > list.length ? `<span>… and ${G.done.length - list.length} more</span>` : "");
+}
+function withPad(p, fn) { const o = Object.assign({}, PAD); Object.assign(PAD, p); try { return fn(); } finally { Object.assign(PAD, o); } }
+function drawGrid(G, focus) {
+  const grid = $("crvGrid"), sig = G.key + "|" + G.done.map((q) => q.sc.id).join(",") + "|" + METRICS.length;
+  if (grid.dataset.sig !== sig) {
+    grid.innerHTML = METRICS.map((m) => `<div class="mcard" data-m="${m[0]}" title="Study this one in the close-up below">
+      <h3>${esc(m[1])}</h3><div class="mb" id="mb-${m[0]}"></div><canvas id="mini-${m[0]}" data-h="130"></canvas></div>`).join("");
+    grid.dataset.sig = sig;
+  }
+  grid.querySelectorAll(".mcard").forEach((c) => c.classList.toggle("on", c.dataset.m === focus[0]));
+  const kind = G.meta.ids.length === 2 ? "map" : G.meta.kinds[0] === "num" ? "line" : "dots";
+  for (const m of METRICS) {
+    const cv = $("mini-" + m[0]), bs = bestSet(m, G), fmt = CMP_FMT[m[4]];
+    $("mb-" + m[0]).innerHTML = bs.best
+      ? `best <b>${esc(itemShort(G, bs.best.q))}</b> · ${fmt(bs.best.y)}${bs.ties.length > 1 ? ` <span title="within 2%">(${bs.ties.length - 1} tied)</span>` : ""}`
+      : "no value";
+    if (!bs.best) { blank(cv, "—"); cv._hit = null; continue; }
+    if (kind === "dots") miniDots(cv, G, m, bs);
+    else if (kind === "line") miniLine(cv, G, m, bs);
+    else miniMap(cv, G, m, bs);
+  }
+  $("gridNote").textContent = (kind === "map"
+    ? "Each square is one point of the sweep, green best and red worst for that figure; the ringed square is the best."
+    : kind === "line"
+      ? "Each small chart is one figure across the sweep; the ringed dot is the best."
+      : "Each small chart is one figure: a dot per scenario with its likely range, the best ringed and starred.")
+    + " Hover for values. Click one to study it in the close-up below.";
+}
+/* A dot per item with its range: reads like a forest plot. */
+function miniDots(cv, G, m, bs) {
+  const pts = G.done.map((q) => ({ q, y: safeGet(m[2], q.r), band: safeRange(m[3], q.r) })).filter((p) => p.y != null);
+  const RH = 17, LBL = 42, VAL = 66;
+  cv.dataset.h = Math.max(96, pts.length * RH + 26);
+  const c = canvas(cv);
+  if (!c) return;
+  if (cv._rec) Object.assign(cv._rec, { axL: LBL, axR: VAL, axB: 18 });
+  const { x, w, h } = c, fmt = CMP_FMT[m[4]];
+  let lo = Math.min(...pts.map((p) => p.band ? p.band[0] : p.y)), hi = Math.max(...pts.map((p) => p.band ? p.band[1] : p.y));
+  if (m[4] === "pct" || (lo >= 0 && lo < hi * 0.35)) lo = Math.min(lo, 0);
+  const n = nice(lo, hi, Math.max(3, Math.round(3 * w / cv.clientWidth))), X = (v) => LBL + (v - n.lo) / (n.hi - n.lo) * (w - LBL - VAL - 8);
+  // whole-day figures on a range under a day need a decimal, or the ticks repeat
+  const tf = n.step < 1 && ["day", "int"].includes(m[4]) ? (v) => v.toFixed(n.step < 0.1 ? 2 : 1) : fmt;
+  x.clearRect(0, 0, w, h); x.font = "10px " + CSS("--mono");
+  for (let v = n.lo; v <= n.hi + n.step / 2; v += n.step) {
+    const px = Math.round(X(v)) + 0.5;
+    stroke(x, [[px, 4], [px, h - 18]], CSS("--line"), 1);
+    x.fillStyle = CSS("--ink3"); x.textAlign = "center"; x.textBaseline = "top"; x.fillText(tf(v), px, h - 14);
+  }
+  pts.forEach((p, k) => {
+    const y = 6 + k * RH + RH / 2, col = acol(p.q.i), isBest = bs.ties.some((t) => t.q === p.q);
+    x.fillStyle = CSS("--ink2"); x.textAlign = "right"; x.textBaseline = "middle"; x.font = "10px " + CSS("--mono");
+    x.fillText(fit(x, itemShort(G, p.q), LBL - 6), LBL - 6, y);
+    if (p.band) stroke(x, [[X(p.band[0]), y], [X(p.band[1]), y]], col, 2);
+    x.beginPath(); x.arc(X(p.y), y, isBest ? 5.5 : 4, 0, 7); x.fillStyle = col; x.fill();
+    if (isBest) { x.strokeStyle = CSS("--ink"); x.lineWidth = 1.6; x.stroke(); }
+    x.fillStyle = isBest ? CSS("--good") : CSS("--ink"); x.textAlign = "left";
+    x.fillText((isBest ? "★ " : "") + fmt(p.y), w - VAL + 2, y);
+  });
+  cv._hit = (lx, ly) => {
+    const k = Math.floor((ly - 6) / RH), p = pts[k];
+    if (!p) return null;
+    return `<div class="h">${esc(itemName(G, p.q))}</div>` + kv(esc(m[1]), fmt(p.y)) + (p.band ? kv("likely range", fmt(p.band[0]) + " to " + fmt(p.band[1])) : "");
+  };
+}
+/* One figure across a one-setting sweep: the points and the line through them. */
+function miniLine(cv, G, m, bs) {
+  const pts = G.done.map((q) => ({ q, x: q.vals[0], y: safeGet(m[2], q.r), band: safeRange(m[3], q.r) })).filter((p) => p.y != null).sort((a, b) => a.x - b.x);
+  const fmt = CMP_FMT[m[4]];
+  withPad({ l: 52, r: 10, t: 8, b: 20 }, () => {
+    let lo = Math.min(...pts.map((p) => p.band ? p.band[0] : p.y)), hi = Math.max(...pts.map((p) => p.band ? p.band[1] : p.y));
+    if (m[4] === "pct") lo = Math.min(lo, 0);
+    const x0 = pts[0].x, x1 = pts[pts.length - 1].x, xr = x1 - x0 || 1, xlo = x0 - xr * 0.05, xhi = x1 + xr * 0.05;
+    const f = frame(cv, lo, hi, fmt, (w) => [[PAD.l, valText(x0)], [w - PAD.r, valText(x1)]]);
+    if (!f) return;
+    const X = (v) => PAD.l + (v - xlo) / (xhi - xlo) * span(f.w);
+    const bp = pts.filter((p) => p.band);
+    if (bp.length >= 2) {
+      f.x.beginPath();
+      bp.forEach((p, k) => { if (k) f.x.lineTo(X(p.x), f.Y(p.band[1])); else f.x.moveTo(X(p.x), f.Y(p.band[1])); });
+      for (let k = bp.length - 1; k >= 0; k--) f.x.lineTo(X(bp[k].x), f.Y(bp[k].band[0]));
+      f.x.closePath(); f.x.fillStyle = hexA(CSS("--s1"), 0.13); f.x.fill();
+    }
+    stroke(f.x, pts.map((p) => [X(p.x), f.Y(p.y)]), CSS("--s1"), 2);
+    pts.forEach((p) => {
+      const isBest = bs.ties.some((t) => t.q === p.q);
+      f.x.beginPath(); f.x.arc(X(p.x), f.Y(p.y), isBest ? 5 : 3.5, 0, 7); f.x.fillStyle = acol(p.q.i); f.x.fill();
+      if (isBest) { f.x.strokeStyle = CSS("--ink"); f.x.lineWidth = 1.6; f.x.stroke(); }
+    });
+    cv._hit = (lx) => {
+      let p = null, d = 1e9;
+      for (const q of pts) { const dd = Math.abs(X(q.x) - lx); if (dd < d) { d = dd; p = q; } }
+      return p ? `<div class="h">${esc(G.meta.labels[0])} ${esc(p.q.text[0])}</div>` + kv(esc(m[1]), fmt(p.y)) + (p.band ? kv("likely range", fmt(p.band[0]) + " to " + fmt(p.band[1])) : "") : null;
+    };
+  });
+}
+/* One figure across a two-setting sweep: a small heat map. */
+function miniMap(cv, G, m, bs) {
+  const xsv = [...new Set(G.items.map((q) => q.vals[0]))], ysv = [...new Set(G.items.map((q) => q.vals[1]))];
+  if (G.meta.kinds[0] === "num") xsv.sort((a, b) => a - b);
+  if (G.meta.kinds[1] === "num") ysv.sort((a, b) => a - b);
+  const cell = new Map(); G.done.forEach((q) => cell.set(q.vals[0] + "|" + q.vals[1], q));
+  const vals = G.done.map((q) => safeGet(m[2], q.r)), t01 = spread01(m, vals), tOf = new Map(G.done.map((q, k) => [q, t01[k]]));
+  cv.dataset.h = 130;
+  const c = canvas(cv);
+  if (!c) return;
+  if (cv._rec) Object.assign(cv._rec, { axL: 40, axR: 0, axB: 16 });
+  const { x, w, h } = c, L = 40, cw = (w - L - 4) / xsv.length, ch = (h - 20) / ysv.length, fmt = CMP_FMT[m[4]];
+  const lab = (k, v) => { const q = G.items.find((z) => z.vals[k] === v); return q ? q.text[k] : String(v); };
+  x.clearRect(0, 0, w, h); x.font = "10px " + CSS("--mono");
+  ysv.forEach((yv, j) => {
+    const py = 2 + (ysv.length - 1 - j) * ch;
+    x.fillStyle = CSS("--ink3"); x.textAlign = "right"; x.textBaseline = "middle"; x.fillText(fit(x, lab(1, yv), L - 6), L - 4, py + ch / 2);
+    xsv.forEach((xv, k) => {
+      const q = cell.get(xv + "|" + yv), t = q ? tOf.get(q) : null;
+      x.fillStyle = t == null ? CSS("--sunk") : goodColor(t);
+      x.fillRect(L + k * cw + 1, py + 1, cw - 2, ch - 2);
+      if (q && bs.ties.some((b) => b.q === q)) { x.strokeStyle = CSS("--ink"); x.lineWidth = 2; x.strokeRect(L + k * cw + 2, py + 2, cw - 4, ch - 4); }
+    });
+  });
+  x.fillStyle = CSS("--ink3"); x.textBaseline = "top"; x.textAlign = "left"; x.fillText(lab(0, xsv[0]), L, h - 15);
+  x.textAlign = "right"; x.fillText(lab(0, xsv[xsv.length - 1]), w - 4, h - 15);
+  cv._hit = (lx, ly) => {
+    const k = Math.floor((lx - L) / cw), j = ysv.length - 1 - Math.floor((ly - 2) / ch);
+    if (k < 0 || k >= xsv.length || j < 0 || j >= ysv.length) return null;
+    const q = cell.get(xsv[k] + "|" + ysv[j]), v = q ? safeGet(m[2], q.r) : null;
+    return `<div class="h">${esc(G.meta.labels[0])} ${esc(lab(0, xsv[k]))} · ${esc(G.meta.labels[1])} ${esc(lab(1, ysv[j]))}</div>` + kv(esc(m[1]), v == null ? "not run" : fmt(v));
+  };
+}
+$("crvGrid").addEventListener("pointermove", (e) => {
+  const cv = e.target.tagName === "CANVAS" ? e.target : null;
+  if (!cv || !cv._hit || ZDRAG) { hideTip(); return; }
+  const b = cv.getBoundingClientRect(), html = cv._hit(e.clientX - b.left, e.clientY - b.top);
+  if (html) showTip(html, e); else hideTip();
+});
+$("crvGrid").addEventListener("pointerleave", () => hideTip());
+$("crvGrid").addEventListener("click", (e) => {
+  const card = e.target.closest(".mcard");
+  if (!card) return;
+  D.cmp.metric = card.dataset.m; save(); drawCurves();
+  $("crvMetric").scrollIntoView({ behavior: "smooth", block: "center" });
+});
+
+/* ---- the scorecard: every figure, every item, shaded best to worst ---- */
+function paintScore(G) {
+  const items = G.done, wins = items.map(() => 0), ranks = items.map(() => []);
+  let rows = "";
+  for (const m of METRICS) {
+    const vals = items.map((q) => safeGet(m[2], q.r));
+    if (vals.every((v) => v == null)) continue;
+    const t01 = spread01(m, vals), fmt = CMP_FMT[m[4]], bs = bestSet(m, G);
+    // rank with ties: items within 2% share a rank
+    const order = items.map((q, k) => k).filter((k) => vals[k] != null).sort((a, b) => better(m, vals[a], vals[b]) ? -1 : better(m, vals[b], vals[a]) ? 1 : 0);
+    let rank = 0, prev = null;
+    order.forEach((k, pos) => { if (prev == null || !tie(m[4], vals[k], vals[prev])) rank = pos + 1; ranks[k].push(rank); prev = k; });
+    rows += `<tr><td>${esc(m[1])}</td>` + items.map((q, k) => {
+      if (vals[k] == null) return `<td class="muted">—</td>`;
+      const isBest = bs.ties.some((b) => b.q === q);
+      if (isBest) wins[k]++;
+      const t = t01[k], bg = hexA(goodColor(t), 0.78), ink = t > 0.25 && t < 0.75 ? "#111" : "#fff";
+      return `<td class="sc" style="background:${bg};color:${ink}">${isBest ? "★ " : ""}${fmt(vals[k])}</td>`;
+    }).join("") + `</tr>`;
+  }
+  const avg = ranks.map((r) => r.length ? r.reduce((a, b) => a + b, 0) / r.length : null);
+  const bestAvg = Math.min(...avg.filter((v) => v != null));
+  const head = `<tr><th>Figure</th>` + items.map((q) => `<th title="${esc(q.sc.name)}"><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${acol(q.i)};margin-inline-end:4px"></i>${esc(itemShort(G, q))}</th>`).join("") + `</tr>`;
+  const tot = `<tr class="tot"><td>Best on (figures, ties included)</td>` + items.map((q, k) => `<td${wins[k] === Math.max(...wins) ? ' class="best" style="color:var(--good)"' : ""}>${wins[k]}</td>`).join("") + `</tr>`
+    + `<tr class="tot"><td>Average rank, 1 = best</td>` + items.map((q, k) => `<td${avg[k] === bestAvg ? ' style="color:var(--good)"' : ""}>${avg[k] == null ? "—" : avg[k].toFixed(1)}</td>`).join("") + `</tr>`;
+  $("crvScore").innerHTML = `<thead>${head}</thead><tbody>${rows}${tot}</tbody>`;
+  const top = items.map((q, k) => ({ q, k })).filter((o) => avg[o.k] === bestAvg);
+  $("scoreNote").textContent = `Every figure in one table, each row shaded from its best (green) to its worst (red). Gaps within 2% count as ties. `
+    + (top.length ? `Best overall: ${top.map((o) => itemName(G, o.q)).join(", ")}, average rank ${bestAvg.toFixed(1)}, best on ${wins[top[0].k]} of the figures. Ranks weigh every figure the same; the ones that matter to you come first.` : "");
+}
+
+/* ---- the profile: how each item does on the figures that decide it ---- */
+const RADAR = [["n1", "Float needed"], ["atAll", "Day all graduated"], ["perGrad", "Days per graduation"], ["atNet", "Result"],
+  ["atValue", "Result per $1k a month"], ["back", "Day back to even"], ["lost", "Fleets losing money"], ["hole", "Cash hole"], ["bad", "Deadlock at its float"]];
+function drawRadar(G) {
+  const cv = $("cRadar");
+  let items = G.done;
+  const axes = RADAR.filter(([id]) => METRICS.some((m) => m[0] === id)).map(([id, name]) => ({ m: metric(id), name }))
+    .map((a) => Object.assign(a, { vals: items.map((q) => safeGet(a.m[2], q.r)) })).filter((a) => a.vals.filter((v) => v != null).length >= 1);
+  if (axes.length < 3) { blank(cv, "Not enough figures to draw a profile"); $("radarNote").textContent = ""; return; }
+  axes.forEach((a) => { a.t = spread01(a.m, a.vals).map((t) => t == null ? null : 1 - t); });
+  let note = "";
+  if (items.length > 8) {
+    const score = items.map((q, k) => axes.reduce((s, a) => s + (a.t[k] || 0), 0));
+    const keep = items.map((q, k) => k).sort((a, b) => score[b] - score[a]).slice(0, 8);
+    axes.forEach((a) => { a.t = keep.map((k) => a.t[k]); a.vals = keep.map((k) => a.vals[k]); });
+    items = keep.map((k) => items[k]);
+    note = ` Only the best eight overall are drawn, of ${G.done.length}.`;
+  }
+  const c = canvas(cv);
+  if (!c) return;
+  if (cv._rec) Object.assign(cv._rec, { axL: 0, axR: 0, axB: 0 });
+  const { x, w, h } = c, cx = w / 2, cy = h / 2 + 4, R = Math.max(40, Math.min(w / 2 - 124, h / 2 - 34)), n = axes.length;
+  const ang = (k) => -Math.PI / 2 + k * 2 * Math.PI / n, P = (k, t) => [cx + Math.cos(ang(k)) * R * (0.12 + 0.88 * t), cy + Math.sin(ang(k)) * R * (0.12 + 0.88 * t)];
+  x.clearRect(0, 0, w, h);
+  for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+    const ring = axes.map((a, k) => P(k, t)); ring.push(ring[0]);
+    stroke(x, ring, CSS("--line"), 1);
+  }
+  x.font = "11px " + CSS("--font"); x.fillStyle = CSS("--ink2");
+  axes.forEach((a, k) => {
+    stroke(x, [P(k, 0), P(k, 1)], CSS("--line"), 1);
+    const [lx, ly] = [cx + Math.cos(ang(k)) * (R + 12), cy + Math.sin(ang(k)) * (R + 12)];
+    x.textAlign = Math.abs(Math.cos(ang(k))) < 0.2 ? "center" : Math.cos(ang(k)) > 0 ? "left" : "right";
+    x.textBaseline = Math.sin(ang(k)) > 0.5 ? "top" : Math.sin(ang(k)) < -0.5 ? "bottom" : "middle";
+    x.fillText(a.name, lx, ly);
+  });
+  items.forEach((q, i) => {
+    const pts = axes.map((a, k) => a.t[i] == null ? null : P(k, a.t[i])).filter(Boolean);
+    if (pts.length < 3) return;
+    x.beginPath(); pts.forEach((p, k) => { if (k) x.lineTo(p[0], p[1]); else x.moveTo(p[0], p[1]); }); x.closePath();
+    x.fillStyle = hexA(acol(q.i), 0.1); x.fill(); x.strokeStyle = acol(q.i); x.lineWidth = 2; x.stroke();
+    pts.forEach((p) => { x.beginPath(); x.arc(p[0], p[1], 3, 0, 7); x.fillStyle = acol(q.i); x.fill(); });
+  });
+  cv._radar = { axes, items, G, cx, cy, n, ang };
+  $("radarNote").textContent = "Each spoke is a figure, turned so that further out is always better: the outer ring is the best of these, the inner the worst. A bigger shape wins on more fronts." + note;
+}
+$("cRadar").addEventListener("pointermove", (e) => {
+  const cv = $("cRadar"), Rd = cv._radar;
+  if (!Rd || ZDRAG) return;
+  const b = cv.getBoundingClientRect(), a = Math.atan2(e.clientY - b.top - Rd.cy, e.clientX - b.left - Rd.cx);
+  let k = Math.round((a + Math.PI / 2) / (2 * Math.PI / Rd.n)); k = ((k % Rd.n) + Rd.n) % Rd.n;
+  const ax = Rd.axes[k], fmt = CMP_FMT[ax.m[4]];
+  showTip(`<div class="h">${esc(ax.m[1])}</div>` + Rd.items.map((q, i) => kv(`<span style="color:${acol(q.i)}">●</span> ${esc(itemShort(Rd.G, q))}`, ax.vals[i] == null ? "—" : fmt(ax.vals[i]))).join(""), e);
+});
+$("cRadar").addEventListener("pointerleave", () => hideTip());
+
+/* ---- the trade-off: any two figures against each other ---- */
+function drawTrade(G) {
+  const sx = $("toX"), sy = $("toY");
+  if (sx.dataset.filled !== "1") {
+    const opts = METRICS.map((m) => `<option value="${m[0]}">${esc(m[1])}</option>`).join("");
+    sx.innerHTML = opts; sy.innerHTML = opts; sx.dataset.filled = "1";
+  }
+  sx.value = D.cmp.toX || "n1"; sy.value = D.cmp.toY || "atAll";
+  const mx = metric(sx.value), my = metric(sy.value), cv = $("cTrade"), size = metric("atNet");
+  const pts = G.done.map((q) => ({ q, x: safeGet(mx[2], q.r), y: safeGet(my[2], q.r), s: safeGet(size[2], q.r) })).filter((p) => p.x != null && p.y != null);
+  if (!pts.length) { blank(cv, "No item has both figures"); $("tradeNote").textContent = ""; return; }
+  // the front: no other point is at least as good on both and better on one
+  const dom = (a, b) => (better(mx, b.x, a.x) || tie(mx[4], a.x, b.x)) && (better(my, b.y, a.y) || tie(my[4], a.y, b.y)) && (better(mx, b.x, a.x) || better(my, b.y, a.y));
+  pts.forEach((p) => { p.front = !pts.some((o) => o !== p && dom(p, o)); });
+  const fx = CMP_FMT[mx[4]], fy = CMP_FMT[my[4]];
+  const xr = Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x)) || Math.abs(pts[0].x) || 1;
+  const yr = Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y)) || Math.abs(pts[0].y) || 1;
+  const xlo = Math.min(...pts.map((p) => p.x)) - xr * 0.12, xhi = Math.max(...pts.map((p) => p.x)) + xr * 0.12;
+  const f = frame(cv, Math.min(...pts.map((p) => p.y)) - yr * 0.12, Math.max(...pts.map((p) => p.y)) + yr * 0.12, fy, xTicks(xlo, xhi, fx));
+  if (!f) return;
+  const nx = nice(xlo, xhi), X = (v) => PAD.l + (v - nx.lo) / (nx.hi - nx.lo) * span(f.w);
+  const smax = Math.max(1, ...pts.map((p) => Math.abs(p.s || 0)));
+  // the better corner, shaded
+  const gx = mx[5] > 0 ? f.w - PAD.r : PAD.l, gy = my[5] > 0 ? PAD.t : f.h - PAD.b;
+  const grad = f.x.createRadialGradient(gx, gy, 0, gx, gy, span(f.w) * 0.6);
+  grad.addColorStop(0, hexA(CSS("--good"), 0.13)); grad.addColorStop(1, hexA(CSS("--good"), 0));
+  f.x.fillStyle = grad; f.x.fillRect(PAD.l, PAD.t, span(f.w), f.h - PAD.t - PAD.b);
+  const front = pts.filter((p) => p.front).sort((a, b) => a.x - b.x);
+  if (front.length > 1) stroke(f.x, front.map((p) => [X(p.x), f.Y(p.y)]), CSS("--ink"), 1.6, [6, 4]);
+  pts.forEach((p) => {
+    const r = 5 + 9 * Math.sqrt(Math.abs(p.s || 0) / smax);
+    f.x.beginPath(); f.x.arc(X(p.x), f.Y(p.y), r, 0, 7);
+    f.x.fillStyle = hexA(acol(p.q.i), p.front ? 0.85 : 0.35); f.x.fill();
+    if (p.s != null && p.s < 0) { f.x.strokeStyle = CSS("--crit"); f.x.lineWidth = 2; f.x.stroke(); }
+    f.x.fillStyle = CSS("--ink"); f.x.font = "11px " + CSS("--mono"); f.x.textBaseline = "bottom";
+    const lab = fit(f.x, itemShort(G, p.q), 120), lw = f.x.measureText(lab).width, right = X(p.x) + r + 2 + lw < f.w - PAD.r;
+    f.x.textAlign = right ? "left" : "right";
+    f.x.fillText(lab, right ? X(p.x) + r + 2 : X(p.x) - r - 2, f.Y(p.y) - 2);
+  });
+  f.x.fillStyle = CSS("--good"); f.x.font = "11px " + CSS("--font"); f.x.textBaseline = "top";
+  f.x.textAlign = mx[5] > 0 ? "right" : "left"; f.x.fillText("better", mx[5] > 0 ? f.w - PAD.r - 4 : PAD.l + 4, my[5] > 0 ? PAD.t + 2 : f.h - PAD.b - 16);
+  cv._trade = { pts, X, Y: f.Y, mx, my, fx, fy, G };
+  const fr = pts.filter((p) => p.front);
+  $("tradeNote").textContent = `Across: ${mx[1].toLowerCase()}. Up: ${my[1].toLowerCase()}. The green corner is better on both. Bubble size is the result per fleet at the float it needs (red ring: it loses money). `
+    + `The dashed line joins the ones nothing beats on both (${fr.map((p) => itemShort(G, p.q)).join(", ")}); every other one is beaten by one of them.`;
+}
+$("toX").onchange = () => { D.cmp.toX = $("toX").value; save(); drawCurves(); };
+$("toY").onchange = () => { D.cmp.toY = $("toY").value; save(); drawCurves(); };
+$("cTrade").addEventListener("pointermove", (e) => {
+  const cv = $("cTrade"), T = cv._trade;
+  if (!T || ZDRAG) return;
+  const b = cv.getBoundingClientRect(), lx = e.clientX - b.left, ly = e.clientY - b.top;
+  let p = null, d = 26;
+  for (const q of T.pts) { const dd = Math.hypot(T.X(q.x) - lx, T.Y(q.y) - ly); if (dd < d) { d = dd; p = q; } }
+  if (!p) { hideTip(); return; }
+  showTip(`<div class="h">${esc(itemName(T.G, p.q))}</div>` + kv(esc(T.mx[1]), T.fx(p.x)) + kv(esc(T.my[1]), T.fy(p.y))
+    + kv("Result per fleet", p.s == null ? "—" : usd(p.s)) + kv("On the front", p.front ? "yes" : "no, something beats it on both"), e);
+});
+$("cTrade").addEventListener("pointerleave", () => hideTip());
 let CRV = null;
 function drawCurve1(G, m) {
   const cv = $("cCurveFit"), numeric = G.meta.kinds[0] === "num";
@@ -2552,6 +3114,7 @@ function drawMap(G, m) {
   cv.dataset.h = ysv.length * CH + 44;
   const c = canvas(cv);
   if (!c) return;
+  if (cv._rec) cv._rec.axB = 44;
   const { x, w, h } = c, cw = span(w) / xsv.length;
   x.clearRect(0, 0, w, h); x.font = "11px " + CSS("--mono");
   const tval = (v) => hi - lo < 1e-12 ? 0.5 : (m[5] < 0 ? (v - lo) / (hi - lo) : (hi - v) / (hi - lo));
@@ -2824,6 +3387,7 @@ function tornado(id, st, get, kind, better) {
   cv.dataset.h = rows.length * RH + 34;
   const c = canvas(cv);
   if (!c) return;
+  if (cv._rec) { cv._rec.axL = LW; cv._rec.axR = 0; cv._rec.axB = 22; }
   const { x, w, h } = c, M = Math.max(1e-9, ...rows.map((r) => r.swing)), fmt = fmt0;
   // room for a value label at each end
   const mid = LW + VW + (w - LW - 2 * VW - 14) / 2, sc = (w - LW - 2 * VW - 14) / 2 / M;
@@ -2865,6 +3429,7 @@ function stressBars(id, st, get, kind, better, group) {
   cv.dataset.h = rows.length * RH + 30;
   const c = canvas(cv);
   if (!c) return;
+  if (cv._rec) { cv._rec.axL = LW; cv._rec.axR = 0; cv._rec.axB = 4; }
   const { x, w, h } = c, fmt = CMP_FMT[kind], M = Math.max(1e-9, ...vals.map((q) => Math.abs(q.v)));
   const b0 = (rows.find((q) => q.r.group === "base") || {}).v;
   x.clearRect(0, 0, w, h); x.font = "11px " + CSS("--font");

@@ -119,6 +119,18 @@ if (smoke) {
   $("crvSrc").value = "list"; $("crvSrc").onchange();
   if (!/every scenario in the list/.test(String($("crvNote").textContent))) throw new Error("list curve: " + $("crvNote").textContent);
   if (!/Best/.test(String($("crvRead").innerHTML)) || !/#1 /.test(String($("crvRead").innerHTML))) throw new Error("list curve read: " + $("crvRead").innerHTML);
+  // every figure at once, the scorecard, the profile and the trade-off
+  { const g = String($("crvGrid").innerHTML), cards = (g.match(/class="mcard/g) || []).length;
+    if (cards < 12) throw new Error("the grid has " + cards + " figures");
+    if (!/best <b>/.test(String($("mb-n1").innerHTML))) throw new Error("mini n1: " + $("mb-n1").innerHTML);
+    const sc = String($("crvScore").innerHTML);
+    if (!/Average rank/.test(sc) || (sc.match(/<tr>/g) || []).length < 10) throw new Error("scorecard: " + sc.slice(0, 200));
+    if (!/Best overall/.test(String($("scoreNote").textContent))) throw new Error("score note: " + $("scoreNote").textContent);
+    if (!$("cRadar")._radar || $("cRadar")._radar.axes.length < 5) throw new Error("no profile");
+    if (!$("cTrade")._trade || !$("cTrade")._trade.pts.length) throw new Error("no trade-off");
+    if (!/nothing beats on both/.test(String($("tradeNote").textContent))) throw new Error("trade note: " + $("tradeNote").textContent);
+    $("toX").value = "atNet"; $("toX").onchange();
+    if ($("cTrade")._trade.mx[0] !== "atNet") throw new Error("trade-off axis did not change"); }
   if (!/#\d/.test(String($("decLegend").innerHTML)) && !/nothing is safe/.test(String($("decLegend").innerHTML))) throw new Error("list decision: " + $("decLegend").innerHTML);
   // the rule comparison of two scenarios that differ only in the fleet runs the fleet group, not ten zero bars
   { const g = ($("cWhyN1")._rows || []).map((r) => r.g).join(" | ");
