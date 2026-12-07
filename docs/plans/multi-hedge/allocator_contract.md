@@ -417,6 +417,11 @@ product it was not measured on.
 
 ## 6. Live: what exists, what is missing
 
+The full audit and the build order (7 Dec 2026) are in
+[live_implementation_plan.md](live_implementation_plan.md). The most urgent
+finding there is that the copier sends a signal to every eligible factory
+account; with two lineages that is "copies = N", not this contract.
+
 | piece | where | status |
 |---|---|---|
 | K, stage freeze, mandate versions | `hedger.start_stage`, `mandate` | live |
