@@ -41,6 +41,7 @@ const cases = [
   ["order turns", fl("order", "turns")], ["tightAt", fl("tightAt", 1)], ["streak (capped)", (z) => { fl("order", "capped")(z); fl("streak", 1)(z); }],
   ["fanout", fl("fanout", 2)], ["overlap", fl("overlap", 0.5)], ["whileOpen skip", (z) => { fl("overlap", 0.5)(z); fl("whileOpen", "skip")(z); }],
   ["admit", (z) => { fl("admit", 1)(z); fl("float", 3000)(z); }], ["fit shrink", (z) => { fl("fit", "shrink")(z); fl("float", 3000)(z); }],
+  ["sessions", fl("sessions", 3)], ["perSession (with sessions)", (z) => { fl("sessions", 2)(z); fl("perSession", 3)(z); }],
   ["lag (fleet, now unused)", fl("lag", 0)],
   ["grad clear, capped payout", (z) => { tr("grad", "clear")(z); funded("maxPay", 2)(z); }],
 ];

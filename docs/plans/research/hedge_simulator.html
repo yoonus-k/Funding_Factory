@@ -272,7 +272,25 @@ const KEY = "hedgesim.v3";
 const shipped = () => Object.fromEntries(Object.entries(E.PRESETS).map(([k, p]) => [k,
   { p: clone(p), t: Object.assign(clone(E.TRADE),
     { kpol: p.funded.dd === "static" ? "stage" : "dynamic" }) }]));
-let D = { active: "fn2", list: shipped(), f: clone(E.FLEET), mix: [], tab: "sum" };
+/* The page plans live trading: two sessions (Asia, NY), three trades each. */
+const fleetDefaults = () => Object.assign(clone(E.FLEET), { sessions: 2, perSession: 3 });
+let D = { active: "fn2", list: shipped(), f: fleetDefaults(), mix: [], tab: "sum" };
+/* One account trades at most once a session, so its trades a day is the
+   number of sessions, for every product. */
+function syncT() {
+  const s = Math.floor(D.f.sessions);
+  if (s > 0) for (const z of Object.values(D.list)) z.t.tpd = s;
+}
+function paintFsum() {
+  const el = $("fsum");
+  if (!el) return;
+  const s = Math.floor(D.f.sessions), k = Math.floor(D.f.perSession), n = Math.floor(D.f.n);
+  if (!(s > 0 && k > 0 && n > 0)) { el.textContent = ""; return; }
+  const open = Math.min(n, k);
+  el.textContent = `${s} × ${k} = ${s * k} trades a day. Each session opens up to ${open} at once`
+    + (open < k ? ` (only ${n} account${n > 1 ? "s" : ""}: ${k - open} setup${k - open > 1 ? "s" : ""} a session not taken)` : "")
+    + `; each account takes at most ${s} a day, one a session, about ${(Math.min(s * k, s * n) / n).toFixed(1)} on average while all are trading.`;
+}
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || "null");
@@ -286,7 +304,7 @@ function load() {
       list[k] = q;
     }
     D = { active: list[s.active] ? s.active : "fn2", list,
-      f: Object.assign(clone(E.FLEET), s.f), mix: Array.isArray(s.mix) ? s.mix : [], tab: s.tab || "sum" };
+      f: Object.assign(fleetDefaults(), s.f), mix: Array.isArray(s.mix) ? s.mix : [], tab: s.tab || "sum" };
   } catch (e) { /* a page that cannot remember still works */ }
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(D)); } catch (e) { /* private window */ } }
@@ -324,11 +342,13 @@ const HEDGE = [
   ["wd", "Fixed target %"], ["cushion", "Cushion %", "Climbed past break-even."],
   ["ratio", "Hedge ratio"], ["allowance", "K allowance %", "What K is grossed up by: the shortfall the live stages measured."],
   ["cost", "Cost per trade, % of stop", "Spread, slippage and commission, paid on every trade, won or lost."],
-  ["tpd", "Trades a day, one account", "This account alone: One lineage and Float and result. A fleet uses the fleet's own trades a day; this then only prices the funded target on an end-of-day line."], ["winRate", "Win rate %", "0 = no edge, which is the honest setting."],
+  ["winRate", "Win rate %", "0 = no edge, which is the honest setting."],
   ["refuse", "Hedges refused %"], ["gapChance", "Trades that gap %"], ["gapSize", "Gap, % of stop", "The mean. A gap costs whichever leg it stops out."],
   ["lots", "Whole lots", "", [[0, "no"], [1, "0.01 steps, and margin"]]],
   ["stop", "Stop $"], ["price", "Gold price"], ["lev", "Leverage"]];
-const FLEETF = [["n", "Accounts"], ["float", "Float $"], ["floor", "Floor $"], ["tpd", "Trades a day, whole fleet", "Signals a day for all the accounts together."],
+const FLEETF = [["n", "Accounts"], ["float", "Float $"], ["floor", "Floor $"],
+  ["sessions", "Sessions a day", "The sessions you trade, e.g. 2 for Asia and New York. An account holds one trade at a time, so it trades at most once a session: this is also one account's trades a day, on One lineage and Float and result."],
+  ["perSession", "Trades a session", "Setups taken in each session, opened together, each on its own account and instrument. They go to accounts in routing order; with fewer free accounts than this, the rest are not taken. Every trade of a session has closed before the next session."],
   ["corr", "Copied to all, 0–1", "The share of trades every account takes at once."],
   ["policy", "Float is short", "", [["block", "wait"], ["naked", "trade unhedged"]]],
   ["reserve", "Must afford", "", [["trade", "its next trade"], ["climb", "all still to climb"]]],
@@ -340,9 +360,6 @@ const FLEETF = [["n", "Accounts"], ["float", "Float $"], ["floor", "Floor $"], [
   ["tightAt", "Tight below, × next trades", "Adaptive only. The float counts as tight when what is free is under this many times what every waiting account's next trade needs. Then the trade goes to the account closest to done."],
   ["streak", "Max streak", "For 'closest, max streak': after this many trades in a row, the others go first once."],
   ["fanout", "Copies per trade", "1 = one account per trade. 2 or more copies the same trade to that many accounts, together."],
-  ["overlap", "Still open at next signal, 0–1", "The chance a trade has not closed when the next signal comes. 0 = one after another, as every figure before 7 Dec assumed."],
-  ["whileOpen", "Signal while a trade is open", "", [["another", "another account takes it"], ["skip", "skip the signal"]]],
-  ["session", "Trades open together per session", "0 = use 'still open at next signal'. k = the day's signals come in sessions of k, the k of a session on different accounts and instruments, open together, each with its own outcome. Set trades a day to sessions × k."],
   ["admit", "Buy a new challenge", "", [[0, "at once"], [1, "only when the float can carry it"]]],
   ["fit", "Trade does not fit", "", [["skip", "pass it on"], ["shrink", "make it smaller"]],
     "Smaller: down to a quarter of the size, so it fits the float."]];
@@ -379,6 +396,7 @@ function paintForm() {
     + det("hedge", "Trading and hedge", `<div class="fields">${HEDGE.map(field("t.", t)).join("")}</div>
       <div class="row" style="margin-top:8px"><button type="button" id="bCal">Match cost to the measured shortfall</button></div>`)
     + det("fleet", "Fleet", `<div class="fields">${FLEETF.map(field("f.", D.f)).join("")}</div>
+      <p class="muted" id="fsum" style="margin:8px 0 0"></p>
       <div class="fields" style="margin-top:8px">${Array.from({ length: Math.min(30, Math.max(1, D.f.n | 0)) }, (_, i) =>
         `<label><span>Account ${i + 1}</span><select data-mix="${i}"><option value="">this product</option>${
           Object.entries(D.list).map(([k, z]) => `<option value="${esc(k)}"${D.mix[i] === k ? " selected" : ""}>${esc(z.p.name)}</option>`).join("")}</select></label>`).join("")}</div>`);
@@ -454,7 +472,7 @@ $("bReset").onclick = () => {
   const s = shipped()[D.active];
   if (s) D.list[D.active] = s;
   else { const name = cur().p.name; D.list[D.active] = { p: clone(E.PRODUCT), t: clone(E.TRADE) }; cur().p.name = name; }
-  D.f = clone(E.FLEET); D.mix = [];
+  D.f = fleetDefaults(); D.mix = [];
   paintForm(); changed();
   $("pnote").textContent = "Rules, hedge and fleet are back to their defaults.";
 };
@@ -1387,6 +1405,7 @@ function changed() {
   later = setTimeout(answer, 120);
 }
 function answer() {
+  syncT(); paintFsum();
   const bad = problems();
   document.querySelectorAll("#form .bad").forEach((el) => el.classList.remove("bad"));
   document.querySelectorAll("#form input[data-f]").forEach((el) => { if (el.value.trim() === "") el.classList.add("bad"); });

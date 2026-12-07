@@ -80,7 +80,14 @@
   const FLEET = { n: 3, float: 8000, floor: 0, tpd: 2, corr: 0,
                   policy: "block", reserve: "trade", maxDays: 2000, seed: 7,
                   shared: true, payouts: "refill",
-                  order: "turns", streak: 3, tightAt: 3, overlap: 0, session: 0, whileOpen: "another", fanout: 1, admit: 0, fit: "skip" };
+                  order: "turns", streak: 3, tightAt: 3, overlap: 0, session: 0, whileOpen: "another", fanout: 1, admit: 0, fit: "skip",
+                  /* How live trading is planned (contract 4.5.2): `sessions` a day
+                     (Asia, NY), `perSession` trades in each, open together on
+                     different accounts and instruments. 0 = off, and tpd /
+                     session / overlap say it the old way. When on, they are
+                     derived: tpd = sessions x perSession, and an account takes
+                     at most one trade a session, so `sessions` a day. */
+                  sessions: 0, perSession: 1 };
   /* Who gets the next trade. Each one is a rule the live router could run. */
   const ORDERS = ["turns", "closest", "capped", "spread", "least-need",
                   "funded-first", "random", "adaptive"];
@@ -171,6 +178,8 @@
       if (f.tightAt != null) num(f.tightAt, "tight below", 0, 20);
       if (f.overlap != null) num(f.overlap, "overlap", 0, 1);
       if (f.session != null) num(f.session, "trades per session", 0, 100);
+      if (f.sessions != null) num(f.sessions, "sessions a day", 0, 12);
+      if (f.sessions > 0) num(f.perSession, "trades a session", 1, 30);
       if (f.whileOpen != null && !["another", "skip"].includes(f.whileOpen)) bad.push({ field: "while a trade is open", why: "is unknown" });
       if (f.streak != null) num(f.streak, "streak", 1, 1000);
       if (f.fanout != null) num(f.fanout, "copies", 1, 30);
@@ -635,8 +644,15 @@
   /* ---------- the fleet -------------------------------------------------- */
   /* C: FLEET fields. `list` is one {p, t} per account, so a fleet may mix
      firms. */
+  /* Sessions on: the day is `sessions` sessions of `perSession` signals.
+     Every trade of a session closes before the next session opens. */
+  function sessionsOf(C) {
+    if (!(C.sessions > 0)) return C;
+    const k = Math.max(1, Math.floor(C.perSession || 1));
+    return Object.assign(C, { tpd: Math.floor(C.sessions) * k, session: k > 1 ? k : 0, overlap: 0, whileOpen: "another" });
+  }
   function newFleet(list, C, rec) {
-    C = Object.assign({}, FLEET, C);
+    C = sessionsOf(Object.assign({}, FLEET, C));
     const F = { C, seed: C.seed, day: 1, pending: [], turn: 0, hist: [],
       ev: [], rand: rng(C.seed, 777, 3), low: 0, cash: 0, idle: 0, frozen: 0,
       done: false, ending: "", liquidated: 0, still: 0, rec: !!rec, open: { list: [], busy: new Set(), held: new Map() }, missed: 0,
@@ -647,7 +663,10 @@
                           low: C.float / n, dead: false }));
     F.accts = [];
     list.forEach((z, i) => {
-      F.accts.push(account(F, z.p, z.t, i, C.shared ? F.banks[0] : F.banks[i], rec));
+      // one position per account: with sessions on, an account trades at
+      // most once a session, which is what prices its end-of-day line
+      const t = C.sessions > 0 ? Object.assign({}, z.t, { tpd: Math.floor(C.sessions) }) : z.t;
+      F.accts.push(account(F, z.p, t, i, C.shared ? F.banks[0] : F.banks[i], rec));
     });
     F.accts.forEach(buy);
     return F;
@@ -1040,5 +1059,5 @@
   return { PART, FUNDED, PRODUCT, TRADE, FLEET, ORDERS, PRESETS, part, firm, check,
     rng, scramble, kFor, payoutAt, climbTo, payoutFinder, plan, walk, newFleet,
     stepDay, runFleet, runChain, mcChains, mcFleets, calibrate, pct, needFor,
-    nextTrade, gainPerStrike, rank };
+    nextTrade, gainPerStrike, rank, sessionsOf };
 });

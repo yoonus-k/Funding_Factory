@@ -505,6 +505,21 @@ test("sessions: k trades open together, on k different accounts, never under the
     ok([...perDay.values()].every((c) => c <= 2), "an account took more than one trade in a session");
   }
 });
+test("sessions a day x trades a session: 2 x 3 on 3 accounts is two trades each, one a session", () => {
+  for (let seed = 1; seed < 10; seed++) {
+    const list = (tpd) => [1, 2, 3].map(() => ({ p: E.PRESETS.fn1, t: T({ tpd }) }));
+    const a = E.runFleet(list(5), F({ float: 1e6, sessions: 2, perSession: 3, seed }), true);
+    const b = E.runFleet(list(2), F({ float: 1e6, tpd: 6, session: 3, seed }), true);
+    ok(a.days === b.days && Math.abs(a.net - b.net) < 1e-6, "sessions is not tpd 6, session 3 with one account's trades a day = 2");
+    const perDay = new Map();
+    for (const A of a.accts) for (const e of A.ev) if (e.kind === "win" || e.kind === "loss") {
+      const k = A.i + "|" + e.day; perDay.set(k, (perDay.get(k) || 0) + 1);
+    }
+    ok([...perDay.values()].every((c) => c <= 2), "an account took more than one trade a session");
+    ok([...perDay.values()].filter((c) => c === 2).length > perDay.size / 2, "accounts mostly trade both sessions");
+  }
+  ok(E.check(E.PRESETS.fn1, T(), F({ sessions: 2, perSession: 0 })).length > 0, "0 trades a session refused");
+});
 test("routing: unknown rules are refused", () => {
   ok(E.check(E.PRESETS.fn1, T(), F({ order: "best" })).some((b) => b.field === "routing"), "order");
   ok(E.check(E.PRESETS.fn1, T(), F({ fanout: 0 })).some((b) => b.field === "copies"), "fanout");
