@@ -498,16 +498,25 @@ def check_headroom_shares() -> None:
     ok("...and balance_pct says where it IS, signed",
        near(room["balance_pct"], -4.205), f"{room['balance_pct']}%")
 
-    # A TRAILING FIRM MEASURES FROM THE PEAK. Dividing by the starting balance
-    # here overstates the room by exactly the profit made -- 8.80% against a
-    # true 8.15% -- on the one line you least want to be wrong about.
+    # A TRAILING FIRM MEASURES FROM THE PEAK, by the firm's FIXED amount:
+    # the line is 108,000 - 10% of 100,000 = 98,000 (`fleet.fail_line`, the
+    # one definition the factory card reads too), so 106,000 has 8,000 of
+    # room, 7.41% of the peak. Dividing by the starting balance would
+    # overstate it by exactly the profit made.
     trailing = fleet.headroom(
         account(balance=106_000.0, peak_balance=108_000.0),
         firm(drawdown_is_trailing=1))
     ok("a TRAILING fail share divides by the peak, not the starting balance",
-       near(trailing["fail_pct"], 8.148),
-       f"{trailing['fail']:,.0f} of 108,000 -> {trailing['fail_pct']}% "
-       f"(8.80% would mean it used the base)")
+       near(trailing["fail_pct"], 7.407) and near(trailing["fail"], 8000.0),
+       f"{trailing['fail']:,.0f} of 108,000 -> {trailing['fail_pct']}%")
+    # ...and the line is the STAGE's own: a static evaluation at a firm whose
+    # funded stage trails is measured from its starting balance.
+    mixed = fleet.headroom(
+        account(balance=106_000.0, peak_balance=108_000.0),
+        firm(drawdown_is_trailing=1, eval1_dd_kind="static",
+             funded_dd_kind="eod"))
+    ok("a static stage stays static when another stage of the firm trails",
+       near(mixed["fail"], 16_000.0), f"{mixed['fail']:,.0f}")
 
     # TWO DIFFERENT BASES, AND THEY ARE BOTH RIGHT. The ALLOWANCE is a
     # percent of the INITIAL balance -- the firms publish it that way, and

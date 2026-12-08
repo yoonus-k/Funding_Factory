@@ -875,7 +875,8 @@ def sync_slave(sync: SlaveSync):
                 recon = safety.reconcile(conn, account_id, sync.slave_id,
                                          sync.account.balance, sync.trades, policy)
                 account = conn.execute(
-                    "SELECT * FROM prop_account WHERE account_id=?", (account_id,)).fetchone()
+                    fleet.ACCOUNT_WITH_LINE + " WHERE a.account_id=?",
+                    (account_id,)).fetchone()
                 firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
                                     (account["firm_id"],)).fetchone()
                 if firm is not None:

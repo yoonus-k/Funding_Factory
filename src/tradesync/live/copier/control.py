@@ -298,6 +298,19 @@ def firm_set(conn: sqlite3.Connection, firm_id: str, changes: dict) -> dict:
         return _fail("nothing to set")
     if conn.execute("SELECT 1 FROM firm WHERE firm_id=?", (firm_id,)).fetchone() is None:
         return _fail(f"no firm {firm_id!r}")
+    # **ONE HOME PER RULE.** Two older single-value columns are kept only so
+    # old rows and old commands still read; they are written through to the
+    # per-stage rules that everything reads, never stored as a second copy.
+    if "consistency_max_day_pct" in clean:
+        v = clean.pop("consistency_max_day_pct")
+        clean.setdefault("eval_consistency_pct", v)
+        clean.setdefault("funded_consistency_pct", v)
+    if "drawdown_is_trailing" in clean and not any(
+            k in clean for k in ("eval1_dd_kind", "eval2_dd_kind", "funded_dd_kind")):
+        kind = "intraday" if clean["drawdown_is_trailing"] else "static"
+        for k in ("eval1_dd_kind", "eval2_dd_kind", "funded_dd_kind"):
+            clean[k] = kind
+        clean.pop("drawdown_is_trailing")
     if "consistency_basis" in clean:
         clean["consistency_basis"] = str(clean["consistency_basis"]).strip().lower()
         if clean["consistency_basis"] not in ("day", "trade"):

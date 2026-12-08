@@ -1152,5 +1152,9 @@
   "Use for this account": "استخدمها لهذا الحساب",
   "Reserve full target": "احجز الهدف كاملاً",
   "Reserve this": "احجز هذا",
-  "Saved as the account’s next trade": "حُفظت كصفقة الحساب التالية"
+  "Saved as the account’s next trade": "حُفظت كصفقة الحساب التالية",
+  "Cost per trade, % of stop (until measured)": "تكلفة الصفقة، % من الوقف (حتى تُقاس)",
+  "Margin leverage (until reported)": "رافعة الهامش (حتى يُبلَّغ عنها)",
+  "used only until the hedge agent reports the account's own leverage, which then wins.": "تُستخدم فقط حتى يبلّغ وكيل التحوط عن رافعة الحساب نفسه، والتي تُعتمد بعدها.",
+  "spread, slippage and commission. Used only until this box has measured 20 round turns; after that the measured figure (Economics → Measured live) is used.": "السبريد والانزلاق والعمولة. تُستخدم فقط حتى يقيس هذا الخادم 20 صفقة كاملة؛ بعدها يُستخدم الرقم المقاس (الاقتصاديات ← المقاس مباشرة)."
 }

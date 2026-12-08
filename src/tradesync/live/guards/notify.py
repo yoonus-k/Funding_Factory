@@ -1585,7 +1585,7 @@ def digest_body(conn: sqlite3.Connection, day: str | None = None,
     lines.append(f"  {'acct':<5}{'phase':<6}{'balance':>10}{'to fail':>10}")
     total, seated = 0.0, 0
     for account in conn.execute(
-            "SELECT * FROM prop_account WHERE closed_at IS NULL ORDER BY account_id"):
+            fleet.ACCOUNT_WITH_LINE + " WHERE a.closed_at IS NULL ORDER BY a.account_id"):
         firm = conn.execute("SELECT * FROM firm WHERE firm_id=?",
                             (account["firm_id"],)).fetchone()
         room = fleet.headroom(account, firm) if firm is not None else {}

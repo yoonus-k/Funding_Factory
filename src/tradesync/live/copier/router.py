@@ -642,6 +642,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
                f.funded_lock_pct, f.funded_fail_pct, f.daily_reset_hour_utc,
                f.news_blackout_minutes,
                f.eval_max_risk_pct, f.funded_max_risk_pct,
+               f.eval1_dd_kind, f.eval2_dd_kind, f.funded_dd_kind, f.dd_stops_at_start, hl.dd_peak,
                o.seat_index, o.start_seq, o.phase AS seat_phase,
                n.node_id, n.last_ping
           FROM prop_account a
@@ -649,6 +650,7 @@ def evaluate(conn: sqlite3.Connection, seq: int, policy: sqlite3.Row,
           LEFT JOIN occupancy o
                  ON o.account_id = a.account_id AND o.to_seq IS NULL
           LEFT JOIN node n ON n.account_id = a.account_id AND n.role = 'slave'
+          LEFT JOIN hedge_ledger hl ON hl.account_id = a.account_id AND hl.retired_at IS NULL AND hl.stage = a.phase
          WHERE a.closed_at IS NULL
          ORDER BY a.account_id
     """).fetchall()

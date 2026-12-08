@@ -1308,13 +1308,8 @@ def dd_kind(firm, stage: str) -> str:
     decides -- and **a firm that says only "trailing" is read as intraday**,
     the dearest of the three, until its rules say otherwise (contract 7.24).
     """
-    v = _col(firm, _DD_COLUMN.get(stage, ""), None)
-    if v is None and stage == "eval2":
-        v = _col(firm, "eval1_dd_kind", None)
-    v = str(v or "").strip().lower()
-    if v in DD_KINDS:
-        return v
-    return "intraday" if _col(firm, "drawdown_is_trailing", 0) else "static"
+    # One rule, one place: `fleet.dd_kind`, which the fail line also reads.
+    return fleet.dd_kind(firm, stage)
 
 
 def _dynamic(conn, account_id: int, led) -> bool:

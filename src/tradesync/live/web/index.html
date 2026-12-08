@@ -2455,11 +2455,13 @@
                             session's trades on different instruments.</span></label>
                     <label>Float floor $<input id="fp-floor" type="number" step="any" min="0" style="width:7rem">
                         <span class="hint">the float is never committed below this.</span></label>
-                    <label>Cost per trade, % of stop<input id="fp-gatecost" type="number" step="0.1" min="0" style="width:7rem">
-                        <span class="hint">spread, slippage and commission. Float shows
-                            what this box measures.</span></label>
-                    <label>Margin leverage<input id="fp-gatelev" type="number" step="1" min="1" style="width:7rem">
-                        <span class="hint">what a new hedge's margin is priced at.</span></label>
+                    <label>Cost per trade, % of stop (until measured)<input id="fp-gatecost" type="number" step="0.1" min="0" style="width:7rem">
+                        <span class="hint">spread, slippage and commission. Used only until
+                            this box has measured 20 round turns; after that the measured
+                            figure (Economics → Measured live) is used.</span></label>
+                    <label>Margin leverage (until reported)<input id="fp-gatelev" type="number" step="1" min="1" style="width:7rem">
+                        <span class="hint">used only until the hedge agent reports the
+                            account's own leverage, which then wins.</span></label>
                     <label>Default RR<input id="fp-planrr" type="number" step="0.1" min="0" style="width:7rem">
                         <span class="hint">for an account whose next trade has no RR typed.</span></label>
                     <label>Float reading may be<input id="fp-stale" type="number" step="10" min="10" style="width:7rem">

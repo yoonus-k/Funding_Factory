@@ -235,6 +235,19 @@ def _last_geometry(conn: sqlite3.Connection) -> tuple[float, float]:
     return _f(r["price"]), abs(_f(r["price"]) - _f(r["sl"]))
 
 
+def hedge_leverage(conn: sqlite3.Connection, pol: dict) -> float:
+    """The hedge account's leverage, as its agent REPORTS it. The typed
+    `gate_leverage` is only the fallback before the agent has said: a
+    typed copy of a fact the broker states goes stale the day the tier
+    changes, and the margin every "needs" includes would be priced on it."""
+    from tradesync.live.hedge import factory
+    try:
+        got = float(factory._hedge_fact(conn, "leverage") or 0.0)
+    except (TypeError, ValueError):
+        got = 0.0
+    return got if got > 0 else (_f(pol.get("gate_leverage"), 2000.0) or 2000.0)
+
+
 def trim_buffer(conn: sqlite3.Connection) -> float:
     """The copier's `target_buffer_pct`: how far past the target an
     evaluation's take profit is trimmed to. 0 means it is not trimmed."""
@@ -273,8 +286,9 @@ def snapshot(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
     by the climb to the target -- the simulator's `nextTrade`."""
     from tradesync.live.hedge import factory
     pol = pol or hedger.policy(conn)
-    cost = _f(pol.get("gate_cost_pct"), 2.3)
-    lev = _f(pol.get("gate_leverage"), 2000.0) or 2000.0
+    from tradesync.live.hedge import measure
+    cost, cost_from = measure.cost_per_trade(conn, pol)
+    lev = hedge_leverage(conn, pol)
     default_rr = _f(pol.get("plan_default_rr"), 2.0) or 2.0
     price, stop = _last_geometry(conn)
     buffer = trim_buffer(conn)
@@ -339,7 +353,8 @@ def snapshot(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
     return {"accounts": accounts, "info": info, "free": free,
             "usable": flo["usable"], "floor": floor, "held": held,
             "known": flo["known"], "age": flo["age"], "trades": trades,
-            "cost": cost, "lev": lev, "policy": pol, "buffer": buffer}
+            "cost": cost, "cost_from": cost_from, "lev": lev, "policy": pol,
+            "buffer": buffer}
 
 
 def signal_need(a: R.Account, signal, risk_amount: float, tp_override,
@@ -738,6 +753,7 @@ def card(conn: sqlite3.Connection) -> dict:
         "streak": int(_f(pol.get("route_streak"), 3)),
         "fanout": int(_f(pol.get("route_fanout"), 1)),
         "floor": snap["floor"], "cost_pct": snap["cost"],
+        "cost_from": snap.get("cost_from"),
         "usable": round(snap["usable"], 2), "held": round(snap["held"], 2),
         "free": round(snap["free"], 2), "known": snap["known"],
         "float_age": snap["age"],
@@ -816,8 +832,9 @@ def admission(conn: sqlite3.Connection, firm, stage: str, *, sunk: float,
     stake = min(risk, p.mll_points)
     take = min(stake * rr, p.target_points if stage != "funded" else stake * rr)
     price, stop = _last_geometry(conn)
-    lev = _f(pol.get("gate_leverage"), 2000.0) or 2000.0
-    need = R.need(q["k_per_percent"], stake, take, _f(pol.get("gate_cost_pct"), 2.3),
+    lev = hedge_leverage(conn, pol)
+    from tradesync.live.hedge import measure
+    need = R.need(q["k_per_percent"], stake, take, measure.cost_per_trade(conn, pol)[0],
                   R.margin_for(q["k_per_percent"], stake, stop, price, lev))
     snap = snapshot(conn, pol)
     fits = bool(snap["known"] and need < snap["free"])

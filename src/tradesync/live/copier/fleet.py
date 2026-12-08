@@ -690,6 +690,55 @@ def books_are_unproven(conn: sqlite3.Connection, account_id: int,
     return True
 
 
+# A prop_account row with the peak its hedge tracks, for `fail_line`.
+ACCOUNT_WITH_LINE = ("SELECT a.*, hl.dd_peak FROM prop_account a LEFT JOIN hedge_ledger hl ON hl.account_id = a.account_id AND hl.retired_at IS NULL AND hl.stage = a.phase")
+
+_DD_KIND_COLUMN = {"eval1": "eval1_dd_kind", "eval2": "eval2_dd_kind",
+                   "funded": "funded_dd_kind"}
+
+
+def dd_kind(firm, phase: str) -> str:
+    """static / eod / close / intraday for THIS phase. The per-phase column
+    first; phase 2 falls back to phase 1's; a firm that only has the old
+    "trailing" flag reads as intraday. `hedger.dd_kind` is this function."""
+    v = column(firm, _DD_KIND_COLUMN.get(phase, ""))
+    if v is None and phase == "eval2":
+        v = column(firm, "eval1_dd_kind")
+    v = str(v or "").strip().lower()
+    if v in ("static", "eod", "close", "intraday"):
+        return v
+    return "intraday" if column(firm, "drawdown_is_trailing") else "static"
+
+
+def fail_line(account, firm, phase: str, pct: float | None = None
+              ) -> tuple[float, bool]:
+    """**THE FAIL LINE, as a balance, and whether it trails.** One definition.
+
+    Nothing stores the line; it is worked out from the firm's CURRENT rule
+    every time, so editing the firm moves it at once. Static: start x
+    (1 - pct). Trailing: the peak less the firm's fixed amount (start x pct),
+    stopping at the starting balance when the firm says it does
+    (`dd_stops_at_start`, the default), never below the static line. The
+    peak is the one the firm trails: for a factory account the hedge
+    ledger's `dd_peak` (end of day, each close or intraday, moved by
+    `hedger.restrike_check`), carried on the row; else the balance peak.
+    """
+    base = float(column(account, "starting_balance") or 0.0)
+    pct = fail_pct(firm, phase) if pct is None else pct
+    pct = float(pct or 0.0)
+    static = base * (1 - pct / 100.0)
+    trailing = dd_kind(firm, phase) != "static"
+    if not trailing:
+        return static, False
+    peak = float(column(account, "dd_peak") or column(account, "peak_balance")
+                 or base)
+    line = peak - base * pct / 100.0
+    stops = column(firm, "dd_stops_at_start")
+    if stops is None or int(stops):
+        line = min(line, base)
+    return max(line, static), True
+
+
 def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     """How far this account is from each line that matters, from the firm's numbers.
 
@@ -730,10 +779,14 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
     # function deliberately nowhere else in this file.
     phase_fail_pct = fail_pct(firm, phase)
 
-    # Trailing drawdown measures from the peak, static from the starting balance.
-    # Getting this backwards understates the distance to a breach on a winning
-    # account, which is the one place you least want to be wrong.
-    fail_from = (account["peak_balance"] or base) if firm["drawdown_is_trailing"] else base
+    # **ONE FAIL LINE.** `fail_line` is the only place it is worked out, and
+    # the factory card reads it too. It was computed twice: here from a single
+    # "trails?" flag (set when ANY stage trails, so a static evaluation on a
+    # firm whose funded stage trails was measured from its peak) as
+    # peak x (1 - pct), and in the factory as peak - start x pct.
+    line, trailing = fail_line(account, firm, phase, phase_fail_pct)
+    # The share is still taken against the peak on a trailing line.
+    fail_from = (column(account, "peak_balance") or base) if trailing else base
 
     # THE DAILY LEG IS MEASURED ON THE WORSE OF BALANCE AND EQUITY, and used to
     # be measured on balance alone. Every firm that publishes a daily loss rule
@@ -803,8 +856,7 @@ def headroom(account: sqlite3.Row, firm: sqlite3.Row) -> dict:
         daily = day_mark - daily_floor
 
     target = base * (1 + target_pct / 100.0) - balance
-    fail = the_mark(balance, column(account, "equity")) \
-        - fail_from * (1 - phase_fail_pct / 100.0)
+    fail = the_mark(balance, column(account, "equity")) - line
 
     # **A DISTANCE IN DOLLARS DOES NOT SAY HOW MUCH ROOM IS LEFT, and every one
     # of these rules is published by the firm as a percentage.** $5,795 is a
@@ -1159,6 +1211,7 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
                f.eval2_fail_pct,
                f.funded_lock_pct, f.funded_fail_pct, f.min_trading_days, f.eval_fee,
                f.daily_reset_hour_utc,
+               f.eval1_dd_kind, f.eval2_dd_kind, f.funded_dd_kind, f.dd_stops_at_start, hl.dd_peak,
                n.node_id, n.role AS node_role, n.last_ping,
                o.seat_index, o.phase AS seat_phase, o.start_seq
           FROM prop_account a
@@ -1171,6 +1224,8 @@ def fleet_view(conn: sqlite3.Connection, include_closed: bool = False) -> dict:
           -- sitting there" means; an account that has left keeps its history
           -- rows, so without that clause a promoted account reports two seats.
           LEFT JOIN occupancy o ON o.account_id = a.account_id AND o.to_seq IS NULL
+          -- The peak a factory account's hedge trails from: `fail_line`.
+          LEFT JOIN hedge_ledger hl ON hl.account_id = a.account_id AND hl.retired_at IS NULL AND hl.stage = a.phase
           {where}
          ORDER BY a.firm_id, a.account_id
     """).fetchall()

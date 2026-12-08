@@ -2761,7 +2761,14 @@ def _where_it_stands(conn: sqlite3.Connection, acct, firm) -> dict:
     worst = (fleet.the_mark(bal, eq) - start) / start * 100.0
     out["bal_pct"] = (bal - start) / start * 100.0
     out["eq_pct"] = (eq - start) / start * 100.0
-    line = worst + float(p.mll_points)
+    # **THE SAME FAIL LINE FLEET SHOWS** (`fleet.fail_line`): the one the
+    # hedge ledger tracks, which trails as the firm's does. This used to be
+    # the static start-less-the-max-loss line whatever the firm's drawdown,
+    # so on a trailing firm the card and Fleet's "to fail" disagreed.
+    row = conn.execute(fleet.ACCOUNT_WITH_LINE + " WHERE a.account_id=?",
+                       (acct["account_id"],)).fetchone() or acct
+    price, _ = fleet.fail_line(row, firm, acct["phase"], float(p.mll_points))
+    line = (fleet.the_mark(bal, eq) - price) / start * 100.0
     out["line_left"] = max(0.0, line)
     out["climb_left"] = max(0.0, target - out["eq_pct"])
     if line <= 1e-9:
@@ -7312,6 +7319,9 @@ def _sizing_guidance(conn: sqlite3.Connection, account) -> dict | None:
                         (account["firm_id"],)).fetchone()
     if firm is None:
         return None
+    # With the peak the hedge trails from: `fleet.fail_line`.
+    account = conn.execute(fleet.ACCOUNT_WITH_LINE + " WHERE a.account_id=?",
+                           (account["account_id"],)).fetchone() or account
     room = fleet.headroom(account, firm)
     wanted = router.risk_amount_for(account, pol)
     verdict = conn.execute(

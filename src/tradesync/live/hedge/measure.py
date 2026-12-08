@@ -30,13 +30,10 @@ def _med(xs):
     return round(statistics.median(xs), 3) if xs else None
 
 
-def measured(conn: sqlite3.Connection, *, days: int = 90) -> dict:
-    pol = hedger.policy(conn)
-    since = _since(days)
-
-    # 1. Cost per trade, % of the stop: what a round turn cost the hedge
-    #    against the hedge's own money at the stop.
-    costs = []
+def _costs(conn: sqlite3.Connection, pol: dict, since: str) -> list[float]:
+    """What each round turn cost the hedge, as % of the hedge's own money at
+    the stop."""
+    out = []
     for r in conn.execute(
             "SELECT symbol, lots, prop_entry, prop_sl, exec_cost "
             "  FROM hedge_position WHERE state='closed' AND closed_at >= ? "
@@ -45,7 +42,34 @@ def measured(conn: sqlite3.Connection, *, days: int = 90) -> dict:
         at_stop = float(r["lots"]) * contract_of(pol, r["symbol"]) * abs(
             float(r["prop_entry"]) - float(r["prop_sl"]))
         if at_stop > 0:
-            costs.append(abs(float(r["exec_cost"] or 0.0)) / at_stop * 100.0)
+            out.append(abs(float(r["exec_cost"] or 0.0)) / at_stop * 100.0)
+    return out
+
+
+# Below this many round turns the typed `gate_cost_pct` stands.
+COST_MIN_SAMPLES = 20
+
+
+def cost_per_trade(conn: sqlite3.Connection, pol: dict, *, days: int = 90
+                   ) -> tuple[float, str]:
+    """**ONE COST PER TRADE.** The measured median once there are enough
+    round turns, else the typed `gate_cost_pct` -- labelled which. Routing's
+    "needs" and Economics -> Measured live read this same figure; routing
+    used to use the typed one for ever, beside a measurement that said
+    otherwise."""
+    costs = _costs(conn, pol, _since(days))
+    if len(costs) >= COST_MIN_SAMPLES:
+        return round(statistics.median(costs), 3), "measured"
+    typed = pol.get("gate_cost_pct")
+    return (2.3 if typed is None else float(typed)), "typed"
+
+
+def measured(conn: sqlite3.Connection, *, days: int = 90) -> dict:
+    pol = hedger.policy(conn)
+    since = _since(days)
+
+    # 1. Cost per trade, % of the stop: `_costs`.
+    costs = _costs(conn, pol, since)
 
     # 2. Refused hedges, as a share of every pair.
     n_pairs = conn.execute(
