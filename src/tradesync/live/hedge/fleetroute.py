@@ -23,7 +23,6 @@ import re
 import sqlite3
 from datetime import datetime
 
-from tradesync.live.copier import fleet
 from tradesync.live.db import now
 from tradesync.live.guards import safety
 from tradesync.live.hedge import fleetrules as R
