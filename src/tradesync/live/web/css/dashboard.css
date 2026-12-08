@@ -3610,31 +3610,14 @@
 }
 .lineage-switch .ls-head .pill { font-size: .58rem; }
 .ls-plan {
-    display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .6rem;
-    padding: .55rem .9rem .65rem; border-top: 1px solid var(--ov-08);
-    font-size: .78rem; color: var(--ink-soft);
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem 1rem;
+    padding: .5rem .9rem .6rem; border-top: 1px solid var(--ov-08);
+    font-size: .76rem; color: var(--ink-faint);
 }
-.ls-plan .ls-plan-k {
-    font-size: .66rem; font-weight: 600; text-transform: uppercase;
-    letter-spacing: .05em; color: var(--ink-faint); width: 100%;
-}
-.ls-plan .ls-in {
-    display: inline-flex; align-items: center; gap: .3rem;
-    border: 1px solid var(--panel-border); border-radius: 8px;
-    padding: .15rem .45rem .15rem .2rem; background: var(--ov-04);
-}
-.ls-plan .ls-in:focus-within { border-color: rgba(94,129,244,.8); }
-.ls-plan .ls-in input {
-    width: 3.4rem; border: 0; background: transparent; color: var(--ink-strong);
-    font: inherit; font-weight: 600; font-variant-numeric: tabular-nums;
-    text-align: end; padding: .1rem .15rem; outline: none;
-    -moz-appearance: textfield;
-}
-.ls-plan .ls-in input::-webkit-inner-spin-button { display: none; }
-.ls-plan .ls-in input.dflt { color: var(--ink-soft); font-weight: 500; }
-.ls-plan .ls-in span { color: var(--ink-faint); }
-.ls-plan .ls-need { margin-inline-start: auto; color: var(--ink-faint); }
-.ls-plan .ls-need b { color: var(--ink-strong); font-variant-numeric: tabular-nums; }
+.ls-plan b { color: var(--ink-strong); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ls-plan .ls-cons { margin-inline-start: auto; }
+.ls-plan .ls-cons i { font-style: normal; }
+.ls-plan .ls-cons.bad b { color: var(--bad); }
 .pill-mute { border-color: var(--ov-12); color: var(--ink-faint); }
 
 /* FLOAT & ROUTING (v54, v55). */
@@ -3651,7 +3634,58 @@
     display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
     gap: 1.5rem; margin-top: 1.5rem;
 }
-.data-table.compact td { padding: .35rem .5rem; font-size: .8rem; }
+.data-table.compact td { padding: .45rem 1.1rem; font-size: .82rem; }
+.route-log-body { min-height: 3rem; }
+.route-log-body > .hint { padding: .9rem 1.1rem; margin: 0; }
+/* Risk and R are typed in the routing row itself. */
+.route-table .cell-in {
+    width: 4.2rem; padding: .3rem .45rem; text-align: end;
+    font: inherit; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--ink-strong); background: var(--ov-04);
+    border: 1px solid var(--panel-border); border-radius: 7px;
+    -moz-appearance: textfield;
+}
+.route-table .cell-in::-webkit-inner-spin-button { display: none; }
+.route-table .cell-in.dflt { color: var(--ink-soft); font-weight: 500; }
+.route-table .cell-in:focus { outline: none; border-color: rgba(94,129,244,.8); }
+
+/* RULES (v55): every account against its firm. */
+.rules-table td { vertical-align: middle; }
+.rules-table tr.rules-warn td { color: var(--warn); font-size: .8rem; padding-top: 0;
+    border-top: 0; }
+.cons-cell { display: flex; flex-direction: column; gap: .3rem; min-width: 150px; }
+.cons-cell b.good { color: var(--good); } .cons-cell b.bad { color: var(--bad); }
+.cons-meter, .mini-bar { position: relative; height: 6px; border-radius: 3px;
+    background: var(--ov-08); overflow: visible; }
+.mini-bar { margin-top: .3rem; max-width: 120px; overflow: hidden; }
+.cons-meter span, .mini-bar span { position: absolute; inset-block: 0; inset-inline-start: 0;
+    border-radius: 3px; background: var(--ink-soft); }
+.cons-meter.tone-good span, .mini-bar.tone-good span { background: var(--good); }
+.cons-meter.tone-bad span, .mini-bar.tone-bad span { background: var(--bad); }
+.mini-bar.tone-warn span { background: var(--warn); }
+.cons-meter i { position: absolute; top: -3px; bottom: -3px; width: 2px;
+    background: var(--ink-strong); }
+.cons-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    gap: 1.5rem; }
+.cons-card { padding-bottom: .8rem; }
+.cons-head { display: flex; align-items: center; gap: .6rem; padding: .9rem 1.1rem .4rem; }
+.cons-score { font-size: .9rem; color: var(--ink-faint); white-space: nowrap; }
+.cons-score b { font-size: 1.1rem; color: var(--ink-strong); }
+.cons-score b.good { color: var(--good); } .cons-score b.bad { color: var(--bad); }
+.cons-empty { padding: 1.5rem 1.1rem; margin: 0; }
+.cons-plot { position: relative; height: 120px; margin: .4rem 1.1rem 0; }
+.cons-bars { position: absolute; inset: 0; display: grid;
+    grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 3px; }
+.cons-bars .cc { position: relative; }
+.cons-bars .cc:hover { background: var(--ov-04); }
+.cons-bars .cb { position: absolute; left: 50%; transform: translateX(-50%);
+    width: min(70%, 28px); min-height: 1px;
+    border-radius: 2px; background: color-mix(in srgb, var(--good) 55%, transparent); }
+.cons-bars .cb.neg { background: color-mix(in srgb, var(--bad) 60%, transparent); }
+.cons-bars .cb.best { background: var(--good); }
+.cons-limit { position: absolute; inset-inline: 0; border-top: 1px dashed var(--warn); }
+.cons-foot { padding: .6rem 1.1rem 0; font-size: .78rem; }
+.cons-foot b { color: var(--ink-strong); font-variant-numeric: tabular-nums; }
 
 /* FIRM RULES (v55): the firm's rules against this account's record. */
 .rules-grid {
@@ -3779,7 +3813,7 @@
     .float-aim { grid-column: 1 / -1; } }
 @media (max-width: 520px) { .float-inputs { grid-template-columns: 1fr; } }
 /* The cards on Now and Economics are one account's; the other tabs are not. */
-#panel-factory:not(:has(#fsub-now.active)):not(:has(#fsub-economics.active)):not(:has(#fsub-routing.active)) #factory-switch { display: none; }
+#panel-factory:not(:has(#fsub-now.active)):not(:has(#fsub-economics.active)) #factory-switch { display: none; }
 .conn { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%;
     margin-inline-end: .5rem; vertical-align: middle; }
 .conn.on { background: var(--accent-green); box-shadow: 0 0 6px var(--accent-green-glow); }

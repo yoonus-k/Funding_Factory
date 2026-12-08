@@ -110,16 +110,25 @@ def account_rules(conn: sqlite3.Connection, account_id: int,
              else [float(t["prop"]["net"]) for t in mine])
     best = max(units) if units else 0.0
 
-    cons = None
-    if r["consistency_pct"]:
-        limit = float(r["consistency_pct"])
-        score = (best / total * 100.0) if total > 0 and best > 0 else None
-        need_total = best / (limit / 100.0) if best > 0 else 0.0
-        cons = {"limit_pct": limit, "basis": r["consistency_basis"],
-                "score_pct": None if score is None else round(score, 2),
-                "best": round(best, 2), "total": round(total, 2),
-                "ok": score is None or score <= limit + 1e-9,
-                "more_needed": round(max(0.0, need_total - total), 2)}
+    # The score is shown for EVERY account, with or without a firm limit:
+    # "how much of this stage's profit is one day" is worth knowing before a
+    # firm with the rule is bought, and a blank tile reads as "not tracked".
+    limit = float(r["consistency_pct"]) if r["consistency_pct"] else None
+    score = (best / total * 100.0) if total > 0 and best > 0 else None
+    need_total = best / (limit / 100.0) if (limit and best > 0) else 0.0
+    if r["consistency_basis"] == "day":
+        series = sorted(by_day.items())
+    else:
+        series = [(str(t["closed_at"])[:16], float(t["prop"]["net"]))
+                  for t in sorted(mine, key=lambda t: str(t["closed_at"]))]
+    cons = {"limit_pct": limit, "basis": r["consistency_basis"],
+            "score_pct": None if score is None else round(score, 2),
+            "best": round(best, 2), "total": round(total, 2),
+            "units": len(units),
+            "ok": limit is None or score is None or score <= limit + 1e-9,
+            "more_needed": (round(max(0.0, need_total - total), 2)
+                            if limit else None),
+            "series": [{"at": k, "net": round(v, 2)} for k, v in series[-40:]]}
 
     today = fleet.trading_day(now(), hour)
     days_done = len(by_day)
@@ -159,7 +168,7 @@ def account_rules(conn: sqlite3.Connection, account_id: int,
                          "left": round(max(0.0, r["payout_cycle_days"] - age), 1),
                          "lag_days": r["payout_lag_days"]}
     warn = []
-    if cons and not cons["ok"]:
+    if cons["limit_pct"] and not cons["ok"]:
         warn.append(f"consistency {cons['score_pct']:.1f}% is over the "
                     f"{cons['limit_pct']:g}% rule: make {cons['more_needed']:,.2f} "
                     f"more on other {'days' if cons['basis'] == 'day' else 'trades'}")

@@ -89,8 +89,17 @@ def test_min_days_time_limit_risk_cap_and_day_cap(c):
 
 def test_no_rule_no_tile(c):
     r = rules.account_rules(c, 1, [])
-    assert r["consistency"] is None and r["time_limit"] is None
+    assert r["consistency"]["limit_pct"] is None and r["consistency"]["ok"]
+    assert r["time_limit"] is None
     assert r["max_risk"] is None and r["warnings"] == []
+
+
+def test_consistency_scored_without_a_firm_limit(c):
+    rows = [trade(1, 600, "2099-01-01"), trade(1, 200, "2099-01-02")]
+    cons = rules.account_rules(c, 1, rows)["consistency"]
+    assert cons["limit_pct"] is None and cons["score_pct"] == pytest.approx(75.0)
+    assert cons["ok"] and cons["more_needed"] is None
+    assert [p["net"] for p in cons["series"]] == [600, 200]
 
 
 def test_firm_set_refuses_an_unknown_basis(c):

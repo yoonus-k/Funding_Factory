@@ -1012,8 +1012,11 @@
         <div class="subtabbar" id="factory-subtabs">
             <span class="subtab-brand" id="factory-ready-title">🏭 Funding Factory</span>
             <button class="subtab active" data-sub="now">⚡ Now</button>
-            <button class="subtab" data-sub="routing">⚖ Float &amp; routing
+            <button class="subtab" data-sub="routing">🔀 Routing
                 <span class="badge" id="badge-routing" style="display:none"></span></button>
+            <button class="subtab" data-sub="float">⚖ Float</button>
+            <button class="subtab" data-sub="rules">📐 Rules
+                <span class="badge" id="badge-rules" style="display:none"></span></button>
             <button class="subtab" data-sub="hedge">💰 Hedge
                 <span class="badge" id="badge-hedge" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
@@ -1107,12 +1110,6 @@
             <div id="factory-daily" style="display:contents"></div>
             <div id="factory-header" style="display:contents"></div>
         </div>
-        <!-- THE FIRM'S RULES, AGAINST THIS ACCOUNT'S OWN RECORD. -->
-        <div class="glass-panel panel rules-panel" id="factory-rules-panel" hidden style="margin-bottom:1.5rem;">
-            <div class="panel-head"><span class="panel-title">📐 Firm rules</span>
-                <span class="hint" id="factory-rules-note"></span></div>
-            <div class="rules-grid" id="factory-rules"></div>
-        </div>
 
 
         <!-- What this attempt costs, what it returns, and the one thing on
@@ -1181,29 +1178,30 @@
 
         </div><!-- /fsub-now -->
 
-        <!-- ============== FLOAT & ROUTING: who takes the next signal ======
-             The shared float and what decides who may use it, on one page:
-             the routing rule's answer for the next signal, every account's
-             next trade against the free float, what is reserved, a trade
-             calculator, what went wrong (missed signals, re-strikes) and the
-             four numbers measured live. The settings are in the ⚙ dialog. -->
+        <!-- ============== ROUTING: who takes the next signal ==============
+             One question: which account gets the next copier signal, and why.
+             Each account's next trade (risk and R) is typed in its row. What
+             went wrong -- signals nobody could take, K re-struck -- sits
+             under it. The settings are in the ⚙ dialog. -->
         <div class="sub-panel" id="fsub-routing">
             <div class="portfolio-grid" id="route-summary" style="margin-bottom:1.5rem;"></div>
             <div id="route-alarm"></div>
             <div class="glass-panel panel" style="margin-bottom:1.5rem;">
                 <div class="panel-head">
                     <span class="panel-title">🔀 Who takes the next signal</span>
-                    <span class="hint">each signal goes to one account: the first, in this order, that is flat and whose trade fits the free float</span>
+                    <span class="hint">the first account, in this order, that is flat and whose trade fits the free float</span>
                     <span class="spacer"></span>
-                    <button class="icon-btn" id="btn-route-settings" title="Routing and float settings">⚙</button>
+                    <button class="icon-btn" id="btn-route-settings" title="Routing settings">⚙</button>
                 </div>
                 <div class="table-scroll">
                     <table class="data-table route-table">
                         <thead><tr>
-                            <th>#</th><th>account</th><th>stage</th><th>drawdown</th>
-                            <th>state</th><th class="num">next trade</th>
+                            <th class="num">order</th><th>account</th><th>stage</th>
+                            <th>state</th>
+                            <th class="num" title="Typed per account; Enter saves">risk %</th>
+                            <th class="num" title="Typed per account; Enter saves">R</th>
                             <th class="num">needs</th><th class="num">holding</th>
-                            <th class="num">drawn</th><th class="num">trades left</th>
+                            <th class="num">trades left</th>
                             <th></th>
                         </tr></thead>
                         <tbody id="route-rows"></tbody>
@@ -1211,6 +1209,25 @@
                 </div>
                 <div class="panel-foot hint" id="route-foot"></div>
             </div>
+            <div class="route-logs">
+                <div class="glass-panel panel">
+                    <div class="panel-head"><span class="panel-title">📭 Missed signals</span>
+                        <span class="hint">signals no account could take</span></div>
+                    <div class="route-log-body" id="route-missed"></div>
+                </div>
+                <div class="glass-panel panel">
+                    <div class="panel-head"><span class="panel-title">🎯 Dynamic K</span>
+                        <span class="hint">K re-struck when a trailing line moved</span></div>
+                    <div class="route-log-body" id="route-strikes"></div>
+                </div>
+            </div>
+        </div><!-- /fsub-routing -->
+
+        <!-- ============== FLOAT: the hedge account's money ================
+             What the hedge account holds, what each account reserves of it,
+             what one trade would cost before it is placed, and the measured
+             costs that size it. -->
+        <div class="sub-panel" id="fsub-float">
         <!-- WHO RESERVES WHAT OF THAT MONEY, AND WHAT A TRADE WOULD NEED. -->
         <div id="hedge-float">
         <div class="glass-panel panel" style="margin-bottom:1.5rem;">
@@ -1231,7 +1248,8 @@
                         <th class="num">reserved</th>
                         <th class="num">full target would need</th>
                         <th class="num">left to target</th>
-                        <th class="num">left to the line</th><th></th>
+                        <th class="num">left to the line</th>
+                        <th class="num" title="What this account's hedges have taken from the float. A payout refills it first.">drawn</th><th></th>
                     </tr></thead>
                     <tbody id="float-rows"></tbody>
                 </table>
@@ -1263,26 +1281,43 @@
             </div>
         </div>
         </div><!-- /hedge-float -->
-            <div class="route-logs">
-                <div class="glass-panel panel">
-                    <div class="panel-head"><span class="panel-title">📏 Measured live</span>
-                        <span class="hint">the four numbers that size the float, from this box's own record</span>
-                        <span class="spacer"></span>
-                        <button class="btn small" id="btn-measured-copy" title="Copy for the simulator's “From the live box”">Copy for the simulator</button></div>
-                    <div id="route-measured"></div>
-                </div>
-                <div class="glass-panel panel">
-                    <div class="panel-head"><span class="panel-title">📭 Missed signals</span>
-                        <span class="hint">signals no account could take</span></div>
-                    <div id="route-missed"></div>
-                </div>
-                <div class="glass-panel panel">
-                    <div class="panel-head"><span class="panel-title">🎯 Dynamic K</span>
-                        <span class="hint">K re-struck when a trailing line moved</span></div>
-                    <div id="route-strikes"></div>
-                </div>
+            <div class="glass-panel panel" style="margin-top:1.5rem;">
+                <div class="panel-head"><span class="panel-title">📏 Measured live</span>
+                    <span class="hint">the costs that size the float, from this box's own record</span>
+                    <span class="spacer"></span>
+                    <button class="btn small" id="btn-measured-copy" title="Copy for the simulator's “From the live box”">Copy for the simulator</button></div>
+                <div id="route-measured"></div>
             </div>
-        </div><!-- /fsub-routing -->
+        </div><!-- /fsub-float -->
+
+        <!-- ============== RULES: every account against its firm ==========
+             Consistency (by day or by trade, as the firm counts it), trading
+             days, time limit, the risk cap, the day cap and the payout cycle,
+             one row per account. The score is shown even where the firm sets
+             no limit. -->
+        <div class="sub-panel" id="fsub-rules">
+            <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+                <div class="panel-head">
+                    <span class="panel-title">📐 Firm rules, account by account</span>
+                    <span class="hint">this stage's own record, measured the way the firm measures it</span>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table rules-table">
+                        <thead><tr>
+                            <th>account</th><th>stage</th>
+                            <th>consistency</th>
+                            <th class="num">this stage</th>
+                            <th>trading days</th><th>time left</th>
+                            <th class="num">risk cap</th><th class="num">day cap</th>
+                            <th>payout</th><th>drawdown</th>
+                        </tr></thead>
+                        <tbody id="rules-rows"></tbody>
+                    </table>
+                </div>
+                <div class="panel-foot hint" id="rules-foot"></div>
+            </div>
+            <div class="cons-grid" id="rules-cons"></div>
+        </div><!-- /fsub-rules -->
 
         <!-- **A TABLE THAT GROWS FOR EVER IS NOT A CARD ON A STATUS
              PAGE.** `Now` answers "what is happening", and every row of
@@ -2412,7 +2447,7 @@
                 </p>
 
                 <!-- v54/v55. WHO TAKES A SIGNAL, AND MAY IT GO. The page
-                     shows the answer on Float & routing; the knobs live here,
+                     shows the answer on Float; the knobs live here,
                      with the rest of the factory's settings. -->
                 <p class="form-section" id="fp-routing-section">Routing and the float</p>
                 <div class="form-grid">
@@ -2471,7 +2506,7 @@
                     <label>Float floor $<input id="fp-floor" type="number" step="any" min="0" style="width:7rem">
                         <span class="hint">the float is never committed below this.</span></label>
                     <label>Cost per trade, % of stop<input id="fp-gatecost" type="number" step="0.1" min="0" style="width:7rem">
-                        <span class="hint">spread, slippage and commission. Float &amp; routing shows
+                        <span class="hint">spread, slippage and commission. Float shows
                             what this box measures.</span></label>
                     <label>Margin leverage<input id="fp-gatelev" type="number" step="1" min="1" style="width:7rem">
                         <span class="hint">what a new hedge's margin is priced at.</span></label>
