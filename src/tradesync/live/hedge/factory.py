@@ -1521,6 +1521,55 @@ def confirm(conn: sqlite3.Connection, body: dict, *, actor: str) -> dict:
 _UNSETTLED = ("pending", "open", "closing", "held")
 
 
+def _late_cover_landed(conn: sqlite3.Connection, account_id: int,
+                       pnl: float, cost: float) -> None:
+    """A mirror of a lineage that has already ENDED has just closed.
+
+    `blow` and `graduate` ask for every open mirror to be closed and raise
+    `lineage_cover_settling` -- "the result is not final until the agent
+    reports them". The money arrives here, after the stage was settled, and
+    three things have to follow it or they keep the blow-time figures:
+
+    * the settled stage row's hedge result (`bump_stage` only folds into an
+      OPEN stage, so it was skipped and the Journey's stage line stayed low);
+    * `lineage_cover_settling`, cleared once nothing of this lineage is still
+      in the market -- it was raised and never cleared, an alert outliving
+      its condition;
+    * `lineage_shortfall`, re-stated (or cleared) from the lineage's net now
+      the cover is home. The carry itself is derived live
+      (`hedger.outstanding_carry`), so only the alert's words were stale.
+    """
+    last = conn.execute(
+        "SELECT stage_id FROM hedge_stage WHERE account_id=? "
+        " ORDER BY seq DESC, stage_id DESC LIMIT 1", (account_id,)).fetchone()
+    if last is not None:
+        conn.execute("UPDATE hedge_stage SET pairs = pairs + 1, "
+                     "       hedge_pnl = hedge_pnl + ?, exec_cost = exec_cost + ? "
+                     " WHERE stage_id=?",
+                     (float(pnl or 0.0), float(cost or 0.0), last["stage_id"]))
+    left = conn.execute(
+        f"SELECT COUNT(*) FROM hedge_position WHERE account_id=? AND state IN "
+        f"({','.join('?' * len(_UNSETTLED))})",
+        (account_id, *_UNSETTLED)).fetchone()[0]
+    if not left:
+        safety.clear_alert(conn, f"lineage_cover_settling:{account_id}")
+    key = f"lineage_shortfall:{account_id}"
+    standing = conn.execute("SELECT 1 FROM alert WHERE dedupe_key=? "
+                            "   AND cleared_at IS NULL", (key,)).fetchone()
+    net = _lineage_net(conn, account_id)
+    shortfall = round(max(0.0, -float(net or 0.0)), 2)
+    if shortfall <= 0.005:
+        safety.clear_alert(conn, key)
+    elif standing is not None:
+        safety.raise_alert(
+            conn, "lineage_shortfall", "warn",
+            f"account {account_id} ended owing {shortfall:,.2f} the hedge "
+            f"did not return — carry it into the next lineage",
+            dedupe_key=key, account_id=None,
+            detail={"unrecovered": shortfall, "net_result": net,
+                    "note": "re-stated after the lineage's last cover closed"})
+
+
 def settle_open_mirrors(conn: sqlite3.Connection, account_id: int, *,
                         reason: str, actor: str = "factory") -> list[int]:
     """Close every mirror still live on a lineage that has ended.
@@ -2519,9 +2568,14 @@ def _apply_event(conn: sqlite3.Connection, ev: dict,
                     stop_price = abs(row["prop_entry"] - row["prop_sl"])
             # The MIRROR's P&L, not the position's. They are the same number
             # unless the pair ran on past the prop leg; see the split above.
+            # Whether the stage was still open BEFORE this close is booked:
+            # `observe_trade` folds into the open stage and is silent if none.
+            ended = hedger.open_stage(conn, account_id) is None
             hedger.observe_trade(
                 conn, account_id, hedge_pnl=mirror_pnl, exec_cost=cost,
                 basis_points=basis_price, stop_distance_points=stop_price)
+            if ended:
+                _late_cover_landed(conn, int(account_id), mirror_pnl, cost)
             if abs(runon) > 0.005:
                 # Real money, in the float, with no counterpart in the prop
                 # account. Said once per pair rather than folded silently into

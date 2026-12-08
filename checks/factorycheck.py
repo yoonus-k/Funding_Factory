@@ -2250,9 +2250,24 @@ def test_a_close_only_moves_the_books_of_the_lineage_that_owns_it():
           after["hedge_pnl"], base["hedge_pnl"])
     check("...nor its costs", after["exec_cost"], base["exec_cost"])
     check("...nor its pair count", after["pairs"], base["pairs"])
-    check("...and it is reported, not swallowed", conn.execute(
-        "SELECT COUNT(*) n FROM alert WHERE kind='hedge_foreign_close'"
-    ).fetchone()["n"], 1)
+    # **IT LANDS ON THE ATTEMPT THAT OWNED IT** (since 3 Dec, "a lineage
+    # that ends brings its cover home"): blowing the first attempt asked for
+    # 5001 to be closed, and the close names the first attempt, which owns
+    # the pair -- so it is that attempt's money, not a foreign close. It is
+    # booked to its settled stage and its result, and the "cover settling"
+    # condition raised at the blow-up ends with it.
+    check("...and it is not filed as foreign: it belongs to the first attempt",
+          conn.execute("SELECT COUNT(*) n FROM alert "
+                       " WHERE kind='hedge_foreign_close'").fetchone()["n"], 0)
+    check("...it lands on the first attempt's own settled stage",
+          round(conn.execute(
+              "SELECT hedge_pnl FROM hedge_stage WHERE account_id=? "
+              " ORDER BY seq DESC, stage_id DESC LIMIT 1", (first,)
+          ).fetchone()["hedge_pnl"], 2) >= 244.20 - 0.01, True)
+    check("...and the first attempt's cover is no longer 'settling'",
+          conn.execute("SELECT COUNT(*) n FROM alert WHERE dedupe_key=? "
+                       "   AND cleared_at IS NULL",
+                       (f"lineage_cover_settling:{first}",)).fetchone()["n"], 0)
     check("...while the pair itself really is closed", conn.execute(
         "SELECT state FROM hedge_position WHERE prop_ticket=5001"
     ).fetchone()["state"], "closed")
@@ -4309,10 +4324,25 @@ def test_an_alert_does_not_outlive_its_condition():
     # is nothing to act on -- but what the hedge failed to return is money the
     # NEXT lineage has to walk in owing, and clearing it with the account is
     # exactly how $37.82 went missing on this box on 17 Nov.
-    check("...and the closed account has no open condition left",
+    # Pair 778 was still open when it blew, so the one condition that MAY
+    # remain is that its cover is settling -- and that one ends when the
+    # mirror reports closed, which is the whole of what it waits for.
+    check("...and the closed account has no open condition but its cover",
           [k for k in open_keys()
-           if (k.endswith(f":{aid}") and not k.startswith("lineage_shortfall:"))
+           if (k.endswith(f":{aid}") and not k.startswith("lineage_shortfall:")
+               and not k.startswith("lineage_cover_settling:"))
            or k == "hedge_refused:779"], [])
+    check("...the cover it left in the market is said to be settling",
+          f"lineage_cover_settling:{aid}" in open_keys(), True)
+    factory.ingest(conn, [{"kind": "HEDGE_CLOSED", "prop_ticket": 778,
+                          "lineage_id": str(aid), "source_role": "hedge",
+                          "hedge_ticket": 9001, "profit": 0.0,
+                          "exec_cost": 0.0, "close_price": 4000.0,
+                          "reason": "lineage ended",
+                          "extra": {"pnl_source": "deal"},
+                          "key": "HEDGE_CLOSED:778"}], node_id="hedge-1")
+    check("...and that ends when the mirror reports closed",
+          f"lineage_cover_settling:{aid}" in open_keys(), False)
     shortfall = [a for a in safety.open_alerts(conn)
                  if a["kind"] == "lineage_shortfall"]
     net = float(settled.get("net_result") or 0.0)
