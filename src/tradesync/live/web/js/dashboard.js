@@ -2676,6 +2676,9 @@ function closeOtherFloaters(source) {
                     if (ls.textContent !== label) ls.textContent = label;
                     if (sb.textContent !== count) sb.textContent = count;
                     sb.hidden = !count || count === '0';
+                    const why = (src && src.title) || '';
+                    if (sb.title !== why) sb.title = why;
+                    sb.classList.toggle('warn', !!(src && src.classList.contains('warn')));
                     b.classList.toggle('active', btn.classList.contains('active'));
                 });
             });
@@ -5381,8 +5384,10 @@ reset ${reset.accounts} account(s) to eval1 and `
             document.querySelectorAll('#factory-switch button').forEach(b =>
                 b.setAttribute('aria-pressed', String(Number(b.dataset.focus) === id)));
             const pick = document.getElementById('fc-account');
-            if ([...pick.options].some(o => Number(o.value) === id)) {
+            if ([...pick.options].some(o => Number(o.value) === id)
+                && pick.value !== String(id)) {
                 pick.value = String(id);
+                fcSeed();
             }
             lineageButtons();
             renderFactory();
@@ -5564,11 +5569,17 @@ reset ${reset.accounts} account(s) to eval1 and `
             const now = (c.orders.find(o => o.value === c.rule_now) || {}).label || c.rule_now;
             const used = c.usable > 0 ? Math.min(100, Math.max(0, (c.held + c.floor) / c.usable * 100)) : 0;
             sum.innerHTML = [
-                fCard(t('Next signal'), nxt ? `#${nxt.account_id}` : '—',
-                      nxt ? escapeHtml(nxt.login || '') + ' · ' + t('needs') + ' ' + fNum(nxt.need)
-                          : c.mode === 'off' ? t('routing is off')
-                          : !c.known ? t('no fresh float reading') : t('no account can take it'),
-                      nxt ? 'good' : 'bad'),
+                // The table already marks who is next; this says who last took one.
+                (() => {
+                    const lr = c.last_routed;
+                    const sub = lr ? `${escapeHtml(lr.symbol || '')} · ${rtWhen(lr.decided_at)}${
+                            lr.factory_need != null ? ' · ' + t('needed') + ' ' + fNum(lr.factory_need) : ''}`
+                        : t('no signal routed yet');
+                    const tail = nxt ? `<div class="card-meta"><span>${t('next')} <b>#${nxt.account_id}</b></span></div>`
+                        : `<div class="card-meta"><span class="bad">${c.mode === 'off' ? t('routing is off')
+                            : !c.known ? t('no fresh float reading') : t('no account can take the next one')}</span></div>`;
+                    return fCard(t('Last signal'), lr ? `#${lr.account_id}` : '—', sub + tail, nxt ? '' : 'bad');
+                })(),
                 fCard(t('Free float'), fNum(c.free),
                       `${fNum(c.usable)} ${t('usable')} − ${fNum(c.held)} ${t('open')}${
                           c.floor ? ` − ${fNum(c.floor)} ${t('floor')}` : ''}
@@ -5608,12 +5619,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                 'Risk % and R are the account’s next trade, set on its card. Needs: what the float must be able to lose on that trade. Holding: what an open trade still holds. Trades left: how many such trades the free float carries.');
             document.getElementById('route-missed').innerHTML = (c.missed || []).length
                 ? `<table class="data-table compact"><tbody>${c.missed.slice(0, 8).map(m => `<tr>
-                    <td>${rtWhen(m.at_ts)}</td><td>${escapeHtml(t(MISSED_WORDS[m.reason] || String(m.reason).replace(/_/g, ' ')))}</td>
-                    <td class="num">${m.min_need != null ? fNum(m.min_need) + ' / ' + fNum(m.free) : ''}</td></tr>`).join('')}</tbody></table>`
+                    <td>${rtWhen(m.at_ts)}</td><td>${m.symbol ? `<b>${escapeHtml(m.symbol)}</b> · ` : ''}${escapeHtml(t(MISSED_WORDS[m.reason] || String(m.reason).replace(/_/g, ' ')))}</td>
+                    <td class="num">${m.min_need != null ? `${t('needed')} ${fNum(m.min_need)}, ${t('float had')} ${fNum(m.free)}` : ''}</td></tr>`).join('')}</tbody></table>`
                 : `<p class="hint">${t('none')}</p>`;
             document.getElementById('route-strikes').innerHTML = (c.restrikes || []).length
                 ? `<table class="data-table compact"><tbody>${c.restrikes.slice(0, 8).map(x => `<tr>
-                    <td>${rtWhen(x.at_ts)}</td><td>#${x.account_id} · ${escapeHtml(t(DD_WORDS[x.kind] || x.kind || ''))}</td>
+                    <td>${rtWhen(x.at_ts)}</td><td><b>#${x.account_id}</b> ${escapeHtml(x.stage || '')} · ${escapeHtml(t(DD_WORDS[x.kind] || x.kind || ''))}</td>
                     <td class="num">K ${fNum(x.old_k, 2)} → ${fNum(x.new_k, 2)}${x.applied ? '' : ' (' + t('shadow') + ')'}</td></tr>`).join('')}</tbody></table>`
                 : `<p class="hint">${c.trailing_accounts
                     ? t('no re-strikes yet')
@@ -5621,24 +5632,27 @@ reset ${reset.accounts} account(s) to eval1 and `
             const alarms = (c.deadlock_add != null ? 1 : 0) + (c.mode !== 'on' ? 1 : 0);
             badge.style.display = alarms ? '' : 'none';
             badge.textContent = alarms ? String(alarms) : '';
+            badge.title = [c.deadlock_add != null ? t('the float is short: no account can trade') : '',
+                           c.mode !== 'on' ? t('routing is not on') : ''].filter(Boolean).join(' · ');
             translateTree(document.getElementById('fsub-routing'));
         }
 
         function renderMeasured(m) {
             const host = document.getElementById('route-measured');
             if (!m || m.days == null) { host.innerHTML = `<p class="hint">${t('not measured yet')}</p>`; return; }
-            const row = (k, v, n, def, why) => `<tr><td>${t(k)}${why ? info(t(why)) : ''}</td>
-                <td class="num"><b>${v == null ? '—' : v}</b></td>
-                <td class="num hint">${v == null ? t('default') + ' ' + def : n + ' ' + t('samples')}</td></tr>`;
-            host.innerHTML = `<table class="data-table compact"><tbody>
+            const row = (k, v, n, def, why) => `<div class="spec">
+                <span class="spec-k">${t(k)}${why ? info(t(why)) : ''}<small class="spec-src">${
+                    v == null ? t('default') + ' ' + def : n + ' ' + t('samples')}</small></span>
+                <span class="spec-v${v == null ? ' dim' : ''}">${v == null ? '—' : v}</span></div>`;
+            host.innerHTML = `<div class="spec-list">
                 ${row('Cost per trade, % of stop', m.cost_pct == null ? null : fixed(m.cost_pct, 2) + '%', m.cost_n, '2.3%', 'Commission and swap per round turn, over what the hedge stood to lose at the stop.')}
                 ${row('Hedges refused', m.refuse_pct == null ? null : fixed(m.refuse_pct, 1) + '%', m.refuse_n, '0%')}
                 ${row('Stops that gapped', m.gap_chance_pct == null ? null : fixed(m.gap_chance_pct, 1) + '%', m.gap_n, '0%', 'Losing trades that closed more than 2% of a stop past it.')}
                 ${row('Gap size, % of a stop', m.gap_size_pct == null ? null : fixed(m.gap_size_pct, 0) + '%', m.gap_n, '50%')}
                 ${row('Payout lag, days', m.payout_lag_days == null ? null : fixed(m.payout_lag_days, 1), m.payout_n, '5')}
                 ${row('Trades per day', m.trades_per_day == null ? null : fixed(m.trades_per_day, 1), m.trades_n, '2')}
-                </tbody></table>
-                <p class="hint">${t('Last')} ${m.days} ${t('days. “Copy for the simulator” puts the measured ones into its “From the live box” box.')}</p>`;
+                </div>
+                <div class="panel-foot hint">${t('Last')} ${m.days} ${t('days. “Copy for the simulator” puts the measured ones into its “From the live box” box.')}</div>`;
             translateTree(host);
         }
 
@@ -5731,6 +5745,24 @@ reset ${reset.accounts} account(s) to eval1 and `
                     renderFactory();
                 }
             });
+        /* The settings dialog's index: one chip per section, built from the
+           section headings so a new section appears without a second list. */
+        (function buildSettingsIndex() {
+            const dlg = document.getElementById('dlg-factory-policy');
+            const nav = document.getElementById('fp-index');
+            if (!dlg || !nav) return;
+            const secs = [...dlg.querySelectorAll('.modal-body .form-section')];
+            secs.forEach((el, i) => { if (!el.id) el.id = 'fp-sec-' + i; });
+            // The heading's own words only: its ⓘ carries a hidden paragraph.
+            const name = el => [...el.childNodes].filter(n => n.nodeType === 3)
+                .map(n => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
+            nav.innerHTML = secs.map(el => `<button type="button" class="chip" data-sec="${el.id}">${
+                escapeHtml(name(el))}</button>`).join('');
+            nav.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-sec]');
+                if (b) document.getElementById(b.dataset.sec).scrollIntoView({ block: 'start', behavior: 'smooth' });
+            });
+        })();
         document.getElementById('btn-route-settings').addEventListener('click', () => {
             document.getElementById('btn-factory-settings').click();
             setTimeout(() => document.getElementById('fp-routing-section')
@@ -5777,7 +5809,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                 ['Switch hedging on', !!pol.execute, 'policy', 'Open settings'],
             ];
             const next = steps.findIndex(s => !s[1]);
-            host.hidden = next < 0;
+            // A setup guide, not a fault list: once a firm and a challenge
+            // exist, an agent down or shadow mode is the gate's to report.
+            const setUp = d.firms > 0 && lines.length > 0;
+            host.hidden = next < 0 || setUp;
+            if (setUp) { host.innerHTML = ''; return; }
             if (next < 0) { host.innerHTML = ''; return; }
             host.innerHTML = steps.map((s, i) => `<div class="step ${
                 s[1] ? 'done' : i === next ? 'now' : ''}">
@@ -5839,12 +5875,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                               ? '<span class="bad">STILL OPEN — unhedged</span>'
                               : '<span class="hint">closed</span>'}</td>
                      </tr>`).join('')
-                : '<tr><td colspan="5" class="hint">no hedge has been refused</td></tr>';
+                : '';
+            document.getElementById('factory-refusals').closest('.table-scroll').hidden = !refusals.length;
             document.getElementById('factory-refusals-empty').textContent =
                 refusals.length
                     ? (naked ? `${naked} of these is on a prop position that is still open`
                              : 'all of these have since closed')
-                    : 'none — every prop trade got a hedge';
+                    : t('No hedge has been refused — every prop trade got its mirror.');
             setLogBadge('refusals', naked || refusals.length, naked > 0);
 
             /* THE HEDGE BADGE, from the 4-second poll rather than the Hedge
@@ -5856,9 +5893,13 @@ reset ${reset.accounts} account(s) to eval1 and `
             const hb = d.hedge || {};
             if ((hb.checked && hb.agrees === false)
                 || (r.allocation || {}).verdict === 'over') {
-                setBadge('badge-hedge', 1, 'bad');
+                setBadge('badge-hedge', 1, 'bad',
+                    (r.allocation || {}).verdict === 'over'
+                        ? 'The float is short of what the accounts reserve'
+                        : 'The hedge books and the broker disagree');
             } else if (hb.funding_implied || (hb.accounts && !hb.checked)) {
-                setBadge('badge-hedge', 1, 'warn');
+                setBadge('badge-hedge', 1, 'warn',
+                    'A hedge account has no stated funding, so it cannot be reconciled');
             } else {
                 setBadge('badge-hedge', 0, 'warn');
             }
@@ -5991,8 +6032,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                     </div>
                     ${statRow(
                         stat(fNum(eq, 0), 'equity'),
-                        stat((up >= 0 ? '+' : '') + fNum(up, 0), 'since the start',
+                        stat((up >= 0 ? '+' : '') + fNum(up, 2), 'since the start',
                              up >= 0 ? 'good' : 'bad'))}
+                    <div class="card-meta"><span>${t('target')} <b>${fNum(targetPx, 0)}</b> <i>+${fNum(tgtPct, 2)}%</i></span><span>${
+                        t('line')} <b>${fNum(failPx, 0)}</b> <i>−${fNum(L.max_loss_pct, 2)}%</i></span><span title="${escapeHtml(
+                        t('Friction accrued this stage') + ': ' + fNum(L.friction_accrued))}">${t('this stage')} <b>${L.stage_trades ?? 0}</b> ${
+                        t('trades')} · ${t('hedge')} ${fSigned(L.stage_hedge_pnl)}</span></div>
                     <!-- **PAST THE TARGET IS NOT 100%.** A payout target is
                          a floor -- the point at which taking the payout
                          clears the lineage -- not a ceiling, and on a funded
@@ -6076,6 +6121,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                                  ? 'bad'
                                  : ((L.net_if_it_fails_now || 0) >= -0.005
                                     ? 'good' : 'bad')))}
+                    <div class="card-meta"><span>K <b>${fNum(L.k_per_percent, 2)}</b> ${t('per 1%')}</span><span>${
+                        t('left to fall')} <b>${fNum(L.to_max_loss_pct, 2)}%</b></span></div>
                     <div class="daily-bar bar-${coverTone || 'good'}"><span
                         style="width:${(Math.min(1, Math.max(0, covered)) * 100).toFixed(1)}%"></span><b>${
                         (covered * 100).toFixed(0)}% covered</b></div>
@@ -6099,12 +6146,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                     "Hedge/Trade 215.10" -- K times a nominal risk per trade.
                     There is no nominal risk; a trade's cover is K times that
                     trade's OWN size, and what K promises is the full fall. */
-                 spec('K — hedge $ per 1%', L ? fNum(L.k_per_percent) : '—',
-                      L ? `A -${fNum(L.max_loss_pct, 0)}% fall returns `
-                          + `${fNum(L.k_per_percent * L.max_loss_pct)}. Frozen for `
-                          + 'this stage: the agent applies it and never derives '
-                          + 'a size of its own.'
-                        : 'Frozen when a challenge is bought.'),
                  spec('Pairs observed',
                       `${r.pairs_observed ?? 0} / ${r.pairs_needed ?? 20}`,
                       sampled
@@ -6149,8 +6190,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                                    title="Close this mirror NOW. The only alternative was a VNC session to the hedge terminal. There is no button for the prop leg: the prop side is read-only — close that trade on the MASTER and the copier closes the prop copy.">✕ close hedge</button>` : ''}</td>
                 </tr>`;
             }).join('');
+            // An empty table is one line, not a row of headers.
+            const pairsTable = document.getElementById('factory-pairs').closest('.table-scroll');
+            pairsTable.hidden = !pairs.length;
             document.getElementById('factory-pairs-empty').textContent =
-                pairs.length ? '' : 'no live pairs';
+                pairs.length ? '' : t('No open pairs — a prop trade and its mirror appear here while they are open.');
 
             maybeRenderTrades();
 
@@ -6205,18 +6249,16 @@ reset ${reset.accounts} account(s) to eval1 and `
 
             // -- this attempt: where it has got to -----------------------------
             document.getElementById('factory-stage').innerHTML = L ? specCard(
-                '\u23f1 This attempt',
-                'the stage running now, and how fast the cover lands',
-                [spec('Stage', `${L.stage_trades} trades`,
-                      `Hedge P&L ${fNum(L.stage_hedge_pnl)} · friction accrued `
-                      + `${fNum(L.friction_accrued)}.`),
+                '\u23f1 How fast the cover lands',
+                'detect and fill times for #' + L.account_id + ', and the mandate it is sized off',
+                [
                  /* p50 AND p95. The average hid the thing that cost money:
                     one 1,557ms fill cost more entry basis than the two trades
                     either side of it combined, and the mean barely moved. */
-                 spec('Latency p50', `${fNum(lat.p50_detect_ms, 0)} ms`,
+                 spec('Latency p50', lat.n ? `${fNum(lat.p50_detect_ms, 0)} ms` : '—',
                       `Detect. Fill ${fNum(lat.p50_fill_ms, 0)} ms, over `
                       + `${lat.n ?? 0} pairs — the ordinary case.`),
-                 spec('Latency p95', `${fNum(lat.p95_detect_ms, 0)} ms`,
+                 spec('Latency p95', lat.n ? `${fNum(lat.p95_detect_ms, 0)} ms` : '—',
                       `Detect. Fill ${fNum(lat.p95_fill_ms, 0)} ms. The average hid `
                       + 'this: one slow fill costs more basis than the two trades '
                       + 'either side of it together, and the mean barely moves.'),
@@ -6225,11 +6267,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                         ? 'REVOKED — the agent will not open new pairs.'
                         : 'Live. The agent sizes off this without asking.',
                       L.revoked ? 'bad' : 'good')])
-              : noStage('\u23f1 This attempt',
-                        'the stage running now, and how fast the cover lands',
-                        'No attempt is running. Buy a challenge on the Now view and '
-                        + 'this fills with the stage counter, the fill latencies and '
-                        + 'the mandate the agent is sizing off.');
+              : noStage('\u23f1 How fast the cover lands',
+                        'detect and fill times, and the mandate',
+                        'No attempt is running. Once one is, this shows how fast '
+                        + 'each hedge is seen and filled, and the mandate the agent is sizing off.');
 
             // -- agents ----------------------------------------------------------
             // **A STALE ROW HAD NO WAY OFF THIS PAGE.** Every id an agent
@@ -6637,6 +6678,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                          banked ? 'up today' : 'lost today',
                          banked ? 'good' : 'bad'),
                     stat(fNum(q.left, 2), 'room left', 'good'))}
+                <div class="card-meta"><span>${t('floor')} <b>${fNum(q.floor, 2)}</b></span><span>${
+                    t('allowance')} <b>${fNum(allowance, 0)}</b></span></div>
                 <!-- Two marks on one bar: where the day stands, and how far it
                      went. The worst point is the figure the firm judges. -->
                 <!-- **IT SHOWS WHAT IS LEFT, NOT WHAT IS SPENT.** It filled
@@ -6793,6 +6836,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                                'journey', 'trades', 'economics', 'log'];
         function showFactorySub(name) {
             factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
+                // Recorded FIRST: every maybeRender* below checks it, and
+                // without it a click drew nothing until the next poll.
+                factorySub = picked;
                 if (picked === 'journey') maybeRenderJourney(true);
                 // ECONOMICS NEEDS IT TOO, now that the bankroll cards live
                 // there: `renderHedge` is what writes `#hedge-money`, and
@@ -6862,11 +6908,29 @@ reset ${reset.accounts} account(s) to eval1 and `
                 pick.innerHTML = live.map(r =>
                     `<option value="${r.account_id}">${floatName(r)}</option>`).join('');
                 if (live.some(r => String(r.account_id) === was)) pick.value = was;
+                else if (factoryFocus && live.some(r => Number(r.account_id) === factoryFocus)) {
+                    pick.value = String(factoryFocus);
+                }
                 pick.dataset.key = key;
-                fcCalc();
+                if (pick.value !== was) fcSeed(); else fcCalc();
             } else if (factorySub === 'hedge') {
                 fcCalc();
             }
+        }
+
+        /* The calculator starts from the chosen account's own next trade
+           (its risk and R, as typed on its card), not from 1% and 2R. */
+        function fcSeed() {
+            const r = routeRow(document.getElementById('fc-account').value);
+            if (r && r.risk_pct > 0) {
+                document.getElementById('fc-risk').value = fixed(r.risk_pct, 2);
+                if (r.rr > 0) {
+                    document.getElementById('fc-aim-value').value = fixed(r.rr, 1);
+                    fcSetAim('rr');
+                    return;
+                }
+            }
+            fcCalc();
         }
 
         function fcBody() {
@@ -6939,7 +7003,9 @@ reset ${reset.accounts} account(s) to eval1 and `
         }
         document.getElementById('float-form').addEventListener('submit',
             e => e.preventDefault());
-        document.getElementById('float-form').addEventListener('input', () => {
+        document.getElementById('fc-account').addEventListener('change', () => fcSeed());
+        document.getElementById('float-form').addEventListener('input', (e) => {
+            if (e.target.id === 'fc-account') return;
             clearTimeout(fcTimer);
             fcTimer = setTimeout(fcCalc, 200);
         });
@@ -6979,6 +7045,12 @@ reset ${reset.accounts} account(s) to eval1 and `
             ['risk', 'Your risk per trade %', 'What you plan to risk.', 'sf'],
             ['rr', 'Your RR', 'Reward for each 1 of risk.', 'sf'],
         ];
+        // Where each group of rule rows starts.
+        const LAB_GROUP = { target: 'Targets and limits', dd: 'Drawdown',
+                            consistency: 'Firm rules', risk: 'Your plan' };
+        // Rules a firm may not have: blank means none.
+        const LAB_OPTIONAL = new Set(['dll', 'consistency', 'day_cap', 'min_days',
+                                      'max_days', 'max_risk']);
         const LAB_PAYOUT = [
             ['split', 'Your split %'],
             ['min_payout', 'Min payout %', '', 'The smallest profit the firm will pay out, as % of the account.'],
@@ -7002,7 +7074,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             ['payout_cushion', 'Payout cushion %', '', 'Climbed beyond break-even before the payout is taken.'],
             ['win_rate', 'Win rate % at your RR', '', 'Leave 0 for no edge. That is the honest setting: an edge you do not have makes every number here too good.'],
             ['trades_per_day', 'Trades per day'],
-            ['refuse_pct', 'Hedges refused %', '', 'A refused hedge leaves its trade naked. Measured live on Factory → Float.'],
+            ['refuse_pct', 'Hedges refused %', '', 'A refused hedge leaves its trade naked. Measured live on Factory → Economics.'],
             ['gap_chance_pct', 'Stops that gap %', '', 'Losing trades that close past their stop. The mirror pays only to the stop.'],
             ['gap_size_pct', 'Gap size, % of a stop', '', 'How far past the stop, on average.'],
             ['max_attempts', 'Challenges before giving up', '', 'A chain that has not graduated after this many is counted stuck.'],
@@ -7063,6 +7135,11 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td><button type="button" class="linkbtn" data-lab-del="${x.profile_id}"
                         title="Delete ${escapeHtml(x.name)}">✕</button></td></tr>`;
             }).join('') || '<tr><td colspan="10" class="hint">nothing saved yet</td></tr>';
+            // No saved products: a line, not a header row over nothing.
+            const thead = document.getElementById('lab-list').closest('table').tHead;
+            if (thead) thead.hidden = !rows.length;
+            const first = document.querySelector('#lab-list td.hint');
+            if (first) first.textContent = t('No product saved yet — fill in the rules below and press Save to compare it here.');
         }
 
         function labField(path, label, type, tip, value) {
@@ -7085,7 +7162,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (key === 'lock') return `<select data-lab-f="${path}.lock"${
                     part.dd === 'static' ? ' disabled' : ''}>${
                     opt(1, 'Yes', part.lock)}${opt(0, 'No', !part.lock)}</select>`;
-                return `<input type="number" step="any" min="0" data-lab-f="${path}.${key}" value="${part[key]}">`;
+                // A rule the firm does not have reads "none", not a 0 that looks like a limit.
+                const none = LAB_OPTIONAL.has(key) && !Number(part[key]);
+                return `<input type="number" step="any" min="0" data-lab-f="${path}.${key}" value="${
+                    none ? '' : part[key]}"${LAB_OPTIONAL.has(key) ? ' placeholder="none"' : ''}>`;
             };
             const fields = (list, src, pre) => list.map(([k, l, ty, tip]) =>
                 labField(pre + k, l, ty, tip, src[k])).join('');
@@ -7104,7 +7184,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                 </div>
                 <div class="table-scroll"><table class="lab-rules">
                     <thead><tr><th></th>${cols.map(c => `<th>${c[3]}</th>`).join('')}</tr></thead>
-                    <tbody>${LAB_RULES.map(([k, l, tip, where]) => `<tr><td>${l}${labTip(tip)}</td>${
+                    <tbody>${LAB_RULES.map(([k, l, tip, where], i) => (LAB_GROUP[k]
+                        ? `<tr class="lab-group"><th colspan="${cols.length + 1}">${LAB_GROUP[k]}</th></tr>` : '')
+                        + `<tr><td>${l}${labTip(tip)}</td>${
                         cols.map(c => `<td>${where.includes(c[2]) ? cell(c[0], c[1], k) : ''}</td>`).join('')}</tr>`).join('')}
                     </tbody></table></div>
                 <h4>Payout</h4>
@@ -7362,23 +7444,16 @@ reset ${reset.accounts} account(s) to eval1 and `
             const open = ftOpen.has(ftKey(r));
             return `<tr class="ft-row${open ? ' open' : ''}" data-key="${ftKey(r)}" tabindex="0" aria-expanded="${open}">
                 ${cell('when', fmtWhen(r.closed_at || r.opened_at) || FT_DASH, 'hint')}
-                ${cell('account', r.account_id == null ? FT_DASH : '#' + r.account_id, 'lead')}
-                ${cell('stage', escapeHtml(r.stage || '—'), 'hint ft-wide')}
+                ${cell('account', (r.account_id == null ? FT_DASH : '#' + r.account_id)
+                    + (r.stage ? ` <span class="hint">${escapeHtml(r.stage)}</span>` : ''), 'lead')}
                 ${cell('symbol', escapeHtml(r.symbol || '—'))}
-                ${cell('prop', escapeHtml(p.side || '—'), 'ft-edge ft-wide')}
-                ${cell('prop lots', ftVal(p.lots), 'num')}
-                ${cell('prop in → out', ftPair(p.entry, p.exit, '→'), 'num ft-wide')}
-                ${cell('prop SL / TP', ftPair(p.sl, p.tp, '/'), 'num ft-wide')}
+                ${cell('side', escapeHtml(p.side || '—'), 'ft-edge')}
+                ${cell('prop lots', ftVal(p.lots), 'num ft-wide')}
                 ${cell('prop net', ftMoney(p.net, approx), 'num')}
                 ${cell('R', p.r == null ? FT_DASH : fNum(p.r, 2) + 'R', 'num')}
-                ${cell('exit', p.reason ? escapeHtml(FT_EXIT[p.reason] || p.reason) : FT_DASH)}
-                ${cell('hedge', escapeHtml(h.side || '—'), 'ft-edge ft-wide')}
-                ${cell('hedge lots', ftVal(h.lots), 'num')}
-                ${cell('hedge in → out', ftPair(h.entry, h.exit, '→'), 'num ft-wide')}
-                ${cell('hedge SL / TP', ftPair(h.sl, h.tp, '/'), 'num ft-wide')}
+                ${cell('hedge lots', ftVal(h.lots), 'num ft-edge ft-wide')}
                 ${cell('hedge net', ftMoney(h.net), 'num')}
                 ${cell('combined', ftMoney(r.combined, r.combined_approx), 'num ft-edge')}
-                ${cell('offset / plan', `${ftPct(r.offset_pct)} <span class="hint">/</span> ${ftPct(r.planned_pct)}`, 'num')}
                 ${cell('status', `<span class="ft-status ${tone}">${label}</span>`)}
             </tr>` + (open ? ftDetail(r) : '');
         }
@@ -7395,7 +7470,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 SL ${ftVal(m.sl)} · TP ${ftVal(m.tp)}${m.price == null ? '' : ' · ' + ftVal(m.price)}</li>`).join('');
             const parts = p.partials.map(x => `<li><span class="hint">${when(x.at)}</span>
                 ${ftVal(x.lots)} lots</li>`).join('');
-            return `<tr class="ft-detail"><td colspan="19"><div class="ft-cols">
+            return `<tr class="ft-detail"><td colspan="11"><div class="ft-cols">
                 <section><h4>Prop</h4><dl>
                     ${line('ticket', p.ticket ?? FT_DASH)}${line('side', escapeHtml(p.side || '—'))}
                     ${line('in → out', ftPair(p.entry, p.exit, '→'))}${line('SL / TP', ftPair(p.sl, p.tp, '/'))}${line('order', escapeHtml(r.order_type || '—'))}
@@ -7403,6 +7478,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                     ${line('opening SL / TP', ftPair(p.sl_open, p.tp_open, '/'))}
                     ${line('gross', ftMoney(p.gross))}${line('commission', ftVal(p.commission))}
                     ${line('swap', ftVal(p.swap))}${line('net', ftMoney(p.net, p.source === 'floating'))}
+                    ${line('exit', p.reason ? escapeHtml(FT_EXIT[p.reason] || p.reason) : FT_DASH)}
                     ${line('P&amp;L source', SRC[p.source] || FT_DASH)}</dl></section>
                 <section><h4>Hedge</h4><dl>
                     ${line('ticket', h.ticket ?? FT_DASH)}${line('side', escapeHtml(h.side || '—'))}
@@ -7410,6 +7486,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                     ${line('cost', ftVal(h.cost))}${line('net', ftMoney(h.net))}
                     ${line('of it, after the prop closed', ftMoney(h.runon || null))}
                     ${line('basis', r.basis_points == null ? FT_DASH : fNum(r.basis_points, 0) + ' pts')}
+                    ${line('offset / plan', `${ftPct(r.offset_pct)} / ${ftPct(r.planned_pct)}`)}
                     ${line('K', ftVal(r.k))}${line('seen after', ms(h.detect_ms))}
                     ${line('filled after', ms(h.fill_ms))}${line('P&amp;L source', SRC[h.source] || FT_DASH)}</dl></section>
                 <section><h4>History</h4>
@@ -7452,7 +7529,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                      `planned ${t.planned_pct == null ? '—' : fNum(t.planned_pct, 2) + '%'} · weighted by trade size`);
             document.getElementById('ft-rows').innerHTML = d.trades.length
                 ? d.trades.map(ftRow).join('')
-                : '<tr><td colspan="19" class="hint">nothing matches those filters</td></tr>';
+                : '<tr><td colspan="11" class="hint">no trades match these filters</td></tr>';
             const from = d.total ? d.offset + 1 : 0, to = Math.min(d.offset + d.limit, d.total);
             const hid = Object.entries(d.hidden).map(([s, n]) =>
                 `${n} ${(FT_STATUS[s] || [s])[0]}`).join(', ');
@@ -7480,16 +7557,33 @@ reset ${reset.accounts} account(s) to eval1 and `
             } catch (e) {
                 console.error('trades failed:', e);
                 if (mine === ftSeq && !ftLast) document.getElementById('ft-rows').innerHTML =
-                    '<tr><td colspan="19" class="bad">could not load the trades</td></tr>';
+                    '<tr><td colspan="11" class="bad">could not load the trades</td></tr>';
             }
         }
         function maybeRenderTrades(force) {
             if (factorySub !== 'trades') return;
             if (force || Date.now() - ftAt > 10000) renderTrades();
         }
-        for (const id of ['ft-account', 'ft-stage', 'ft-symbol', 'ft-status', 'ft-since', 'ft-until']) {
-            document.getElementById(id).addEventListener('change', () => { ftOffset = 0; renderTrades(); });
+        const FT_FILTERS = ['ft-account', 'ft-stage', 'ft-symbol', 'ft-status', 'ft-since', 'ft-until'];
+        // "Clear filters" shows only while something is narrowed.
+        function ftFiltered() {
+            const on = FT_FILTERS.some(id => {
+                const el = document.getElementById(id);
+                return el.tagName === 'SELECT' ? el.selectedIndex > 0 : !!el.value;
+            });
+            document.getElementById('ft-clear').hidden = !on;
         }
+        for (const id of FT_FILTERS) {
+            document.getElementById(id).addEventListener('change', () => {
+                ftOffset = 0; ftFiltered(); renderTrades(); });
+        }
+        document.getElementById('ft-clear').addEventListener('click', () => {
+            for (const id of FT_FILTERS) {
+                const el = document.getElementById(id);
+                if (el.tagName === 'SELECT') el.selectedIndex = 0; else el.value = '';
+            }
+            ftOffset = 0; ftFiltered(); renderTrades();
+        });
         document.getElementById('ft-foot').addEventListener('click', (e) => {
             const step = e.target.dataset?.step;
             if (!step) return;
@@ -7512,6 +7606,9 @@ reset ${reset.accounts} account(s) to eval1 and `
         });
 
         wireSubtabs('factory', showFactorySub);
+        // A reload comes back to the sub-tab you were on: the panel shown
+        // and the name every renderer checks have to agree from the start.
+        showFactorySub(factorySub);
 
         /* GUARDRAILS. Each sub renders on its own clock -- see `refreshFleet`,
            where News is deliberately exempt from the version gate because its
@@ -7727,12 +7824,14 @@ reset ${reset.accounts} account(s) to eval1 and `
            a refusal on a prop position that is STILL OPEN means one is unhedged
            right now. Both have to be visible from whichever sub-tab you are on.
            Zero hides -- a badge reading 0 teaches you to stop reading badges. */
-        function setBadge(id, count, severity) {
+        function setBadge(id, count, severity, why) {
             const el = document.getElementById(id);
             if (!el) return;
             el.textContent = count;
             el.className = 'badge' + (severity === 'warn' ? ' warn' : '');
             el.style.display = count ? '' : 'none';
+            // A number on a tab has to say what it counts.
+            el.title = count ? t(why || '') : '';
         }
 
         /* ONE BADGE FOR THE LOG TAB, fed from two renderers on two different
@@ -7749,7 +7848,10 @@ reset ${reset.accounts} account(s) to eval1 and `
             logBad[source] = !!bad;
             const total = logCounts.refusals + logCounts.preflight;
             setBadge('badge-log', total,
-                     (logBad.refusals || logBad.preflight) ? 'bad' : 'warn');
+                     (logBad.refusals || logBad.preflight) ? 'bad' : 'warn',
+                     [logCounts.preflight ? `${logCounts.preflight} ${t('preflight checks need attention')}` : '',
+                      logCounts.refusals ? `${logCounts.refusals} ${t('refused hedges')}` : '']
+                         .filter(Boolean).join(' · '));
         }
 
         // ---- what the factory has raised about itself ----------------------
@@ -7776,6 +7878,13 @@ reset ${reset.accounts} account(s) to eval1 and `
             'hedge_foreign_close', 'hedge_account_new', 'hedge_basis',
             'factory_event_failed', 'hedge_mandate_stale', 'hedge_agent_down'];
 
+        const ALERT_WORDS = {
+            hedge_refused: 'hedge refused', hedge_unmeasured: 'hedge result not measured',
+            hedge_ledger_drift: 'books and broker disagree', hedge_daily_breach: 'daily loss line crossed',
+            hedge_foreign_close: 'hedge closed outside the system', hedge_account_new: 'new hedge account found',
+            hedge_basis: 'wide entry gap', factory_event_failed: 'an event could not be booked',
+            hedge_mandate_stale: 'mandate out of date', hedge_agent_down: 'hedge agent down',
+        };
         function renderFactoryAlerts(alerts) {
             const mine = (alerts || []).filter(
                 a => FACTORY_ALERT_KINDS.includes(a.kind)
@@ -7787,16 +7896,26 @@ reset ${reset.accounts} account(s) to eval1 and `
             const sev = { critical: 'bad', warn: 'warn', info: 'hint' };
             document.getElementById('factory-alerts').innerHTML = mine.slice(0, 40)
                 .map(a => {
-                    let detail = a.detail;
-                    if (detail && typeof detail === 'object') {
-                        detail = Object.entries(detail)
-                            .filter(([k]) => k !== 'note')
-                            .map(([k, v]) => k + ' ' + v).join(' · ');
+                    /* A sentence first; the raw fields behind a click. The
+                       detail arrives as JSON text, and printing it as-is was
+                       a column of braces with a scrollbar. */
+                    let obj = a.detail;
+                    if (typeof obj === 'string') {
+                        try { obj = JSON.parse(obj); } catch (e) { /* plain text */ }
                     }
+                    let sentence = a.summary || '', raw = '';
+                    if (obj && typeof obj === 'object') {
+                        if (!sentence) sentence = obj.note || obj.reason || obj.why || '';
+                        raw = Object.entries(obj).filter(([k]) => k !== 'note')
+                            .map(([k, v]) => `<div><dt>${escapeHtml(k.replace(/_/g, ' '))}</dt><dd>${
+                                escapeHtml(typeof v === 'number' ? fNum(v, 2) : String(v))}</dd></div>`).join('');
+                    } else if (!sentence) sentence = obj || '';
+                    const detail = `<span>${escapeHtml(sentence || '—')}</span>${raw
+                        ? `<details class="al-raw"><summary>${t('details')}</summary><dl>${raw}</dl></details>` : ''}`;
                     return '<tr' + (a.cleared_at ? ' class="dim"' : '') + '>'
                          + '<td>' + ((fmtWhen(a.raised_at) || a.raised_at) || '—') + '</td>'
-                         + '<td class="' + (sev[a.severity] || '') + '">'
-                         + escapeHtml(a.kind) + '</td>'
+                         + '<td class="' + (sev[a.severity] || '') + '" title="' + escapeHtml(a.kind) + '">'
+                         + escapeHtml(t(ALERT_WORDS[a.kind] || String(a.kind || '').replace(/^hedge_/, '').replace(/_/g, ' '))) + '</td>'
                          + '<td>' + (a.account_id ? 'attempt ' + a.account_id
                                      : (a.node_id ? escapeHtml(a.node_id)
                                         : '<span class="hint">—</span>')) + '</td>'
@@ -7805,7 +7924,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                              ? '<span class="good">cleared</span>'
                              : '<span class="' + (sev[a.severity] || '') + '">live</span>')
                          + '</td>'
-                         + '<td class="hint">' + escapeHtml(a.summary || detail || '') + '</td>'
+                         + '<td class="al-detail">' + detail + '</td>'
                          /* Only what is live: a cleared row has nothing left
                             to dismiss, and a button that does nothing is worse
                             than no button. */
@@ -7950,7 +8069,15 @@ reset ${reset.accounts} account(s) to eval1 and `
                          ? fNum(a.withdrawn + a.fees_paid, 2) : '—') + '</td>'
                      + '<td class="num">' + fNum(a.book, 2) + '</td>'
                      + '<td class="num">' + (a.balance === null ? '—' : fNum(a.balance, 2)) + '</td>'
-                     + '<td class="num">' + drift + '</td></tr>';
+                     + '<td class="num">' + drift + '</td></tr>'
+                     /* A disagreement is a warning with its fix beside it,
+                        not a number in the last column. */
+                     + (a.drift !== null && !a.agrees
+                         ? '<tr class="row-warn" data-hedge="' + a.hedge_account_id + '"><td colspan="10">⚠ '
+                           + escapeHtml(t('The books and the broker disagree by')) + ' <b>' + fNum(Math.abs(a.drift), 2) + '</b>. '
+                           + escapeHtml(a.funded ? t('Open the account and record the deposit or withdrawal that was not written down.')
+                                                 : t('Nothing says what this account was funded with: open it and record where its money came from.'))
+                           + '</td></tr>' : '');
             }).join('');
             document.getElementById('hedge-accounts').innerHTML = rows;
             document.getElementById('hedge-accounts-empty').textContent =
@@ -8954,13 +9081,25 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (!pf) return;
             const mark = { ok: '✓', warn: '!', bad: '✗' };
             const box = document.getElementById('factory-preflight');
-            box.innerHTML = (pf.rows || []).map(r => `
+            /* What needs doing first; what is fine folded under one line. */
+            const rank = { bad: 0, warn: 1 };
+            const rowsAll = (pf.rows || []).slice().sort((x, y) =>
+                (rank[x.state] ?? 2) - (rank[y.state] ?? 2));
+            const pfRow = r => `
                 <div class="pf-row ${r.state}">
                     <span class="pf-mark">${mark[r.state] || '·'}</span>
                     <span class="pf-label">${r.label}</span>
                     <span class="pf-detail">${r.detail || ''}</span>
                     ${r.fix ? `<span class="pf-fix">${r.fix}</span>` : ''}
-                </div>`).join('') || '<p class="hint">nothing reporting yet</p>';
+                </div>`;
+            const need = rowsAll.filter(r => r.state === 'bad' || r.state === 'warn');
+            const fine = rowsAll.filter(r => !(r.state === 'bad' || r.state === 'warn'));
+            const wasOpen = box.querySelector('details.pf-fine')?.open;
+            const html = !rowsAll.length ? '<p class="hint">nothing reporting yet</p>'
+                : need.map(pfRow).join('') + (fine.length
+                    ? `<details class="pf-fine"${wasOpen ? ' open' : ''}><summary>✓ ${fine.length} ${
+                        t(fine.length === 1 ? 'check is fine' : 'checks are fine')}</summary>${fine.map(pfRow).join('')}</details>` : '');
+            if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 
             const bad = (pf.rows || []).filter(r => r.state === 'bad').length;
             const warn = (pf.rows || []).filter(r => r.state === 'warn').length;
@@ -9667,8 +9806,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                                 ['your split', fNum(P.split_pct, 0) + '%'],
                                 P.why])}</div>
                     ${statRow(
-                        stat('+' + fNum(P.per_point.to_bank, 0), 'paid per 1%', 'good'),
-                        stat('\u2212' + fNum(P.per_point.hedge_cost, 0), 'hedge per 1%', 'bad'))}
+                        stat('+' + fNum(P.per_point.to_bank, 2), 'paid per 1%', 'good'),
+                        stat('\u2212' + fNum(P.per_point.hedge_cost, 2), 'hedge per 1%', 'bad'))}
                     <div class="card-call bad">cannot break even</div>${cons}</div>`;
             }
             const shown = P.target_is_set ? P.target : (P.suggested || P.target);

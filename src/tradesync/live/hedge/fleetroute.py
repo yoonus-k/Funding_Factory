@@ -677,8 +677,9 @@ def card(conn: sqlite3.Connection) -> dict:
             "rules": standing.get(a.account_id),
         })
     missed = [dict(r) for r in conn.execute(
-        "SELECT signal_id, at_ts, reason, free, min_need FROM factory_missed "
-        " ORDER BY id DESC LIMIT 10").fetchall()]
+        "SELECT m.signal_id, m.at_ts, m.reason, m.free, m.min_need, s.symbol "
+        "  FROM factory_missed m LEFT JOIN signal s ON s.signal_id = m.signal_id "
+        " ORDER BY m.id DESC LIMIT 10").fetchall()]
     week = conn.execute(
         "SELECT COUNT(*) FROM factory_missed "
         " WHERE at_ts >= datetime('now','-7 days')").fetchone()[0]
@@ -686,6 +687,12 @@ def card(conn: sqlite3.Connection) -> dict:
         "SELECT account_id, stage, at_ts, kind, old_k, new_k, line, owed, "
         "       applied FROM hedge_restrike ORDER BY id DESC LIMIT 10"
     ).fetchall()]
+    # The last signal a factory account actually took, for the summary.
+    last_routed = conn.execute(
+        "SELECT d.account_id, d.decided_at, s.symbol, d.factory_need "
+        "  FROM routing_decision d JOIN signal s ON s.signal_id = d.signal_id "
+        " WHERE d.decision = 'copy' AND d.factory_need IS NOT NULL "
+        " ORDER BY d.decided_at DESC LIMIT 1").fetchone()
     dl = R.deadlock_amount(accounts, snap["free"], snap["cost"]) \
         if snap["known"] else None
     return {
@@ -704,6 +711,7 @@ def card(conn: sqlite3.Connection) -> dict:
         "accounts": rows, "missed": missed, "missed_week": week,
         "deadlock_add": None if dl is None else round(dl, 2),
         "restrikes": restrikes,
+        "last_routed": dict(last_routed) if last_routed else None,
         "restrike_mode": ("auto" if str(pol.get("restrike_mode")) == "on"
                           else str(pol.get("restrike_mode"))),
         "trailing_accounts": sum(1 for r in rows

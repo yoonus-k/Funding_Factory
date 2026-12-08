@@ -992,18 +992,6 @@
              a fact about the EXPERIMENT and sits oddly next to a light about
              the next five seconds. What is left is one row that answers one
              question. -->
-        <div class="glass-panel panel gate-strip" style="margin-bottom:1.5rem;">
-            <div class="panel-head">
-                <span class="gate" id="factory-gate" tabindex="0">
-                    <span class="ss-dot ok" id="gate-dot"></span>
-                    <span class="gate-words" id="gate-words">—</span>
-                    <span class="gate-head" id="gate-headline"></span>
-                    <span class="gate-chips" id="gate-chips"></span>
-                    <div class="gate-card" id="gate-card"></div>
-                </span>
-                <span class="spacer"></span>
-            </div>
-        </div>
 
         <!-- Four questions, one sub-tab each, in the order they get asked.
              NOW is first and default because it is the only urgent one.
@@ -1030,6 +1018,14 @@
             <!-- The gear closes the row, PAST every tab. Put before Log it
                  split the tabs in two and left one of them beached on the far
                  side of a thing that is not a tab. -->
+            <!-- The gate rides the title row: one row, not two, on every tab. -->
+            <span class="gate" id="factory-gate" tabindex="0">
+                <span class="ss-dot ok" id="gate-dot"></span>
+                <span class="gate-words" id="gate-words">—</span>
+                <span class="gate-head" id="gate-headline"></span>
+                <span class="gate-chips" id="gate-chips"></span>
+                <div class="gate-card" id="gate-card"></div>
+            </span>
             <span class="spacer"></span>
             <button class="icon-btn" id="btn-factory-settings"
                     title="Hedge ratio, execution mode, N per stage, symbol map — everything the factory can be calibrated with">⚙</button>
@@ -1233,7 +1229,7 @@
         <div class="glass-panel panel">
             <div class="panel-head ft-head">
                 <span class="panel-title">📒 Trade &amp; hedge history</span>
-                <span class="hint">one row per prop trade with its hedge beside it · click a row for the details</span>
+                <span class="hint">one row per prop trade with its hedge beside it · click a row for prices, stops, costs and timing</span>
                 <span class="spacer"></span>
                 <select id="ft-account" class="filter" title="Account"></select>
                 <select id="ft-stage" class="filter" title="Stage"></select>
@@ -1241,30 +1237,27 @@
                 <select id="ft-status" class="filter" title="Status"></select>
                 <input id="ft-since" class="filter" type="date" title="From (UTC)">
                 <input id="ft-until" class="filter" type="date" title="To (UTC)">
+                <button type="button" class="btn small" id="ft-clear" hidden>Clear filters</button>
             </div>
             <div class="table-scroll">
                 <table class="data-table ft-table">
                     <thead>
                         <tr class="ft-groups">
-                            <th colspan="4">Trade</th>
-                            <th colspan="7" class="ft-edge">Prop</th>
-                            <th colspan="5" class="ft-edge">Hedge</th>
-                            <th colspan="3" class="ft-edge">Result</th>
+                            <th colspan="3">Trade</th>
+                            <th colspan="4" class="ft-edge">Prop</th>
+                            <th colspan="2" class="ft-edge">Hedge</th>
+                            <th colspan="2" class="ft-edge">Result</th>
                         </tr>
                         <tr>
-                            <th>when</th><th>account</th><th>stage</th><th>symbol</th>
-                            <th class="ft-edge">side</th><th class="num">lots</th>
-                            <th class="num">in → out</th><th class="num">SL / TP</th>
-                            <th class="num">net P&amp;L</th><th class="num">R</th><th>exit</th>
-                            <th class="ft-edge">side</th><th class="num">lots</th>
-                            <th class="num">in → out</th><th class="num">SL / TP</th>
-                            <th class="num">net P&amp;L</th>
+                            <th>when</th><th>account</th><th>symbol</th>
+                            <th class="ft-edge">side</th><th class="num ft-wide">lots</th>
+                            <th class="num">net P&amp;L</th><th class="num">R</th>
+                            <th class="num ft-edge ft-wide">lots</th><th class="num">net P&amp;L</th>
                             <th class="num ft-edge" title="Prop net plus hedge net. Evaluation profit is not cash, so this is for tracking only and is never part of the bankroll.">combined</th>
-                            <th class="num" title="What the hedge made or lost as a share of the prop result, next to the share it was sized for.">offset / plan</th>
                             <th>status</th>
                         </tr>
                     </thead>
-                    <tbody id="ft-rows"></tbody>
+                    <tbody id="ft-rows"><tr><td colspan="11" class="hint">loading…</td></tr></tbody>
                 </table>
             </div>
             <div class="panel-foot" id="ft-foot"></div>
@@ -1541,7 +1534,7 @@
                         <th class="num">fees</th><th class="num">hedge</th>
                         <th class="num">payouts</th><th class="num">net</th>
                     </tr></thead>
-                    <tbody id="funnel-endings"></tbody>
+                    <tbody id="funnel-endings"><tr><td colspan="6" class="hint">loading…</td></tr></tbody>
                 </table>
             </div>
             <div class="panel-foot hint" id="funnel-foot"></div>
@@ -1559,7 +1552,7 @@
                 <span class="spacer"></span>
                 <span class="hint" id="journey-note"></span>
             </div>
-            <div style="padding:.6rem 1.1rem 1rem;" id="journey-list"></div>
+            <div style="padding:.6rem 1.1rem 1rem;" id="journey-list"><p class="hint">loading…</p></div>
         </div>
 
         <div class="glass-panel panel">
@@ -1627,17 +1620,16 @@
                 IS WORKING. The first is one stage, the second is every stage
                 that has ever settled. -->
         <div class="econ-grid">
-            <div class="glass-panel panel spec-card" id="factory-stage"></div>
             <div class="glass-panel panel spec-card" id="factory-effectiveness"></div>
-        </div>
-
-            <div class="glass-panel panel" style="margin-top:0;">
+            <div class="glass-panel panel spec-card">
                 <div class="panel-head"><span class="panel-title">📏 Measured live</span>
                     <span class="hint">the costs that size the float, from this box's own record</span>
                     <span class="spacer"></span>
                     <button class="btn small" id="btn-measured-copy" title="Copy for the simulator's “From the live box”">Copy for the simulator</button></div>
                 <div id="route-measured"></div>
             </div>
+        </div>
+
         </div><!-- /fsub-economics -->
 
         <!-- ============== LOG: everything that went wrong, in one place ==== -->
@@ -1654,6 +1646,10 @@
             </div>
             <div style="padding:.4rem 1.1rem 1rem;" id="factory-preflight"></div>
         </div>
+
+        <!-- How fast the cover lands, and the mandate it is sized off: the
+             hedge's own health, so it reads beside the preflight. -->
+        <div class="glass-panel panel spec-card" id="factory-stage" style="margin-top:1.5rem;"></div>
 
         <!-- A refusal means A PROP TRADE IS RUNNING UNHEDGED. It was visible
              only in a console window on the trading PC until now. -->
@@ -2173,11 +2169,13 @@
                 <span class="hint" id="fp-version"></span>
                 <button type="button" class="modal-x" data-close>✕</button>
             </div>
+            <!-- Nine sections in one scroll: an index to jump between them. -->
+            <nav class="fp-index" id="fp-index" aria-label="Sections"></nav>
             <div class="modal-body">
 
                 <p class="form-section">How much insurance to buy</p>
                 <div class="form-grid">
-                    <label>Hedge ratio<input name="hedge_ratio" id="fp-ratio"
+                    <label>Hedge ratio<input name="hedge_ratio" id="fp-ratio" autofocus
                            type="number" step="0.05" min="0" max="2" style="width:7rem">
                         <span class="hint">1.0 = the workbook's full cover: a blow-up nets $0
                             and a pass pays the full premium. 0 = no hedge. Everything between

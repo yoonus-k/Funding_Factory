@@ -1286,6 +1286,7 @@
             background:var(--bad-soft); color:#fff;
         }
         .side-sub .sb[hidden] { display:none; }
+        .side-sub .sb.warn { background:rgba(240,200,120,.22); color:var(--warn-soft); }
         .side-sub button.active { background:var(--ov-08); color:var(--text-main);
                                   font-weight:600; }
 
@@ -3731,8 +3732,8 @@
         /* TRADE & HEDGE HISTORY. Four groups in one row, so each group opens
            on a rule: without it the two P&L columns read as one leg's. */
         .ft-head { flex-wrap:wrap; gap:.5rem; }
-        .ft-table { font-size:.8rem; }
-        .ft-table th, .ft-table td { padding:.5rem .45rem; }
+        .ft-table { font-size:.85rem; }
+        .ft-table th, .ft-table td { padding:.6rem .8rem; }
         .ft-table .ft-groups th { font-weight:600; color:var(--ink-soft);
             border-bottom:none; padding-bottom:0; }
         .ft-table .ft-edge { border-inline-start:1px solid var(--ov-10); }
@@ -3803,7 +3804,7 @@
     .float-aim { grid-column: 1 / -1; } }
 @media (max-width: 520px) { .float-inputs { grid-template-columns: 1fr; } }
 /* The cards on Now and Economics are one account's; the other tabs are not. */
-#panel-factory:not(:has(#fsub-now.active)):not(:has(#fsub-economics.active)) #factory-switch { display: none; }
+#panel-factory:not(:has(#fsub-now.active)) #factory-switch { display: none; }
 .conn { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%;
     margin-inline-end: .5rem; vertical-align: middle; }
 .conn.on { background: var(--accent-green); box-shadow: 0 0 6px var(--accent-green-glow); }
@@ -3874,3 +3875,53 @@
     font-size: .78rem; white-space: normal; }
 #lab-list tr.lab-on { background: rgba(94,129,244,.16); }
 @media (max-width: 1100px) { .lab-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* The gate rides the Factory's title row (one row, not two). */
+#factory-subtabs .gate { flex: 1 1 auto; min-width: 0; padding-inline-start: .8rem;
+    margin-inline-start: .3rem; border-inline-start: 1px solid var(--ov-10); }
+#factory-subtabs .gate-chips { margin-inline-start: auto; }
+#factory-subtabs > .spacer { display: none; }
+/* The attempt row: a quiet second line under the figures, and every bar on
+   the same baseline however tall the row grows. */
+.card-meta { display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .76rem;
+    color: var(--ink-faint); }
+.card-meta b { color: var(--ink-soft); font-weight: 600; font-variant-numeric: tabular-nums; }
+.card-meta i { font-style: normal; }
+#factory-line .metric-card > .daily-bar { margin-top: auto; }
+.data-table tr.row-warn td { color: var(--warn); font-size: .8rem; padding-top: 0;
+    border-top: 0; cursor: pointer; }
+.data-table tr.row-warn td b { color: var(--warn); }
+
+/* A wide spec row needs a leader: label ····· value, so the eye does not
+   lose the row crossing a 700px gap. */
+.spec { grid-template-columns: auto minmax(1.5rem, 1fr) auto; }
+.spec-k { grid-column: 1; grid-row: 1; }
+.spec-v { grid-column: 3; grid-row: 1; }
+.spec::after { content: ""; grid-column: 2; grid-row: 1; align-self: center;
+    border-bottom: 1px dotted var(--ov-12); transform: translateY(.25em); }
+.spec:hover { background: var(--ov-03); }
+details.pf-fine { margin-top: .4rem; }
+details.pf-fine > summary { cursor: pointer; padding: .55rem 0; font-size: .84rem;
+    color: var(--good); list-style: none; }
+details.pf-fine > summary::-webkit-details-marker { display: none; }
+details.pf-fine > summary::before { content: "▸ "; color: var(--ink-faint); }
+details.pf-fine[open] > summary::before { content: "▾ "; }
+.al-detail { font-size: .82rem; color: var(--ink-soft); white-space: normal; min-width: 18rem; }
+details.al-raw > summary { cursor: pointer; color: var(--ink-faint); font-size: .74rem; margin-top: .2rem; }
+details.al-raw dl { display: grid; grid-template-columns: auto 1fr; gap: .15rem .8rem; margin: .4rem 0 0; }
+details.al-raw dl > div { display: contents; }
+details.al-raw dt { color: var(--ink-faint); }
+details.al-raw dd { margin: 0; font-variant-numeric: tabular-nums; }
+.fp-index { display: flex; flex-wrap: wrap; gap: .35rem; padding: .6rem 1.4rem .7rem;
+    border-bottom: 1px solid var(--ov-08); }
+.fp-index .chip { font-size: .74rem; cursor: pointer; }
+.fp-index .chip:hover { color: var(--text-main); border-color: rgba(94,129,244,.5); }
+#dlg-factory-policy .form-section { scroll-margin-top: .8rem; }
+.lab-rules tr.lab-group th { text-align: start; font-size: .68rem; font-weight: 600;
+    text-transform: uppercase; letter-spacing: .06em; color: var(--ink-faint);
+    padding: .9rem .5rem .3rem; border-bottom: 1px solid var(--ov-08); }
+.lab-rules tr.lab-group:first-child th { padding-top: .3rem; }
+.spec-k .spec-src { margin-inline-start: .5rem; font-size: .72rem; font-weight: 400; color: var(--ink-faint); }
+.spec-v.dim { color: var(--ink-faint); }
+.ft-table .ft-groups th { text-align: start; }
+#factory-stage { margin-bottom: 1.5rem; }
