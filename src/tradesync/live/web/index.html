@@ -1014,9 +1014,6 @@
             <button class="subtab active" data-sub="now">⚡ Now</button>
             <button class="subtab" data-sub="routing">🔀 Routing
                 <span class="badge" id="badge-routing" style="display:none"></span></button>
-            <button class="subtab" data-sub="float">⚖ Float</button>
-            <button class="subtab" data-sub="rules">📐 Rules
-                <span class="badge" id="badge-rules" style="display:none"></span></button>
             <button class="subtab" data-sub="hedge">💰 Hedge
                 <span class="badge" id="badge-hedge" style="display:none"></span></button>
             <button class="subtab" data-sub="journey">🧭 Journey</button>
@@ -1109,6 +1106,7 @@
             <div id="factory-now" style="display:contents"></div>
             <div id="factory-daily" style="display:contents"></div>
             <div id="factory-header" style="display:contents"></div>
+            <div id="factory-cons" style="display:contents"></div>
         </div>
 
 
@@ -1180,7 +1178,7 @@
 
         <!-- ============== ROUTING: who takes the next signal ==============
              One question: which account gets the next copier signal, and why.
-             Each account's next trade (risk and R) is typed in its row. What
+             Each account's next trade (risk and R) is typed on its card. What
              went wrong -- signals nobody could take, K re-struck -- sits
              under it. The settings are in the ⚙ dialog. -->
         <div class="sub-panel" id="fsub-routing">
@@ -1198,8 +1196,8 @@
                         <thead><tr>
                             <th class="num">order</th><th>account</th><th>stage</th>
                             <th>state</th>
-                            <th class="num" title="Typed per account; Enter saves">risk %</th>
-                            <th class="num" title="Typed per account; Enter saves">R</th>
+                            <th class="num" title="Set on the account card">risk %</th>
+                            <th class="num" title="Set on the account card">R</th>
                             <th class="num">needs</th><th class="num">holding</th>
                             <th class="num">trades left</th>
                             <th></th>
@@ -1223,101 +1221,7 @@
             </div>
         </div><!-- /fsub-routing -->
 
-        <!-- ============== FLOAT: the hedge account's money ================
-             What the hedge account holds, what each account reserves of it,
-             what one trade would cost before it is placed, and the measured
-             costs that size it. -->
-        <div class="sub-panel" id="fsub-float">
-        <!-- WHO RESERVES WHAT OF THAT MONEY, AND WHAT A TRADE WOULD NEED. -->
-        <div id="hedge-float">
-        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
-            <div class="panel-head">
-                <span class="panel-title">⚖ Reservations</span>
-                <span class="hint">What the hedge account is keeping for each account. Open profit and loss is already inside Available, so an open trade only reserves what it has left to run.</span>
-                <span class="spacer"></span>
-                <span class="pill" id="float-verdict"></span>
-            </div>
-            <div class="float-top">
-                <div id="float-stats"></div>
-                <div class="float-bar" id="float-bar"></div>
-            </div>
-            <div class="table-scroll">
-                <table class="data-table">
-                    <thead><tr>
-                        <th>account</th><th>reserving for</th>
-                        <th class="num">reserved</th>
-                        <th class="num">full target would need</th>
-                        <th class="num">left to target</th>
-                        <th class="num">left to the line</th>
-                        <th class="num" title="What this account's hedges have taken from the float. A payout refills it first.">drawn</th><th></th>
-                    </tr></thead>
-                    <tbody id="float-rows"></tbody>
-                </table>
-            </div>
-            <div class="panel-foot hint" id="float-foot"></div>
-        </div>
-        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
-            <div class="panel-head">
-                <span class="panel-title">🧮 Hedge calculator</span>
-                <span class="hint">what one trade would cost the hedge account, before you open it</span>
-            </div>
-            <div class="float-calc">
-                <form id="float-form" class="float-inputs" autocomplete="off">
-                    <label>Account<select id="fc-account"></select></label>
-                    <label>Risk %<input id="fc-risk" type="number" min="0" step="any" value="1"></label>
-                    <div class="float-aim">
-                        <span class="float-label">Target</span>
-                        <span class="chip-row" id="fc-aim">
-                            <button type="button" class="chip on" data-aim="rr">RR</button>
-                            <button type="button" class="chip" data-aim="pct">% gain</button>
-                            <button type="button" class="chip" data-aim="full">Full target</button>
-                        </span>
-                        <input id="fc-aim-value" type="number" min="0" step="any" value="2" aria-label="Target">
-                    </div>
-                    <label>Prop lots (optional)<input id="fc-lots" type="number" min="0" step="any"
-                        placeholder="adds the margin"></label>
-                </form>
-                <div class="float-answer" id="fc-answer"></div>
-            </div>
-        </div>
-        </div><!-- /hedge-float -->
-            <div class="glass-panel panel" style="margin-top:1.5rem;">
-                <div class="panel-head"><span class="panel-title">📏 Measured live</span>
-                    <span class="hint">the costs that size the float, from this box's own record</span>
-                    <span class="spacer"></span>
-                    <button class="btn small" id="btn-measured-copy" title="Copy for the simulator's “From the live box”">Copy for the simulator</button></div>
-                <div id="route-measured"></div>
-            </div>
-        </div><!-- /fsub-float -->
 
-        <!-- ============== RULES: every account against its firm ==========
-             Consistency (by day or by trade, as the firm counts it), trading
-             days, time limit, the risk cap, the day cap and the payout cycle,
-             one row per account. The score is shown even where the firm sets
-             no limit. -->
-        <div class="sub-panel" id="fsub-rules">
-            <div class="glass-panel panel" style="margin-bottom:1.5rem;">
-                <div class="panel-head">
-                    <span class="panel-title">📐 Firm rules, account by account</span>
-                    <span class="hint">this stage's own record, measured the way the firm measures it</span>
-                </div>
-                <div class="table-scroll">
-                    <table class="data-table rules-table">
-                        <thead><tr>
-                            <th>account</th><th>stage</th>
-                            <th>consistency</th>
-                            <th class="num">this stage</th>
-                            <th>trading days</th><th>time left</th>
-                            <th class="num">risk cap</th><th class="num">day cap</th>
-                            <th>payout</th><th>drawdown</th>
-                        </tr></thead>
-                        <tbody id="rules-rows"></tbody>
-                    </table>
-                </div>
-                <div class="panel-foot hint" id="rules-foot"></div>
-            </div>
-            <div class="cons-grid" id="rules-cons"></div>
-        </div><!-- /fsub-rules -->
 
         <!-- **A TABLE THAT GROWS FOR EVER IS NOT A CARD ON A STATUS
              PAGE.** `Now` answers "what is happening", and every row of
@@ -1442,6 +1346,48 @@
 
 
 
+        <!-- THE FLOAT AND THE CALCULATOR: the hedge account's money, so they
+             sit with the hedge account. Each account's target and line are on
+             its card, so the bar is enough here. -->
+        <div id="hedge-float">
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">⚖ Float</span>
+                <span class="hint">What the hedge account is keeping for each account; hover a segment for its amount. Open profit and loss is already inside Available.</span>
+                <span class="spacer"></span>
+                <span class="pill" id="float-verdict"></span>
+            </div>
+            <div class="float-top">
+                <div id="float-stats"></div>
+                <div class="float-bar" id="float-bar"></div>
+            </div>
+            <div class="panel-foot hint" id="float-foot"></div>
+        </div>
+        <div class="glass-panel panel" style="margin-bottom:1.5rem;">
+            <div class="panel-head">
+                <span class="panel-title">🧮 Hedge calculator</span>
+                <span class="hint">what one trade would cost the hedge account, before you open it</span>
+            </div>
+            <div class="float-calc">
+                <form id="float-form" class="float-inputs" autocomplete="off">
+                    <label>Account<select id="fc-account"></select></label>
+                    <label>Risk %<input id="fc-risk" type="number" min="0" step="any" value="1"></label>
+                    <div class="float-aim">
+                        <span class="float-label">Target</span>
+                        <span class="chip-row" id="fc-aim">
+                            <button type="button" class="chip on" data-aim="rr">RR</button>
+                            <button type="button" class="chip" data-aim="pct">% gain</button>
+                            <button type="button" class="chip" data-aim="full">Full target</button>
+                        </span>
+                        <input id="fc-aim-value" type="number" min="0" step="any" value="2" aria-label="Target">
+                    </div>
+                    <label>Prop lots (optional)<input id="fc-lots" type="number" min="0" step="any"
+                        placeholder="adds the margin"></label>
+                </form>
+                <div class="float-answer" id="fc-answer"></div>
+            </div>
+        </div>
+        </div><!-- /hedge-float -->
         </div><!-- /fsub-hedge -->
 
         <!-- ONE ACCOUNT'S DETAIL, IN A DIALOG. Four cards, a chart and two
@@ -1686,6 +1632,13 @@
             <div class="glass-panel panel spec-card" id="factory-effectiveness"></div>
         </div>
 
+            <div class="glass-panel panel" style="margin-top:0;">
+                <div class="panel-head"><span class="panel-title">📏 Measured live</span>
+                    <span class="hint">the costs that size the float, from this box's own record</span>
+                    <span class="spacer"></span>
+                    <button class="btn small" id="btn-measured-copy" title="Copy for the simulator's “From the live box”">Copy for the simulator</button></div>
+                <div id="route-measured"></div>
+            </div>
         </div><!-- /fsub-economics -->
 
         <!-- ============== LOG: everything that went wrong, in one place ==== -->

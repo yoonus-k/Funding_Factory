@@ -5422,26 +5422,30 @@ reset ${reset.accounts} account(s) to eval1 and `
             return r.fits ? ['fits', 'good'] : ['float short', 'bad'];
         }
 
-        /* Under each account card: its next trade, read-only (typed on the
-           Routing tab), and its consistency score against the firm's limit. */
+        /* Under each account card: its next trade, typed here (Enter
+           saves), and what that trade would ask of the float. */
         function planRow(id) {
             const r = routeRow(id);
             if (!r) return '';
-            const c = r.rules && r.rules.consistency;
-            const cons = !c || c.score_pct == null ? `<span class="ls-cons">${t('consistency')} <b>—</b></span>`
-                : `<span class="ls-cons${c.ok ? '' : ' bad'}" title="${escapeHtml(
-                    t(c.basis === 'trade' ? 'best trade' : 'best day') + ' ' + fNum(c.best) + ' / ' + fNum(c.total))}">${
-                    t('consistency')} <b>${fixed(c.score_pct, 0)}%</b>${c.limit_pct ? ` <i>/ ${fixed(c.limit_pct, 0)}%</i>` : ''}</span>`;
-            return `<div class="ls-plan">
-                <span>${t('next')} <b>${fixed(r.risk_pct, 2)}% × ${fixed(r.rr, 1)}R</b></span>
-                <span>${t('needs')} <b>${r.need == null ? '—' : fNum(r.need)}</b></span>
-                ${cons}
+            const dflt = r.typed ? '' : ' class="dflt"';
+            return `<div class="ls-plan" data-plan="${r.account_id}">
+                <label class="ls-in" title="${escapeHtml(t(r.typed ? 'typed for this account' : 'the default: type to set this account’s own'))}">
+                    <input type="number" step="0.1" min="0" data-plan-risk
+                        value="${fixed(r.risk_pct, 2)}"${dflt} aria-label="${escapeHtml(t('risk %'))}"><span>% ${t('risk')}</span></label>
+                <label class="ls-in"><input type="number" step="0.1" min="0" data-plan-rr
+                        value="${fixed(r.rr, 1)}"${dflt} aria-label="R"><span>R</span></label>
+                <span class="ls-need" title="${escapeHtml(
+                    t('What the float must be able to lose on this trade: K x the reward, the cost on the stake, and the margin.'))}">${
+                    t('needs')} <b>${r.need == null ? '—' : fNum(r.need)}</b></span>
             </div>`;
         }
 
         function renderLineageSwitch(d) {
             const host = document.getElementById('factory-switch');
             const all = (d && d.lineages) || [];
+            // Typing a risk or R: the 2-second poll must not redraw it away.
+            if (host.contains(document.activeElement)
+                && document.activeElement.tagName === 'INPUT') return;
             // The one asked for has ended, so the card is describing another.
             if (factoryFocus && d.lineage
                 && Number(d.lineage.account_id) !== factoryFocus) {
@@ -5510,12 +5514,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                 renderFactory();
             }
         }
-        document.getElementById('route-rows')
+        document.getElementById('factory-switch')
             .addEventListener('change', (event) => {
                 const row = event.target.closest('[data-plan]');
                 if (row) savePlan(row, event.target);
             });
-        document.getElementById('route-rows')
+        document.getElementById('factory-switch')
             .addEventListener('keydown', (event) => {
                 if (event.key !== 'Enter') return;
                 const row = event.target.closest('[data-plan]');
@@ -5583,22 +5587,15 @@ reset ${reset.accounts} account(s) to eval1 and `
                     t('no account’s next trade fits and nothing open will bring money back. Nothing is traded unhedged to break it.')}</div>`
                 : c.override ? `<div class="route-alarm"><span>${t('The next signal goes to')} <b>#${c.override}</b> ${
                     t('if it fits.')}</span> <button type="button" class="btn small" data-rp-override="">${t('Clear')}</button></div>` : '';
-            // Typing a risk or R: the 2-second poll must not redraw it away.
-            const body = document.getElementById('route-rows');
-            if (!(body.contains(document.activeElement)
-                  && document.activeElement.tagName === 'INPUT')) {
-                body.innerHTML = rows.map(r => {
+            document.getElementById('route-rows').innerHTML = rows.map(r => {
                 const [word, tone] = routeState(r);
-                const typed = r.typed ? '' : ' dflt';
-                return `<tr class="${r.next ? 'route-next' : ''}" data-plan="${r.account_id}">
+                return `<tr class="${r.next ? 'route-next' : ''}">
                     <td class="num">${r.rank || '—'}</td>
                     <td class="lead">#${r.account_id}<span class="hint"> ${escapeHtml(r.login || '')}</span></td>
                     <td>${escapeHtml(r.phase)}</td>
                     <td><span class="pill pill-${tone}">${escapeHtml(t(word))}</span></td>
-                    <td class="num"><input class="cell-in${typed}" type="number" step="0.1" min="0"
-                        data-plan-risk value="${fixed(r.risk_pct, 2)}" aria-label="${t('risk %')}"></td>
-                    <td class="num"><input class="cell-in${typed}" type="number" step="0.1" min="0"
-                        data-plan-rr value="${fixed(r.rr, 1)}" aria-label="R"></td>
+                    <td class="num">${fixed(r.risk_pct, 2)}%</td>
+                    <td class="num">${fixed(r.rr, 1)}</td>
                     <td class="num"><b>${r.need == null ? '—' : fNum(r.need)}</b></td>
                     <td class="num">${r.busy ? fNum(r.open_need) : '—'}</td>
                     <td class="num">${r.trades_left == null ? '—' : fixed(r.trades_left, 1)}</td>
@@ -5606,10 +5603,9 @@ reset ${reset.accounts} account(s) to eval1 and `
                         data-rp-override="${r.account_id}"${!r.live || r.busy ? ' disabled' : ''}
                         title="${escapeHtml(t('Send the next signal to this account, if it fits'))}">${
                         c.override === r.account_id ? t('next ✓') : t('send next')}</button></td></tr>`;
-                }).join('') || `<tr><td colspan="10" class="hint">${t('no open challenges')}</td></tr>`;
-            }
+            }).join('') || `<tr><td colspan="10" class="hint">${t('no open challenges')}</td></tr>`;
             document.getElementById('route-foot').textContent = t(
-                'Risk % and R are the account’s next trade: type and press Enter. Needs: what the float must be able to lose on that trade. Holding: what an open trade still holds. Trades left: how many such trades the free float carries.');
+                'Risk % and R are the account’s next trade, set on its card. Needs: what the float must be able to lose on that trade. Holding: what an open trade still holds. Trades left: how many such trades the free float carries.');
             document.getElementById('route-missed').innerHTML = (c.missed || []).length
                 ? `<table class="data-table compact"><tbody>${c.missed.slice(0, 8).map(m => `<tr>
                     <td>${rtWhen(m.at_ts)}</td><td>${escapeHtml(t(MISSED_WORDS[m.reason] || String(m.reason).replace(/_/g, ' ')))}</td>
@@ -5654,39 +5650,17 @@ reset ${reset.accounts} account(s) to eval1 and `
             catch (e) { toast(text, 'info'); }
         });
 
-        /* **THE FIRM'S RULES, EVERY ACCOUNT** (v55). One row per account,
-           measured on this stage's own record, then one consistency chart per
-           account: each day (or trade) as a bar, the best one marked, and the
-           firm's limit as a line -- "how much of the profit is one day" is
-           read off the picture rather than worked out. */
-        function consCell(c) {
-            if (!c) return '—';
-            if (c.score_pct == null) return `<span class="hint">${t('no profit yet')}</span>`;
-            const lim = c.limit_pct;
-            const tone = lim == null ? 'mute' : c.ok ? 'good' : 'bad';
-            const w = Math.min(100, c.score_pct);
-            return `<div class="cons-cell">
-                <div class="cons-meter tone-${tone}"><span style="width:${w}%"></span>${
-                    lim ? `<i style="inset-inline-start:${Math.min(100, lim)}%"></i>` : ''}</div>
-                <span><b class="${tone === 'mute' ? '' : tone}">${fixed(c.score_pct, 1)}%</b>${
-                    lim ? ` / ${fixed(lim, 0)}%` : ` <span class="hint">${t('no limit')}</span>`}${
-                    c.ok || c.more_needed == null ? '' : ` · <span class="bad">${t('make')} ${fNum(c.more_needed)} ${t('more')}</span>`}</span>
-            </div>`;
-        }
-
-        function consChart(r) {
-            const c = r.rules.consistency, pts = (c && c.series) || [];
-            const head = `<div class="cons-head"><b>#${r.account_id}</b> <span class="hint">${
-                escapeHtml(r.login || '')} · ${escapeHtml(r.phase)} · ${t(c && c.basis === 'trade' ? 'by trade' : 'by day')}</span>
-                <span class="spacer"></span>${c && c.score_pct != null
-                    ? `<span class="cons-score"><b class="${c.limit_pct == null ? '' : c.ok ? 'good' : 'bad'}">${
-                        fixed(c.score_pct, 1)}%</b>${c.limit_pct ? ` / ${fixed(c.limit_pct, 0)}%` : ''}</span>` : ''}</div>`;
-            if (!pts.length) return `<div class="glass-panel panel cons-card">${head}
-                <p class="hint cons-empty">${t('no closed trades this stage')}</p></div>`;
+        /* **CONSISTENCY, ON THE ATTEMPT ROW** (v55). The best day (or trade,
+           as the firm counts it) as a share of this stage's profit, against
+           the firm's limit, with each day as a bar: the best one solid and
+           the limit a dashed line. The other firm rules ride in its ⓘ, and a
+           broken one is written under the bars. */
+        function consBars(c) {
+            const pts = (c && c.series) || [];
+            if (!pts.length) return `<p class="hint cons-empty">${t('no closed trades this stage')}</p>`;
             const max = Math.max(...pts.map(p => Math.abs(p.net)), 1);
             const pos = pts.some(p => p.net > 0), neg = pts.some(p => p.net < 0);
-            // Where zero sits, from the bottom, and how tall a full bar is.
-            const base = pos && neg ? 50 : neg ? 100 : 0;
+            const base = pos && neg ? 50 : neg ? 100 : 0;   // where zero sits
             const span = pos && neg ? 50 : 100;
             const limAt = c.limit_pct && c.total > 0 ? c.total * c.limit_pct / 100 : null;
             const bars = pts.map(p => {
@@ -5696,50 +5670,49 @@ reset ${reset.accounts} account(s) to eval1 and `
                 return `<span class="cc" title="${escapeHtml(p.at)} · ${p.net > 0 ? '+' : ''}${fNum(p.net)}"><span class="cb${
                     p.net < 0 ? ' neg' : ''}${best ? ' best' : ''}" style="height:${h}%;${at}"></span></span>`;
             }).join('');
-            const limLine = limAt != null && pos && limAt <= max
+            const line = limAt != null && pos && limAt <= max
                 ? `<i class="cons-limit" style="bottom:${(base + limAt / max * span).toFixed(1)}%"
                     title="${escapeHtml(t('the firm’s limit'))}: ${fNum(limAt)}"></i>` : '';
-            return `<div class="glass-panel panel cons-card">${head}
-                <div class="cons-plot"><div class="cons-bars" style="--n:${pts.length}">${bars}</div>${limLine}</div>
-                <div class="cons-foot hint">${t(c.basis === 'trade' ? 'best trade' : 'best day')} <b>${fNum(c.best)}</b> ${t('of')} <b>${fNum(c.total)}</b>${
-                    limAt != null ? ` · ${t('the limit allows')} ${fNum(limAt)}` : ''}</div></div>`;
+            return `<div class="cons-plot"><div class="cons-bars" style="--n:${pts.length}">${bars}</div>${line}</div>`;
         }
 
-        function renderRules() {
-            const rows = ((routeCard && routeCard.accounts) || []).filter(r => r.rules);
-            const body = document.getElementById('rules-rows');
-            const badge = document.getElementById('badge-rules');
-            const warned = rows.filter(r => (r.rules.warnings || []).length).length;
-            badge.style.display = warned ? '' : 'none';
-            badge.textContent = warned ? String(warned) : '';
-            if (!rows.length) {
-                body.innerHTML = `<tr><td colspan="10" class="hint">${t('no open challenges')}</td></tr>`;
-                document.getElementById('rules-cons').innerHTML = '';
-                document.getElementById('rules-foot').textContent = '';
-                return;
-            }
-            const bar = (pct, tone) => `<div class="mini-bar tone-${tone}"><span style="width:${
-                Math.max(0, Math.min(100, pct))}%"></span></div>`;
-            body.innerHTML = rows.map(row => {
-                const r = row.rules, d = r.trading_days, tl = r.time_limit,
-                      mr = r.max_risk, dc = r.day_cap, po = r.payout;
-                return `<tr>
-                    <td class="lead">#${row.account_id}<span class="hint"> ${escapeHtml(row.login || '')}</span></td>
-                    <td>${escapeHtml(r.phase)}</td>
-                    <td>${consCell(r.consistency)}</td>
-                    <td class="num">${fSigned(r.stage_profit)}</td>
-                    <td>${d.min ? `${d.done} / ${d.min}${bar(d.done / d.min * 100, d.ok ? 'good' : 'warn')}` : `${d.done} <span class="hint">${t('no minimum')}</span>`}</td>
-                    <td>${tl ? `${fixed(tl.left, 1)} ${t('of')} ${tl.days} ${t('days')}${bar(tl.left / tl.days * 100, tl.left < 3 ? 'bad' : 'good')}` : '<span class="hint">—</span>'}</td>
-                    <td class="num">${mr ? `<span class="${mr.ok ? '' : 'bad'}">${fixed(mr.plan_pct, 2)}% / ${fixed(mr.limit_pct, 2)}%</span>` : '<span class="hint">—</span>'}</td>
-                    <td class="num">${dc ? `<span class="${dc.ok ? '' : 'bad'}">${fNum(dc.today)} / ${fNum(dc.cap)}</span>` : '<span class="hint">—</span>'}</td>
-                    <td>${po ? `${fixed(po.left, 1)} ${t('days left')}${po.lag_days ? ` <span class="hint">+${po.lag_days}</span>` : ''}` : '<span class="hint">—</span>'}</td>
-                    <td>${escapeHtml(t(DD_WORDS[r.rules.dd_kind] || r.rules.dd_kind || '—'))}</td></tr>${
-                    (r.warnings || []).length ? `<tr class="rules-warn"><td></td><td colspan="9">⚠ ${escapeHtml(r.warnings.join(' · '))}</td></tr>` : ''}`;
-            }).join('');
-            document.getElementById('rules-foot').textContent = t(
-                'Consistency: the best day (or trade, as the firm counts it) as a share of this stage’s profit. Over the limit, the account must earn more on other days before it may pass or be paid. Set a firm’s rules in Fleet → Firms.');
-            document.getElementById('rules-cons').innerHTML = rows.map(consChart).join('');
-            translateTree(document.getElementById('fsub-rules'));
+        function consCard(L) {
+            const row = L && routeRow(L.account_id);
+            const r = row && row.rules;
+            if (!r) return '';
+            const c = r.consistency || {}, d = r.trading_days || {}, tl = r.time_limit,
+                  mr = r.max_risk, dc = r.day_cap, po = r.payout;
+            const has = c.score_pct != null;
+            const tone = !has || c.limit_pct == null ? '' : c.ok ? 'good' : 'bad';
+            const by = c.basis === 'trade' ? 'trade' : 'day';
+            // The score already says its own breach; list only the other rules.
+            const others = (r.warnings || []).filter(w => !/^consistency/i.test(w));
+            const warn = (r.warnings || []).length;
+            return `<div class="glass-panel metric-card cons-metric${tone === 'bad' || warn ? ' tone-warn' : ''}">
+                <div class="metric-title">${t('Consistency')}
+                    <span class="hint">${t(by === 'trade' ? 'by trade' : 'by day')}</span>
+                    ${info([
+                        ['score', t(by === 'trade' ? 'the best trade as a share of this stage’s profit' : 'the best day as a share of this stage’s profit')],
+                        ['firm limit', c.limit_pct ? fixed(c.limit_pct, 0) + '%' : t('none set — Fleet → Firms → ✎')],
+                        ['this stage', fNum(r.stage_profit)],
+                        ['trading days', d.min ? `${d.done} / ${d.min}` : `${d.done || 0} (${t('no minimum')})`],
+                        (tl ? ['time left', `${fixed(tl.left, 1)} ${t('of')} ${tl.days} ${t('days')}`] : null),
+                        (mr ? ['risk cap', `${fixed(mr.plan_pct, 2)}% / ${fixed(mr.limit_pct, 2)}%`] : null),
+                        (dc ? ['day cap', `${fNum(dc.today)} / ${fNum(dc.cap)}`] : null),
+                        (po ? ['payout', `${fixed(po.left, 1)} ${t('days left')}`] : null),
+                        (r.rules && r.rules.dd_kind ? ['drawdown', t(DD_WORDS[r.rules.dd_kind] || r.rules.dd_kind)] : null),
+                    ])}
+                </div>
+                ${statRow(
+                    stat(has ? fixed(c.score_pct, 0) + '%' : '—', t(by === 'trade' ? 'best trade / profit' : 'best day / profit'), tone),
+                    stat(c.limit_pct ? fixed(c.limit_pct, 0) + '%' : '—', t(c.limit_pct ? 'firm limit' : 'no limit set')))}
+                ${consBars(c)}
+                <div class="cons-foot">${!has ? t('no profit yet')
+                    : c.ok || c.more_needed == null
+                        ? `${t(by === 'trade' ? 'best trade' : 'best day')} <b>${fNum(c.best)}</b> ${t('of')} <b>${fNum(c.total)}</b>`
+                        : `<span class="bad">${t('make')} ${fNum(c.more_needed)} ${t('more on other days')}</span>`}${
+                    others.length ? `<div class="cons-warn">⚠ ${escapeHtml(others.join(' · '))}</div>` : ''}</div>
+            </div>`;
         }
 
         document.getElementById('fsub-routing')
@@ -5832,7 +5805,6 @@ reset ${reset.accounts} account(s) to eval1 and `
             renderLineageSwitch(d);
             factoryCache = d;
             renderRouting();
-            renderRules();
             // Measured once a minute: it reads the whole trade record.
             if (!measuredLast || Date.now() - (measuredLast._at || 0) > 60000) {
                 getJSON('/factory/measured').then(m => {
@@ -6106,6 +6078,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                         (covered * 100).toFixed(0)}% covered</b></div>
                   </div>`
                 + payoutCard(L));
+            document.getElementById('factory-cons').innerHTML = consCard(L);
 
             // -- the instrument, on ECONOMICS ----------------------------------
             const sampled = (r.pairs_observed ?? 0) >= (r.pairs_needed ?? 20);
@@ -6779,7 +6752,6 @@ reset ${reset.accounts} account(s) to eval1 and `
            operator who lives in Journey should not have to find it again. */
         let factorySub = localStorage.getItem('tradesync_sub_factory')
                       || localStorage.getItem('tradesync_factory_sub') || 'now';
-        // 'float' was merged into Hedge once and is its own tab again.
 
         /* ONE SUB-TAB IMPLEMENTATION, TWO PANELS USING IT.
            The factory's was hard-wired to `#factory-subtabs`, `fsub-` and the
@@ -6814,7 +6786,8 @@ reset ${reset.accounts} account(s) to eval1 and `
         // 'agents' retired here when its table moved into Now; a browser
         // holding it falls back to 'now' rather than to a blank tab, which
         // is the rule `showSub` exists to apply.
-        const FACTORY_SUBS = ['now', 'routing', 'float', 'rules', 'hedge',
+        // 'float' and 'rules' folded into Hedge and the Now cards.
+        const FACTORY_SUBS = ['now', 'routing', 'hedge',
                                'journey', 'trades', 'economics', 'log'];
         function showFactorySub(name) {
             factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
@@ -6865,37 +6838,13 @@ reset ${reset.accounts} account(s) to eval1 and `
                 .filter(r => r.reservation > 0)
                 .map((r, i) => `<span class="seg s${i % 4}" style="width:${
                     (r.reservation / scale * 100).toFixed(2)}%" title="#${
-                    r.account_id} ${fNum(r.reservation)}">#${r.account_id}</span>`)
+                    r.account_id} · ${escapeHtml(t('reserved'))} ${fNum(r.reservation)}${(() => {
+                    const x = routeRow(r.account_id);
+                    return x && x.drawn ? ' · ' + escapeHtml(t('drawn')) + ' ' + fNum(x.drawn) : ''; })()}">#${r.account_id}</span>`)
                 .join('') + (al.committed > usable && usable > 0
                     ? `<i style="inset-inline-start:${
                         (usable / scale * 100).toFixed(2)}%"></i>` : '');
 
-            document.getElementById('float-rows').innerHTML = rows.map(r => {
-                const why = r.ended === 'lost' ? '<span class="bad">past the line · settle it</span>'
-                    : r.ended === 'won' ? '<span class="good">target reached · book it</span>'
-                    : r.mode === 'trade'
-                        ? `one trade · +${fNum(r.reserve_pct, 2)}%${r.reserve_rr
-                            ? ` <span class="hint">${fNum(r.reserve_risk_pct, 2)}% × ${
-                                fNum(r.reserve_rr, 2)}R</span>` : ''}`
-                        : 'full target';
-                return `<tr>
-                    <td class="lead">${floatName(r)} <span class="hint">${
-                        escapeHtml(r.stage || '')}</span></td>
-                    <td>${why}${r.short ? ' <span class="pill pill-bad">short</span>' : ''}${
-                        r.open_pairs ? ' <span class="hint">trade open</span>' : ''}</td>
-                    <td class="num" title="${fNum(r.k_per_percent)} × ${fNum(r.span_pct, 2)}% × ${
-                        fNum(al.excursion, 2)} × ${fNum(1 + (r.friction || 0), 4)}">${
-                        fNum(r.reservation)}</td>
-                    <td class="num">${fNum(r.full_reservation)}</td>
-                    <td class="num">${fNum(r.climb_left, 2)}%</td>
-                    <td class="num">${fNum(r.line_left, 2)}%</td>
-                    <td class="num">${(() => { const x = routeRow(r.account_id);
-                        return x && x.drawn ? fNum(x.drawn) : '—'; })()}</td>
-                    <td class="num">${r.ended ? '' : `<button type="button" class="btn small" data-float-pick="${
-                        r.account_id}">Plan</button>${r.mode === 'trade'
-                        ? ` <button type="button" class="btn small" data-float-full="${
-                            r.account_id}">Full target</button>` : ''}`}</td></tr>`;
-            }).join('') || '<tr><td colspan="8" class="hint">no challenge is open</td></tr>';
             document.getElementById('float-foot').textContent =
                 al.verdict === 'over'
                     ? t('The float is short. Settle finished accounts, reserve less, or add money to the hedge account. Trades are still hedged.')
@@ -6913,7 +6862,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 if (live.some(r => String(r.account_id) === was)) pick.value = was;
                 pick.dataset.key = key;
                 fcCalc();
-            } else if (factorySub === 'float') {
+            } else if (factorySub === 'hedge') {
                 fcCalc();
             }
         }
@@ -6997,24 +6946,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (b) fcSetAim(b.dataset.aim);
         });
         document.getElementById('hedge-float').addEventListener('click', e => {
-            const pick = e.target.closest('[data-float-pick]');
-            const full = e.target.closest('[data-float-full]');
-            if (pick) {
-                const r = ((floatLast || {}).lineages || []).find(x =>
-                    String(x.account_id) === pick.dataset.floatPick) || {};
-                document.getElementById('fc-account').value = pick.dataset.floatPick;
-                if (r.mode === 'trade') {
-                    document.getElementById('fc-risk').value = r.reserve_risk_pct || '';
-                    document.getElementById('fc-aim-value').value =
-                        r.reserve_rr || r.reserve_pct;
-                    fcSetAim(r.reserve_rr ? 'rr' : 'pct');
-                } else fcCalc();
-                document.getElementById('float-form').scrollIntoView(
-                    { behavior: 'smooth', block: 'center' });
-                document.getElementById('fc-risk').focus({ preventScroll: true });
-            } else if (full) {
-                floatReserve({ account_id: full.dataset.floatFull, mode: 'full' });
-            } else if (e.target.closest('[data-fc-reserve]') && fcPlan) {
+            if (e.target.closest('[data-fc-reserve]') && fcPlan) {
                 const body = fcBody();
                 body.mode = fcAim === 'full' ? 'full' : 'trade';
                 floatReserve(body);

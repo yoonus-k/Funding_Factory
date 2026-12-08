@@ -1083,5 +1083,16 @@
   "days left": "أيام متبقية",
   "Risk % and R are the account’s next trade: type and press Enter. Needs: what the float must be able to lose on that trade. Holding: what an open trade still holds. Trades left: how many such trades the free float carries.": "المخاطرة ٪ و R هما صفقة الحساب التالية: اكتب واضغط Enter. يحتاج: ما يجب أن يتحمل الرصيد العائم خسارته في تلك الصفقة. محجوز: ما تحجزه صفقة مفتوحة. صفقات متبقية: كم صفقة كهذه يتسع لها الرصيد الحر.",
   "Consistency: the best day (or trade, as the firm counts it) as a share of this stage’s profit. Over the limit, the account must earn more on other days before it may pass or be paid. Set a firm’s rules in Fleet → Firms.": "الاتساق: أفضل يوم (أو صفقة، كما تحسبه الشركة) كنسبة من ربح هذه المرحلة. فوق الحد، يجب أن يربح الحساب أكثر في أيام أخرى قبل أن ينجح أو يُدفع له. اضبط قواعد الشركة في الأسطول ← الشركات.",
-  "spread, slippage and commission. Float shows what this box measures.": "فارق السعر والانزلاق والعمولة. تبويب الرصيد العائم يعرض ما يقيسه هذا الخادم."
+  "spread, slippage and commission. Float shows what this box measures.": "فارق السعر والانزلاق والعمولة. تبويب الرصيد العائم يعرض ما يقيسه هذا الخادم.",
+  "firm limit": "حد الشركة",
+  "the best trade as a share of this stage’s profit": "أفضل صفقة كنسبة من ربح هذه المرحلة",
+  "the best day as a share of this stage’s profit": "أفضل يوم كنسبة من ربح هذه المرحلة",
+  "none set — Fleet → Firms → ✎": "غير محدد — الأسطول ← الشركات ← ✎",
+  "best trade / profit": "أفضل صفقة / الربح",
+  "best day / profit": "أفضل يوم / الربح",
+  "no limit set": "لا يوجد حد",
+  "more on other days": "إضافية في أيام أخرى",
+  "Risk % and R are the account’s next trade, set on its card. Needs: what the float must be able to lose on that trade. Holding: what an open trade still holds. Trades left: how many such trades the free float carries.": "نسبة المخاطرة و R هما الصفقة التالية للحساب، وتُحدَّدان على بطاقته. يحتاج: ما يجب أن يتحمله الرصيد العائم من خسارة في تلك الصفقة. محجوز: ما تحتفظ به صفقة مفتوحة. الصفقات المتبقية: عدد هذه الصفقات التي يحملها الرصيد الحر.",
+  "Set on the account card": "يُحدَّد على بطاقة الحساب",
+  "What the hedge account is keeping for each account; hover a segment for its amount. Open profit and loss is already inside Available.": "ما يحتفظ به حساب التحوط لكل حساب؛ مرّر فوق أي جزء لرؤية مبلغه. الربح والخسارة المفتوحان داخلان بالفعل في المتاح."
 }
