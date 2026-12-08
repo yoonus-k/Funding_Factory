@@ -9787,7 +9787,16 @@ def _factory_bankroll(conn: sqlite3.Connection) -> dict:
     answer is the whole table, which is correct: there is nothing to separate.
     """
     firms = _factory_firms(conn)
-    return fleet.bankroll(conn, firms or None)
+    # **NO LADDER, NOTHING TO SEPARATE.** Scoping drops untagged capital,
+    # which is right only while a second experiment could own it. With every
+    # account on the box a factory one, an untagged deposit is the factory's:
+    # 9 Dec (fresh test DB) the $8,000 deposit was dropped while the fees and
+    # the hedge funding it paid for were kept, and Economics read -8,000
+    # available with 0 cash in.
+    ladder = conn.execute(
+        "SELECT 1 FROM prop_account a WHERE NOT EXISTS (SELECT 1 FROM "
+        "hedge_ledger l WHERE l.account_id = a.account_id) LIMIT 1").fetchone()
+    return fleet.bankroll(conn, firms if (firms and ladder) else None)
 
 
 # ---------------------------------------------------------------------------

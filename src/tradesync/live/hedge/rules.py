@@ -179,6 +179,18 @@ def account_rules(conn: sqlite3.Connection, account_id: int,
                     f"the firm's {out['max_risk']['limit_pct']:g}% cap")
     if out["day_cap"] and not out["day_cap"]["ok"]:
         warn.append("today is over the firm's day cap")
+    # **ONE LOSS PAST THE DAILY LINE KILLS THE ACCOUNT ON THE WRONG RULE.**
+    # K is sized so a fall to the MAX-LOSS line returns the fee. A trade that
+    # risks more than the daily limit fails the account at the daily line
+    # first, short of max loss, so the hedge returns only that share of it.
+    # 9 Dec: 5% risk against a 2.5% daily limit on a 5% max loss -- a loss
+    # would have recovered half the fee, and nothing said so.
+    risk = float(_col(acct, "risk_pct", 0.0) or 0.0)
+    daily = float(r["daily_loss_pct"] or 0.0)
+    if daily > 0 and risk >= daily - 1e-9:
+        warn.append(f"one loss at {risk:g}% risk breaks the firm's {daily:g}% "
+                    f"daily limit before the max-loss line, so the hedge "
+                    f"returns only part of the fee - keep risk under {daily:g}%")
     out["warnings"] = warn
     return out
 

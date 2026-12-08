@@ -219,3 +219,22 @@ def test_the_purchase_says_whether_its_payout_can_win_it_back(c):
               "WHERE firm_id='wb'")
     wide = factory.open_preview(c, body)["funded"]
     assert not wide["impossible"] and wide["break_even_pct"] > 0
+
+
+def test_an_untagged_deposit_is_the_factorys_when_there_is_no_ladder(c):
+    """9 Dec: a $8,000 deposit with no firm was dropped from the factory's
+    bankroll while the fees it paid were kept: -8,000 available."""
+    from tradesync.live.hedge import factory as f
+    c.execute("INSERT INTO cash_flow (kind, amount, currency, at_ts, entered_by)"
+              " VALUES ('deposit', 8000, 'USD', '2026-12-08T20:00:00', 't')")
+    assert f._factory_bankroll(c)["deposited"] == 8000
+
+
+def test_risk_past_the_daily_limit_is_warned(c):
+    from tradesync.live.hedge import rules
+    c.execute("UPDATE firm SET daily_loss_pct=2.5 WHERE firm_id='wb'")
+    c.execute("UPDATE prop_account SET risk_pct=5 WHERE account_id=3")
+    w = rules.account_rules(c, 3)["warnings"]
+    assert any("daily limit" in x for x in w)
+    c.execute("UPDATE prop_account SET risk_pct=1 WHERE account_id=3")
+    assert not any("daily limit" in x for x in rules.account_rules(c, 3)["warnings"])
