@@ -2277,10 +2277,10 @@
             }
             /* A parent says it has children, and whether they are showing. */
             .tabbar .tab[data-has-sub]::after {
-                content:"b8"; margin-inline-start:auto; font-size:.72rem;
+                content:"\25B8"; margin-inline-start:auto; font-size:.72rem;
                 opacity:.55; padding-left:.4rem;
             }
-            .tabbar .tab[data-has-sub][aria-expanded="true"]::after { content:"be"; }
+            .tabbar .tab[data-has-sub][aria-expanded="true"]::after { content:"\25BE"; }
             /* **THESE THREE ARE WHY THE DRAWER LOOKED LIKE NOTHING HAD
                CHANGED.** They are what is left of unpinning the rail into a
                horizontal strip, they sit BELOW the drawer rules, and at equal
@@ -3243,7 +3243,7 @@
            wrap every value onto a line of its own. */
         .econ-grid {
             display:grid; gap:1.1rem; margin-bottom:1.1rem;
-            grid-template-columns:repeat(auto-fit, minmax(380px, 1fr));
+            grid-template-columns:repeat(auto-fit, minmax(min(380px, 100%), 1fr));
         }
         .econ-grid > .spec-card { display:flex; flex-direction:column; }
         /* The rows take the slack so two panels of unequal length still end
@@ -3586,7 +3586,7 @@
    reads as three equal things rather than three different-sized buttons. */
 .lineage-switch {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
     gap: .75rem;
 }
 .lineage-switch .ls-card {
@@ -3645,7 +3645,7 @@
 }
 .route-alarm.bad { border-color: rgba(239,83,80,.55); background: rgba(239,83,80,.10); color: var(--bad); }
 .route-logs {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
     gap: 1.5rem; margin-top: 1.5rem;
 }
 .data-table.compact td { padding: .45rem 1.1rem; font-size: .82rem; }
@@ -3925,3 +3925,145 @@ details.al-raw dd { margin: 0; font-variant-numeric: tabular-nums; }
 .spec-v.dim { color: var(--ink-faint); }
 .ft-table .ft-groups th { text-align: start; }
 #factory-stage { margin-bottom: 1.5rem; }
+
+/* ---- phones: every table is a stack of cards ----------------------------
+   Each row is a card; each cell reads "column name ... value", the name
+   written onto the cell from its header by `labelTable` in dashboard.js.
+   The first cell is the card's title. A cell spanning the row (an empty
+   message, a detail panel, a warning line) is plain text. */
+@media (max-width: 640px) {
+    .table-scroll:has(> table.data-table:not(.ft-table):not(.lab-rules)),
+    .table-scroll:has(> table.trades-container) { overflow-x: visible; }
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table)
+        { display: block; width: 100%; min-width: 0 !important; }
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > thead
+        { display: none; }
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > :is(tbody, tfoot)
+        { display: block; }
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > :is(tbody, tfoot) > tr {
+        display: block; padding: .65rem .95rem; border-bottom: 1px solid var(--ov-08);
+    }
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > :is(tbody, tfoot) > tr > td {
+        display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline;
+        gap: .2rem .4rem; padding: .16rem 0 !important; border: 0 !important; text-align: end !important;
+        white-space: normal !important; min-width: 0; overflow-wrap: anywhere;
+    }
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > :is(tbody, tfoot) > tr > td[data-label]::before {
+        content: attr(data-label); flex: 0 0 auto; max-width: 46%; text-align: start;
+        margin-inline-end: auto;
+        color: var(--text-dim, var(--ink-faint)); font-size: .74rem; font-weight: 500;
+        text-transform: none; letter-spacing: 0;
+    }
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > :is(tbody, tfoot) > tr > td:not([data-label]) {
+        justify-content: flex-end;
+    }
+    /* The first cell titles the card. */
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > tbody > tr > td:first-child {
+        justify-content: flex-start; text-align: start !important; font-weight: 600;
+        font-size: .95rem; padding-bottom: .3rem !important;
+    }
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > tbody > tr > td:first-child::before {
+        content: none;
+    }
+    /* A cell across the row is a sentence, not a field. */
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > :is(tbody, tfoot) > tr > td[colspan]:not([colspan="1"]) {
+        display: block; text-align: start !important; font-weight: 400; font-size: .85rem;
+    }
+    /* An empty cell is not worth a line. */
+    :is(table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table) > tbody > tr > td:empty { display: none; }
+    /* Buttons in a card: thumb-sized. */
+    :is(table.data-table, table.trades-container) td .btn.small,
+    :is(table.data-table, table.trades-container) td .act { min-height: 34px; min-width: 34px; }
+}
+/* Phones: an alert wraps — its name and the ✕ on the first line, then the
+   account and time, then the sentence across the full width. */
+@media (max-width: 640px) {
+    .alert-row { flex-wrap: wrap; gap: .3rem .6rem; }
+    .alert-row > .alert-kind { order: 0; }
+    .alert-row > span:not(.hint):not(.alert-kind) { order: 1; }
+    .alert-row > .act { order: 3; }
+    .alert-row > .act:first-of-type { margin-inline-start: auto; }
+    .alert-row > .hint { order: 4; flex: 1 1 100%; }
+    .alert-row > .alert-say { flex: 1 1 100%; order: 5; min-width: 0;
+        white-space: normal; overflow: visible; }
+    .alert-row .card-info { order: 2; margin-inline-start: 0; }
+}
+
+/* Phones: a panel header wraps — the title and its buttons on top, the
+   explanation under them across the full width. */
+@media (max-width: 640px) {
+    .panel-head { flex-wrap: wrap; row-gap: .45rem; }
+    .panel-head > .hint { flex: 1 1 100%; order: 10; min-width: 0; }
+    .panel-head > .panel-title { min-width: 0; }
+}
+/* Phones: a funnel row puts its bar on a line of its own. */
+@media (max-width: 640px) {
+    .funnel-row { flex-wrap: wrap; row-gap: .3rem; }
+    .funnel-track { flex: 1 1 100%; order: 5; }
+    .funnel-rate, .funnel-money { width: auto; margin-inline-start: auto; }
+}
+@media (max-width: 640px) {
+    .section-title { flex-wrap: wrap; row-gap: .45rem; }
+    .section-title > .hint { flex: 1 1 100%; order: 10; min-width: 0; }
+    :is(.section-title, .panel-head) > .chip-row { flex: 1 1 100%; order: 11; flex-wrap: wrap; }
+}
+/* Phones, the Factory: the ⚙ beside the name, the gate under them; the
+   account cards a strip you swipe through rather than a tower. */
+@media (max-width: 640px) {
+    #factory-subtabs .subtab-brand { order: 0; }
+    #factory-subtabs #btn-factory-settings { order: 1; margin-inline-start: auto; }
+    #factory-subtabs .gate { order: 2; flex: 1 1 100%; border-inline-start: 0;
+        padding-inline-start: 0; margin-inline-start: 0; }
+    #factory-subtabs .gate-chips { margin-inline-start: 0; }
+    .lineage-switch { display: flex; flex-wrap: nowrap; overflow-x: auto; scroll-snap-type: x mandatory;
+        gap: .6rem; padding-bottom: .4rem; -webkit-overflow-scrolling: touch; }
+    .lineage-switch .ls-card { flex: 0 0 86%; scroll-snap-align: start; min-width: 0; }
+}
+@media (max-width: 640px) {
+    .lineage-switch { scrollbar-width: none; }
+    .lineage-switch::-webkit-scrollbar { display: none; }
+    /* Summary cards two to a row: four tall cards was a screen of scrolling. */
+    #route-summary, #ft-stats, #journey-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+    #route-summary .metric-value, #ft-stats .metric-value, #journey-totals .metric-value { font-size: 1.4rem; }
+    #route-summary .metric-card, #ft-stats .metric-card, #journey-totals .metric-card { padding: .9rem; }
+}
+/* Phones: four headline figures in a 2×2, not one squeezed row. */
+@media (max-width: 640px) {
+    #hedge-money .stat-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: .9rem 1rem; }
+    #hedge-money .stat-row .stat-sep { display: none; }
+    #hedge-money .stat-v { font-size: 1.35rem; }
+}
+/* Phones: a preflight row is the check's name, then what it found and the
+   fix across the full width under it. */
+@media (max-width: 640px) {
+    .pf-row { flex-wrap: wrap; row-gap: .2rem; }
+    .pf-label { width: auto; flex: 1 1 auto; color: var(--text-main); font-weight: 600; }
+    .pf-detail { flex: 1 1 100%; padding-inline-start: 1.95rem; color: var(--text-dim, var(--ink-soft)); }
+    .pf-fix { flex: 1 1 100%; padding-inline-start: 1.95rem; margin: .1rem 0 !important; }
+}
+@media (max-width: 640px) {
+    /* A sentence reads from the left, under its label. */
+    table.data-table > tbody > tr > td.al-detail { display: block; text-align: start !important; min-width: 0; }
+    table.data-table > tbody > tr > td.al-detail::before { display: block; margin-bottom: .15rem; }
+}
+/* Phones: Firm Lab's three stage columns fit the screen — the label wraps,
+   the inputs narrow. */
+@media (max-width: 640px) {
+    .lab-rules { font-size: .76rem; table-layout: fixed; }
+    .lab-rules td:first-child { white-space: normal; width: 36%; }
+    .lab-rules td, .lab-rules th { padding: .2rem .2rem; }
+    .lab-rules input, .lab-rules select { min-width: 0; width: 100%; padding-inline: .35rem; }
+    .lab-rules .card-info { display: none; }
+}
+.fp-index:focus { outline: none; }
+.fp-index { flex-shrink: 0; }
+@media (max-width: 640px) {
+    .fp-index { flex-wrap: nowrap; overflow-x: auto; padding-inline: 1rem; scrollbar-width: none; }
+    .fp-index::-webkit-scrollbar { display: none; }
+}
+/* iPhone Safari zooms the page into any field under 16px when it is tapped,
+   and does not zoom back out. */
+@media (max-width: 640px) {
+    input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px !important; }
+}

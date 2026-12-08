@@ -2170,12 +2170,12 @@
                 <button type="button" class="modal-x" data-close>✕</button>
             </div>
             <!-- Nine sections in one scroll: an index to jump between them. -->
-            <nav class="fp-index" id="fp-index" aria-label="Sections"></nav>
+            <nav class="fp-index" id="fp-index" aria-label="Sections" tabindex="-1" autofocus></nav>
             <div class="modal-body">
 
                 <p class="form-section">How much insurance to buy</p>
                 <div class="form-grid">
-                    <label>Hedge ratio<input name="hedge_ratio" id="fp-ratio" autofocus
+                    <label>Hedge ratio<input name="hedge_ratio" id="fp-ratio"
                            type="number" step="0.05" min="0" max="2" style="width:7rem">
                         <span class="hint">1.0 = the workbook's full cover: a blow-up nets $0
                             and a pass pays the full premium. 0 = no hedge. Everything between

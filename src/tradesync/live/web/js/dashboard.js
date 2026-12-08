@@ -5569,16 +5569,17 @@ reset ${reset.accounts} account(s) to eval1 and `
             const now = (c.orders.find(o => o.value === c.rule_now) || {}).label || c.rule_now;
             const used = c.usable > 0 ? Math.min(100, Math.max(0, (c.held + c.floor) / c.usable * 100)) : 0;
             sum.innerHTML = [
-                // The table already marks who is next; this says who last took one.
+                // Who took the last signal and who takes the next, side by side.
                 (() => {
                     const lr = c.last_routed;
-                    const sub = lr ? `${escapeHtml(lr.symbol || '')} · ${rtWhen(lr.decided_at)}${
-                            lr.factory_need != null ? ' · ' + t('needed') + ' ' + fNum(lr.factory_need) : ''}`
-                        : t('no signal routed yet');
-                    const tail = nxt ? `<div class="card-meta"><span>${t('next')} <b>#${nxt.account_id}</b></span></div>`
-                        : `<div class="card-meta"><span class="bad">${c.mode === 'off' ? t('routing is off')
-                            : !c.known ? t('no fresh float reading') : t('no account can take the next one')}</span></div>`;
-                    return fCard(t('Last signal'), lr ? `#${lr.account_id}` : '—', sub + tail, nxt ? '' : 'bad');
+                    const why = nxt ? '' : c.mode === 'off' ? t('routing is off')
+                        : !c.known ? t('no fresh float reading') : t('no account can take the next one');
+                    return `<div class="glass-panel metric-card${nxt ? '' : ' tone-bad'}">
+                        <div class="metric-title">${t('Signals')}</div>
+                        ${statRow(stat(lr ? '#' + lr.account_id : '—', 'took the last'),
+                                  stat(nxt ? '#' + nxt.account_id : '—', 'takes the next', nxt ? 'good' : 'bad'))}
+                        <div class="hint">${lr ? `${escapeHtml(lr.symbol || '')} · ${rtWhen(lr.decided_at)}` : t('no signal routed yet')}${
+                            why ? ` · <span class="bad">${why}</span>` : ''}</div></div>`;
                 })(),
                 fCard(t('Free float'), fNum(c.free),
                       `${fNum(c.usable)} ${t('usable')} − ${fNum(c.held)} ${t('open')}${
@@ -10165,7 +10166,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                         <span class="alert-kind" title="${a.kind}">${alertName(a)}</span>
                         <span>account ${a.account_id ?? '—'}</span>
                         <span class="hint">since ${fmtWhen(a.raised_at) || a.raised_at}${a.seen_count > 1 ? ` ×${a.seen_count}` : ''}</span>
-                        <span class="hint">${escapeHtml(alertSay(a))}</span>${alertInfo(a)}
+                        <span class="hint alert-say">${escapeHtml(alertSay(a))}</span>${alertInfo(a)}
                         ${a.kind === 'recon_drift' && a.account_id
                             ? `<button class="act" data-act="rebaseline" data-id="${a.account_id}"
                                        title="Accept this gap as known and measure drift from here. Does NOT move the profit target or the fail line">✔ known</button>`
@@ -11192,6 +11193,50 @@ reset ${reset.accounts} account(s) to eval1 and `
             if (lang === 'ar') translateTree(document.body);
             setTimeout(pollControl, pollEvery(POLL_SLOW_MS));
         }
+
+        /* **ON A PHONE A TABLE IS A STACK OF CARDS.** Every table is written
+           once, for a desk; below 640px the CSS turns each row into a card and
+           each cell into "column name ... value". The name comes from the
+           header, so every cell is labelled here from its own table's last
+           header row (colspans counted, a header's ⓘ text left out). A cell a
+           renderer labelled itself keeps its own label. Runs after every
+           change to the page, batched to one pass per frame. */
+        const CARD_TABLES = 'table.data-table:not(.ft-table):not(.lab-rules), table.trades-container, table.inner-table';
+        function headerWords(th) {
+            const own = [...th.childNodes].filter(n => n.nodeType === 3 || (n.nodeType === 1
+                && !n.matches('.card-info, .card-tip, .badge, button, [hidden]')))
+                .map(n => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
+            return own;
+        }
+        function labelTable(table) {
+            const head = table.tHead && table.tHead.rows[table.tHead.rows.length - 1];
+            if (!head) return;
+            const names = [];
+            for (const th of head.cells) {
+                const word = headerWords(th);
+                for (let k = 0; k < (th.colSpan || 1); k++) names.push(word);
+            }
+            for (const body of table.tBodies) {
+                for (const tr of body.rows) {
+                    let col = 0;
+                    for (const td of tr.cells) {
+                        if (td.colSpan === 1 && !td.hasAttribute('data-label') && names[col]) {
+                            td.setAttribute('data-label', names[col]);
+                        }
+                        col += td.colSpan || 1;
+                    }
+                }
+            }
+        }
+        let cardPass = 0;
+        new MutationObserver(() => {
+            if (cardPass) return;
+            cardPass = requestAnimationFrame(() => {
+                cardPass = 0;
+                document.querySelectorAll(CARD_TABLES).forEach(labelTable);
+            });
+        }).observe(document.body, { childList: true, subtree: true });
+        document.querySelectorAll(CARD_TABLES).forEach(labelTable);
 
         showTab(activeTab);
         applyLang();
