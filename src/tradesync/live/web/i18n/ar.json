@@ -1145,5 +1145,12 @@
   "took the last": "أخذ الأخيرة",
   "takes the next": "يأخذ التالية",
   "This trade goes past the account’s target. Its take profit is trimmed there, so the hedge is charged only up to the target.": "تتجاوز هذه الصفقة هدف الحساب. يُقلَّص جني الربح عنده، فيُحتسب على التحوط حتى الهدف فقط.",
-  "This trade goes past the payout target. A funded account’s take profit is not trimmed, so the hedge is charged for the whole move.": "تتجاوز هذه الصفقة هدف السحب. لا يُقلَّص جني الربح في الحساب الممول، فيُحتسب على التحوط كامل الحركة."
+  "This trade goes past the payout target. A funded account’s take profit is not trimmed, so the hedge is charged for the whole move.": "تتجاوز هذه الصفقة هدف السحب. لا يُقلَّص جني الربح في الحساب الممول، فيُحتسب على التحوط كامل الحركة.",
+  "This account’s risk per trade. The copier sizes with it and Fleet shows the same value.": "مخاطرة هذا الحساب لكل صفقة. يحدد الناسخ الحجم بها ويعرض الأسطول القيمة نفسها.",
+  "Saves this risk and R as the account’s next trade: the same risk Fleet and the copier use.": "يحفظ هذه المخاطرة و R كصفقة الحساب التالية: نفس المخاطرة التي يستخدمها الأسطول والناسخ.",
+  "Keeps this much of the float for the account.": "يحجز هذا القدر من الرصيد العائم للحساب.",
+  "Use for this account": "استخدمها لهذا الحساب",
+  "Reserve full target": "احجز الهدف كاملاً",
+  "Reserve this": "احجز هذا",
+  "Saved as the account’s next trade": "حُفظت كصفقة الحساب التالية"
 }

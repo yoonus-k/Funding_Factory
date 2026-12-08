@@ -2876,8 +2876,20 @@ def float_reserve(conn: sqlite3.Connection, body: dict, *,
         if not plan["ok"]:
             return plan
         account_id = plan["account_id"]
-        new = ("trade", plan["reward_pct"], plan["risk_pct"] or None,
-               plan["rr"])
+        if plan["risk_pct"] and plan["rr"]:
+            # A risk and an R: that IS the account's next trade, so it is
+            # saved where the card saves it -- the account's one risk and
+            # its R -- not as a second copy only the reservation reads.
+            from tradesync.live.hedge import fleetroute
+            out = fleetroute.set_plan(conn, {"account_id": account_id,
+                                             "risk_pct": plan["risk_pct"],
+                                             "rr": plan["rr"]}, actor=actor)
+            if not out.get("ok"):
+                return out
+            _check_alloc(conn)
+            return {"ok": True, "account_id": account_id, "mode": "trade",
+                    "reserve_pct": round(plan["risk_pct"] * plan["rr"], 6)}
+        new = ("trade", plan["reward_pct"], None, None)
     if account_id not in hedger.open_lineages(conn):
         return {"ok": False, "error": f"account {account_id} is not open"}
     conn.execute(
@@ -2999,6 +3011,11 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         full_span = span
         mode = str(_col_or(led, "reserve_mode", "full") or "full")
         planned = _col_or(led, "reserve_pct")
+        # One trade at the account's one risk x its R: read live, so changing
+        # the risk anywhere (the card, Fleet) moves the reservation with it.
+        rr_typed = _col_or(led, "reserve_rr")
+        if mode == "trade" and rr_typed is not None:
+            planned = float(acct["risk_pct"] or 0.0) * float(rr_typed)
         if mode == "trade" and planned is not None and not w["ended"]:
             # Measured from the last CLOSED balance, so an open trade's own
             # progress comes off it and the next trade starts it again.
@@ -3037,7 +3054,8 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
             "line_left": round(w["line_left"], 4),
             "mode": mode,
             "reserve_pct": planned,
-            "reserve_risk_pct": _col_or(led, "reserve_risk_pct"),
+            "reserve_risk_pct": (float(acct["risk_pct"] or 0.0)
+                                 if rr_typed is not None else None),
             "reserve_rr": _col_or(led, "reserve_rr"),
             "open_pairs": conn.execute(
                 "SELECT COUNT(*) FROM hedge_position WHERE account_id=? "

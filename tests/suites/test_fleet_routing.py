@@ -279,6 +279,27 @@ def test_an_evaluations_need_stops_at_its_target_but_a_funded_one_follows_the_rr
     assert three - two == pytest.approx(60 * 1, rel=0.05)
 
 
+def test_one_risk_the_card_and_fleet_read_and_write_the_same_value(c):
+    """The card's risk IS the account's risk: typing it on the card changes
+    what the copier sizes with (and Fleet shows), and changing it in Fleet
+    changes the card. There used to be a second, factory-only copy."""
+    assert fleetroute.set_plan(c, {"account_id": 2, "risk_pct": 1.5, "rr": 2})["ok"]
+    assert c.execute("SELECT risk_pct FROM prop_account WHERE account_id=2"
+                     ).fetchone()[0] == pytest.approx(1.5)
+    assert control.account_risk(c, 2, 0.75, actor="t")["ok"]
+    row = {r["account_id"]: r for r in fleetroute.card(c)["accounts"]}[2]
+    assert row["risk_pct"] == pytest.approx(0.75) and row["rr"] == 2
+    # ...and the reservation follows it without being re-saved.
+    al = {r["account_id"]: r for r in factory.allocation(c)["lineages"]}[2]
+    assert al["reserve_risk_pct"] == pytest.approx(0.75)
+
+
+def test_fleet_cannot_move_a_factory_accounts_stage_out_from_under_its_hedge(c):
+    out = control.account_set(c, 2, {"phase": "eval2"}, actor="t")
+    assert not out.get("ok", True) and "factory" in out["error"]
+    assert control.account_set(c, 2, {"label": "renamed"}, actor="t").get("ok", True)
+
+
 def test_the_payout_rr_reads_the_risk_typed_on_the_card(c):
     funded(c, 1)
     assert fleetroute.set_plan(c, {"account_id": 1, "risk_pct": 2.5, "rr": 2})["ok"]

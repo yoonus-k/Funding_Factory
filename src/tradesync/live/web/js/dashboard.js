@@ -3415,6 +3415,8 @@ function closeOtherFloaters(source) {
                                        + `${fNum(cap, 2)}%, so it will send `
                                        + `${fNum(cap, 2)}%` : ''),
                           clipped ? 'warn' : 'good');
+                    // The Factory card shows this same risk.
+                    renderFactory().catch(() => {});
                 }
             } else if (button.dataset.act === 'login') {
                 const account = accountsCache.find(a => String(a.account_id) === String(id));
@@ -5432,13 +5434,14 @@ reset ${reset.accounts} account(s) to eval1 and `
         function planRow(id) {
             const r = routeRow(id);
             if (!r) return '';
-            const dflt = r.typed ? '' : ' class="dflt"';
+            // The risk is the account's one risk (the copier's, the one Fleet
+            // shows); only the R can still be the policy default.
             return `<div class="ls-plan" data-plan="${r.account_id}">
-                <label class="ls-in" title="${escapeHtml(t(r.typed ? 'typed for this account' : 'the default: type to set this account’s own'))}">
+                <label class="ls-in" title="${escapeHtml(t('This account’s risk per trade. The copier sizes with it and Fleet shows the same value.'))}">
                     <input type="number" step="0.1" min="0" data-plan-risk
-                        value="${fixed(r.risk_pct, 2)}"${dflt} aria-label="${escapeHtml(t('risk %'))}"><span>% ${t('risk')}</span></label>
-                <label class="ls-in"><input type="number" step="0.1" min="0" data-plan-rr
-                        value="${fixed(r.rr, 1)}"${dflt} aria-label="R"><span>R</span></label>
+                        value="${fixed(r.risk_pct, r.risk_pct > 0 && r.risk_pct < 0.1 ? 3 : 2)}" aria-label="${escapeHtml(t('risk %'))}"><span>% ${t('risk')}</span></label>
+                <label class="ls-in" title="${escapeHtml(t(r.typed ? 'typed for this account' : 'the default: type to set this account’s own'))}"><input type="number" step="0.1" min="0" data-plan-rr
+                        value="${fixed(r.rr, 1)}"${r.typed ? '' : ' class="dflt"'} aria-label="R"><span>R</span></label>
                 <span class="ls-need" title="${escapeHtml(
                     t('What the float must be able to lose on this trade: K x the reward, the cost on the stake, and the margin.'))}">${
                     t('needs')} <b>${r.need == null ? '—' : fNum(r.need)}</b></span>
@@ -5517,6 +5520,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                 toast(t('Next trade saved'), 'good');
                 if (field) field.blur();
                 renderFactory();
+                // The same risk shows in Fleet: redraw it now, not on the poll.
+                refreshFleet(true);
             }
         }
         document.getElementById('factory-switch')
@@ -6976,8 +6981,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                 ${cell('left after', fNum(p.after), p.fits ? 'good' : 'bad')}
                 ${p.max_reward_pct == null ? '' : cell('biggest target that fits',
                     `+${fNum(p.max_reward_pct, 2)}%${p.max_rr != null ? ` · ${fNum(p.max_rr, 2)}R` : ''}`)}
-                <button type="button" class="btn good" data-fc-reserve>${
-                    fcAim === 'full' ? 'Reserve full target' : 'Reserve this'}</button>
+                <button type="button" class="btn good" data-fc-reserve title="${escapeHtml(t(fcAim === 'rr'
+                    ? 'Saves this risk and R as the account’s next trade: the same risk Fleet and the copier use.'
+                    : 'Keeps this much of the float for the account.'))}">${
+                    fcAim === 'full' ? t('Reserve full target') : fcAim === 'rr' ? t('Use for this account') : t('Reserve this')}</button>
                 </div>${(p.notes || []).map(n =>
                     `<p class="fa-note">${FC_NOTES[n] || n}</p>`).join('')}`;
             // The poll asks again every few seconds; only a real change redraws,
@@ -6991,8 +6998,9 @@ reset ${reset.accounts} account(s) to eval1 and `
         async function floatReserve(body) {
             const out = await post('/factory/float/reserve', body);
             if (out && out.ok) {
-                toast('Reservation saved', 'good');
+                toast(body.rr ? t('Saved as the account’s next trade') : t('Reservation saved'), 'good');
                 renderFactory();
+                refreshFleet(true);
             }
         }
 

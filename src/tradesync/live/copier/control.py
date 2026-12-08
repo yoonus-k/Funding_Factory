@@ -711,6 +711,22 @@ def account_set(conn: sqlite3.Connection, account_id: int, changes: dict,
     if not updates:
         return _ok(account_id=account_id, changed={}, unchanged=True)
 
+    # **A FACTORY ACCOUNT'S STAGE, BASE AND FIRM HAVE ONE HOME: THE FACTORY.**
+    # Its hedge ledger -- the stage, K, the mandate the agent sizes from -- is
+    # struck from exactly these three. Changing them here moved the account
+    # and left the hedge on the old numbers, two records that disagree with
+    # nothing to say so. They move with the Factory's own actions instead.
+    tied = [n for n in ("phase", "starting_balance", "firm_id") if n in updates]
+    if tied and conn.execute(
+            "SELECT 1 FROM hedge_ledger WHERE account_id=?",
+            (account_id,)).fetchone() is not None:
+        return _fail(
+            f"account {account_id} is run by the factory, so its "
+            f"{', '.join(n.replace('_', ' ') for n in tied)} change"
+            f"{'s' if len(tied) == 1 else ''} there: Factory → Now → ▲ passed "
+            f"/ ▼ blown for the stage, ✎ for the fee. Its hedge is sized from "
+            f"these, and changing them here would leave the hedge on the old ones.")
+
     if "firm_id" in updates:
         if conn.execute("SELECT 1 FROM firm WHERE firm_id=?",
                         (updates["firm_id"],)).fetchone() is None:

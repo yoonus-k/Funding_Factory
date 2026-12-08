@@ -267,9 +267,9 @@ def reward_cap(phase: str, climb_left: float, buffer_pct: float) -> float | None
 def snapshot(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
     """Every open lineage as `fleetrules.Account`, plus the free float.
 
-    The next trade's plan is the account's own: `reserve_risk_pct` and
-    `reserve_rr` typed on its card, else its copier risk and the policy's
-    default RR. Capped by what is left: risk by the room to the line, reward
+    The next trade is the account's own: its risk is `prop_account.risk_pct`
+    -- THE risk, the one the copier sizes with and Fleet shows -- and its R is
+    `reserve_rr` typed on its card, else the policy's default RR. Capped by what is left: risk by the room to the line, reward
     by the climb to the target -- the simulator's `nextTrade`."""
     from tradesync.live.hedge import factory
     pol = pol or hedger.policy(conn)
@@ -294,10 +294,8 @@ def snapshot(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         w = factory._where_it_stands(conn, acct, firm)
         k = 0.0 if led["revoked"] else _f(led["k_per_percent"])
         start = _f(acct["starting_balance"])
-        typed_risk = _col(led, "reserve_risk_pct")
         typed_rr = _col(led, "reserve_rr")
-        risk = _f(typed_risk, None) if typed_risk is not None else (
-            _f(acct["risk_pct"], 1.0) if "risk_pct" in acct.keys() else 1.0)
+        risk = _f(acct["risk_pct"], 1.0) if "risk_pct" in acct.keys() else 1.0
         rr = _f(typed_rr, None) if typed_rr is not None else default_rr
         risk = max(0.0, risk or 0.0)
         rr = max(0.0, rr or 0.0)
@@ -330,7 +328,7 @@ def snapshot(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
         accounts.append(a)
         info[aid] = {"login": str(acct["broker_login"] or ""),
                      "firm_id": acct["firm_id"], "start": start,
-                     "phase": acct["phase"], "typed": typed_risk is not None,
+                     "phase": acct["phase"], "typed": typed_rr is not None,
                      "climb_left": w["climb_left"], "line_left": w["line_left"],
                      "ended": w["ended"], "locked": locked,
                      "lock_reason": acct["routing_lock_reason"],
@@ -761,9 +759,14 @@ def set_plan(conn: sqlite3.Connection, body: dict, *,
              actor: str = "dashboard") -> dict:
     """The next trade's risk and RR for one account, typed on its card.
 
-    Saved as the account's plan (`reserve_risk_pct`, `reserve_rr`): routing
-    ranks with it, the float is sized with it, and the card shows what it
-    would need before the trade is placed -- by the copier or by hand."""
+    **ONE RISK.** The risk is the account's own `prop_account.risk_pct`,
+    written through `control.account_risk` -- the same value the copier
+    sizes the next order with and Fleet shows, so changing it here changes it
+    there and the other way round. It used to be saved as a separate "plan"
+    (`reserve_risk_pct`) that only the factory read, so the card and the
+    order that went out could disagree. The RR has no other home; it stays
+    on the ledger (`reserve_rr`). Routing, the reservation and "needs" all
+    read these two."""
     try:
         aid = int(body.get("account_id"))
     except (TypeError, ValueError):
@@ -778,14 +781,21 @@ def set_plan(conn: sqlite3.Connection, body: dict, *,
         return {"ok": False, "error": "type the risk % and the RR"}
     if not clear and (not risk or not rr or risk > 50 or rr > 50):
         return {"ok": False, "error": "risk and RR must be above 0 (and sane)"}
+    if not clear:
+        from tradesync.live.copier import control
+        cur = conn.execute("SELECT risk_pct FROM prop_account WHERE account_id=?",
+                           (aid,)).fetchone()
+        if cur is None or abs(_f(cur[0], 0.0) - risk) > 1e-12:
+            moved = control.account_risk(conn, aid, risk, actor=actor)
+            if not moved.get("ok", True):
+                return {"ok": False, "error": moved.get("error", "risk refused")}
     conn.execute(
-        "UPDATE hedge_ledger SET reserve_risk_pct=?, reserve_rr=?, "
-        "       reserve_mode=?, reserve_pct=?, updated_at=? "
+        "UPDATE hedge_ledger SET reserve_risk_pct=NULL, reserve_rr=?, "
+        "       reserve_mode=?, reserve_pct=NULL, updated_at=? "
         " WHERE account_id=?",
-        (risk, rr, None if clear else "trade",
-         None if clear else round(risk * rr, 6), now(), aid))
+        (rr, None if clear else "trade", now(), aid))
     safety.audit(conn, actor, "factory.plan", "hedge_ledger", aid,
-                 after={"risk_pct": risk, "rr": rr})
+                 after={"rr": rr})
     return {"ok": True, "account_id": aid, "risk_pct": risk, "rr": rr}
 
 

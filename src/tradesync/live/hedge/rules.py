@@ -148,10 +148,8 @@ def account_rules(conn: sqlite3.Connection, account_id: int,
                              "left": round(r["max_days"] - age, 1),
                              "ok": age < r["max_days"]}
     if r["max_risk_pct"]:
-        led = hedger.read_ledger(conn, account_id)
-        plan = _col(led, "reserve_risk_pct") if led is not None else None
-        plan = float(plan) if plan is not None else float(
-            _col(acct, "risk_pct", 1.0) or 1.0)
+        # The one risk, the one the copier sizes with.
+        plan = float(_col(acct, "risk_pct", 1.0) or 1.0)
         out["max_risk"] = {"limit_pct": float(r["max_risk_pct"]),
                            "plan_pct": plan,
                            "ok": plan <= float(r["max_risk_pct"]) + 1e-9}

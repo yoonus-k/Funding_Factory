@@ -1957,14 +1957,8 @@ def payout_plan(conn: sqlite3.Connection, account_id: int,
     # is 2,310R, which is the day-count setting telling you it is not a
     # trading configuration. Read off `risk_pct`, the figure the copier sizes
     # to, so it answers for the trade that would be sent now.
+    # The one risk: the card writes this same column (`fleetroute.set_plan`).
     risk_pct = float(account["risk_pct"] or 0.0)
-    # The next trade typed on the account's card wins: it is what "needs",
-    # routing and the reservation are all sized on, and an RR that ignored
-    # it did not move when the card was changed.
-    led_plan = conn.execute("SELECT reserve_risk_pct FROM hedge_ledger "
-                            " WHERE account_id=?", (account_id,)).fetchone()
-    if led_plan is not None and led_plan[0] is not None and float(led_plan[0]) > 0:
-        risk_pct = float(led_plan[0])
 
     firm_lock = float(_col(firm, "funded_lock_pct", 0.0) or 0.0)
     auto = account["payout_target_auto"] \
