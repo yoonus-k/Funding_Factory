@@ -84,9 +84,25 @@ def test_an_older_version_of_the_SAME_lineage_is_still_ignored(cache):
     """The guard still has a job: an out-of-order reply on a flaky link must
     not walk K backwards within a lineage."""
     cache.accept(payload(version=3, k_per_percent=195.0))
-    cache.accept(payload(version=2, k_per_percent=150.0))
+    # Out of order means served BEFORE the one held, so issued earlier.
+    cache.accept(payload(version=2, k_per_percent=150.0, issued_at=now_iso(-30)))
     assert cache.current.version == 3
     assert cache.current.k_per_percent == 195.0
+
+
+def test_a_reset_host_is_believed_over_an_old_cache(cache):
+    """9 Dec: a test database was reset, lineage 3 came back as v1, and the
+    agent's state still held lineage 3 v4 from the old database. On versions
+    alone the fresh mandate was "out of order" for ever, and the prop agent
+    watched a 1% line against the firm's 5%. A lower version issued LATER is
+    a new host, not a late reply."""
+    cache.accept(payload(lineage_id="3", version=4, max_loss_points=1.0,
+                         issued_at=now_iso(-86400)))
+    cache.accept(payload(lineage_id="3", version=1, max_loss_points=5.0))
+    assert cache.current.version == 1
+    assert cache.current.max_loss_points == 5.0
+    cache._file(payload(lineage_id="3", version=1, k_per_percent=120.0))
+    assert cache.for_lineage("3").k_per_percent == 120.0
 
 
 def test_the_same_version_of_the_same_lineage_still_refreshes_the_clock(cache):
@@ -117,7 +133,7 @@ def test_the_switch_is_announced(cache, caplog):
 def test_ignoring_an_out_of_order_mandate_is_announced_too(cache, caplog):
     cache.accept(payload(version=3))
     with caplog.at_level("WARNING"):
-        cache.accept(payload(version=2))
+        cache.accept(payload(version=2, issued_at=now_iso(-30)))
     assert "ignoring mandate v2" in caplog.text
 
 

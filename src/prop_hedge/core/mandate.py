@@ -261,6 +261,27 @@ class Mandate:
         })
 
 
+def _is_older(incoming: "Mandate", held: "Mandate") -> bool:
+    """Whether `incoming` is a stale reply for a lineage already held newer.
+
+    **A LOWER VERSION IS ONLY OLDER IF IT WAS ALSO ISSUED EARLIER.** The guard
+    is for an out-of-order reply on a flaky link, and such a reply was served
+    before the one already held. A control host whose database was reset (a
+    fresh test run, a rebuilt box) numbers its lineages from 1 again and serves
+    v1 for lineage "3" NOW, while the state directory still holds lineage "3"
+    v4 from the old database, issued days ago. Versions alone called the fresh
+    mandate stale and kept the dead one for ever: measured 9 Dec, a prop agent
+    stuck on a 1% max-loss line against the firm's 5%, and a hedge agent would
+    have sized from the old K the same way. `issued_at` is stamped by the host
+    at serve time, so both sides of this comparison are the host's clock.
+    """
+    if incoming.revoked or incoming.version >= held.version:
+        return False
+    if incoming.issued_at is None or held.issued_at is None:
+        return True
+    return incoming.issued_at <= held.issued_at
+
+
 class MandateCache:
     """Holds the current mandate and survives a restart via the local store.
 
@@ -392,8 +413,7 @@ class MandateCache:
         held = self.by_lineage.get(lid) or self.current
         same_lineage = incoming.lineage_id == held.lineage_id
 
-        if (same_lineage and incoming.version < held.version
-                and not incoming.revoked):
+        if same_lineage and _is_older(incoming, held):
             # Genuinely out of order, which is what the guard is for.
             log.warning("ignoring mandate v%d for lineage %s - already holding "
                         "v%d", incoming.version, incoming.lineage_id,
@@ -459,8 +479,7 @@ class MandateCache:
             return
         held = self.by_lineage.get(lid)
         # The version guard, per lineage, exactly as `accept` applies it.
-        if (held is not None and incoming.version < held.version
-                and not incoming.revoked):
+        if held is not None and _is_older(incoming, held):
             return
         self.by_lineage[lid] = incoming
         self._save_set()
