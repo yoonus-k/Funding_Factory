@@ -451,7 +451,11 @@ def route_signal(conn: sqlite3.Connection, verdicts: list[dict], signal,
     if not cands:
         return verdicts
     try:
-        return _route(conn, verdicts, cands, signal, pol, mode)
+        out = _route(conn, verdicts, cands, signal, pol, mode)
+        # Routing works again: a failure earlier is over. It used to stand
+        # (critical, so /health degraded) until someone dismissed it.
+        safety.clear_alert(conn, "factory_route_error")
+        return out
     except Exception as exc:                                # noqa: BLE001
         # **A BUG HERE MUST NOT BECOME COPY-ALL.** The fallback keeps the
         # one rule that matters most -- one account per signal -- and says

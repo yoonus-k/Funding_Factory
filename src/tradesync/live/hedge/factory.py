@@ -3722,8 +3722,8 @@ def _check_reconciliation(conn: sqlite3.Connection,
     always: the lookup below returns first.
     """
     if not may_raise and conn.execute(
-            "SELECT 1 FROM alert WHERE kind='hedge_ledger_drift' "
-            "AND cleared_at IS NULL LIMIT 1").fetchone() is None:
+            "SELECT 1 FROM alert WHERE kind IN ('hedge_ledger_drift', "
+            "'hedge_account_new') AND cleared_at IS NULL LIMIT 1").fetchone() is None:
         return                      # nothing to retire; do not go looking
     r = reconcile(conn, hedge_account_id)
     if not r.get("checked"):
@@ -3731,6 +3731,11 @@ def _check_reconciliation(conn: sqlite3.Connection,
     hid = r["hedge_account_id"]
     if r.get("agrees"):
         safety.clear_alert(conn, f"hedge_ledger_drift:{hid}")
+        # "Say where its money came from" is answered once the funding is
+        # stated and the books agree with the broker. It asked and never
+        # cleared.
+        if not r.get("funding_implied") and r.get("broker_login"):
+            safety.clear_alert(conn, f"hedge_account_new:{r['broker_login']}")
         return
     if not may_raise:
         return
@@ -4508,6 +4513,11 @@ def _adopt_prop_login(conn: sqlite3.Connection, node_id: str,
         " WHERE broker_login=? AND closed_at IS NULL", (login,)).fetchone()
     if held is not None:
         safety.clear_alert(conn, f"node_login_unknown:{node_id}")
+        # The login now belongs to the account this terminal is pinned to
+        # (or it is not pinned at all): whatever disagreed has been fixed.
+        pin = str(body.get("lineage_id") or "").strip()
+        if not pin.isdigit() or int(pin) == int(held["account_id"]):
+            safety.clear_alert(conn, f"node_login_conflict:{node_id}")
         # The terminal knows how its server is spelt; nobody has to.
         told = str(body.get("broker_server") or "").strip()
         have = str(held["broker_server"] or "")
@@ -4574,6 +4584,10 @@ def _adopt_prop_login(conn: sqlite3.Connection, node_id: str,
         return
 
     if not _login_is_unset(acct["broker_login"]):
+        if str(acct["broker_login"]).strip() == login:
+            # The two agree now -- whoever was wrong has been corrected, so
+            # the conflict is over. It used to stand until the account closed.
+            safety.clear_alert(conn, f"node_login_conflict:{node_id}")
         if str(acct["broker_login"]).strip() != login:
             safety.raise_alert(
                 conn, "node_login_conflict", "warn",
@@ -4605,6 +4619,7 @@ def _adopt_prop_login(conn: sqlite3.Connection, node_id: str,
                  str(want), before={"broker_login": acct["broker_login"]},
                  after={"broker_login": login})
     safety.clear_alert(conn, f"node_login_unknown:{node_id}")
+    safety.clear_alert(conn, f"node_login_conflict:{node_id}")
 
 
 def _discover_hedge_account(conn: sqlite3.Connection, node_id: str,
@@ -7615,7 +7630,17 @@ def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
         # The part of it with no row of its own. The edit dialog pre-fills
         # from this, so a correction starts from what is actually stored.
         carried = float(led["carried_in"] or 0.0) if led else 0.0
-        remaining = max(0.0, p.mll_points - drawdown_points)
+        # **THE SAME FAIL LINE EVERYWHERE** (`fleet.fail_line`): on a
+        # trailing firm the line has moved up with the peak, so the fall still
+        # to come is shorter than the static max-loss less the drawdown -- and
+        # this card's distance, its FAILED status and the hedge still to come
+        # all disagreed with the switcher cards and Fleet that read it.
+        line_row = conn.execute(fleet.ACCOUNT_WITH_LINE + " WHERE a.account_id=?",
+                                (account["account_id"],)).fetchone() or account
+        line_price, _ = fleet.fail_line(line_row, firm, account["phase"],
+                                        float(p.mll_points))
+        remaining = (max(0.0, (mark - line_price) / start * 100.0) if start
+                     else max(0.0, p.mll_points - drawdown_points))
         # NET OF WHAT THE COVER COSTS TO RUN. K is grossed up by the friction
         # allowance precisely so that `K x MLL x (1 - phi)` comes to the sunk
         # cost -- so quoting `K x remaining` GROSS overstates the recovery by

@@ -300,6 +300,46 @@ def test_fleet_cannot_move_a_factory_accounts_stage_out_from_under_its_hedge(c):
     assert control.account_set(c, 2, {"label": "renamed"}, actor="t").get("ok", True)
 
 
+def _open(c, key):
+    return c.execute("SELECT 1 FROM alert WHERE dedupe_key=? AND cleared_at IS NULL",
+                     (key,)).fetchone() is not None
+
+
+def test_a_routing_error_clears_once_routing_works_again(c, monkeypatch):
+    real = fleetroute._route
+    monkeypatch.setattr(fleetroute, "_route",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    route(c, signal(c))
+    assert _open(c, "factory_route_error")
+    monkeypatch.setattr(fleetroute, "_route", real)
+    route(c, signal(c, symbol="EURUSD"))
+    assert not _open(c, "factory_route_error")
+
+
+def test_a_login_conflict_clears_once_the_login_is_fixed(c):
+    c.execute("UPDATE prop_account SET broker_login='111' WHERE account_id=2")
+    body = {"broker_login": "222", "lineage_id": "2"}
+    factory._adopt_prop_login(c, "prop-2", body)
+    assert _open(c, "node_login_conflict:prop-2")
+    c.execute("UPDATE prop_account SET broker_login='222' WHERE account_id=2")
+    factory._adopt_prop_login(c, "prop-2", body)
+    assert not _open(c, "node_login_conflict:prop-2")
+
+
+def test_the_attempt_card_reads_the_trailing_line(c):
+    """The attempt card's distance to the line is the same trailing line
+    Fleet shows, not the static max-loss less the drawdown."""
+    c.execute("UPDATE firm SET eval1_dd_kind='close', dd_stops_at_start=0 "
+              " WHERE firm_id='wb'")
+    c.execute("UPDATE hedge_ledger SET dd_peak=104000 WHERE account_id=1")
+    put(c, 1, 103000.0)
+    lin = factory.state(c, 1)["lineage"]
+    fail = hedger.stage_params(c, c.execute("SELECT * FROM firm WHERE firm_id='wb'"
+                                            ).fetchone(), "eval1").mll_points
+    # line = 104,000 - fail% of 100,000; 103,000 sits (fail - 1)% above it
+    assert lin["to_max_loss_pct"] == pytest.approx(fail - 1.0, abs=0.01)
+
+
 def test_the_payout_rr_reads_the_risk_typed_on_the_card(c):
     funded(c, 1)
     assert fleetroute.set_plan(c, {"account_id": 1, "risk_pct": 2.5, "rr": 2})["ok"]
