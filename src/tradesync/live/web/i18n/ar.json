@@ -1094,5 +1094,6 @@
   "more on other days": "إضافية في أيام أخرى",
   "Risk % and R are the account’s next trade, set on its card. Needs: what the float must be able to lose on that trade. Holding: what an open trade still holds. Trades left: how many such trades the free float carries.": "نسبة المخاطرة و R هما الصفقة التالية للحساب، وتُحدَّدان على بطاقته. يحتاج: ما يجب أن يتحمله الرصيد العائم من خسارة في تلك الصفقة. محجوز: ما تحتفظ به صفقة مفتوحة. الصفقات المتبقية: عدد هذه الصفقات التي يحملها الرصيد الحر.",
   "Set on the account card": "يُحدَّد على بطاقة الحساب",
-  "What the hedge account is keeping for each account; hover a segment for its amount. Open profit and loss is already inside Available.": "ما يحتفظ به حساب التحوط لكل حساب؛ مرّر فوق أي جزء لرؤية مبلغه. الربح والخسارة المفتوحان داخلان بالفعل في المتاح."
+  "What the hedge account is keeping for each account; hover a segment for its amount. Open profit and loss is already inside Available.": "ما يحتفظ به حساب التحوط لكل حساب؛ مرّر فوق أي جزء لرؤية مبلغه. الربح والخسارة المفتوحان داخلان بالفعل في المتاح.",
+  "Payout": "السحب"
 }

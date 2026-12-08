@@ -3652,8 +3652,16 @@
 .route-log-body > .hint { padding: .9rem 1.1rem; margin: 0; }
 
 /* CONSISTENCY (v55): a card on the attempt row. */
-.cons-empty { padding: .6rem 0; margin: 0; }
-.cons-plot { position: relative; height: 44px; margin-top: .2rem; }
+.cons-sec { margin-top: auto; padding-top: .7rem; border-top: 1px solid var(--ov-08);
+    display: flex; flex-direction: column; gap: .35rem; }
+.cons-line { display: flex; align-items: center; gap: .45rem; font-size: .78rem; }
+.cons-k { font-size: .68rem; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .05em; color: var(--text-muted); }
+.cons-line .cons-score { margin-inline-start: auto; }
+.cons-line .cons-score b { font-size: 1.05rem; color: var(--ink-strong); }
+.cons-line .cons-score b.good { color: var(--good); }
+.cons-line .cons-score b.bad { color: var(--bad); }
+.cons-plot { position: relative; height: 34px; }
 .cons-bars { position: absolute; inset: 0; display: grid;
     grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 3px; }
 .cons-bars .cc { position: relative; }

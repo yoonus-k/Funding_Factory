@@ -5676,7 +5676,9 @@ reset ${reset.accounts} account(s) to eval1 and `
             return `<div class="cons-plot"><div class="cons-bars" style="--n:${pts.length}">${bars}</div>${line}</div>`;
         }
 
-        function consCard(L) {
+        /* The lower half of the Payout card: the firm decides whether a
+           payout is allowed by this score, so it reads under the target. */
+        function consSection(L) {
             const row = L && routeRow(L.account_id);
             const r = row && row.rules;
             if (!r) return '';
@@ -5687,13 +5689,20 @@ reset ${reset.accounts} account(s) to eval1 and `
             const by = c.basis === 'trade' ? 'trade' : 'day';
             // The score already says its own breach; list only the other rules.
             const others = (r.warnings || []).filter(w => !/^consistency/i.test(w));
-            const warn = (r.warnings || []).length;
-            return `<div class="glass-panel metric-card cons-metric${tone === 'bad' || warn ? ' tone-warn' : ''}">
-                <div class="metric-title">${t('Consistency')}
-                    <span class="hint">${t(by === 'trade' ? 'by trade' : 'by day')}</span>
+            const score = has
+                ? `<b class="${tone}">${fixed(c.score_pct, 0)}%</b>${c.limit_pct
+                    ? ` <span class="hint">/ ${fixed(c.limit_pct, 0)}%</span>`
+                    : ` <span class="hint">${t('no limit set')}</span>`}`
+                : `<span class="hint">${t('no profit yet')}</span>`;
+            const foot = has && !c.ok && c.more_needed != null
+                ? `<span class="bad">${t('make')} ${fNum(c.more_needed)} ${t('more on other days')}</span>` : '';
+            return `<div class="cons-sec">
+                <div class="cons-line"><span class="cons-k">${t('Consistency')} · ${
+                    t(by === 'trade' ? 'by trade' : 'by day')}</span>
                     ${info([
                         ['score', t(by === 'trade' ? 'the best trade as a share of this stage’s profit' : 'the best day as a share of this stage’s profit')],
                         ['firm limit', c.limit_pct ? fixed(c.limit_pct, 0) + '%' : t('none set — Fleet → Firms → ✎')],
+                        (has ? [by === 'trade' ? 'best trade' : 'best day', `${fNum(c.best)} ${t('of')} ${fNum(c.total)}`] : null),
                         ['this stage', fNum(r.stage_profit)],
                         ['trading days', d.min ? `${d.done} / ${d.min}` : `${d.done || 0} (${t('no minimum')})`],
                         (tl ? ['time left', `${fixed(tl.left, 1)} ${t('of')} ${tl.days} ${t('days')}`] : null),
@@ -5702,16 +5711,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                         (po ? ['payout', `${fixed(po.left, 1)} ${t('days left')}`] : null),
                         (r.rules && r.rules.dd_kind ? ['drawdown', t(DD_WORDS[r.rules.dd_kind] || r.rules.dd_kind)] : null),
                     ])}
-                </div>
-                ${statRow(
-                    stat(has ? fixed(c.score_pct, 0) + '%' : '—', t(by === 'trade' ? 'best trade / profit' : 'best day / profit'), tone),
-                    stat(c.limit_pct ? fixed(c.limit_pct, 0) + '%' : '—', t(c.limit_pct ? 'firm limit' : 'no limit set')))}
-                ${consBars(c)}
-                <div class="cons-foot">${!has ? t('no profit yet')
-                    : c.ok || c.more_needed == null
-                        ? `${t(by === 'trade' ? 'best trade' : 'best day')} <b>${fNum(c.best)}</b> ${t('of')} <b>${fNum(c.total)}</b>`
-                        : `<span class="bad">${t('make')} ${fNum(c.more_needed)} ${t('more on other days')}</span>`}${
-                    others.length ? `<div class="cons-warn">⚠ ${escapeHtml(others.join(' · '))}</div>` : ''}</div>
+                    <span class="cons-score">${score}</span></div>
+                ${(c.series || []).length ? consBars(c) : ''}
+                ${foot || others.length ? `<div class="cons-foot">${foot}${
+                    others.length ? `<div class="cons-warn">⚠ ${escapeHtml(others.join(' · '))}</div>` : ''}</div>` : ''}
             </div>`;
         }
 
@@ -6078,7 +6081,6 @@ reset ${reset.accounts} account(s) to eval1 and `
                         (covered * 100).toFixed(0)}% covered</b></div>
                   </div>`
                 + payoutCard(L));
-            document.getElementById('factory-cons').innerHTML = consCard(L);
 
             // -- the instrument, on ECONOMICS ----------------------------------
             const sampled = (r.pairs_observed ?? 0) >= (r.pairs_needed ?? 20);
@@ -9654,7 +9656,9 @@ reset ${reset.accounts} account(s) to eval1 and `
            the tracked suggestion leads and the firm's number is context. */
         function payoutCard(L) {
             const P = L && L.payout;
-            if (!P) return '';
+            const cons = consSection(L);
+            if (!P) return cons ? `<div class="glass-panel metric-card">
+                <div class="metric-title">Payout</div>${cons}</div>` : '';
             if (P.impossible) {
                 return `<div class="glass-panel metric-card tone-danger">
                     <div class="metric-title">Payout plan
@@ -9665,7 +9669,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                     ${statRow(
                         stat('+' + fNum(P.per_point.to_bank, 0), 'paid per 1%', 'good'),
                         stat('\u2212' + fNum(P.per_point.hedge_cost, 0), 'hedge per 1%', 'bad'))}
-                    <div class="card-call bad">cannot break even</div></div>`;
+                    <div class="card-call bad">cannot break even</div>${cons}</div>`;
             }
             const shown = P.target_is_set ? P.target : (P.suggested || P.target);
             const tag = P.target_is_set ? 'fixed' : (P.tracking ? 'tracking' : '');
@@ -9717,6 +9721,7 @@ reset ${reset.accounts} account(s) to eval1 and `
                 ${statRow(
                     stat(fNum(shown.pct, 2) + '%', 'target'),
                     shown.rr == null ? '' : stat('1:' + rrText(shown.rr), 'RR needed', 'dim'))}
+                ${cons}
               </div>`;
         }
 
