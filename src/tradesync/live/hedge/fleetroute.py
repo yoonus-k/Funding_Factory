@@ -235,6 +235,35 @@ def _last_geometry(conn: sqlite3.Connection) -> tuple[float, float]:
     return _f(r["price"]), abs(_f(r["price"]) - _f(r["sl"]))
 
 
+def trim_buffer(conn: sqlite3.Connection) -> float:
+    """The copier's `target_buffer_pct`: how far past the target an
+    evaluation's take profit is trimmed to. 0 means it is not trimmed."""
+    try:
+        r = conn.execute("SELECT target_buffer_pct FROM fleet_policy "
+                         " WHERE effective_to IS NULL "
+                         " ORDER BY policy_id DESC LIMIT 1").fetchone()
+    except sqlite3.Error:
+        r = None
+    return 0.2 if r is None or r[0] is None else max(0.0, float(r[0]))
+
+
+def reward_cap(phase: str, climb_left: float, buffer_pct: float) -> float | None:
+    """The most one trade can win on this account, in % of its base, or None
+    for no cap.
+
+    **Only an evaluation whose take profit is trimmed is capped.**
+    `router.trimmed_tp` moves an evaluation's take profit to the target plus
+    the buffer, so the trade cannot win (and the hedge cannot lose) past that.
+    A FUNDED account is never trimmed -- profit past the payout target is
+    real money at the split -- so its trade runs to the master's take profit
+    and the hedge pays the whole move. Capping it at the climb left made
+    "needs" ignore the R typed on the card and understate the float a funded
+    trade can draw. With the buffer at 0 nothing is trimmed either."""
+    if phase == "funded" or buffer_pct <= 0:
+        return None
+    return max(0.0, climb_left) + buffer_pct
+
+
 def snapshot(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
     """Every open lineage as `fleetrules.Account`, plus the free float.
 
@@ -248,6 +277,7 @@ def snapshot(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
     lev = _f(pol.get("gate_leverage"), 2000.0) or 2000.0
     default_rr = _f(pol.get("plan_default_rr"), 2.0) or 2.0
     price, stop = _last_geometry(conn)
+    buffer = trim_buffer(conn)
     trades = open_trades(conn, pol)
     flo = _float(conn, pol)
 
@@ -278,7 +308,8 @@ def snapshot(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
             safety.FLOAT_SHORT_LOCK_REASON,)
         live = bool(k > 0 and not w["ended"] and not locked)
         stake = min(risk, w["line_left"]) if live else 0.0
-        take = min(stake * rr, w["climb_left"]) if live else 0.0
+        cap = reward_cap(str(acct["phase"]), w["climb_left"], buffer)
+        take = (stake * rr if cap is None else min(stake * rr, cap)) if live else 0.0
         if stake <= 1e-9 or take <= 1e-9:
             stake = take = 0.0
         later = []
@@ -310,7 +341,7 @@ def snapshot(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
     return {"accounts": accounts, "info": info, "free": free,
             "usable": flo["usable"], "floor": floor, "held": held,
             "known": flo["known"], "age": flo["age"], "trades": trades,
-            "cost": cost, "lev": lev, "policy": pol}
+            "cost": cost, "lev": lev, "policy": pol, "buffer": buffer}
 
 
 def signal_need(a: R.Account, signal, risk_amount: float, tp_override,
@@ -319,8 +350,10 @@ def signal_need(a: R.Account, signal, risk_amount: float, tp_override,
 
     stake = the risk the copier sized, in % of the account; take = stake x
     the signal's own reward to risk (the trimmed take profit when there is
-    one), else the plan's RR; capped at the climb left. A stop limit opens at
-    its LIMIT price, so that is the entry."""
+    one), else the plan's RR. No cap here: an evaluation's take profit is
+    already trimmed to its target (`tp_override`), and a funded one is not
+    trimmed and runs to the master's. A stop limit opens at its LIMIT price,
+    so that is the entry."""
     pol = snap["policy"]
     entry = _f(_col(signal, "stoplimit")) or _f(_col(signal, "price"))
     sl = _f(_col(signal, "sl"))
@@ -331,10 +364,14 @@ def signal_need(a: R.Account, signal, risk_amount: float, tp_override,
         take = stake * abs(tp - entry) / stop
     else:
         take = stake * (a.rr or _f(pol.get("plan_default_rr"), 2.0))
-    info = snap["info"].get(a.account_id, {})
-    climb = _f(info.get("climb_left"), 0.0)
-    if climb > 0:
-        take = min(take, climb)
+    if not (stop > 0 and tp):
+        # No take profit to measure from: the plan's RR, capped the way the
+        # plan is.
+        info = snap["info"].get(a.account_id, {})
+        cap = reward_cap(str(info.get("phase") or a.phase),
+                         _f(info.get("climb_left"), 0.0), snap.get("buffer", 0.2))
+        if cap is not None:
+            take = min(take, cap)
     margin = R.margin_for(a.k, stake, stop, entry, snap["lev"])
     n = R.need(a.k, stake, take, snap["cost"], margin)
     return n, {"stake": stake, "take": take, "margin": margin,

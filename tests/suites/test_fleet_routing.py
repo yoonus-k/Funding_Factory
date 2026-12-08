@@ -257,6 +257,45 @@ def test_the_card_shows_each_accounts_next_trade_and_who_is_next(c):
     assert not {r["account_id"]: r for r in fleetroute.card(c)["accounts"]}[2]["typed"]
 
 
+
+def _need(c, aid, risk, rr):
+    assert fleetroute.set_plan(c, {"account_id": aid, "risk_pct": risk, "rr": rr})["ok"]
+    return {r["account_id"]: r for r in fleetroute.card(c)["accounts"]}[aid]["need"]
+
+
+def test_an_evaluations_need_stops_at_its_target_but_a_funded_one_follows_the_rr(c):
+    """An evaluation's take profit is trimmed at its target (plus the buffer),
+    so past it a bigger R asks nothing more of the float. A FUNDED one is
+    never trimmed: its trade runs to the master's take profit and the hedge
+    pays the whole move, so "needs" must follow the R typed on the card. It
+    did not -- it was capped at the climb left for every stage."""
+    put(c, 2, 107500.0)                   # 0.5% left to an 8% target
+    assert _need(c, 2, 1, 2) == pytest.approx(_need(c, 2, 1, 3))
+    assert _need(c, 2, 1, 3) == pytest.approx(60 * 1 * (0.5 + 0.2), rel=0.05)
+    funded(c, 1)
+    c.execute("UPDATE hedge_ledger SET k_per_percent=60 WHERE account_id=1")
+    two, three = _need(c, 1, 1, 2), _need(c, 1, 1, 3)
+    assert three > two
+    assert three - two == pytest.approx(60 * 1, rel=0.05)
+
+
+def test_the_payout_rr_reads_the_risk_typed_on_the_card(c):
+    funded(c, 1)
+    assert fleetroute.set_plan(c, {"account_id": 1, "risk_pct": 2.5, "rr": 2})["ok"]
+    plan = hedger.payout_plan(c, 1)
+    assert plan is not None and plan["risk_pct"] == pytest.approx(2.5)
+
+
+def test_the_calculator_charges_a_funded_trade_its_whole_move(c):
+    put(c, 2, 107500.0)
+    ev = factory.float_plan(c, {"account_id": 2, "risk_pct": 1, "rr": 3})
+    assert ev["ok"] and "past_target" in ev["notes"]
+    assert ev["charged_pct"] == pytest.approx(0.7, abs=0.01)
+    funded(c, 1)
+    fu = factory.float_plan(c, {"account_id": 1, "risk_pct": 1, "rr": 3})
+    assert fu["ok"] and fu["charged_pct"] == pytest.approx(3.0)
+
+
 # ---------------------------------------------------------------------------
 # Dynamic K on a trailing line
 # ---------------------------------------------------------------------------

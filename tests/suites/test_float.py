@@ -151,8 +151,10 @@ def test_the_calculator_prices_one_trade(c):
     assert p["hedge_cost"] == 600 and p["hedge_gain"] == 300
     assert p["others"] == 2400 and p["after"] == 1000 and p["fits"]
     assert p["max_reward_pct"] == pytest.approx(2.67)
+    # 3% asked, 2% left: the evaluation's take profit is trimmed at the
+    # target plus the 0.2% buffer, so the hedge is charged 2.2%, not 3%.
     p = factory.float_plan(c, {"account_id": 3, "risk_pct": 2, "reward_pct": 3})
-    assert not p["fits"] and p["after"] == -200
+    assert p["charged_pct"] == pytest.approx(2.2) and p["after"] == pytest.approx(280)
     assert {"past_target", "past_line"} <= set(p["notes"])
     assert factory.float_plan(c, {"account_id": 3, "full": True})["need"] == 1200
 

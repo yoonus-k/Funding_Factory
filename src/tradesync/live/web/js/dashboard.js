@@ -6858,7 +6858,8 @@ reset ${reset.accounts} account(s) to eval1 and `
             floatLast = null;
         const FC_NOTES = {
             no_float: 'The hedge agent has not reported its float, so this cannot say yes.',
-            past_target: 'This trade goes past the account’s target. The account passes earlier.',
+            past_target: 'This trade goes past the account’s target. Its take profit is trimmed there, so the hedge is charged only up to the target.',
+            past_payout: 'This trade goes past the payout target. A funded account’s take profit is not trimmed, so the hedge is charged for the whole move.',
             past_line: 'This risk is more than the account has left before its max-loss line.',
             trade_open: 'A trade is already open on this account. What it still needs is not added here.',
             margin_unknown: 'The hedge agent has not priced the margin, so it is left out.',

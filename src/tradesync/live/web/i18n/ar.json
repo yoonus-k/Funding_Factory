@@ -1143,5 +1143,7 @@
   "How fast the cover lands": "سرعة وصول التغطية",
   "detect and fill times, and the mandate": "أوقات الرصد والتنفيذ، والتفويض",
   "took the last": "أخذ الأخيرة",
-  "takes the next": "يأخذ التالية"
+  "takes the next": "يأخذ التالية",
+  "This trade goes past the account’s target. Its take profit is trimmed there, so the hedge is charged only up to the target.": "تتجاوز هذه الصفقة هدف الحساب. يُقلَّص جني الربح عنده، فيُحتسب على التحوط حتى الهدف فقط.",
+  "This trade goes past the payout target. A funded account’s take profit is not trimmed, so the hedge is charged for the whole move.": "تتجاوز هذه الصفقة هدف السحب. لا يُقلَّص جني الربح في الحساب الممول، فيُحتسب على التحوط كامل الحركة."
 }

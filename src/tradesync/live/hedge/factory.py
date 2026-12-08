@@ -2803,9 +2803,15 @@ def float_plan(conn: sqlite3.Connection, body: dict) -> dict:
     if reward <= 0:
         return {"ok": False, "error": "type a target"}
 
+    # The same cap the router's own "needs" uses: an evaluation's take profit
+    # is trimmed at its target, a funded one runs to the master's.
+    from tradesync.live.hedge import fleetroute
+    cap = fleetroute.reward_cap(str(row["stage"]), row["climb_left"],
+                                fleetroute.trim_buffer(conn))
+    charged = reward if cap is None else min(reward, cap)
     per_point = (row["k_per_percent"] * al["excursion"]
                  * (1.0 + row["friction"]))
-    cost = per_point * reward
+    cost = per_point * charged
     gain = row["k_per_percent"] * risk
     start = float(conn.execute(
         "SELECT starting_balance FROM prop_account WHERE account_id=?",
@@ -2826,7 +2832,7 @@ def float_plan(conn: sqlite3.Connection, body: dict) -> dict:
     if not al["known"]:
         notes.append("no_float")
     if reward > row["climb_left"] + 1e-9:
-        notes.append("past_target")
+        notes.append("past_target" if cap is not None else "past_payout")
     if risk > row["line_left"] + 1e-9:
         notes.append("past_line")
     if row["open_pairs"]:
@@ -2838,6 +2844,7 @@ def float_plan(conn: sqlite3.Connection, body: dict) -> dict:
         "ok": True, "account_id": account_id, "stage": row["stage"],
         "k_per_percent": row["k_per_percent"],
         "risk_pct": round(risk, 4), "reward_pct": round(reward, 4),
+        "charged_pct": round(charged, 4),
         "rr": round(reward / risk, 3) if risk else None,
         "risk_money": r2(start * risk / 100), "reward_money": r2(start * reward / 100),
         "hedge_cost": r2(cost), "hedge_gain": r2(gain),
@@ -2971,6 +2978,8 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
 
     rows = []
     committed = 0.0
+    from tradesync.live.hedge import fleetroute as _fr
+    trim_buf = _fr.trim_buffer(conn)
     for account_id in hedger.open_lineages(conn):
         led = hedger.read_ledger(conn, account_id)
         if led is None:
@@ -2994,6 +3003,13 @@ def allocation(conn: sqlite3.Connection, pol: dict | None = None) -> dict:
             # Measured from the last CLOSED balance, so an open trade's own
             # progress comes off it and the next trade starts it again.
             span = max(0.0, float(planned) - (w["eq_pct"] - w["bal_pct"]))
+            # An evaluation's take profit is trimmed at its target, so one
+            # trade cannot win past it; a funded one is not, so it can.
+            # The same rule as the routing "needs" (`fleetroute.reward_cap`).
+            from tradesync.live.hedge import fleetroute
+            win_cap = fleetroute.reward_cap(str(acct["phase"]), w["climb_left"], trim_buf)
+            if win_cap is not None:
+                span = min(span, win_cap)
 
         # **I10: THE BLEED IS CHARGED GROSS.** `K x span` is what the
         # cover returns; `K x span x (1 + friction)` is what carrying it
