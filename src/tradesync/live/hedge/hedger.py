@@ -226,10 +226,13 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # "each signal is copied exactly to one account" -- and copy-all on two
     # lineages is the simulator's worst case.
     "factory_route_mode": "on",
-    # One of `fleetrules.ORDERS`. adaptive / tight_at 3, decided 7 Dec; every
-    # other rule is here too so they can be compared live.
+    # One of `fleetrules.ORDERS`. adaptive, decided 7 Dec; every other rule
+    # is here too so they can be compared live. tight_at 1 (10 Dec, was 3):
+    # at 3 a float has to cover every account's next trade three times over
+    # before it counts as comfortable, so on a real float adaptive never left
+    # "closest" -- 1 is "cannot cover one round of everyone's next trade".
     "routing": "adaptive",
-    "tight_at": 3.0,
+    "tight_at": 1.0,
     "route_streak": 3,
     # Accounts per signal. 1, decided 7 Dec.
     "route_fanout": 1,

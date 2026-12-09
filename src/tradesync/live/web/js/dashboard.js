@@ -5461,8 +5461,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <label class="ls-in" title="${escapeHtml(t('This account’s risk per trade. The copier sizes with it and Fleet shows the same value.'))}">
                     <input type="number" step="0.1" min="0" data-plan-risk
                         value="${fixed(r.risk_pct, r.risk_pct > 0 && r.risk_pct < 0.1 ? 3 : 2)}" aria-label="${escapeHtml(t('risk %'))}"><span>% ${t('risk')}</span></label>
-                <label class="ls-in" title="${escapeHtml(t(r.typed ? 'typed for this account' : 'the default: type to set this account’s own'))}"><input type="number" step="0.1" min="0" data-plan-rr
-                        value="${fixed(r.rr, 1)}"${r.typed ? '' : ' class="dflt"'} aria-label="R"><span>R</span></label>
+                <label class="ls-in" title="${escapeHtml(t(r.typed ? 'typed for this account' : 'the default: type to set this account’s own'))}"><input type="number" step="0.05" min="0" data-plan-rr
+                        value="${fixed(r.rr, 2)}"${r.typed ? '' : ' class="dflt"'} aria-label="R"><span>R</span></label>
                 <span class="ls-need" title="${escapeHtml(
                     t('What the float must be able to lose on this trade: K x the reward, the cost on the stake, and the margin.'))}">${
                     t('needs')} <b>${r.need == null ? '—' : fNum(r.need)}</b></span>
@@ -5695,10 +5695,10 @@ reset ${reset.accounts} account(s) to eval1 and `
                     <td>${escapeHtml(r.phase)}</td>
                     <td><span class="pill pill-${tone}">${escapeHtml(t(word))}</span></td>
                     <td class="num">${fixed(r.risk_pct, 2)}%</td>
-                    <td class="num">${fixed(r.rr, 1)}</td>
+                    <td class="num">${rrText(r.rr)}</td>
                     <td class="num"><b>${r.need == null ? '—' : fNum(r.need)}</b></td>
                     <td class="num">${r.busy ? fNum(r.open_need) : '—'}</td>
-                    <td class="num">${r.trades_left == null ? '—' : fixed(r.trades_left, 1)}</td>
+                    <td class="num">${r.trades_left == null ? '—' : fixed(r.trades_left, 2)}</td>
                     <td><button type="button" class="btn small${c.override === r.account_id ? ' good' : ''}"
                         data-rp-override="${r.account_id}"${!r.live || r.busy ? ' disabled' : ''}
                         title="${escapeHtml(t('Send the next signal to this account, if it fits'))}">${

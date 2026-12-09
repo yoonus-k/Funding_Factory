@@ -547,7 +547,7 @@ def _route(conn, verdicts, cands, signal, pol, mode) -> list[dict]:
         seed = int(_col(signal, "signal_id") or 0) if signal is not None else 0
         chosen_pick = R.pick(
             snap["accounts"], needs, str(pol.get("routing") or "adaptive"),
-            st, free=snap["free"], tight_at=_f(pol.get("tight_at"), 3.0),
+            st, free=snap["free"], tight_at=_f(pol.get("tight_at"), 1.0),
             streak=int(_f(pol.get("route_streak"), 3)),
             cost_pct=snap["cost"], fanout=int(_f(pol.get("route_fanout"), 1)),
             override=override, rnd=random.Random(seed))
@@ -679,7 +679,7 @@ def card(conn: sqlite3.Connection) -> dict:
              if a.live and a.stake > 0}
     rule = str(pol.get("routing") or "adaptive")
     p = R.pick(accounts, needs, rule, st, free=snap["free"],
-               tight_at=_f(pol.get("tight_at"), 3.0),
+               tight_at=_f(pol.get("tight_at"), 1.0),
                streak=int(_f(pol.get("route_streak"), 3)),
                cost_pct=snap["cost"],
                fanout=int(_f(pol.get("route_fanout"), 1)),
@@ -713,7 +713,7 @@ def card(conn: sqlite3.Connection) -> dict:
                          else round(n - snap["free"], 2)),
             "open_need": round(a.open_need, 2),
             "trades_left": (None if R.trades_left(a) >= R.FAR
-                            else round(R.trades_left(a) % 1e4, 1)),
+                            else round(R.trades_left(a) % 1e4, 3)),
             "rank": rank_of.get(a.account_id),
             "next": a.account_id in p.chosen,
             "why": p.why.get(a.account_id),
@@ -752,7 +752,7 @@ def card(conn: sqlite3.Connection) -> dict:
         "ok": True, "mode": str(pol.get("factory_route_mode")),
         "routing": rule, "rule_now": p.rule, "tight": p.tight,
         "orders": [{"value": o, "label": R.ORDER_LABEL[o]} for o in R.ORDERS],
-        "tight_at": _f(pol.get("tight_at"), 3.0),
+        "tight_at": _f(pol.get("tight_at"), 1.0),
         "streak": int(_f(pol.get("route_streak"), 3)),
         "fanout": int(_f(pol.get("route_fanout"), 1)),
         "floor": snap["floor"], "cost_pct": snap["cost"],

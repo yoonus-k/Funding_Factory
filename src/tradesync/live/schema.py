@@ -69,7 +69,7 @@ import sqlite3
 #     restricted news releases because nothing on the box knew when one was.
 # v54 multi-hedge routing live: one factory account per signal, the per-trade
 #     gate, missed signals, dynamic K on trailing lines, per-phase line types.
-SCHEMA_VERSION = 56
+SCHEMA_VERSION = 57
 
 
 class SchemaVersionError(RuntimeError):
@@ -2873,6 +2873,19 @@ V56 = [
 ]
 
 
+V57 = [
+    # **TIGHT MEANS ONE ROUND, NOT THREE** (v57, 10 Dec). At tight_at 3 the
+    # float had to cover every account's next trade three times over before
+    # adaptive would take turns, so on a 3.5k float carrying 4.3k of next
+    # trades it was "closest" for good. The operator set 1 and made it the
+    # default; a policy still on the old default follows it, a typed value
+    # other than 3 is kept.
+    "UPDATE factory_policy SET tight_at=1.0 "
+    " WHERE version=(SELECT MAX(version) FROM factory_policy) "
+    "   AND (tight_at IS NULL OR tight_at=3.0)",
+]
+
+
 MIGRATIONS: dict[int, list[str]] = {
     2: V2,
     3: V3,
@@ -2929,6 +2942,7 @@ MIGRATIONS: dict[int, list[str]] = {
     54: V54,
     55: V55,
     56: V56,
+    57: V57,
 }
 
 

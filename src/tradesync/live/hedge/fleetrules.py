@@ -23,8 +23,8 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-#: Every routing rule the simulator has. adaptive with tight_at 3 is the one
-#: the operator chose on 7 Dec; the rest are here so they can be run live and
+#: Every routing rule the simulator has. adaptive is the one the operator
+#: chose on 7 Dec (tight_at 1 since 10 Dec); the rest are here so they can be run live and
 #: compared (contract 4.5).
 ORDERS = ("turns", "closest", "capped", "spread", "least-need",
           "funded-first", "random", "adaptive")
@@ -147,7 +147,7 @@ def turns_order(accounts: list[Account], last: int | None) -> list[Account]:
 
 
 def rank(accounts: list[Account], order: str, state: RouteState, *,
-         free: float = 0.0, tight_at: float = 3.0, streak: int = 3,
+         free: float = 0.0, tight_at: float = 1.0, streak: int = 3,
          cost_pct: float = 2.3, rnd: random.Random | None = None
          ) -> tuple[list[Account], str]:
     """Every account in the order the rule offers it the trade, and the rule
@@ -205,7 +205,7 @@ class Pick:
 
 
 def pick(accounts: list[Account], candidates: dict[int, float], order: str,
-         state: RouteState, *, free: float, tight_at: float = 3.0,
+         state: RouteState, *, free: float, tight_at: float = 1.0,
          streak: int = 3, cost_pct: float = 2.3, fanout: int = 1,
          override: int | None = None, rnd: random.Random | None = None
          ) -> Pick:
