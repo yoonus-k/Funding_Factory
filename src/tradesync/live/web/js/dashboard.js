@@ -6881,7 +6881,7 @@ reset ${reset.accounts} account(s) to eval1 and `
            section, no framework -- and the choice is remembered, because an
            operator who lives in Journey should not have to find it again. */
         let factorySub = localStorage.getItem('tradesync_sub_factory')
-                      || localStorage.getItem('tradesync_factory_sub') || 'now';
+                      || localStorage.getItem('tradesync_factory_sub') || 'portfolio';
 
         /* ONE SUB-TAB IMPLEMENTATION, TWO PANELS USING IT.
            The factory's was hard-wired to `#factory-subtabs`, `fsub-` and the
@@ -6917,7 +6917,7 @@ reset ${reset.accounts} account(s) to eval1 and `
         // holding it falls back to 'now' rather than to a blank tab, which
         // is the rule `showSub` exists to apply.
         // 'float' and 'rules' folded into Hedge and the Now cards.
-        const FACTORY_SUBS = ['now', 'portfolio', 'routing', 'hedge',
+        const FACTORY_SUBS = ['portfolio', 'now', 'routing', 'hedge',
                                'journey', 'trades', 'economics', 'log'];
         function showFactorySub(name) {
             factorySub = showSub('factory', 'fsub-', FACTORY_SUBS, name, (picked) => {
@@ -7658,6 +7658,8 @@ reset ${reset.accounts} account(s) to eval1 and `
                 <td>${escapeHtml(r.stage || '')}</td>
                 <td><span class="pfo-pill ${tone}" title="${escapeHtml(r.lock || '')}">${word}</span></td>
                 <td class="num ft-edge">${fNum(r.balance, 2)}</td>
+                <td class="num${r.equity !== r.balance ? (r.equity > r.balance ? ' good' : ' bad') : ''}"
+                    title="floating ${fNum(r.equity - r.balance, 2)}">${fNum(r.equity, 2)}</td>
                 <td class="num">${ftMoney(r.pnl)} <span class="hint">${fNum(r.pnl_pct, 2)}%</span></td>
                 <td class="num">${pfPct(r.to_target_pct, r.to_target_pct === 0 ? 'good' : '')}</td>
                 <td class="num">${pfPct(r.to_fail_pct, r.to_fail_pct === 0 ? 'bad'
@@ -7679,7 +7681,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                         stat(t.failed, 'past the line', t.failed ? 'bad' : ''),
                         stat(t.held, 'held', t.held ? 'warn' : '')),
                      `${t.trades} trades · ${t.hedged} hedged · ${t.refused} refused`)
-                + ftCard('Prop P&amp;L', ftMoney(t.pnl), 'every account since its start')
+                + ftCard('Total balance', fNum(t.balance, 2),
+                     `${fNum(t.start, 2)} starting capital across ${t.accounts} accounts`)
+                + ftCard('Total equity', fNum(t.equity, 2),
+                     `floating ${t.floating > 0 ? '+' : ''}${fNum(t.floating, 2)} on open trades`)
+                + ftCard('Prop P&amp;L', ftMoney(t.pnl),
+                     `${fNum(t.pnl_pct, 2)}% of the starting capital · closed trades`)
                 + ftCard('Hedge P&amp;L', ftMoney(t.hedge_pnl),
                      `while mirroring · ${fNum(t.runon_pnl, 2)} after the prop closed`)
                 + ftCard('Net if every account fails', ftMoney(t.net_if_fails),
@@ -7688,10 +7695,12 @@ reset ${reset.accounts} account(s) to eval1 and `
                      `${fNum(b.in_hedge_accounts, 2)} in the hedge float · ${fNum(b.fees_paid, 2)} fees`);
             document.getElementById('pf-rows').innerHTML = d.rows.length
                 ? d.rows.map(pfRow).join('')
-                : '<tr><td colspan="14" class="hint">no open accounts</td></tr>';
+                : '<tr><td colspan="15" class="hint">no open accounts</td></tr>';
             document.getElementById('pf-foot').innerHTML = d.rows.length
-                ? `<tr class="pfo-total"><td colspan="4"><b>Total</b> <span class="hint">${t.accounts} accounts</span></td>
-                    <td class="num">${ftMoney(t.pnl)}</td><td colspan="4"></td>
+                ? `<tr class="pfo-total"><td colspan="3"><b>Total</b> <span class="hint">${t.accounts} accounts</span></td>
+                    <td class="num ft-edge">${fNum(t.balance, 2)}</td>
+                    <td class="num">${fNum(t.equity, 2)}</td>
+                    <td class="num">${ftMoney(t.pnl)} <span class="hint">${fNum(t.pnl_pct, 2)}%</span></td><td colspan="4"></td>
                     <td class="num">${t.trades} <span class="hint">· ${t.hedged} · ${t.refused}</span></td>
                     <td class="num">${ftMoney(t.hedge_pnl)}</td>
                     <td class="num ft-edge">${fNum(t.sunk, 2)}</td>
@@ -7707,7 +7716,7 @@ reset ${reset.accounts} account(s) to eval1 and `
             } catch (e) {
                 console.error('portfolio failed:', e);
                 if (mine === pfSeq) document.getElementById('pf-rows').innerHTML =
-                    '<tr><td colspan="14" class="bad">could not load the portfolio</td></tr>';
+                    '<tr><td colspan="15" class="bad">could not load the portfolio</td></tr>';
             }
         }
         function maybeRenderPortfolio(force) {

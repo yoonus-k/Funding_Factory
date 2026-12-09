@@ -999,8 +999,8 @@
              tab-wide, which is the test for what may sit here. -->
         <div class="subtabbar" id="factory-subtabs">
             <span class="subtab-brand" id="factory-ready-title">🏭 Funding Factory</span>
-            <button class="subtab active" data-sub="now">⚡ Now</button>
-            <button class="subtab" data-sub="portfolio">🗂 Portfolio</button>
+            <button class="subtab active" data-sub="portfolio">🗂 Portfolio</button>
+            <button class="subtab" data-sub="now">⚡ Now</button>
             <button class="subtab" data-sub="routing">🔀 Routing
                 <span class="badge" id="badge-routing" style="display:none"></span></button>
             <button class="subtab" data-sub="hedge">💰 Hedge
@@ -1039,7 +1039,7 @@
         <div id="factory-switch" class="lineage-switch" hidden></div>
 
         <!-- ============== NOW: can the next prop trade be hedged ========== -->
-        <div class="sub-panel active" id="fsub-now">
+        <div class="sub-panel" id="fsub-now">
 
         <!-- THREE STRIPS, IN THE ORDER THEY GET READ.
 
@@ -1230,7 +1230,7 @@
              draws (`factory.portfolio` calls `lineage_card`), so the two can
              never disagree. A row opens that account on Now, where its
              buttons are. -->
-        <div class="sub-panel" id="fsub-portfolio">
+        <div class="sub-panel active" id="fsub-portfolio">
         <div class="portfolio-grid tight" id="pf-stats" style="margin-bottom:1.25rem;"></div>
         <div class="glass-panel panel">
             <div class="panel-head">
@@ -1242,13 +1242,14 @@
                     <thead>
                         <tr class="ft-groups">
                             <th colspan="3">Account</th>
-                            <th colspan="5" class="ft-edge">Prop</th>
+                            <th colspan="6" class="ft-edge">Prop</th>
                             <th colspan="3" class="ft-edge">Trades &amp; hedge</th>
                             <th colspan="3" class="ft-edge">Cover</th>
                         </tr>
                         <tr>
                             <th>account</th><th>stage</th><th>state</th>
-                            <th class="num ft-edge">balance</th><th class="num">P&amp;L</th>
+                            <th class="num ft-edge">balance</th><th class="num">equity</th>
+                            <th class="num">P&amp;L</th>
                             <th class="num">to target</th><th class="num">to line</th>
                             <th class="num" title="Today's loss against the firm's daily limit">today</th>
                             <th class="num ft-edge">risk</th>
@@ -1259,7 +1260,7 @@
                             <th class="num">net if it fails</th>
                         </tr>
                     </thead>
-                    <tbody id="pf-rows"><tr><td colspan="14" class="hint">loading…</td></tr></tbody>
+                    <tbody id="pf-rows"><tr><td colspan="15" class="hint">loading…</td></tr></tbody>
                     <tfoot id="pf-foot"></tfoot>
                 </table>
             </div>

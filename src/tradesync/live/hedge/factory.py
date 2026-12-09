@@ -8008,7 +8008,7 @@ def portfolio(conn: sqlite3.Connection) -> dict:
     def total(key):
         return round(sum(float(r.get(key) or 0.0) for r in rows), 2)
 
-    return {
+    out = {
         "rows": rows,
         "totals": {
             "accounts": len(rows),
@@ -8016,12 +8016,20 @@ def portfolio(conn: sqlite3.Connection) -> dict:
             "failed": sum(r["ended"] == "lost" for r in rows),
             "held": sum(bool(r["lock"]) for r in rows),
             **{k: int(total(k)) for k in ("trades", "hedged", "refused")},
-            **{k: total(k) for k in ("pnl", "hedge_pnl", "runon_pnl", "hedge_cost",
+            **{k: total(k) for k in ("start", "balance", "equity",
+                                     "pnl", "hedge_pnl", "runon_pnl", "hedge_cost",
                                      "fee", "sunk", "recovered",
                                      "net_if_fails")},
         },
         "bankroll": _factory_bankroll(conn),
     }
+    t = out["totals"]
+    # What is open right now: equity less balance. A closed P&L and a
+    # floating one are different promises, so they are stated apart.
+    t["floating"] = round(t["equity"] - t["balance"], 2)
+    t["pnl_pct"] = (round(t["pnl"] / t["start"] * 100.0, 3)
+                    if t["start"] else 0.0)
+    return out
 
 
 def state(conn: sqlite3.Connection, focus: int | None = None) -> dict:
