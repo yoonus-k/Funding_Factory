@@ -3664,7 +3664,7 @@
 .cons-line .cons-score b.bad { color: var(--bad); }
 .cons-plot { position: relative; height: 34px; }
 .cons-bars { position: absolute; inset: 0; display: grid;
-    grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 3px; }
+    grid-template-columns: repeat(var(--n, 1), minmax(0, 1fr)); gap: 3px; }
 .cons-bars .cc { position: relative; }
 .cons-bars .cc:hover { background: var(--ov-04); }
 .cons-bars .cb { position: absolute; left: 50%; transform: translateX(-50%);

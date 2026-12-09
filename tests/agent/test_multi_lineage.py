@@ -99,7 +99,9 @@ def test_the_version_guard_is_still_per_lineage(tmp_path):
     lineage is ignored; a different lineage never competes with it."""
     c = cache(tmp_path)
     c.accept_many([payload(7, 60.0, version=3)])
-    c.accept(payload(7, 999.0, version=1))
+    late = payload(7, 999.0, version=1)
+    late["issued_at"] = now_iso(-30)        # a late reply was served earlier
+    c.accept(late)
     assert c.for_lineage("7").k_per_percent == 60.0
 
 
