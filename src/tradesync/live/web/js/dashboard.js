@@ -3086,6 +3086,17 @@ function closeOtherFloaters(source) {
                           ? 'not set' : fRisk(a.risk_pct) },
                     { act: 'login', icon: '🔑', label: 'Broker credentials',
                       value: a.broker_login || 'none on file' },
+                    // A held factory account must be releasable from the row
+                    // that says it is held. The factory branch had no trading
+                    // group at all, so the badge pointed at a button that was
+                    // not there.
+                    ...(a.routing_locked ? [
+                        { rule: true },
+                        { group: 'What it trades' },
+                        { act: 'unlock', icon: '▶', label: 'Resume copying',
+                          value: /hedge refused/i.test(a.routing_lock_reason || '')
+                              ? 'held after a refused hedge' : 'lock resolved elsewhere' },
+                    ] : []),
                     { rule: true },
                     { group: 'Where it is run from' },
                     { act: 'open-factory', icon: '🏭',
