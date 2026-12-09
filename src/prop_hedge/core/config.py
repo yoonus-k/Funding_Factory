@@ -134,9 +134,10 @@ class Config:
     # OFF by default. Phase 0 is shadow mode and the safe failure of a
     # misconfigured deployment is "computed everything, placed nothing".
     execute: bool = False
-    # ON by default for the same reason: nothing reaches a broker until someone
-    # clicks, until Phase 2 turns it off deliberately.
-    require_confirm: bool = True
+    # OFF by default (9 Dec 2026, the operator's call). The agent confirms if
+    # EITHER this or the server's policy says so, so a True here would
+    # override a server set to False; the Factory policy is the one home.
+    require_confirm: bool = False
     # NOT a sizing input. The ratio lives on the mandate, already folded into
     # k_per_percent, and the agent must never multiply by it again. This field
     # exists only because the startup banner used to print it -- and printed

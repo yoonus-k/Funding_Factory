@@ -117,7 +117,7 @@ POLICY_DEFAULTS: dict[str, float | bool | str] = {
     # JSON lists, so the dashboard can offer them as checkboxes.
     "hedge_news_impacts": '["high"]',
     "hedge_news_instruments": '["USD + US Indices + XAUUSD + DXY"]',
-    "require_confirm": True,
+    "require_confirm": False,
     "execute": True,
     "on_basis_blowout": "alert",      # alert | close_both
     "symbol_map": "",                 # "XAUUSD:XAUUSDm"

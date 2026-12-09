@@ -1057,7 +1057,7 @@ def write_configs(v: dict[str, str], *, execute: bool, confirm: bool,
 def read_configs(slot: int = 1) -> dict:
     """What is on disk right now: the remembered fields, the mode flags, and
     anything the YAML knows that `.setup.json` does not."""
-    out: dict = {"values": {}, "execute": False, "confirm": True,
+    out: dict = {"values": {}, "execute": False, "confirm": False,
                  "local": False, "geometry": ""}
     _f = settings_file(slot)
     if _f.exists():
